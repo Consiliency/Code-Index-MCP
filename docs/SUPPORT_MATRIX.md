@@ -217,7 +217,8 @@ topology, or install-surface support expansion.
 ## Parser stack and grammar cache
 
 The parser stack is treesitter-chunker 8.x, tree-sitter 0.26.x and
-tree-sitter-language-pack 1.20.x (Consiliency/Code-Index-MCP#115). Support
+tree-sitter-language-pack 1.20.0 (Consiliency/Code-Index-MCP#115). Verified
+prewarm in chunker 8.0.0 requires that exact language-pack release. Support
 tiers above are unchanged by the upgrade.
 
 - **Grammar delivery.** Language-pack 1.20 no longer bundles parser libraries.

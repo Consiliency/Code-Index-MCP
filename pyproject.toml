@@ -42,7 +42,8 @@ dependencies = [
     # sandbox images prefetch them with `mcp-index grammars prefetch`
     # (Consiliency/Code-Index-MCP#115).
     "tree-sitter>=0.26,<0.27",
-    "tree-sitter-language-pack>=1.20,<1.21",
+    # Chunker 8.0.0 verifies its prewarm manifest for this exact pack release.
+    "tree-sitter-language-pack==1.20.0",
     "jedi>=0.19.0",
     "watchdog>=3.0.0",
     "pathspec>=1.0.4,<2",
