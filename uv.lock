@@ -1644,7 +1644,7 @@ requires-dist = [
     { name = "tabulate", marker = "extra == 'dev'", specifier = ">=0.9.0" },
     { name = "tree-sitter", specifier = ">=0.26,<0.27" },
     { name = "tree-sitter-language-pack", specifier = ">=1.20,<1.21" },
-    { name = "treesitter-chunker", specifier = ">=7,<8" },
+    { name = "treesitter-chunker", specifier = ">=8,<9" },
     { name = "types-pyyaml", marker = "extra == 'dev'", specifier = ">=6.0.0" },
     { name = "types-requests", marker = "extra == 'dev'", specifier = ">=2.31.0" },
     { name = "types-setuptools", marker = "extra == 'dev'", specifier = ">=68.0.0" },
@@ -4525,10 +4525,12 @@ wheels = [
 
 [[package]]
 name = "treesitter-chunker"
-version = "7.0.0"
+version = "8.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "certifi" },
     { name = "chardet" },
+    { name = "filelock" },
     { name = "gitpython" },
     { name = "igraph" },
     { name = "leidenalg" },
@@ -4548,12 +4550,13 @@ dependencies = [
     { name = "tree-sitter-javascript" },
     { name = "tree-sitter-language-pack" },
     { name = "tree-sitter-python" },
+    { name = "truststore" },
     { name = "typer" },
     { name = "unicodedata2", marker = "python_full_version >= '3.15' or platform_python_implementation != 'CPython'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/88/f8/06ef4d1d59d85cfd27d60ec7ee644e7c0b9bfafddf0253d75d47706d37e5/treesitter_chunker-7.0.0.tar.gz", hash = "sha256:c8dde63a36c9de38a9428b689ae2af54230066b857cf0dd01eaa7462a2e86902", size = 1702740, upload-time = "2026-11-19T12:02:01.849Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b3/0a/db3ba0271772277566d1b99fdc5bd0d2b244ca49a3dc08c2a9e1f9c59716/treesitter_chunker-8.0.0.tar.gz", hash = "sha256:aa37fd93f82185cc74b410ecb5b27c9bc1ace0a46ee112dbb53d084bd522f9aa", size = 2827972, upload-time = "2026-12-01T14:01:01.104Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/42/ff/e8206ccba0344ac6777d772d1adff64563d31b6ed4d6365dfbe48645cd9c/treesitter_chunker-7.0.0-py3-none-any.whl", hash = "sha256:1c15277fd9ded58a781dbe3a1a1e9d06032736d06df2df17c7ddb7861dc788a5", size = 945265, upload-time = "2026-11-19T12:01:59.928Z" },
+    { url = "https://files.pythonhosted.org/packages/b1/c7/917ee06270c7c7a1573cced6f988b73dd26a2bda1fd90f5be5a268e5d1a8/treesitter_chunker-8.0.0-py3-none-any.whl", hash = "sha256:8d5cb8ce72ba0e33b1fa16ba30aa5ff50deb657771bc55ac7cd2b56f484204d6", size = 1171296, upload-time = "2026-12-01T14:00:59.337Z" },
 ]
 
 [[package]]

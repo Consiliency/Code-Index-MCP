@@ -2,6 +2,21 @@
 
 This file logs every schema bump and other breaking changes to Code-Index-MCP.
 
+## Unreleased: chunk ids move to `treesitter_chunk_id_v8`
+
+treesitter-chunker 8 moves the chunk-identity scheme with its major. Indexes
+built with chunker 7.x (`treesitter_chunk_id_v7`) or older report
+`scheme_mismatch` and fail closed; semantic profiles read as
+profile-incompatible. The chunk ids themselves are unchanged for the text the
+indexer passes, so the rebuild is required by the scheme guard.
+
+`mcp-index grammars prefetch` now verifies and caches the pinned parser bundle
+before extracting grammars, and fails when it cannot. It refuses a cache root
+below a directory that another user can write (sticky directories excepted).
+
+**Migration**: Run `mcp-index grammars prefetch`, then a full `reindex`, then
+rebuild semantic summaries and vectors.
+
 ## 1.5.0 (2026-11-08): chunk ids move to `treesitter_chunk_id_v6`
 
 treesitter-chunker 6 (Code-Index-MCP#115) changes chunk identity. Indexes built

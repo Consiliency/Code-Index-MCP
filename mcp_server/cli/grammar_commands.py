@@ -3,7 +3,9 @@
 tree-sitter-language-pack 1.20 downloads parser libraries on first use. Run
 ``mcp-index grammars prefetch`` while network access is available (install,
 image build, CI) so indexing never depends on a first-use download
-(Consiliency/Code-Index-MCP#115).
+(Consiliency/Code-Index-MCP#115). The command first caches the platform parser
+bundle through treesitter-chunker 8's verified prewarm, so the grammars are
+extracted from an archive whose size and SHA-256 match the pinned release.
 """
 
 from __future__ import annotations
@@ -42,13 +44,46 @@ def grammars() -> None:
         "set TREE_SITTER_LANGUAGE_PACK_LIBS_DIR to it at runtime (images, multi-user hosts)."
     ),
 )
+@click.option(
+    "--prewarm/--no-prewarm",
+    "prewarm",
+    default=True,
+    show_default=True,
+    help=(
+        "First cache the pinned, checksum-verified parser bundle for this platform, "
+        "so grammars are extracted from it instead of downloaded on first use. "
+        "Disable only on a platform without a verified bundle."
+    ),
+)
+@click.option(
+    "--prewarm-deadline",
+    type=click.FloatRange(min=0, min_open=True),
+    default=None,
+    help="Wall-clock budget in seconds for the verified bundle (default: 300).",
+)
 def prefetch_command(
-    cache_dir: Optional[str], languages: Tuple[str, ...], export_libs: Optional[str]
+    cache_dir: Optional[str],
+    languages: Tuple[str, ...],
+    export_libs: Optional[str],
+    prewarm: bool,
+    prewarm_deadline: Optional[float],
 ) -> None:
-    """Download every grammar the registry needs, then verify each one parses."""
+    """Cache the verified parser bundle, extract every registry grammar, verify each parses."""
     from mcp_server.utils import grammar_cache
 
     root = grammar_cache.configure_cache_dir(cache_dir)
+    if prewarm:
+        deadline = (
+            prewarm_deadline
+            if prewarm_deadline is not None
+            else grammar_cache.PREWARM_DEADLINE_SECONDS
+        )
+        try:
+            archive = grammar_cache.prewarm_bundle(deadline)
+        except grammar_cache.GrammarPrewarmError as exc:
+            click.echo(f"Verified grammar prewarm failed: {exc}", err=True)
+            sys.exit(1)
+        click.echo(f"Verified parser bundle: {archive}")
     requested = list(languages) or None
     try:
         names = grammar_cache.prefetch(requested)

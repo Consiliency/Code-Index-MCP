@@ -21,6 +21,16 @@ from urllib.request import Request, urlopen
 TOKEN = "release_smoke_token"
 SOURCE = 'def release_smoke_token():\n    return "installed lexical fixture"\n'
 PASSWORD = "synthetic-smoke-admin-password-00000000"
+#: TypeScript fixture for the network-denied first index (grammars must already
+#: be in the image or cache; nothing may be downloaded).
+TS_TOKEN = "releaseSmokeTypescriptToken"
+TS_FILE = "shape.ts"
+TS_SOURCE = (
+    "export interface SmokeShape { area(): number }\n\n"
+    f"export function {TS_TOKEN}(radius: number): number {{\n"
+    "  return Math.PI * radius ** 2;\n"
+    "}\n"
+)
 
 
 #: Grammar-location paths (not credentials) passed through so the probe uses the
@@ -99,6 +109,7 @@ def prepare(root: Path, entrypoint: str) -> None:
     (root / "home").mkdir()
     (root / "unregistered").mkdir()
     (fixture / "smoke.py").write_text(SOURCE)
+    (fixture / TS_FILE).write_text(TS_SOURCE)
     (fixture / ".gitignore").write_text(".mcp-index/\n")
     command(["git", "init", "-b", "main", str(fixture)], root)
     command(["git", "-C", str(fixture), "add", "."], root)
@@ -355,6 +366,60 @@ async def stdio_probe(root: Path, entrypoint: str) -> None:
         print(json.dumps({"stdio_session": attempt + 1, "queries": "passed"}))
 
 
+async def typescript_probe(root: Path, entrypoint: str, offline: bool) -> None:
+    """First index of a TypeScript file, then search and symbol lookup, over STDIO.
+
+    With ``offline`` the probe first proves the process has no network (only
+    the loopback interface) and is not root, so a pass means the grammars came
+    from the prewarmed image or cache.
+    """
+    import socket
+
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    interfaces = sorted(name for _, name in socket.if_nameindex())
+    if offline:
+        assert interfaces == ["lo"], f"network is not disabled: {interfaces}"
+        assert os.getuid() != 0, "the offline TypeScript probe must not run as root"
+    fixture = str(root / "fixture")
+    params = StdioServerParameters(
+        command=entrypoint, args=["stdio"], env=environment(root), cwd=str(root)
+    )
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write, read_timeout_seconds=120.0) as client:
+            await client.initialize()
+            rebuilt = payload(await client.call_tool("reindex", {"repository": fixture}))
+            assert "error" not in rebuilt and rebuilt.get("mutation_performed"), rebuilt
+            assert rebuilt["recovery"]["coverage"]["state"] == "complete", rebuilt
+            found = rows(
+                payload(
+                    await client.call_tool(
+                        "search_code",
+                        {"query": TS_TOKEN, "repository": fixture, "semantic": False},
+                    )
+                )
+            )
+            assert found and all(str(row["file"]).endswith(TS_FILE) for row in found), found
+            symbol = payload(
+                await client.call_tool("symbol_lookup", {"symbol": TS_TOKEN, "repository": fixture})
+            )
+            assert symbol.get("symbol", symbol.get("name")) == TS_TOKEN, symbol
+            assert str(symbol["defined_in"]).endswith(TS_FILE), symbol
+            assert symbol["kind"] == "function" and symbol["line"] == 3, symbol
+    print(
+        json.dumps(
+            {
+                "typescript_first_index": "passed",
+                "offline": offline,
+                "uid": os.getuid(),
+                "interfaces": interfaces,
+                "symbol": {key: symbol[key] for key in ("kind", "line")},
+            }
+        )
+    )
+
+
 def python_probe(root: Path) -> None:
     from mcp_server import ClientSearchOptions, open_client
     from mcp_server.cli.bootstrap import initialize_stateless_services
@@ -454,8 +519,13 @@ def main() -> None:
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument(
         "--mode",
-        choices=["prepare", "schema", "python", "initialize", "stdio", "http"],
+        choices=["prepare", "schema", "python", "initialize", "stdio", "typescript", "http"],
         required=True,
+    )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="typescript mode: require a non-root process with no network interface",
     )
     parser.add_argument("--entrypoint", default="index-it-mcp")
     parser.add_argument("--url", default="http://127.0.0.1:8000")
@@ -473,6 +543,8 @@ def main() -> None:
             initialize_probe(args.root, args.entrypoint)
         elif args.mode == "stdio":
             asyncio.run(stdio_probe(args.root, args.entrypoint))
+        elif args.mode == "typescript":
+            asyncio.run(typescript_probe(args.root, args.entrypoint, args.offline))
         else:
             http_probe(args.root, args.url, not args.restart)
     finally:

@@ -211,6 +211,7 @@ def test_cli_reports_a_sanitized_failure(monkeypatch, tmp_path):
             raise _http_error(404)
 
     monkeypatch.setattr(grammar_cache, "_pack", lambda: _Pack)
+    monkeypatch.setattr(grammar_cache, "prewarm_bundle", lambda deadline: tmp_path / "bundle")
 
     result = CliRunner().invoke(grammars, ["prefetch", "--language", "python"])
 
@@ -218,3 +219,217 @@ def test_cli_reports_a_sanitized_failure(monkeypatch, tmp_path):
     assert "Grammar prefetch failed: GrammarPrefetchError: grammar download failed" in result.output
     assert "HTTP 404" in result.output
     assert "super-secret-value" not in result.output
+
+
+# --- verified bundle prewarm runs before the pack prefetch (treesitter-chunker 8) ---
+
+
+def _recording_cli(monkeypatch, tmp_path, prewarm):
+    """Route the CLI's cache, prewarm, pack prefetch and verify through recorders."""
+    events = []
+
+    def _configure(cache_dir):
+        events.append(("configure", cache_dir))
+        return tmp_path
+
+    def _prewarm(deadline):
+        events.append(("prewarm", deadline))
+        return prewarm()
+
+    def _prefetch(names):
+        events.append(("prefetch", tuple(names)))
+        return list(names)
+
+    def _verify(names, offline=True):
+        events.append(("verify", tuple(names)))
+        return grammar_cache.GrammarCheck(loaded=list(names))
+
+    monkeypatch.setattr(grammar_cache, "configure_cache_dir", _configure)
+    monkeypatch.setattr(grammar_cache, "prewarm_bundle", _prewarm)
+    monkeypatch.setattr(grammar_cache, "prefetch", _prefetch)
+    monkeypatch.setattr(grammar_cache, "verify", _verify)
+    monkeypatch.setattr(grammar_cache, "effective_cache_dir", lambda: str(tmp_path / "libs"))
+    return events
+
+
+def test_cli_prewarms_the_verified_bundle_before_the_pack_prefetch(monkeypatch, tmp_path):
+    from mcp_server.cli.grammar_commands import grammars
+
+    archive = tmp_path / "bundles" / "linux-x86_64-abc.tar.zst"
+    events = _recording_cli(monkeypatch, tmp_path, lambda: archive)
+
+    result = CliRunner().invoke(
+        grammars, ["prefetch", "--cache-dir", str(tmp_path), "--language", "python"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert [name for name, _ in events] == ["configure", "prewarm", "prefetch", "verify"]
+    assert events[1] == ("prewarm", grammar_cache.PREWARM_DEADLINE_SECONDS)
+    assert f"Verified parser bundle: {archive}" in result.output
+
+
+def test_cli_fails_closed_when_the_verified_prewarm_fails(monkeypatch, tmp_path):
+    """A bundle that cannot be verified must not fall through to the pack's own
+    unverified first-use download."""
+    from mcp_server.cli.grammar_commands import grammars
+
+    def _refuse():
+        raise grammar_cache.GrammarPrewarmError("Bundle size or SHA-256 differs")
+
+    events = _recording_cli(monkeypatch, tmp_path, _refuse)
+
+    result = CliRunner().invoke(grammars, ["prefetch", "--language", "python"])
+
+    assert result.exit_code == 1
+    assert "Verified grammar prewarm failed: Bundle size or SHA-256 differs" in result.output
+    assert [name for name, _ in events] == ["configure", "prewarm"]
+
+
+def test_cli_prewarm_deadline_and_opt_out(monkeypatch, tmp_path):
+    from mcp_server.cli.grammar_commands import grammars
+
+    events = _recording_cli(monkeypatch, tmp_path, lambda: tmp_path / "bundle")
+    result = CliRunner().invoke(
+        grammars, ["prefetch", "--prewarm-deadline", "45", "--language", "python"]
+    )
+    assert result.exit_code == 0, result.output
+    assert ("prewarm", 45.0) in events
+
+    events.clear()
+    result = CliRunner().invoke(grammars, ["prefetch", "--no-prewarm", "--language", "python"])
+    assert result.exit_code == 0, result.output
+    assert [name for name, _ in events] == ["configure", "prefetch", "verify"]
+
+    result = CliRunner().invoke(grammars, ["prefetch", "--prewarm-deadline", "0"])
+    assert result.exit_code == 2
+
+
+def _fake_chunker_prewarm(monkeypatch, behaviour):
+    import sys
+    import types
+
+    module = types.ModuleType("chunker.prewarm")
+    module.prewarm = behaviour
+    monkeypatch.setitem(sys.modules, "chunker.prewarm", module)
+
+
+def test_prewarm_bundle_passes_the_deadline_and_returns_the_archive(monkeypatch, tmp_path):
+    seen = {}
+
+    def _prewarm(*, deadline):
+        seen["deadline"] = deadline
+        return tmp_path / "bundle.tar.zst"
+
+    _fake_chunker_prewarm(monkeypatch, _prewarm)
+
+    assert grammar_cache.prewarm_bundle(12.5) == tmp_path / "bundle.tar.zst"
+    assert seen == {"deadline": 12.5}
+
+
+@pytest.mark.parametrize(
+    "raised, expected",
+    [
+        (
+            TimeoutError("parsers-linux-x86_64.tar.zst exceeded the 5-second prewarm deadline"),
+            "exceeded the 5-second prewarm deadline",
+        ),
+        (
+            RuntimeError(
+                "Could not prewarm parsers-linux-x86_64.tar.zst: Bundle size or SHA-256 "
+                "differs from the pinned release"
+            ),
+            "differs from the pinned release",
+        ),
+        (ValueError("deadline must be a finite positive number of seconds"), "finite positive"),
+        (OSError("disk full"), "disk full"),
+    ],
+)
+def test_prewarm_bundle_reports_every_failure_as_one_typed_error(monkeypatch, raised, expected):
+    def _prewarm(*, deadline):
+        raise raised
+
+    _fake_chunker_prewarm(monkeypatch, _prewarm)
+
+    with pytest.raises(grammar_cache.GrammarPrewarmError, match=expected):
+        grammar_cache.prewarm_bundle(5)
+
+
+def test_prewarm_bundle_strips_credentials_from_a_reported_url(monkeypatch):
+    def _prewarm(*, deadline):
+        raise RuntimeError(
+            "Could not prewarm: https://user:super-secret-value@mirror.test/p.tar.zst?sig=abc"
+        )
+
+    _fake_chunker_prewarm(monkeypatch, _prewarm)
+
+    with pytest.raises(grammar_cache.GrammarPrewarmError) as caught:
+        grammar_cache.prewarm_bundle(5)
+    assert "super-secret-value" not in str(caught.value)
+    assert "sig=abc" not in str(caught.value)
+    assert "https://mirror.test/p.tar.zst" in str(caught.value)
+
+
+def test_real_prewarm_verifies_a_warm_cache_and_refuses_a_tampered_bundle(tmp_path):
+    """Real treesitter-chunker 8 prewarm against a private copy of the warm
+    cache: an intact bundle verifies with every download source unreachable, and
+    a bundle whose bytes changed is refused instead of trusted."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    version_dir = Path(grammar_cache.effective_cache_dir()).parent
+    bundles = sorted((version_dir / "bundles").glob("*.tar.zst"))
+    if not (version_dir / "manifest.json").is_file() or not bundles:
+        reason = f"no prewarmed parser bundle under {version_dir}"
+        if os.environ.get("MCP_REQUIRE_GRAMMARS") == "1":
+            pytest.fail(f"MCP_REQUIRE_GRAMMARS=1 forbids skipping: {reason}")
+        pytest.skip(reason)
+    root = tmp_path / "cache"
+    private = root / "tree-sitter-language-pack" / version_dir.name
+    (private / "bundles").mkdir(parents=True, mode=0o700)
+    for parent in (root, private.parent, private, private / "bundles"):
+        parent.chmod(0o700)
+    shutil.copy2(version_dir / "manifest.json", private / "manifest.json")
+    copied = private / "bundles" / bundles[0].name
+    shutil.copy2(bundles[0], copied)
+
+    script = (
+        "import sys\n"
+        "from mcp_server.utils import grammar_cache\n"
+        "grammar_cache.configure_cache_dir(sys.argv[1])\n"
+        "try:\n"
+        "    print('OK', grammar_cache.prewarm_bundle(60))\n"
+        "except grammar_cache.GrammarPrewarmError as exc:\n"
+        "    print('REFUSED', exc)\n"
+    )
+    # No proxy can be reached, so any attempt to download fails fast.
+    env = {
+        **os.environ,
+        "HTTPS_PROXY": "http://127.0.0.1:9",
+        "HTTP_PROXY": "http://127.0.0.1:9",
+        "ALL_PROXY": "http://127.0.0.1:9",
+        "NO_PROXY": "",
+    }
+    env.pop(grammar_cache.MANIFEST_URL_ENV, None)
+
+    def _run():
+        return subprocess.run(
+            [sys.executable, "-c", script, str(root)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+
+    intact = _run()
+    assert intact.stdout.startswith(f"OK {copied}"), intact.stdout + intact.stderr
+
+    with copied.open("r+b") as handle:
+        handle.seek(1024)
+        byte = handle.read(1)
+        handle.seek(1024)
+        handle.write(bytes([byte[0] ^ 0xFF]))
+    tampered = _run()
+    assert tampered.stdout.startswith("REFUSED"), tampered.stdout + tampered.stderr
