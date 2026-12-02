@@ -1,9 +1,8 @@
 # MCP Compatibility Evaluation
 
-MCPEVAL is the closing reducer for the v8 MCP modernization roadmap. This
-artifact turns the previously landed metadata, structured-result, task,
-transport, and auth changes into one current client-facing compatibility
-statement.
+MCPEVAL recorded these v8 observations on 2026-05-04. The
+[v14 WIRE qualification](../../specs/phase-plans-v14.md) covers the later
+dual-era STDIO surface.
 
 ## Scope
 
@@ -14,7 +13,7 @@ statement.
 - Secondary HTTP surface: FastAPI admin/debug only; not an MCP transport.
   FastAPI is the admin/debug HTTP surface for this repository.
 
-## Observed client evidence
+## Historical client evidence
 
 The phase-owned smoke `tests/smoke/test_mcpeval_sdk_surface.py` proves the
 official Python SDK can:
@@ -29,9 +28,9 @@ official Python SDK can:
 - create a task-backed `reindex`, poll `tasks/get`, inspect `tasks/list`, and
   retrieve the terminal `tasks/result` payload
 
-## Compatibility matrix
+## Historical compatibility matrix
 
-| Surface | Current posture | Evidence | Notes |
+| Surface | v8 posture | Evidence | Notes |
 |---|---|---|---|
 | Official Python MCP SDK over STDIO | Verified | `tests/smoke/test_mcpbase_stdio_smoke.py`, `tests/smoke/test_mcpeval_sdk_surface.py` | Phase-owned end-to-end evidence for initialize, tools/list, tools/call, and tasks |
 | Claude Code over STDIO | Documented, contract-aligned | `README.md`, `docs/GETTING_STARTED.md`, `docs/MCP_CONFIGURATION.md` | Inference from the same STDIO server contract and checked config examples; no separate vendor-harness smoke in MCPEVAL |

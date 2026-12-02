@@ -107,7 +107,17 @@ The client/transport compatibility reducer for the current MCP surface is
   negotiate 2025-11-25; Claude Code 2.1.x negotiates 2026-07-28. Both serve the
   same tools and results. Task-augmented `reindex` and `write_summaries` (the
   `tasks/*` methods) exist only on handshake-era revisions, because 2026-07-28
-  has no Tasks.
+  has no Tasks. The locked `mcp==2.3.0` and `mcp-types==2.3.0` map all four
+  handshake-era offers to the November 2025 methods model. Earlier Tasks
+  exposure is project compatibility. The development wire tests cover
+  initialize, list, ordinary call, task creation, get, list, result and cancel
+  on each offer with the same serialized keys in the exercised variants.
+  JSON text remains decodable by a reader that predates structured results.
+- The [WIRE proof driver](../plans/phase-plan-v14-WIRE.md) distinguishes
+  installed-wheel STDIO on a disposable local Git repository, development
+  serialization under the locked SDK, and SDK negotiation against a synthetic
+  peer. Windows and macOS wheel runs, named-client behavior, remote
+  transports, and alternate SDK pins are outside this qualification.
 
 ## Claim tiers
 

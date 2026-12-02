@@ -48,3 +48,22 @@ def test_audit_records_downstream_phase_deferrals_only():
 
     assert re.search(r"does not change:", text, re.IGNORECASE)
     assert "`structuredContent`" in text
+
+
+def test_v8_history_and_wire_evidence_scope():
+    evaluation = REPO / "docs/status/MCP_COMPATIBILITY_EVALUATION.md"
+    for historical in (AUDIT, evaluation):
+        text = historical.read_text(encoding="utf-8")
+        assert "2026-05-04" in text
+        assert "phase-plans-v14.md" in text
+    assert "Historical roadmap" in (REPO / "specs/phase-plans-v8.md").read_text(encoding="utf-8")
+    support = (REPO / "docs/SUPPORT_MATRIX.md").read_text(encoding="utf-8")
+    for boundary in (
+        "installed-wheel STDIO",
+        "development",
+        "synthetic",
+        "Windows and macOS",
+        "named-client behavior",
+        "alternate SDK pins",
+    ):
+        assert boundary in support

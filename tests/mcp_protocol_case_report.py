@@ -1,0 +1,68 @@
+"""Project pytest results to allowlisted protocol evidence."""
+
+from __future__ import annotations
+
+import os
+import uuid
+from pathlib import Path
+
+from scripts.protocol_receipts import TESTS, binding, load, publish
+
+
+def pytest_configure(config):
+    if os.getenv("MCP_PROTOCOL_RUN_MANIFEST"):
+        config.pluginmanager.register(CaseReport(), "wire-case-report")
+        terminal = config.pluginmanager.get_plugin("terminalreporter")
+        if terminal is not None:
+            config.pluginmanager.unregister(terminal)
+
+
+class CaseReport:
+    def __init__(self):
+        self.cases = {}
+        self.collected = set()
+        self.expected = {
+            node: (kind, case_id)
+            for kind, cases in TESTS.items()
+            for case_id, node in cases.items()
+        }
+
+    def pytest_deselected(self, items):
+        self.collected.update(item.nodeid for item in items)
+
+    def pytest_collection_finish(self, session):
+        self.collected.update(item.nodeid for item in session.items)
+        chosen = {item.nodeid for item in session.items}
+        for node in self.collected & self.expected.keys():
+            kind, case_id = self.expected[node]
+            self.cases[node] = {
+                "case_id": case_id,
+                "evidence_kind": kind,
+                "nodeid": node,
+                "selected": node in chosen,
+                "outcome": "missing",
+                "polarity": "negative_control" if kind == "checker_control" else "positive",
+            }
+
+    def pytest_runtest_logreport(self, report):
+        case = self.cases.get(report.nodeid)
+        if case is None:
+            return
+        if hasattr(report, "wasxfail"):
+            case["outcome"] = "xfail"
+        elif report.failed or report.skipped:
+            case["outcome"] = report.outcome
+        elif report.when == "call" and case["outcome"] == "missing":
+            case["outcome"] = "passed"
+
+    def pytest_sessionfinish(self, session, exitstatus):
+        root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
+        manifest = load(Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"]))
+        publish(
+            root / f"pytest-{uuid.uuid4().hex}.json",
+            {
+                "schema": "mcp_protocol_pytest.v1",
+                "binding": binding(manifest),
+                "cases": [self.cases[node] for node in sorted(self.cases)],
+            },
+        )

@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from importlib.metadata import version
+import json
 from typing import Any
 
 import anyio
@@ -283,6 +284,211 @@ MODERN_META = {
     "io.modelcontextprotocol/clientInfo": {"name": "claude-code", "version": "2.1.321"},
     "io.modelcontextprotocol/clientCapabilities": {},
 }
+
+
+@pytest.mark.asyncio
+async def test_discover_missing_caps():
+    meta = {
+        key: value for key, value in MODERN_META.items() if not key.endswith("/clientCapabilities")
+    }
+    async with _connected(None) as (wire, _):
+        reply = await wire.request("server/discover", {"_meta": meta})
+        assert reply["error"]["code"] == -32602
+
+
+@pytest.mark.asyncio
+async def test_discover_missing_version():
+    meta = {
+        key: value for key, value in MODERN_META.items() if not key.endswith("/protocolVersion")
+    }
+    async with _connected(None) as (wire, _):
+        reply = await wire.request("server/discover", {"_meta": meta})
+        assert reply["error"]["code"] == -32601
+
+
+@pytest.mark.asyncio
+async def test_modern_call_missing_metadata(monkeypatch):
+    calls = []
+
+    async def count(*args, **kwargs):
+        calls.append(1)
+        return _ok_result()
+
+    monkeypatch.setattr(stdio_runner, "call_tool", count)
+    async with _connected(None) as (wire, _):
+        await wire.result("server/discover", {"_meta": MODERN_META})
+        for omitted in ("protocolVersion", "clientCapabilities"):
+            meta = {
+                key: value for key, value in MODERN_META.items() if not key.endswith("/" + omitted)
+            }
+            reply = await wire.request(
+                "tools/call", {"name": "get_status", "arguments": {}, "_meta": meta}
+            )
+            assert reply["error"]["code"] == -32602
+        assert calls == []
+        await wire.result(
+            "tools/call", {"name": "get_status", "arguments": {}, "_meta": MODERN_META}
+        )
+        assert calls == [1]
+
+
+@pytest.mark.asyncio
+async def test_legacy_unknown_offer():
+    async with _connected("2099-01-01") as (_, init):
+        assert init["protocolVersion"] == "2025-11-25"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("era", HANDSHAKE_VERSIONS)
+async def test_legacy_inventory(monkeypatch, era):
+    from scripts.protocol_receipts import CATALOG
+
+    release = anyio.Event()
+    fixture = {}
+
+    async def call(name, arguments, *, session=None, task_request=None):
+        async def work(task):
+            await release.wait()
+            return _ok_result()
+
+        if task_request.is_task:
+            return await task_request.run_task(work)
+        return _ok_result()
+
+    monkeypatch.setattr(stdio_runner, "call_tool", call)
+    async with _connected(era) as (wire, init):
+        assert set(init) == {"protocolVersion", "capabilities", "serverInfo", "instructions"}
+        assert init["protocolVersion"] == era
+        assert set(init["serverInfo"]) == {"name", "version"}
+        assert set(init["capabilities"]) == {"experimental", "tools", "tasks"}
+        listed = await wire.result("tools/list", {})
+        assert set(listed) == {"tools"}
+        assert tuple(tool["name"] for tool in listed["tools"]) == CATALOG
+        optional = {"reindex", "write_summaries"}
+        for tool in listed["tools"]:
+            expected = {
+                "name",
+                "title",
+                "description",
+                "inputSchema",
+                "outputSchema",
+                "annotations",
+            }
+            if tool["name"] in optional:
+                expected.add("execution")
+                assert tool["execution"] == {"taskSupport": "optional"}
+            assert set(tool) == expected
+
+        ordinary = await wire.result("tools/call", {"name": "get_status", "arguments": {}})
+        assert set(ordinary) == {"content", "isError", "structuredContent"}
+        assert set(ordinary["content"][0]) == {"type", "text"}
+        assert (
+            json.loads(ordinary["content"][0]["text"]) == ordinary["structuredContent"] == fixture
+        )
+
+        created = await wire.result(
+            "tools/call",
+            {
+                "name": "reindex",
+                "arguments": {},
+                "task": {"ttl": 60000},
+            },
+        )
+        assert set(created) == {"task"}
+        task = created["task"]
+        task_keys = {"taskId", "status", "createdAt", "lastUpdatedAt", "ttl", "pollInterval"}
+        assert set(task) == task_keys
+        params = {"taskId": task["taskId"]}
+        assert set(await wire.result("tasks/get", params)) == task_keys
+        assert await wire.result("tasks/list", {}) == {"tasks": [task]}
+        assert set(await wire.result("tasks/cancel", params)) == task_keys | {"statusMessage"}
+        release.set()
+        result = await wire.result("tasks/result", params)
+        assert set(result) == set(ordinary) | {"_meta"}
+        assert result["_meta"] == {RELATED_TASK_METADATA_KEY: params}
+        assert json.loads(result["content"][0]["text"]) == fixture
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ("fallback_legacy_reply", "fallback_timeout", "retry_version_error")
+)
+async def test_client_discovery_selection(monkeypatch, case):
+    from mcp import ClientSession
+    from mcp.client import session as client_module
+    from mcp.client._probe import negotiate_auto
+
+    monkeypatch.setattr(client_module, "DISCOVER_TIMEOUT_SECONDS", 0.1)
+    async with create_client_server_memory_streams() as (client_streams, server_streams):
+        client_read, client_write = client_streams
+        peer_read, peer_write = server_streams
+
+        async def next_request():
+            with anyio.fail_after(2):
+                return (await peer_read.receive()).message
+
+        async def peer():
+            first = await next_request()
+            assert first.method == "server/discover"
+            if case != "fallback_timeout":
+                code = -32022 if case == "retry_version_error" else -32601
+                data = (
+                    {
+                        "requested": first.params["_meta"][
+                            "io.modelcontextprotocol/protocolVersion"
+                        ],
+                        "supported": ["2026-07-28"],
+                    }
+                    if code == -32022
+                    else None
+                )
+                await peer_write.send(
+                    SessionMessage(
+                        types.JSONRPCError(
+                            jsonrpc="2.0",
+                            id=first.id,
+                            error=types.ErrorData(code=code, message="controlled", data=data),
+                        )
+                    )
+                )
+            second = await next_request()
+            assert second.id != first.id
+            if case == "retry_version_error":
+                assert second.method == "server/discover"
+                assert second.params["_meta"] == first.params["_meta"]
+                result = {
+                    "supportedVersions": ["2026-07-28"],
+                    "capabilities": {},
+                    "resultType": "complete",
+                    "ttlMs": 0,
+                    "cacheScope": "private",
+                }
+            else:
+                assert second.method == "initialize"
+                result = {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "serverInfo": {"name": "controlled", "version": "0"},
+                }
+            await peer_write.send(
+                SessionMessage(
+                    types.JSONRPCResponse(
+                        jsonrpc="2.0",
+                        id=second.id,
+                        result=result,
+                    )
+                )
+            )
+            if case != "retry_version_error":
+                assert (await next_request()).method == "notifications/initialized"
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(peer)
+            async with ClientSession(client_read, client_write) as client:
+                await negotiate_auto(client)
+                assert client.protocol_version == (
+                    "2026-07-28" if case == "retry_version_error" else "2025-11-25"
+                )
 
 
 @pytest.mark.asyncio
