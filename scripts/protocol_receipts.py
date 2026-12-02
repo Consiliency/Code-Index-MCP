@@ -1685,6 +1685,23 @@ def pmcp_configuration_digest() -> str:
     })
 
 
+def verify_tools_output_schema(
+    schema: dict, payload: dict, *, malformed: tuple[dict, ...] = ({},),
+) -> None:
+    """Apply the same schema predicate to observed and malformed tool results."""
+    from jsonschema import Draft202012Validator
+
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(schema)
+    require(all(not validator.is_valid(value) for value in malformed), "tools_blanket_schema")
+    require(validator.is_valid(payload), "tools_output_schema")
+    alternatives = schema.get("oneOf", ())
+    require(
+        sum(Draft202012Validator(branch).is_valid(payload) for branch in alternatives) == 1,
+        "tools_schema_alternatives",
+    )
+
+
 def verify_pmcp_envelope(envelope: Any) -> None:
     keys(envelope, {"rpc_code", "tool_error", "protocol"}, "pmcp_envelope")
     require(
@@ -1867,6 +1884,7 @@ def verify_tools_run(manifest_path: Path, root: Path) -> None:
             "cold_state": "missing_index",
             "old_symbol_removed": True,
             "new_symbol_present": True,
+            "derived_rows_removed": True,
         }
         require(
             observation == {**accepted, "projection_sha256": projection_digest(accepted)},
