@@ -79,3 +79,23 @@ mkdir -m 700 "$RUNNER_TEMP/tools-export"
 cp "$MCP_PROTOCOL_WHEEL" "$MCP_PROTOCOL_EVIDENCE_ROOT/wire.json" "$RUNNER_TEMP/tools-export/"
 (cd "$RUNNER_TEMP/tools-export" && sha256sum -- *.whl wire.json > SHA256SUMS)
 printf '%s\n' 'TOOLS exact-baseline WIRE passed'
+
+stage=pmcp_install
+pmcp_wheel="$private/pmcp-3.0.3-py3-none-any.whl"
+export MCP_TOOLS_PMCP_WHEEL_SHA256=e02ddaf3ad34b97f19cb3c7faa6c337129aa4f03d74815911a9aa01d4d325925
+curl --fail --silent --show-error --location --max-time 45 https://files.pythonhosted.org/packages/05/fd/59b0a6d34162d4450d9548b012b9ec762b076d815273cfe6443f4b72547c/pmcp-3.0.3-py3-none-any.whl -o "$pmcp_wheel" > "$private/pmcp-setup.log" 2>&1
+test "$(sha256sum "$pmcp_wheel" | cut -d' ' -f1)" = "$MCP_TOOLS_PMCP_WHEEL_SHA256"
+uv venv --python "$BASE_PYTHON" "$private/pmcp" >> "$private/pmcp-setup.log" 2>&1
+uv pip install --python "$private/pmcp/bin/python" "$pmcp_wheel" 'mcp==2.3.0' 'mcp-types==2.3.0' >> "$private/pmcp-setup.log" 2>&1
+uv pip freeze --python "$private/pmcp/bin/python" | sed '/^pmcp[ =@]/d' > "$RUNNER_TEMP/tools-export/pmcp-dependencies.txt"
+export MCP_TOOLS_PMCP="$private/pmcp/bin/pmcp"
+export MCP_PROTOCOL_PHASE=TOOLS MCP_PROTOCOL_CHECKPOINT=before
+export MCP_PROTOCOL_EVIDENCE_ROOT="$private/pmcp-before"
+unset MCP_PROTOCOL_RUN_MANIFEST
+mkdir -m 700 "$MCP_PROTOCOL_EVIDENCE_ROOT"
+stage=pmcp_before
+cd "$GITHUB_WORKSPACE"
+timeout --signal=TERM --kill-after=30s 8m "$MCP_PROTOCOL_VERIFIER_PYTHON" -m pytest -o addopts= -o log_cli=false --no-cov --tb=no --show-capture=no -p no:xdist -p no:cacheprovider -q tests/smoke/test_mcp_pmcp_consumer.py > "$private/pmcp.log" 2>&1
+cp "$MCP_PROTOCOL_EVIDENCE_ROOT/pmcp-before.json" "$RUNNER_TEMP/tools-export/"
+(cd "$RUNNER_TEMP/tools-export" && sha256sum -- *.whl *.json pmcp-dependencies.txt > SHA256SUMS)
+printf '%s\n' 'TOOLS PMCP before observed'
