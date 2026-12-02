@@ -2,16 +2,29 @@
 
 from __future__ import annotations
 
+import asyncio
+import sqlite3
+import threading
+from contextlib import closing
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from mcp.types import TaskMetadata
 
+from mcp_server.cli import task_write_summaries
 from mcp_server.cli.task_write_summaries import run_write_summaries_task
-from mcp_server.indexing.summarization import SummaryGenerationResult
+from mcp_server.indexing.summarization import (
+    ComprehensiveChunkWriter,
+    FileBatchSummarizer,
+    SummaryGenerationResult,
+)
 from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
+from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
+from tests.test_issue_145_serve_during_rebuild import _seed_chunk
+from tests.test_mcptasks_reindex import _probe_writer_lock
 
 
 class _FakeTask:
@@ -29,6 +42,188 @@ class _FakeTask:
 
     async def update_status(self, message: str) -> None:
         self.status_messages.append(message)
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(35)
+@pytest.mark.parametrize(
+    "outcome", ["commit-during-drain", "rollback-during-drain", "identical-keys"]
+)
+async def test_real_summary_batch_fence_and_visibility(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    files = {name: f"def {name[:-3]}():\n    return 1\n" for name in ("a.py", "z.py")}
+    repo, repo_id = build_temp_repo(tmp_path, "summary-fence", seed_files=files)
+    provider_parked = threading.Event()
+    release_provider = threading.Event()
+    first_insert = threading.Event()
+    release_transaction = threading.Event()
+    instances: list[ComprehensiveChunkWriter] = []
+    real_persist = FileBatchSummarizer._persist_summary
+
+    async def provider(self, file_id, file_path, file_content, chunks, symbol_map):
+        if Path(file_path).name == "z.py":
+            assert {chunk["chunk_id"] for chunk in chunks} == {"target-1", "target-2"}
+            provider_parked.set()
+            assert await asyncio.to_thread(release_provider.wait, 10), "provider release timed out"
+        return [
+            SimpleNamespace(chunk_id=chunk["chunk_id"], summary=f"request:{chunk['chunk_id']}")
+            for chunk in chunks
+        ]
+
+    def pause_in_transaction(self, **fields):
+        if fields["chunk_hash"] == "target-2" and outcome == "rollback-during-drain":
+            raise RuntimeError("fixture transaction failure")
+        stored = real_persist(self, **fields)
+        if fields["chunk_hash"] == "target-1":
+            first_insert.set()
+            assert release_transaction.wait(10), "transaction release timed out"
+        return stored
+
+    def make_writer(**kwargs) -> ComprehensiveChunkWriter:
+        writer = ComprehensiveChunkWriter(**kwargs)
+        instances.append(writer)
+        return writer
+
+    monkeypatch.setattr(task_write_summaries, "ComprehensiveChunkWriter", make_writer)
+    monkeypatch.setattr(
+        task_write_summaries.Settings,
+        "from_environment",
+        lambda: SimpleNamespace(
+            get_semantic_default_profile=lambda: "fixture-profile",
+            get_profile_summarization_config=lambda _: {},
+        ),
+    )
+    monkeypatch.setattr(ComprehensiveChunkWriter, "can_summarize", lambda self: True)
+    monkeypatch.setattr(FileBatchSummarizer, "_get_model_name", lambda self, **kw: "fixture-model")
+    monkeypatch.setattr(FileBatchSummarizer, "_call_batch_api", provider)
+    monkeypatch.setattr(FileBatchSummarizer, "_persist_summary", pause_in_transaction)
+
+    with boot_test_server(tmp_path, [repo]) as server:
+        entry = server.registry.get(repo_id)
+        published = Path(entry.index_path)
+        store = server.store_registry.get(repo_id)
+        file_id, _ = _seed_chunk(published, "a.py", "earlier")
+        target_file_id, _ = _seed_chunk(published, "z.py", "target-1")
+        _seed_chunk(published, "z.py", "target-2")
+        store.store_chunk_summary(
+            "preexisting",
+            file_id,
+            1,
+            2,
+            "fixture:prior",
+            "fixture-model",
+            profile_id="prior-profile",
+            prompt_fingerprint="prior-prompt",
+        )
+        fence = server.repo_resolver.generation_write_fence(repo_id, entry, repo)
+        registry = MCPTaskRegistry()
+        task_state = await registry.create_task(TaskMetadata())
+        task = _FakeTask(task_state.task_id)
+
+        def read_rows() -> dict[str, tuple]:
+            with closing(sqlite3.connect(published.as_uri() + "?mode=ro", uri=True)) as connection:
+                return {
+                    chunk: (text, profile, prompt)
+                    for chunk, text, profile, prompt in connection.execute(
+                        "SELECT chunk_hash, summary_text, profile_id, prompt_fingerprint "
+                        "FROM chunk_summaries"
+                    )
+                }
+
+        def execute():
+            # The real SQLite batch is synchronous. Keep the observer's loop
+            # free to control it without replacing the fence or transaction.
+            return asyncio.run(
+                run_write_summaries_task(
+                    task=task,
+                    registry=registry,
+                    active_store=store,
+                    current_session=None,
+                    client_name=None,
+                    limit_arg=4,
+                    model_used="fixture-model",
+                    write_fence=fence,
+                )
+            )
+
+        def fill_identical_keys(prompt: str) -> None:
+            with fence() as allowed:
+                assert allowed
+                for chunk in ("target-1", "target-2"):
+                    store.store_chunk_summary(
+                        chunk,
+                        target_file_id,
+                        1,
+                        2,
+                        f"competitor:{chunk}",
+                        "other-model",
+                        is_authoritative=True,
+                        profile_id="fixture-profile",
+                        prompt_fingerprint=prompt,
+                    )
+
+        job = asyncio.create_task(asyncio.to_thread(execute))
+        try:
+            assert await asyncio.to_thread(provider_parked.wait, 7), "provider did not park"
+            before = await asyncio.to_thread(read_rows)
+            assert set(before) == {"preexisting", "earlier"}
+            assert before["preexisting"] == ("fixture:prior", "prior-profile", "prior-prompt")
+            assert before["earlier"][:2] == ("request:earlier", "fixture-profile")
+            assert before["earlier"][2]
+            assert await asyncio.to_thread(_probe_writer_lock, repo) == "acquired"
+            if outcome == "identical-keys":
+                await asyncio.to_thread(fill_identical_keys, before["earlier"][2])
+                competitor_rows = await asyncio.to_thread(read_rows)
+                assert competitor_rows == {
+                    **before,
+                    **{
+                        chunk: (f"competitor:{chunk}", "fixture-profile", before["earlier"][2])
+                        for chunk in ("target-1", "target-2")
+                    },
+                }
+                task.request_cancellation()
+            release_provider.set()
+            if outcome != "identical-keys":
+                assert await asyncio.to_thread(
+                    first_insert.wait, 7
+                ), "transaction did not reach insert"
+                assert await asyncio.to_thread(_probe_writer_lock, repo) == "busy"
+                task.request_cancellation()
+                assert (
+                    await asyncio.to_thread(read_rows) == before
+                ), "part of the target batch leaked"
+        finally:
+            release_provider.set()
+            release_transaction.set()
+            try:
+                result = await asyncio.wait_for(asyncio.shield(job), 8)
+            finally:
+                for writer in instances:
+                    if writer._sqlite_store is not None:
+                        writer._sqlite_store.close()
+
+        after = await asyncio.to_thread(read_rows)
+        assert await asyncio.to_thread(_probe_writer_lock, repo) == "acquired"
+        if outcome == "identical-keys":
+            assert not first_insert.is_set()
+            assert after == competitor_rows
+            assert (
+                result.structured_content["chunks_summarized"] == 1
+            ), "count included competitor rows"
+        elif outcome == "rollback-during-drain":
+            assert after == before
+            assert result.structured_content["chunks_summarized"] == 1
+        else:
+            assert after == {
+                **before,
+                **{
+                    chunk: (f"request:{chunk}", "fixture-profile", before["earlier"][2])
+                    for chunk in ("target-1", "target-2")
+                },
+            }
+            assert result.structured_content["chunks_summarized"] == 3
+        assert result.structured_content["cancelled"] is True
 
 
 @pytest.mark.asyncio

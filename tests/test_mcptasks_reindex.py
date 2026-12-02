@@ -3,6 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import sqlite3
+import subprocess
+import sys
+import threading
+from contextlib import closing
+from contextvars import ContextVar
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -10,8 +17,14 @@ from unittest.mock import MagicMock
 import pytest
 from mcp.types import TaskMetadata
 
+from mcp_server.cli import task_reindex
 from mcp_server.cli.task_reindex import _record_reindexed_files, run_reindex_task
+from mcp_server.cli.task_runtime import TaskContext
+from mcp_server.health.repository_readiness import ReadinessClassifier
+from mcp_server.indexing.lock_registry import lock_registry
 from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
+from mcp_server.storage.repository_registry import RepositoryRegistry
+from tests.fixtures.multi_repo import boot_test_server, build_temp_repo, git, git_head
 
 
 class _FakeTask:
@@ -25,6 +38,287 @@ class _FakeTask:
 
     def request_cancellation(self) -> None:
         self._cancelled = True
+
+
+def _checkpoint_snapshot(repo: Path) -> tuple[bytes | None, bytes | None]:
+    def read(name: str) -> bytes | None:
+        try:
+            return (repo / name).read_bytes()
+        except FileNotFoundError:
+            return None
+
+    return read(".reindex-state"), read(".reindex-state.tmp")
+
+
+def _assert_progress(snapshot: tuple[bytes | None, bytes | None], scope: str) -> None:
+    saved, temporary = snapshot
+    assert saved is not None, f"{scope} never saved progress"
+    state = json.loads(saved)
+    paths = {f"{scope}/marker.py", f"{scope}/tail.py"}
+    assert state["last_completed_path"] in paths
+    assert set(state["remaining_paths"]) == paths - {state["last_completed_path"]}
+    assert temporary is None, "atomic progress save left a temporary checkpoint"
+
+
+def _probe_writer_lock(repo: Path) -> str:
+    probe = """
+import sys
+from pathlib import Path
+from mcp_server.indexing.lock_registry import IndexingLockRegistry
+try:
+    with IndexingLockRegistry().acquire("observer", repo_path=Path(sys.argv[1]), timeout=0):
+        print("acquired")
+except TimeoutError:
+    print("busy")
+"""
+    child = subprocess.run(
+        [sys.executable, "-c", probe, str(repo)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    return child.stdout.strip()
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(40)
+@pytest.mark.parametrize("cancel_owner", [True, False], ids=["waiting-writer", "late-finalizer"])
+async def test_checkpoint_ownership_across_real_reindex_writers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel_owner: bool
+) -> None:
+    repo, repo_id = build_temp_repo(tmp_path, "checkpoint-repo")
+    registry_file = tmp_path / "registry.json"
+    loop = asyncio.get_running_loop()
+    progress = {scope: asyncio.Event() for scope in ("first", "second")}
+    release = {scope: threading.Event() for scope in progress}
+    first_published = asyncio.Event()
+    release_finalizer = asyncio.Event()
+    contender_blocked = asyncio.Event()
+    release_contender = threading.Event()
+    jobs: list[asyncio.Task] = []
+    scope_id = ContextVar("checkpoint_writer_scope", default="")
+    events: list[tuple[str, str]] = []
+
+    def observe_generation() -> tuple:
+        entry = RepositoryRegistry(registry_file).get(repo_id)
+        assert entry is not None
+        readiness = ReadinessClassifier.classify_registered(entry)
+        with closing(
+            sqlite3.connect(Path(entry.index_path).as_uri() + "?mode=ro", uri=True)
+        ) as connection:
+            markers = {
+                row[0]
+                for row in connection.execute(
+                    "SELECT relative_path FROM files WHERE relative_path LIKE '%/marker.py'"
+                )
+            }
+        return entry.index_generation, readiness.state.value, entry.staleness_reason, markers
+
+    with boot_test_server(tmp_path, [repo]) as server:
+        for scope in progress:
+            (repo / scope).mkdir()
+            for name in ("marker", "tail"):
+                (repo / scope / f"{name}.py").write_text(f"{scope}_{name} = 1\n")
+        # Admit the fixture's deliberately incomplete G0 for this commit.
+        # The production stage reads the committed snapshot, not untracked files.
+        git(repo, "add", "first", "second")
+        git(repo, "commit", "-m", "Add scoped writer fixtures")
+        server.registry.update_git_state(repo_id)
+        server.registry.update_indexed_commit(repo_id, git_head(repo), branch="main")
+        initial_generation, readiness, _, markers = await asyncio.to_thread(observe_generation)
+        assert readiness == "ready"
+        assert not markers
+
+        index_directory = server.dispatcher.index_directory
+
+        def pause_after_progress(ctx, target_path, *, progress_callback, **kwargs):
+            assert ctx.staging, "writer did not enter the real staged mutation"
+            scope = target_path.name
+            paused = False
+
+            def observe(update: dict) -> None:
+                nonlocal paused
+                if last_path := update.get("last_progress_path"):
+                    # Keep progress expressed in the registered checkout's path
+                    # space when the dispatcher walks the staged source tree.
+                    update = {
+                        **update,
+                        "last_progress_path": str(repo / scope / Path(last_path).name),
+                    }
+                progress_callback(update)
+                if update["stage"] == "cancelled":
+                    events.append((scope, "cancelled-stage"))
+                if update.get("last_progress_path") and not paused:
+                    paused = True
+                    loop.call_soon_threadsafe(progress[scope].set)
+                    assert release[scope].wait(12), f"{scope} progress barrier timed out"
+
+            return index_directory(ctx, target_path, progress_callback=observe, **kwargs)
+
+        monkeypatch.setattr(server.dispatcher, "index_directory", pause_after_progress)
+        save_checkpoint = task_reindex.save
+        clear_checkpoint = task_reindex.clear_checkpoint
+
+        def observed_save(*args, **kwargs) -> None:
+            save_checkpoint(*args, **kwargs)
+            events.append((scope_id.get(), "save"))
+
+        def observed_clear(*args, **kwargs) -> None:
+            clear_checkpoint(*args, **kwargs)
+            events.append((scope_id.get(), "clear"))
+
+        monkeypatch.setattr(task_reindex, "save", observed_save)
+        monkeypatch.setattr(task_reindex, "clear_checkpoint", observed_clear)
+        # A real nonblocking attempt distinguishes contention from merely
+        # entering the acquire wrapper.
+        with lock_registry.acquire(repo_id, repo_path=repo):
+            canonical = lock_registry._locks[str(repo.resolve())]
+
+        class ObservedLock:
+            def acquire(self, *, timeout: float) -> bool:
+                acquired = canonical.acquire(blocking=False)
+                if not acquired:
+                    assert cancel_owner and scope_id.get() == "second"
+                    loop.call_soon_threadsafe(contender_blocked.set)
+                    assert release_contender.wait(12), "contender release timed out"
+                    acquired = canonical.acquire(timeout=timeout)
+                if acquired:
+                    events.append((scope_id.get(), "lock"))
+                return acquired
+
+            def release(self) -> None:
+                canonical.release()
+
+        monkeypatch.setitem(lock_registry._locks, str(repo.resolve()), ObservedLock())
+
+        tasks = MCPTaskRegistry()
+
+        async def start(scope: str) -> TaskContext:
+            target = repo / scope
+            ctx = await asyncio.to_thread(server.repo_resolver.resolve_ready, target)
+            assert ctx is not None, f"{scope} could not resolve a ready generation"
+            task = TaskContext(await tasks.create_task(TaskMetadata(), scope), tasks)
+
+            async def run():
+                # Delay the async continuation at the real thread-return seam,
+                # after the first staged mutation has released the writer lock.
+                token = scope_id.set(scope)
+                try:
+                    return await run_reindex_task(
+                        task=task,
+                        registry=tasks,
+                        dispatcher=server.dispatcher,
+                        ctx=ctx,
+                        active_store=ctx.sqlite_store,
+                        target_path=target,
+                        requested_path=scope,
+                        repo_resolver=server.repo_resolver,
+                    )
+                finally:
+                    scope_id.reset(token)
+
+            jobs.append(asyncio.create_task(run(), name=scope))
+            return task
+
+        async def wait_for_writer(event: asyncio.Event, job: asyncio.Task) -> None:
+            witness = asyncio.create_task(event.wait())
+            try:
+                done, _ = await asyncio.wait(
+                    {witness, job}, timeout=8, return_when=asyncio.FIRST_COMPLETED
+                )
+                if job in done:
+                    job.result()
+                    pytest.fail(f"{job.get_name()} returned before its barrier")
+                assert witness in done, f"{job.get_name()} barrier timed out"
+            finally:
+                witness.cancel()
+                await asyncio.gather(witness, return_exceptions=True)
+
+        real_run_sync = task_reindex.anyio.to_thread.run_sync
+
+        async def hold_first_continuation(func, *args, **kwargs):
+            result = await real_run_sync(func, *args, **kwargs)
+            if (
+                func is task_reindex.run_repository_mutation
+                and asyncio.current_task().get_name() == "first"
+            ):
+                first_published.set()
+                await asyncio.wait_for(release_finalizer.wait(), 12)
+            return result
+
+        if not cancel_owner:
+            monkeypatch.setattr(task_reindex.anyio.to_thread, "run_sync", hold_first_continuation)
+
+        try:
+            first = await start("first")
+            await wait_for_writer(progress["first"], jobs[0])
+            assert await asyncio.to_thread(_probe_writer_lock, repo) == "busy"
+            first_checkpoint = await asyncio.to_thread(_checkpoint_snapshot, repo)
+            _assert_progress(first_checkpoint, "first")
+            if cancel_owner:
+                await start("second")
+                await wait_for_writer(contender_blocked, jobs[1])
+                held_checkpoint = await asyncio.to_thread(_checkpoint_snapshot, repo)
+                await tasks.request_cancellation(first.task_id)
+                first.request_cancellation()
+                release["first"].set()
+                first_result = await asyncio.wait_for(jobs[0], 8)
+                assert first_result.structured_content["cancelled"] is True
+                assert first_result.structured_content["mutation_performed"] is False
+                generation, state, reason, markers = await asyncio.to_thread(observe_generation)
+                assert generation == initial_generation
+                assert "first/marker.py" not in markers
+                assert ("first", "cancelled-stage") in events
+                release_contender.set()
+                release["second"].set()
+                (second_result,) = await asyncio.gather(jobs[1], return_exceptions=True)
+                if state == "ready":
+                    assert second_result.structured_content["mutation_performed"] is True
+                    _, _, _, markers = await asyncio.to_thread(observe_generation)
+                    assert markers == {"second/marker.py"}
+                elif isinstance(second_result, ExceptionGroup):
+                    assert len(second_result.exceptions) == 1
+                    assert isinstance(second_result.exceptions[0], RuntimeError)
+                    assert str(second_result.exceptions[0]) in {
+                        "Repository became unavailable before mutation",
+                        "Repository generation changed before mutation",
+                    }
+                    assert reason == "partial_index_failure"
+                    assert not progress["second"].is_set()
+                else:
+                    assert second_result.is_error and not progress["second"].is_set()
+                assert await asyncio.to_thread(_probe_writer_lock, repo) == "acquired"
+                assert (
+                    held_checkpoint == first_checkpoint
+                ), "waiting writer changed checkpoint files"
+            else:
+                release["first"].set()
+                await wait_for_writer(first_published, jobs[0])
+                g1, state, _, markers = await asyncio.to_thread(observe_generation)
+                assert g1 != initial_generation and state == "ready"
+                assert markers == {"first/marker.py"}
+                await start("second")
+                await wait_for_writer(progress["second"], jobs[1])
+                before = await asyncio.to_thread(_checkpoint_snapshot, repo)
+                _assert_progress(before, "second")
+                release_finalizer.set()
+                assert (await asyncio.wait_for(jobs[0], 8)).structured_content["mutation_performed"]
+                after = await asyncio.to_thread(_checkpoint_snapshot, repo)
+                release["second"].set()
+                assert (await asyncio.wait_for(jobs[1], 8)).structured_content["mutation_performed"]
+                g2, state, _, markers = await asyncio.to_thread(observe_generation)
+                assert g2 != g1 and state == "ready"
+                assert markers == {"first/marker.py", "second/marker.py"}
+                assert await asyncio.to_thread(_probe_writer_lock, repo) == "acquired"
+                assert after == before, "first finalizer changed second writer's checkpoint files"
+                assert events.index(("first", "clear")) < events.index(("second", "lock"))
+        finally:
+            release_contender.set()
+            for gate in release.values():
+                gate.set()
+            release_finalizer.set()
+            await asyncio.gather(*jobs, return_exceptions=True)
 
 
 class _FakeDispatcher:
