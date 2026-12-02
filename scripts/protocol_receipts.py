@@ -1010,8 +1010,13 @@ def valid_outcome_context(context: OutcomeContext) -> bool:
     return (
         type(context.frame) is int
         and context.frame > 0
-        and isinstance(context.fixture_variant, str)
-        and bool(context.fixture_variant.strip())
+        and all(
+            isinstance(value, str) and value.strip()
+            for value in (
+                context.run, context.case, context.request, context.checkpoint,
+                context.protocol, context.fixture_variant,
+            )
+        )
     )
 
 
@@ -1081,6 +1086,7 @@ def verify_outcome_links(
             continue
         require(
             comparison is not None
+            and valid_outcome_context(comparison)
             and comparison.checkpoint == comparison_roles[role]
             and comparison.run not in runs
             and comparison.protocol == context.protocol

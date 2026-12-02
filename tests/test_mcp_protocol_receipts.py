@@ -191,9 +191,9 @@ def _check_applicability():
         else:
             with pytest.raises(receipts.ReceiptError, match="^outcome_tools_sync$"):
                 receipts.verify_outcome_links(*args, tools_sync_context=sync_witness.context)
-    for blank in ("", " \t"):
-        task_context = replace(context, fixture_variant=blank)
-        sync_context = replace(sync.context, fixture_variant=blank)
+    for missing in ({"fixture_variant": ""}, {"fixture_variant": " \t"}, {"protocol": ""}, {"protocol": " \t"}):
+        task_context = replace(context, **missing)
+        sync_context = replace(sync.context, **missing)
         paired_ledger = {
             **ledger,
             "wire/1": replace(packaged, context=task_context),
@@ -326,6 +326,14 @@ def _check_tools_checkpoints():
             *branch, "EC-TOOLS-3", envelope, paired, ledger, candidate,
             tools_baseline_context=baseline,
         )
+        for blank_run in ("", " \t"):
+            missing_run = replace(baseline, run=blank_run)
+            with pytest.raises(receipts.ReceiptError, match="^outcome_pmcp_context$"):
+                receipts.verify_outcome_links(
+                    *branch, "EC-TOOLS-3", envelope, paired,
+                    {**ledger, "pmcp/before": replace(before, context=missing_run)},
+                    candidate, tools_baseline_context=missing_run,
+                )
         for incomplete in (installed, after, {**installed, "pmcp_consumer": "pmcp/before"}):
             with pytest.raises(receipts.ReceiptError, match="^outcome_evidence_kinds$"):
                 receipts.verify_outcome_links(
