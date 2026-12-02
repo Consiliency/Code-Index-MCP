@@ -376,6 +376,9 @@ async def inspect_gateway(
     for folder in ("locks", "project") if task_fixture else ("home", "locks", "project"):
         (root / folder).mkdir(mode=0o700)
     config = root / "project" / ".mcp.json"
+    gateway_log = config.parent / ".pmcp" / "logs" / "gateway.log"
+    gateway_log.parent.mkdir(mode=0o700, parents=True)
+    gateway_log.symlink_to(os.devnull)
     policy = root / "policy.json"
     trace = root / "trace.jsonl"
     trace.touch(mode=0o600, exist_ok=False)

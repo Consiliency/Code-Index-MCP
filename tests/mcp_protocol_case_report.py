@@ -6,6 +6,7 @@ import os
 import logging
 import uuid
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,8 @@ from scripts import protocol_receipts
 
 from scripts.protocol_receipts import (
     TESTS,
+    MEASURE_CASES,
+    MEASURE_SELECTORS,
     PYTEST_INVOCATIONS,
     PYTEST_OPTIONS,
     ReceiptError,
@@ -65,11 +68,13 @@ def pytest_configure(config):
         return
     if os.getenv("MCP_PROTOCOL_RUN_MANIFEST"):
         name = os.getenv("MCP_PROTOCOL_PYTEST_INVOCATION")
-        if name in PYTEST_INVOCATIONS and config.invocation_params.args == (
+        if name in (PYTEST_INVOCATIONS | MEASURE_SELECTORS) and config.invocation_params.args == (
             PYTEST_OPTIONS + invocation_selectors(name)
         ) and (config.inipath != verifier / "pytest.ini" or config.rootpath != verifier):
             raise ReceiptError("pytest_config_origin")
-        config.pluginmanager.register(CaseReport(), "wire-case-report")
+        manifest = load(Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"]))
+        report = MeasureReport() if manifest["phase"] == "MEASURE" else CaseReport()
+        config.pluginmanager.register(report, "protocol-case-report")
         terminal = config.pluginmanager.get_plugin("terminalreporter")
         if terminal is not None:
             config.pluginmanager.unregister(terminal)
@@ -180,5 +185,66 @@ class CaseReport:
                 "selectors": list(invocation_selectors(name)) if valid else [],
                 "exit_status": int(exitstatus),
                 "cases": [self.cases[node] for node in sorted(self.cases)],
+            },
+        )
+
+
+class MeasureReport:
+    def __init__(self):
+        self.observations = {}
+        self.name = os.environ["MCP_PROTOCOL_PYTEST_INVOCATION"]
+        self.control_cases = {}
+
+    def pytest_collection_finish(self, session):
+        if self.name not in protocol_receipts.MEASURE_CONTROL_GROUPS:
+            return
+        expected = protocol_receipts.measure_control_nodes(self.name)
+        self.control_cases = {item.nodeid: {} for item in session.items if item.nodeid in expected}
+
+    def pytest_runtest_logreport(self, report):
+        if report.nodeid in self.control_cases:
+            outcomes = self.control_cases[report.nodeid]
+            outcome = "xfail" if hasattr(report, "wasxfail") else report.outcome
+            outcomes[report.when] = outcome if report.when not in outcomes else "duplicate"
+        if report.nodeid not in MEASURE_CASES:
+            return
+        if report.failed or report.skipped or hasattr(report, "wasxfail"):
+            self.observations[report.nodeid] = None
+        elif report.when == "call" and report.nodeid not in self.observations:
+            value = dict(report.user_properties).get("measure_observation")
+            try:
+                protocol_receipts.verify_measure_case(report.nodeid, value)
+            except (ReceiptError, KeyError, TypeError):
+                value = None
+            self.observations[report.nodeid] = value
+
+    def pytest_sessionfinish(self, session, exitstatus):
+        name = self.name
+        if session.config.invocation_params.args != PYTEST_OPTIONS + invocation_selectors(name):
+            raise ReceiptError("measure_selectors")
+        root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
+        manifest = load(Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"]))
+        if name in protocol_receipts.MEASURE_CONTROL_GROUPS:
+            publish(
+                root / f"pytest-{name}.json",
+                {
+                    "schema": "mcp_protocol_measure_controls.v1",
+                    "binding": binding(manifest),
+                    "invocation": name,
+                    "cases": self.control_cases,
+                    "exit_status": int(exitstatus),
+                },
+            )
+            return
+        original = os.environ["MCP_PROTOCOL_MEASURE_MODE"] == "original"
+        publish(
+            root / ("july-storage.json" if original else "pytest-measure-storage.json"),
+            {
+                "schema": "mcp_protocol_july_storage.v2",
+                "binding": binding(manifest),
+                "cases": self.observations,
+                "exit_status": int(exitstatus),
+                "invocation": "original" if original else "replay",
+                "captured_ns": time.time_ns(),
             },
         )
