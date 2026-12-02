@@ -412,9 +412,12 @@ async def test_emitting_real_writer_silences_cancelled_request(repository, monke
 @pytest.mark.parametrize("arm", ["suppressed", "emitting"])
 def test_installed_adapter_mechanics(tmp_path, arm: str) -> None:
     """Exercise a real installed writer with an offline fixture driver."""
-    python = os.environ.get("MEASURE_MECHANICS_PYTHON")
-    if not python and (install := os.environ.get("MCP_PROTOCOL_INSTALL_ROOT")):
-        python = os.path.join(install, "venv", "bin", "python")
+    install = os.environ.get("MCP_PROTOCOL_INSTALL_ROOT")
+    python = (
+        os.path.join(install, "venv", "bin", "python")
+        if install
+        else os.environ.get("MEASURE_MECHANICS_PYTHON")
+    )
     if not python:
         pytest.skip("requires installed measurement mechanics interpreter")
     tmp_path.chmod(0o700)

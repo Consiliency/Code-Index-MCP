@@ -34,6 +34,7 @@ from scripts.protocol_receipts import (
     MEASURE_INJECTIONS,
     ReceiptError,
     projection_digest,
+    require,
     verify_measure_case,
 )
 from tests.test_git_index_manager import _get_head_commit, _make_git_repo
@@ -432,13 +433,13 @@ async def _exercise(repository, monkeypatch, timing: str, cancelled: bool, scope
                     "method": "notifications/cancelled",
                     "params": {"requestId": 10},
                 },
-                "related outbound notification",
+                "measure_related_notification",
             ),
-            (wire.responses(11)[0], "outbound response multiplicity"),
+            (wire.responses(11)[0], "measure_response_multiplicity"),
         ):
             wire.frames.append(("out", frame))
             try:
-                with pytest.raises(AssertionError, match=failure):
+                with pytest.raises(ReceiptError, match=failure):
                     _wire_observation(wire, 10, token, cancelled, unrelated)
             finally:
                 wire.frames.pop()
@@ -484,15 +485,16 @@ def _wire_observation(
             continue
         if "method" in frame:
             params = frame.get("params", {})
-            assert (
-                params.get("requestId") != target and params.get("progressToken") != token
-            ), "related outbound notification"
-            pytest.fail("unexpected outbound method")
+            require(
+                params.get("requestId") != target and params.get("progressToken") != token,
+                "measure_related_notification",
+            )
+            raise ReceiptError("measure_unexpected_outbound_method")
         request = frame.get("id")
         assert type(request) is int and request in counts, "unexpected outbound response"
         assert frame.get("jsonrpc") == "2.0" and "result" in frame and "error" not in frame
         counts[request] += 1
-    assert counts == expected, "outbound response multiplicity"
+    require(counts == expected, "measure_response_multiplicity")
     return {
         "request_id": target,
         "active_cancel": cancelled,

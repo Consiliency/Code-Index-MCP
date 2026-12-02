@@ -491,22 +491,31 @@ def observe_arm(home: Path, manifest: dict, auth: dict, label: str, arm: str) ->
     }
 
 
+def feasibility_blocker(run: dict) -> str | None:
+    if not run["july_discovery"] or not run["july_status"]:
+        return "legacy_only" if run["legacy"] else "july_status_unavailable"
+    native = run["native"]
+    if (
+        run["work"] is not None
+        or native["outcome"] != "completed"
+        or native["visible"] == "unobserved"
+        or native["deadline_mode"] != "normal"
+        or not all(
+            native[key] for key in ("default_timeout_ms", "effective_timeout_ms", "elapsed_ms")
+        )
+    ):
+        return "native_observer_unavailable"
+    return None
+
+
 def collect_native(root: Path, manifest: dict, auth: dict) -> dict:
     runs: dict[str, dict] = {}
     disposition, reason = "open", "native_run_interrupted"
     try:
         cheap = runs["feasibility"] = run_arm(root, manifest, auth, "feasibility", "suppressed")
-        if not cheap["july_discovery"] or not cheap["july_status"]:
-            reason = "legacy_only" if cheap["legacy"] else "july_status_unavailable"
-        elif (
-            cheap["work"] is not None
-            or cheap["native"]["outcome"] != "completed"
-            or not cheap["native"]["default_timeout_ms"]
-            or not cheap["native"]["effective_timeout_ms"]
-            or not cheap["native"]["elapsed_ms"]
-            or cheap["native"]["deadline_mode"] != "normal"
-        ):
-            reason = "native_observer_unavailable"
+        blocker = feasibility_blocker(cheap)
+        if blocker is not None:
+            reason = blocker
         else:
             baseline = runs["baseline"] = run_arm(root, manifest, auth, "baseline", "suppressed")
             probe = None

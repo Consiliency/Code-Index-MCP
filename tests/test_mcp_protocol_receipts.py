@@ -244,6 +244,54 @@ def test_measure_native_original(tmp_path, monkeypatch) -> None:
         with pytest.raises(receipts.ReceiptError, match=error):
             receipts.read_client_original(tmp_path, manifest)
 
+    fixture = "e" * 64
+    monkeypatch.setattr(collector, "fixture_identity", lambda _: (fixture, "f" * 64))
+    cheap = {
+        "arm": "suppressed",
+        "fixture": fixture,
+        "july_discovery": True,
+        "july_status": True,
+        "legacy": False,
+        "work": None,
+        "client_projection": collector.CLIENT_PROJECTION,
+        "native": {
+            "schema": "mcp_measure_native_observer.v1",
+            "version": value["version"],
+            "call_ordinal": 1,
+            "default_timeout_ms": 1000,
+            "effective_timeout_ms": 1000,
+            "deadline_mode": "normal",
+            "elapsed_ms": 100,
+            "outcome": "completed",
+            "visible": "unobserved",
+            "reset": "unobserved",
+            "token_path": "unobserved",
+            "client_usd": 0,
+        },
+    }
+    unavailable = {
+        **value,
+        "runs": {"feasibility": cheap},
+        "reason": "native_observer_unavailable",
+        "next_condition": collector.MISSING["native_observer_unavailable"],
+    }
+    path.unlink()
+    receipts.publish(path, unavailable)
+    assert (
+        receipts.read_client_original(tmp_path, manifest)["reason"] == "native_observer_unavailable"
+    )
+    path.unlink()
+    receipts.publish(
+        path,
+        {
+            **unavailable,
+            "evidence_kind": "named_client_instrumented_backend",
+            "runs": {"feasibility": cheap, "baseline": cheap},
+        },
+    )
+    with pytest.raises(receipts.ReceiptError, match="measure_native_feasibility"):
+        receipts.read_client_original(tmp_path, manifest)
+
     path.unlink()
     legacy = {
         key: value[key]

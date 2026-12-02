@@ -1091,21 +1091,10 @@ def verify_native_client(root: Path, manifest: dict, value: dict, storage: dict)
 
     expected = ("open", "native_run_interrupted")
     if "feasibility" in runs:
-        cheap = runs["feasibility"]
-        native = cheap["native"]
-        if not cheap["july_status"]:
-            expected = ("open", "legacy_only" if cheap["legacy"] else "july_status_unavailable")
-        elif (
-            cheap["work"] is not None
-            or native["outcome"] != "completed"
-            or native["deadline_mode"] != "normal"
-            or not all(
-                native[key] for key in ("default_timeout_ms", "effective_timeout_ms", "elapsed_ms")
-            )
-        ):
-            expected = ("open", "native_observer_unavailable")
-        if expected[1] != "native_run_interrupted":
+        blocker = collector.feasibility_blocker(runs["feasibility"])
+        if blocker is not None:
             require(len(runs) == 1, "measure_native_feasibility")
+            expected = ("open", blocker)
     if "baseline" in runs:
         baseline, probe = runs["baseline"], runs.get("probe")
         if probe is not None:
