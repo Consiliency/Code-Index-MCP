@@ -1191,6 +1191,12 @@ async def test_source_catalog_and_sanitization(monkeypatch, era):
             contradictory_field = "details" if code == "semantic_not_ready" else "remediation"
             for malformed in (
                 {**payload, "results": [{"file": "fixture.py"}]},
+                {
+                    "error": "Missing parameter",
+                    "details": "'query' parameter is required",
+                    "code": code,
+                    "results": [{"file": "fixture.py"}],
+                },
                 {**payload, "semantic_fallback_status": alternate_status},
                 {**payload, contradictory_field: "fixture"},
                 {"results": [], "code": code},

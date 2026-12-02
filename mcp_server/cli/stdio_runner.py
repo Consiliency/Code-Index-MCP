@@ -153,7 +153,7 @@ _MISSING_PARAMETER_SCHEMA: dict[str, Any] = {
         "details": {"type": "string"},
     },
     "required": ["error", "details"],
-    "additionalProperties": True,
+    "additionalProperties": False,
 }
 _INDEX_UNAVAILABLE_SCHEMA: dict[str, Any] = {
     "type": "object",
