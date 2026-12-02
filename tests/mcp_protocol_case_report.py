@@ -50,7 +50,8 @@ def pytest_configure(config):
             PYTEST_OPTIONS + invocation_selectors(name)
         ) and (config.inipath != verifier / "pytest.ini" or config.rootpath != verifier):
             raise ReceiptError("pytest_config_origin")
-        report = MeasureReport() if os.getenv("MCP_PROTOCOL_PHASE") == "MEASURE" else CaseReport()
+        manifest = load(Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"]))
+        report = MeasureReport() if manifest["phase"] == "MEASURE" else CaseReport()
         config.pluginmanager.register(report, "protocol-case-report")
         terminal = config.pluginmanager.get_plugin("terminalreporter")
         if terminal is not None:

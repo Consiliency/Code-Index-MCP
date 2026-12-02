@@ -550,6 +550,11 @@ def preflight(manifest_path: Path, root: Path, phase: str = PHASE) -> dict[str, 
     verify_environments(source, verifier, install, record)
     if phase == "MEASURE":
         verify_measure_resources()
+        require(
+            manifest["fixture_sha256"] == digest(verifier / "tests/test_mcp_sync_cancellation.py")
+            and manifest["config_sha256"] == digest(verifier / "scripts/check_mcp_protocol_phase.sh"),
+            "measure_fixture_binding",
+        )
         inputs = manifest["measure"]
         keys(inputs, {"accepted_wire", "client", "reference", "operation", "authority"})
         require(inputs["client"] == "Claude Code", "measure_client")
