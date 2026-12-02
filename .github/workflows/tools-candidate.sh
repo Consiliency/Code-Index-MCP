@@ -10,7 +10,8 @@ export MCP_SKIP_PLUGIN_PREINDEX=true
 private="$RUNNER_TEMP/tools-private"
 mkdir -m 700 "$private"
 stage=admission
-trap 'printf "TOOLS candidate %s failed\n" "$stage" >&2' ERR
+exec 3>&2
+trap 'printf "TOOLS candidate %s failed (line %s)\n" "$stage" "$LINENO" >&3' ERR
 {
     printf 'owner=%s host=%s job=%s pid=%s\n' "$(id -un)" "$(hostname)" "$GITHUB_RUN_ID" "$$"
     free -h
