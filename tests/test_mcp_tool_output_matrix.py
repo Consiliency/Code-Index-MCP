@@ -450,8 +450,12 @@ async def test_source_catalog_and_sanitization(monkeypatch, era):
             assert payload["code"] == code
             assert payload["results"] == []
             assert_single_match(schema, payload)
+            alternate_status = (
+                "failed_runtime" if code == "semantic_not_ready" else "refused_not_ready"
+            )
             for malformed in (
                 {**payload, "results": [{"file": "fixture.py"}]},
+                {**payload, "semantic_fallback_status": alternate_status},
                 {"results": [], "code": code},
                 {**payload, "unexpected": True},
                 {},
