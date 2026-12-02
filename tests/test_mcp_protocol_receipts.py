@@ -191,6 +191,20 @@ def _check_applicability():
         else:
             with pytest.raises(receipts.ReceiptError, match="^outcome_tools_sync$"):
                 receipts.verify_outcome_links(*args, tools_sync_context=sync_witness.context)
+    for blank in ("", " \t"):
+        task_context = replace(context, fixture_variant=blank)
+        sync_context = replace(sync.context, fixture_variant=blank)
+        paired_ledger = {
+            **ledger,
+            "wire/1": replace(packaged, context=task_context),
+            "storage/1": replace(storage, context=task_context),
+            sync_id: replace(sync, context=sync_context),
+        }
+        with pytest.raises(receipts.ReceiptError, match="^outcome_frame$"):
+            receipts.verify_outcome_links(
+                *outcome, "EC-TASKS-3", "tool_result", ids, paired_ledger, task_context,
+                sync_id, tools_sync_context=sync_context,
+            )
     ledger["injected/1"] = replace(
         packaged, kind="injected_handler", injected_components=("dispatcher.index",)
     )

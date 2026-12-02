@@ -1007,7 +1007,12 @@ class OutcomeWitness:
 
 
 def valid_outcome_context(context: OutcomeContext) -> bool:
-    return type(context.frame) is int and context.frame > 0
+    return (
+        type(context.frame) is int
+        and context.frame > 0
+        and isinstance(context.fixture_variant, str)
+        and bool(context.fixture_variant.strip())
+    )
 
 
 def verify_outcome_links(
