@@ -1,5 +1,8 @@
 # Phase roadmap v8
 
+Historical roadmap. The [v14 roadmap](phase-plans-v14.md) tracks the later
+dual-era STDIO qualification.
+
 ## Context
 
 The v7 roadmap closed the semantic dogfood hardening track. The next product

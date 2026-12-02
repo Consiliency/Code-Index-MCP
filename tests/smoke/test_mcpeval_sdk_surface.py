@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import mcp.types as types
@@ -17,8 +19,78 @@ from tests.fixtures.multi_repo import boot_test_server, build_production_matrix
 from tests.test_release_metadata import EXPECTED_VERSION
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-RUNNER_PYTHON = REPO_ROOT / ".venv" / "bin" / "python"
+RUNNER_PYTHON = sys.executable
 TERMINAL_TASK_STATUSES = {"completed", "failed", "cancelled"}
+SDK_DIAGNOSTIC = "WIRE_SDK_CHILD_DIAGNOSTIC_SENTINEL"
+PRIVATE_STDIO = """
+import logging
+import os
+import runpy
+import sys
+
+class DiscardFileDiagnostics(logging.FileHandler):
+    def __init__(self, filename, *args, **kwargs):
+        super().__init__(os.devnull, *args, **kwargs)
+
+logging.FileHandler = DiscardFileDiagnostics
+import mcp_server.gateway
+logging.getLogger("wire.fixture").warning("%s %s", sys.argv[1], os.getcwd())
+runpy.run_module("mcp_server.cli.stdio_runner", run_name="__main__")
+"""
+
+
+@asynccontextmanager
+async def _verified_stdio_client(params):
+    read_fd, write_fd = os.pipe()
+    reader = asyncio.StreamReader()
+    with os.fdopen(read_fd, "rb") as read_pipe, os.fdopen(write_fd, "wb") as write_pipe:
+        transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+            lambda: asyncio.StreamReaderProtocol(reader), read_pipe
+        )
+        try:
+            async with stdio_client(params, errlog=write_pipe) as streams:
+                write_pipe.close()
+
+                async def read_witness() -> tuple[dict, bool]:
+                    seen_diagnostic = False
+                    while line := await reader.readline():
+                        if (SDK_DIAGNOSTIC + " " + params.cwd).encode() in line:
+                            seen_diagnostic = True
+                        if line.startswith(b"MCP_PROTOCOL_STARTUP "):
+                            if os.getenv("MCP_PROTOCOL_RUN_MANIFEST"):
+                                assert seen_diagnostic
+                                assert not (Path(params.cwd) / "mcp_server.log").exists()
+                            return json.loads(line.partition(b" ")[2]), seen_diagnostic
+                    raise AssertionError("startup witness missing")
+
+                witness, seen_diagnostic = await asyncio.wait_for(read_witness(), timeout=30)
+                assert witness["executable"] == str(Path(sys.executable).resolve())
+                assert witness["prefix"] == str(Path(sys.prefix).resolve())
+                assert witness["python"][:2] >= [3, 14]
+                assert witness["versions"] == {
+                    "index-it-mcp": EXPECTED_VERSION,
+                    "mcp": "2.3.0",
+                    "mcp-types": "2.3.0",
+                }
+                assert Path(witness["modules"]["project"]).is_relative_to(REPO_ROOT / "mcp_server")
+                for module in ("sdk", "types"):
+                    assert Path(witness["modules"][module]).is_relative_to(
+                        Path(sys.prefix).resolve()
+                    )
+                assert (witness["workers"], witness["memory_bytes"]) == (2, 512 * 1024 * 1024)
+
+                async def drain() -> None:
+                    while await reader.read(65536):
+                        pass
+
+                task = asyncio.create_task(drain())
+                try:
+                    yield streams, witness, seen_diagnostic
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+        finally:
+            transport.close()
 
 
 def _json_text_payload(result: CallToolResult) -> object:
@@ -70,6 +142,7 @@ async def _wait_for_terminal_task(client: _RawStdioJsonRpc, task_id: str) -> dic
 @pytest.mark.asyncio
 async def test_official_sdk_proves_mcpeval_metadata_structured_fail_closed_and_task_surfaces(
     tmp_path: Path,
+    record_property,
 ) -> None:
     matrix = build_production_matrix(tmp_path)
     linked = matrix.linked_worktree()
@@ -93,15 +166,33 @@ async def test_official_sdk_proves_mcpeval_metadata_structured_fail_closed_and_t
     )
     env["MCP_REPO_REGISTRY"] = str(registry_path)
     env["SEMANTIC_SEARCH_ENABLED"] = "false"
+    env["MCP_PROTOCOL_STARTUP_WITNESS"] = "1"
+    env["MCP_MAX_PLUGIN_WORKERS"] = "2"
+    env["MCP_MAX_MEMORY_MB"] = "512"
 
     params = StdioServerParameters(
         command=str(RUNNER_PYTHON),
-        args=["-m", "mcp_server.cli.stdio_runner"],
+        args=(
+            ["-c", PRIVATE_STDIO, SDK_DIAGNOSTIC]
+            if os.getenv("MCP_PROTOCOL_RUN_MANIFEST")
+            else ["-m", "mcp_server.cli.stdio_runner"]
+        ),
         cwd=str(matrix.alpha.path),
         env=env,
     )
 
-    async with stdio_client(params) as (read_stream, write_stream):
+    async with _verified_stdio_client(params) as ((read_stream, write_stream), witness, seen):
+        record_property(
+            "wire_observation",
+            {
+                "origin": "development_checkout",
+                "python": witness["python"],
+                "versions": witness["versions"],
+                "workers": witness["workers"],
+                "memory_bytes": witness["memory_bytes"],
+                "diagnostic_observed": seen,
+            },
+        )
         async with ClientSession(read_stream, write_stream) as session:
             init = await session.initialize()
             assert init.protocol_version == "2025-11-25"

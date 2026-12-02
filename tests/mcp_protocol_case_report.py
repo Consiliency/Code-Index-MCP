@@ -1,0 +1,119 @@
+"""Project pytest results to allowlisted protocol evidence."""
+
+from __future__ import annotations
+
+import os
+import logging
+import uuid
+import sys
+from pathlib import Path
+
+import pytest
+from scripts import protocol_receipts
+
+from scripts.protocol_receipts import (
+    TESTS,
+    PYTEST_INVOCATIONS,
+    PYTEST_OPTIONS,
+    ReceiptError,
+    binding,
+    invocation_selectors,
+    load,
+    publish,
+    verify_test_observation,
+)
+
+if os.getenv("MCP_PROTOCOL_RUN_MANIFEST"):
+    verifier = Path(__file__).resolve().parents[1]
+    if (
+        Path(__file__) != verifier / "tests/mcp_protocol_case_report.py"
+        or Path(protocol_receipts.__file__) != verifier / "scripts/protocol_receipts.py"
+        or Path(sys.modules["tests"].__file__) != verifier / "tests/__init__.py"
+    ):
+        raise ReceiptError("pytest_module_origin")
+
+    class _DiscardFileDiagnostics(logging.FileHandler):
+        def __init__(self, filename, *args, **kwargs):
+            super().__init__(os.devnull, *args, **kwargs)
+
+    logging.FileHandler = _DiscardFileDiagnostics
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_configure(config):
+    if os.getenv("MCP_PROTOCOL_RUN_MANIFEST"):
+        name = os.getenv("MCP_PROTOCOL_PYTEST_INVOCATION")
+        if name in PYTEST_INVOCATIONS and config.invocation_params.args == (
+            PYTEST_OPTIONS + invocation_selectors(name)
+        ) and (config.inipath != verifier / "pytest.ini" or config.rootpath != verifier):
+            raise ReceiptError("pytest_config_origin")
+        config.pluginmanager.register(CaseReport(), "wire-case-report")
+        terminal = config.pluginmanager.get_plugin("terminalreporter")
+        if terminal is not None:
+            config.pluginmanager.unregister(terminal)
+
+
+class CaseReport:
+    def __init__(self):
+        self.cases = {}
+        self.collected = set()
+        self.expected = {
+            node: (kind, case_id)
+            for kind, cases in TESTS.items()
+            for case_id, node in cases.items()
+        }
+
+    def pytest_deselected(self, items):
+        self.collected.update(item.nodeid for item in items)
+
+    def pytest_collection_finish(self, session):
+        self.collected.update(item.nodeid for item in session.items)
+        chosen = {item.nodeid for item in session.items}
+        for node in self.collected & self.expected.keys():
+            kind, case_id = self.expected[node]
+            self.cases[node] = {
+                "case_id": case_id,
+                "evidence_kind": kind,
+                "nodeid": node,
+                "selected": node in chosen,
+                "outcome": "missing",
+                "polarity": "negative_control" if kind == "checker_control" else "positive",
+                "observation": None,
+            }
+
+    def pytest_runtest_logreport(self, report):
+        case = self.cases.get(report.nodeid)
+        if case is None:
+            return
+        if hasattr(report, "wasxfail"):
+            case["outcome"] = "xfail"
+        elif report.failed or report.skipped:
+            case["outcome"] = report.outcome
+        elif report.when == "call" and case["outcome"] == "missing":
+            observation = dict(report.user_properties).get("wire_observation")
+            try:
+                verify_test_observation(case["case_id"], observation)
+            except ReceiptError, KeyError, TypeError:
+                case["outcome"] = "invalid_observation"
+            else:
+                case["observation"] = observation
+                case["outcome"] = "passed"
+
+    def pytest_sessionfinish(self, session, exitstatus):
+        root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
+        manifest = load(Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"]))
+        name = os.getenv("MCP_PROTOCOL_PYTEST_INVOCATION")
+        valid = name in PYTEST_INVOCATIONS and session.config.invocation_params.args == (
+            PYTEST_OPTIONS + invocation_selectors(name)
+        )
+        publish(
+            root / f"pytest-{name if valid else uuid.uuid4().hex}.json",
+            {
+                "schema": "mcp_protocol_pytest.v1",
+                "binding": binding(manifest),
+                "invocation": name if valid else "unbound",
+                "selectors": list(invocation_selectors(name)) if valid else [],
+                "exit_status": int(exitstatus),
+                "cases": [self.cases[node] for node in sorted(self.cases)],
+            },
+        )

@@ -11,12 +11,15 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from importlib.metadata import version
+import json
 from typing import Any
 
 import anyio
 import mcp.types as types
 import pytest
+from mcp.server.stdio import stdio_server
 from mcp.shared.memory import create_client_server_memory_streams
 from mcp.shared.message import SessionMessage
 
@@ -38,6 +41,7 @@ class _Wire:
         self._send = send
         self._receive = receive
         self._next_id = 0
+        self.responses = []
 
     async def request(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         self._next_id += 1
@@ -49,8 +53,13 @@ class _Wire:
         with anyio.fail_after(10):
             while True:
                 message = await self._receive.receive()
-                data = message.message.model_dump(by_alias=True, mode="json", exclude_none=True)
+                data = (
+                    json.loads(message)
+                    if isinstance(message, str)
+                    else message.message.model_dump(by_alias=True, mode="json", exclude_none=True)
+                )
                 if data.get("id") == self._next_id:
+                    self.responses.append((method, self._next_id, data))
                     return data
 
     async def result(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -65,13 +74,42 @@ class _Wire:
 
 
 @asynccontextmanager
+async def _raw_stdio() -> AsyncIterator:
+    requests, stdin = anyio.create_memory_object_stream[str](0)
+    stdout, replies = anyio.create_memory_object_stream[str](0)
+
+    class Input:
+        async def send(self, message: SessionMessage) -> None:
+            await requests.send(message.message.model_dump_json(by_alias=True) + "\n")
+
+    class Output:
+        async def write(self, line: str) -> None:
+            assert line.endswith("\n") and line.count("\n") == 1
+            await stdout.send(line)
+
+        async def flush(self) -> None:
+            pass
+
+    async with requests, stdin, stdout, replies:
+        async with stdio_server(stdin=stdin, stdout=Output()) as streams:
+            try:
+                yield (replies, Input()), streams
+            finally:
+                await requests.aclose()
+                await streams[1].aclose()
+
+
+@asynccontextmanager
 async def _connected(
     protocol_version: str | None = "2025-11-25",
     registry: MCPTaskRegistry | None = None,
+    *,
+    raw_stdio: bool = False,
 ) -> AsyncIterator[tuple[_Wire, dict[str, Any] | None]]:
     runtime = TaskRuntime(registry if registry is not None else MCPTaskRegistry())
     server = stdio_runner._build_server(runtime)
-    async with create_client_server_memory_streams() as (client_streams, server_streams):
+    transport = _raw_stdio() if raw_stdio else create_client_server_memory_streams()
+    async with transport as (client_streams, server_streams):
         client_read, client_write = client_streams
         server_read, server_write = server_streams
         async with anyio.create_task_group() as tg:
@@ -283,6 +321,291 @@ MODERN_META = {
     "io.modelcontextprotocol/clientInfo": {"name": "claude-code", "version": "2.1.321"},
     "io.modelcontextprotocol/clientCapabilities": {},
 }
+
+
+@pytest.mark.asyncio
+async def test_discover_missing_caps():
+    meta = {
+        key: value for key, value in MODERN_META.items() if not key.endswith("/clientCapabilities")
+    }
+    async with _connected(None) as (wire, _):
+        reply = await wire.request("server/discover", {"_meta": meta})
+        assert reply["error"]["code"] == -32602
+
+
+@pytest.mark.asyncio
+async def test_discover_missing_version():
+    meta = {
+        key: value for key, value in MODERN_META.items() if not key.endswith("/protocolVersion")
+    }
+    async with _connected(None) as (wire, _):
+        reply = await wire.request("server/discover", {"_meta": meta})
+        assert reply["error"]["code"] == -32601
+
+
+@pytest.mark.asyncio
+async def test_modern_call_missing_metadata(monkeypatch):
+    calls = []
+
+    async def count(*args, **kwargs):
+        calls.append(1)
+        return _ok_result()
+
+    monkeypatch.setattr(stdio_runner, "call_tool", count)
+    async with _connected(None) as (wire, _):
+        await wire.result("server/discover", {"_meta": MODERN_META})
+        for omitted in ("protocolVersion", "clientCapabilities"):
+            meta = {
+                key: value for key, value in MODERN_META.items() if not key.endswith("/" + omitted)
+            }
+            reply = await wire.request(
+                "tools/call", {"name": "get_status", "arguments": {}, "_meta": meta}
+            )
+            assert reply["error"]["code"] == -32602
+        assert calls == []
+        await wire.result(
+            "tools/call", {"name": "get_status", "arguments": {}, "_meta": MODERN_META}
+        )
+        assert calls == [1]
+
+
+@pytest.mark.asyncio
+async def test_legacy_unknown_offer():
+    async with _connected("2099-01-01") as (_, init):
+        assert init["protocolVersion"] == "2025-11-25"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("era", HANDSHAKE_VERSIONS)
+async def test_legacy_inventory(monkeypatch, era, record_property):
+    from scripts.protocol_receipts import (
+        CATALOG,
+        legacy_frame_schema,
+        require,
+        projection_digest,
+        verify_legacy_inventory,
+    )
+
+    release = anyio.Event()
+    fixture = {"value": None}
+
+    def objects_from_reply(reply: dict, sequence: int) -> dict:
+        if sequence in {3, 8}:
+            content = reply["result"]["content"]
+            require(type(content) is list and len(content) == 1, "legacy_content_cardinality")
+            require(
+                content == [{"type": "text", "text": json.dumps(fixture)}],
+                "legacy_content_item",
+            )
+        objects = {}
+        for path in legacy_frame_schema(sequence):
+            value = reply
+            if path != "outer":
+                for member in path.split("."):
+                    if member == "related_task":
+                        member = RELATED_TASK_METADATA_KEY
+                    value = value[int(member)] if isinstance(value, list) else value[member]
+            objects[path] = {
+                "keys": sorted(value),
+                "null": sorted(key for key, member in value.items() if member is None),
+            }
+        return objects
+
+    def fixture_result():
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=json.dumps(fixture))],
+            structured_content=fixture,
+        )
+
+    async def call(name, arguments, *, session=None, task_request=None):
+        async def work(task):
+            await release.wait()
+            return fixture_result()
+
+        if task_request.is_task:
+            return await task_request.run_task(work)
+        return fixture_result()
+
+    monkeypatch.setattr(stdio_runner, "call_tool", call)
+    async with _connected(era, raw_stdio=True) as (wire, init):
+        assert set(init) == {"protocolVersion", "capabilities", "serverInfo", "instructions"}
+        assert init["protocolVersion"] == era
+        assert set(init["serverInfo"]) == {"name", "version"}
+        assert set(init["capabilities"]) == {"experimental", "tools", "tasks"}
+        listed = await wire.result("tools/list", {})
+        assert set(listed) == {"tools"}
+        assert tuple(tool["name"] for tool in listed["tools"]) == CATALOG
+        optional = {"reindex", "write_summaries"}
+        for tool in listed["tools"]:
+            expected = {
+                "name",
+                "title",
+                "description",
+                "inputSchema",
+                "outputSchema",
+                "annotations",
+            }
+            if tool["name"] in optional:
+                expected.add("execution")
+                assert tool["execution"] == {"taskSupport": "optional"}
+            assert set(tool) == expected
+
+        ordinary = await wire.result("tools/call", {"name": "get_status", "arguments": {}})
+        assert set(ordinary) == {"content", "isError", "structuredContent"}
+        assert set(ordinary["content"][0]) == {"type", "text"}
+        assert (
+            json.loads(ordinary["content"][0]["text"]) == ordinary["structuredContent"] == fixture
+        )
+
+        created = await wire.result(
+            "tools/call",
+            {
+                "name": "reindex",
+                "arguments": {},
+                "task": {"ttl": 60000},
+            },
+        )
+        assert set(created) == {"task"}
+        task = created["task"]
+        task_keys = {"taskId", "status", "createdAt", "lastUpdatedAt", "ttl", "pollInterval"}
+        assert set(task) == task_keys
+        params = {"taskId": task["taskId"]}
+        assert set(await wire.result("tasks/get", params)) == task_keys
+        assert await wire.result("tasks/list", {}) == {"tasks": [task]}
+        assert set(await wire.result("tasks/cancel", params)) == task_keys | {"statusMessage"}
+        release.set()
+        result = await wire.result("tasks/result", params)
+        assert set(result) == set(ordinary) | {"_meta"}
+        assert result["_meta"] == {RELATED_TASK_METADATA_KEY: params}
+        assert json.loads(result["content"][0]["text"]) == fixture
+
+        frames = []
+        for method, sent, reply in wire.responses:
+            text_digest = None
+            if sent in {3, 8}:
+                text_digest = projection_digest(json.loads(reply["result"]["content"][0]["text"]))
+            frames.append(
+                {
+                    "method": method,
+                    "sent": sent,
+                    "received": reply["id"],
+                    "envelope": "tool_result" if "content" in reply["result"] else "rpc_result",
+                    "objects": objects_from_reply(reply, sent),
+                    "text_sha256": text_digest,
+                }
+            )
+        inventory = {
+            "offered": era,
+            "negotiated": init["protocolVersion"],
+            "frames": frames,
+            "transport": "locked_sdk_stdio",
+            "handler": "injected_call_tool",
+        }
+        verify_legacy_inventory(inventory, era)
+        for sequence in (3, 8):
+            extra = deepcopy(wire.responses[sequence - 1][2])
+            extra["result"]["content"].append({"type": "text", "text": "unexpected"})
+            with pytest.raises(ValueError, match="^legacy_content_cardinality$"):
+                objects_from_reply(extra, sequence)
+        without_null = deepcopy(wire.responses[2][2])
+        del without_null["result"]["structuredContent"]["value"]
+        altered = deepcopy(inventory)
+        altered["frames"][2]["objects"] = objects_from_reply(without_null, 3)
+        with pytest.raises(ValueError, match="^legacy_inventory$"):
+            verify_legacy_inventory(altered, era)
+        record_property("wire_observation", inventory)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ("fallback_legacy_reply", "fallback_timeout", "retry_version_error")
+)
+async def test_client_discovery_selection(monkeypatch, case, record_property):
+    from mcp import ClientSession
+    from mcp.client import _probe
+    from mcp.client import session as client_module
+
+    monkeypatch.setattr(client_module, "DISCOVER_TIMEOUT_SECONDS", 0.1)
+    if case == "retry_version_error":
+        monkeypatch.setattr(_probe, "LATEST_MODERN_VERSION", "2099-01-01")
+    methods = []
+    offers = []
+    versions = "io.modelcontextprotocol/protocolVersion"
+    async with create_client_server_memory_streams() as (client_streams, server_streams):
+        client_read, client_write = client_streams
+        peer_read, peer_write = server_streams
+
+        async def next_request():
+            with anyio.fail_after(2):
+                return (await peer_read.receive()).message
+
+        async def peer():
+            first = await next_request()
+            assert first.method == "server/discover"
+            methods.append(first.method)
+            offers.append(first.params["_meta"][versions])
+            if case != "fallback_timeout":
+                code = -32022 if case == "retry_version_error" else -32601
+                data = (
+                    {
+                        "requested": first.params["_meta"][versions],
+                        "supported": ["2026-07-28"],
+                    }
+                    if code == -32022
+                    else None
+                )
+                await peer_write.send(
+                    SessionMessage(
+                        types.JSONRPCError(
+                            jsonrpc="2.0",
+                            id=first.id,
+                            error=types.ErrorData(code=code, message="controlled", data=data),
+                        )
+                    )
+                )
+            second = await next_request()
+            assert second.id != first.id
+            methods.append(second.method)
+            if case == "retry_version_error":
+                assert second.method == "server/discover"
+                assert second.params["_meta"] == {**first.params["_meta"], versions: "2026-07-28"}
+                offers.append(second.params["_meta"][versions])
+                result = {
+                    "supportedVersions": ["2026-07-28"],
+                    "capabilities": {},
+                    "resultType": "complete",
+                    "ttlMs": 0,
+                    "cacheScope": "private",
+                }
+            else:
+                assert second.method == "initialize"
+                result = {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "serverInfo": {"name": "controlled", "version": "0"},
+                }
+            await peer_write.send(
+                SessionMessage(
+                    types.JSONRPCResponse(
+                        jsonrpc="2.0",
+                        id=second.id,
+                        result=result,
+                    )
+                )
+            )
+            if case != "retry_version_error":
+                notification = await next_request()
+                assert notification.method == "notifications/initialized"
+                methods.append(notification.method)
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(peer)
+            async with ClientSession(client_read, client_write) as client:
+                await _probe.negotiate_auto(client)
+                assert client.protocol_version == (
+                    "2026-07-28" if case == "retry_version_error" else "2025-11-25"
+                )
+        record_property("wire_observation", {"methods": methods, "offers": offers})
 
 
 @pytest.mark.asyncio

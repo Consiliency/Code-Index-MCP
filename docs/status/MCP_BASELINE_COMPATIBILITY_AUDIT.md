@@ -1,6 +1,8 @@
 # MCP Baseline Compatibility Audit
 
-Last verified in MCPBASE against the current v8 roadmap baseline.
+Historical baseline recorded by MCPBASE on 2026-05-04. See the
+[v14 WIRE roadmap](../../specs/phase-plans-v14.md) for the locked SDK
+qualification and its acceptance criteria.
 
 ## Frozen Baseline
 

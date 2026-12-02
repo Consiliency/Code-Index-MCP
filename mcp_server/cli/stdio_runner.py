@@ -1814,17 +1814,43 @@ def _build_server(task_runtime: TaskRuntime | None = None) -> Server[Any]:
 
 
 def _initialization_options(server: Server[Any]) -> Any:
-    """``initialize`` payload: v1's capability set, including ``tasks``.
+    """Advertise the project's Tasks compatibility on handshake-era connections.
 
-    ``experimental: {}`` and ``tasks`` match what the v1 SDK advertised. The
-    ``initialize`` handshake only negotiates handshake-era revisions, which all
-    define Tasks; 2026-07-28 clients use ``server/discover``, whose capabilities
-    the SDK derives without ``tasks``.
+    The pinned SDK maps all four handshake revisions to the November 2025
+    methods model. The SDK derives July 2026 discovery capabilities without
+    Tasks.
     """
     options = server.create_initialization_options(experimental_capabilities={})
     if server.get_request_handler("tasks/get") is not None:
         options.capabilities.tasks = tasks_capability()
     return options
+
+
+def _startup_witness() -> dict[str, Any]:
+    """Capture interpreter identity and applied limits for private smoke probes."""
+    import mcp
+    import mcp_server
+    import mcp_types
+    import psutil
+    from importlib.metadata import version
+
+    from mcp_server.plugins.memory_aware_manager import get_memory_aware_manager
+
+    manager = get_memory_aware_manager()
+    return {
+        "pid": os.getpid(),
+        "executable": str(Path(sys.executable).resolve()),
+        "prefix": str(Path(sys.prefix).resolve()),
+        "python": list(sys.version_info[:3]),
+        "modules": {
+            key: str(Path(module.__file__).resolve())
+            for key, module in {"project": mcp_server, "sdk": mcp, "types": mcp_types}.items()
+        },
+        "versions": {name: version(name) for name in ("index-it-mcp", "mcp", "mcp-types")},
+        "workers": manager.max_workers,
+        "memory_bytes": manager.max_memory_bytes,
+        "rss_bytes": psutil.Process().memory_info().rss,
+    }
 
 
 async def _serve(registry_path=None) -> None:
@@ -1976,6 +2002,12 @@ async def _serve(registry_path=None) -> None:
                 }
             async with stdio_server(**transport_options) as (read_stream, write_stream):
                 async with task_runtime.running():
+                    if os.environ.get("MCP_PROTOCOL_STARTUP_WITNESS") == "1":
+                        print(
+                            "MCP_PROTOCOL_STARTUP " + json.dumps(_startup_witness()),
+                            file=sys.stderr,
+                            flush=True,
+                        )
                     await server.run(
                         read_stream,
                         write_stream,

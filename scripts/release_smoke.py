@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import argparse
 import configparser
+import contextlib
+import ctypes
 import hashlib
 import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -21,6 +24,7 @@ import venv
 import zipfile
 from email.parser import BytesParser
 from pathlib import Path
+from collections.abc import Callable
 from urllib.error import URLError
 from urllib.request import urlopen
 
@@ -165,21 +169,27 @@ def validate_wheel_source(wheel: Path, repo: Path = REPO) -> dict:
     }
 
 
-def build_wheel(dist: Path) -> tuple[Path, str]:
+def build_wheel(dist: Path, *, source: Path = REPO) -> tuple[Path, str]:
     """Build one wheel from this checkout; return it with its SHA256."""
-    _run(["uv", "build", "--wheel", "--out-dir", str(dist)], timeout=300)
+    _run(["uv", "build", "--wheel", "--out-dir", str(dist)], cwd=source, timeout=300)
     wheels = sorted(dist.glob("index_it_mcp-*.whl"))
     if len(wheels) != 1:
         raise RuntimeError("Expected exactly one built wheel")
     return wheels[0], hashlib.sha256(wheels[0].read_bytes()).hexdigest()
 
 
-def _stage_wheel(dist: Path, wheel_path: Path | None, expected_sha256: str | None) -> Path:
+def _stage_wheel(
+    dist: Path,
+    wheel_path: Path | None,
+    expected_sha256: str | None,
+    *,
+    source: Path = REPO,
+) -> Path:
     """Build or copy the wheel into ``dist``, check its digest and bind it to source."""
     if (wheel_path is None) != (expected_sha256 is None):
         raise ValueError("Delivered wheel requires its registry SHA256")
     if wheel_path is None:
-        wheel, digest = build_wheel(dist)
+        wheel, digest = build_wheel(dist, source=source)
     else:
         dist.mkdir()
         wheel = dist / wheel_path.name
@@ -189,11 +199,273 @@ def _stage_wheel(dist: Path, wheel_path: Path | None, expected_sha256: str | Non
         digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
         if not re.fullmatch(r"[0-9a-f]{64}", expected_sha256) or digest != expected_sha256:
             raise ValueError("Delivered wheel registry digest mismatch")
-    contract = validate_wheel_source(wheel)
+    contract = validate_wheel_source(wheel, source)
     print(
         json.dumps({"wheel": wheel.name, "sha256": digest, "source_contract": contract}), flush=True
     )
     return wheel
+
+
+def provision_protocol(source: Path, revision: str, root: Path) -> None:
+    """Build one explicit runtime revision and retain a locked installation."""
+    from protocol_receipts import digest, git_revision, private, publish, require
+
+    require(source.is_absolute() and source.resolve() == source, "source_path")
+    require(git_revision(source) == revision, "source_revision")
+    require(not _output(["git", "status", "--porcelain"], cwd=source), "dirty_source")
+    require(root.is_absolute() and root.parent.resolve() == root.parent, "install_path")
+    require(not root.is_relative_to(source) and not root.is_relative_to(REPO), "install_path")
+    root.mkdir(mode=0o700)
+    private(root, directory=True)
+    _run(["uv", "lock", "--check"], cwd=source)
+    lock_sha256 = digest(source / "uv.lock")
+    with tempfile.TemporaryDirectory(dir=root) as scratch:
+        wheel, sha256 = build_wheel(Path(scratch), source=source)
+        wheel = _stage_wheel(root / "wheel", wheel, sha256, source=source)
+    wheel.chmod(0o600)
+    constraints = root / "constraints.txt"
+    _run(
+        [
+            "uv",
+            "export",
+            "--frozen",
+            "--no-dev",
+            "--no-emit-project",
+            "--no-hashes",
+            "--output-file",
+            str(constraints),
+        ],
+        cwd=source,
+    )
+    venv.EnvBuilder(with_pip=False).create(root / "venv")
+    python = _venv_bin(root / "venv", "python")
+    _run(
+        ["uv", "pip", "install", "--python", str(python), "-c", str(constraints), str(wheel)],
+        cwd=root,
+        timeout=600,
+    )
+    _run(["uv", "pip", "check", "--python", str(python)], cwd=root)
+    from protocol_receipts import verify_install_files
+
+    record = {
+        "source_revision": revision,
+        "lock_sha256": lock_sha256,
+        "wheel_sha256": sha256,
+        "wheel": str(wheel),
+        "entrypoint": str(_venv_bin(root / "venv", "index-it-mcp")),
+        "entrypoint_sha256": digest(_venv_bin(root / "venv", "index-it-mcp")),
+        "constraints_sha256": digest(constraints),
+        "python": str(python),
+    }
+    record["dependencies"] = verify_install_files(root, record)
+    publish(root / "install.json", record)
+    print("WIRE provisioning passed")
+
+
+class ProtocolTreeCancelled(RuntimeError):
+    """Interrupt pipe polling without triggering its automatic EINTR retry."""
+
+
+def run_protocol_tree(
+    argv: list[str],
+    cwd: Path,
+    env: dict[str, str],
+    timeout: float,
+    confirm_exit: Callable[[], None] | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    """Own and drain the Linux probe tree, including workers that create sessions."""
+    import psutil
+
+    from protocol_receipts import require
+
+    require(sys.platform == "linux", "process_tree_platform")
+    supervisor = psutil.Process()
+    require(not supervisor.children(), "process_tree_existing_children")
+    libc = ctypes.CDLL(None, use_errno=True)
+    prior = ctypes.c_int()
+    require(libc.prctl(37, ctypes.byref(prior), 0, 0, 0) == 0, "process_tree_subreaper")
+    require(libc.prctl(36, 1, 0, 0, 0) == 0, "process_tree_subreaper")
+
+    child = None
+    cancelled = False
+
+    def cancel(signum, frame):
+        nonlocal cancelled
+        cancelled = True
+        if child is not None:
+            raise ProtocolTreeCancelled("process_tree_cancelled")
+
+    handlers = {sig: signal.signal(sig, cancel) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        child = subprocess.Popen(
+            argv,
+            cwd=cwd,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+        if cancelled:
+            raise ProtocolTreeCancelled("process_tree_cancelled")
+        stdout, stderr = child.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
+    finally:
+        for sig in handlers:
+            signal.signal(sig, signal.SIG_IGN)
+        try:
+            overdue = child is not None and _drain_protocol_tree(child, supervisor)
+            if confirm_exit is not None:
+                confirm_exit()
+            require(not overdue, "process_tree_drain")
+        finally:
+            if child is not None:
+                child.stdout.close()
+                child.stderr.close()
+            for sig, handler in handlers.items():
+                signal.signal(sig, handler)
+            libc.prctl(36, prior.value, 0, 0, 0)
+
+
+def _drain_protocol_tree(child: subprocess.Popen, supervisor) -> bool:
+    import psutil
+
+    started = time.monotonic()
+    overdue = False
+    while True:
+        elapsed = time.monotonic() - started
+        overdue |= elapsed >= 10
+        sig = signal.SIGKILL if elapsed >= 1 else signal.SIGTERM
+        for process in reversed(supervisor.children(recursive=True)):
+            with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
+                process.send_signal(sig)
+        child.poll()
+        if child.returncode is not None:
+            try:
+                while os.waitpid(-1, os.WNOHANG)[0]:
+                    pass
+            except ChildProcessError:
+                return overdue
+        time.sleep(0.02)
+
+
+@contextlib.contextmanager
+def _protocol_fixture(root: Path):
+    from protocol_receipts import audit_fixture_tree, require
+
+    runtime = Path(tempfile.mkdtemp(prefix="wire-replay-", dir=root))
+    drained = True
+
+    def confirm_exit() -> None:
+        nonlocal drained
+        drained = True
+
+    def launch(argv: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
+        nonlocal drained
+        drained = False
+        return run_protocol_tree(argv, runtime, env, timeout=270, confirm_exit=confirm_exit)
+
+    try:
+        yield runtime, launch
+    finally:
+        if drained:
+            try:
+                sink = runtime / "mcp_server.log"
+                if sink.is_symlink():
+                    require(sink.readlink() == Path(os.devnull), "fixture_diagnostic_sink")
+                else:
+                    require(not sink.exists(), "fixture_diagnostic_sink")
+                audit_fixture_tree(
+                    runtime, frozenset({sink, runtime / PROBE.name, runtime / "protocol_receipts.py"})
+                )
+            finally:
+                shutil.rmtree(runtime)
+
+
+def replay_protocol(args: argparse.Namespace) -> None:
+    """Run the copied probe with the preflight-verified installed interpreter."""
+    from protocol_receipts import load, preflight, require, verify_wire
+
+    receipt = args.wire_receipt
+    root = receipt.parent
+    manifest = preflight(Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"]), root)
+    require(
+        receipt == root / "wire.json" and not receipt.exists() and not receipt.is_symlink(),
+        "stale_destination",
+    )
+    require(
+        (str(args.install_root), str(args.wheel_path), args.wheel_sha256)
+        == (manifest["install_root"], manifest["wheel"], manifest["wheel_sha256"]),
+        "replay_inputs",
+    )
+    install = load(args.install_root / "install.json")
+    with _protocol_fixture(root) as (runtime, launch):
+        # Registration imports the gateway, which opens this relative file sink.
+        # Keep its stderr in the pipe that the supervisor projects.
+        (runtime / "mcp_server.log").symlink_to(os.devnull)
+        probe = runtime / PROBE.name
+        shutil.copyfile(PROBE, probe)
+        shutil.copyfile(REPO / "scripts/protocol_receipts.py", runtime / "protocol_receipts.py")
+        env = _clean_env(runtime)
+        env.update(
+            {
+                "MCP_WIRE_MANIFEST": os.environ["MCP_PROTOCOL_RUN_MANIFEST"],
+                "MCP_WIRE_RECEIPT": str(receipt),
+                "TMPDIR": str(runtime),
+                "TMP": str(runtime),
+                "TEMP": str(runtime),
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "MCP_MAX_PLUGIN_WORKERS": "2",
+                "MCP_MAX_MEMORY_MB": "512",
+                **{
+                    name: "2"
+                    for name in (
+                        "OMP_NUM_THREADS",
+                        "OPENBLAS_NUM_THREADS",
+                        "MKL_NUM_THREADS",
+                        "RAYON_NUM_THREADS",
+                    )
+                },
+            }
+        )
+        result = launch(
+            [
+                install["python"],
+                "-s",
+                str(probe),
+                "--mode",
+                "protocol",
+                "--root",
+                str(runtime),
+                "--entrypoint",
+                install["entrypoint"],
+            ],
+            env=env,
+        )
+        if result.returncode:
+            # Only the fixed diagnostic stage, never subprocess logs or tracebacks.
+            safe = re.search(rb"^WIRE probe failed \(([a-z_]+)\)$", result.stderr, re.MULTILINE)
+            stage = (
+                safe[1].decode()
+                if safe
+                and safe[1].decode()
+                in {
+                    "startup",
+                    "identity",
+                    "setup",
+                    "transitions",
+                    "queries",
+                    "retry",
+                    "first_call",
+                    "november",
+                    "mutations",
+                    "streams",
+                }
+                else "unclassified"
+            )
+            raise RuntimeError(f"packaged_{stage}")
+        verify_wire(root, manifest)
+    verify_wire(root, manifest)
+    print("WIRE packaged replay passed")
 
 
 def smoke_wheel(wheel_path: Path | None = None, expected_sha256: str | None = None) -> None:
@@ -736,6 +1008,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--docker-network", choices=("bridge", "host"), default="bridge")
     parser.add_argument("--wheel-path", type=Path, help="Use a delivered wheel without building")
     parser.add_argument("--wheel-sha256", help="Expected SHA256 from the package registry")
+    parser.add_argument("--protocol-provision", action="store_true")
+    parser.add_argument("--protocol-only", action="store_true")
+    parser.add_argument("--source-checkout", type=Path)
+    parser.add_argument("--source-revision")
+    parser.add_argument("--install-root", type=Path)
+    parser.add_argument("--wire-receipt", type=Path)
     parser.add_argument(
         "--image-ref", help="Use a delivered immutable GHCR digest without building"
     )
@@ -748,6 +1026,26 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    if args.protocol_provision or args.protocol_only:
+        from protocol_receipts import ReceiptError
+
+        os.umask(0o077)
+        try:
+            if args.protocol_provision and not args.protocol_only:
+                if not all((args.source_checkout, args.source_revision, args.install_root)):
+                    raise ReceiptError("provision_arguments")
+                provision_protocol(args.source_checkout, args.source_revision, args.install_root)
+            elif args.wheel and all(
+                (args.wheel_path, args.wheel_sha256, args.install_root, args.wire_receipt)
+            ):
+                replay_protocol(args)
+            else:
+                raise ReceiptError("replay_arguments")
+        except (ReceiptError, ProtocolTreeCancelled) as exc:
+            raise SystemExit(f"WIRE failed ({exc})") from None
+        except Exception:
+            raise SystemExit("WIRE failed (runtime_error)") from None
+        return
     if (args.wheel_path is None) != (args.wheel_sha256 is None):
         raise SystemExit("Supply both --wheel-path and --wheel-sha256")
     if args.image_signer_sha is not None and args.image_ref is None:
