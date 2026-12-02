@@ -20,7 +20,7 @@ if __name__ == "__main__":
 
 import pytest
 
-from scripts.installed_runtime_smoke import command, environment, prepare
+from scripts.installed_runtime_smoke import environment, prepare
 from scripts.protocol_receipts import CATALOG, digest, load, projection_digest, publish
 
 SERVER = "tools-fixture"
@@ -120,9 +120,7 @@ class Wire:
         self.sequence = 0
 
     async def send(self, message: dict) -> None:
-        self.child.stdin.write(
-            json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n"
-        )
+        self.child.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
         await self.child.stdin.drain()
 
     async def call(self, method: str, params: dict | None = None) -> dict:
@@ -151,9 +149,7 @@ class Wire:
 
 
 @contextlib.asynccontextmanager
-async def open_wire(
-    argv: list[str], cwd: Path, env: dict, *, install: dict | None = None
-):
+async def open_wire(argv: list[str], cwd: Path, env: dict, *, install: dict | None = None):
     child = await asyncio.create_subprocess_exec(
         *argv,
         cwd=cwd,
@@ -183,18 +179,10 @@ async def open_wire(
             assert witness["pid"] == child.pid
             assert witness["prefix"] == str(python.parent.parent)
             assert witness["executable"] == str(python.resolve())
-            assert (
-                witness["versions"]["mcp"]
-                == witness["versions"]["mcp-types"]
-                == "2.3.0"
-            )
-            assert (
-                witness["workers"] == 2 and witness["memory_bytes"] == 512 * 1024 * 1024
-            )
+            assert witness["versions"]["mcp"] == witness["versions"]["mcp-types"] == "2.3.0"
+            assert witness["workers"] == 2 and witness["memory_bytes"] == 512 * 1024 * 1024
             for module in ("project", "sdk", "types"):
-                assert Path(witness["modules"][module]).is_relative_to(
-                    python.parent.parent
-                )
+                assert Path(witness["modules"][module]).is_relative_to(python.parent.parent)
         yield Wire(child)
     finally:
         child.stdin.close()
@@ -240,20 +228,16 @@ async def inspect_gateway(
     if task_fixture:
         (root / "mcp_server.log").symlink_to(os.devnull)
         prepare(root, str(entrypoint))
-        fixture = root / "fixture"
-        (fixture / "unsupported.tools-fixture").write_text("fixture without an indexing grammar\n")
-        command(["git", "-C", str(fixture), "add", "."], root)
-        command([
-            "git", "-C", str(fixture), "-c", "user.name=Smoke",
-            "-c", "user.email=smoke@example.invalid", "-c", "commit.gpgsign=false",
-            "commit", "-qm", "Add synthetic unsupported file",
-        ], root)
         subprocess.run(
             [str(entrypoint), "repository", "sync", "--force-full"],
-            cwd=root / "fixture", env=env, check=True, timeout=120,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            cwd=root / "fixture",
+            env=env,
+            check=True,
+            timeout=120,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
-    for folder in (("locks", "project") if task_fixture else ("home", "locks", "project")):
+    for folder in ("locks", "project") if task_fixture else ("home", "locks", "project"):
         (root / folder).mkdir(mode=0o700)
     config = root / "project" / ".mcp.json"
     policy = root / "policy.json"
@@ -349,24 +333,16 @@ async def inspect_gateway(
             },
         )
         assert {row["tool_name"] for row in catalog["results"]} == set(CATALOG)
-        await observe(
-            "describe", "gateway.describe", {"tool_id": args("list_plugins")["tool_id"]}
-        )
+        await observe("describe", "gateway.describe", {"tool_id": args("list_plugins")["tool_id"]})
         if secret is not None:
             await observe("locked", "gateway.tasks_list", {"server_name": SERVER})
-            await observe(
-                "wrong_secret", "gateway.invoke", args("handshake", {"secret": "wrong"})
-            )
+            await observe("wrong_secret", "gateway.invoke", args("handshake", {"secret": "wrong"}))
             await observe("still_locked", "gateway.tasks_list", {"server_name": SERVER})
-            await observe(
-                "authorized", "gateway.invoke", args("handshake", {"secret": secret})
-            )
+            await observe("authorized", "gateway.invoke", args("handshake", {"secret": secret}))
         ordinary = await observe("ordinary", "gateway.invoke", args("list_plugins"))
         assert ordinary["ok"] is True and ordinary["result"]
         [forwarded] = observations["ordinary"]["backend"]
-        assert (
-            forwarded["method"] == "tools/call" and forwarded["tool"] == "list_plugins"
-        )
+        assert forwarded["method"] == "tools/call" and forwarded["tool"] == "list_plugins"
         assert forwarded["rpc_code"] is None and forwarded["tool_error"] is False
         missing = await observe("unknown_tool", "gateway.invoke", args(MISSING))
         assert missing["ok"] is False and observations["unknown_tool"]["backend"] == []
@@ -395,20 +371,26 @@ async def inspect_gateway(
             )
         if task_fixture:
             source = root / "fixture" / "smoke.py"
-            rejected = root / "fixture" / "unsupported.tools-fixture"
 
             async def submit(label: str, path: Path) -> dict:
                 created = await observe(
-                    f"{label}_start", "gateway.invoke",
+                    f"{label}_start",
+                    "gateway.invoke",
                     args("reindex", {"path": str(path)}, task={"ttl": 120000}),
                 )
                 assert created["ok"] and created["task"]["status"] == "working"
                 return {"server_name": SERVER, "task_id": created["task"]["task_id"]}
 
             async def finish(label: str, task: dict, status: str) -> None:
-                await observe(f"{label}_result", "gateway.tasks_result", task)
+                retrieved = await observe(f"{label}_result", "gateway.tasks_result", task)
                 terminal = await observe(f"{label}_terminal", "gateway.tasks_get", task)
                 assert terminal["ok"] and terminal["task"]["status"] == status
+                assert any(
+                    frame["method"] == "tasks/result"
+                    for frame in observations[f"{label}_result"]["backend"]
+                )
+                if status == "completed":
+                    assert retrieved["ok"] and retrieved["result"]
 
             normal = await submit("normal", source)
             await finish("normal", normal, "completed")
@@ -422,31 +404,31 @@ async def inspect_gateway(
                 working = await observe("active_working", "gateway.tasks_get", active)
                 assert working["ok"] and working["task"]["status"] == "working"
                 await observe("active_cancel", "gateway.tasks_cancel", active)
-                assert any(frame["method"] == "tasks/cancel" for frame in
-                           observations["active_cancel"]["backend"])
+                assert any(
+                    frame["method"] == "tasks/cancel"
+                    for frame in observations["active_cancel"]["backend"]
+                )
                 # The backend task observer polls the cancellation request.
                 # Keep the cross-process lock through an observed cancel result.
                 await asyncio.sleep(0.15)
                 fcntl.flock(hold, fcntl.LOCK_UN)
             await finish("active", active, "cancelled")
 
-            failed = await submit("failed", rejected)
-            await finish("failed", failed, "failed")
+            # Exercise a failure after admission. Holding the actual writer
+            # lock past its deadline avoids a pre-dispatch path refusal.
+            with writer_lock.open("rb") as hold:
+                fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                failed = await submit("failed", source)
+                await finish("failed", failed, "failed")
         later = await observe("later", "gateway.invoke", args("list_plugins"))
         assert later["ok"] is True
-        startup = [
-            frame["protocol"] for frame in frames() if frame["method"] == "initialize"
-        ]
+        startup = [frame["protocol"] for frame in frames() if frame["method"] == "initialize"]
         assert startup and set(startup) == {PROTOCOL}
     async with open_wire([str(entrypoint), "stdio"], root, backend_env) as direct:
         assert await direct.initialize() == PROTOCOL
         if secret is not None:
-            await direct.call(
-                "tools/call", {"name": "handshake", "arguments": {"secret": secret}}
-            )
-        unknown_tool = await direct.call(
-            "tools/call", {"name": MISSING, "arguments": {}}
-        )
+            await direct.call("tools/call", {"name": "handshake", "arguments": {"secret": secret}})
+        unknown_tool = await direct.call("tools/call", {"name": MISSING, "arguments": {}})
         unknown_method = await direct.call("tools/receipt_missing")
         direct_unknown = reply_shape(unknown_tool)
         direct_method = reply_shape(unknown_method)
@@ -475,8 +457,12 @@ async def test_pmcp_task_lifecycle_checkpoint() -> None:
     assert digest(Path(installation["wheel"])) == installation["wheel_sha256"]
     with tempfile.TemporaryDirectory(prefix="pmcp-task-fixture-", dir=root) as scratch:
         session = await inspect_gateway(
-            launcher, Path(sys.executable), Path(installation["entrypoint"]),
-            Path(scratch) / "gated", secrets.token_urlsafe(36), task_fixture=True,
+            launcher,
+            Path(sys.executable),
+            Path(installation["entrypoint"]),
+            Path(scratch) / "gated",
+            secrets.token_urlsafe(36),
+            task_fixture=True,
         )
     payload = {
         "schema": "mcp_protocol_pmcp_tasks.v1",
