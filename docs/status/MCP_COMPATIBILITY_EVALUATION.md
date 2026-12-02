@@ -369,6 +369,38 @@ the admitted backend source, lock and wheel, as well as the retained
 baseline, original timestamps and observed task controls. The dated
 owner sequencing exception above applies to the retrospective checkpoint.
 
+### 2026-12-02 full hosted TOOLS qualification
+
+The capped hosted run passed WIRE and the full `check_mcp_protocol_phase.sh
+TOOLS` command using the retained wheel from source
+`89c21290951ab2aef87f647b0e4d8f272907170e` and verifier
+`4d18ec0e684013ba4333f7ec6c8da46f89af2794`. The wheel SHA-256 is
+`2f152959818d481c1732f3aca5715f2378cbf3f4ea46db795577b18e5a326150`.
+The serial suite collected 228 nodes and bound 65 passing required cases
+to 43 witness files. Both untouched fault controls passed, and the
+blanket-schema and relabeled-writer mutations were rejected at their
+production predicates. The job used a two-CPU, 4 GiB process-tree cap and
+recorded a cgroup memory peak of 2,067,374,080 bytes.
+[Full hosted qualification](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46994818495)
+
+| Receipt | SHA-256 |
+|---|---|
+| Full TOOLS outcomes | `b1b47210bfc6c6c54cc22d10d704f22011ff00bfb52e9323847789e3f0770dbc` |
+| WIRE replay | `296b58c3760ac1abbbb9616ac3c1f54c8d36f714087168756a6f26664a958987` |
+| TOOLS pytest binding | `e9af195a74a868b31ca1fdbcee87f463433ee4ffdb5e0be1821e84dd35c69eaa` |
+| Integrated PMCP ordinary after-tools | `60c3531c06eb32d3ba46eb607a122c03d682724244e1f24ca16ab819c55806d5` |
+| Original PMCP before | `f89cdd38f446f33938108596a688298e4ecc6f388635a370ec42176c12bb4106` |
+| Archived PMCP task comparison | `48ceb0f68b83f97a16d6589b15f9dd21c7b1356fb594aac9aabc60b35553a86e` |
+
+The full projection admits the authenticated ordinary after-tools
+checkpoint collected in this run together with the PMCP 3.0.3 archived
+task comparison for the same wheel. The retained retrospective baseline
+was observed at 21:31:22.628254 UTC and the retained candidate supplement
+at 23:09:13.251602 UTC. Their source identities and timestamps remain
+as originally captured. This qualifies the named wheel and verifier
+scenarios under the owner sequencing exception. Independent review
+remains pending.
+
 ## Scope
 
 - MCP spec target: `2025-11-25`
