@@ -155,6 +155,24 @@ cases. The reviewed plan required those cases, capacity and raced cancellation
 before the edit. The later baseline does not satisfy that chronology.
 [Matched PMCP task baseline](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46967922211)
 
+The later capacity and cancellation suite ran both retained wheels with
+PMCP 3.0.3. The retrospective baseline on `0dfae05` produced
+`ab5210f52b17f540b68c703d0a751398c77f0401f3bc02d275a9dafbf07c655e`.
+The paired candidate on `55b5a7f` produced
+`f22f72695a431b56937d05f0fb2c780d9c1816607bc287ead5db5595ef795bc2`.
+Both runs admitted 256 reindex tasks in each gateway session. The next
+request reached the backend and returned retry guidance with a tool error
+and no task. The completion-first race recorded cancellation ingress,
+worker completion and the backend's terminal-state refusal in that order.
+The completed result remained retrievable. The packaged summary writer
+reported unavailable before task admission, even with the registry full.
+PMCP rejected invalid arguments locally on both wheels. Direct gated
+invalid arguments before handshake changed from the required-query error
+to handshake denial. After authorization, both wheels reported the
+required query. These observations supplement the original chronology
+and apply to the two wheel identities recorded in the run.
+[Retrospective capacity and raced cancellation](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46974606330)
+
 The TOOLS dispatch change returns JSON-RPC `-32602` for an authenticated
 unknown tool, with the ordered public names in `error.data.available_tools`.
 Callers that inspect `isError` for an unknown name should handle the RPC
@@ -190,6 +208,12 @@ counts and Qdrant point replacement and deletion remained open. The selected
 pytest receipt omitted the two exception-boundary controls, capacity and
 counted successful dispatch. Source controls for ordinary authorization and
 dispatch ran separately.
+
+Configured replacement-generation diagnostics observed one obsolete
+summary and one source point absent from the new active generation, while
+the old collection retained its isolated point. These diagnostics ran an
+earlier retained wheel with a substituted source schema and did not
+qualify the integrated installed wheel.
 
 ## Scope
 

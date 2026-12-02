@@ -8,6 +8,7 @@ import base64
 import csv
 from email.parser import BytesParser
 import hashlib
+from datetime import datetime, timezone
 import io
 from importlib.machinery import PathFinder
 import json
@@ -1637,6 +1638,7 @@ TOOLS_ORIGINAL_BEFORE_SHA256 = "f89cdd38f446f33938108596a688298e4ecc6f388635a370
 TOOLS_ORIGINAL_GATEWAY_DEPENDENCIES_SHA256 = (
     "79e122f5678256e9c2ae9e97c6a3f3be6381bdd61d4138a264b12c24e472dcf0"
 )
+TOOLS_RETROSPECTIVE_BASELINE_SHA256 = "ab5210f52b17f540b68c703d0a751398c77f0401f3bc02d275a9dafbf07c655e"
 PMCP_CASE_WRAPPERS = {
     "catalog": "catalog_search",
     "describe": "describe",
@@ -2405,6 +2407,173 @@ def verify_pmcp_checkpoint(
         if require_ingress:
             verify_pmcp_correlation(record)
     return receipt
+
+
+def verify_pmcp_supplement_pair(
+    before_path: Path, after_path: Path, expected: dict, *, collector_revision: str,
+) -> dict:
+    """Compare retrospective task controls against the independently pinned old-wheel run."""
+    require(digest(private(before_path)) == TOOLS_RETROSPECTIVE_BASELINE_SHA256, "pmcp_supplement_baseline")
+    before, after = load(before_path), load(after_path)
+    for receipt in (before, after):
+        keys(receipt, {
+            "schema", "checkpoint", "kind", "nonce", "owner", "observed_at",
+            "source_revision", "lock_sha256", "wheel_sha256", "gateway_wheel_sha256",
+            "gateway_entrypoint_sha256", "gateway_dependencies_sha256", "gateway_config_sha256",
+            "fixture_sha256", "original_before_sha256", "collector_revision", "elapsed_ns",
+            "sessions", "projection_sha256",
+        }, "pmcp_supplement")
+        verify_tools_projection(receipt)
+        require(
+            receipt["schema"] == "mcp_protocol_pmcp_supplement.v1"
+            and receipt["original_before_sha256"] == TOOLS_ORIGINAL_BEFORE_SHA256
+            and is_digest(receipt["nonce"], 32)
+            and type(receipt["owner"]) is int and receipt["owner"] >= 0
+            and type(receipt["elapsed_ns"]) is int and receipt["elapsed_ns"] > 0,
+            "pmcp_supplement_identity",
+        )
+    identity = {
+        "source_revision", "lock_sha256", "wheel_sha256", "gateway_wheel_sha256",
+        "gateway_entrypoint_sha256", "gateway_dependencies_sha256",
+    }
+    require(
+        before["checkpoint"] == "before"
+        and before["kind"] == "retrospective_baseline_wheel_replay"
+        and after["checkpoint"] == "after-tools" and after["kind"] == "candidate_replay"
+        and before["nonce"] != after["nonce"]
+        and before["wheel_sha256"] != after["wheel_sha256"]
+        and before["source_revision"] != after["source_revision"]
+        and after["collector_revision"] == collector_revision
+        and all(after[key] == expected[key] for key in identity),
+        "pmcp_supplement_identity",
+    )
+    start = datetime.fromisoformat(before["observed_at"])
+    end = datetime.fromisoformat(after["observed_at"])
+    require(
+        datetime(2026, 12, 2, 20, 22, 37, tzinfo=timezone.utc) < start < end,
+        "pmcp_supplement_chronology",
+    )
+    for key in ("gateway_wheel_sha256", "gateway_dependencies_sha256", "gateway_config_sha256", "fixture_sha256"):
+        require(is_digest(after[key]) and before[key] == after[key], "pmcp_supplement_fixture")
+    for receipt in (before, after):
+        keys(receipt["sessions"], {
+            "gated_capacity", "open_capacity", "gated_lifecycle", "open_lifecycle",
+        }, "pmcp_supplement_sessions")
+    for label, reference in before["sessions"].items():
+        candidate = after["sessions"][label]
+        for record in (reference, candidate):
+            verify_pmcp_correlation(record)
+        require(
+            reference["cases"] == candidate["cases"]
+            and reference["correlation"] == candidate["correlation"]
+            and reference["backend_protocol"] == candidate["backend_protocol"] == PMCP_PROTOCOL
+            and reference["gateway_protocol"] == candidate["gateway_protocol"] == PMCP_PROTOCOL
+            and reference["direct_unknown_method"] == candidate["direct_unknown_method"]
+            == {"rpc_code": -32601, "tool_error": None, "protocol": None},
+            "pmcp_supplement_outcome_drift",
+        )
+        require(
+            reference["direct_unknown_tool"] == {"rpc_code": None, "tool_error": True, "protocol": None}
+            and candidate["direct_unknown_tool"] == {"rpc_code": -32602, "tool_error": None, "protocol": None},
+            "pmcp_supplement_direct_unknown",
+        )
+        if label.endswith("_capacity"):
+            verify_pmcp_capacity(candidate)
+        else:
+            verify_pmcp_lifecycle(candidate)
+            eras = {"2024-11-05", "2025-03-26", PMCP_PROTOCOL, JULY}
+            keys(reference["direct_eras"], eras, "pmcp_supplement_direct_eras")
+            keys(candidate["direct_eras"], eras, "pmcp_supplement_direct_eras")
+            for era, baseline in reference["direct_eras"].items():
+                observed = candidate["direct_eras"][era]
+                gated = label.startswith("gated_")
+                invalid = {
+                    **dict.fromkeys(PMCP_TASK_FLAGS, False), "task_status": None,
+                    "rpc_code": None, "tool_error": True, "protocol": None,
+                    "invalid_query_required": True,
+                }
+                require(
+                    baseline == {
+                        "invalid_args_before_handshake": invalid, "invalid_args": invalid,
+                        "tasks_list_before_handshake": {
+                            "rpc_code": -32601 if era == JULY else None,
+                            "tool_error": None, "protocol": None,
+                        },
+                    }
+                    and observed == {
+                        **baseline,
+                        "invalid_args_before_handshake": {
+                            **invalid,
+                            "invalid_query_required": not gated,
+                            "handshake_required": gated,
+                        },
+                    },
+                    "pmcp_supplement_invalid_args",
+                )
+    return {
+        "schema": "mcp_protocol_pmcp_supplement_comparison.v1",
+        "baseline_sha256": TOOLS_RETROSPECTIVE_BASELINE_SHA256,
+        "candidate_sha256": digest(after_path),
+        "candidate_wheel_sha256": after["wheel_sha256"],
+        "candidate_source_revision": after["source_revision"],
+        "scope": "retrospective_task_controls",
+    }
+
+
+def verify_pmcp_capacity(session: dict) -> None:
+    cases = session["cases"]
+    proof = session["correlation"]
+    fills = {f"fill_{n:03}_start" for n in range(256)}
+    require({key for key in cases if key.startswith("fill_")} == fills, "pmcp_capacity_count")
+    for case in fills:
+        sent, received = proof[case]["events"]
+        require(
+            cases[case]["ok"] is True and sent["tool"] == "reindex" and sent["task_mode"] is True
+            and received["task_status"] == "working",
+            "pmcp_capacity_admission",
+        )
+    sent, received = proof["capacity"]["events"]
+    gateway = proof["capacity"]["gateway"]
+    require(
+        cases["capacity"]["ok"] is True and sent["tool"] == "reindex" and sent["task_mode"] is True
+        and received["rpc_code"] is None and received["tool_error"] is True
+        and received["capacity"] is True and received["retry"] is True and received["task_status"] is None
+        and gateway["capacity"] is True and gateway["retry"] is True and gateway["task_status"] is None,
+        "pmcp_capacity_retry",
+    )
+    for case in ("capacity_first_working", "capacity_last_working"):
+        require(proof[case]["gateway"]["task_status"] == "working", "pmcp_capacity_working")
+    verify_pmcp_summary_refusal(proof["summary_at_capacity"])
+
+
+def verify_pmcp_summary_refusal(case: dict) -> None:
+    sent, received = case["events"]
+    require(
+        sent["tool"] == "write_summaries" and sent["task_mode"] is True
+        and received["summary_unavailable"] is True and received["capacity"] is False
+        and received["tool_error"] is True and received["task_status"] is None,
+        "pmcp_summary_before_admission",
+    )
+
+
+def verify_pmcp_lifecycle(session: dict) -> None:
+    proof = session["correlation"]
+    for label, expected in (("normal", "completed"), ("failed", "failed"), ("active", "cancelled"), ("race", "completed")):
+        require(
+            proof[f"{label}_terminal"]["gateway"]["task_status"] == expected
+            and any(event.get("method") == "tasks/result" for event in proof[f"{label}_result"]["events"]),
+            "pmcp_task_terminal_outcome",
+        )
+    require(
+        proof["terminal_cancel"]["disposition"] == "local"
+        and proof["active_cancel"]["disposition"] == "forwarded"
+        and session["cases"]["race_cancel"]["ok"] is False
+        and proof["race_cancel"]["events"][-1]["rpc_code"] == 0
+        and proof["race_cancel"]["gateway"]["terminal_cancel_refused"] is True
+        and proof["race_result"]["usable_result"] is True,
+        "pmcp_task_cancellation",
+    )
+    verify_pmcp_summary_refusal(proof["summary_task_refusal"])
 
 
 def admit_tools_run(manifest_path: Path, root: Path) -> tuple[dict, dict, dict]:

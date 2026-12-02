@@ -21,7 +21,9 @@ if __name__ == "__main__":
 import pytest
 
 from scripts.installed_runtime_smoke import SOURCE, environment, prepare
-from scripts.protocol_receipts import CATALOG, digest, load, projection_digest, publish
+from scripts.protocol_receipts import (
+    CATALOG, digest, load, pmcp_dependency_digest, projection_digest, publish,
+)
 
 SERVER = "tools-fixture"
 MISSING = "tools_receipt_missing"
@@ -846,6 +848,7 @@ async def test_pmcp_checkpoint() -> None:
     assert version.stdout.strip() == b"pmcp 3.0.3"
     started = time.monotonic_ns()
     sessions = {}
+    correlated = checkpoint == "after-tools"
     with tempfile.TemporaryDirectory(prefix="pmcp-fixture-", dir=root) as scratch:
         for label, secret in (("open", None), ("gated", secrets.token_urlsafe(36))):
             sessions[label] = await inspect_gateway(
@@ -854,6 +857,8 @@ async def test_pmcp_checkpoint() -> None:
                 entrypoint,
                 Path(scratch) / label,
                 secret,
+                correlate=correlated,
+                install=installation if correlated else None,
             )
             unknown = sessions[label]["direct_unknown_tool"]
             if checkpoint == "before":
@@ -861,7 +866,7 @@ async def test_pmcp_checkpoint() -> None:
             else:
                 assert unknown["rpc_code"] == -32602 and unknown["tool_error"] is None
     payload = {
-        "schema": "mcp_protocol_pmcp.v1",
+        "schema": "mcp_protocol_pmcp.v2" if correlated else "mcp_protocol_pmcp.v1",
         "checkpoint": checkpoint,
         "source_revision": installation["source_revision"],
         "lock_sha256": installation["lock_sha256"],
@@ -884,6 +889,8 @@ async def test_pmcp_checkpoint() -> None:
         "elapsed_ns": time.monotonic_ns() - started,
         "sessions": sessions,
     }
+    if correlated:
+        payload["gateway_dependencies_sha256"] = pmcp_dependency_digest(launcher)
     payload["projection_sha256"] = projection_digest(payload)
     publish(root / f"pmcp-{checkpoint}.json", payload)
 
