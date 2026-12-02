@@ -43,7 +43,10 @@ jobs:
               mkdir -m 700 "$MCP_PROTOCOL_EVIDENCE_ROOT"
               "$py" scripts/release_smoke.py --protocol-provision --source-checkout "$GITHUB_WORKSPACE" --source-revision "$(git rev-parse HEAD)" --install-root "$MCP_PROTOCOL_INSTALL_ROOT" >"$private/provision.log" 2>&1
               export MCP_PROTOCOL_PHASE=TOOLS
-              "$py" -m pytest -o addopts= -o log_cli=false --no-cov --tb=short --show-capture=no -p no:xdist -q tests/test_mcp_packaged_effects.py >"$private/pytest.log" 2>&1
+              "$py" -m pytest -o addopts= -o log_cli=false --no-cov --tb=short --show-capture=no -p no:xdist -q tests/test_mcp_packaged_effects.py tests/test_mcp_tool_output_matrix.py::test_injected_summary_overwrite_witness >"$private/pytest.log" 2>&1 || {
+                sed -nE "s|^(tests/[^: ]+\.py:[0-9]+):.*|\1|p" "$private/pytest.log" | sort -u
+                exit 1
+              }
             '
       - name: Retain metadata-only observations
         if: always()
