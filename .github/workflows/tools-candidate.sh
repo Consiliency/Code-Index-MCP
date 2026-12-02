@@ -37,7 +37,7 @@ trap 'printf "TOOLS candidate %s failed (line %s)\n" "$stage" "$LINENO" >&3' ERR
     awk -v cores="$(nproc)" '{exit !($1 <= cores)}' /proc/loadavg
 } > "$private/admission.log" 2>&1
 stage=checkout
-revision=51deb3edec57468c5dfca5bf0b7fdaf798e6c06f
+revision=bff75a512d2d4b62ff6c1d10ff89f74b448ef23a
 git -C "$GITHUB_WORKSPACE" worktree add --detach "$private/source" "$revision" > "$private/checkout.log" 2>&1
 verifier_revision=$revision
 git -C "$GITHUB_WORKSPACE" worktree add --detach "$private/verifier" "$verifier_revision" >> "$private/checkout.log" 2>&1
@@ -149,7 +149,7 @@ shopt -s nullglob
 for receipt in "$MCP_TOOLS_EVIDENCE_ROOT"/tools-writer-refusal-*.json; do
     cp "$receipt" "$RUNNER_TEMP/tools-export/"
 done
-for receipt in pmcp-after-tools.json tools-pytest.json tool-outcomes.json tools-installed-{2024-11-05,2025-03-26,2025-11-25,2026-07-28}.json tools-effects-{2025-11-25,2026-07-28}.json tools-readiness-{2025-11-25,2026-07-28}.json tools-shared-dispatch-{2025-11-25,2026-07-28}.json tools-injected-{search_code-queued_unchanged,summarize_sample-batch_read_only,summarize_sample-fallback_overwrite,summarize_sample-overwrite,write_summaries-overwrite,reindex-blocker}.json; do
+for receipt in pmcp-after-tools.json tools-pytest.json tools-unexpected-failures.json tool-outcomes.json tools-installed-{2024-11-05,2025-03-26,2025-11-25,2026-07-28}.json tools-effects-{2025-11-25,2026-07-28}.json tools-readiness-{2025-11-25,2026-07-28}.json tools-shared-dispatch-{2025-11-25,2026-07-28}.json tools-injected-{search_code-queued_unchanged,summarize_sample-batch_read_only,summarize_sample-fallback_overwrite,summarize_sample-overwrite,write_summaries-overwrite,reindex-blocker}.json; do
     if test -f "$MCP_TOOLS_EVIDENCE_ROOT/$receipt"; then
         cp "$MCP_TOOLS_EVIDENCE_ROOT/$receipt" "$RUNNER_TEMP/tools-export/"
     fi
