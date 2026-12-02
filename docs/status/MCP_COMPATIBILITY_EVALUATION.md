@@ -31,10 +31,10 @@ transports, alternate SDK pins, macOS wheels and Windows wheels were untested.
 - Secondary HTTP surface: FastAPI admin/debug only; not an MCP transport.
   FastAPI is the admin/debug HTTP surface for this repository.
 
-## Historical client evidence
+## Observed client evidence
 
-The phase-owned smoke `tests/smoke/test_mcpeval_sdk_surface.py` proves the
-official Python SDK can:
+The v8 observations from `tests/smoke/test_mcpeval_sdk_surface.py` covered
+these official Python SDK behaviors:
 
 - initialize the STDIO server and observe MCP task capabilities
 - list tools with deterministic metadata including `title`, `outputSchema`, and
@@ -46,7 +46,7 @@ official Python SDK can:
 - create a task-backed `reindex`, poll `tasks/get`, inspect `tasks/list`, and
   retrieve the terminal `tasks/result` payload
 
-## Historical compatibility matrix
+## Compatibility matrix
 
 | Surface | v8 posture | Evidence | Notes |
 |---|---|---|---|

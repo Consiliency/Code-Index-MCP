@@ -305,6 +305,11 @@ def projection_digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
+def outcome_id(phase: str, operation: str, mode: str, outcome: str) -> str:
+    """Form the shared identifier for a normalized operation outcome."""
+    return f"{phase}.{operation}.{mode}.{outcome}"
+
+
 LEGACY_METHODS = (
     "initialize",
     "tools/list",
@@ -610,7 +615,12 @@ def verify_wire(root: Path, manifest: dict[str, Any]) -> None:
         require(type(frames) is list and len(frames) == len(methods), f"{name}_frame_count")
         tools = []
         for index, (method, frame) in enumerate(zip(methods, frames, strict=True), 1):
-            _verify_frame(frame, method, index, name)
+            _verify_frame(frame, method, index, name, pid)
+            require(
+                frame["outcome_id"]
+                == outcome_id(PHASE, frame["operation"], "sync", frame["outcome"]),
+                "frame_outcome_id",
+            )
             if frame["envelope"] == "tool_result":
                 tools.append((frame["operation"], frame["outcome"]))
         require(
@@ -669,7 +679,7 @@ def _verify_versions(value: Any) -> None:
     )
 
 
-def _verify_frame(frame: Any, method: str, index: int, session: str) -> None:
+def _verify_frame(frame: Any, method: str, index: int, session: str, pid: int) -> None:
     keys(
         frame,
         {
@@ -685,6 +695,8 @@ def _verify_frame(frame: Any, method: str, index: int, session: str) -> None:
             "elapsed_ns",
             "sha256",
             "commit_count",
+            "pid",
+            "outcome_id",
         },
     )
     require(
@@ -695,6 +707,7 @@ def _verify_frame(frame: Any, method: str, index: int, session: str) -> None:
         "frame_sequence",
     )
     require(frame["mode"] == "sync", "frame_mode")
+    require(type(frame["pid"]) is int and frame["pid"] == pid, "frame_boot_identity")
     require(
         frame["variant"]
         == ("obsolete_task" if (session, index) == ("mutations", 3) else "ordinary"),

@@ -132,6 +132,7 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
                     (label, seq) in {("transitions", 10), ("mutations", 1), ("mutations", 3)}
                 ),
                 "sent": seq,
+                "pid": pid,
                 "received": seq,
                 "elapsed_ns": 1,
             }
@@ -165,6 +166,7 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
                     **frame,
                     "envelope": envelope,
                     "outcome": outcome,
+                    "outcome_id": receipts.outcome_id("WIRE", frame["operation"], "sync", outcome),
                     "shape": shape,
                     "sha256": receipts.projection_digest(shape),
                 }
@@ -192,6 +194,7 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
         (("binding",), "wheel_sha256", "f" * 64, "wire_binding"),
         (("cases", 5), "evidence_kind", "synthetic_peer", "wire_case_binding"),
         (("sessions", "retry", "frames", 1), "received", 1, "frame_correlation"),
+        (("sessions", "retry", "frames", 1), "pid", 9999, "frame_boot_identity"),
         (("sessions", "first_call", "frames", 0), "method", "server/discover", "frame_sequence"),
         (("sessions", "fresh_auth", "frames", 0), "outcome", "success", "tool_shape"),
         (
@@ -434,7 +437,7 @@ async def _reject_contaminated_raw_catalog():
         reader = asyncio.StreamReader()
         reader.feed_data(json.dumps({"jsonrpc": "2.0", "id": 1, "result": value}).encode() + b"\n")
         writer = Writer()
-        wire = _ProtocolConnection(SimpleNamespace(stdin=writer, stdout=reader), modern=True)
+        wire = _ProtocolConnection(SimpleNamespace(stdin=writer, stdout=reader, pid=1), modern=True)
         if accepted:
             assert await wire.catalog("server/discover") == good
         else:

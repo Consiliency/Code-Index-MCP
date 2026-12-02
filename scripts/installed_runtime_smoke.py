@@ -379,6 +379,7 @@ class _ProtocolConnection:
             "mode": "sync",
             "variant": "obsolete_task" if "task" in params else "ordinary",
             "sent": index,
+            "pid": self.child.pid,
             "received": reply["id"],
             "elapsed_ns": time.monotonic_ns() - started,
             "commit_count": 0,
@@ -397,6 +398,7 @@ class _ProtocolConnection:
                 "mode": "sync",
                 "variant": "ordinary",
                 "sent": len(self.frames) + 1,
+                "pid": self.child.pid,
                 "received": None,
                 "elapsed_ns": 0,
                 "envelope": "notification",
@@ -508,6 +510,7 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
         ReceiptError,
         binding,
         load,
+        outcome_id,
         publish,
     )
     from mcp_server.cli import stdio_runner
@@ -651,6 +654,10 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
             await drain
             assert diagnostics > 0
             assert sentinel_seen is (label == "first_call")
+            for frame in connection.frames:
+                frame["outcome_id"] = outcome_id(
+                    "WIRE", frame["operation"], frame["mode"], frame["outcome"]
+                )
             sessions[label] = {
                 "identity": identity,
                 "frames": connection.frames,
