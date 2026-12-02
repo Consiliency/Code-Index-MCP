@@ -122,8 +122,8 @@ uv run pytest \
 <!-- V14 MEASURE START -->
 ## V14 MEASURE cancellation and client evidence
 
-- July storage receipt SHA-256 `ee81367460ac56ca36e420a7cf9cbfb34cc7e429ad130d1d73849666e97af311`
-- Named-client receipt SHA-256 `fc1979ceb172e67ee9c2061d7f2101fbf836f229772c9da9bec3eb050b9d9eac`
+- July storage receipt SHA-256 `93810cc994de3c01de00d45f66abc086c344d432c5bf40c7ad41bcae98390f12`
+- Named-client receipt SHA-256 `007b9be1ec766f1a2cf19aaf6289ca563d2ffa5d5f2bf4c5999996faa50038d5`
 
 | Operation | Cancel barrier | Observed storage effect |
 | --- | --- | --- |
