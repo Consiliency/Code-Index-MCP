@@ -46,6 +46,33 @@ contents. For the middle catalog pair, the independent read follows frame 7
 and precedes discovery and list at frames 8 and 9. Frames 6 and 7 supply auth
 and query context. These reads cannot count SQLite transactions.
 
+### WIRE intake for TOOLS
+
+The accepted WIRE verifier revision was
+`4588a6384f7563c779ae08697f235e71f48424bd`. The landed commit is
+`0dfae0583a2b68ae60896bc88f183e698fb3b127`. The only tree difference
+from the accepted verifier revision is the reviewed TOOLS phase plan.
+The retained qualification binds the integrated `wire.json` SHA-256
+`88f86014ee78a7df5439f7780a2a4482429d1fbce0f793b5cc84856b64540fa2`
+and integrated runner `verification.json` SHA-256
+`db5f70fa80448402cb445fcb0959c56f71878a7a387df38a8ee3aaf7cb42d3f1`.
+The landed `verify_wire` and `verify_pytest` validators accepted the
+original bodies against their retained `mcp_protocol_run.v1` manifest.
+This records historical evidence validation. The fresh verifier uses
+Python 3.14.10 with `mcp` and `mcp-types` 2.3.0.
+
+The landed WIRE driver uses the absolute `MCP_PROTOCOL_VERIFIER_PYTHON`,
+`scripts/protocol_receipts.py preflight --phase WIRE`,
+`tests.mcp_protocol_case_report` and read-only receipt verification.
+It binds the source and verifier revisions, lock, fixture, configuration,
+wheel and install identity, scenario IDs, and the two-worker and 512 MiB
+backend caps. The retained `mcp_protocol_wire.v1` receipt covers the
+installed child identity, catalog order, November handshake and July
+discovery envelopes. `scripts/release_smoke.py --protocol-provision`
+accepts the source checkout, revision and install root. Replay uses
+`--protocol-only --wheel --wheel-path`, `--wheel-sha256`,
+`--install-root` and `--wire-receipt`.
+
 ## Scope
 
 - MCP spec target: `2025-11-25`

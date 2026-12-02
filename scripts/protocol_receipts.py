@@ -562,7 +562,8 @@ def outcome_id(phase: str, operation: str, mode: str, outcome: str) -> str:
         require(
             outcome_contract(phase, operation, mode, outcome)["criterion"], "outcome_inapplicable"
         )
-    return f"{phase}.{operation}.{mode}.{outcome}"
+    prefix = "tools" if phase == "TOOLS" else phase
+    return f"{prefix}.{operation}.{mode}.{outcome}"
 
 
 LEGACY_METHODS = (
@@ -878,6 +879,19 @@ _TASK_METHOD_CRITERIA = {
     "cancel_late": "EC-TASKS-1",
     "cancel_repeat": "EC-TASKS-1",
 }
+_TOOLS_EFFECT_WITNESSES = {
+    ("search_code", "overwrite"): "injected_handler",
+    ("get_status", "cold_effects"): "packaged_stdio",
+    ("reindex", "replacement"): "packaged_stdio",
+    ("write_summaries", "overwrite"): "injected_handler",
+    ("summarize_sample", "overwrite"): "injected_handler",
+    ("summarize_sample", "fallback_without_persistence"): "injected_handler",
+}
+_TOOLS_SEARCH_FAILURES = {
+    "service_timeout",
+    "service_exception",
+    "invalid_category",
+}
 
 
 def outcome_contract(phase: str, operation: str, mode: str, outcome: str) -> dict:
@@ -896,7 +910,22 @@ def outcome_contract(phase: str, operation: str, mode: str, outcome: str) -> dic
         criterion = "EC-TOOLS-3" if phase == "TOOLS" else "EC-TASKS-4"
         required.add("pmcp_consumer")
     elif phase == "TOOLS" and mode == "sync":
-        if (operation, outcome) in {
+        if (operation, outcome) == ("tools_list", "catalog"):
+            criterion = "EC-TOOLS-1"
+            envelope = "rpc_result"
+        elif (operation, outcome) in _TOOLS_EFFECT_WITNESSES:
+            criterion = "EC-TOOLS-4"
+            required = {_TOOLS_EFFECT_WITNESSES[operation, outcome], "independent_storage"}
+        elif operation == "search_code" and outcome in _TOOLS_SEARCH_FAILURES:
+            criterion = "EC-TOOLS-2"
+            required = {"injected_handler"}
+        elif (operation, outcome) in {
+            ("summarize_sample", "mixed_file_failure"),
+            ("summarize_sample", "batch_failure_recovery"),
+        }:
+            criterion = "EC-TOOLS-1"
+            required = {"injected_handler"}
+        elif (operation, outcome) in {
             ("tools/call", "unknown_name"),
             ("unknown_rpc_method", "unknown_method"),
         }:
@@ -915,6 +944,9 @@ def outcome_contract(phase: str, operation: str, mode: str, outcome: str) -> dic
                 )
             elif operation == "handshake" and outcome in _SHARED_TOOL_OUTCOMES:
                 reason = "handshake returns before shared setup and dispatch"
+            elif operation != "handshake" and outcome == "empty_response":
+                criterion = "EC-TOOLS-1"
+                required = {"injected_handler"}
     elif phase == "TASKS":
         if operation in _TASK_METHOD_OUTCOMES and mode == "task":
             if outcome in _TASK_METHOD_OUTCOMES[operation]:
@@ -1058,6 +1090,8 @@ def verify_outcome_links(
         "pmcp_after_tools": tools_checkpoint_context,
     }
     required.update(comparison_roles)
+    if "injected_handler" in required:
+        require(injected_components, "outcome_injected_components")
     if injected_components:
         require(
             type(injected_components) is tuple

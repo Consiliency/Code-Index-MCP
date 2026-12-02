@@ -34,16 +34,16 @@ EXPECTED_ANNOTATIONS = {
         "openWorldHint": False,
     },
     "search_code": {
-        "readOnlyHint": True,
+        "readOnlyHint": False,
         "destructiveHint": False,
-        "idempotentHint": True,
-        "openWorldHint": False,
+        "idempotentHint": False,
+        "openWorldHint": True,
     },
     "get_status": {
-        "readOnlyHint": True,
+        "readOnlyHint": False,
         "destructiveHint": False,
-        "idempotentHint": True,
-        "openWorldHint": False,
+        "idempotentHint": False,
+        "openWorldHint": True,
     },
     "list_plugins": {
         "readOnlyHint": True,
@@ -53,9 +53,9 @@ EXPECTED_ANNOTATIONS = {
     },
     "reindex": {
         "readOnlyHint": False,
-        "destructiveHint": False,
+        "destructiveHint": True,
         "idempotentHint": False,
-        "openWorldHint": False,
+        "openWorldHint": True,
     },
     "write_summaries": {
         "readOnlyHint": False,

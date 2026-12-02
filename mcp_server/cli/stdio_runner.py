@@ -44,7 +44,7 @@ from mcp_server.metrics.prometheus_exporter import (
     record_tool_call,
 )
 from mcp_server.plugin_system import PluginManager
-from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
+from mcp_server.storage.mcp_task_registry import MCPTaskRegistry, TaskCapacityError
 from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.utils.index_discovery import IndexDiscovery
 from mcp_server.watcher import FileWatcher
@@ -179,7 +179,7 @@ _SECONDARY_READINESS_REFUSAL_SCHEMA: dict[str, Any] = {
 _SEMANTIC_REFUSAL_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "results": {"type": "array"},
+        "results": {"const": []},
         "code": {"enum": ["semantic_not_ready", "semantic_search_failed"]},
         "query": {"type": "string"},
         "semantic_requested": {"const": True},
@@ -198,10 +198,13 @@ _SEMANTIC_REFUSAL_SCHEMA: dict[str, Any] = {
         "query",
         "semantic_requested",
         "semantic_source",
+        "semantic_profile_id",
+        "semantic_collection_name",
         "semantic_fallback_status",
+        "semantic_readiness",
         "message",
     ],
-    "additionalProperties": True,
+    "additionalProperties": False,
 }
 _CONFLICTING_SCOPE_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -296,6 +299,41 @@ def _object_schema(
     }
 
 
+def _sample_file_schema() -> dict[str, Any]:
+    summary = _object_schema(
+        {
+            "symbol": {"type": "string"},
+            "lines": {"type": "string"},
+            "summary": {"type": "string"},
+        },
+        required=("symbol", "lines", "summary"),
+    )
+    completed = {
+        "file_path": {"type": "string"},
+        "chunk_count": {"type": "integer"},
+        "chunks_attempted": {"type": "integer"},
+        "summaries_written": {"type": "integer"},
+        "authoritative_chunks": {"type": "integer"},
+        "missing_chunk_ids": {"type": "array", "items": {"type": "string"}},
+        "remaining_chunks": {"type": "integer"},
+        "scope_drained": {"type": "boolean"},
+        "blocked_call_reason": {"type": ["string", "null"]},
+        "summaries": {"type": "array", "items": summary},
+    }
+    return {
+        "oneOf": [
+            _object_schema(completed, required=tuple(completed)),
+            _object_schema(
+                {
+                    "file_path": {"type": "string"},
+                    "error": {"enum": ["Could not read file", "Could not summarize file"]},
+                },
+                required=("file_path", "error"),
+            ),
+        ]
+    }
+
+
 def _tool(
     *,
     name: str,
@@ -305,6 +343,36 @@ def _tool(
     annotations: types.ToolAnnotations,
     output_schema: dict[str, Any],
 ) -> types.Tool:
+    if name != "handshake":
+        output_schema = {
+            "oneOf": [
+                *output_schema["oneOf"],
+                _object_schema(
+                    {
+                        "error": {"const": "MCP server initialization failed"},
+                        "details": {"type": "string"},
+                        "suggestion": {"type": "string"},
+                    },
+                    required=("error", "details", "suggestion"),
+                ),
+                _object_schema(
+                    {
+                        "error": {"const": f"Tool execution failed: {name}"},
+                        "details": {"type": "string"},
+                        "tool": {"const": name},
+                    },
+                    required=("error", "details", "tool"),
+                ),
+                _object_schema(
+                    {
+                        "error": {"const": "No response generated"},
+                        "tool": {"const": name},
+                        "elapsed": {"type": "number"},
+                    },
+                    required=("error", "tool", "elapsed"),
+                ),
+            ]
+        }
     return types.Tool(
         name=name,
         title=title,
@@ -335,7 +403,7 @@ def _structured_payload_from_legacy_text(payload: Any) -> dict[str, Any]:
 def _payload_is_error(payload: Any) -> bool:
     if not isinstance(payload, dict):
         return False
-    if "error" in payload:
+    if payload.get("error") is not None:
         return True
     code = payload.get("code")
     if code in {
@@ -431,7 +499,16 @@ def _build_tool_list() -> list[types.Tool]:
         _tool(
             name="search_code",
             title="Search Code",
-            description="Search indexed code by pattern, keyword, or natural language (semantic=true) when repository readiness is ready. If the tool returns index_unavailable with safe_fallback=native_search, use native search and follow the readiness remediation, such as reindex. Ready misses return results=[] with readiness metadata. Accepts optional repository param (registered repo name or filesystem path); filesystem paths must be inside MCP_ALLOWED_ROOTS or the tool returns path_outside_allowed_roots.",
+            description=(
+                "Search indexed code by pattern, keyword, or natural language (semantic=true) "
+                "when repository readiness is ready. If the tool returns index_unavailable "
+                "with safe_fallback=native_search, use native search and follow the readiness "
+                "remediation, such as reindex. Ready misses return results=[] with readiness "
+                "metadata. The optional repository selector accepts a registered name or a path "
+                "inside MCP_ALLOWED_ROOTS. Semantic search can send the query to a configured "
+                "embedding provider. With an active summary writer and store, search hits can "
+                "queue up to five chunks for summarization and persistence."
+            ),
             input_schema=_object_schema(
                 {
                     "query": {"type": "string", "description": "The search query"},
@@ -483,10 +560,10 @@ def _build_tool_list() -> list[types.Tool]:
                 required=("query",),
             ),
             annotations=_tool_annotations(
-                read_only=True,
+                read_only=False,
                 destructive=False,
-                idempotent=True,
-                open_world=False,
+                idempotent=False,
+                open_world=True,
             ),
             output_schema={
                 "oneOf": [
@@ -501,18 +578,20 @@ def _build_tool_list() -> list[types.Tool]:
                                 "enum": [
                                     "Search timeout",
                                     "Search failed",
+                                    "Invalid query",
                                     "Invalid friction categories",
                                     "Invalid search source filters",
                                     "Invalid source type",
                                 ]
                             },
                             "details": {"type": "string"},
-                            "query": {"type": "string"},
-                            "allowed_categories": {"type": "array"},
+                            "allowed_categories": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                            },
                             "suggestion": {"type": "string"},
                         },
                         required=("error", "details"),
-                        additional_properties=True,
                     ),
                     _object_schema(
                         {
@@ -537,8 +616,13 @@ def _build_tool_list() -> list[types.Tool]:
                                 ),
                             },
                             "query": {"type": "string"},
+                            "code": {
+                                "type": "string",
+                                "not": {"enum": ["semantic_not_ready", "semantic_search_failed"]},
+                            },
                             "message": {"type": "string"},
                             "readiness": {"type": "object"},
+                            "coverage": {"type": "object"},
                             "indexing_in_progress": {"type": "boolean"},
                             "note": {"type": "string"},
                             "semantic_requested": {"type": "boolean"},
@@ -553,7 +637,6 @@ def _build_tool_list() -> list[types.Tool]:
                             "include_source_metadata": {"type": "boolean"},
                         },
                         required=("results",),
-                        additional_properties=True,
                     ),
                 ]
             },
@@ -561,13 +644,17 @@ def _build_tool_list() -> list[types.Tool]:
         _tool(
             name="get_status",
             title="Get Status",
-            description="Get the status of the code index server. Shows index health, supported languages, and performance statistics.",
+            description=(
+                "Get index health, supported languages, and performance statistics. "
+                "A cold status check can create local generation or lease state "
+                "and contact the configured Qdrant service."
+            ),
             input_schema=_object_schema({}),
             annotations=_tool_annotations(
-                read_only=True,
+                read_only=False,
                 destructive=False,
-                idempotent=True,
-                open_world=False,
+                idempotent=False,
+                open_world=True,
             ),
             output_schema={
                 "oneOf": [
@@ -638,7 +725,8 @@ def _build_tool_list() -> list[types.Tool]:
                 "Reindex files in the codebase only when repository readiness is ready. "
                 "Non-ready repositories return a structured readiness refusal without mutation. "
                 "Updates the index for changed files or specific paths. The path must be inside "
-                "MCP_ALLOWED_ROOTS or the tool returns path_outside_allowed_roots."
+                "MCP_ALLOWED_ROOTS or the tool returns path_outside_allowed_roots. It can replace "
+                "existing derived index data and contact configured embedding and Qdrant services."
             ),
             input_schema=_object_schema(
                 {
@@ -654,9 +742,9 @@ def _build_tool_list() -> list[types.Tool]:
             ),
             annotations=_tool_annotations(
                 read_only=False,
-                destructive=False,
+                destructive=True,
                 idempotent=False,
-                open_world=False,
+                open_world=True,
             ),
             output_schema={
                 "oneOf": [
@@ -672,6 +760,16 @@ def _build_tool_list() -> list[types.Tool]:
                         },
                         required=("error", "path"),
                         additional_properties=True,
+                    ),
+                    _object_schema(
+                        {
+                            "error": {"const": "Reindex path is outside the selected repository"},
+                            "code": {"const": "path_outside_selected_repository"},
+                            "repository_id": {"type": "string"},
+                            "path": {"type": "string"},
+                            "mutation_performed": {"const": False},
+                        },
+                        required=("error", "code", "repository_id", "path", "mutation_performed"),
                     ),
                     _object_schema(
                         {
@@ -716,6 +814,8 @@ def _build_tool_list() -> list[types.Tool]:
                             "durable_files": {"type": ["integer", "null"]},
                             "mutation_performed": {"type": "boolean"},
                             "message": {"type": "string"},
+                            "error": {"type": ["string", "null"]},
+                            "cancelled": {"type": "boolean"},
                         },
                         required=(
                             "path",
@@ -724,7 +824,6 @@ def _build_tool_list() -> list[types.Tool]:
                             "mutation_performed",
                             "message",
                         ),
-                        additional_properties=True,
                     ),
                     _object_schema(
                         {
@@ -742,36 +841,50 @@ def _build_tool_list() -> list[types.Tool]:
                         ),
                         additional_properties=True,
                     ),
-                    _object_schema(
-                        {
-                            "path": {"type": "string"},
-                            "mode": {"const": "merge"},
-                            "mutation_performed": {"const": True},
-                            "indexed_files": {"type": ["integer", "null"]},
-                            "ignored_files": {"type": ["integer", "null"]},
-                            "failed_files": {"type": ["integer", "null"]},
-                            "total_files": {"type": ["integer", "null"]},
-                            "by_language": {"type": ["object", "null"]},
-                            "lexical_rows": {"type": ["integer", "null"]},
-                            "durable_files": {"type": ["integer", "null"]},
-                            "semantic_indexed": {"type": ["integer", "null"]},
-                            "semantic_failed": {"type": ["integer", "null"]},
-                            "semantic_skipped": {"type": ["integer", "null"]},
-                            "semantic_blocked": {"type": ["integer", "null"]},
-                            "semantic_stage": {"type": ["string", "null"]},
-                            "summaries_written": {"type": ["integer", "null"]},
-                            "summary_chunks_attempted": {"type": ["integer", "null"]},
-                            "summary_missing_chunks": {"type": ["integer", "null"]},
-                            "total_embedding_units": {"type": ["integer", "null"]},
-                            "semantic_error": {"type": ["string", "null"]},
-                            "semantic_blocker": {"type": ["string", "null"]},
-                            "semantic_paths_queued": {"type": ["integer", "null"]},
-                            "semantic_indexer_present": {"type": ["boolean", "null"]},
-                            "merge_note": {"type": "string"},
+                    {
+                        **_object_schema(
+                            {
+                                "path": {"type": "string"},
+                                "mode": {"enum": ["merge", "file"]},
+                                "mutation_performed": {"type": "boolean"},
+                                "indexed_files": {"type": ["integer", "null"]},
+                                "ignored_files": {"type": ["integer", "null"]},
+                                "failed_files": {"type": ["integer", "null"]},
+                                "total_files": {"type": ["integer", "null"]},
+                                "by_language": {"type": ["object", "null"]},
+                                "lexical_rows": {"type": ["integer", "null"]},
+                                "durable_files": {"type": ["integer", "null"]},
+                                "semantic_indexed": {"type": ["integer", "null"]},
+                                "semantic_failed": {"type": ["integer", "null"]},
+                                "semantic_skipped": {"type": ["integer", "null"]},
+                                "semantic_blocked": {"type": ["integer", "null"]},
+                                "semantic_stage": {"type": ["string", "null"]},
+                                "summaries_written": {"type": ["integer", "null"]},
+                                "summary_chunks_attempted": {"type": ["integer", "null"]},
+                                "summary_missing_chunks": {"type": ["integer", "null"]},
+                                "total_embedding_units": {"type": ["integer", "null"]},
+                                "semantic_error": {"type": ["string", "null"]},
+                                "semantic_blocker": {"type": ["string", "null"]},
+                                "semantic_paths_queued": {"type": ["integer", "null"]},
+                                "semantic_indexer_present": {"type": ["boolean", "null"]},
+                                "merge_note": {"type": "string"},
+                                "cancelled": {"type": "boolean"},
+                            },
+                            required=("path", "mode", "mutation_performed", "merge_note"),
+                        ),
+                        "if": {
+                            "not": {
+                                "properties": {"cancelled": {"const": True}},
+                                "required": ["cancelled"],
+                            }
                         },
-                        required=("path", "mode", "mutation_performed", "merge_note"),
-                        additional_properties=True,
-                    ),
+                        "then": {
+                            "properties": {
+                                "mode": {"const": "merge"},
+                                "mutation_performed": {"const": True},
+                            },
+                        },
+                    },
                 ]
             },
         ),
@@ -781,7 +894,8 @@ def _build_tool_list() -> list[types.Tool]:
             description=(
                 "Run the full LLM summarization pass over all un-summarized chunks in the index. "
                 "Runs only when repository readiness is ready; non-ready repositories return a "
-                "structured readiness refusal without persistence. Persists results. Use "
+                "structured readiness refusal without persistence. Sends indexed chunks to "
+                "the configured summarization provider and persists results. Use "
                 "summarize_sample first to validate quality."
             ),
             input_schema=_object_schema(
@@ -818,7 +932,8 @@ def _build_tool_list() -> list[types.Tool]:
                             "chunks_summarized": {"type": "integer"},
                             "limit": {"type": "integer"},
                             "model_used": {"type": ["string", "null"]},
-                            "persisted": {"const": True},
+                            "persisted": {"type": "boolean"},
+                            "cancelled": {"const": True},
                             "semantic_vectors_written": {"type": "boolean"},
                             "summary_chunks_attempted": {"type": "integer"},
                             "summary_missing_chunks": {"type": "integer"},
@@ -843,7 +958,8 @@ def _build_tool_list() -> list[types.Tool]:
                 "Summarize a sample of indexed files using the LLM and return results "
                 "for quality evaluation only when repository readiness is ready; non-ready "
                 "repositories return a structured readiness refusal without persistence. "
-                "Does not persist results by default. "
+                "Sends sample content to the configured summarization provider. "
+                "Set persist=true to request persistence. "
                 "Each entry in paths is checked against the sandbox; mismatches return path_outside_allowed_roots."
             ),
             input_schema=_object_schema(
@@ -894,27 +1010,7 @@ def _build_tool_list() -> list[types.Tool]:
                             "persisted": {"type": "boolean"},
                             "files": {
                                 "type": "array",
-                                "items": _object_schema(
-                                    {
-                                        "file_path": {"type": "string"},
-                                        "error": {"type": "string"},
-                                        "chunk_count": {"type": "integer"},
-                                        "summaries": {
-                                            "type": "array",
-                                            "items": _object_schema(
-                                                {
-                                                    "symbol": {"type": "string"},
-                                                    "lines": {"type": "string"},
-                                                    "summary": {"type": "string"},
-                                                },
-                                                required=("symbol", "lines", "summary"),
-                                                additional_properties=True,
-                                            ),
-                                        },
-                                    },
-                                    required=("file_path",),
-                                    additional_properties=True,
-                                ),
+                                "items": _sample_file_schema(),
                             },
                         },
                         required=("files_processed", "total_chunks", "persisted", "files"),
@@ -1495,6 +1591,18 @@ _lazy_summarizer: Optional[Any] = None
 _init_lock: Optional[asyncio.Lock] = None
 
 
+def _check_tool_authentication(name: str, arguments: dict) -> types.CallToolResult | None:
+    global _gate
+    if _gate is None:
+        _gate = HandshakeGate()
+        if not _gate.enabled:
+            logger.warning("running unauthenticated — MCP_CLIENT_SECRET not set")
+    denial = _gate.check(name, arguments)
+    if denial is None:
+        return None
+    return _to_call_tool_result(tool_handlers._json_text_response(denial))
+
+
 async def call_tool(
     name: str,
     arguments: dict | None,
@@ -1509,25 +1617,24 @@ async def call_tool(
     The mcp 2.x SDK passes them to ``_on_call_tool`` instead of the v1
     ``request_ctx`` contextvar, which it removed.
     """
-    global _lazy_summarizer, _init_lock, _gate
+    global _lazy_summarizer, _init_lock
 
     # Authenticate before request-scoped setup or any lazy service side effects.
-    if _gate is None:
-        _gate = HandshakeGate()
-        if not _gate.enabled:
-            logger.warning("running unauthenticated \u2014 MCP_CLIENT_SECRET not set")
-    gate_error = _gate.check(name, arguments or {})
+    gate_error = _check_tool_authentication(name, arguments or {})
     if gate_error is not None:
-        return _to_call_tool_result(
-            [types.TextContent(type="text", text=tool_handlers._ensure_response(gate_error))]
-        )
+        return gate_error
 
     if name == "handshake":
         logger.info("=== MCP Tool Call: handshake args=%s ===", {"secret": "[REDACTED]"})
         start_time = time.time()
         secret = (arguments or {}).get("secret", "")
         payload: dict[str, Any]
-        if _gate.verify(secret):
+        if (
+            _gate is not None
+            and isinstance(secret, str)
+            and secret.isascii()
+            and _gate.verify(secret)
+        ):
             payload = {"authenticated": True}
             tool_status = "success"
         else:
@@ -1564,7 +1671,7 @@ async def call_tool(
                     text=tool_handlers._ensure_response(
                         {
                             "error": "MCP server initialization failed",
-                            "details": initialization_error,
+                            "details": "The server could not initialize index services.",
                             "suggestion": (
                                 "No index found. Run 'mcp-index index' or "
                                 "'python scripts/reindex_current_repo.py' in your repository root."
@@ -1595,7 +1702,8 @@ async def call_tool(
     elif _lazy_summarizer is not None and _current_session is not None:
         _lazy_summarizer.update_session(_current_session)
 
-    log_name = name if name in {tool.name for tool in _build_tool_list()} else "unknown"
+    tool_def = next((tool for tool in _build_tool_list() if tool.name == name), None)
+    log_name = name if tool_def is not None else "unknown"
     logger.info("MCP tool call: %s", log_name)
     start_time = time.time()
 
@@ -1610,11 +1718,13 @@ async def call_tool(
         repo_resolver=_effective_resolver,
     )
 
+    if _request_experimental is not None and tool_def is not None:
+        try:
+            _request_experimental.validate_for_tool(tool_def)
+        except MCPError as exc:
+            return _tool_error_result(exc.error.message)
     _tool_status = "success"
     try:
-        tool_def = next((tool for tool in _build_tool_list() if tool.name == name), None)
-        if _request_experimental is not None and tool_def is not None:
-            _request_experimental.validate_for_tool(tool_def)
         if name == "symbol_lookup":
             response = await tool_handlers.handle_symbol_lookup(
                 **common_kwargs,
@@ -1696,8 +1806,9 @@ async def call_tool(
             ]
     except Exception as e:
         _tool_status = "error"
-        if isinstance(e, MCPError):
-            raise
+        if isinstance(e, MCPError) and isinstance(e.__cause__, TaskCapacityError):
+            record_tool_call(log_name, _tool_status)
+            return _tool_error_result(str(e.__cause__))
         logger.error("MCP tool execution failed (%s)", type(e).__name__)
         response = [
             types.TextContent(
@@ -1705,7 +1816,7 @@ async def call_tool(
                 text=tool_handlers._ensure_response(
                     {
                         "error": f"Tool execution failed: {name}",
-                        "details": type(e).__name__,
+                        "details": "The server could not complete the tool call.",
                         "tool": name,
                     }
                 ),
@@ -1767,12 +1878,28 @@ def _make_call_tool_handler(task_runtime: TaskRuntime | None):
         arguments = params.arguments or {}
         result: types.CallToolResult | types.CreateTaskResult
         try:
+            denial = _check_tool_authentication(name, arguments)
+            if denial is not None:
+                return denial
             tool = next((tool for tool in _build_tool_list() if tool.name == name), None)
             if tool is not None:
                 try:
                     jsonschema.validate(instance=arguments, schema=tool.input_schema)
                 except jsonschema.ValidationError as exc:
-                    return _tool_error_result(f"Input validation error: {exc.message}")
+                    if exc.validator == "required":
+                        missing = next(
+                            key for key in exc.validator_value if key not in exc.instance
+                        )
+                        return _tool_error_result(
+                            f"Input validation error: {missing!r} is a required property"
+                        )
+                    field = next(iter(exc.absolute_path), None)
+                    target = (
+                        field if field in tool.input_schema.get("properties", {}) else "arguments"
+                    )
+                    return _tool_error_result(
+                        f"Input validation error: {target} failed the {exc.validator} rule"
+                    )
             task_request = (
                 task_runtime.request(ctx, params)
                 if task_runtime is not None
@@ -1782,7 +1909,8 @@ def _make_call_tool_handler(task_runtime: TaskRuntime | None):
                 name, arguments, session=ctx.session, task_request=task_request
             )
         except Exception as exc:
-            return _tool_error_result(str(exc))
+            logger.error("MCP tool request failed (%s)", type(exc).__name__)
+            return _tool_error_result("Tool execution failed")
         if isinstance(result, types.CreateTaskResult):
             raise TaskCreated(result)
         return result

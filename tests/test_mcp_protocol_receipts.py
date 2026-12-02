@@ -21,6 +21,48 @@ import pytest
 from scripts import protocol_receipts as receipts
 
 
+def test_tools_witness_inventory_distinguishes_packaged_and_injected_observations():
+    catalog = receipts.outcome_contract("TOOLS", "tools_list", "sync", "catalog")
+    assert receipts.outcome_id("TOOLS", "tools_list", "sync", "catalog") == (
+        "tools.tools_list.sync.catalog"
+    )
+    assert catalog["required_kinds"] == ("packaged_stdio",)
+    assert catalog["envelope"] == "rpc_result"
+
+    operation = "write_summaries"
+    outcome = "overwrite"
+    contract = receipts.outcome_contract("TOOLS", operation, "sync", outcome)
+    context = receipts.OutcomeContext(
+        "candidate", "overwrite", 1, "request-1", "after-tools", "2025-11-25", "indexed"
+    )
+    components = ("LazyChunkWriter",)
+    writer = receipts.OutcomeWitness(
+        "injected_handler", context, "TOOLS", operation, "sync", outcome, components
+    )
+    storage = receipts.OutcomeWitness(
+        "independent_storage", context, "TOOLS", operation, "sync", outcome
+    )
+    bindings = {"injected_handler": "writer", "independent_storage": "storage"}
+
+    def verify(witness):
+        receipts.verify_outcome_links(
+            "TOOLS",
+            operation,
+            "sync",
+            outcome,
+            contract["criterion"],
+            contract["envelope"],
+            bindings,
+            {"writer": witness, "storage": storage},
+            context,
+            injected_components=components,
+        )
+
+    verify(writer)
+    with pytest.raises(receipts.ReceiptError, match="^outcome_witness_link$"):
+        verify(replace(writer, kind="packaged_stdio"))
+
+
 def _check_checkout_boundary(root, monkeypatch):
     source, verifier, external = (root / name for name in ("source", "verifier", "external"))
     for path in (source, verifier, external):

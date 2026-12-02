@@ -28,10 +28,10 @@ EXPECTED_TITLES = {
 
 EXPECTED_ANNOTATIONS = {
     "symbol_lookup": (True, False, True, False),
-    "search_code": (True, False, True, False),
-    "get_status": (True, False, True, False),
+    "search_code": (False, False, False, True),
+    "get_status": (False, False, False, True),
     "list_plugins": (True, False, True, False),
-    "reindex": (False, False, False, False),
+    "reindex": (False, True, False, True),
     "write_summaries": (False, False, False, True),
     "summarize_sample": (False, False, False, True),
     "handshake": (False, False, False, False),

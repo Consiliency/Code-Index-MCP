@@ -637,10 +637,16 @@ async def handle_search_code(
     except ClientValidationError as exc:
         payload = {"error": exc.error, "details": exc.details}
         if exc.allowed_categories:
+            payload["details"] = "Use only the listed friction categories."
             payload["allowed_categories"] = exc.allowed_categories
         return _json_text_response(payload)
-    except ValueError as exc:
-        return _json_text_response({"error": "Invalid search source filters", "details": str(exc)})
+    except ValueError:
+        return _json_text_response(
+            {
+                "error": "Invalid search source filters",
+                "details": "Check the source type and filter arguments.",
+            }
+        )
 
     try:
         result = await asyncio.wait_for(
@@ -663,7 +669,6 @@ async def handle_search_code(
                     {
                         "error": "Search timeout",
                         "details": "Search operation exceeded 10 second timeout",
-                        "query": query,
                         "suggestion": "Try a simpler query or check index status with get_status",
                     }
                 ),
@@ -677,8 +682,7 @@ async def handle_search_code(
                 text=_ensure_response(
                     {
                         "error": "Search failed",
-                        "details": str(e),
-                        "query": query,
+                        "details": "The search service could not complete the request.",
                     }
                 ),
             )
@@ -1881,8 +1885,8 @@ async def handle_summarize_sample(
         try:
             with open(file_path, encoding="utf-8", errors="replace") as _fh:
                 file_content = _fh.read()
-        except Exception as _e:
-            file_results.append({"file_path": file_path, "error": str(_e)})
+        except OSError:
+            file_results.append({"file_path": file_path, "error": "Could not read file"})
             continue
 
         with _sqlite3.connect(db_path) as _conn:
@@ -1939,8 +1943,8 @@ async def handle_summarize_sample(
                 symbol_map=symbol_map,
                 persist=persist_flag,
             )
-        except Exception as _e:
-            file_results.append({"file_path": file_path, "error": str(_e)})
+        except Exception:
+            file_results.append({"file_path": file_path, "error": "Could not summarize file"})
             continue
 
         summaries = summary_result.summaries

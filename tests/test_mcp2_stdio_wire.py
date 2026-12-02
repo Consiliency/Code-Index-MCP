@@ -20,6 +20,7 @@ import anyio
 import mcp.types as types
 import pytest
 from mcp.server.stdio import stdio_server
+from mcp.shared.exceptions import MCPError
 from mcp.shared.memory import create_client_server_memory_streams
 from mcp.shared.message import SessionMessage
 
@@ -197,17 +198,91 @@ async def test_invalid_arguments_return_the_v1_input_validation_error_result():
 
 
 @pytest.mark.asyncio
-async def test_handler_exceptions_stay_tool_error_results(monkeypatch):
-    async def explode(*args, **kwargs):
-        raise RuntimeError("synthetic failure")
+async def test_protected_calls_check_auth_before_argument_validation_or_setup(monkeypatch):
+    monkeypatch.setenv("MCP_CLIENT_SECRET", "disposable-test-secret")
+    monkeypatch.setattr(stdio_runner, "_gate", None)
+    monkeypatch.setattr(stdio_runner, "dispatcher", None)
+    monkeypatch.setattr(stdio_runner, "sqlite_store", None)
+    monkeypatch.setattr(stdio_runner, "initialization_error", None)
+    monkeypatch.setattr(stdio_runner, "_init_lock", None)
+    setup_calls = 0
 
-    monkeypatch.setattr(stdio_runner, "call_tool", explode)
+    async def setup_failure():
+        nonlocal setup_calls
+        setup_calls += 1
+        raise RuntimeError("private-setup-detail")
+
+    monkeypatch.setattr(stdio_runner, "initialize_services", setup_failure)
+    async with _connected() as (wire, _):
+        catalog = await wire.result("tools/list")
+        assert any(tool["name"] == "handshake" for tool in catalog["tools"])
+        denied = await wire.result("tools/call", {"name": "search_code", "arguments": {}})
+        unknown = await wire.result("tools/call", {"name": "private-tool", "arguments": {}})
+        assert denied == unknown
+        assert denied["structuredContent"]["code"] == "handshake_required"
+        assert setup_calls == 0
+        handshake = await wire.result(
+            "tools/call", {"name": "handshake", "arguments": {"secret": "disposable-test-secret"}}
+        )
+        assert handshake["structuredContent"] == {"authenticated": True}
+        invalid = await wire.result(
+            "tools/call", {"name": "search_code", "arguments": {"query": ["private-argument"]}}
+        )
+        assert invalid["isError"] is True
+        assert "query failed the type rule" in invalid["content"][0]["text"]
+        assert "private-argument" not in json.dumps(invalid)
+        assert setup_calls == 0
+        failed = await wire.result("tools/call", {"name": "get_status", "arguments": {}})
+        assert setup_calls == 1
+        assert failed["isError"] is True
+        assert "private-setup-detail" not in json.dumps(failed)
+
+        dispatch_calls = 0
+
+        async def setup_success():
+            nonlocal setup_calls
+            setup_calls += 1
+            monkeypatch.setattr(stdio_runner, "dispatcher", object())
+
+        async def dispatch_success(**kwargs):
+            nonlocal dispatch_calls
+            dispatch_calls += 1
+            return [types.TextContent(type="text", text='{"results": []}')]
+
+        monkeypatch.setattr(stdio_runner, "initialize_services", setup_success)
+        monkeypatch.setattr(stdio_runner.tool_handlers, "handle_search_code", dispatch_success)
+        success = await wire.result(
+            "tools/call", {"name": "search_code", "arguments": {"query": "fixture"}}
+        )
+        assert success["isError"] is False
+        assert success["structuredContent"] == {"results": []}
+        assert (setup_calls, dispatch_calls) == (2, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["wire", "dispatch"])
+@pytest.mark.parametrize("rpc_error", [False, True])
+async def test_handler_exceptions_stay_tool_error_results(monkeypatch, boundary, rpc_error):
+    reached = False
+
+    async def explode(*args, **kwargs):
+        nonlocal reached
+        reached = True
+        if rpc_error:
+            raise MCPError(types.INVALID_PARAMS, "private-message", {"private-data": "secret"})
+        raise RuntimeError("private-message")
+
+    if boundary == "wire":
+        monkeypatch.setattr(stdio_runner, "call_tool", explode)
+    else:
+        monkeypatch.setattr(stdio_runner, "dispatcher", object())
+        monkeypatch.setattr(stdio_runner.tool_handlers, "handle_get_status", explode)
     async with _connected() as (wire, _):
         result = await wire.result("tools/call", {"name": "get_status", "arguments": {}})
-    assert result == {
-        "content": [{"type": "text", "text": "synthetic failure"}],
-        "isError": True,
-    }
+    assert reached
+    assert result["isError"] is True
+    assert "Tool execution failed" in result["content"][0]["text"]
+    assert "private-" not in json.dumps(result)
 
 
 @pytest.mark.asyncio
