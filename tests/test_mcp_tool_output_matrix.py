@@ -134,13 +134,30 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
 
-    async with open_wire([entrypoint, "stdio"], tmp_path, env, install=install) as wire:
+    secret = "tools-installed-fixture-secret"
+    ready_env = {**env, "MCP_CLIENT_SECRET": secret}
+    async with open_wire([entrypoint, "stdio"], tmp_path, ready_env, install=install) as wire:
         await negotiate(wire)
         listed = (await wire.call("tools/list", metadata))["result"]["tools"]
         assert tuple(tool["name"] for tool in listed) == CATALOG
         schemas = {tool["name"]: tool["outputSchema"] for tool in listed}
         for schema in schemas.values():
             Draft202012Validator.check_schema(schema)
+        unknown = {**metadata, "name": "tools_installed_missing_name", "arguments": {}}
+        denial = await wire.call("tools/call", unknown)
+        assert denial["result"]["structuredContent"]["code"] == "handshake_required"
+        authorized, _ = await call(wire, "handshake", {"secret": secret})
+        assert authorized == {"authenticated": True}
+        unknown_reply = await wire.call("tools/call", unknown)
+        assert "result" not in unknown_reply
+        assert unknown_reply["error"] == {
+            "code": -32602,
+            "message": "Unknown tool",
+            "data": {"available_tools": list(CATALOG)},
+        }
+        wrong_method = await wire.call("tools/missing_method", metadata)
+        assert wrong_method["error"]["code"] == -32601
+        assert secret not in json.dumps([denial, authorized, unknown_reply, wrong_method])
         calls = {
             "get_status": {},
             "search_code": {"query": TOKEN, "repository": str(repo)},
@@ -253,6 +270,8 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
         "catalog": [tool["name"] for tool in listed],
         "tool_errors": tool_flags,
         "cold_state": before["repositories"][0]["readiness"],
+        "unknown_name_code": unknown_reply["error"]["code"],
+        "unknown_method_code": wrong_method["error"]["code"],
         "old_symbol_removed": TOKEN not in published,
         "new_symbol_present": replacement in published,
         "derived_rows_removed": True,
