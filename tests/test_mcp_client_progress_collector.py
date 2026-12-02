@@ -413,7 +413,7 @@ async def test_emitting_real_writer_silences_cancelled_request(repository, monke
 
 
 @pytest.mark.parametrize("arm", ["suppressed", "emitting"])
-def test_installed_adapter_mechanics(tmp_path, arm: str) -> None:
+def test_installed_adapter_mechanics(tmp_path, request, arm: str) -> None:
     """Exercise a real installed writer with an offline fixture driver."""
     install = os.environ.get("MCP_PROTOCOL_INSTALL_ROOT")
     python = (
@@ -424,6 +424,14 @@ def test_installed_adapter_mechanics(tmp_path, arm: str) -> None:
     if not python:
         pytest.skip("requires installed measurement mechanics interpreter")
     tmp_path.chmod(0o700)
+    sink = tmp_path / "mcp_server.log"
+    sink.symlink_to(os.devnull)
+
+    def remove_diagnostic_sink() -> None:
+        assert sink.is_symlink() and os.readlink(sink) == os.devnull
+        sink.unlink()
+
+    request.addfinalizer(remove_diagnostic_sink)
     sentinel = "PROJECTION_INPUT_CANARY"
     private_fixture = tmp_path / sentinel
     private_fixture.mkdir()

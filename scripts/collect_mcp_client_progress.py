@@ -330,6 +330,7 @@ def fixture_identity(manifest: dict) -> tuple[str, str]:
 def observe_arm(home: Path, manifest: dict, auth: dict, label: str, arm: str) -> dict:
     project = home / "project"
     project.mkdir(mode=0o700)
+    (project / "mcp_server.log").symlink_to(os.devnull)
     target = home / "measure-fixture"
     install = Path(manifest["install_root"])
     python = str(install / "venv/bin/python")
