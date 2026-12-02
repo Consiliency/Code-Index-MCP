@@ -11,22 +11,30 @@ export MCP_TOOLS_PMCP_SUPPLEMENT=1
 
 private="$RUNNER_TEMP/tools-supplement-private"
 export_dir="$RUNNER_TEMP/tools-supplement-export"
+exec 3>&2
+stage=workspace
+trap 'printf "TOOLS PMCP supplement failed at %s\n" "$stage" >&3' ERR
 mkdir -m 700 "$private" "$export_dir"
-stage=admission
-trap 'printf "TOOLS PMCP supplement failed at %s\n" "$stage" >&2' ERR
 
 cg="/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)"
 {
+    stage=admission_observation
     printf 'owner=%s host=%s job=%s pid=%s\n' "$(id -un)" "$(hostname)" "$GITHUB_RUN_ID" "$$"
     free -h
     cat /proc/loadavg /proc/pressure/memory
     nproc
     cat "$cg/memory.current"
+    stage=admission_memory_cap
     test "$(cat "$cg/memory.max")" = 4294967296
+    stage=admission_swap_cap
     test "$(cat "$cg/memory.swap.max")" = 0
+    stage=admission_cpu_cap
     test "$(cat "$cg/cpu.max")" = '200000 100000'
+    stage=admission_host_memory
     awk '/MemAvailable:/{exit !($2 >= 6291456)}' /proc/meminfo
+    stage=admission_host_swap
     awk '/SwapTotal:/{total=$2}/SwapFree:/{free=$2}END{exit !(total==0 || free>=total/2)}' /proc/meminfo
+    stage=admission_host_load
     awk -v cores="$(nproc)" '{exit !($1 <= cores)}' /proc/loadavg
 } > "$private/admission.log" 2>&1
 
