@@ -48,10 +48,11 @@ export TREE_SITTER_LANGUAGE_PACK_CACHE_DIR="$private/grammars"
 export MCP_TOOLS_COLLECTOR_REVISION="$(git rev-parse HEAD)"
 export MCP_TOOLS_ORIGINAL_BEFORE_SHA256=f89cdd38f446f33938108596a688298e4ecc6f388635a370ec42176c12bb4106
 export MCP_TOOLS_PMCP_WHEEL_SHA256=e02ddaf3ad34b97f19cb3c7faa6c337129aa4f03d74815911a9aa01d4d325925
+export MCP_TOOLS_PMCP_DEPENDENCIES_SHA256=79e122f5678256e9c2ae9e97c6a3f3be6381bdd61d4138a264b12c24e472dcf0
 baseline="$RUNNER_TEMP/tools-retained"
 candidate="$RUNNER_TEMP/tools-retained-candidate"
 test "$(sha256sum "$baseline/pmcp-before.json" | cut -d' ' -f1)" = "$MCP_TOOLS_ORIGINAL_BEFORE_SHA256"
-test "$(sha256sum "$baseline/pmcp-dependencies.txt" | cut -d' ' -f1)" = 79e122f5678256e9c2ae9e97c6a3f3be6381bdd61d4138a264b12c24e472dcf0
+test "$(sha256sum "$baseline/pmcp-dependencies.txt" | cut -d' ' -f1)" = "$MCP_TOOLS_PMCP_DEPENDENCIES_SHA256"
 
 stage=pmcp_install
 export MCP_TOOLS_GATEWAY_WHEEL="$private/pmcp-3.0.3-py3-none-any.whl"
@@ -115,6 +116,10 @@ PY
         -p no:xdist -p no:cacheprovider -q \
         tests/smoke/test_mcp_pmcp_consumer.py::test_pmcp_task_lifecycle_checkpoint > "$log" 2>&1; then
         sed -nE 's/^(tests\/smoke\/test_mcp_pmcp_consumer\.py:[0-9]+):.*/\1/p' "$log" >&2
+        local diag="$MCP_PROTOCOL_EVIDENCE_ROOT/pmcp-admission-diagnostic.json"
+        if test -f "$diag"; then
+            cp "$diag" "$export_dir/pmcp-admission-diagnostic-$1.json"
+        fi
         return 1
     fi
     cp "$MCP_PROTOCOL_EVIDENCE_ROOT/pmcp-supplement-$1.json" "$export_dir/"

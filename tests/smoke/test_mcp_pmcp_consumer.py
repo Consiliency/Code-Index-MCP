@@ -322,6 +322,7 @@ async def inspect_gateway(
     *,
     task_fixture: bool = False,
     supplement: bool = False,
+    correlate: bool = False,
     capacity_only: bool = False,
     install: dict | None = None,
 ) -> dict:
@@ -359,10 +360,11 @@ async def inspect_gateway(
     trace = root / "trace.jsonl"
     trace.touch(mode=0o600, exist_ok=False)
     audit = root / "correlation.jsonl"
-    if supplement:
+    capture = supplement or correlate
+    if capture:
         audit.touch(mode=0o600, exist_ok=False)
     backend_env = dict(env)
-    if supplement:
+    if capture:
         backend_env["MCP_PROTOCOL_STARTUP_WITNESS"] = "1"
     if secret is not None:
         backend_env["MCP_CLIENT_SECRET"] = secret
@@ -430,7 +432,7 @@ async def inspect_gateway(
 
         async def observe(case: str, wrapper: str, args: dict) -> dict:
             offset = len(frames())
-            audit_offset = len(events()) if supplement else 0
+            audit_offset = len(events()) if capture else 0
             reply = await wire.call("tools/call", {"name": wrapper, "arguments": args})
             payload = tool_text(reply["result"]) if "result" in reply else {}
             after = frames()[offset:]
@@ -440,7 +442,7 @@ async def inspect_gateway(
                 "envelope": reply_shape(reply),
                 "backend": after,
             }
-            if supplement:
+            if capture:
                 call_events = [
                     row for row in events()[audit_offset:]
                     if row["event"] != "installed_startup_verified"
@@ -531,7 +533,13 @@ async def inspect_gateway(
                     "gateway.invoke",
                     args("reindex", {"path": str(path)}, task={"ttl": 120000}),
                 )
-                assert created["ok"] and created["task"] is not None
+                if not created.get("ok") or created.get("task") is None:
+                    if supplement:
+                        publish(root.parent.parent / "pmcp-admission-diagnostic.json", {
+                            "case": label, "observation": observations[f"{label}_start"],
+                            "correlation": correlated[f"{label}_start"],
+                        })
+                    raise AssertionError("expected a new reindex task")
                 assert created["task"]["status"] == "working"
                 return {"server_name": SERVER, "task_id": created["task"]["task_id"]}
 
@@ -588,22 +596,20 @@ async def inspect_gateway(
                     for label, task in (("first", tasks[0]), ("last", tasks[-1])):
                         observed = await observe(f"capacity_{label}_working", "gateway.tasks_get", task)
                         assert observed["task"]["status"] == "working"
+                    await observe(
+                        "summary_at_capacity", "gateway.invoke",
+                        args("write_summaries", {"repository": str(source.parent)},
+                             task={"ttl": 120000}),
+                    )
                     assert time.monotonic() - held_at < 30
                 [request, response] = correlated["capacity"]["events"]
                 assert request["tool"] == "reindex" and request["task_mode"]
                 assert response["capacity"] and response["retry"]
                 assert response["task_status"] is None and refusal.get("task") is None
-                await observe(
-                    "summary_at_capacity", "gateway.invoke",
-                    args("write_summaries", {"repository": str(source.parent)},
-                         task={"ttl": 120000}),
-                )
                 [summary_request, summary] = correlated["summary_at_capacity"]["events"]
                 assert summary_request["tool"] == "write_summaries" and summary_request["task_mode"]
                 assert summary["summary_unavailable"] and summary["tool_error"] is True
                 assert not summary["capacity"] and summary["task_status"] is None
-            else:
-                await lifecycle()
             if supplement and not capacity_only:
                 with writer_lock.open("rb") as hold:
                     fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -643,6 +649,8 @@ async def inspect_gateway(
                 assert summary_request["tool"] == "write_summaries" and summary_request["task_mode"]
                 assert summary["summary_unavailable"] and summary["tool_error"] is True
                 assert summary["task_status"] is None
+            if not capacity_only:
+                await lifecycle()
         later = await observe("later", "gateway.invoke", args("list_plugins"))
         assert later["ok"] is True
         startup = [frame["protocol"] for frame in frames() if frame["method"] == "initialize"]
@@ -665,10 +673,11 @@ async def inspect_gateway(
         "direct_unknown_tool": direct_unknown,
         "direct_unknown_method": direct_method,
     }
-    if supplement:
+    if capture:
         response["correlation"] = correlated
         assert sum(row["event"] == "installed_startup_verified" for row in events()) == 1
         response["installed_startup_verified"] = True
+    if supplement:
         controls = CONTROL_OUTCOMES
         if secret is not None:
             controls = controls | GATED_OUTCOMES | PREAUTH_TASK_OUTCOMES
@@ -793,6 +802,13 @@ async def collect_pmcp_capacity_and_race_supplement() -> None:
         "wheel_sha256": install["wheel_sha256"],
         "gateway_wheel_sha256": digest(pmcp_wheel),
         "gateway_entrypoint_sha256": digest(launcher),
+        "gateway_dependencies_sha256": os.environ["MCP_TOOLS_PMCP_DEPENDENCIES_SHA256"],
+        "gateway_config_sha256": projection_digest({
+            "backend": SERVER, "allowlist": [SERVER, f"{SERVER}::*"],
+            "transport": "stdio", "spawn_concurrency": 1,
+            "session_policies": ["open", "gated"], "plugin_workers": 2,
+            "plugin_memory_mb": 512,
+        }),
         "fixture_sha256": projection_digest({
             "backend": SERVER, "task_limit": TASK_LIMIT, "eras": ERAS,
             "task_ttl_ms": 120000, "writer_barrier": "flock", "source": SOURCE,
