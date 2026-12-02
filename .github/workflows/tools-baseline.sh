@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+export PATH="$(dirname "$BASE_PYTHON"):$HOME/.local/bin:/usr/bin:/bin"
+export UV_CONCURRENT_BUILDS=2 UV_CONCURRENT_DOWNLOADS=2 UV_CONCURRENT_INSTALLS=2
+export CARGO_BUILD_JOBS=2 MAKEFLAGS=-j2
+export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 RAYON_NUM_THREADS=2
+export MCP_MAX_PLUGIN_WORKERS=2 MCP_MAX_MEMORY_MB=512 PYTHON_DOTENV_DISABLED=1
+export MCP_SKIP_PLUGIN_PREINDEX=true
+private="$RUNNER_TEMP/tools-private"
+mkdir -m 700 "$private"
+stage=admission
+trap 'printf "TOOLS baseline %s failed\n" "$stage" >&2' ERR
+{
+    printf 'owner=%s host=%s job=%s pid=%s\n' "$(id -un)" "$(hostname)" "$GITHUB_RUN_ID" "$$"
+    free -h
+    cat /proc/loadavg /proc/pressure/memory
+    nproc
+    cg="/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)"
+    cat "$cg/memory.current"
+    test "$(cat "$cg/memory.max")" = 4294967296
+    test "$(cat "$cg/memory.swap.max")" = 0
+    test "$(cat "$cg/cpu.max")" = '200000 100000'
+    awk '/MemAvailable:/{exit !($2 >= 6291456)}' /proc/meminfo
+    awk '/SwapTotal:/{total=$2}/SwapFree:/{free=$2}END{exit !(total==0 || free>=total/2)}' /proc/meminfo
+    awk -v cores="$(nproc)" '{exit !($1 <= cores)}' /proc/loadavg
+} > "$private/admission.log" 2>&1
+stage=checkout
+revision=0dfae0583a2b68ae60896bc88f183e698fb3b127
+git -C "$GITHUB_WORKSPACE" worktree add --detach "$private/source" "$revision" > "$private/checkout.log" 2>&1
+cd "$private/source"
+stage=setup
+"$BASE_PYTHON" -m pip install uv > "$private/setup.log" 2>&1
+uv sync --locked --extra dev --python "$BASE_PYTHON" >> "$private/setup.log" 2>&1
+export MCP_PROTOCOL_VERIFIER_PYTHON="$PWD/.venv/bin/python"
+export TREE_SITTER_LANGUAGE_PACK_CACHE_DIR="$private/grammars"
+"$PWD/.venv/bin/mcp-index" grammars prefetch --language python --cache-dir "$TREE_SITTER_LANGUAGE_PACK_CACHE_DIR" >> "$private/setup.log" 2>&1
+export MCP_PROTOCOL_INSTALL_ROOT="$private/install"
+stage=provision
+timeout --signal=TERM --kill-after=30s 20m "$MCP_PROTOCOL_VERIFIER_PYTHON" scripts/release_smoke.py --protocol-provision --source-checkout "$PWD" --source-revision "$revision" --install-root "$MCP_PROTOCOL_INSTALL_ROOT" > "$private/provision.log" 2>&1
+export MCP_PROTOCOL_EVIDENCE_ROOT="$private/wire"
+export MCP_PROTOCOL_RUN_MANIFEST="$MCP_PROTOCOL_EVIDENCE_ROOT/run.json"
+export MCP_PROTOCOL_WHEEL="$(find "$MCP_PROTOCOL_INSTALL_ROOT/wheel" -name '*.whl' -type f -print)"
+export MCP_PROTOCOL_WHEEL_SHA256="$(sha256sum "$MCP_PROTOCOL_WHEEL" | cut -d' ' -f1)"
+mkdir -m 700 "$MCP_PROTOCOL_EVIDENCE_ROOT"
+stage=wire_manifest
+"$MCP_PROTOCOL_VERIFIER_PYTHON" - <<'PY'
+import os, platform, secrets
+from pathlib import Path
+from scripts import protocol_receipts as wire
+from scripts.installed_runtime_smoke import SOURCE, COMPARATOR_SOURCE, _json_digest
+source = Path.cwd()
+record = wire.load(Path(os.environ["MCP_PROTOCOL_INSTALL_ROOT"]) / "install.json")
+wire.publish(Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"]), {
+    "schema": "mcp_protocol_run.v1",
+    "phase": "WIRE",
+    "nonce": secrets.token_hex(16),
+    "owner": os.getuid(),
+    "authority": "disposable_local_fixture",
+    "verifier_revision": record["source_revision"],
+    "source_revision": record["source_revision"],
+    "source_checkout": str(source),
+    "platform": [platform.system(), platform.machine()],
+    "lock_sha256": record["lock_sha256"],
+    "fixture_sha256": _json_digest([SOURCE, COMPARATOR_SOURCE]),
+    "config_sha256": _json_digest(wire.CAPS),
+    "caps": wire.CAPS,
+    "scenarios": {kind: list(ids) for kind, ids in wire.SCENARIOS.items()},
+    "wheel": record["wheel"],
+    "wheel_sha256": record["wheel_sha256"],
+    "install_root": os.environ["MCP_PROTOCOL_INSTALL_ROOT"],
+    "verifier_python": os.environ["MCP_PROTOCOL_VERIFIER_PYTHON"],
+})
+PY
+stage=wire
+timeout --signal=TERM --kill-after=30s 8m bash scripts/check_mcp_protocol_phase.sh WIRE > "$private/wire.log" 2>&1
+stage=export
+mkdir -m 700 "$RUNNER_TEMP/tools-export"
+cp "$MCP_PROTOCOL_WHEEL" "$MCP_PROTOCOL_EVIDENCE_ROOT/wire.json" "$RUNNER_TEMP/tools-export/"
+(cd "$RUNNER_TEMP/tools-export" && sha256sum -- *.whl wire.json > SHA256SUMS)
+printf '%s\n' 'TOOLS exact-baseline WIRE passed'

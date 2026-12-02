@@ -1,0 +1,37 @@
+name: TOOLS hosted qualification
+on:
+  push:
+    branches: ['t3/tools-qualification-*']
+permissions:
+  contents: read
+concurrency:
+  group: code-index-mcp-tools-qualification
+  cancel-in-progress: false
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 4
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.14'
+      - name: Verify exact baseline under resource caps
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo systemd-run --scope --quiet -p CPUQuota=200% -p MemoryMax=4G -p MemorySwapMax=0 \
+              runuser -u "$(id -un)" -- env BASE_PYTHON="$(command -v python)" \
+              RUNNER_TEMP="$RUNNER_TEMP" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+              bash "$GITHUB_WORKSPACE/.github/workflows/tools-baseline.sh"
+      - name: Retain baseline wheel and validated metadata
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: tools-baseline
+          path: ${{ runner.temp }}/tools-export/
+          if-no-files-found: error
+          retention-days: 7
