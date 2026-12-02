@@ -886,8 +886,14 @@ def outcome_contract(phase: str, operation: str, mode: str, outcome: str) -> dic
     envelope = "tool_result"
     required = {"packaged_stdio"}
     reason = "outcome is outside the operation's frozen branch inventory"
-    if phase == "TOOLS" and operation in _TASK_TOOLS and mode == "task" and outcome == "capacity":
-        criterion = "EC-TOOLS-3"
+    if (
+        phase in {"TOOLS", "TASKS"}
+        and operation in _TASK_TOOLS
+        and mode == "task"
+        and outcome == "capacity"
+    ):
+        # TOOLS owns the tool-result shape. TASKS owns its checkpoint replay.
+        criterion = "EC-TOOLS-3" if phase == "TOOLS" else "EC-TASKS-4"
         required.add("pmcp_consumer")
     elif phase == "TOOLS" and mode == "sync":
         if (operation, outcome) in {
@@ -966,6 +972,8 @@ def outcome_contract(phase: str, operation: str, mode: str, outcome: str) -> dic
     checkpoints = ()
     if "pmcp_consumer" in required:
         checkpoints = ("before", "after-tools") if phase == "TOOLS" else ("after-tasks",)
+        if phase == "TASKS" and outcome == "capacity":
+            checkpoints = ("before", "after-tools", "after-tasks")
     return {
         "criterion": criterion,
         "envelope": envelope,
@@ -1016,12 +1024,13 @@ def verify_outcome_links(
     *,
     tools_sync_context: OutcomeContext | None = None,
     tools_baseline_context: OutcomeContext | None = None,
+    tools_checkpoint_context: OutcomeContext | None = None,
     injected_components: tuple[str, ...] = (),
 ) -> None:
     """Validate a candidate using independently admitted comparison contexts.
 
-    The baseline witness names the comparison case it measured. Its observed
-    response is assessed separately from the candidate's expected outcome.
+    A capacity replay links both prior TOOLS consumer measurements.
+    Each consumer disposition is assessed in its own checkpoint context.
     """
     contract = outcome_contract(phase, operation, mode, outcome)
     require(contract["criterion"] is not None, "outcome_inapplicable")
@@ -1030,9 +1039,15 @@ def verify_outcome_links(
     require(valid_outcome_context(context), "outcome_frame")
     required = set(contract["required_kinds"])
     checkpoints = contract["pmcp_checkpoints"]
-    if checkpoints[:1] == ("before",):
-        # Both links point to consumer witnesses. Their roles differ.
-        required.add("pmcp_baseline")
+    comparison_roles = dict(zip(
+        ("pmcp_baseline", "pmcp_after_tools"),
+        checkpoints[:-1],
+    ))
+    comparisons = {
+        "pmcp_baseline": tools_baseline_context,
+        "pmcp_after_tools": tools_checkpoint_context,
+    }
+    required.update(comparison_roles)
     if injected_components:
         require(
             type(injected_components) is tuple
@@ -1054,20 +1069,25 @@ def verify_outcome_links(
     )
     if checkpoints:
         require(context.checkpoint == checkpoints[-1], "outcome_pmcp_context")
-    if "pmcp_baseline" in required:
+    runs = {context.run}
+    for role, comparison in comparisons.items():
+        if role not in comparison_roles:
+            require(comparison is None, "outcome_pmcp_context")
+            continue
         require(
-            tools_baseline_context is not None
-            and tools_baseline_context.checkpoint == checkpoints[0]
-            and tools_baseline_context.run != context.run
-            and tools_baseline_context.protocol == context.protocol
-            and tools_baseline_context.fixture_variant == context.fixture_variant,
+            comparison is not None
+            and comparison.checkpoint == comparison_roles[role]
+            and comparison.run not in runs
+            and comparison.protocol == context.protocol
+            and comparison.fixture_variant == context.fixture_variant,
             "outcome_pmcp_context",
         )
-    else:
-        require(tools_baseline_context is None, "outcome_pmcp_context")
+        runs.add(comparison.run)
     for kind, witness_id in witness_ids.items():
-        expected = tools_baseline_context if kind == "pmcp_baseline" else context
-        witness_kind = "pmcp_consumer" if kind == "pmcp_baseline" else kind
+        is_comparison = kind in comparison_roles
+        expected = comparisons[kind] if is_comparison else context
+        witness_kind = "pmcp_consumer" if is_comparison else kind
+        witness_phase = "TOOLS" if is_comparison else phase
         require(expected is not None and valid_outcome_context(expected), "outcome_frame")
         if witness_kind == "pmcp_consumer":
             require(
@@ -1081,7 +1101,7 @@ def verify_outcome_links(
             witness is not None and valid_outcome_context(witness.context)
             and witness
             == OutcomeWitness(
-                witness_kind, expected, phase, operation, mode, outcome,
+                witness_kind, expected, witness_phase, operation, mode, outcome,
                 injected_components if kind == "injected_handler" else (),
             ),
             "outcome_witness_link",
@@ -1099,6 +1119,7 @@ def verify_outcome_links(
             and valid_outcome_context(tools_sync_context)
             and tools_sync_context.run != context.run
             and tools_sync_context.protocol == context.protocol
+            and tools_sync_context.fixture_variant == context.fixture_variant
             and tools_sync_context.checkpoint == "after-tools"
             and tools_sync_context.pmcp_disposition is None
             and sync is not None

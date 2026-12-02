@@ -172,6 +172,25 @@ def _check_applicability():
         *outcome, "EC-TASKS-3", "tool_result", ids, ledger, context, sync_id,
         tools_sync_context=sync.context,
     )
+    other_task = replace(context, fixture_variant="whole-directory")
+    other_sync = replace(sync, context=replace(sync.context, fixture_variant="whole-directory"))
+    for task_context, sync_witness, matches in (
+        (other_task, sync, False),
+        (context, other_sync, False),
+        (other_task, other_sync, True),
+    ):
+        paired_ledger = {
+            **ledger,
+            "wire/1": replace(packaged, context=task_context),
+            "storage/1": replace(storage, context=task_context),
+            sync_id: sync_witness,
+        }
+        args = (*outcome, "EC-TASKS-3", "tool_result", ids, paired_ledger, task_context, sync_id)
+        if matches:
+            receipts.verify_outcome_links(*args, tools_sync_context=sync_witness.context)
+        else:
+            with pytest.raises(receipts.ReceiptError, match="^outcome_tools_sync$"):
+                receipts.verify_outcome_links(*args, tools_sync_context=sync_witness.context)
     ledger["injected/1"] = replace(
         packaged, kind="injected_handler", injected_components=("dispatcher.index",)
     )
@@ -318,6 +337,74 @@ def _check_tools_checkpoints():
                 )
 
 
+def _check_tasks_capacity() -> None:
+    candidate = receipts.OutcomeContext(
+        "tasks-run", "tasks-capacity", 1, "call", "after-tasks", "2025-11-25",
+        "authenticated", "forwarded",
+    )
+    previous = replace(candidate, run="tools-run", case="tools-capacity", checkpoint="after-tools")
+    baseline = replace(
+        previous, run="before-run", case="before-capacity", checkpoint="before",
+        pmcp_disposition="local",
+    )
+    for operation in ("reindex", "write_summaries"):
+        branch = ("TASKS", operation, "task", "capacity")
+        prior_branch = ("TOOLS", operation, "task", "capacity")
+        ids = {
+            "packaged_stdio": "wire/tasks",
+            "pmcp_consumer": "pmcp/tasks",
+            "pmcp_baseline": "pmcp/before",
+            "pmcp_after_tools": "pmcp/tools",
+        }
+        ledger = {
+            "wire/tasks": receipts.OutcomeWitness(
+                "packaged_stdio", replace(candidate, pmcp_disposition=None), *branch
+            ),
+            "pmcp/tasks": receipts.OutcomeWitness("pmcp_consumer", candidate, *branch),
+            "pmcp/before": receipts.OutcomeWitness("pmcp_consumer", baseline, *prior_branch),
+            "pmcp/tools": receipts.OutcomeWitness("pmcp_consumer", previous, *prior_branch),
+        }
+
+        def verify(
+            links: dict[str, str] = ids,
+            witnesses: dict[str, receipts.OutcomeWitness] = ledger,
+            current: receipts.OutcomeContext = candidate,
+            before: receipts.OutcomeContext = baseline,
+            after_tools: receipts.OutcomeContext = previous,
+            criterion: str = "EC-TASKS-4",
+        ) -> None:
+            receipts.verify_outcome_links(
+                *branch, criterion, "tool_result", links, witnesses, current,
+                tools_baseline_context=before, tools_checkpoint_context=after_tools,
+            )
+
+        assert receipts.outcome_contract(*branch)["pmcp_checkpoints"] == (
+            "before", "after-tools", "after-tasks",
+        )
+        verify()
+        for role in ids:
+            with pytest.raises(receipts.ReceiptError, match="^outcome_evidence_kinds$"):
+                verify(links={key: value for key, value in ids.items() if key != role})
+        with pytest.raises(receipts.ReceiptError, match="^outcome_criterion$"):
+            verify(criterion="EC-TOOLS-3")
+        for contexts in (
+            {"current": previous},
+            {"before": previous, "after_tools": baseline},
+            {"after_tools": replace(previous, run=baseline.run)},
+            {"after_tools": replace(previous, run=candidate.run)},
+        ):
+            with pytest.raises(receipts.ReceiptError, match="^outcome_pmcp_context$"):
+                verify(**contexts)
+        swapped = {**ids, "pmcp_consumer": "pmcp/tools", "pmcp_after_tools": "pmcp/tasks"}
+        with pytest.raises(receipts.ReceiptError, match="^outcome_witness_link$"):
+            verify(links=swapped)
+        for role, wrong_phase in (
+            ("pmcp/tasks", "TOOLS"), ("pmcp/tools", "TASKS"), ("pmcp/before", "TASKS"),
+        ):
+            with pytest.raises(receipts.ReceiptError, match="^outcome_witness_link$"):
+                verify(witnesses={**ledger, role: replace(ledger[role], phase=wrong_phase)})
+
+
 def _check_output_audit(root):
     audited = root / "audited"
     audited.mkdir(mode=0o700)
@@ -350,6 +437,7 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
         _check_process_tree(root, monkeypatch)
     _check_applicability()
     _check_tools_checkpoints()
+    _check_tasks_capacity()
     _check_output_audit(root)
     install = root / "install"
     install.mkdir(mode=0o700)
