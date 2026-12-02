@@ -10,7 +10,8 @@ export MCP_SKIP_PLUGIN_PREINDEX=true
 private="$RUNNER_TEMP/tools-private"
 mkdir -m 700 "$private"
 stage=admission
-trap 'printf "TOOLS baseline %s failed\n" "$stage" >&2' ERR
+exec 3>&2
+trap 'printf "TOOLS baseline %s failed\n" "$stage" >&3' ERR
 {
     printf 'owner=%s host=%s job=%s pid=%s\n' "$(id -un)" "$(hostname)" "$GITHUB_RUN_ID" "$$"
     free -h
@@ -18,11 +19,17 @@ trap 'printf "TOOLS baseline %s failed\n" "$stage" >&2' ERR
     nproc
     cg="/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)"
     cat "$cg/memory.current"
+    stage=admission_memory_cap
     test "$(cat "$cg/memory.max")" = 4294967296
+    stage=admission_swap_cap
     test "$(cat "$cg/memory.swap.max")" = 0
+    stage=admission_cpu_cap
     test "$(cat "$cg/cpu.max")" = '200000 100000'
+    stage=admission_available_memory
     awk '/MemAvailable:/{exit !($2 >= 6291456)}' /proc/meminfo
+    stage=admission_swap_headroom
     awk '/SwapTotal:/{total=$2}/SwapFree:/{free=$2}END{exit !(total==0 || free>=total/2)}' /proc/meminfo
+    stage=admission_load
     awk -v cores="$(nproc)" '{exit !($1 <= cores)}' /proc/loadavg
 } > "$private/admission.log" 2>&1
 stage=checkout
