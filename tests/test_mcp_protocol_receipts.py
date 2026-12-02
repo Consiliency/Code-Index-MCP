@@ -23,6 +23,37 @@ from scripts import protocol_receipts as receipts
 
 
 @pytest.mark.parametrize(
+    ("path", "root_limits", "child_limits", "expected_error"),
+    [
+        ("/", ("4294967296", "200000 100000"), None, None),
+        ("/child", ("4294967296", "200000 100000"), ("max", "max 100000"), None),
+        ("/child", (None, None), ("4294967296", "200000 100000"), None),
+        ("/child", (None, "200000 100000"), ("4294967296", "max 100000"), None),
+        ("/", ("max", "200000 100000"), None, "measure_memory_limit"),
+        ("/", ("4294967296", "300000 100000"), None, "measure_cpu_limit"),
+        ("/", (None, None), None, "measure_memory_limit"),
+    ],
+)
+def test_measure_cgroup_limits(tmp_path, path, root_limits, child_limits, expected_error) -> None:
+    membership = tmp_path / "cgroup"
+    membership.write_text(f"0::{path}\n")
+    mount = tmp_path / "mount"
+    for directory, limits in ((mount, root_limits), (mount / "child", child_limits)):
+        if limits is None:
+            continue
+        directory.mkdir()
+        for name, value in zip(("memory.max", "cpu.max"), limits, strict=True):
+            if value is not None:
+                (directory / name).write_text(value)
+
+    if expected_error is None:
+        receipts.verify_measure_resources(membership=membership, mount=mount)
+    else:
+        with pytest.raises(receipts.ReceiptError, match=f"^{expected_error}$"):
+            receipts.verify_measure_resources(membership=membership, mount=mount)
+
+
+@pytest.mark.parametrize(
     ("field", "value", "code"),
     [
         ("active_cancel", False, "measure_cancel_activity"),

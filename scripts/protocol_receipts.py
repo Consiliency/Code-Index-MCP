@@ -504,22 +504,31 @@ def verify_environments(
     require(checked.returncode == 0, "verifier_locked_environment")
 
 
-def verify_measure_resources() -> None:
+def verify_measure_resources(
+    *, membership: Path = Path("/proc/self/cgroup"), mount: Path = Path("/sys/fs/cgroup")
+) -> None:
     """Check the Linux process-tree limits, including inherited limits."""
-    unified = Path("/proc/self/cgroup").read_text().splitlines()
+    unified = membership.read_text().splitlines()
     path = next((entry[3:] for entry in unified if entry.startswith("0::/")), None)
     require(path is not None, "measure_cgroup")
-    mount = Path("/sys/fs/cgroup")
     group = mount / path.lstrip("/")
     memory_limits = []
     cpu_limits = []
-    while group != mount:
-        memory = (group / "memory.max").read_text().strip()
-        quota, period = (group / "cpu.max").read_text().split()
-        if memory != "max":
-            memory_limits.append(int(memory))
-        if quota != "max":
-            cpu_limits.append(int(quota) / int(period))
+    while True:
+        # A namespace root can expose caps. The global hierarchy root may omit
+        # either controller file, leaving descendant limits in effect.
+        memory_file = group / "memory.max"
+        if group != mount or memory_file.exists():
+            memory = memory_file.read_text().strip()
+            if memory != "max":
+                memory_limits.append(int(memory))
+        cpu_file = group / "cpu.max"
+        if group != mount or cpu_file.exists():
+            quota, period = cpu_file.read_text().split()
+            if quota != "max":
+                cpu_limits.append(int(quota) / int(period))
+        if group == mount:
+            break
         group = group.parent
     require(memory_limits and 0 < min(memory_limits) <= 4 * 1024**3, "measure_memory_limit")
     require(cpu_limits and 0 < min(cpu_limits) <= 2, "measure_cpu_limit")
