@@ -139,6 +139,11 @@ the provider. A fresh SQLite reader found the original summary and mapping
 intact. The fixture counts enqueue and storage separately because the
 packaged stateless backend did not expose that writer path.
 
+With the admitted inputs, `bash scripts/check_mcp_protocol_phase.sh TOOLS
+--selected` runs the bounded suite and writes `tool-outcomes.json` with
+its scope and receipt digests. The full TOOLS gate remains open for the
+remaining outcome witnesses in the reviewed plan.
+
 ## Scope
 
 - MCP spec target: `2025-11-25`

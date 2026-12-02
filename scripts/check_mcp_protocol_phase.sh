@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 1 || ( $1 != WIRE && $1 != TOOLS ) ]]; then
-    printf '%s\n' 'Expected WIRE or TOOLS' >&2
+if [[ $# -lt 1 || $# -gt 2 || ( $1 != WIRE && $1 != TOOLS ) ||
+      ( $# == 2 && ( $1 != TOOLS || $2 != --selected ) ) ]]; then
+    printf '%s\n' 'Expected WIRE, TOOLS, or TOOLS --selected' >&2
     exit 2
 fi
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -48,7 +49,11 @@ if [[ $1 == TOOLS ]]; then
     rm -rf -- "$tools_scratch"
     "${receipt[@]}" project --phase TOOLS --manifest "$tools_manifest" --root "$tools_root"
     "${receipt[@]}" verify --phase TOOLS --manifest "$tools_manifest" --root "$tools_root"
-    exit
+    if [[ ${2:-} == --selected ]]; then
+        exit 0
+    fi
+    printf '%s\n' 'TOOLS full qualification requires the remaining planned outcome witnesses' >&2
+    exit 1
 fi
 root=${MCP_PROTOCOL_EVIDENCE_ROOT:?}
 manifest=${MCP_PROTOCOL_RUN_MANIFEST:?}
