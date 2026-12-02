@@ -104,6 +104,20 @@ recorded task boundary controls. The full active, terminal and raced task
 lifecycle and configured provider mutation matrix are still open.
 [First candidate replay](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46962835180)
 
+The expanded hosted replay used the retained `55b5a7f` wheel and verifier
+`8fa7ce9`. The wheel SHA-256 was
+`03ede034891292b8ed327e8c41cfe1d5079ab262ff8e59f6bec9e09512b87bb3`.
+The selected-suite receipt SHA-256 was
+`866c606eff846ae7774d49ecf396ec2f8ebae5b5d1c2194286d0a8214556bcf9`,
+and the after-tools receipt SHA-256 was
+`f605d0c47747c89d076bc97df3d14b5a14ff15fd278bf9af2cb85b8d34ce956c`.
+Fresh installed sessions checked the complete catalog and ordinary tool
+envelopes across four protocol revisions. Fresh SQLite readers confirmed that a staged rebuild
+published the replacement symbol and removed the obsolete summary and
+semantic mapping from the published generation. The standalone PMCP
+task supplement in that run failed after the selected suite passed.
+[Expanded candidate replay](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46966300491/attempts/2)
+
 The TOOLS dispatch change returns JSON-RPC `-32602` for an authenticated
 unknown tool, with the ordered public names in `error.data.available_tools`.
 Callers that inspect `isError` for an unknown name should handle the RPC
