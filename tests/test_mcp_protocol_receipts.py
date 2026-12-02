@@ -108,6 +108,32 @@ def test_tools_supplement_accepts_an_independently_measured_gateway(tmp_path, mo
     assert not observed
 
 
+def test_tools_full_projection_requires_the_same_admitted_candidate(tmp_path, monkeypatch):
+    tmp_path.chmod(0o700)
+    selected = {"scope": "selected_suite", "wheel_sha256": "a" * 64, "source_revision": "b" * 40}
+    comparison = {
+        "candidate_wheel_sha256": selected["wheel_sha256"],
+        "candidate_source_revision": selected["source_revision"],
+        "candidate_sha256": "c" * 64,
+        "baseline_sha256": "d" * 64,
+    }
+    comparison_path = tmp_path / "pmcp-supplement-comparison.json"
+    receipts.publish(comparison_path, comparison)
+    monkeypatch.setattr(receipts, "verify_tools_run", lambda *args: selected)
+    monkeypatch.setattr(receipts, "verify_tools_run_supplement", lambda *args, **kwargs: comparison)
+    manifest = tmp_path / "manifest.json"
+    assert receipts.verify_tools_full(manifest, tmp_path) == {
+        **selected,
+        "scope": "full_suite",
+        "pmcp_retrospective_baseline_sha256": comparison["baseline_sha256"],
+        "pmcp_supplement_candidate_sha256": comparison["candidate_sha256"],
+        "pmcp_supplement_comparison_sha256": receipts.digest(comparison_path),
+    }
+    comparison["candidate_wheel_sha256"] = "e" * 64
+    with pytest.raises(receipts.ReceiptError, match="^tools_full_candidate_identity$"):
+        receipts.verify_tools_full(manifest, tmp_path)
+
+
 def test_tools_catalog_rejects_blanket_schema_at_the_observation_predicate():
     from mcp_server.cli.stdio_runner import _build_tool_list
 

@@ -42,6 +42,8 @@ from scripts.protocol_receipts import (
     projection_digest,
     publish,
     verify_tools_output_schema,
+    verify_tools_reindex_file_outcomes,
+    verify_tools_scope_refusals,
     verify_tools_search_refusals,
     verify_tools_shared_dispatch_witness,
 )
@@ -259,6 +261,9 @@ async def test_tool_scope_and_sqlite_refusals(tmp_path, monkeypatch, era):
                 explicit = [foreign] if scope == "paths" else foreign
                 result = await refusal(name, {"repository": str(repo), scope: explicit}, "conflicting_scope")
                 assert result["code"] == "conflicting_path_and_repository"
+            assert (await refusal("summarize_sample", {
+                "paths": [str(repo / "placeholder.py"), str(other / "placeholder.py")],
+            }, "conflicting_paths"))["code"] == "conflicting_path_and_repository"
             assert (await refusal("reindex", {
                 "repository": str(repo), "path": str(not_present),
             }, "missing_path"))["error"] == "Path not found"
@@ -270,6 +275,28 @@ async def test_tool_scope_and_sqlite_refusals(tmp_path, monkeypatch, era):
             )
             assert invalid["code"] == "index_unavailable"
             assert invalid["safe_fallback"] == "native_search"
+            for name in ("reindex", "write_summaries", "summarize_sample"):
+                payload = await refusal(name, {"repository": "unknown-scope"}, "unregistered_repository")
+                assert payload["code"] == "unregistered_repository"
+                assert payload["results"] == [] and payload["readiness"]["ready"] is False
+                assert payload["mutation_performed" if name == "reindex" else "persisted"] is False
+            assert (await refusal("symbol_lookup", {"symbol": ""}, "empty_symbol"))["error"] == "Missing parameter"
+
+            resolution_calls = []
+
+            def lost_generation(selector):
+                resolution_calls.append(selector)
+                return None
+
+            with monkeypatch.context() as fault:
+                fault.setattr(backend.repo_resolver, "resolve_ready", lost_generation)
+                for name in ("symbol_lookup", "search_code", "reindex", "write_summaries", "summarize_sample"):
+                    arguments = {"repository": str(repo), **{
+                        "symbol_lookup": {"symbol": "fixture"}, "search_code": {"query": "fixture"},
+                    }.get(name, {})}
+                    result = await refusal(name, arguments, "generation_unavailable")
+                    assert result["code"] == "index_unavailable" and result["safe_fallback"] == "native_search"
+            assert resolution_calls == [str(repo)] * 5
 
             monkeypatch.setattr(stdio_runner, "_repo_resolver", None)
             monkeypatch.setattr(stdio_runner, "sqlite_store", None)
@@ -291,13 +318,14 @@ async def test_tool_scope_and_sqlite_refusals(tmp_path, monkeypatch, era):
         }
         evidence["projection_sha256"] = projection_digest(evidence)
         root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
+        verify_tools_scope_refusals(evidence, era)
         publish(root / f"tools-scope-refusals-{era}.json", evidence)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("era", ["2025-11-25", "2026-07-28"])
 async def test_reindex_serializes_file_failure_safely(tmp_path, monkeypatch, era):
-    repo, _ = build_temp_repo(tmp_path, "file-failure")
+    repo, repo_id = build_temp_repo(tmp_path, "file-failure")
     source = repo / "placeholder.py"
     discovery = era == "2026-07-28"
     metadata = {"_meta": MODERN_META} if discovery else {}
@@ -319,6 +347,14 @@ async def test_reindex_serializes_file_failure_safely(tmp_path, monkeypatch, era
             entered.append("unchanged")
             return IndexResult(IndexResultStatus.SKIPPED_UNCHANGED, target, None, None)
 
+        def staged_failure(repository_id):
+            assert repository_id == repo_id
+            entered.append("staged_failed")
+            return SimpleNamespace(action="failed", code=None, error="Fixture rebuild failure", readiness=None)
+
+        monkeypatch.setattr(stdio_runner, "_git_index_manager", SimpleNamespace(
+            rebuild_repository_index=staged_failure
+        ))
         async with _connected(None if discovery else era, raw_stdio=True) as (wire, init):
             if discovery:
                 assert era in (await wire.result("server/discover", metadata))["supportedVersions"]
@@ -352,6 +388,17 @@ async def test_reindex_serializes_file_failure_safely(tmp_path, monkeypatch, era
             assert payload["code"] == "reindex_failed" and payload["mutation_performed"] is False
             assert "private-index-provider-error" not in json.dumps(reply)
             cases["tools.reindex.sync.file_failed"] = tool_frame("source", request_id, frame, schema)
+            frame = await wire.request(
+                "tools/call", {**metadata, "name": "reindex", "arguments": {"repository": str(repo)}}
+            )
+            _, request_id, response = wire.responses[-1]
+            assert frame == response
+            reply = frame["result"]
+            payload = reply["structuredContent"]
+            assert entered == ["unchanged", "failed", "staged_failed"]
+            assert reply["isError"] is True and payload["mutation_performed"] is False
+            assert payload["code"] == "reindex_failed" and payload["error"] == "Reindex failed"
+            cases["tools.reindex.sync.staged_failed"] = tool_frame("source", request_id, frame, schema)
     if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
         evidence = {
             "schema": "mcp_protocol_tools_reindex_file.v1",
@@ -364,6 +411,7 @@ async def test_reindex_serializes_file_failure_safely(tmp_path, monkeypatch, era
         }
         evidence["projection_sha256"] = projection_digest(evidence)
         root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
+        verify_tools_reindex_file_outcomes(evidence, era)
         publish(root / f"tools-reindex-file-{era}.json", evidence)
 
 
@@ -1096,6 +1144,8 @@ async def test_source_catalog_and_sanitization(monkeypatch, era):
                 "Invalid friction categories",
             ),
             ("whitespace_query", {"query": "   "}, "Invalid query"),
+            ("empty_query", {"query": ""}, "Missing parameter"),
+            ("invalid_limit", {"query": "fixture", "limit": 0}, "Invalid search source filters"),
         ]:
             reply = await call(arguments, variant)
             assert reply["isError"] is True
@@ -1196,9 +1246,10 @@ async def test_shared_dispatch_outcomes_match_listed_schemas(monkeypatch, era):
         )
         return payload
 
-    async def observe_text(wire, name, arguments, variant, expected):
+    async def observe_text(wire, name, arguments, variant, expected, *, task=False):
+        task_params = {"task": {"ttl": 5000}} if task else {}
         frame = await wire.request(
-            "tools/call", {**metadata, "name": name, "arguments": arguments}
+            "tools/call", {**metadata, "name": name, "arguments": arguments, **task_params}
         )
         _, request_id, response = wire.responses[-1]
         assert frame == response
@@ -1264,6 +1315,10 @@ async def test_shared_dispatch_outcomes_match_listed_schemas(monkeypatch, era):
                                "Input validation error: arguments failed the additionalProperties rule")
         await observe_text(wire, "search_code", {"query": "fixture", "source_type": "private-source"},
                            "invalid_source_type", "Input validation error: source_type failed the enum rule")
+        if not discovery:
+            for name in ("symbol_lookup", "search_code", "get_status", "list_plugins", "summarize_sample"):
+                await observe_text(wire, name, arguments.get(name, {}), "forbidden_task",
+                                   "This tool does not support task-augmented invocation", task=True)
         monkeypatch.setattr(stdio_runner, "initialization_error", "private-init-error")
         for tool in protected:
             await observe(
