@@ -22,6 +22,8 @@ from tests.smoke.test_mcp_pmcp_consumer import open_wire
 from tests.test_mcp2_stdio_wire import MODERN_META
 from tests.test_mcp_tool_output_matrix import CATALOG, assert_single_match
 
+pytestmark = pytest.mark.requires_network
+
 
 @contextmanager
 def serving(server):

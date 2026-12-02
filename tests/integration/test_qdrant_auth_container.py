@@ -73,6 +73,8 @@ def _override(path: Path, http_port: int, grpc_port: int, key_env: str) -> Path:
         "  qdrant:\n"
         "    container_name: !reset null\n"
         "    restart: 'no'\n"
+        "    cpus: 1\n"
+        "    mem_limit: 512m\n"
         "    network_mode: host\n"
         "    ports: !reset []\n"
         # tmpfs: the container runs as root, so a host bind mount leaves root-owned files.
@@ -81,6 +83,7 @@ def _override(path: Path, http_port: int, grpc_port: int, key_env: str) -> Path:
         "      - /qdrant/storage\n"
         "    environment:\n"
         "      - QDRANT__SERVICE__HOST=127.0.0.1\n"
+        "      - QDRANT__SERVICE__MAX_WORKERS=2\n"
         f"      - QDRANT__SERVICE__HTTP_PORT={http_port}\n"
         f"      - QDRANT__SERVICE__GRPC_PORT={grpc_port}\n"
         f"      - QDRANT__SERVICE__API_KEY=${{{key_env}}}\n"
