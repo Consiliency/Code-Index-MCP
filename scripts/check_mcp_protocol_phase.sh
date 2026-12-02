@@ -14,10 +14,17 @@ if [[ $python != /* || ! -x $python ]]; then
     exit 2
 fi
 export MCP_MAX_PLUGIN_WORKERS=2 MCP_MAX_MEMORY_MB=512
+export MCP_PROTOCOL_PHASE=WIRE
 export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 RAYON_NUM_THREADS=2
 export PYTEST_ADDOPTS= PYTEST_PLUGINS=
 receipt=("$python" scripts/protocol_receipts.py)
 "${receipt[@]}" preflight --phase WIRE --manifest "$manifest" --root "$root"
+shopt -s nullglob
+existing=("$root"/pytest-*.json)
+if [[ -e "$root/wire.json" || -L "$root/wire.json" || ${#existing[@]} != 0 ]]; then
+    printf '%s\n' 'WIRE evidence root has existing receipts' >&2
+    exit 1
+fi
 if ! (set -o noclobber; : > "$root/driver.started"); then
     printf '%s\n' 'WIRE evidence root has already been used' >&2
     exit 1

@@ -6,9 +6,19 @@ import os
 import uuid
 from pathlib import Path
 
-from scripts.protocol_receipts import TESTS, binding, load, publish
+import pytest
+
+from scripts.protocol_receipts import (
+    TESTS,
+    ReceiptError,
+    binding,
+    load,
+    publish,
+    verify_test_observation,
+)
 
 
+@pytest.hookimpl(trylast=True)
 def pytest_configure(config):
     if os.getenv("MCP_PROTOCOL_RUN_MANIFEST"):
         config.pluginmanager.register(CaseReport(), "wire-case-report")
@@ -42,6 +52,7 @@ class CaseReport:
                 "selected": node in chosen,
                 "outcome": "missing",
                 "polarity": "negative_control" if kind == "checker_control" else "positive",
+                "observation": None,
             }
 
     def pytest_runtest_logreport(self, report):
@@ -53,7 +64,14 @@ class CaseReport:
         elif report.failed or report.skipped:
             case["outcome"] = report.outcome
         elif report.when == "call" and case["outcome"] == "missing":
-            case["outcome"] = "passed"
+            observation = dict(report.user_properties).get("wire_observation")
+            try:
+                verify_test_observation(case["case_id"], observation)
+            except ReceiptError, KeyError, TypeError:
+                case["outcome"] = "invalid_observation"
+            else:
+                case["observation"] = observation
+                case["outcome"] = "passed"
 
     def pytest_sessionfinish(self, session, exitstatus):
         root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])

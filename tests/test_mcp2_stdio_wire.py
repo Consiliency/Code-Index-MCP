@@ -39,6 +39,7 @@ class _Wire:
         self._send = send
         self._receive = receive
         self._next_id = 0
+        self.responses = []
 
     async def request(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         self._next_id += 1
@@ -52,6 +53,7 @@ class _Wire:
                 message = await self._receive.receive()
                 data = message.message.model_dump(by_alias=True, mode="json", exclude_none=True)
                 if data.get("id") == self._next_id:
+                    self.responses.append((method, self._next_id, data))
                     return data
 
     async def result(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -340,20 +342,31 @@ async def test_legacy_unknown_offer():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("era", HANDSHAKE_VERSIONS)
-async def test_legacy_inventory(monkeypatch, era):
-    from scripts.protocol_receipts import CATALOG
+async def test_legacy_inventory(monkeypatch, era, record_property):
+    from scripts.protocol_receipts import (
+        CATALOG,
+        legacy_frame_schema,
+        projection_digest,
+        verify_legacy_inventory,
+    )
 
     release = anyio.Event()
-    fixture = {}
+    fixture = {"value": None}
+
+    def fixture_result():
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=json.dumps(fixture))],
+            structured_content=fixture,
+        )
 
     async def call(name, arguments, *, session=None, task_request=None):
         async def work(task):
             await release.wait()
-            return _ok_result()
+            return fixture_result()
 
         if task_request.is_task:
             return await task_request.run_task(work)
-        return _ok_result()
+        return fixture_result()
 
     monkeypatch.setattr(stdio_runner, "call_tool", call)
     async with _connected(era) as (wire, init):
@@ -407,6 +420,37 @@ async def test_legacy_inventory(monkeypatch, era):
         assert set(result) == set(ordinary) | {"_meta"}
         assert result["_meta"] == {RELATED_TASK_METADATA_KEY: params}
         assert json.loads(result["content"][0]["text"]) == fixture
+
+        frames = []
+        for method, sent, reply in wire.responses:
+            objects = {}
+            for path in legacy_frame_schema(sent):
+                value = reply
+                if path != "outer":
+                    for member in path.split("."):
+                        if member == "related_task":
+                            member = RELATED_TASK_METADATA_KEY
+                        value = value[int(member)] if isinstance(value, list) else value[member]
+                objects[path] = {
+                    "keys": sorted(value),
+                    "null": sorted(key for key, member in value.items() if member is None),
+                }
+            text_digest = None
+            if sent in {3, 8}:
+                text_digest = projection_digest(json.loads(reply["result"]["content"][0]["text"]))
+            frames.append(
+                {
+                    "method": method,
+                    "sent": sent,
+                    "received": reply["id"],
+                    "envelope": "tool_result" if "content" in reply["result"] else "rpc_result",
+                    "objects": objects,
+                    "text_sha256": text_digest,
+                }
+            )
+        inventory = {"offered": era, "negotiated": init["protocolVersion"], "frames": frames}
+        verify_legacy_inventory(inventory, era)
+        record_property("wire_observation", inventory)
 
 
 @pytest.mark.asyncio

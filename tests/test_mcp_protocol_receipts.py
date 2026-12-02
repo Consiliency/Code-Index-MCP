@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -24,6 +25,9 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
     entrypoint = install / "venv/bin/index-it-mcp"
     entrypoint.parent.mkdir(parents=True)
     entrypoint.touch()
+    entrypoint.chmod(0o700)
+    constraints = install / "constraints.txt"
+    constraints.touch(mode=0o600)
 
     revision = receipts.git_revision(Path(receipts.__file__).resolve().parents[1])
     manifest = {
@@ -54,6 +58,9 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
             "source_revision": manifest["source_revision"],
             "lock_sha256": manifest["lock_sha256"],
             "entrypoint": str(entrypoint),
+            "entrypoint_sha256": receipts.digest(entrypoint),
+            "constraints_sha256": receipts.digest(constraints),
+            "python": str(entrypoint.parent / "python"),
             "dependencies": {},
         },
     )
@@ -111,13 +118,19 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
     for pid, (label, methods) in enumerate(receipts.SESSION_METHODS.items(), 2):
         frames = []
         outcomes = iter(receipts.TOOL_OUTCOMES[label])
+        operations = iter(receipts.TOOL_OPERATIONS[label])
         for seq, method in enumerate(methods, 1):
             frame = {
                 "method": method,
+                "operation": next(operations) if method == "tools/call" else method,
+                "mode": "sync",
+                "variant": "obsolete_task" if (label, seq) == ("mutations", 3) else "ordinary",
+                "commit_count": int(
+                    (label, seq) in {("transitions", 10), ("mutations", 1), ("mutations", 3)}
+                ),
                 "sent": seq,
                 "received": seq,
                 "elapsed_ns": 1,
-                "sha256": "a" * 64,
             }
             shape = {"identity_matches": True}
             if label != "november":
@@ -144,12 +157,24 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
                     "text": "json",
                     "structured": True,
                 }
-            frames.append({**frame, "envelope": envelope, "outcome": outcome, "shape": shape})
+            frames.append(
+                {
+                    **frame,
+                    "envelope": envelope,
+                    "outcome": outcome,
+                    "shape": shape,
+                    "sha256": receipts.projection_digest(shape),
+                }
+            )
         wire["sessions"][label] = {
             "identity": identity(pid),
             "frames": frames,
             "exit_code": 0,
             "stderr_lines": 1,
+            "reported_evictions": 0,
+            "stderr_control_seen": label == "first_call",
+            "backend_peak_rss": 1024,
+            "worker_tree_peak_rss": 0,
         }
     wire_path = root / "wire.json"
     receipts.publish(wire_path, wire)
@@ -215,6 +240,34 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
     with pytest.raises(receipts.ReceiptError, match="^missing_wheel$"):
         receipts.preflight(path, root)
 
+    def legacy_observation(case):
+        era = case.removeprefix("legacy_")
+        if era not in receipts.LEGACY:
+            return None
+        return {
+            "offered": era,
+            "negotiated": era,
+            "frames": [
+                {
+                    "method": method,
+                    "sent": index,
+                    "received": index,
+                    "objects": {
+                        path: {
+                            "keys": sorted(keys),
+                            "null": ["value"] if path == "result.structuredContent" else [],
+                        }
+                        for path, keys in receipts.legacy_frame_schema(index).items()
+                    },
+                    "envelope": "tool_result" if index in {3, 8} else "rpc_result",
+                    "text_sha256": (
+                        receipts.projection_digest({"value": None}) if index in {3, 8} else None
+                    ),
+                }
+                for index, method in enumerate(receipts.LEGACY_METHODS, 1)
+            ],
+        }
+
     reports = [
         {
             "case_id": case,
@@ -223,6 +276,7 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
             "selected": True,
             "outcome": "passed",
             "polarity": "negative_control" if kind == "checker_control" else "positive",
+            "observation": legacy_observation(case),
         }
         for kind, cases in receipts.TESTS.items()
         for case, node in cases.items()
@@ -246,3 +300,75 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
         receipts.publish(report_path, changed)
         with pytest.raises(receipts.ReceiptError, match=f"^{reason}$"):
             receipts.verify_pytest(root, manifest)
+
+    for mutate, reason in [
+        (lambda record: record.update(negotiated="2025-11-25"), "legacy_revision"),
+        (lambda record: record["frames"][0].update(received=2), "legacy_correlation"),
+        (
+            lambda record: record["frames"][2]["objects"]["result.structuredContent"].update(
+                null=[]
+            ),
+            "legacy_inventory",
+        ),
+        (
+            lambda record: record["frames"][2].update(text_sha256=receipts.projection_digest({})),
+            "legacy_text",
+        ),
+        (lambda record: record["frames"][5].update(envelope="tool_result"), "legacy_envelope"),
+    ]:
+        era = "2024-11-05"
+        observation = legacy_observation(f"legacy_{era}")
+        mutate(observation)
+        with pytest.raises(receipts.ReceiptError, match=f"^{reason}$"):
+            receipts.verify_legacy_inventory(observation, era)
+
+    # Exercise both outcomes in a child pytest invocation. Only the fixture
+    # marker and projected metadata may survive its assertion and log output.
+    test_dir = root / "tests"
+    test_dir.mkdir(mode=0o700)
+    test_file = test_dir / "test_mcp2_stdio_wire.py"
+    test_file.write_text(
+        "import logging, os\n"
+        "from pathlib import Path\n"
+        "def test_legacy_unknown_offer():\n"
+        "    Path('injection-reached').touch()\n"
+        "    logging.error('WIRE_PYTEST_LOG_SENTINEL')\n"
+        "    assert os.environ['WIRE_TEST_POLARITY'] == 'pass', 'WIRE_PYTEST_ASSERT_SENTINEL'\n"
+    )
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(Path(receipts.__file__).resolve().parents[1]),
+        "PYTEST_ADDOPTS": "",
+        "PYTEST_PLUGINS": "",
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+    }
+    for polarity, outcome, status in (("pass", "passed", 0), ("fail", "failed", 1)):
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-o",
+                "log_cli=false",
+                "--tb=no",
+                "--show-capture=no",
+                "-p",
+                "tests.mcp_protocol_case_report",
+                "-q",
+                "tests/test_mcp2_stdio_wire.py",
+            ],
+            cwd=root,
+            env={**env, "WIRE_TEST_POLARITY": polarity},
+            capture_output=True,
+            timeout=15,
+        )
+        assert result.returncode == status
+        marker = root / "injection-reached"
+        assert marker.exists()
+        marker.unlink()
+        (invocation,) = (item for item in root.glob("pytest-*.json") if item != report_path)
+        receipt = receipts.load(invocation)
+        assert receipt["cases"][0]["outcome"] == outcome
+        for output in (result.stdout, result.stderr, invocation.read_bytes()):
+            assert b"WIRE_PYTEST_" not in output
+        invocation.unlink()

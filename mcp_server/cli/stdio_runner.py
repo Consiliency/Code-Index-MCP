@@ -1826,8 +1826,8 @@ def _initialization_options(server: Server[Any]) -> Any:
     return options
 
 
-def _emit_startup_witness() -> None:
-    """Report the serving interpreter and applied limits for private smoke probes."""
+def _startup_witness() -> dict[str, Any]:
+    """Capture interpreter identity and applied limits for private smoke probes."""
     import mcp
     import mcp_server
     import mcp_types
@@ -1837,7 +1837,7 @@ def _emit_startup_witness() -> None:
     from mcp_server.plugins.memory_aware_manager import get_memory_aware_manager
 
     manager = get_memory_aware_manager()
-    witness = {
+    return {
         "pid": os.getpid(),
         "executable": str(Path(sys.executable).resolve()),
         "prefix": str(Path(sys.prefix).resolve()),
@@ -1851,7 +1851,6 @@ def _emit_startup_witness() -> None:
         "memory_bytes": manager.max_memory_bytes,
         "rss_bytes": psutil.Process().memory_info().rss,
     }
-    print("MCP_PROTOCOL_STARTUP " + json.dumps(witness), file=sys.stderr, flush=True)
 
 
 async def _serve(registry_path=None) -> None:
@@ -2004,7 +2003,11 @@ async def _serve(registry_path=None) -> None:
             async with stdio_server(**transport_options) as (read_stream, write_stream):
                 async with task_runtime.running():
                     if os.environ.get("MCP_PROTOCOL_STARTUP_WITNESS") == "1":
-                        _emit_startup_witness()
+                        print(
+                            "MCP_PROTOCOL_STARTUP " + json.dumps(_startup_witness()),
+                            file=sys.stderr,
+                            flush=True,
+                        )
                     await server.run(
                         read_stream,
                         write_stream,

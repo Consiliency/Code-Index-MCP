@@ -207,14 +207,41 @@ def preflight(manifest_path: Path, root: Path) -> dict[str, Any]:
     install = private(Path(manifest["install_root"]), directory=True)
     wheel = Path(manifest["wheel"])
     require(wheel.parent == install / "wheel", "wheel_location")
+    private(wheel.parent, directory=True)
     require(wheel.exists(), "missing_wheel")
     require(digest(private(wheel)) == manifest["wheel_sha256"], "wheel_digest")
     record = load(install / "install.json")
+    keys(
+        record,
+        {
+            "source_revision",
+            "lock_sha256",
+            "wheel_sha256",
+            "wheel",
+            "entrypoint",
+            "entrypoint_sha256",
+            "constraints_sha256",
+            "python",
+            "dependencies",
+        },
+        "install_record",
+    )
     for key in ("source_revision", "lock_sha256", "wheel_sha256"):
         require(record[key] == manifest[key], "install_binding")
     require(record["wheel"] == str(wheel), "install_binding")
     require(record["entrypoint"] == str(install / "venv/bin/index-it-mcp"), "install_executable")
-    require(Path(record["entrypoint"]).is_file(), "install_executable")
+    entrypoint = Path(record["entrypoint"])
+    require(
+        entrypoint.is_file()
+        and entrypoint.resolve() == entrypoint
+        and os.access(entrypoint, os.X_OK),
+        "install_executable",
+    )
+    require(digest(entrypoint) == record["entrypoint_sha256"], "install_entrypoint_digest")
+    require(
+        digest(private(install / "constraints.txt")) == record["constraints_sha256"],
+        "install_constraints_digest",
+    )
     require(record["dependencies"] == verify_install_files(install, record), "install_dependencies")
     return manifest
 
@@ -274,6 +301,119 @@ def binding(manifest: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def projection_digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+LEGACY_METHODS = (
+    "initialize",
+    "tools/list",
+    "tools/call",
+    "tools/call",
+    "tasks/get",
+    "tasks/list",
+    "tasks/cancel",
+    "tasks/result",
+)
+LEGACY_TASK_KEYS = {"taskId", "status", "createdAt", "lastUpdatedAt", "ttl", "pollInterval"}
+LEGACY_TOOL_KEYS = {"name", "title", "description", "inputSchema", "outputSchema", "annotations"}
+LEGACY_CALL_KEYS = {"content", "isError", "structuredContent"}
+LEGACY_TEXT = {"value": None}
+
+
+def legacy_frame_schema(sequence: int) -> dict[str, set[str]]:
+    """Return fixed object keys for each serialized inventory fixture."""
+    fields = {"outer": {"jsonrpc", "id", "result"}}
+    if sequence == 1:
+        fields.update(
+            {
+                "result": {"protocolVersion", "capabilities", "serverInfo", "instructions"},
+                "result.capabilities": {"experimental", "tools", "tasks"},
+                "result.capabilities.experimental": set(),
+                "result.capabilities.tools": {"listChanged"},
+                "result.capabilities.tasks": {"list", "cancel", "requests"},
+                "result.capabilities.tasks.list": set(),
+                "result.capabilities.tasks.cancel": set(),
+                "result.capabilities.tasks.requests": {"tools"},
+                "result.capabilities.tasks.requests.tools": {"call"},
+                "result.capabilities.tasks.requests.tools.call": set(),
+                "result.serverInfo": {"name", "version"},
+            }
+        )
+    elif sequence == 2:
+        fields["result"] = {"tools"}
+        for index, name in enumerate(CATALOG):
+            path = f"result.tools.{index}"
+            fields[path] = LEGACY_TOOL_KEYS
+            if name in {"reindex", "write_summaries"}:
+                fields[path] = LEGACY_TOOL_KEYS | {"execution"}
+                fields[path + ".execution"] = {"taskSupport"}
+    elif sequence in {3, 8}:
+        fields.update(
+            {
+                "result": LEGACY_CALL_KEYS,
+                "result.content.0": {"type", "text"},
+                "result.structuredContent": {"value"},
+            }
+        )
+        if sequence == 8:
+            fields["result"] = LEGACY_CALL_KEYS | {"_meta"}
+            fields["result._meta"] = {"io.modelcontextprotocol/related-task"}
+            fields["result._meta.related_task"] = {"taskId"}
+    elif sequence == 4:
+        fields["result"] = {"task"}
+        fields["result.task"] = LEGACY_TASK_KEYS
+    elif sequence == 5:
+        fields["result"] = LEGACY_TASK_KEYS
+    elif sequence == 6:
+        fields["result"] = {"tasks"}
+        fields["result.tasks.0"] = LEGACY_TASK_KEYS
+    elif sequence == 7:
+        fields["result"] = LEGACY_TASK_KEYS | {"statusMessage"}
+    return fields
+
+
+def verify_legacy_inventory(value: Any, era: str) -> None:
+    keys(value, {"offered", "negotiated", "frames"}, "legacy_keys")
+    require(value["offered"] == value["negotiated"] == era, "legacy_revision")
+    require(
+        type(value["frames"]) is list and len(value["frames"]) == len(LEGACY_METHODS),
+        "legacy_frame_count",
+    )
+    for sequence, (method, frame) in enumerate(
+        zip(LEGACY_METHODS, value["frames"], strict=True), 1
+    ):
+        keys(
+            frame,
+            {"method", "sent", "received", "envelope", "objects", "text_sha256"},
+            "legacy_frame_keys",
+        )
+        require(
+            frame["method"] == method
+            and type(frame["sent"]) is int
+            and type(frame["received"]) is int
+            and frame["sent"] == frame["received"] == sequence,
+            "legacy_correlation",
+        )
+        expected = {
+            path: {
+                "keys": sorted(members),
+                "null": ["value"] if path == "result.structuredContent" else [],
+            }
+            for path, members in legacy_frame_schema(sequence).items()
+        }
+        require(frame["objects"] == expected, "legacy_inventory")
+        require(
+            frame["envelope"] == ("tool_result" if sequence in {3, 8} else "rpc_result"),
+            "legacy_envelope",
+        )
+        require(
+            frame["text_sha256"]
+            == (projection_digest(LEGACY_TEXT) if sequence in {3, 8} else None),
+            "legacy_text",
+        )
+
+
 METHODS = {"server/discover", "initialize", "notifications/initialized", "tools/list", "tools/call"}
 WIRE_CASES = {
     "july_discover": ("retry", [(2, "rpc_result")]),
@@ -324,6 +464,79 @@ TOOL_OUTCOMES = {
 }
 
 
+TOOL_OPERATIONS = {
+    "queries": ["symbol_lookup", "search_code", "search_code", "search_code"],
+    "first_call": ["search_code"],
+    "november": ["search_code"],
+    "transitions": [
+        "search_code",
+        "handshake",
+        "search_code",
+        "handshake",
+        "search_code",
+        "reindex",
+        "search_code",
+    ],
+    "mutations": ["reindex", "search_code", "reindex", "search_code"],
+    "fresh_auth": ["search_code"],
+    "retry": [],
+}
+EVIDENCE_KINDS = frozenset(
+    (*SCENARIOS, "injected_handler", "independent_storage", "named_client", "pmcp_consumer")
+)
+MODES = frozenset({"sync", "task", "task_result"})
+TOOL_RESULT_OUTCOMES = frozenset(
+    {
+        "hit",
+        "ready_miss",
+        "not_found",
+        "served_stale",
+        "degraded",
+        "index_unavailable",
+        "semantic_not_ready",
+        "semantic_search_failed",
+        "invalid_input",
+        "handshake_required",
+        "initialization_error",
+        "dispatch_error",
+        "unknown_name",
+        "unknown_method",
+        "capacity",
+    }
+)
+MUTATION_OUTCOMES = frozenset(
+    {
+        "success",
+        "zero_work",
+        "partial_commit",
+        "scope_refusal",
+        "backend_unavailable",
+        "writer_busy",
+        "rebuild_in_progress",
+        "worker_error",
+        "cancelled",
+    }
+)
+TASK_OUTCOMES = frozenset(
+    {
+        "cancel_accepted",
+        "cancel_late",
+        "cancel_repeat",
+        "draining",
+        "poll_after_settlement",
+        "waiter_retrieval",
+        "expired",
+        "readmitted",
+        "checkpoint_owner",
+        "forbidden_mode",
+        "handshake_required",
+        "invalid_id",
+        "invalid_cursor",
+        "safe_error",
+    }
+)
+
+
 def verify_wire(root: Path, manifest: dict[str, Any]) -> None:
     path = root / "wire.json"
     require(path.exists(), "missing_wire")
@@ -362,8 +575,28 @@ def verify_wire(root: Path, manifest: dict[str, Any]) -> None:
     pids = {wire["probe"]["pid"]}
     for name, methods in SESSION_METHODS.items():
         session = wire["sessions"][name]
-        keys(session, {"identity", "frames", "stderr_lines", "exit_code"})
+        keys(
+            session,
+            {
+                "identity",
+                "frames",
+                "stderr_lines",
+                "exit_code",
+                "reported_evictions",
+                "backend_peak_rss",
+                "worker_tree_peak_rss",
+                "stderr_control_seen",
+            },
+        )
         _verify_identity(session["identity"])
+        require(
+            all(
+                type(session[key]) is int and session[key] >= 0
+                for key in ("reported_evictions", "backend_peak_rss", "worker_tree_peak_rss")
+            )
+            and session["backend_peak_rss"] >= session["identity"]["rss_bytes"],
+            "stream_metrics",
+        )
         pid = session["identity"]["pid"]
         require(pid not in pids, "boot_identity")
         pids.add(pid)
@@ -372,14 +605,18 @@ def verify_wire(root: Path, manifest: dict[str, Any]) -> None:
             type(session["stderr_lines"]) is int and session["stderr_lines"] > 0,
             "stream_diagnostics",
         )
+        require(session["stderr_control_seen"] is (name == "first_call"), "stderr_control")
         frames = session["frames"]
         require(type(frames) is list and len(frames) == len(methods), f"{name}_frame_count")
-        outcomes = []
+        tools = []
         for index, (method, frame) in enumerate(zip(methods, frames, strict=True), 1):
             _verify_frame(frame, method, index, name)
             if frame["envelope"] == "tool_result":
-                outcomes.append(frame["outcome"])
-        require(outcomes == TOOL_OUTCOMES[name], f"{name}_outcomes")
+                tools.append((frame["operation"], frame["outcome"]))
+        require(
+            tools == list(zip(TOOL_OPERATIONS[name], TOOL_OUTCOMES[name], strict=True)),
+            f"{name}_outcomes",
+        )
     require(type(wire["cases"]) is list and len(wire["cases"]) == len(PACKAGED), "wire_cases")
     for name, case in zip(PACKAGED, wire["cases"], strict=True):
         label, frames = WIRE_CASES[name]
@@ -431,11 +668,43 @@ def _verify_identity(value: Any) -> None:
 def _verify_frame(frame: Any, method: str, index: int, session: str) -> None:
     keys(
         frame,
-        {"method", "sent", "received", "envelope", "outcome", "shape", "elapsed_ns", "sha256"},
+        {
+            "method",
+            "operation",
+            "mode",
+            "variant",
+            "sent",
+            "received",
+            "envelope",
+            "outcome",
+            "shape",
+            "elapsed_ns",
+            "sha256",
+            "commit_count",
+        },
     )
     require(
-        method in METHODS and frame["method"] == method and frame["sent"] == index, "frame_sequence"
+        method in METHODS
+        and frame["method"] == method
+        and type(frame["sent"]) is int
+        and frame["sent"] == index,
+        "frame_sequence",
     )
+    require(frame["mode"] == "sync", "frame_mode")
+    require(
+        frame["variant"]
+        == ("obsolete_task" if (session, index) == ("mutations", 3) else "ordinary"),
+        "frame_variant",
+    )
+    expected_commits = int(
+        (session, index) in {("transitions", 10), ("mutations", 1), ("mutations", 3)}
+    )
+    require(
+        type(frame["commit_count"]) is int and frame["commit_count"] == expected_commits,
+        "frame_commits",
+    )
+    if method != "tools/call":
+        require(frame["operation"] == method, "frame_operation")
     require(type(frame["elapsed_ns"]) is int and frame["elapsed_ns"] >= 0, "frame_timestamp")
     require(is_digest(frame["sha256"]), "frame_digest")
     shape = frame["shape"]
@@ -447,6 +716,7 @@ def _verify_frame(frame: Any, method: str, index: int, session: str) -> None:
             and frame["outcome"] == "sent",
             "notification_shape",
         )
+        require(frame["sha256"] == projection_digest(shape), "frame_digest")
         return
     require(type(frame["received"]) is int and frame["received"] == index, "frame_correlation")
     if session == "retry" and index == 1:
@@ -478,7 +748,8 @@ def _verify_frame(frame: Any, method: str, index: int, session: str) -> None:
             expected["tools"] = list(CATALOG)
         elif method == "initialize":
             expected["negotiated"] = "2025-11-25"
-        require(shape == expected, "catalog_shape")
+        require(projection_digest(shape) == projection_digest(expected), "catalog_shape")
+    require(frame["sha256"] == projection_digest(shape), "frame_digest")
 
 
 def verify_pytest(root: Path, manifest: dict[str, Any]) -> None:
@@ -490,7 +761,18 @@ def verify_pytest(root: Path, manifest: dict[str, Any]) -> None:
         require(report["binding"] == binding(manifest), "pytest_binding")
         require(type(report["cases"]) is list and report["cases"], "pytest_empty")
         for case in report["cases"]:
-            keys(case, {"case_id", "evidence_kind", "nodeid", "selected", "outcome", "polarity"})
+            keys(
+                case,
+                {
+                    "case_id",
+                    "evidence_kind",
+                    "nodeid",
+                    "selected",
+                    "outcome",
+                    "polarity",
+                    "observation",
+                },
+            )
             kind, case_id = case["evidence_kind"], case["case_id"]
             require(TESTS.get(kind, {}).get(case_id) == case["nodeid"], "pytest_nodeid")
             require(case_id not in seen, "duplicate_case")
@@ -500,8 +782,17 @@ def verify_pytest(root: Path, manifest: dict[str, Any]) -> None:
                 == ("negative_control" if kind == "checker_control" else "positive"),
                 "pytest_polarity",
             )
+            verify_test_observation(case_id, case["observation"])
             seen.add(case_id)
     require(seen == {case for cases in TESTS.values() for case in cases}, "pytest_missing_cases")
+
+
+def verify_test_observation(case: str, observation: Any) -> None:
+    era = case.removeprefix("legacy_")
+    if era in LEGACY:
+        verify_legacy_inventory(observation, era)
+    else:
+        require(observation is None, "pytest_observation")
 
 
 def main() -> int:

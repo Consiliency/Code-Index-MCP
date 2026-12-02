@@ -249,6 +249,8 @@ def provision_protocol(source: Path, revision: str, root: Path) -> None:
         "wheel_sha256": sha256,
         "wheel": str(wheel),
         "entrypoint": str(_venv_bin(root / "venv", "index-it-mcp")),
+        "entrypoint_sha256": digest(_venv_bin(root / "venv", "index-it-mcp")),
+        "constraints_sha256": digest(constraints),
         "python": str(python),
     }
     record["dependencies"] = verify_install_files(root, record)

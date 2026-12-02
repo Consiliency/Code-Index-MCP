@@ -299,6 +299,7 @@ def initialize_probe(
 
 _VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
 _SERVER_INFO_KEY = "io.modelcontextprotocol/serverInfo"
+_STDERR_SENTINEL = "WIRE_PRIVATE_DIAGNOSTIC_SENTINEL"
 
 
 def _json_digest(value: object) -> str:
@@ -369,9 +370,13 @@ class _ProtocolConnection:
         assert set(reply) == {"jsonrpc", "id", member}
         frame = {
             "method": method,
+            "operation": params["name"] if method == "tools/call" else method,
+            "mode": "sync",
+            "variant": "obsolete_task" if "task" in params else "ordinary",
             "sent": index,
             "received": reply["id"],
             "elapsed_ns": time.monotonic_ns() - started,
+            "commit_count": 0,
         }
         self.frames.append(frame)
         return reply[member], frame
@@ -383,17 +388,21 @@ class _ProtocolConnection:
         self.frames.append(
             {
                 "method": message["method"],
+                "operation": message["method"],
+                "mode": "sync",
+                "variant": "ordinary",
                 "sent": len(self.frames) + 1,
                 "received": None,
                 "elapsed_ns": 0,
                 "envelope": "notification",
                 "shape": {},
                 "outcome": "sent",
-                "sha256": _json_digest(message),
+                "sha256": _json_digest({}),
+                "commit_count": 0,
             }
         )
 
-    async def catalog(self, method: str) -> None:
+    async def catalog(self, method: str) -> dict:
         from protocol_receipts import CATALOG, JULY
 
         params = (
@@ -447,6 +456,7 @@ class _ProtocolConnection:
         frame.update(
             envelope="rpc_result", outcome="success", shape=shape, sha256=_json_digest(shape)
         )
+        return raw
 
     async def call(
         self, name: str, arguments: dict, outcome: str, *, obsolete: bool = False
@@ -475,6 +485,8 @@ class _ProtocolConnection:
         assert decoded == (data["results"] if isinstance(decoded, list) else data)
         if error:
             assert data["code"] == outcome
+        elif name == "reindex":
+            assert data["mutation_performed"] is True
         shape = {"isError": error, "text": "json", "structured": True}
         frame.update(
             envelope="tool_result", outcome=outcome, shape=shape, sha256=_json_digest(shape)
@@ -499,6 +511,8 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
     from mcp_server.storage.store_registry import StoreRegistry
 
     from secrets import token_hex
+
+    import psutil
 
     stage = "startup"
     started = time.time_ns()
@@ -531,11 +545,28 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
         }
     )
 
-    def readiness(path: Path) -> str:
+    def classify(path: Path):
         registry = RepositoryRegistry(registry_path=root / "registry.json")
-        return (
-            RepoResolver(registry, StoreRegistry.for_registry(registry)).classify(path).state.value
-        )
+        return RepoResolver(registry, StoreRegistry.for_registry(registry)).classify(path)
+
+    def readiness(path: Path) -> str:
+        return classify(path).state.value
+
+    def published_index() -> Path:
+        state = classify(fixture)
+        assert state.ready and state.index_path is not None
+        return Path(state.index_path)
+
+    def indexed_symbol(database: Path) -> tuple:
+        with contextlib.closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+            rows = db.execute(
+                "SELECT files.relative_path, symbols.line_start, files.content_hash "
+                "FROM symbols JOIN files ON symbols.file_id = files.id "
+                "WHERE symbols.name = ? AND COALESCE(files.is_deleted, 0) = 0",
+                (TOKEN,),
+            ).fetchall()
+        (symbol,) = rows
+        return symbol
 
     def check_hit(value: dict, token: str = TOKEN) -> None:
         matches = rows(value)
@@ -551,6 +582,9 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
             child_env["MCP_CLIENT_SECRET"] = secret
         if omit_cap:
             child_env.pop("MCP_MAX_PLUGIN_WORKERS")
+        if label == "first_call":
+            # Python emits an invalid warning-action diagnostic before importing the backend.
+            child_env["PYTHONWARNINGS"] = _STDERR_SENTINEL
         argv = [entrypoint, "stdio"]
         if verifier:
             argv = [manifest["verifier_python"], "-m", "mcp_server.cli.stdio_runner"]
@@ -566,18 +600,40 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
         loop = asyncio.get_running_loop()
         startup = loop.create_future()
         diagnostics = 0
+        evictions = 0
+        sentinel_seen = False
+        backend_peak = 0
+        workers_peak = 0
+
+        async def sample_rss():
+            nonlocal backend_peak, workers_peak
+            process = psutil.Process(child.pid)
+            while child.returncode is None:
+                try:
+                    backend_peak = max(backend_peak, process.memory_info().rss)
+                    worker_rss = 0
+                    for worker in process.children(recursive=True):
+                        with contextlib.suppress(psutil.NoSuchProcess):
+                            worker_rss += worker.memory_info().rss
+                    workers_peak = max(workers_peak, worker_rss)
+                except psutil.NoSuchProcess:
+                    return
+                await asyncio.sleep(0.05)
 
         async def drain_stderr():
-            nonlocal diagnostics
+            nonlocal diagnostics, evictions, sentinel_seen
             async for line in child.stderr:
                 if line.startswith(b"MCP_PROTOCOL_STARTUP ") and not startup.done():
                     startup.set_result(json.loads(line.partition(b" ")[2]))
                 else:
                     diagnostics += 1
+                    evictions += int(b" plugin, freed " in line and b"Evicted " in line)
+                    sentinel_seen |= _STDERR_SENTINEL.encode() in line
             if not startup.done():
                 startup.set_exception(ReceiptError("startup_missing"))
 
         drain = asyncio.create_task(drain_stderr())
+        sampler = asyncio.create_task(sample_rss())
         connection = _ProtocolConnection(child, modern=modern)
         try:
             witness = await asyncio.wait_for(startup, 20)
@@ -589,10 +645,15 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
             assert await asyncio.wait_for(child.wait(), 10) == 0
             await drain
             assert diagnostics > 0
+            assert sentinel_seen is (label == "first_call")
             sessions[label] = {
                 "identity": identity,
                 "frames": connection.frames,
                 "stderr_lines": diagnostics,
+                "reported_evictions": evictions,
+                "stderr_control_seen": sentinel_seen,
+                "backend_peak_rss": max(backend_peak, identity["rss_bytes"]),
+                "worker_tree_peak_rss": workers_peak,
                 "exit_code": child.returncode,
             }
         finally:
@@ -606,21 +667,14 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
                     await child.wait()
             if not drain.done():
                 drain.cancel()
+            sampler.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await sampler
             with contextlib.suppress(asyncio.CancelledError):
                 await drain
 
     try:
-        import io
-
-        # Call the same identity projection in the independently installed probe.
-        from contextlib import redirect_stderr
-
-        probe_output = io.StringIO()
-        with redirect_stderr(probe_output):
-            stdio_runner._emit_startup_witness()
-        probe = _installed_identity(
-            json.loads(probe_output.getvalue().partition(" ")[2]), install, python, os.getpid()
-        )
+        probe = _installed_identity(stdio_runner._startup_witness(), install, python, os.getpid())
         assert manifest["fixture_sha256"] == hashlib.sha256(SOURCE.encode()).hexdigest()
         assert manifest["config_sha256"] == _json_digest(CAPS)
         stage = "setup"
@@ -647,8 +701,8 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
         stage = "transitions"
         async with connected(stage, auth=True) as wire:
             assert readiness(fixture) == "missing_index"
-            await wire.catalog("server/discover")
-            await wire.catalog("tools/list")
+            discover = await wire.catalog("server/discover")
+            listed = await wire.catalog("tools/list")
             await wire.call("search_code", search, "handshake_required")
             await wire.call("handshake", {"secret": token_hex(32)}, "handshake_required")
             await wire.call("search_code", search, "handshake_required")
@@ -659,13 +713,14 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
                 await wire.call("search_code", search, "index_unavailable"), "missing_index"
             )
             assert readiness(fixture) == "missing_index"
-            await wire.catalog("server/discover")
-            await wire.catalog("tools/list")
+            assert await wire.catalog("server/discover") == discover
+            assert await wire.catalog("tools/list") == listed
             rebuilt = await wire.call("reindex", {"repository": str(fixture)}, "success")
             assert "error" not in rebuilt
             assert readiness(fixture) == "ready"
-            await wire.catalog("server/discover")
-            await wire.catalog("tools/list")
+            wire.frames[-1]["commit_count"] = 1
+            assert await wire.catalog("server/discover") == discover
+            assert await wire.catalog("tools/list") == listed
             check_hit(await wire.call("search_code", search, "hit"))
         async with connected("fresh_auth", auth=True) as wire:
             await wire.call("search_code", search, "handshake_required")
@@ -713,13 +768,31 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
             check_hit(await wire.call("search_code", search, "hit"))
         stage = "mutations"
         async with connected(stage) as wire:
-            for obsolete, token in ((False, "wire_scope_normal"), (True, "wire_scope_obsolete")):
-                source.write_text(f"def {token}():\n    return 1\n")
+            expected = ("smoke.py", 1, hashlib.sha256(SOURCE.encode()).hexdigest())
+            mutations = []
+            for obsolete in (False, True):
+                before = published_index()
+                assert indexed_symbol(before) == expected
                 changed = await wire.call(
                     "reindex", {"path": str(source)}, "success", obsolete=obsolete
                 )
-                assert "error" not in changed
-                check_hit(await wire.call("search_code", {**search, "query": token}, "hit"), token)
+                assert changed.keys() == {
+                    "path",
+                    "mode",
+                    "indexed_files",
+                    "durable_files",
+                    "mutation_performed",
+                    "message",
+                }
+                assert Path(changed["path"]) == source and changed["mode"] == "file"
+                assert changed["mutation_performed"] is True
+                assert changed["indexed_files"] == changed["durable_files"] == 1
+                after = published_index()
+                assert after != before and indexed_symbol(after) == expected
+                wire.frames[-1]["commit_count"] = 1
+                mutations.append(changed)
+                check_hit(await wire.call("search_code", search, "hit"))
+            assert mutations[0] == mutations[1]
 
         stage = "streams"
         publish(
