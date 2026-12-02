@@ -9,6 +9,7 @@ import csv
 from email.parser import BytesParser
 import hashlib
 import io
+from importlib.machinery import PathFinder
 import json
 import os
 import platform
@@ -17,10 +18,11 @@ import shutil
 import stat
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import tomllib
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -108,6 +110,7 @@ PYTEST_INVOCATIONS = {
 PYTEST_OPTIONS = (
     "-c",
     "pytest.ini",
+    "--confcutdir=tests",
     "-o",
     "addopts=",
     "-o",
@@ -220,6 +223,17 @@ def verify_checkout(root: Path, revision: str) -> None:
     for relative in ("pytest.py", "pytest", "scripts/__init__.py", "sitecustomize.py"):
         path = root / relative
         require(not path.exists() and not path.is_symlink(), "verifier_import_shadow")
+    conftest_dirs = {root}
+    tests = root / "tests"
+    for invocation in PYTEST_INVOCATIONS:
+        for selector in invocation_selectors(invocation):
+            directory = (root / selector.split("::", 1)[0]).parent
+            while directory != tests:
+                conftest_dirs.add(directory)
+                directory = directory.parent
+    for directory in conftest_dirs:
+        path = directory / "conftest.py"
+        require(not path.exists() and not path.is_symlink(), "verifier_conftest")
     status = subprocess.check_output(
         [
             "git",
@@ -253,6 +267,27 @@ def verify_checkout(root: Path, revision: str) -> None:
             and source.stdout == path.read_bytes(),
             "verifier_bytes",
         )
+
+
+def verify_pytest_plugins(root: Path) -> None:
+    """Check the explicit pytest imports without executing their loaders."""
+    site = Path(sysconfig.get_path("purelib")).resolve()
+    search = [str(root), *sys.path[1:]]
+    for module in ("pytest", "_pytest", "pytest_cov", "pytest_asyncio", "pytest_timeout"):
+        spec = PathFinder.find_spec(module, search)
+        filename = f"{module}.py" if module == "pytest_timeout" else f"{module}/__init__.py"
+        require(
+            spec is not None and spec.origin is not None
+            and Path(spec.origin).resolve() == site / filename,
+            "pytest_module_origin",
+        )
+        if module in {"pytest_cov", "pytest_asyncio"}:
+            plugin = PathFinder.find_spec(f"{module}.plugin", spec.submodule_search_locations)
+            require(
+                plugin is not None and plugin.origin is not None
+                and Path(plugin.origin).resolve() == site / module / "plugin.py",
+                "pytest_module_origin",
+            )
 
 
 def verify_external_root(root: Path, source: Path, verifier: Path) -> None:
@@ -403,6 +438,7 @@ def preflight(manifest_path: Path, root: Path) -> dict[str, Any]:
     }.items():
         require(os.environ.get(name) == value, "manifest_environment")
     require(manifest["verifier_python"] == sys.executable, "verifier_python")
+    verify_pytest_plugins(verifier)
     install = private(Path(manifest["install_root"]), directory=True)
     wheel = Path(manifest["wheel"])
     require(wheel.parent == install / "wheel", "wheel_location")
@@ -852,6 +888,7 @@ def outcome_contract(phase: str, operation: str, mode: str, outcome: str) -> dic
     reason = "outcome is outside the operation's frozen branch inventory"
     if phase == "TOOLS" and operation in _TASK_TOOLS and mode == "task" and outcome == "capacity":
         criterion = "EC-TOOLS-3"
+        required.add("pmcp_consumer")
     elif phase == "TOOLS" and mode == "sync":
         if (operation, outcome) in {
             ("tools/call", "unknown_name"),
@@ -893,6 +930,7 @@ def outcome_contract(phase: str, operation: str, mode: str, outcome: str) -> dic
                     "criterion": "EC-TASKS-2",
                     "envelope": "rpc_result",
                     "required_kinds": ("packaged_stdio",),
+                    "pmcp_checkpoints": (),
                     "unreachable_reason": None,
                 }
             if mode == "task_result" and outcome in (
@@ -917,6 +955,7 @@ def outcome_contract(phase: str, operation: str, mode: str, outcome: str) -> dic
             "criterion": None,
             "envelope": None,
             "required_kinds": (),
+            "pmcp_checkpoints": (),
             "unreachable_reason": reason,
         }
     if (
@@ -924,10 +963,14 @@ def outcome_contract(phase: str, operation: str, mode: str, outcome: str) -> dic
         and outcome in MUTATION_OUTCOMES
     ):
         required.add("independent_storage")
+    checkpoints = ()
+    if "pmcp_consumer" in required:
+        checkpoints = ("before", "after-tools") if phase == "TOOLS" else ("after-tasks",)
     return {
         "criterion": criterion,
         "envelope": envelope,
         "required_kinds": tuple(sorted(required)),
+        "pmcp_checkpoints": checkpoints,
         "unreachable_reason": None,
     }
 
@@ -936,7 +979,7 @@ def outcome_contract(phase: str, operation: str, mode: str, outcome: str) -> dic
 class OutcomeContext:
     run: str
     case: str
-    frame: str
+    frame: int
     request: str
     checkpoint: str
     protocol: str
@@ -955,6 +998,10 @@ class OutcomeWitness:
     injected_components: tuple[str, ...] = ()
 
 
+def valid_outcome_context(context: OutcomeContext) -> bool:
+    return type(context.frame) is int and context.frame > 0
+
+
 def verify_outcome_links(
     phase: str,
     operation: str,
@@ -967,24 +1014,34 @@ def verify_outcome_links(
     context: OutcomeContext,
     tools_sync_id: str | None = None,
     *,
+    tools_sync_context: OutcomeContext | None = None,
+    tools_baseline_context: OutcomeContext | None = None,
     injected_components: tuple[str, ...] = (),
 ) -> None:
+    """Validate a candidate using independently admitted comparison contexts.
+
+    The baseline witness names the comparison case it measured. Its observed
+    response is assessed separately from the candidate's expected outcome.
+    """
     contract = outcome_contract(phase, operation, mode, outcome)
     require(contract["criterion"] is not None, "outcome_inapplicable")
     require(criterion == contract["criterion"], "outcome_criterion")
     require(envelope == contract["envelope"], "outcome_envelope")
+    require(valid_outcome_context(context), "outcome_frame")
     required = set(contract["required_kinds"])
+    checkpoints = contract["pmcp_checkpoints"]
+    if checkpoints[:1] == ("before",):
+        # Both links point to consumer witnesses. Their roles differ.
+        required.add("pmcp_baseline")
     if injected_components:
         require(
-            "pmcp_consumer" not in required
-            and type(injected_components) is tuple
+            type(injected_components) is tuple
             and all(
                 type(component) is str and re.fullmatch(r"[a-zA-Z0-9_.]+", component)
                 for component in injected_components
             ),
             "outcome_injected_components",
         )
-        required.remove("packaged_stdio")
         required.add("injected_handler")
     require(witness_ids.keys() == required, "outcome_evidence_kinds")
     require(
@@ -995,30 +1052,36 @@ def verify_outcome_links(
         and len(set(witness_ids.values())) == len(witness_ids),
         "outcome_witness_ids",
     )
+    if checkpoints:
+        require(context.checkpoint == checkpoints[-1], "outcome_pmcp_context")
+    if "pmcp_baseline" in required:
+        require(
+            tools_baseline_context is not None
+            and tools_baseline_context.checkpoint == checkpoints[0]
+            and tools_baseline_context.run != context.run
+            and tools_baseline_context.protocol == context.protocol
+            and tools_baseline_context.fixture_variant == context.fixture_variant,
+            "outcome_pmcp_context",
+        )
+    else:
+        require(tools_baseline_context is None, "outcome_pmcp_context")
     for kind, witness_id in witness_ids.items():
-        expected = context
-        if kind == "pmcp_consumer":
+        expected = tools_baseline_context if kind == "pmcp_baseline" else context
+        witness_kind = "pmcp_consumer" if kind == "pmcp_baseline" else kind
+        require(expected is not None and valid_outcome_context(expected), "outcome_frame")
+        if witness_kind == "pmcp_consumer":
             require(
-                context.pmcp_disposition in {"local", "forwarded", "unexposed"}
-                and context.checkpoint in (
-                    {"before", "after-tools"} if phase == "TOOLS" else {"after-tasks"}
-                ),
+                expected.pmcp_disposition in {"local", "forwarded", "unexposed"},
                 "outcome_pmcp_context",
             )
         else:
-            expected = OutcomeContext(
-                context.run,
-                context.case,
-                context.frame,
-                context.request,
-                context.checkpoint,
-                context.protocol,
-                context.fixture_variant,
-            )
+            expected = replace(expected, pmcp_disposition=None)
+        witness = witnesses.get(witness_id)
         require(
-            witnesses.get(witness_id)
+            witness is not None and valid_outcome_context(witness.context)
+            and witness
             == OutcomeWitness(
-                kind, expected, phase, operation, mode, outcome,
+                witness_kind, expected, phase, operation, mode, outcome,
                 injected_components if kind == "injected_handler" else (),
             ),
             "outcome_witness_link",
@@ -1032,14 +1095,21 @@ def verify_outcome_links(
         sync = witnesses.get(tools_sync_id) if tools_sync_id is not None else None
         require(
             tools_sync_id == outcome_id("TOOLS", operation, "sync", outcome)
+            and tools_sync_context is not None
+            and valid_outcome_context(tools_sync_context)
+            and tools_sync_context.run != context.run
+            and tools_sync_context.protocol == context.protocol
+            and tools_sync_context.checkpoint == "after-tools"
+            and tools_sync_context.pmcp_disposition is None
             and sync is not None
-            and (sync.kind, sync.phase, sync.operation, sync.mode, sync.outcome)
-            == ("packaged_stdio", "TOOLS", operation, "sync", outcome)
-            and sync.context.checkpoint == "after-tools",
+            and valid_outcome_context(sync.context)
+            and sync == OutcomeWitness(
+                "packaged_stdio", tools_sync_context, "TOOLS", operation, "sync", outcome
+            ),
             "outcome_tools_sync",
         )
     else:
-        require(tools_sync_id is None, "outcome_tools_sync")
+        require(tools_sync_id is None and tools_sync_context is None, "outcome_tools_sync")
 
 
 STORAGE_LINKS = (
@@ -1074,6 +1144,10 @@ STORAGE_READ_POSITIONS = (0, 7, 10, 3, 0, 1, 2, 3)
 
 def storage_id(session: str, frame: int, timing: str) -> str:
     return f"storage/{session}/{frame}/{timing}"
+
+
+def integer_frames(value: Any) -> bool:
+    return type(value) is list and all(type(frame) is int for frame in value)
 
 
 def wire_case(name: str, storage: list[dict]) -> dict:
@@ -1122,9 +1196,11 @@ def verify_storage(witnesses: Any, sessions: dict) -> None:
         )
         session, frames, timing, scope, state, generation = expected
         require(
-            (witness["session"], witness["frames"], witness["timing"], witness["scope"])
+            integer_frames(witness["frames"])
+            and (witness["session"], witness["frames"], witness["timing"], witness["scope"])
             == (session, frames, timing, scope)
             and witness["kind"] == "independent_storage"
+            and type(witness["pid"]) is int
             and witness["pid"] == sessions[session]["identity"]["pid"]
             and witness["witness_id"] == storage_id(session, frames[0], timing)
             and type(witness["read_after"]) is int
@@ -1177,7 +1253,9 @@ def verify_wire(root: Path, manifest: dict[str, Any]) -> None:
             "default_ready_after_sibling": True,
             "wrong_interpreter": "identity_prefix",
             "missing_cap": "identity_caps",
-        },
+        }
+        and wire["witnesses"]["sibling_common_dir"] is True
+        and wire["witnesses"]["default_ready_after_sibling"] is True,
         "wire_witnesses",
     )
     keys(wire["sessions"], set(SESSION_METHODS))
@@ -1235,7 +1313,10 @@ def verify_wire(root: Path, manifest: dict[str, Any]) -> None:
     require(type(wire["cases"]) is list and len(wire["cases"]) == len(PACKAGED), "wire_cases")
     for name, case in zip(PACKAGED, wire["cases"], strict=True):
         label, frames = WIRE_CASES[name]
-        require(case == wire_case(name, wire["storage"]), "wire_case_binding")
+        require(
+            case == wire_case(name, wire["storage"]) and integer_frames(case["frames"]),
+            "wire_case_binding",
+        )
         for number, envelope in frames:
             require(
                 wire["sessions"][label]["frames"][number - 1]["envelope"] == envelope,

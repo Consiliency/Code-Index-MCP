@@ -61,6 +61,19 @@ def _check_checkout_boundary(root, monkeypatch):
     with pytest.raises(receipts.ReceiptError, match="^verifier_checkout$"):
         receipts.verify_checkout(verifier, revision)
     config.write_text("# fixture verifier\n")
+    for relative in ("conftest.py", "tests/docs/conftest.py", "tests/smoke/conftest.py"):
+        extra = verifier / relative
+        extra.write_text("# Unexpected pytest input\n")
+        with pytest.raises(receipts.ReceiptError, match="^verifier_conftest$"):
+            receipts.verify_checkout(verifier, revision)
+        extra.unlink()
+    receipts.verify_checkout(verifier, revision)
+    receipts.verify_pytest_plugins(verifier)
+    extra = verifier / "pytest_timeout.py"
+    extra.write_text("# Unexpected plugin origin\n")
+    with pytest.raises(receipts.ReceiptError, match="^pytest_module_origin$"):
+        receipts.verify_pytest_plugins(verifier)
+    extra.unlink()
     shadow = verifier / "pytest.py"
     shadow.touch()
     with pytest.raises(receipts.ReceiptError, match="^verifier_import_shadow$"):
@@ -138,7 +151,7 @@ def _check_process_tree(root, monkeypatch):
 
 def _check_applicability():
     context = receipts.OutcomeContext(
-        "task-run", "reindex-case", "3", "3", "after-tasks", "2025-11-25", "scoped"
+        "task-run", "reindex-case", 3, "3", "after-tasks", "2025-11-25", "scoped"
     )
     outcome = ("TASKS", "reindex", "task_result", "success")
     packaged = receipts.OutcomeWitness("packaged_stdio", context, *outcome)
@@ -146,7 +159,9 @@ def _check_applicability():
     changed = replace(storage, context=replace(context, case="summary-case"))
     sync = replace(
         packaged,
-        context=replace(context, run="tools-run", checkpoint="after-tools"),
+        context=replace(
+            context, run="tools-run", case="reindex-sync-case", checkpoint="after-tools"
+        ),
         phase="TOOLS",
         mode="sync",
     )
@@ -154,7 +169,8 @@ def _check_applicability():
     ledger = {"wire/1": packaged, "storage/1": storage, "storage/2": changed, sync_id: sync}
     ids = {"packaged_stdio": "wire/1", "independent_storage": "storage/1"}
     receipts.verify_outcome_links(
-        *outcome, "EC-TASKS-3", "tool_result", ids, ledger, context, sync_id
+        *outcome, "EC-TASKS-3", "tool_result", ids, ledger, context, sync_id,
+        tools_sync_context=sync.context,
     )
     ledger["injected/1"] = replace(
         packaged, kind="injected_handler", injected_components=("dispatcher.index",)
@@ -162,16 +178,31 @@ def _check_applicability():
     injected_ids = {"injected_handler": "injected/1", "independent_storage": "storage/1"}
     with pytest.raises(receipts.ReceiptError, match="^outcome_evidence_kinds$"):
         receipts.verify_outcome_links(
-            *outcome, "EC-TASKS-3", "tool_result", injected_ids, ledger, context, sync_id
+            *outcome, "EC-TASKS-3", "tool_result", injected_ids, ledger, context, sync_id,
+            injected_components=("dispatcher.index",),
         )
     receipts.verify_outcome_links(
-        *outcome, "EC-TASKS-3", "tool_result", injected_ids, ledger, context, sync_id,
+        *outcome, "EC-TASKS-3", "tool_result", {**ids, **injected_ids}, ledger, context, sync_id,
+        tools_sync_context=sync.context,
         injected_components=("dispatcher.index",),
     )
     with pytest.raises(receipts.ReceiptError, match="^outcome_tools_sync$"):
         receipts.verify_outcome_links(
             *outcome, "EC-TASKS-3", "tool_result", ids, ledger, context, "wire/1"
         )
+    for mutation in (
+        {"run": "unadmitted-run"},
+        {"case": "unrelated-case"},
+        {"protocol": "2026-07-28"},
+        {"fixture_variant": "other-scope"},
+        {"frame": 3.0},
+    ):
+        altered = replace(sync, context=replace(sync.context, **mutation))
+        with pytest.raises(receipts.ReceiptError, match="^outcome_tools_sync$"):
+            receipts.verify_outcome_links(
+                *outcome, "EC-TASKS-3", "tool_result", ids, {**ledger, sync_id: altered},
+                context, sync_id, tools_sync_context=sync.context,
+            )
     pmcp = replace(context, case="list-case", pmcp_disposition="forwarded")
     listing = ("TASKS", "tasks/list", "task", "invalid_cursor")
     ledger["wire/2"] = receipts.OutcomeWitness(
@@ -232,7 +263,59 @@ def _check_applicability():
             receipts.verify_outcome_links(
                 *outcome, "EC-TASKS-3", "tool_result",
                 {**ids, "independent_storage": wrong_id}, ledger, context, sync_id,
+                tools_sync_context=sync.context,
             )
+
+
+def _check_tools_checkpoints():
+    candidate = receipts.OutcomeContext(
+        "candidate", "consumer-case", 1, "call", "after-tools", "2025-11-25", "authenticated",
+        "forwarded",
+    )
+    baseline = replace(candidate, run="baseline", checkpoint="before", pmcp_disposition="local")
+    for operation, mode, outcome, envelope in (
+        ("tools/call", "sync", "unknown_name", "rpc_error"),
+        ("unknown_rpc_method", "sync", "unknown_method", "rpc_error"),
+        ("reindex", "task", "capacity", "tool_result"),
+        ("write_summaries", "task", "capacity", "tool_result"),
+    ):
+        branch = ("TOOLS", operation, mode, outcome)
+        packaged = receipts.OutcomeWitness(
+            "packaged_stdio", replace(candidate, pmcp_disposition=None), *branch
+        )
+        consumer = receipts.OutcomeWitness("pmcp_consumer", candidate, *branch)
+        before = replace(consumer, context=baseline)
+        ledger = {"wire/call": packaged, "pmcp/after": consumer, "pmcp/before": before}
+        installed = {"packaged_stdio": "wire/call"}
+        after = {**installed, "pmcp_consumer": "pmcp/after"}
+        paired = {**after, "pmcp_baseline": "pmcp/before"}
+        receipts.verify_outcome_links(
+            *branch, "EC-TOOLS-3", envelope, paired, ledger, candidate,
+            tools_baseline_context=baseline,
+        )
+        for incomplete in (installed, after, {**installed, "pmcp_consumer": "pmcp/before"}):
+            with pytest.raises(receipts.ReceiptError, match="^outcome_evidence_kinds$"):
+                receipts.verify_outcome_links(
+                    *branch, "EC-TOOLS-3", envelope, incomplete, ledger, candidate,
+                    tools_baseline_context=baseline,
+                )
+        with pytest.raises(receipts.ReceiptError, match="^outcome_pmcp_context$"):
+            receipts.verify_outcome_links(
+                *branch, "EC-TOOLS-3", envelope, paired, ledger, baseline,
+                tools_baseline_context=baseline,
+            )
+        for wrong_context in (
+            replace(candidate, checkpoint="after-tasks"),
+            replace(candidate, fixture_variant="different"),
+            replace(candidate, pmcp_disposition="local"),
+            replace(candidate, frame=True),
+        ):
+            with pytest.raises(receipts.ReceiptError, match="^outcome_witness_link$"):
+                receipts.verify_outcome_links(
+                    *branch, "EC-TOOLS-3", envelope, paired,
+                    {**ledger, "pmcp/after": replace(consumer, context=wrong_context)},
+                    candidate, tools_baseline_context=baseline,
+                )
 
 
 def _check_output_audit(root):
@@ -266,6 +349,7 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
     if sys.platform == "linux":
         _check_process_tree(root, monkeypatch)
     _check_applicability()
+    _check_tools_checkpoints()
     _check_output_audit(root)
     install = root / "install"
     install.mkdir(mode=0o700)
@@ -497,6 +581,11 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
         (("binding",), "nonce", "f" * 32, "wire_binding"),
         (("binding",), "wheel_sha256", "f" * 64, "wire_binding"),
         (("cases", 5), "evidence_kind", "synthetic_peer", "wire_case_binding"),
+        (("cases", 1), "frames", [True], "wire_case_binding"),
+        (("storage", 0), "frames", [True, 2, 3], "storage_link"),
+        (("storage", 0), "frames", [1.0, 2, 3], "storage_link"),
+        (("witnesses",), "sibling_common_dir", 1, "wire_witnesses"),
+        (("witnesses",), "default_ready_after_sibling", 1, "wire_witnesses"),
         (("sessions", "retry", "frames", 1), "received", 1, "frame_correlation"),
         (("sessions", "retry", "frames", 1), "pid", 9999, "frame_boot_identity"),
         (("sessions", "first_call", "frames", 0), "method", "server/discover", "frame_sequence"),

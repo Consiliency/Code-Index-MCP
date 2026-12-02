@@ -60,7 +60,7 @@ run_pytest() {
         --scratch "$scratch" || status=1
     return "$status"
 }
-pytest=("$python" -m pytest -c pytest.ini -o addopts= -o log_cli=false --no-cov --tb=no --show-capture=no
+pytest=("$python" -m pytest -c pytest.ini --confcutdir=tests -o addopts= -o log_cli=false --no-cov --tb=no --show-capture=no
     -p no:xdist -p no:cacheprovider -p pytest_cov.plugin -p pytest_asyncio.plugin -p pytest_timeout
     -p tests.mcp_protocol_case_report -q)
 run_pytest development tests/test_mcp2_stdio_wire.py tests/smoke/test_mcpeval_sdk_surface.py
