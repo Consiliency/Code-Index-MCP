@@ -890,7 +890,9 @@ async def test_pmcp_checkpoint() -> None:
         "sessions": sessions,
     }
     if correlated:
-        payload["gateway_dependencies_sha256"] = pmcp_dependency_digest(launcher)
+        payload["gateway_dependencies_sha256"] = pmcp_dependency_digest(
+            launcher, Path(os.environ["MCP_TOOLS_GATEWAY_WHEEL"]),
+        )
     payload["projection_sha256"] = projection_digest(payload)
     publish(root / f"pmcp-{checkpoint}.json", payload)
 

@@ -1794,14 +1794,38 @@ def pmcp_configuration_digest() -> str:
     })
 
 
-def pmcp_dependency_digest(launcher: Path) -> str:
+def pmcp_dependency_digest(launcher: Path, gateway_wheel: Path) -> str:
+    python = launcher.with_name("python")
     dependencies = subprocess.check_output(
-        ["uv", "pip", "freeze", "--python", str(launcher.with_name("python"))],
+        ["uv", "pip", "freeze", "--python", str(python)],
         cwd=launcher.parent, stderr=subprocess.DEVNULL, timeout=20,
     )
     lines = dependencies.splitlines(keepends=True)
     gateway = [line for line in lines if re.match(rb"^pmcp[ =@]", line)]
-    require(gateway == [b"pmcp==3.0.3\n"], "tools_gateway_distribution")
+    require(
+        gateway == [f"pmcp @ {gateway_wheel.as_uri()}\n".encode()],
+        "tools_gateway_distribution",
+    )
+    require(
+        launcher.read_bytes().startswith(b"#!" + os.fsencode(python) + b"\n")
+        and b"from pmcp.cli import main\n" in launcher.read_bytes(),
+        "tools_gateway_entrypoint",
+    )
+    site = Path(subprocess.check_output(
+        [str(python), "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+        cwd=launcher.parent, stderr=subprocess.DEVNULL, text=True, timeout=20,
+    ).strip())
+    require(site.is_relative_to(launcher.parent.parent), "tools_gateway_package_origin")
+    with zipfile.ZipFile(gateway_wheel) as wheel:
+        members = [name for name in wheel.namelist() if name.startswith("pmcp/") and not name.endswith("/")]
+        require("pmcp/cli.py" in members, "tools_gateway_package")
+        for member in members:
+            installed = site / member
+            require(
+                installed.is_file() and installed.resolve() == installed
+                and installed.read_bytes() == wheel.read(member),
+                "tools_gateway_package",
+            )
     return hashlib.sha256(b"".join(line for line in lines if line not in gateway)).hexdigest()
 
 
@@ -2627,12 +2651,13 @@ def admit_tools_run(manifest_path: Path, root: Path) -> tuple[dict, dict, dict]:
         "gateway_entrypoint_sha256": digest(launcher),
         "config_sha256": pmcp_configuration_digest(),
     })
+    gateway_wheel = private(Path(run["gateway_wheel"]))
     require(
-        digest(private(Path(run["gateway_wheel"]))) == expected["gateway_wheel_sha256"]
+        digest(gateway_wheel) == expected["gateway_wheel_sha256"]
         == before["gateway_wheel_sha256"] == os.environ.get("MCP_TOOLS_PMCP_WHEEL_SHA256"),
         "tools_gateway_wheel",
     )
-    expected["gateway_dependencies_sha256"] = pmcp_dependency_digest(launcher)
+    expected["gateway_dependencies_sha256"] = pmcp_dependency_digest(launcher, gateway_wheel)
     require(
         expected["gateway_dependencies_sha256"] == TOOLS_ORIGINAL_GATEWAY_DEPENDENCIES_SHA256,
         "tools_gateway_dependencies",
