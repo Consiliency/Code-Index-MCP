@@ -328,6 +328,47 @@ These receipts qualify the named wheel and scenarios. Full TOOLS exit
 remains open for the complete outcome inventory and integrated admission.
 [Exact hosted PMCP comparison](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46991298781)
 
+### TOOLS outcome inventory and verifier boundary
+
+The November and July inventories bind the ordered serialized catalog,
+the catalog's output schemas, and independently expected outcomes. All
+seven protected tools share authentication refusal, initialization failure,
+handler exception, and empty response producers. The two latter cases
+inject below dispatch and count handler entry. Each handler in the catalog
+returns a nonempty response or a task admission, so an empty response
+requires a fault at that boundary. Handshake returns before initialization
+and before handler dispatch, which excludes those three producers for
+handshake. All eight names can yield SDK input-validation and outer
+dispatch errors as text-only results. The required-field validation case
+applies to symbol lookup, search and handshake. The remaining input schemas
+accept an empty argument object.
+
+| Advertised tool | Production outcomes checked by the TOOLS verifier |
+|---|---|
+| `symbol_lookup` | Definition, ready miss, degraded miss, served-stale definition, unavailable index, resolution loss, out-of-root selector, unknown repository and empty symbol. |
+| `search_code` | Legacy lexical list and modern wrapper, ready empty, local semantic hit, stale and degraded metadata, unavailable index and resolution loss, out-of-root scope, empty and whitespace queries, invalid limit and friction category, service exception and timeout, and both semantic refusals. The SDK enum stops an invalid source type before the handler's own validation. |
+| `get_status` | Empty arguments, cold missing-index and ready objects, configured first-use semantic acquisition and warm reuse. Status reports readiness within its object. |
+| `list_plugins` | Empty arguments, availability rows and state counts, and failure from within the availability producer. |
+| `reindex` | Scoped file and merge, staged full publication, unchanged file with generation refresh, file failure, missing path, conflicting scopes, outside-root and outside-selected-repository refusals, unavailable context and full-rebuild-required refusal. November witnesses include task admission, whole-repository task refusal and file and directory task payloads with cancellation and null-error handling. |
+| `write_summaries` | Conditional writer success and zero-work completion, absent backend and SQLite, out-of-root and unavailable/readiness refusals, and busy/rebuild writer fencing with zero and positive request-attributed commits. The task shape witnesses cover cancellation and zero work with `persisted: false`. |
+| `summarize_sample` | Explicit paths, conflicting scopes and cross-repository paths, out-of-root and unavailable/readiness refusals, absent backend and SQLite, read-only and persisted batch results, fallback writes and writer fencing. Mixed results retain safe per-file I/O and batch errors alongside a successful sibling. |
+| `handshake` | Right and wrong secrets, unconfigured gate and text-only invalid or missing arguments. The raw responses are checked for secret leakage. |
+
+November also witnesses the runner's text-only forbidden-task refusal for
+the five protected tools without task support. July checks that the legacy
+task RPC is unexposed. Task payloads produced by controlled workers remain
+distinct from packaged task admission. Unknown tool and method are
+correlated RPC errors without a tool result schema.
+
+The full TOOLS command verifies the freshly collected suite and its
+projection together with the PMCP capacity and lifecycle comparison.
+For run 46991298781 it pins the archived observation and its original
+collector and launcher hashes. Admission independently checks the
+installed PMCP package and dependency set. The archive still has to match
+the admitted backend source, lock and wheel, as well as the retained
+baseline, original timestamps and observed task controls. The dated
+owner sequencing exception above applies to the retrospective checkpoint.
+
 ## Scope
 
 - MCP spec target: `2025-11-25`
