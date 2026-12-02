@@ -72,7 +72,7 @@ def orthogonal_embedding(text: str, *, swap_queries: bool = False) -> list[float
     return basis(len(FILES))
 
 
-def loopback_provider(token: str, *, mode: str = "ok") -> ThreadingHTTPServer:
+def loopback_provider(token: str, *, mode: str = "ok", observe=None) -> ThreadingHTTPServer:
     """OpenAI-compatible embeddings and summaries on loopback; requires ``token``.
 
     Same protocol shape as ``scripts/v13_pmcp_pilot.py`` ``rehearsal_provider``,
@@ -102,6 +102,8 @@ def loopback_provider(token: str, *, mode: str = "ok") -> ThreadingHTTPServer:
 
         def do_GET(self):
             if self.authorized():
+                if observe:
+                    observe("models")
                 self.respond({"object": "list", "data": [{"id": MODEL}, {"id": "chat"}]})
 
         def do_POST(self):
@@ -112,6 +114,9 @@ def loopback_provider(token: str, *, mode: str = "ok") -> ThreadingHTTPServer:
                 inputs = value["input"]
                 if isinstance(inputs, str):
                     inputs = [inputs]
+                if observe:
+                    is_query = any(query in text for text in inputs for query, _ in canary.QUERIES)
+                    observe("query_embedding" if is_query else "index_embedding")
                 if mode == "refuse" and any(
                     query in text for text in inputs for query, _ in canary.QUERIES
                 ):
@@ -141,6 +146,8 @@ def loopback_provider(token: str, *, mode: str = "ok") -> ThreadingHTTPServer:
                 for line in prompt.splitlines()
                 if line.startswith("chunk_id: ")
             ]
+            if observe:
+                observe("batch_summary" if ids else "chunk_summary")
             content = (
                 json.dumps({"summaries": [{"chunk_id": key, "summary": SUMMARY} for key in ids]})
                 if ids

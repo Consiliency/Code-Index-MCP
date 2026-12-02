@@ -196,7 +196,7 @@ _SEMANTIC_REFUSAL_SCHEMA: dict[str, Any] = {
         "semantic_source": {"const": "semantic"},
         "semantic_profile_id": {"type": ["string", "null"]},
         "semantic_collection_name": {"type": ["string", "null"]},
-        "semantic_fallback_status": {"type": "string"},
+        "semantic_fallback_status": {"enum": ["refused_not_ready", "failed_runtime"]},
         "semantic_readiness": {"type": ["object", "null"]},
         "message": {"type": "string"},
         "remediation": {"type": ["string", "array", "object", "null"]},
@@ -215,6 +215,9 @@ _SEMANTIC_REFUSAL_SCHEMA: dict[str, Any] = {
         "message",
     ],
     "additionalProperties": False,
+    "if": {"properties": {"code": {"const": "semantic_not_ready"}}},
+    "then": {"properties": {"semantic_fallback_status": {"const": "refused_not_ready"}}},
+    "else": {"properties": {"semantic_fallback_status": {"const": "failed_runtime"}}},
 }
 _CONFLICTING_SCOPE_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -874,7 +877,24 @@ def _build_tool_list() -> list[types.Tool]:
                                 "summary_missing_chunks": {"type": ["integer", "null"]},
                                 "total_embedding_units": {"type": ["integer", "null"]},
                                 "semantic_error": {"type": ["string", "null"]},
-                                "semantic_blocker": {"type": ["string", "null"]},
+                                "semantic_blocker": {
+                                    "type": ["object", "null"],
+                                    "properties": {
+                                        "code": {"type": "string"},
+                                        "message": {"type": "string"},
+                                        "failing_checks": {
+                                            "type": "array",
+                                            "items": {"type": "object"},
+                                        },
+                                        "remediation": {
+                                            "type": "array",
+                                            "items": {"type": "string"},
+                                        },
+                                        "can_write_semantic_vectors": {"const": False},
+                                    },
+                                    "required": ["code", "message"],
+                                    "additionalProperties": False,
+                                },
                                 "semantic_paths_queued": {"type": ["integer", "null"]},
                                 "semantic_indexer_present": {"type": ["boolean", "null"]},
                                 "merge_note": {"type": "string"},
