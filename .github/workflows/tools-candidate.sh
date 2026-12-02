@@ -28,7 +28,7 @@ trap 'printf "TOOLS candidate %s failed\n" "$stage" >&2' ERR
 stage=checkout
 revision=55b5a7f39fb885203fb7fe92f460eb04a6f3845a
 git -C "$GITHUB_WORKSPACE" worktree add --detach "$private/source" "$revision" > "$private/checkout.log" 2>&1
-verifier_revision=8fa7ce90cfe85f252b841b29a5ae9f369bf24afd
+verifier_revision=a9f499ffb232591ca8847b5c4d7b714714c6acf3
 git -C "$GITHUB_WORKSPACE" worktree add --detach "$private/verifier" "$verifier_revision" >> "$private/checkout.log" 2>&1
 export MCP_TOOLS_VERIFIER_REVISION="$verifier_revision"
 cd "$private/verifier"
@@ -176,6 +176,23 @@ done
 (cd "$RUNNER_TEMP/tools-export" && sha256sum -- *.whl *.json pmcp-dependencies.txt > SHA256SUMS)
 test "$status" = 0
 
+stage=semantic_image
+qdrant_image=qdrant/qdrant:v1.17.0@sha256:f1c7272cdac52b38c1a0e89313922d940ba50afd90d593a1605dbbc214e66ffb
+docker pull "$qdrant_image" > "$private/semantic-image.log" 2>&1
+docker_id=$(docker create "$qdrant_image")
+if ! docker cp "$docker_id:/qdrant/qdrant" "$private/qdrant" >> "$private/semantic-image.log" 2>&1; then
+    docker rm "$docker_id" >> "$private/semantic-image.log" 2>&1
+    exit 1
+fi
+docker rm "$docker_id" >> "$private/semantic-image.log" 2>&1
+stage=semantic_canary
+export MCP_TOOLS_QDRANT_BIN="$private/qdrant"
+export MCP_TOOLS_QUALIFICATION_ROOT="$private"
+export TMPDIR="$private"
+timeout --signal=TERM --kill-after=30s 8m "$MCP_PROTOCOL_VERIFIER_PYTHON" "$GITHUB_WORKSPACE/.github/workflows/tools-semantic.py" > "$private/semantic.log" 2>&1
+cp "$private/semantic-canary.json" "$RUNNER_TEMP/tools-export/"
+(cd "$RUNNER_TEMP/tools-export" && sha256sum -- *.whl *.json pmcp-dependencies.txt > SHA256SUMS)
+printf '%s\n' 'TOOLS configured semantic canary passed'
 stage=pmcp_task_lifecycle
 export MCP_TOOLS_TASK_CHECKPOINT=1 MCP_PROTOCOL_CHECKPOINT=after-tools
 export MCP_PROTOCOL_EVIDENCE_ROOT="$MCP_TOOLS_EVIDENCE_ROOT"
