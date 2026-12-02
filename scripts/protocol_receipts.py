@@ -1886,6 +1886,8 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
                 for name in CATALOG
             },
             "cold_state": "missing_index",
+            "unknown_name_code": -32602,
+            "unknown_method_code": -32601,
             "old_symbol_removed": True,
             "new_symbol_present": True,
             "derived_rows_removed": True,

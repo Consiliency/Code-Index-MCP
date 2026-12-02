@@ -118,6 +118,23 @@ semantic mapping from the published generation. The standalone PMCP
 task supplement in that run failed after the selected suite passed.
 [Expanded candidate replay](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46966300491/attempts/2)
 
+The hosted configured canary reused the `55b5a7f` wheel with a deterministic
+loopback provider and authenticated Qdrant 1.17.0. It observed a successful
+staged reindex, semantic readiness, and the expected top result for each of
+two queries with different fixture vectors. The canary receipt SHA-256 was
+`15dcd6686cf11563154f6c4a19707a5587e8a5b93e9b63e7a1cefeeb2939fe28`.
+The same run exercised PMCP retrieval after successful, cancelled, and
+failed tasks. PMCP forwarded cancellation of the active task and resolved
+the terminal cancellation locally. The task receipt SHA-256 was
+`d8b08741e0d3c2a8210ddee9211fc2adc34da810a8e3a71c6c824b464480b2cb`.
+[Configured candidate and task replay](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46967547070)
+
+The corresponding exact-baseline task receipt SHA-256 was
+`f06981a7d7aca2131890bbdb84b5946cb15cf22ebbf3b45c2bd4b0da0fa7b03e`.
+The gateway wheel and dependency digests matched across runs, and the 27
+paired case projections were identical.
+[Matched PMCP task baseline](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46967922211)
+
 The TOOLS dispatch change returns JSON-RPC `-32602` for an authenticated
 unknown tool, with the ordered public names in `error.data.available_tools`.
 Callers that inspect `isError` for an unknown name should handle the RPC
