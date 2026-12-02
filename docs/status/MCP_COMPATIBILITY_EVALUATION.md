@@ -122,14 +122,14 @@ contents only. The standalone PMCP
 task supplement in that run failed after the selected suite passed.
 [Expanded candidate replay](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46966300491/attempts/2)
 
-The final reviewed selected replay used the same wheel, workflow commit
+The selected replay reviewed before these verifier repairs used the same wheel, workflow commit
 `2a267c4` and verifier `bae900d`. Its selected receipt SHA-256 was
 `e07b42a409be5390cd5d256476e83e7647a7010b6e7dc7351ffef6cf80a78788`.
 That verifier omitted invalid arguments from its comparison even though the
 retained case records agreed. Its relay recorded matched backend replies,
 which left empty reply lists insufficient to establish zero backend ingress.
 The review reproduced false passes and withheld TOOLS phase exit.
-[Final reviewed selected replay](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46969417808)
+[Selected replay before verifier repairs](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46969417808)
 
 The hosted configured canary reused the `55b5a7f` wheel with a deterministic
 loopback provider and authenticated Qdrant 1.17.0. It observed a successful
@@ -209,11 +209,35 @@ pytest receipt omitted the two exception-boundary controls, capacity and
 counted successful dispatch. Source controls for ordinary authorization and
 dispatch ran separately.
 
-Configured replacement-generation diagnostics observed one obsolete
-summary and one source point absent from the new active generation, while
-the old collection retained its isolated point. These diagnostics ran an
-earlier retained wheel with a substituted source schema and did not
-qualify the integrated installed wheel.
+The integrated selected replay built and installed `baf8eba9` and used
+that revision as its verifier. The wheel SHA-256 was
+`49601f1268c3c2b10e4cc9ae3167c0811d6afd0ff3dc565db95c6b6a76e59b6e`.
+The selected receipt SHA-256 was
+`6ec5d0b20f3bd04074a3ecd2c29d236b5e589ee9f808766eafd6c7894c9cf93e`
+and its correlated PMCP after-tools receipt SHA-256 was
+`7ae48ba1dd1d61cc91d8836c8ce08801e26e530c783ba3a4cfdfbb21d1ddcd07`.
+WIRE and selected TOOLS passed. The selected receipt links 34 mandatory
+pytest outcomes, four installed protocol revisions and two configured
+November and July effects sessions. Both configured sessions observed one
+obsolete SQLite summary and one source point absent from the new active
+generation. The old Qdrant collection retained its isolated point.
+The workflow later failed at the separate task supplement comparison step.
+[Integrated WIRE and selected TOOLS](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46977121550)
+
+A separate successful workflow reinstalled that exact retained wheel and
+repeated the capacity and cancellation comparison. The candidate supplement
+SHA-256 was
+`99fe258a79f8d8859cfe63fe9cef618dd6fe0b0cb4c939919ab202c5f294c842`,
+and the comparison receipt SHA-256 was
+`97d26d603f80908e86f10bd525d97149683454e5ad689279ee7d19a9187c5f5f`.
+It matched the pinned retrospective baseline for the gateway cases,
+including invalid arguments, capacity retry and raced cancellation. The
+direct differences were the authenticated unknown-name RPC fault and
+the handshake denial for gated invalid arguments before authorization.
+The matched task evidence remains retrospective. The full phase still
+requires disposition of the historical pre-edit gap and the remaining
+planned outcome and effect coverage.
+[Exact-wheel task supplement](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46978857026)
 
 ## Scope
 
