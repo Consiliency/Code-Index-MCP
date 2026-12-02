@@ -13,11 +13,14 @@ import json
 import os
 import platform
 import re
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import tomllib
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -82,6 +85,18 @@ VERIFIER_FILES = frozenset(
         "scripts/installed_runtime_smoke.py",
         "tests/mcp_protocol_case_report.py",
         "tests/conftest.py",
+        "tests/__init__.py",
+        "tests/fixtures/multi_repo.py",
+        "tests/fixtures/__init__.py",
+        "tests/test_release_metadata.py",
+        "pytest.ini",
+        "pyproject.toml",
+        "plans/phase-plan-v14-WIRE.md",
+        "docs/SUPPORT_MATRIX.md",
+        "docs/status/MCP_BASELINE_COMPATIBILITY_AUDIT.md",
+        "docs/status/MCP_COMPATIBILITY_EVALUATION.md",
+        "specs/phase-plans-v8.md",
+        "specs/phase-plans-v14.md",
         *(node.split("::", 1)[0] for cases in TESTS.values() for node in cases.values()),
     }
 )
@@ -91,6 +106,8 @@ PYTEST_INVOCATIONS = {
     "controls": ("checker_control",),
 }
 PYTEST_OPTIONS = (
+    "-c",
+    "pytest.ini",
     "-o",
     "addopts=",
     "-o",
@@ -102,6 +119,12 @@ PYTEST_OPTIONS = (
     "no:xdist",
     "-p",
     "no:cacheprovider",
+    "-p",
+    "pytest_cov.plugin",
+    "-p",
+    "pytest_asyncio.plugin",
+    "-p",
+    "pytest_timeout",
     "-p",
     "tests.mcp_protocol_case_report",
     "-q",
@@ -194,6 +217,9 @@ def is_digest(value: Any, length: int = 64) -> bool:
 
 def verify_checkout(root: Path, revision: str) -> None:
     require(git_revision(root) == revision, "verifier_revision")
+    for relative in ("pytest.py", "pytest", "scripts/__init__.py", "sitecustomize.py"):
+        path = root / relative
+        require(not path.exists() and not path.is_symlink(), "verifier_import_shadow")
     status = subprocess.check_output(
         [
             "git",
@@ -206,6 +232,7 @@ def verify_checkout(root: Path, revision: str) -> None:
             "mcp_server",
             "pyproject.toml",
             "uv.lock",
+            *sorted(VERIFIER_FILES),
         ],
         cwd=root,
         stderr=subprocess.DEVNULL,
@@ -246,6 +273,7 @@ DIAGNOSTIC_MARKERS = (
     b"WIRE_PYTEST_",
     b"WIRE_RAW_",
     b"WIRE_PRIVATE_DIAGNOSTIC_SENTINEL",
+    b"WIRE_SDK_CHILD_DIAGNOSTIC_SENTINEL",
     b"WIRE_VALUE_SENTINEL",
     b"WIRE_KEY_SENTINEL",
     b"Traceback (most recent call last)",
@@ -851,6 +879,7 @@ def outcome_contract(phase: str, operation: str, mode: str, outcome: str) -> dic
                 envelope = "rpc_error" if outcome in _TASK_RPC_ERRORS else "rpc_result"
                 if operation == "tasks/result" and outcome in {"success", "waiter_retrieval"}:
                     envelope = "tool_result"
+                required.add("pmcp_consumer")
         elif (
             operation in _TOOL_SPECIFIC_OUTCOMES and mode == "task" and outcome == "forbidden_mode"
         ):
@@ -859,6 +888,13 @@ def outcome_contract(phase: str, operation: str, mode: str, outcome: str) -> dic
                 envelope = "rpc_error"
                 required.add("pmcp_consumer")
         elif operation in _TASK_TOOLS:
+            if mode == "task" and outcome == "success":
+                return {
+                    "criterion": "EC-TASKS-2",
+                    "envelope": "rpc_result",
+                    "required_kinds": ("packaged_stdio",),
+                    "unreachable_reason": None,
+                }
             if mode == "task_result" and outcome in (
                 _TOOL_SPECIFIC_OUTCOMES[operation] | _SHARED_TOOL_OUTCOMES
             ) - {"handshake_required", "initialization_error", "invalid_input"}:
@@ -896,6 +932,29 @@ def outcome_contract(phase: str, operation: str, mode: str, outcome: str) -> dic
     }
 
 
+@dataclass(frozen=True)
+class OutcomeContext:
+    run: str
+    case: str
+    frame: str
+    request: str
+    checkpoint: str
+    protocol: str
+    fixture_variant: str
+    pmcp_disposition: str | None = None
+
+
+@dataclass(frozen=True)
+class OutcomeWitness:
+    kind: str
+    context: OutcomeContext
+    phase: str
+    operation: str
+    mode: str
+    outcome: str
+    injected_components: tuple[str, ...] = ()
+
+
 def verify_outcome_links(
     phase: str,
     operation: str,
@@ -904,13 +963,30 @@ def verify_outcome_links(
     criterion: str,
     envelope: str,
     witness_ids: dict[str, str],
-    witness_kinds: dict[str, str],
+    witnesses: dict[str, OutcomeWitness],
+    context: OutcomeContext,
+    tools_sync_id: str | None = None,
+    *,
+    injected_components: tuple[str, ...] = (),
 ) -> None:
     contract = outcome_contract(phase, operation, mode, outcome)
     require(contract["criterion"] is not None, "outcome_inapplicable")
     require(criterion == contract["criterion"], "outcome_criterion")
     require(envelope == contract["envelope"], "outcome_envelope")
-    require(witness_ids.keys() == set(contract["required_kinds"]), "outcome_evidence_kinds")
+    required = set(contract["required_kinds"])
+    if injected_components:
+        require(
+            "pmcp_consumer" not in required
+            and type(injected_components) is tuple
+            and all(
+                type(component) is str and re.fullmatch(r"[a-zA-Z0-9_.]+", component)
+                for component in injected_components
+            ),
+            "outcome_injected_components",
+        )
+        required.remove("packaged_stdio")
+        required.add("injected_handler")
+    require(witness_ids.keys() == required, "outcome_evidence_kinds")
     require(
         all(
             type(item) is str and re.fullmatch(r"[a-zA-Z0-9_./-]+", item)
@@ -919,10 +995,51 @@ def verify_outcome_links(
         and len(set(witness_ids.values())) == len(witness_ids),
         "outcome_witness_ids",
     )
-    require(
-        all(witness_kinds.get(witness_id) == kind for kind, witness_id in witness_ids.items()),
-        "outcome_witness_link",
+    for kind, witness_id in witness_ids.items():
+        expected = context
+        if kind == "pmcp_consumer":
+            require(
+                context.pmcp_disposition in {"local", "forwarded", "unexposed"}
+                and context.checkpoint in (
+                    {"before", "after-tools"} if phase == "TOOLS" else {"after-tasks"}
+                ),
+                "outcome_pmcp_context",
+            )
+        else:
+            expected = OutcomeContext(
+                context.run,
+                context.case,
+                context.frame,
+                context.request,
+                context.checkpoint,
+                context.protocol,
+                context.fixture_variant,
+            )
+        require(
+            witnesses.get(witness_id)
+            == OutcomeWitness(
+                kind, expected, phase, operation, mode, outcome,
+                injected_components if kind == "injected_handler" else (),
+            ),
+            "outcome_witness_link",
+        )
+    parity = (
+        phase == "TASKS"
+        and mode == "task_result"
+        and outcome_contract("TOOLS", operation, "sync", outcome)["criterion"] is not None
     )
+    if parity:
+        sync = witnesses.get(tools_sync_id) if tools_sync_id is not None else None
+        require(
+            tools_sync_id == outcome_id("TOOLS", operation, "sync", outcome)
+            and sync is not None
+            and (sync.kind, sync.phase, sync.operation, sync.mode, sync.outcome)
+            == ("packaged_stdio", "TOOLS", operation, "sync", outcome)
+            and sync.context.checkpoint == "after-tools",
+            "outcome_tools_sync",
+        )
+    else:
+        require(tools_sync_id is None, "outcome_tools_sync")
 
 
 STORAGE_LINKS = (
@@ -1220,7 +1337,8 @@ def _verify_frame(frame: Any, method: str, index: int, session: str, pid: int) -
         require(
             frame["envelope"] == "rpc_error"
             and frame["outcome"] == "unsupported_version"
-            and shape == {"code": -32022, "request_matches": True, "supports_july": True},
+            and projection_digest(shape)
+            == projection_digest({"code": -32022, "request_matches": True, "supports_july": True}),
             "retry_error",
         )
     elif method == "tools/call":
@@ -1232,7 +1350,7 @@ def _verify_frame(frame: Any, method: str, index: int, session: str, pid: int) -
         }
         if frame["outcome"] == "ready_miss":
             values.update({"readiness": "ready", "results_count": 0})
-        require(shape == values, "tool_shape")
+        require(projection_digest(shape) == projection_digest(values), "tool_shape")
     else:
         require(
             frame["envelope"] == "rpc_result" and frame["outcome"] == "success", "result_envelope"
@@ -1300,18 +1418,26 @@ def verify_pytest(root: Path, manifest: dict[str, Any]) -> None:
         require(seen == expected.keys(), "pytest_missing_cases")
 
 
+def development_version() -> str:
+    metadata = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    return tomllib.loads(metadata.read_text(encoding="utf-8"))["project"]["version"]
+
+
 def verify_test_observation(case: str, observation: Any) -> None:
     era = case.removeprefix("legacy_")
     if era in LEGACY:
         verify_legacy_inventory(observation, era)
     elif case == "development_child_identity":
-        keys(
-            observation,
-            {"origin", "python", "versions", "workers", "memory_bytes"},
-            "development_identity_keys",
-        )
+        keys(observation, {
+            "origin", "python", "versions", "workers", "memory_bytes", "diagnostic_observed"
+        }, "development_identity_keys")
         require(observation["origin"] == "development_checkout", "development_origin")
+        require(observation["diagnostic_observed"] is True, "development_diagnostic")
         _verify_versions(observation)
+        require(
+            observation["versions"]["index-it-mcp"] == development_version(),
+            "development_version",
+        )
     elif case in {"fallback_legacy_reply", "fallback_timeout", "retry_version_error"}:
         if case == "retry_version_error":
             expected = {
@@ -1328,15 +1454,44 @@ def verify_test_observation(case: str, observation: Any) -> None:
         require(observation is None, "pytest_observation")
 
 
+def audit_fixture_tree(scratch: Path, inputs: frozenset[Path] = frozenset()) -> None:
+    """Reject diagnostic files and payloads in transient fixtures before deletion."""
+    private(scratch, directory=True)
+    for path in scratch.rglob("*"):
+        if path in inputs:
+            continue
+        require(path.suffix not in {".log", ".out", ".err"}, "fixture_diagnostic_sink")
+        if path.is_symlink():
+            require(path.resolve().is_relative_to(scratch), "fixture_external_link")
+        elif path.is_file():
+            content = path.read_bytes()
+            require(
+                not any(marker in content for marker in DIAGNOSTIC_MARKERS),
+                "fixture_diagnostic_content",
+            )
+
+
+def clean_pytest_scratch(root: Path, scratch: Path) -> None:
+    require(scratch.parent == root and scratch.name.startswith("pytest-scratch."), "pytest_scratch")
+    private(scratch, directory=True)
+    try:
+        audit_fixture_tree(scratch)
+    finally:
+        shutil.rmtree(scratch)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("preflight", "verify", "audit"))
+    parser.add_argument("command", choices=("preflight", "verify", "audit", "clean-pytest"))
     parser.add_argument("--phase", choices=(PHASE,), required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--scratch", type=Path)
     args = parser.parse_args()
     try:
-        if args.command == "audit":
+        if args.command == "clean-pytest":
+            clean_pytest_scratch(args.root, args.scratch)
+        elif args.command == "audit":
             require(args.manifest.parent == args.root, "manifest_location")
             admitted = load(args.manifest)
             audit_outputs(
@@ -1357,7 +1512,7 @@ def main() -> int:
     except ReceiptError as exc:
         print(f"WIRE receipt rejected ({exc})", file=sys.stderr)
         return 1
-    except OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError:
+    except Exception:
         print("WIRE receipt rejected (unreadable_or_malformed)", file=sys.stderr)
         return 1
     print(f"WIRE {args.command} passed")

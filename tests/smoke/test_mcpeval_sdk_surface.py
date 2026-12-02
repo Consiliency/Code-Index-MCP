@@ -21,6 +21,22 @@ from tests.test_release_metadata import EXPECTED_VERSION
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUNNER_PYTHON = sys.executable
 TERMINAL_TASK_STATUSES = {"completed", "failed", "cancelled"}
+SDK_DIAGNOSTIC = "WIRE_SDK_CHILD_DIAGNOSTIC_SENTINEL"
+PRIVATE_STDIO = """
+import logging
+import os
+import runpy
+import sys
+
+class DiscardFileDiagnostics(logging.FileHandler):
+    def __init__(self, filename, *args, **kwargs):
+        super().__init__(os.devnull, *args, **kwargs)
+
+logging.FileHandler = DiscardFileDiagnostics
+import mcp_server.gateway
+logging.getLogger("wire.fixture").warning("%s %s", sys.argv[1], os.getcwd())
+runpy.run_module("mcp_server.cli.stdio_runner", run_name="__main__")
+"""
 
 
 @asynccontextmanager
@@ -35,13 +51,19 @@ async def _verified_stdio_client(params):
             async with stdio_client(params, errlog=write_pipe) as streams:
                 write_pipe.close()
 
-                async def read_witness() -> dict:
+                async def read_witness() -> tuple[dict, bool]:
+                    seen_diagnostic = False
                     while line := await reader.readline():
+                        if (SDK_DIAGNOSTIC + " " + params.cwd).encode() in line:
+                            seen_diagnostic = True
                         if line.startswith(b"MCP_PROTOCOL_STARTUP "):
-                            return json.loads(line.partition(b" ")[2])
+                            if os.getenv("MCP_PROTOCOL_RUN_MANIFEST"):
+                                assert seen_diagnostic
+                                assert not (Path(params.cwd) / "mcp_server.log").exists()
+                            return json.loads(line.partition(b" ")[2]), seen_diagnostic
                     raise AssertionError("startup witness missing")
 
-                witness = await asyncio.wait_for(read_witness(), timeout=30)
+                witness, seen_diagnostic = await asyncio.wait_for(read_witness(), timeout=30)
                 assert witness["executable"] == str(Path(sys.executable).resolve())
                 assert witness["prefix"] == str(Path(sys.prefix).resolve())
                 assert witness["python"][:2] >= [3, 14]
@@ -63,7 +85,7 @@ async def _verified_stdio_client(params):
 
                 task = asyncio.create_task(drain())
                 try:
-                    yield streams, witness
+                    yield streams, witness, seen_diagnostic
                 finally:
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
@@ -150,12 +172,16 @@ async def test_official_sdk_proves_mcpeval_metadata_structured_fail_closed_and_t
 
     params = StdioServerParameters(
         command=str(RUNNER_PYTHON),
-        args=["-m", "mcp_server.cli.stdio_runner"],
+        args=(
+            ["-c", PRIVATE_STDIO, SDK_DIAGNOSTIC]
+            if os.getenv("MCP_PROTOCOL_RUN_MANIFEST")
+            else ["-m", "mcp_server.cli.stdio_runner"]
+        ),
         cwd=str(matrix.alpha.path),
         env=env,
     )
 
-    async with _verified_stdio_client(params) as ((read_stream, write_stream), witness):
+    async with _verified_stdio_client(params) as ((read_stream, write_stream), witness, seen):
         record_property(
             "wire_observation",
             {
@@ -164,6 +190,7 @@ async def test_official_sdk_proves_mcpeval_metadata_structured_fail_closed_and_t
                 "versions": witness["versions"],
                 "workers": witness["workers"],
                 "memory_bytes": witness["memory_bytes"],
+                "diagnostic_observed": seen,
             },
         )
         async with ClientSession(read_stream, write_stream) as session:

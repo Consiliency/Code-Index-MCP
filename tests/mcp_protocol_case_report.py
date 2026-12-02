@@ -5,9 +5,11 @@ from __future__ import annotations
 import os
 import logging
 import uuid
+import sys
 from pathlib import Path
 
 import pytest
+from scripts import protocol_receipts
 
 from scripts.protocol_receipts import (
     TESTS,
@@ -22,6 +24,13 @@ from scripts.protocol_receipts import (
 )
 
 if os.getenv("MCP_PROTOCOL_RUN_MANIFEST"):
+    verifier = Path(__file__).resolve().parents[1]
+    if (
+        Path(__file__) != verifier / "tests/mcp_protocol_case_report.py"
+        or Path(protocol_receipts.__file__) != verifier / "scripts/protocol_receipts.py"
+        or Path(sys.modules["tests"].__file__) != verifier / "tests/__init__.py"
+    ):
+        raise ReceiptError("pytest_module_origin")
 
     class _DiscardFileDiagnostics(logging.FileHandler):
         def __init__(self, filename, *args, **kwargs):
@@ -33,6 +42,11 @@ if os.getenv("MCP_PROTOCOL_RUN_MANIFEST"):
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config):
     if os.getenv("MCP_PROTOCOL_RUN_MANIFEST"):
+        name = os.getenv("MCP_PROTOCOL_PYTEST_INVOCATION")
+        if name in PYTEST_INVOCATIONS and config.invocation_params.args == (
+            PYTEST_OPTIONS + invocation_selectors(name)
+        ) and (config.inipath != verifier / "pytest.ini" or config.rootpath != verifier):
+            raise ReceiptError("pytest_config_origin")
         config.pluginmanager.register(CaseReport(), "wire-case-report")
         terminal = config.pluginmanager.get_plugin("terminalreporter")
         if terminal is not None:

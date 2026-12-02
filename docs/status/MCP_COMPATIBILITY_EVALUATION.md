@@ -34,6 +34,18 @@ version-selection controls used a synthetic peer. These observations cover
 local STDIO on the tested platform and SDK pins. Named clients, remote
 transports, alternate SDK pins, macOS wheels and Windows wheels were untested.
 
+The December 2, 2026 writer and null observations came from verifier
+`4837943b326f76cd493457bc94b506e5772d9b23` on Linux x86-64 with Python
+3.14.10, a 2 CPU and 4 GiB process-tree ceiling, and backend settings of
+two plugin workers and 512 MiB. The integrated wire receipt SHA-256 was
+`a7bfd3f5f16f78e8155a6b11f3500311566ef11af6a02efc82205ad258900d85`.
+The integrated runner log SHA-256 was
+`c6401a0fea57e520c1d628a025a4169a4db54bcf7d1de8cefeb2808780a0c184`.
+The storage observations establish the published generations and visible fixture
+contents. For the middle catalog pair, the independent read follows frame 7
+and precedes discovery and list at frames 8 and 9. Frames 6 and 7 supply auth
+and query context. These reads cannot count SQLite transactions.
+
 ## Scope
 
 - MCP spec target: `2025-11-25`

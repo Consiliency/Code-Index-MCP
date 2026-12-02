@@ -63,6 +63,12 @@ def test_v8_history_and_wire_evidence_scope():
     for observation in (
         "ed0e021a7fad988c3ced00ece5adbd618526b360",
         "f9983f9d7a48b9372c12f3874c526d68021192ce",
+        "4837943b326f76cd493457bc94b506e5772d9b23",
+        "a7bfd3f5f16f78e8155a6b11f3500311566ef11af6a02efc82205ad258900d85",
+        "c6401a0fea57e520c1d628a025a4169a4db54bcf7d1de8cefeb2808780a0c184",
+        "December 2, 2026",
+        "Linux x86-64 with Python",
+        "2 CPU and 4 GiB process-tree ceiling",
         "locked SDK's STDIO writer",
         "explicit nulls",
         "synthetic",

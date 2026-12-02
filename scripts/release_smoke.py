@@ -24,6 +24,7 @@ import venv
 import zipfile
 from email.parser import BytesParser
 from pathlib import Path
+from collections.abc import Callable
 from urllib.error import URLError
 from urllib.request import urlopen
 
@@ -265,7 +266,13 @@ class ProtocolTreeCancelled(RuntimeError):
     """Interrupt pipe polling without triggering its automatic EINTR retry."""
 
 
-def run_protocol_tree(argv: list[str], cwd: Path, env: dict[str, str], timeout: float):
+def run_protocol_tree(
+    argv: list[str],
+    cwd: Path,
+    env: dict[str, str],
+    timeout: float,
+    confirm_exit: Callable[[], None] | None = None,
+) -> subprocess.CompletedProcess[bytes]:
     """Own and drain the Linux probe tree, including workers that create sessions."""
     import psutil
 
@@ -306,8 +313,10 @@ def run_protocol_tree(argv: list[str], cwd: Path, env: dict[str, str], timeout: 
         for sig in handlers:
             signal.signal(sig, signal.SIG_IGN)
         try:
-            if child is not None:
-                _drain_protocol_tree(child, supervisor)
+            overdue = child is not None and _drain_protocol_tree(child, supervisor)
+            if confirm_exit is not None:
+                confirm_exit()
+            require(not overdue, "process_tree_drain")
         finally:
             if child is not None:
                 child.stdout.close()
@@ -317,17 +326,17 @@ def run_protocol_tree(argv: list[str], cwd: Path, env: dict[str, str], timeout: 
             libc.prctl(36, prior.value, 0, 0, 0)
 
 
-def _drain_protocol_tree(child: subprocess.Popen, supervisor) -> None:
+def _drain_protocol_tree(child: subprocess.Popen, supervisor) -> bool:
     import psutil
 
-    from protocol_receipts import require
-
     started = time.monotonic()
-    deadline = started + 10
+    overdue = False
     while True:
-        sig = signal.SIGKILL if time.monotonic() - started >= 1 else signal.SIGTERM
+        elapsed = time.monotonic() - started
+        overdue |= elapsed >= 10
+        sig = signal.SIGKILL if elapsed >= 1 else signal.SIGTERM
         for process in reversed(supervisor.children(recursive=True)):
-            with contextlib.suppress(psutil.NoSuchProcess):
+            with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
                 process.send_signal(sig)
         child.poll()
         if child.returncode is not None:
@@ -335,26 +344,41 @@ def _drain_protocol_tree(child: subprocess.Popen, supervisor) -> None:
                 while os.waitpid(-1, os.WNOHANG)[0]:
                     pass
             except ChildProcessError:
-                child.communicate(timeout=1)
-                return
-        require(time.monotonic() < deadline, "process_tree_drain")
+                return overdue
         time.sleep(0.02)
 
 
 @contextlib.contextmanager
 def _protocol_fixture(root: Path):
-    from protocol_receipts import ReceiptError
+    from protocol_receipts import audit_fixture_tree, require
 
     runtime = Path(tempfile.mkdtemp(prefix="wire-replay-", dir=root))
     drained = True
+
+    def confirm_exit() -> None:
+        nonlocal drained
+        drained = True
+
+    def launch(argv: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
+        nonlocal drained
+        drained = False
+        return run_protocol_tree(argv, runtime, env, timeout=270, confirm_exit=confirm_exit)
+
     try:
-        yield runtime
-    except ReceiptError as exc:
-        drained = str(exc) != "process_tree_drain"
-        raise
+        yield runtime, launch
     finally:
         if drained:
-            shutil.rmtree(runtime)
+            try:
+                sink = runtime / "mcp_server.log"
+                if sink.is_symlink():
+                    require(sink.readlink() == Path(os.devnull), "fixture_diagnostic_sink")
+                else:
+                    require(not sink.exists(), "fixture_diagnostic_sink")
+                audit_fixture_tree(
+                    runtime, frozenset({sink, runtime / PROBE.name, runtime / "protocol_receipts.py"})
+                )
+            finally:
+                shutil.rmtree(runtime)
 
 
 def replay_protocol(args: argparse.Namespace) -> None:
@@ -374,7 +398,7 @@ def replay_protocol(args: argparse.Namespace) -> None:
         "replay_inputs",
     )
     install = load(args.install_root / "install.json")
-    with _protocol_fixture(root) as runtime:
+    with _protocol_fixture(root) as (runtime, launch):
         # Registration imports the gateway, which opens this relative file sink.
         # Keep its stderr in the pipe that the supervisor projects.
         (runtime / "mcp_server.log").symlink_to(os.devnull)
@@ -386,6 +410,10 @@ def replay_protocol(args: argparse.Namespace) -> None:
             {
                 "MCP_WIRE_MANIFEST": os.environ["MCP_PROTOCOL_RUN_MANIFEST"],
                 "MCP_WIRE_RECEIPT": str(receipt),
+                "TMPDIR": str(runtime),
+                "TMP": str(runtime),
+                "TEMP": str(runtime),
+                "PYTHONDONTWRITEBYTECODE": "1",
                 "MCP_MAX_PLUGIN_WORKERS": "2",
                 "MCP_MAX_MEMORY_MB": "512",
                 **{
@@ -399,7 +427,7 @@ def replay_protocol(args: argparse.Namespace) -> None:
                 },
             }
         )
-        result = run_protocol_tree(
+        result = launch(
             [
                 install["python"],
                 "-s",
@@ -411,9 +439,7 @@ def replay_protocol(args: argparse.Namespace) -> None:
                 "--entrypoint",
                 install["entrypoint"],
             ],
-            cwd=runtime,
             env=env,
-            timeout=270,
         )
         if result.returncode:
             # Only the fixed diagnostic stage, never subprocess logs or tracebacks.
@@ -1015,9 +1041,9 @@ def main() -> None:
                 replay_protocol(args)
             else:
                 raise ReceiptError("replay_arguments")
-        except (ReceiptError, RuntimeError) as exc:
+        except (ReceiptError, ProtocolTreeCancelled) as exc:
             raise SystemExit(f"WIRE failed ({exc})") from None
-        except OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError:
+        except Exception:
             raise SystemExit("WIRE failed (runtime_error)") from None
         return
     if (args.wheel_path is None) != (args.wheel_sha256 is None):

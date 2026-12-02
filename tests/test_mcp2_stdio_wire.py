@@ -381,6 +381,7 @@ async def test_legacy_inventory(monkeypatch, era, record_property):
     from scripts.protocol_receipts import (
         CATALOG,
         legacy_frame_schema,
+        require,
         projection_digest,
         verify_legacy_inventory,
     )
@@ -389,6 +390,13 @@ async def test_legacy_inventory(monkeypatch, era, record_property):
     fixture = {"value": None}
 
     def objects_from_reply(reply: dict, sequence: int) -> dict:
+        if sequence in {3, 8}:
+            content = reply["result"]["content"]
+            require(type(content) is list and len(content) == 1, "legacy_content_cardinality")
+            require(
+                content == [{"type": "text", "text": json.dumps(fixture)}],
+                "legacy_content_item",
+            )
         objects = {}
         for path in legacy_frame_schema(sequence):
             value = reply
@@ -494,6 +502,11 @@ async def test_legacy_inventory(monkeypatch, era, record_property):
             "handler": "injected_call_tool",
         }
         verify_legacy_inventory(inventory, era)
+        for sequence in (3, 8):
+            extra = deepcopy(wire.responses[sequence - 1][2])
+            extra["result"]["content"].append({"type": "text", "text": "unexpected"})
+            with pytest.raises(ValueError, match="^legacy_content_cardinality$"):
+                objects_from_reply(extra, sequence)
         without_null = deepcopy(wire.responses[2][2])
         del without_null["result"]["structuredContent"]["value"]
         altered = deepcopy(inventory)
