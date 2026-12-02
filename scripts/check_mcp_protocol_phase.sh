@@ -29,9 +29,11 @@ if [[ $1 == TOOLS ]]; then
     trap 'rm -rf -- "$tools_scratch"' EXIT
     tools_pytest=("$python" -m pytest -c pytest.ini --confcutdir=tests -o addopts= -o log_cli=false
         --no-cov --tb=no --show-capture=no -p no:xdist -p no:cacheprovider
-        -p pytest_cov.plugin -p pytest_asyncio.plugin -p pytest_timeout -q)
+        -p pytest_cov.plugin -p pytest_asyncio.plugin -p pytest_timeout
+        -p tests.mcp_protocol_case_report -q)
     if ! env -u MCP_PROTOCOL_RUN_MANIFEST MCP_PROTOCOL_PHASE=TOOLS MCP_PROTOCOL_CHECKPOINT=after-tools \
-        MCP_PROTOCOL_EVIDENCE_ROOT="$tools_root" TMPDIR="$tools_scratch" \
+        MCP_PROTOCOL_EVIDENCE_ROOT="$tools_root" MCP_TOOLS_RUN_MANIFEST="$tools_manifest" \
+        TMPDIR="$tools_scratch" \
         "${tools_pytest[@]}" tests/test_mcp_tool_output_matrix.py tests/smoke/test_mcp_pmcp_consumer.py \
         tests/test_mcp_protocol_receipts.py tests/test_mcp2_stdio_wire.py \
         tests/docs/test_mcpmeta_tool_metadata_contract.py tests/docs/test_mcpstruct_call_tool_contract.py \
@@ -43,6 +45,7 @@ if [[ $1 == TOOLS ]]; then
         printf '%s\n' 'TOOLS pytest failed' >&2
         exit 1
     fi
+    rm -rf -- "$tools_scratch"
     "${receipt[@]}" verify --phase TOOLS --manifest "$tools_manifest" --root "$tools_root"
     exit
 fi

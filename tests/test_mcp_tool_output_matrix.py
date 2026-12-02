@@ -1,9 +1,10 @@
 """Source controls for the output schemas emitted by the locked SDK."""
 
 import asyncio
+from contextlib import closing
 import json
 import os
-import subprocess
+import sqlite3
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +16,7 @@ from mcp.shared.exceptions import MCPError
 from mcp_server.cli import stdio_runner
 from mcp_server.indexing.summarization import FileBatchSummarizer
 from mcp_server.storage.sqlite_store import SQLiteStore
-from scripts.installed_runtime_smoke import TOKEN, environment, prepare
+from scripts.installed_runtime_smoke import SOURCE, TOKEN, environment, prepare
 from scripts.protocol_receipts import digest, load
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
 from tests.smoke.test_mcp_pmcp_consumer import open_wire
@@ -97,24 +98,39 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
         "PYTHON_DOTENV_DISABLED": "1", "PYTHONNOUSERSITE": "1",
         "OMP_NUM_THREADS": "2", "OPENBLAS_NUM_THREADS": "2",
         "MKL_NUM_THREADS": "2", "RAYON_NUM_THREADS": "2",
+        "MCP_PROTOCOL_STARTUP_WITNESS": "1",
     })
-    # This CLI registration creates state in the private fixture. The actual
-    # observations come from a subsequent fresh installed server process.
+    # Registration and each server process use the same disposable repository.
     (tmp_path / "mcp_server.log").symlink_to(os.devnull)
     prepare(tmp_path, entrypoint)
-    subprocess.run(
-        [entrypoint, "repository", "sync", "--force-full"],
-        cwd=tmp_path / "fixture", env=env, check=True, timeout=120,
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
     modern = era == "2026-07-28"
     metadata = {"_meta": MODERN_META} if modern else {}
-    async with open_wire([entrypoint, "stdio"], tmp_path, env) as wire:
+
+    async def negotiate(wire):
         if modern:
             discovered = await wire.call("server/discover", metadata)
             assert era in discovered["result"]["supportedVersions"]
         else:
             assert await wire.initialize(era) == era
+
+    async def call(wire, name, arguments, *, expected_error=False):
+        reply = await wire.call("tools/call", {**metadata, "name": name, "arguments": arguments})
+        assert "error" not in reply
+        result = reply["result"]
+        assert result["isError"] is expected_error
+        return json.loads(result["content"][0]["text"]), result["structuredContent"]
+
+    repo = tmp_path / "fixture"
+    source = repo / "smoke.py"
+    async with open_wire([entrypoint, "stdio"], tmp_path, env, install=install) as cold:
+        await negotiate(cold)
+        before, _ = await call(cold, "get_status", {})
+        assert [item["readiness"] for item in before["repositories"]] == ["missing_index"]
+        rebuild, _ = await call(cold, "reindex", {"repository": str(repo)})
+        assert rebuild["mode"] == "staged_full" and rebuild["mutation_performed"]
+
+    async with open_wire([entrypoint, "stdio"], tmp_path, env, install=install) as wire:
+        await negotiate(wire)
         listed = (await wire.call("tools/list", metadata))["result"]["tools"]
         assert tuple(tool["name"] for tool in listed) == CATALOG
         schemas = {tool["name"]: tool["outputSchema"] for tool in listed}
@@ -122,24 +138,53 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
             Draft202012Validator.check_schema(schema)
         calls = {
             "get_status": {},
-            "search_code": {"query": TOKEN, "repository": str(tmp_path / "fixture")},
+            "search_code": {"query": TOKEN, "repository": str(repo)},
+            "symbol_lookup": {"symbol": TOKEN, "repository": str(repo)},
+            "list_plugins": {},
         }
         for name, arguments in calls.items():
-            reply = await wire.call(
-                "tools/call", {**metadata, "name": name, "arguments": arguments},
-            )
-            assert "error" not in reply
-            result = reply["result"]
-            assert result["isError"] is False
-            body = json.loads(result["content"][0]["text"])
-            structured = result["structuredContent"]
+            body, structured = await call(wire, name, arguments)
             if name == "search_code":
                 assert [(Path(row["file"]).name, row["line"]) for row in body] == [("smoke.py", 1)]
                 assert structured == {"results": body}
             else:
                 assert structured == body
-                assert [repo["readiness"] for repo in body["repositories"]] == ["ready"]
+                if name == "get_status":
+                    assert [item["readiness"] for item in body["repositories"]] == ["ready"]
+                if name == "symbol_lookup":
+                    assert Path(body["defined_in"]).name == source.name
             assert_single_match(schemas[name], structured)
+        for name, arguments in (
+            ("write_summaries", {"repository": str(repo)}),
+            ("handshake", {"secret": "tools-fixture-no-config"}),
+        ):
+            body, structured = await call(wire, name, arguments, expected_error=True)
+            assert body == structured
+            assert_single_match(schemas[name], structured)
+        for persisted in (False, True):
+            sample = await wire.call("tools/call", {
+                **metadata, "name": "summarize_sample",
+                "arguments": {"paths": [str(source)], "persist": persisted},
+            })
+            assert_single_match(schemas["summarize_sample"], sample["result"]["structuredContent"])
+
+        def symbol_names():
+            # Read via a new connection. Drop obsolete generation copies from
+            # the candidates by asking which generation the registry publishes.
+            registry = json.loads((tmp_path / "registry.json").read_text())
+            [record] = registry.values()
+            database = Path(record["index_path"])
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as reader:
+                return {row[0] for row in reader.execute("SELECT name FROM symbols")}
+
+        assert TOKEN in symbol_names()
+        replacement = "tools_receipt_replaced"
+        source.write_text(SOURCE.replace(TOKEN, replacement))
+        updated, structured = await call(wire, "reindex", {"path": str(source)})
+        assert updated["mode"] == "file" and updated["mutation_performed"]
+        assert_single_match(schemas["reindex"], structured)
+        published = symbol_names()
+        assert replacement in published and TOKEN not in published
 
 
 @pytest.mark.asyncio

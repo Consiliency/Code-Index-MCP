@@ -73,6 +73,31 @@ accepts the source checkout, revision and install root. Replay uses
 `--protocol-only --wheel --wheel-path`, `--wheel-sha256`,
 `--install-root` and `--wire-receipt`.
 
+## TOOLS qualification, 2026-12-02
+
+The hosted WIRE replay used the exact landed source and verifier
+`0dfae0583a2b68ae60896bc88f183e698fb3b127`. The retained wheel SHA-256 was
+`f1a19bb41f48c020a26d87bfdbb0d4b890aa1520c081a4ced1592582ca0a5fbb`.
+The hosted PMCP run reinstalled those same wheel bytes in an isolated
+environment with PMCP 3.0.3. The validated before receipt SHA-256 was
+`f89cdd38f446f33938108596a688298e4ecc6f388635a370ec42176c12bb4106`.
+[Exact-baseline WIRE run](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46961007223)
+[PMCP before run](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46962093594)
+
+PMCP negotiated November 2025 with the installed STDIO backend. Ordinary
+`list_plugins` calls reached the backend in both open and authenticated
+sessions. PMCP resolved an unknown tool and an unrecognized task cancellation
+locally. Unknown task get and result requests were forwarded and returned
+`-32602`. A direct backend request for the unknown tool returned a tool
+result with `isError: true`. The separate direct unknown-method request
+returned `-32601`.
+
+The TOOLS dispatch change returns JSON-RPC `-32602` for an authenticated
+unknown tool, with the ordered public names in `error.data.available_tools`.
+Callers that inspect `isError` for an unknown name should handle the RPC
+exception and refresh their catalog with `tools/list`. Protected calls still
+require the handshake when the server is configured with a client secret.
+
 ## Scope
 
 - MCP spec target: `2025-11-25`
