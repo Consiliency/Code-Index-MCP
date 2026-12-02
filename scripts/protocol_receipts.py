@@ -1607,6 +1607,8 @@ def audit_fixture_tree(scratch: Path, inputs: frozenset[Path] = frozenset()) -> 
     for path in scratch.rglob("*"):
         if path in inputs:
             continue
+        if path.is_symlink() and path.readlink() == Path(os.devnull):
+            continue
         require(path.suffix not in {".log", ".out", ".err"}, "fixture_diagnostic_sink")
         if path.is_symlink():
             require(path.resolve().is_relative_to(scratch), "fixture_external_link")
@@ -1652,7 +1654,48 @@ PMCP_FRAME_METHODS = {
     "initialize", "server/discover", "tools/list", "tools/call", "tasks/list",
     "tasks/get", "tasks/result", "tasks/cancel",
 }
+# The outer PMCP tool result reports transport success even when its inner
+# wrapper refuses the operation or the backend reports a tool error.
+PMCP_WRAPPER_SUCCESSES = frozenset({
+    "ordinary", "later", "locked", "still_locked", "wrong_secret", "authorized",
+})
+PMCP_BACKEND_OUTCOMES = {
+    "ordinary": ("tools/call", "list_plugins", None, False),
+    "later": ("tools/call", "list_plugins", None, False),
+    "locked": ("tasks/list", None, None, None),
+    "still_locked": ("tasks/list", None, None, None),
+    "wrong_secret": ("tools/call", "handshake", None, True),
+    "authorized": ("tools/call", "handshake", None, False),
+    "invalid_cursor": ("tasks/list", None, 0, None),
+    "unknown_get": ("tasks/get", None, -32602, None),
+    "unknown_result": ("tasks/result", None, -32602, None),
+}
+TOOLS_SELECTORS = (
+    "tests/test_mcp_tool_output_matrix.py",
+    "tests/smoke/test_mcp_pmcp_consumer.py",
+    "tests/test_mcp_protocol_receipts.py",
+    "tests/test_mcp2_stdio_wire.py",
+    "tests/docs/test_mcpmeta_tool_metadata_contract.py",
+    "tests/docs/test_mcpstruct_call_tool_contract.py",
+    "tests/test_stdio_tool_descriptions.py",
+    "tests/test_tool_schema_handler_parity.py",
+    "tests/test_mcpauth_stdio_contract.py",
+    "tests/test_mcptasks_reindex.py",
+    "tests/test_mcptasks_write_summaries.py",
+    "tests/test_issue_145_serve_during_rebuild.py",
+    "tests/docs/test_mcpeval_surface_matrix.py",
+    "tests/docs/test_mcpeval_evidence_contract.py",
+    "tests/docs/test_mcpeval_prompt_pack.py",
+)
 TOOLS_REQUIRED_NODES = frozenset({
+    "tests/test_mcp2_stdio_wire.py::test_protected_calls_check_auth_before_argument_validation_or_setup",
+    "tests/test_mcpauth_stdio_contract.py::test_handshake_gate_precedes_all_lazy_initialization",
+    "tests/test_mcp2_stdio_wire.py::test_full_task_slots_return_the_actionable_message_through_call_tool",
+    *(
+        f"tests/test_mcp2_stdio_wire.py::test_handler_exceptions_stay_tool_error_results[{rpc}-{boundary}]"
+        for rpc in ("False", "True")
+        for boundary in ("wire", "dispatch")
+    ),
     "tests/smoke/test_mcp_pmcp_consumer.py::test_pmcp_checkpoint",
     "tests/test_mcp_protocol_receipts.py::test_tools_catalog_rejects_blanket_schema_at_the_observation_predicate",
     "tests/test_mcp_protocol_receipts.py::test_pmcp_checker_rejects_relabeling_and_missing_observations",
@@ -1797,16 +1840,19 @@ def verify_pmcp_checkpoint(
                 verify_pmcp_envelope({
                     key: frame[key] for key in ("rpc_code", "tool_error", "protocol")
                 })
-        usable = [{
-            "method": "tools/call", "tool": "list_plugins", "rpc_code": None,
-            "tool_error": False, "protocol": None,
-        }]
-        for case_id in ("ordinary", "later"):
-            require(cases[case_id]["ok"] and cases[case_id]["backend"] == usable, "pmcp_forwarding")
-        require(
-            not cases["unknown_tool"]["ok"] and cases["unknown_tool"]["backend"] == [],
-            "pmcp_local_unknown",
-        )
+            require(
+                case["ok"] == (case_id in PMCP_WRAPPER_SUCCESSES)
+                and case["envelope"] == {
+                    "rpc_code": None, "tool_error": False, "protocol": None,
+                },
+                "pmcp_wrapper_outcome",
+            )
+            outcome = PMCP_BACKEND_OUTCOMES.get(case_id)
+            backend = [] if outcome is None else [{
+                **dict(zip(("method", "tool", "rpc_code", "tool_error"), outcome, strict=True)),
+                "protocol": None,
+            }]
+            require(case["backend"] == backend, "pmcp_backend_outcome")
     return receipt
 
 
@@ -1834,6 +1880,11 @@ def admit_tools_run(manifest_path: Path, root: Path) -> tuple[dict, dict, dict]:
         "tools_candidate_wire_digest",
     )
     candidate = preflight(wire_manifest, wire_manifest.parent)
+    verify_external_root(root, Path(candidate["source_checkout"]), Path(__file__).resolve().parents[1])
+    require(
+        not root.is_relative_to(Path(candidate["install_root"])),
+        "tools_install_evidence_root",
+    )
     verify_wire(wire_manifest.parent, candidate)
     require(
         candidate["source_revision"] != before["source_revision"]
@@ -1863,18 +1914,57 @@ def admit_tools_run(manifest_path: Path, root: Path) -> tuple[dict, dict, dict]:
     return run, before, expected
 
 
+def tools_verifier_binding() -> dict:
+    """Bind the selected driver, exact pytest invocation and executing source."""
+    checkout = Path(__file__).resolve().parents[1]
+    revision = git_revision(checkout)
+    files = {
+        *TOOLS_SELECTORS, *VERIFIER_FILES, "uv.lock",
+        "mcp_server/cli/stdio_runner.py", "mcp_server/cli/tool_handlers.py",
+    }
+    checked = {}
+    for name in sorted(files):
+        path = checkout / name
+        require(path.is_file() and path.resolve() == path, "tools_verifier_path")
+        committed = subprocess.check_output(
+            ["git", "cat-file", "blob", f"{revision}:{name}"],
+            cwd=checkout, stderr=subprocess.DEVNULL, timeout=10,
+        )
+        require(committed == path.read_bytes(), "tools_verifier_bytes")
+        checked[name] = hashlib.sha256(committed).hexdigest()
+    return {
+        "revision": revision,
+        "files_sha256": projection_digest(checked),
+        "invocation_sha256": projection_digest(list(PYTEST_OPTIONS + TOOLS_SELECTORS)),
+    }
+
+
 def verify_tools_run(manifest_path: Path, root: Path) -> dict:
     run, before, expected = admit_tools_run(manifest_path, root)
     suite = load(root / "tools-pytest.json")
-    keys(suite, {"schema", "manifest_sha256", "exit_status", "cases"}, "tools_suite")
+    keys(suite, {
+        "schema", "manifest_sha256", "binding", "exit_status", "collected", "cases",
+    }, "tools_suite")
     require(
-        suite["schema"] == "mcp_protocol_tools_pytest.v1"
+        suite["schema"] == "mcp_protocol_tools_pytest.v2"
         and suite["manifest_sha256"] == digest(manifest_path)
+        and suite["binding"] == tools_verifier_binding()
         and type(suite["exit_status"]) is int and suite["exit_status"] == 0,
         "tools_suite",
     )
     keys(suite["cases"], TOOLS_REQUIRED_NODES, "tools_suite_cases")
-    require(set(suite["cases"].values()) == {"passed"}, "tools_suite_outcome")
+    collected = suite["collected"]
+    require(
+        isinstance(collected, list)
+        and all(isinstance(node, str) and node.split("::", 1)[0] in TOOLS_SELECTORS for node in collected)
+        and collected == sorted(set(collected))
+        and TOOLS_REQUIRED_NODES.issubset(collected),
+        "tools_suite_collection",
+    )
+    require(all(
+        phases == {"setup": "passed", "call": "passed", "teardown": "passed"}
+        for phases in suite["cases"].values()
+    ), "tools_suite_outcome")
     installed = []
     for protocol in ("2024-11-05", "2025-03-26", PMCP_PROTOCOL, JULY):
         observation = load(root / f"tools-installed-{protocol}.json")
@@ -1905,7 +1995,7 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
     require(before["nonce"] != after["nonce"], "tools_checkpoint_reuse")
     for session, baseline in before["sessions"].items():
         candidate = after["sessions"][session]
-        for case in set(baseline["cases"]) - {"invalid_args"}:
+        for case in baseline["cases"]:
             require(baseline["cases"][case] == candidate["cases"][case], "tools_checkpoint_drift")
     audit_outputs(
         root, frozenset({manifest_path}),
@@ -1945,6 +2035,15 @@ def main() -> int:
         elif args.phase == "TOOLS":
             if args.command == "preflight":
                 admit_tools_run(args.manifest, args.root)
+                tools_verifier_binding()
+            elif args.command == "clean-pytest":
+                clean_pytest_scratch(args.root, args.scratch)
+            elif args.command == "audit":
+                require(args.manifest.parent == args.root, "manifest_location")
+                audit_outputs(
+                    args.root, frozenset({args.manifest}),
+                    (args.root, Path(__file__).resolve().parents[1]),
+                )
             elif args.command == "project":
                 publish(
                     args.root / "tool-outcomes.json", verify_tools_run(args.manifest, args.root)

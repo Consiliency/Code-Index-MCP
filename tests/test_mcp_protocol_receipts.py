@@ -55,7 +55,7 @@ def test_pmcp_checker_rejects_relabeling_and_missing_observations(tmp_path):
 
     def session(gated):
         cases = {
-            key: {"wrapper": f"gateway.{wrapper}", "ok": False, "envelope": empty, "backend": []}
+            key: {"wrapper": f"gateway.{wrapper}", "ok": False, "envelope": success, "backend": []}
             for key, wrapper in wrappers.items()
         }
         if gated:
@@ -64,12 +64,26 @@ def test_pmcp_checker_rejects_relabeling_and_missing_observations(tmp_path):
                 ("wrong_secret", "invoke"), ("authorized", "invoke"),
             ):
                 cases[label] = {
-                    "wrapper": f"gateway.{wrapper}", "ok": False, "envelope": empty, "backend": [],
+                    "wrapper": f"gateway.{wrapper}", "ok": True, "envelope": success, "backend": [],
                 }
         for label in ("ordinary", "later"):
             cases[label].update(ok=True, backend=[
                 {"method": "tools/call", "tool": "list_plugins", **success}
             ])
+        for label, method, code in (
+            ("invalid_cursor", "tasks/list", 0),
+            ("unknown_get", "tasks/get", -32602),
+            ("unknown_result", "tasks/result", -32602),
+        ):
+            cases[label]["backend"] = [{"method": method, "tool": None, **empty, "rpc_code": code}]
+        if gated:
+            for label in ("locked", "still_locked"):
+                cases[label]["backend"] = [{"method": "tasks/list", "tool": None, **empty}]
+            for label in ("wrong_secret", "authorized"):
+                cases[label]["backend"] = [{
+                    "method": "tools/call", "tool": "handshake", **success,
+                    "tool_error": label == "wrong_secret",
+                }]
         return {
             "gateway_protocol": "2025-11-25",
             "backend_protocol": "2025-11-25",
@@ -99,8 +113,17 @@ def test_pmcp_checker_rejects_relabeling_and_missing_observations(tmp_path):
     changed["sessions"]["open"]["cases"]["unknown_tool"]["backend"] = copy.deepcopy(
         changed["sessions"]["open"]["cases"]["ordinary"]["backend"]
     )
-    with pytest.raises(receipts.ReceiptError, match="^pmcp_local_unknown$"):
+    with pytest.raises(receipts.ReceiptError, match="^pmcp_backend_outcome$"):
         run(changed, "forged-forwarding")
+    for label in ("authorized", "unknown_get", "unknown_result"):
+        changed = copy.deepcopy(good)
+        changed["sessions"]["gated"]["cases"][label]["backend"] = []
+        with pytest.raises(receipts.ReceiptError, match="^pmcp_backend_outcome$"):
+            run(changed, f"missing-{label}-response")
+    changed = copy.deepcopy(good)
+    changed["sessions"]["gated"]["cases"]["invalid_args"]["ok"] = True
+    with pytest.raises(receipts.ReceiptError, match="^pmcp_wrapper_outcome$"):
+        run(changed, "invalid-arguments-drift")
     changed = copy.deepcopy(good)
     del changed["sessions"]["gated"]["cases"]["locked"]
     with pytest.raises(receipts.ReceiptError, match="^pmcp_cases$"):

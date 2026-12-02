@@ -114,11 +114,22 @@ The selected-suite receipt SHA-256 was
 and the after-tools receipt SHA-256 was
 `f605d0c47747c89d076bc97df3d14b5a14ff15fd278bf9af2cb85b8d34ce956c`.
 Fresh installed sessions checked the complete catalog and ordinary tool
-envelopes across four protocol revisions. Fresh SQLite readers confirmed that a staged rebuild
-published the replacement symbol and removed the obsolete summary and
-semantic mapping from the published generation. The standalone PMCP
+envelopes across four protocol revisions. Fresh SQLite readers confirmed that
+a staged rebuild published a different database containing the replacement
+symbol. The obsolete summary and semantic mapping were absent from that
+newly published generation. The observation covers replacement-generation
+contents only. The standalone PMCP
 task supplement in that run failed after the selected suite passed.
 [Expanded candidate replay](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46966300491/attempts/2)
+
+The final reviewed selected replay used the same wheel, workflow commit
+`2a267c4` and verifier `bae900d`. Its selected receipt SHA-256 was
+`e07b42a409be5390cd5d256476e83e7647a7010b6e7dc7351ffef6cf80a78788`.
+That verifier omitted invalid arguments from its comparison even though the
+retained case records agreed. Its relay recorded matched backend replies,
+which left empty reply lists insufficient to establish zero backend ingress.
+The review reproduced false passes and withheld TOOLS phase exit.
+[Final reviewed selected replay](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46969417808)
 
 The hosted configured canary reused the `55b5a7f` wheel with a deterministic
 loopback provider and authenticated Qdrant 1.17.0. It observed a successful
@@ -136,7 +147,12 @@ The later task replay on the exact baseline wheel produced receipt SHA-256
 The gateway wheel and dependency digests matched across runs, and the 27
 paired case projections were identical. This supplement is a post-change
 replay. The original before receipt remains the historical source for the
-observations it contains. Capacity and raced cancellation remain unverified.
+observations it contains. The original before job passed at 20:21:53 UTC on
+December 2, 2026. Its downloaded receipt was verified at 20:22:10 UTC,
+before the first dispatch edit at 20:22:37 UTC. The later comparison adds
+the active and terminal cancel and successful, failed and cancelled retrieval
+cases. The reviewed plan required those cases, capacity and raced cancellation
+before the edit. The later baseline does not satisfy that chronology.
 [Matched PMCP task baseline](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46967922211)
 
 The TOOLS dispatch change returns JSON-RPC `-32602` for an authenticated
@@ -164,6 +180,16 @@ With the admitted inputs, `bash scripts/check_mcp_protocol_phase.sh TOOLS
 --selected` runs the bounded suite and writes `tool-outcomes.json` with
 its scope and receipt digests. The full TOOLS gate remains open for the
 remaining outcome witnesses in the reviewed plan.
+
+The reviewed selected replay did not establish the complete emission and
+exclusion inventory, including plugin availability failure below the handler
+and known task-shaped replies. It did not bind original metadata to
+ready-empty, degraded, unavailable and served-stale outcomes. The configured
+canary established semantic hits, while cold provider and lease operation
+counts and Qdrant point replacement and deletion remained open. The selected
+pytest receipt omitted the two exception-boundary controls, capacity and
+counted successful dispatch. Source controls for ordinary authorization and
+dispatch ran separately.
 
 ## Scope
 

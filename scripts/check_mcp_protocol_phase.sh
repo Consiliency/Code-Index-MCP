@@ -27,14 +27,25 @@ if [[ $1 == TOOLS ]]; then
         exit 1
     fi
     tools_scratch=$(mktemp -d "$tools_root/pytest-scratch.XXXXXXXX")
-    trap 'rm -rf -- "$tools_scratch"' EXIT
+    clean_tools_scratch() {
+        local status=$?
+        if [[ -d $tools_scratch ]]; then
+            "${receipt[@]}" clean-pytest --phase TOOLS --manifest "$tools_manifest" \
+                --root "$tools_root" --scratch "$tools_scratch" || status=1
+        fi
+        "${receipt[@]}" audit --phase TOOLS --manifest "$tools_manifest" --root "$tools_root" || status=1
+        exit "$status"
+    }
+    trap clean_tools_scratch EXIT
     tools_pytest=("$python" -m pytest -c pytest.ini --confcutdir=tests -o addopts= -o log_cli=false
         --no-cov --tb=no --show-capture=no -p no:xdist -p no:cacheprovider
         -p pytest_cov.plugin -p pytest_asyncio.plugin -p pytest_timeout
         -p tests.mcp_protocol_case_report -q)
     if ! env -u MCP_PROTOCOL_RUN_MANIFEST MCP_PROTOCOL_PHASE=TOOLS MCP_PROTOCOL_CHECKPOINT=after-tools \
         MCP_PROTOCOL_EVIDENCE_ROOT="$tools_root" MCP_TOOLS_RUN_MANIFEST="$tools_manifest" \
-        TMPDIR="$tools_scratch" \
+        TMPDIR="$tools_scratch" TEMP="$tools_scratch" TMP="$tools_scratch" \
+        PYTEST_DEBUG_TEMPROOT="$tools_scratch" ARTIFACT_LOCAL_CACHE_DIR="$tools_scratch/artifacts" \
+        XDG_CACHE_HOME="$tools_scratch/cache" XDG_STATE_HOME="$tools_scratch/state" \
         "${tools_pytest[@]}" tests/test_mcp_tool_output_matrix.py tests/smoke/test_mcp_pmcp_consumer.py \
         tests/test_mcp_protocol_receipts.py tests/test_mcp2_stdio_wire.py \
         tests/docs/test_mcpmeta_tool_metadata_contract.py tests/docs/test_mcpstruct_call_tool_contract.py \
@@ -46,7 +57,8 @@ if [[ $1 == TOOLS ]]; then
         printf '%s\n' 'TOOLS pytest failed' >&2
         exit 1
     fi
-    rm -rf -- "$tools_scratch"
+    "${receipt[@]}" clean-pytest --phase TOOLS --manifest "$tools_manifest" \
+        --root "$tools_root" --scratch "$tools_scratch"
     "${receipt[@]}" project --phase TOOLS --manifest "$tools_manifest" --root "$tools_root"
     "${receipt[@]}" verify --phase TOOLS --manifest "$tools_manifest" --root "$tools_root"
     if [[ ${2:-} == --selected ]]; then
