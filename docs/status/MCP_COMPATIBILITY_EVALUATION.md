@@ -118,3 +118,28 @@ uv run pytest \
   tests/docs/test_mcpeval_evidence_contract.py \
   -q --no-cov
 ```
+
+<!-- V14 MEASURE START -->
+## V14 MEASURE cancellation and client evidence
+
+- July storage receipt SHA-256 `d67204560142a3de3c2fec62f0faf720bb82a3bc94bfa082aa1c71533022ece2`
+- Named-client receipt SHA-256 `7c807f690bf05904069445d253163e36c633a1e56403783876d52d67859521eb`
+
+| Operation | Cancel barrier | Observed storage effect |
+| --- | --- | --- |
+| scoped | first transaction | 0 committed stage markers and 0 selected markers in the previous generation at cancel. Drain selected the published generation with 3 markers |
+| scoped | committed stage | 1 committed stage markers and 0 selected markers in the previous generation at cancel. Drain selected the published generation with 3 markers |
+| staged | first transaction | 0 committed stage markers and 0 selected markers in the previous generation at cancel. Drain selected the published generation with 3 markers |
+| staged | before publish | 3 committed stage markers and 0 selected markers in the previous generation at cancel. Drain selected the published generation with 3 markers |
+| staged | after publish | 3 committed stage markers and 3 selected markers in the new generation at cancel. Drain selected the published generation with 3 markers |
+| summary | provider pending | 1 preexisting fixture row, 3 rows committed by the earlier request batch, 0 of 4 target rows at the barrier, 0 after drain |
+| summary | provider returned | 1 preexisting fixture row, 3 rows committed by the earlier request batch, 0 of 4 target rows at the barrier, 0 after drain |
+
+The retained entrypoint negotiated July, handled an ordinary status call and returned a provider-unavailable result for summaries. The cancellation rows come from instrumented production writer paths in disposable stores with matched uncancelled runs. The scoped fixture used a ready registration with older selected file rows. The summary fixture supplied a deterministic provider. An independent process checked the real writer lock during the reindexes and summary fences and acquired it after release.
+
+The cancelled requests produced zero correlated responses through drain and a later successful call. Synchronous token suppression remains unexercised because these writers emitted no progress notifications.
+
+Client pair: Claude Code 2.1.331 and the whole-repository reindex of Consiliency/Code-Index-MCP. Disposition: **open**.
+Native invocation authority is absent. Native July negotiation, token, timeout, status and full-operation duration remain unobserved. Observed client and indexer spend was $0.
+Owner: MEASURE implementation lead. Next condition: authorize a fixture-only July status call and establish independent native status and deadline observations before full reindex.
+<!-- V14 MEASURE END -->
