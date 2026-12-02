@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import argparse
 import configparser
+import contextlib
+import ctypes
 import hashlib
 import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -258,6 +261,102 @@ def provision_protocol(source: Path, revision: str, root: Path) -> None:
     print("WIRE provisioning passed")
 
 
+class ProtocolTreeCancelled(RuntimeError):
+    """Interrupt pipe polling without triggering its automatic EINTR retry."""
+
+
+def run_protocol_tree(argv: list[str], cwd: Path, env: dict[str, str], timeout: float):
+    """Own and drain the Linux probe tree, including workers that create sessions."""
+    import psutil
+
+    from protocol_receipts import require
+
+    require(sys.platform == "linux", "process_tree_platform")
+    supervisor = psutil.Process()
+    require(not supervisor.children(), "process_tree_existing_children")
+    libc = ctypes.CDLL(None, use_errno=True)
+    prior = ctypes.c_int()
+    require(libc.prctl(37, ctypes.byref(prior), 0, 0, 0) == 0, "process_tree_subreaper")
+    require(libc.prctl(36, 1, 0, 0, 0) == 0, "process_tree_subreaper")
+
+    child = None
+    cancelled = False
+
+    def cancel(signum, frame):
+        nonlocal cancelled
+        cancelled = True
+        if child is not None:
+            raise ProtocolTreeCancelled("process_tree_cancelled")
+
+    handlers = {sig: signal.signal(sig, cancel) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        child = subprocess.Popen(
+            argv,
+            cwd=cwd,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+        if cancelled:
+            raise ProtocolTreeCancelled("process_tree_cancelled")
+        stdout, stderr = child.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
+    finally:
+        for sig in handlers:
+            signal.signal(sig, signal.SIG_IGN)
+        try:
+            if child is not None:
+                _drain_protocol_tree(child, supervisor)
+        finally:
+            if child is not None:
+                child.stdout.close()
+                child.stderr.close()
+            for sig, handler in handlers.items():
+                signal.signal(sig, handler)
+            libc.prctl(36, prior.value, 0, 0, 0)
+
+
+def _drain_protocol_tree(child: subprocess.Popen, supervisor) -> None:
+    import psutil
+
+    from protocol_receipts import require
+
+    started = time.monotonic()
+    deadline = started + 10
+    while True:
+        sig = signal.SIGKILL if time.monotonic() - started >= 1 else signal.SIGTERM
+        for process in reversed(supervisor.children(recursive=True)):
+            with contextlib.suppress(psutil.NoSuchProcess):
+                process.send_signal(sig)
+        child.poll()
+        if child.returncode is not None:
+            try:
+                while os.waitpid(-1, os.WNOHANG)[0]:
+                    pass
+            except ChildProcessError:
+                child.communicate(timeout=1)
+                return
+        require(time.monotonic() < deadline, "process_tree_drain")
+        time.sleep(0.02)
+
+
+@contextlib.contextmanager
+def _protocol_fixture(root: Path):
+    from protocol_receipts import ReceiptError
+
+    runtime = Path(tempfile.mkdtemp(prefix="wire-replay-", dir=root))
+    drained = True
+    try:
+        yield runtime
+    except ReceiptError as exc:
+        drained = str(exc) != "process_tree_drain"
+        raise
+    finally:
+        if drained:
+            shutil.rmtree(runtime)
+
+
 def replay_protocol(args: argparse.Namespace) -> None:
     """Run the copied probe with the preflight-verified installed interpreter."""
     from protocol_receipts import load, preflight, require, verify_wire
@@ -275,8 +374,10 @@ def replay_protocol(args: argparse.Namespace) -> None:
         "replay_inputs",
     )
     install = load(args.install_root / "install.json")
-    with tempfile.TemporaryDirectory(prefix="wire-replay-", dir=root) as temporary:
-        runtime = Path(temporary)
+    with _protocol_fixture(root) as runtime:
+        # Registration imports the gateway, which opens this relative file sink.
+        # Keep its stderr in the pipe that the supervisor projects.
+        (runtime / "mcp_server.log").symlink_to(os.devnull)
         probe = runtime / PROBE.name
         shutil.copyfile(PROBE, probe)
         shutil.copyfile(REPO / "scripts/protocol_receipts.py", runtime / "protocol_receipts.py")
@@ -298,7 +399,7 @@ def replay_protocol(args: argparse.Namespace) -> None:
                 },
             }
         )
-        result = subprocess.run(
+        result = run_protocol_tree(
             [
                 install["python"],
                 "-s",
@@ -312,7 +413,6 @@ def replay_protocol(args: argparse.Namespace) -> None:
             ],
             cwd=runtime,
             env=env,
-            capture_output=True,
             timeout=270,
         )
         if result.returncode:

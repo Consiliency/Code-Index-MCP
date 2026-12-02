@@ -58,10 +58,21 @@ def test_v8_history_and_wire_evidence_scope():
         assert "phase-plans-v14.md" in text
     assert "Historical roadmap" in (REPO / "specs/phase-plans-v8.md").read_text(encoding="utf-8")
     support = (REPO / "docs/SUPPORT_MATRIX.md").read_text(encoding="utf-8")
+    wire = evaluation.read_text(encoding="utf-8").split("## WIRE qualification,", 1)[1]
+    wire = wire.split("\n## ", 1)[0]
+    for observation in (
+        "ed0e021a7fad988c3ced00ece5adbd618526b360",
+        "f9983f9d7a48b9372c12f3874c526d68021192ce",
+        "locked SDK's STDIO writer",
+        "explicit nulls",
+        "synthetic",
+        "remote",
+    ):
+        assert observation in wire
     for boundary in (
         "installed-wheel STDIO",
-        "development",
         "synthetic",
+        "advertises no July\n  Tasks extension",
         "Windows and macOS",
         "named-client behavior",
         "alternate SDK pins",

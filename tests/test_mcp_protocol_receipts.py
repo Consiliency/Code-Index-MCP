@@ -6,8 +6,12 @@ import copy
 import asyncio
 import json
 import os
+import platform
+import signal
 import subprocess
 import sys
+import threading
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,14 +20,180 @@ import pytest
 from scripts import protocol_receipts as receipts
 
 
+def _check_checkout_boundary(root, monkeypatch):
+    source, verifier, external = (root / name for name in ("source", "verifier", "external"))
+    for path in (source, verifier, external):
+        path.mkdir(mode=0o700)
+    receipts.verify_external_root(external, source, verifier)
+    for path in (source, verifier):
+        with pytest.raises(receipts.ReceiptError, match="^checkout_evidence_root$"):
+            receipts.verify_external_root(path / "evidence", source, verifier)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    subprocess.run(["git", "init", "-q"], cwd=verifier, check=True)
+    script = verifier / "scripts" / "protocol_receipts.py"
+    for filename in receipts.VERIFIER_FILES:
+        file = verifier / filename
+        file.parent.mkdir(exist_ok=True, parents=True)
+        file.write_text("# fixture verifier\n")
+    subprocess.run(["git", "add", "."], cwd=verifier, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+        cwd=verifier,
+        check=True,
+    )
+    revision = receipts.git_revision(verifier)
+    receipts.verify_checkout(verifier, revision)
+    script.write_text("# changed fixture verifier\n")
+    with pytest.raises(receipts.ReceiptError, match="^verifier_checkout$"):
+        receipts.verify_checkout(verifier, revision)
+    subprocess.run(
+        ["git", "update-index", "--assume-unchanged", str(script.relative_to(verifier))],
+        cwd=verifier,
+        check=True,
+    )
+    with pytest.raises(receipts.ReceiptError, match="^verifier_bytes$"):
+        receipts.verify_checkout(verifier, revision)
+
+
+def _check_process_tree(root, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(receipts.__file__).resolve().parent))
+    from release_smoke import ProtocolTreeCancelled, run_protocol_tree
+
+    marker = root / "worker.pid"
+    parent = (
+        "import os,pathlib,subprocess,sys,time; "
+        "p=subprocess.Popen([sys.executable,'-c','import signal,time; "
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)'], "
+        "start_new_session=True); "
+        "pathlib.Path(sys.argv[1]).write_text(f'{os.getpid()} {p.pid}'); "
+        "time.sleep(30)"
+    )
+    for timeout, expected in ((2, subprocess.TimeoutExpired), (10, ProtocolTreeCancelled)):
+        timer = None
+        if expected is ProtocolTreeCancelled:
+            timer = threading.Timer(2, lambda: os.kill(os.getpid(), signal.SIGTERM))
+            timer.start()
+        try:
+            with pytest.raises(expected):
+                run_protocol_tree(
+                    [sys.executable, "-c", parent, str(marker)], root, dict(os.environ), timeout
+                )
+        finally:
+            if timer is not None:
+                timer.cancel()
+                timer.join()
+        for pid in map(int, marker.read_text().split()):
+            with pytest.raises(ProcessLookupError):
+                os.kill(pid, 0)
+        marker.unlink()
+
+
+def _check_applicability():
+    ledger = {
+        "wire/1": "packaged_stdio",
+        "storage/1": "independent_storage",
+        "wire/2": "packaged_stdio",
+    }
+    receipts.verify_outcome_links(
+        "TASKS",
+        "reindex",
+        "task_result",
+        "success",
+        "EC-TASKS-3",
+        "tool_result",
+        {"packaged_stdio": "wire/1", "independent_storage": "storage/1"},
+        ledger,
+    )
+    receipts.verify_outcome_links(
+        "TASKS",
+        "tasks/list",
+        "task",
+        "invalid_cursor",
+        "EC-TASKS-4",
+        "rpc_error",
+        {"packaged_stdio": "wire/2"},
+        ledger,
+    )
+    for operation, mode, outcome in (
+        ("tasks/get", "task", "invalid_cursor"),
+        ("search_code", "task_result", "hit"),
+        ("write_summaries", "task", "checkpoint_owner"),
+        ("search_code", "sync", "capacity"),
+        ("handshake", "sync", "initialization_error"),
+    ):
+        phase = "TOOLS" if mode == "sync" else "TASKS"
+        assert receipts.outcome_contract(phase, operation, mode, outcome)["unreachable_reason"]
+        with pytest.raises(receipts.ReceiptError, match="^outcome_inapplicable$"):
+            receipts.verify_outcome_links(phase, operation, mode, outcome, "", "", {}, {})
+    with pytest.raises(receipts.ReceiptError, match="^outcome_evidence_kinds$"):
+        receipts.verify_outcome_links(
+            "TASKS",
+            "reindex",
+            "task_result",
+            "success",
+            "EC-TASKS-3",
+            "tool_result",
+            {"packaged_stdio": "wire/1"},
+            ledger,
+        )
+    with pytest.raises(receipts.ReceiptError, match="^outcome_witness_link$"):
+        receipts.verify_outcome_links(
+            "TASKS",
+            "reindex",
+            "task_result",
+            "success",
+            "EC-TASKS-3",
+            "tool_result",
+            {"packaged_stdio": "wire/1", "independent_storage": "storage/missing"},
+            ledger,
+        )
+
+
+def _check_output_audit(root):
+    audited = root / "audited"
+    audited.mkdir(mode=0o700)
+    nested = audited / "nested"
+    nested.mkdir(mode=0o700)
+    diagnostic = nested / "backend.log"
+    diagnostic.touch(mode=0o600)
+    diagnostic.write_text("projected evidence\n")
+    receipts.audit_outputs(audited)
+    diagnostic.write_text("WIRE_PRIVATE_DIAGNOSTIC_SENTINEL\n")
+    with pytest.raises(receipts.ReceiptError, match="^diagnostic_output$"):
+        receipts.audit_outputs(audited)
+    diagnostic.chmod(0o644)
+    with pytest.raises(receipts.ReceiptError, match="^unsafe_mode$"):
+        receipts.audit_outputs(audited)
+
+
 def test_wire_receipt_controls(tmp_path, monkeypatch):
     root = tmp_path.resolve()
     root.chmod(0o700)
+    _check_checkout_boundary(root, monkeypatch)
+    _check_process_tree(root, monkeypatch)
+    _check_applicability()
+    _check_output_audit(root)
     install = root / "install"
     install.mkdir(mode=0o700)
     (install / "wheel").mkdir(mode=0o700)
     wheel = install / "wheel" / "fixture.whl"
-    wheel.write_bytes(b"isolated checker control")
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr(
+            "index_it_mcp-1.6.0.dist-info/METADATA",
+            "Name: index-it-mcp\nVersion: 1.6.0\n",
+        )
     wheel.chmod(0o600)
     entrypoint = install / "venv/bin/index-it-mcp"
     entrypoint.parent.mkdir(parents=True)
@@ -41,6 +211,8 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
         "authority": "disposable_local_fixture",
         "verifier_revision": revision,
         "source_revision": "b" * 40,
+        "source_checkout": str(root.parent / "source-checkout"),
+        "platform": [platform.system(), platform.machine()],
         "lock_sha256": "c" * 64,
         "fixture_sha256": "d" * 64,
         "config_sha256": "e" * 64,
@@ -69,6 +241,9 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
     )
     # This fixture controls the checker. Physical package validation runs in packaged replay.
     monkeypatch.setattr(receipts, "verify_install_files", lambda *_: {})
+    monkeypatch.setattr(receipts, "verify_checkout", lambda *_: None)
+    monkeypatch.setattr(receipts, "verify_source", lambda *_: None)
+    monkeypatch.setattr(receipts, "verify_environments", lambda *_: None)
     for key, value in {
         "EVIDENCE_ROOT": str(root),
         "RUN_MANIFEST": str(path),
@@ -89,21 +264,9 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
         "witnesses": {
             "sibling_common_dir": True,
             "default_ready_after_sibling": True,
-            "transition_states": ["missing_index", "missing_index", "ready"],
-            "mutation_equivalent": True,
             "wrong_interpreter": "identity_prefix",
             "missing_cap": "identity_caps",
         },
-        "cases": [
-            {
-                "case_id": name,
-                "evidence_kind": "packaged_stdio",
-                "protocol": "2025-11-25" if session == "november" else "2026-07-28",
-                "session": session,
-                "frames": [index for index, _ in frames],
-            }
-            for name, (session, frames) in receipts.WIRE_CASES.items()
-        ],
     }
 
     def identity(pid):
@@ -128,8 +291,10 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
                 "operation": next(operations) if method == "tools/call" else method,
                 "mode": "sync",
                 "variant": "obsolete_task" if (label, seq) == ("mutations", 3) else "ordinary",
-                "commit_count": int(
-                    (label, seq) in {("transitions", 10), ("mutations", 1), ("mutations", 3)}
+                "commit_count": (
+                    None
+                    if (label, seq) in {("transitions", 10), ("mutations", 1), ("mutations", 3)}
+                    else 0
                 ),
                 "sent": seq,
                 "pid": pid,
@@ -161,6 +326,8 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
                     "text": "json",
                     "structured": True,
                 }
+                if outcome == "ready_miss":
+                    shape.update({"readiness": "ready", "results_count": 0})
             frames.append(
                 {
                     **frame,
@@ -181,15 +348,60 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
             "backend_peak_rss": 1024,
             "worker_tree_peak_rss": 0,
         }
+    wire["storage"] = [
+        {
+            "kind": "independent_storage",
+            "session": session,
+            "frames": frames,
+            "timing": timing,
+            "scope": scope,
+            "state": state,
+            "generation": generation,
+            "symbols": receipts.STORAGE_SYMBOLS.copy() if generation else {},
+            "pid": wire["sessions"][session]["identity"]["pid"],
+            "witness_id": receipts.storage_id(session, frames[0], timing),
+            "read_after": read_after,
+        }
+        for (session, frames, timing, scope, state, generation), read_after in zip(
+            receipts.STORAGE_LINKS, receipts.STORAGE_READ_POSITIONS, strict=True
+        )
+    ]
+    wire["cases"] = [receipts.wire_case(name, wire["storage"]) for name in receipts.PACKAGED]
     wire_path = root / "wire.json"
     receipts.publish(wire_path, wire)
     receipts.verify_wire(root, manifest)
+    for altered, reason in [
+        (wire["storage"][:-1], "storage_witness_count"),
+        ([wire["storage"][1], wire["storage"][0], *wire["storage"][2:]], "storage_link"),
+        (
+            [
+                *wire["storage"][:-1],
+                {
+                    **wire["storage"][-1],
+                    "symbols": {
+                        **receipts.STORAGE_SYMBOLS,
+                        "comparator": "f" * 64,
+                    },
+                },
+            ],
+            "storage_symbols",
+        ),
+    ]:
+        with pytest.raises(receipts.ReceiptError, match=f"^{reason}$"):
+            receipts.verify_storage(altered, wire["sessions"])
 
     for target, key, value, reason in [
         (("probe",), "python", [3, 13, 5], "identity_python"),
         (("probe", "versions"), "mcp", "1.27.0", "identity_sdk"),
         (("probe",), "origin", "checkout", "identity_origin"),
         (("sessions", "first_call", "identity"), "workers", None, "identity_caps"),
+        (("sessions", "first_call", "identity"), "workers", 3, "identity_caps"),
+        (
+            ("sessions", "retry", "identity", "versions"),
+            "index-it-mcp",
+            "0.0.0",
+            "identity_package",
+        ),
         (("binding",), "nonce", "f" * 32, "wire_binding"),
         (("binding",), "wheel_sha256", "f" * 64, "wire_binding"),
         (("cases", 5), "evidence_kind", "synthetic_peer", "wire_case_binding"),
@@ -271,6 +483,8 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
         return {
             "offered": era,
             "negotiated": era,
+            "transport": "locked_sdk_stdio",
+            "handler": "injected_call_tool",
             "frames": [
                 {
                     "method": method,
@@ -305,18 +519,30 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
         for kind, cases in receipts.TESTS.items()
         for case, node in cases.items()
     ]
-    report = {
-        "schema": "mcp_protocol_pytest.v1",
-        "binding": receipts.binding(manifest),
-        "cases": reports,
-    }
-    report_path = root / "pytest-controls.json"
-    receipts.publish(report_path, report)
+    reports_by_path = {}
+    for name, kinds in receipts.PYTEST_INVOCATIONS.items():
+        report_path = root / f"pytest-{name}.json"
+        report = {
+            "schema": "mcp_protocol_pytest.v1",
+            "binding": receipts.binding(manifest),
+            "invocation": name,
+            "selectors": list(receipts.invocation_selectors(name)),
+            "exit_status": 0,
+            "cases": [case for case in reports if case["evidence_kind"] in kinds],
+        }
+        reports_by_path[report_path] = report
+        receipts.publish(report_path, report)
     receipts.verify_pytest(root, manifest)
+    report_path = root / "pytest-development.json"
+    report = reports_by_path[report_path]
     for mutation, reason in [
         (lambda cases: cases.pop(), "pytest_missing_cases"),
         (lambda cases: cases[0].update(selected=False), "pytest_outcome"),
         (lambda cases: cases[0].update(outcome="skipped"), "pytest_outcome"),
+        (
+            lambda cases: cases[0].update(evidence_kind="documentation", nodeid=None),
+            "pytest_nodeid",
+        ),
     ]:
         changed = copy.deepcopy(report)
         mutation(changed["cases"])
@@ -324,6 +550,13 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
         receipts.publish(report_path, changed)
         with pytest.raises(receipts.ReceiptError, match=f"^{reason}$"):
             receipts.verify_pytest(root, manifest)
+    for report_path in reports_by_path:
+        report_path.unlink()
+    report_path = root / "pytest-development.json"
+    receipts.publish(report_path, {**report, "cases": reports})
+    with pytest.raises(receipts.ReceiptError, match="^pytest_invocations$"):
+        receipts.verify_pytest(root, manifest)
+    report_path.unlink()
 
     for mutate, reason in [
         (lambda record: record.update(negotiated="2025-11-25"), "legacy_revision"),
@@ -356,6 +589,7 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
         "from pathlib import Path\n"
         "def test_legacy_unknown_offer():\n"
         "    Path('injection-reached').touch()\n"
+        "    logging.getLogger().addHandler(logging.FileHandler('diagnostic.log'))\n"
         "    logging.error('WIRE_PYTEST_LOG_SENTINEL')\n"
         "    assert os.environ['WIRE_TEST_POLARITY'] == 'pass', 'WIRE_PYTEST_ASSERT_SENTINEL'\n"
     )
@@ -389,8 +623,9 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
         assert result.returncode == status
         marker = root / "injection-reached"
         assert marker.exists()
+        assert not (root / "diagnostic.log").exists()
         marker.unlink()
-        (invocation,) = (item for item in root.glob("pytest-*.json") if item != report_path)
+        (invocation,) = root.glob("pytest-*.json")
         receipt = receipts.load(invocation)
         assert receipt["cases"][0]["outcome"] == outcome
         for output in (result.stdout, result.stderr, invocation.read_bytes()):

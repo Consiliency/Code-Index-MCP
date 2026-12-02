@@ -6,10 +6,12 @@ from __future__ import annotations
 import argparse
 import base64
 import csv
+from email.parser import BytesParser
 import hashlib
 import io
 import json
 import os
+import platform
 import re
 import stat
 import subprocess
@@ -72,6 +74,48 @@ TESTS = {
     },
 }
 SCENARIOS = {"packaged_stdio": PACKAGED, **{kind: tuple(cases) for kind, cases in TESTS.items()}}
+VERIFIER_FILES = frozenset(
+    {
+        "scripts/check_mcp_protocol_phase.sh",
+        "scripts/protocol_receipts.py",
+        "scripts/release_smoke.py",
+        "scripts/installed_runtime_smoke.py",
+        "tests/mcp_protocol_case_report.py",
+        "tests/conftest.py",
+        *(node.split("::", 1)[0] for cases in TESTS.values() for node in cases.values()),
+    }
+)
+PYTEST_INVOCATIONS = {
+    "development": ("development_wire", "synthetic_peer"),
+    "documentation": ("documentation",),
+    "controls": ("checker_control",),
+}
+PYTEST_OPTIONS = (
+    "-o",
+    "addopts=",
+    "-o",
+    "log_cli=false",
+    "--no-cov",
+    "--tb=no",
+    "--show-capture=no",
+    "-p",
+    "no:xdist",
+    "-p",
+    "no:cacheprovider",
+    "-p",
+    "tests.mcp_protocol_case_report",
+    "-q",
+)
+
+
+def invocation_selectors(name: str) -> tuple[str, ...]:
+    return tuple(
+        dict.fromkeys(
+            node.split("::", 1)[0]
+            for kind in PYTEST_INVOCATIONS[name]
+            for node in TESTS[kind].values()
+        )
+    )
 
 
 class ReceiptError(ValueError):
@@ -148,6 +192,128 @@ def is_digest(value: Any, length: int = 64) -> bool:
     return type(value) is str and re.fullmatch(rf"[0-9a-f]{{{length}}}", value) is not None
 
 
+def verify_checkout(root: Path, revision: str) -> None:
+    require(git_revision(root) == revision, "verifier_revision")
+    status = subprocess.check_output(
+        [
+            "git",
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--",
+            "scripts",
+            "tests",
+            "mcp_server",
+            "pyproject.toml",
+            "uv.lock",
+        ],
+        cwd=root,
+        stderr=subprocess.DEVNULL,
+    )
+    require(not status, "verifier_checkout")
+    for filename in sorted(VERIFIER_FILES):
+        path = root / filename
+        source = subprocess.run(
+            ["git", "cat-file", "blob", f"{revision}:{filename}"],
+            cwd=root,
+            capture_output=True,
+            timeout=10,
+        )
+        require(
+            source.returncode == 0
+            and path.is_file()
+            and path.resolve() == path
+            and source.stdout == path.read_bytes(),
+            "verifier_bytes",
+        )
+
+
+def verify_external_root(root: Path, source: Path, verifier: Path) -> None:
+    require(
+        not any(
+            root.resolve().is_relative_to(checkout.resolve()) for checkout in (source, verifier)
+        ),
+        "checkout_evidence_root",
+    )
+
+
+def verify_source(source: Path, manifest: dict[str, Any]) -> None:
+    require(git_revision(source) == manifest["source_revision"], "source_revision")
+    require(digest(source / "uv.lock") == manifest["lock_sha256"], "source_lock")
+
+
+DIAGNOSTIC_MARKERS = (
+    b"WIRE_PYTEST_",
+    b"WIRE_RAW_",
+    b"WIRE_PRIVATE_DIAGNOSTIC_SENTINEL",
+    b"WIRE_VALUE_SENTINEL",
+    b"WIRE_KEY_SENTINEL",
+    b"Traceback (most recent call last)",
+)
+
+
+def audit_outputs(
+    root: Path, excluded: frozenset[Path] = frozenset(), private_paths: tuple[Path, ...] = ()
+) -> None:
+    """Scan persisted outputs, including nested files, without echoing their contents."""
+    pending = [private(root, directory=True)]
+    markers = DIAGNOSTIC_MARKERS + tuple(os.fsencode(path) for path in private_paths)
+    while pending:
+        directory = pending.pop()
+        for path in directory.iterdir():
+            if path in excluded:
+                continue
+            require(not path.is_symlink(), "diagnostic_output_link")
+            if path.is_dir():
+                pending.append(private(path, directory=True))
+                continue
+            content = private(path).read_bytes()
+            require(not any(marker in content for marker in markers), "diagnostic_output")
+
+
+def verify_environments(
+    source: Path, verifier: Path, install: Path, record: dict[str, Any]
+) -> None:
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+    from release_smoke import validate_wheel_source
+
+    validate_wheel_source(Path(record["wheel"]), source)
+
+    export = subprocess.check_output(
+        ["uv", "export", "--locked", "--no-dev", "--no-emit-project", "--no-hashes"],
+        cwd=source,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        timeout=30,
+    )
+    constraints = {}
+    for line in export.splitlines():
+        if not line or line.startswith(("#", " ")):
+            continue
+        requirement = Requirement(line)
+        if requirement.marker is not None and not requirement.marker.evaluate():
+            continue
+        (specifier,) = requirement.specifier
+        require(specifier.operator == "==", "install_lock_pin")
+        constraints[canonicalize_name(requirement.name)] = specifier.version
+    installed = {
+        canonicalize_name(name): version
+        for name, version in record["dependencies"].items()
+        if name != "index-it-mcp"
+    }
+    require(installed == constraints, "install_locked_inventory")
+    checked = subprocess.run(
+        ["uv", "sync", "--check", "--locked", "--extra", "dev", "--python", sys.executable],
+        cwd=verifier,
+        env={**os.environ, "UV_PROJECT_ENVIRONMENT": sys.prefix},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=30,
+    )
+    require(checked.returncode == 0, "verifier_locked_environment")
+
+
 def preflight(manifest_path: Path, root: Path) -> dict[str, Any]:
     private(root, directory=True)
     require(manifest_path.parent == root, "manifest_location")
@@ -162,6 +328,8 @@ def preflight(manifest_path: Path, root: Path) -> dict[str, Any]:
             "authority",
             "verifier_revision",
             "source_revision",
+            "source_checkout",
+            "platform",
             "lock_sha256",
             "fixture_sha256",
             "config_sha256",
@@ -185,10 +353,13 @@ def preflight(manifest_path: Path, root: Path) -> dict[str, Any]:
     for key in ("lock_sha256", "fixture_sha256", "config_sha256", "wheel_sha256"):
         require(is_digest(manifest[key]), "manifest_digest")
     require(is_digest(manifest["source_revision"], 40), "source_revision")
-    require(
-        manifest["verifier_revision"] == git_revision(Path(__file__).resolve().parents[1]),
-        "verifier_revision",
-    )
+    verifier = Path(__file__).resolve().parents[1]
+    source = Path(manifest["source_checkout"])
+    require(source.is_absolute() and source.resolve() == source, "source_path")
+    verify_external_root(root, source, verifier)
+    verify_checkout(verifier, manifest["verifier_revision"])
+    verify_source(source, manifest)
+    require(manifest["platform"] == [platform.system(), platform.machine()], "platform")
     require(manifest["caps"] == CAPS, "manifest_caps")
     require(
         manifest["scenarios"] == {kind: list(ids) for kind, ids in SCENARIOS.items()},
@@ -243,6 +414,7 @@ def preflight(manifest_path: Path, root: Path) -> dict[str, Any]:
         "install_constraints_digest",
     )
     require(record["dependencies"] == verify_install_files(install, record), "install_dependencies")
+    verify_environments(source, verifier, install, record)
     return manifest
 
 
@@ -281,7 +453,21 @@ def verify_install_files(install: Path, record: dict[str, Any]) -> dict[str, str
                 "install_file_digest",
             )
     require(dependencies.get("mcp") == dependencies.get("mcp-types") == "2.3.0", "install_sdk")
+    require(
+        dependencies.get("index-it-mcp") == wheel_version(Path(record["wheel"])), "install_package"
+    )
     return dependencies
+
+
+def wheel_version(path: Path) -> str:
+    with zipfile.ZipFile(path) as wheel:
+        metadata = [name for name in wheel.namelist() if name.endswith(".dist-info/METADATA")]
+        require(len(metadata) == 1, "wheel_metadata")
+        headers = BytesParser().parsebytes(wheel.read(metadata[0]), headersonly=True)
+        require(headers.get_all("Name") == ["index-it-mcp"], "wheel_metadata_name")
+        versions = headers.get_all("Version", [])
+        require(len(versions) == 1 and bool(versions[0]), "wheel_metadata_version")
+        return versions[0]
 
 
 def binding(manifest: dict[str, Any]) -> dict[str, Any]:
@@ -297,6 +483,7 @@ def binding(manifest: dict[str, Any]) -> dict[str, Any]:
             "fixture_sha256",
             "config_sha256",
             "wheel_sha256",
+            "platform",
         )
     }
 
@@ -307,6 +494,10 @@ def projection_digest(value: Any) -> str:
 
 def outcome_id(phase: str, operation: str, mode: str, outcome: str) -> str:
     """Form the shared identifier for a normalized operation outcome."""
+    if phase in {"TOOLS", "TASKS"}:
+        require(
+            outcome_contract(phase, operation, mode, outcome)["criterion"], "outcome_inapplicable"
+        )
     return f"{phase}.{operation}.{mode}.{outcome}"
 
 
@@ -379,7 +570,11 @@ def legacy_frame_schema(sequence: int) -> dict[str, set[str]]:
 
 
 def verify_legacy_inventory(value: Any, era: str) -> None:
-    keys(value, {"offered", "negotiated", "frames"}, "legacy_keys")
+    keys(value, {"offered", "negotiated", "frames", "transport", "handler"}, "legacy_keys")
+    require(
+        value["transport"] == "locked_sdk_stdio" and value["handler"] == "injected_call_tool",
+        "legacy_producer",
+    )
     require(value["offered"] == value["negotiated"] == era, "legacy_revision")
     require(
         type(value["frames"]) is list and len(value["frames"]) == len(LEGACY_METHODS),
@@ -541,6 +736,296 @@ TASK_OUTCOMES = frozenset(
     }
 )
 
+_SHARED_TOOL_OUTCOMES = frozenset(
+    {"invalid_input", "handshake_required", "initialization_error", "dispatch_error"}
+)
+_TOOL_SPECIFIC_OUTCOMES = {
+    "symbol_lookup": {"hit", "not_found", "index_unavailable", "served_stale", "degraded"},
+    "search_code": {
+        "hit",
+        "ready_miss",
+        "index_unavailable",
+        "served_stale",
+        "degraded",
+        "semantic_not_ready",
+        "semantic_search_failed",
+    },
+    "get_status": {"success"},
+    "list_plugins": {"success"},
+    "reindex": MUTATION_OUTCOMES - {"backend_unavailable", "partial_commit"},
+    "write_summaries": MUTATION_OUTCOMES | {"index_unavailable"},
+    "summarize_sample": {
+        "success",
+        "scope_refusal",
+        "index_unavailable",
+        "backend_unavailable",
+        "writer_busy",
+        "rebuild_in_progress",
+    },
+    "handshake": {"success", "invalid_input", "handshake_required"},
+}
+_TASK_METHOD_OUTCOMES = {
+    "tasks/get": {
+        "success",
+        "poll_after_settlement",
+        "invalid_id",
+        "handshake_required",
+        "unknown_method",
+    },
+    "tasks/list": {"success", "invalid_cursor", "handshake_required", "unknown_method"},
+    "tasks/result": {
+        "success",
+        "waiter_retrieval",
+        "expired",
+        "safe_error",
+        "invalid_id",
+        "handshake_required",
+        "unknown_method",
+    },
+    "tasks/cancel": {
+        "cancel_accepted",
+        "cancel_late",
+        "cancel_repeat",
+        "invalid_id",
+        "handshake_required",
+        "unknown_method",
+    },
+}
+_TASK_TOOLS = frozenset({"reindex", "write_summaries"})
+_TASK_RPC_ERRORS = frozenset(
+    {
+        "unknown_method",
+        "handshake_required",
+        "invalid_id",
+        "invalid_cursor",
+        "safe_error",
+        "cancel_late",
+        "cancel_repeat",
+        "expired",
+    }
+)
+_TASK_METHOD_CRITERIA = {
+    "unknown_method": "EC-TASKS-5",
+    "handshake_required": "EC-TASKS-5",
+    "invalid_id": "EC-TASKS-4",
+    "invalid_cursor": "EC-TASKS-4",
+    "safe_error": "EC-TASKS-6",
+    "cancel_accepted": "EC-TASKS-1",
+    "cancel_late": "EC-TASKS-1",
+    "cancel_repeat": "EC-TASKS-1",
+}
+
+
+def outcome_contract(phase: str, operation: str, mode: str, outcome: str) -> dict:
+    """Return the owning criterion and evidence requirements for a shared outcome."""
+    criterion = None
+    envelope = "tool_result"
+    required = {"packaged_stdio"}
+    reason = "outcome is outside the operation's frozen branch inventory"
+    if phase == "TOOLS" and operation in _TASK_TOOLS and mode == "task" and outcome == "capacity":
+        criterion = "EC-TOOLS-3"
+    elif phase == "TOOLS" and mode == "sync":
+        if (operation, outcome) in {
+            ("tools/call", "unknown_name"),
+            ("unknown_rpc_method", "unknown_method"),
+        }:
+            criterion = "EC-TOOLS-3"
+            envelope = "rpc_error"
+            required.add("pmcp_consumer")
+        elif operation in _TOOL_SPECIFIC_OUTCOMES:
+            allowed = _TOOL_SPECIFIC_OUTCOMES[operation]
+            if operation != "handshake":
+                allowed = allowed | _SHARED_TOOL_OUTCOMES
+            if outcome in allowed and outcome != "cancelled":
+                criterion = (
+                    "EC-TOOLS-5"
+                    if outcome in {"handshake_required", "invalid_input"}
+                    else "EC-TOOLS-2" if operation == "search_code" else "EC-TOOLS-1"
+                )
+            elif operation == "handshake" and outcome in _SHARED_TOOL_OUTCOMES:
+                reason = "handshake returns before shared setup and dispatch"
+    elif phase == "TASKS":
+        if operation in _TASK_METHOD_OUTCOMES and mode == "task":
+            if outcome in _TASK_METHOD_OUTCOMES[operation]:
+                criterion = _TASK_METHOD_CRITERIA.get(outcome, "EC-TASKS-2")
+                envelope = "rpc_error" if outcome in _TASK_RPC_ERRORS else "rpc_result"
+                if operation == "tasks/result" and outcome in {"success", "waiter_retrieval"}:
+                    envelope = "tool_result"
+        elif (
+            operation in _TOOL_SPECIFIC_OUTCOMES and mode == "task" and outcome == "forbidden_mode"
+        ):
+            if operation not in _TASK_TOOLS:
+                criterion = "EC-TASKS-4"
+                envelope = "rpc_error"
+                required.add("pmcp_consumer")
+        elif operation in _TASK_TOOLS:
+            if mode == "task_result" and outcome in (
+                _TOOL_SPECIFIC_OUTCOMES[operation] | _SHARED_TOOL_OUTCOMES
+            ) - {"handshake_required", "initialization_error", "invalid_input"}:
+                criterion = "EC-TASKS-3"
+                required.add("independent_storage")
+            elif mode == "task" and outcome in {"draining", "readmitted"}:
+                criterion = "EC-TASKS-2"
+                required.add("independent_storage")
+            elif mode == "task" and operation == "reindex" and outcome == "checkpoint_owner":
+                criterion = "EC-TASKS-7"
+                required.add("independent_storage")
+            elif outcome == "checkpoint_owner":
+                reason = "the reindex writer owns the reindex checkpoint"
+        elif operation in CATALOG and mode == "task_result":
+            reason = "the catalog operation cannot create a task"
+    if criterion is None:
+        if outcome == "capacity":
+            reason = "capacity is checked when an eligible tool creates a task"
+        return {
+            "criterion": None,
+            "envelope": None,
+            "required_kinds": (),
+            "unreachable_reason": reason,
+        }
+    if (
+        operation in {"reindex", "write_summaries", "summarize_sample"}
+        and outcome in MUTATION_OUTCOMES
+    ):
+        required.add("independent_storage")
+    return {
+        "criterion": criterion,
+        "envelope": envelope,
+        "required_kinds": tuple(sorted(required)),
+        "unreachable_reason": None,
+    }
+
+
+def verify_outcome_links(
+    phase: str,
+    operation: str,
+    mode: str,
+    outcome: str,
+    criterion: str,
+    envelope: str,
+    witness_ids: dict[str, str],
+    witness_kinds: dict[str, str],
+) -> None:
+    contract = outcome_contract(phase, operation, mode, outcome)
+    require(contract["criterion"] is not None, "outcome_inapplicable")
+    require(criterion == contract["criterion"], "outcome_criterion")
+    require(envelope == contract["envelope"], "outcome_envelope")
+    require(witness_ids.keys() == set(contract["required_kinds"]), "outcome_evidence_kinds")
+    require(
+        all(
+            type(item) is str and re.fullmatch(r"[a-zA-Z0-9_./-]+", item)
+            for item in witness_ids.values()
+        )
+        and len(set(witness_ids.values())) == len(witness_ids),
+        "outcome_witness_ids",
+    )
+    require(
+        all(witness_kinds.get(witness_id) == kind for kind, witness_id in witness_ids.items()),
+        "outcome_witness_link",
+    )
+
+
+STORAGE_LINKS = (
+    ("transitions", [1, 2, 3], "before", "repository", "missing_index", None),
+    ("transitions", [6, 7, 8, 9], "before", "repository", "missing_index", None),
+    ("transitions", [10, 11, 12, 13], "after", "repository", "ready", 1),
+    ("queries", [3], "after", "repository", "ready", 1),
+    ("mutations", [1], "before", "target", "ready", 1),
+    ("mutations", [1], "after", "target", "ready", 2),
+    ("mutations", [3], "before", "target", "ready", 2),
+    ("mutations", [3], "after", "target", "ready", 3),
+)
+WIRE_CRITERIA = {
+    "july_discover": "EC-WIRE-1",
+    "july_symbol": "EC-WIRE-1",
+    "july_lexical_hit": "EC-WIRE-1",
+    "july_ready_miss": "EC-WIRE-1",
+    "july_sibling_refusal": "EC-WIRE-1",
+    "july_offer_retry": "EC-WIRE-2",
+    "july_first_call": "EC-WIRE-2",
+    "november_fresh": "EC-WIRE-1",
+    "july_catalog_transitions": "EC-WIRE-3",
+    "july_sync_mutations": "EC-WIRE-3",
+    "july_stream_discipline": "EC-WIRE-3",
+}
+STORAGE_SYMBOLS = {
+    "target": "deb40d643ae7919512115470998aca91a7b690449fa067a3fd74d94bfbc4dfe3",
+    "comparator": "02a14eaef11d95f7e677edd2d52f76ba91f70f41ce7c0fb662e5c308748400f7",
+}
+STORAGE_READ_POSITIONS = (0, 7, 10, 3, 0, 1, 2, 3)
+
+
+def storage_id(session: str, frame: int, timing: str) -> str:
+    return f"storage/{session}/{frame}/{timing}"
+
+
+def wire_case(name: str, storage: list[dict]) -> dict:
+    session, frames = WIRE_CASES[name]
+    numbers = [number for number, _ in frames]
+    ids = [
+        item["witness_id"]
+        for item in storage
+        if item["session"] == session and set(item["frames"]).issubset(numbers)
+    ]
+    return {
+        "case_id": name,
+        "criterion": WIRE_CRITERIA[name],
+        "evidence_kind": "packaged_stdio",
+        "protocol": "2025-11-25" if session == "november" else JULY,
+        "session": session,
+        "frames": numbers,
+        "witness_ids": ids,
+    }
+
+
+def verify_storage(witnesses: Any, sessions: dict) -> None:
+    require(
+        type(witnesses) is list and len(witnesses) == len(STORAGE_LINKS),
+        "storage_witness_count",
+    )
+    for witness, expected, read_after in zip(
+        witnesses, STORAGE_LINKS, STORAGE_READ_POSITIONS, strict=True
+    ):
+        keys(
+            witness,
+            {
+                "kind",
+                "session",
+                "frames",
+                "timing",
+                "scope",
+                "state",
+                "generation",
+                "symbols",
+                "pid",
+                "witness_id",
+                "read_after",
+            },
+            "storage_keys",
+        )
+        session, frames, timing, scope, state, generation = expected
+        require(
+            (witness["session"], witness["frames"], witness["timing"], witness["scope"])
+            == (session, frames, timing, scope)
+            and witness["kind"] == "independent_storage"
+            and witness["pid"] == sessions[session]["identity"]["pid"]
+            and witness["witness_id"] == storage_id(session, frames[0], timing)
+            and type(witness["read_after"]) is int
+            and witness["read_after"] == read_after,
+            "storage_link",
+        )
+        require(
+            witness["state"] == state
+            and witness["generation"] == generation
+            and type(witness["generation"]) is type(generation),
+            "storage_generation",
+        )
+        symbols = witness["symbols"]
+        if state == "ready":
+            require(symbols == STORAGE_SYMBOLS, "storage_symbols")
+        else:
+            require(symbols == {}, "storage_symbols")
+
 
 def verify_wire(root: Path, manifest: dict[str, Any]) -> None:
     path = root / "wire.json"
@@ -555,6 +1040,7 @@ def verify_wire(root: Path, manifest: dict[str, Any]) -> None:
             "elapsed_ns",
             "probe",
             "sessions",
+            "storage",
             "cases",
             "witnesses",
         },
@@ -563,14 +1049,15 @@ def verify_wire(root: Path, manifest: dict[str, Any]) -> None:
     require(wire["binding"] == binding(manifest), "wire_binding")
     for field in ("started_ns", "elapsed_ns"):
         require(type(wire[field]) is int and wire[field] > 0, "wire_timestamp")
-    _verify_identity(wire["probe"])
+    wheel = private(Path(manifest["wheel"]))
+    require(digest(wheel) == manifest["wheel_sha256"], "wheel_digest")
+    expected_version = wheel_version(wheel)
+    _verify_identity(wire["probe"], expected_version)
     require(
         wire["witnesses"]
         == {
             "sibling_common_dir": True,
             "default_ready_after_sibling": True,
-            "transition_states": ["missing_index", "missing_index", "ready"],
-            "mutation_equivalent": True,
             "wrong_interpreter": "identity_prefix",
             "missing_cap": "identity_caps",
         },
@@ -593,7 +1080,7 @@ def verify_wire(root: Path, manifest: dict[str, Any]) -> None:
                 "stderr_control_seen",
             },
         )
-        _verify_identity(session["identity"])
+        _verify_identity(session["identity"], expected_version)
         require(
             all(
                 type(session[key]) is int and session[key] >= 0
@@ -627,20 +1114,11 @@ def verify_wire(root: Path, manifest: dict[str, Any]) -> None:
             tools == list(zip(TOOL_OPERATIONS[name], TOOL_OUTCOMES[name], strict=True)),
             f"{name}_outcomes",
         )
+    verify_storage(wire["storage"], wire["sessions"])
     require(type(wire["cases"]) is list and len(wire["cases"]) == len(PACKAGED), "wire_cases")
     for name, case in zip(PACKAGED, wire["cases"], strict=True):
         label, frames = WIRE_CASES[name]
-        require(
-            case
-            == {
-                "case_id": name,
-                "evidence_kind": "packaged_stdio",
-                "protocol": "2025-11-25" if label == "november" else JULY,
-                "session": label,
-                "frames": [number for number, _ in frames],
-            },
-            "wire_case_binding",
-        )
+        require(case == wire_case(name, wire["storage"]), "wire_case_binding")
         for number, envelope in frames:
             require(
                 wire["sessions"][label]["frames"][number - 1]["envelope"] == envelope,
@@ -648,10 +1126,11 @@ def verify_wire(root: Path, manifest: dict[str, Any]) -> None:
             )
 
 
-def _verify_identity(value: Any) -> None:
+def _verify_identity(value: Any, expected_version: str) -> None:
     keys(value, {"origin", "python", "versions", "workers", "memory_bytes", "rss_bytes", "pid"})
     require(value["origin"] == "retained_venv", "identity_origin")
     _verify_versions(value)
+    require(value["versions"]["index-it-mcp"] == expected_version, "identity_package")
     require(
         all(type(value[key]) is int and value[key] > 0 for key in ("pid", "rss_bytes")),
         "identity_metrics",
@@ -713,11 +1192,12 @@ def _verify_frame(frame: Any, method: str, index: int, session: str, pid: int) -
         == ("obsolete_task" if (session, index) == ("mutations", 3) else "ordinary"),
         "frame_variant",
     )
-    expected_commits = int(
-        (session, index) in {("transitions", 10), ("mutations", 1), ("mutations", 3)}
+    expected_commits = (
+        None if (session, index) in {("transitions", 10), ("mutations", 1), ("mutations", 3)} else 0
     )
     require(
-        type(frame["commit_count"]) is int and frame["commit_count"] == expected_commits,
+        type(frame["commit_count"]) is type(expected_commits)
+        and frame["commit_count"] == expected_commits,
         "frame_commits",
     )
     if method != "tools/call":
@@ -750,6 +1230,8 @@ def _verify_frame(frame: Any, method: str, index: int, session: str, pid: int) -
             "text": "json",
             "structured": True,
         }
+        if frame["outcome"] == "ready_miss":
+            values.update({"readiness": "ready", "results_count": 0})
         require(shape == values, "tool_shape")
     else:
         require(
@@ -770,13 +1252,23 @@ def _verify_frame(frame: Any, method: str, index: int, session: str, pid: int) -
 
 
 def verify_pytest(root: Path, manifest: dict[str, Any]) -> None:
-    seen: set[str] = set()
-    for path in sorted(root.glob("pytest-*.json")):
+    require(
+        {path.name for path in root.glob("pytest-*.json")}
+        == {f"pytest-{name}.json" for name in PYTEST_INVOCATIONS},
+        "pytest_invocations",
+    )
+    for name, kinds in PYTEST_INVOCATIONS.items():
+        path = root / f"pytest-{name}.json"
         report = load(path)
-        keys(report, {"schema", "binding", "cases"})
+        keys(report, {"schema", "binding", "cases", "invocation", "selectors", "exit_status"})
         require(report["schema"] == "mcp_protocol_pytest.v1", "pytest_schema")
         require(report["binding"] == binding(manifest), "pytest_binding")
+        require(report["invocation"] == name, "pytest_invocation")
+        require(report["selectors"] == list(invocation_selectors(name)), "pytest_selectors")
+        require(type(report["exit_status"]) is int and report["exit_status"] == 0, "pytest_status")
         require(type(report["cases"]) is list and report["cases"], "pytest_empty")
+        expected = {(kind, case): node for kind in kinds for case, node in TESTS[kind].items()}
+        seen = set()
         for case in report["cases"]:
             keys(
                 case,
@@ -791,8 +1283,12 @@ def verify_pytest(root: Path, manifest: dict[str, Any]) -> None:
                 },
             )
             kind, case_id = case["evidence_kind"], case["case_id"]
-            require(TESTS.get(kind, {}).get(case_id) == case["nodeid"], "pytest_nodeid")
-            require(case_id not in seen, "duplicate_case")
+            identity = (kind, case_id)
+            require(
+                type(case["nodeid"]) is str and expected.get(identity) == case["nodeid"],
+                "pytest_nodeid",
+            )
+            require(identity not in seen, "duplicate_case")
             require(case["selected"] is True and case["outcome"] == "passed", "pytest_outcome")
             require(
                 case["polarity"]
@@ -800,8 +1296,8 @@ def verify_pytest(root: Path, manifest: dict[str, Any]) -> None:
                 "pytest_polarity",
             )
             verify_test_observation(case_id, case["observation"])
-            seen.add(case_id)
-    require(seen == {case for cases in TESTS.values() for case in cases}, "pytest_missing_cases")
+            seen.add(identity)
+        require(seen == expected.keys(), "pytest_missing_cases")
 
 
 def verify_test_observation(case: str, observation: Any) -> None:
@@ -834,16 +1330,30 @@ def verify_test_observation(case: str, observation: Any) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("preflight", "verify"))
+    parser.add_argument("command", choices=("preflight", "verify", "audit"))
     parser.add_argument("--phase", choices=(PHASE,), required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--root", type=Path, required=True)
     args = parser.parse_args()
     try:
-        manifest = preflight(args.manifest, args.root)
-        if args.command == "verify":
-            verify_wire(args.root, manifest)
-            verify_pytest(args.root, manifest)
+        if args.command == "audit":
+            require(args.manifest.parent == args.root, "manifest_location")
+            admitted = load(args.manifest)
+            audit_outputs(
+                args.root,
+                frozenset({args.manifest}),
+                (
+                    args.root,
+                    Path(__file__).resolve().parents[1],
+                    Path(admitted["source_checkout"]),
+                    Path(admitted["install_root"]),
+                ),
+            )
+        else:
+            manifest = preflight(args.manifest, args.root)
+            if args.command == "verify":
+                verify_wire(args.root, manifest)
+                verify_pytest(args.root, manifest)
     except ReceiptError as exc:
         print(f"WIRE receipt rejected ({exc})", file=sys.stderr)
         return 1

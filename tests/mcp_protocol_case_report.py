@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import logging
 import uuid
 from pathlib import Path
 
@@ -10,12 +11,23 @@ import pytest
 
 from scripts.protocol_receipts import (
     TESTS,
+    PYTEST_INVOCATIONS,
+    PYTEST_OPTIONS,
     ReceiptError,
     binding,
+    invocation_selectors,
     load,
     publish,
     verify_test_observation,
 )
+
+if os.getenv("MCP_PROTOCOL_RUN_MANIFEST"):
+
+    class _DiscardFileDiagnostics(logging.FileHandler):
+        def __init__(self, filename, *args, **kwargs):
+            super().__init__(os.devnull, *args, **kwargs)
+
+    logging.FileHandler = _DiscardFileDiagnostics
 
 
 @pytest.hookimpl(trylast=True)
@@ -76,11 +88,18 @@ class CaseReport:
     def pytest_sessionfinish(self, session, exitstatus):
         root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
         manifest = load(Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"]))
+        name = os.getenv("MCP_PROTOCOL_PYTEST_INVOCATION")
+        valid = name in PYTEST_INVOCATIONS and session.config.invocation_params.args == (
+            PYTEST_OPTIONS + invocation_selectors(name)
+        )
         publish(
-            root / f"pytest-{uuid.uuid4().hex}.json",
+            root / f"pytest-{name if valid else uuid.uuid4().hex}.json",
             {
                 "schema": "mcp_protocol_pytest.v1",
                 "binding": binding(manifest),
+                "invocation": name if valid else "unbound",
+                "selectors": list(invocation_selectors(name)) if valid else [],
+                "exit_status": int(exitstatus),
                 "cases": [self.cases[node] for node in sorted(self.cases)],
             },
         )

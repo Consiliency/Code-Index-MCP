@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from importlib.metadata import version
 import json
 from typing import Any
@@ -18,6 +19,7 @@ from typing import Any
 import anyio
 import mcp.types as types
 import pytest
+from mcp.server.stdio import stdio_server
 from mcp.shared.memory import create_client_server_memory_streams
 from mcp.shared.message import SessionMessage
 
@@ -51,7 +53,11 @@ class _Wire:
         with anyio.fail_after(10):
             while True:
                 message = await self._receive.receive()
-                data = message.message.model_dump(by_alias=True, mode="json", exclude_none=True)
+                data = (
+                    json.loads(message)
+                    if isinstance(message, str)
+                    else message.message.model_dump(by_alias=True, mode="json", exclude_none=True)
+                )
                 if data.get("id") == self._next_id:
                     self.responses.append((method, self._next_id, data))
                     return data
@@ -68,13 +74,42 @@ class _Wire:
 
 
 @asynccontextmanager
+async def _raw_stdio() -> AsyncIterator:
+    requests, stdin = anyio.create_memory_object_stream[str](0)
+    stdout, replies = anyio.create_memory_object_stream[str](0)
+
+    class Input:
+        async def send(self, message: SessionMessage) -> None:
+            await requests.send(message.message.model_dump_json(by_alias=True) + "\n")
+
+    class Output:
+        async def write(self, line: str) -> None:
+            assert line.endswith("\n") and line.count("\n") == 1
+            await stdout.send(line)
+
+        async def flush(self) -> None:
+            pass
+
+    async with requests, stdin, stdout, replies:
+        async with stdio_server(stdin=stdin, stdout=Output()) as streams:
+            try:
+                yield (replies, Input()), streams
+            finally:
+                await requests.aclose()
+                await streams[1].aclose()
+
+
+@asynccontextmanager
 async def _connected(
     protocol_version: str | None = "2025-11-25",
     registry: MCPTaskRegistry | None = None,
+    *,
+    raw_stdio: bool = False,
 ) -> AsyncIterator[tuple[_Wire, dict[str, Any] | None]]:
     runtime = TaskRuntime(registry if registry is not None else MCPTaskRegistry())
     server = stdio_runner._build_server(runtime)
-    async with create_client_server_memory_streams() as (client_streams, server_streams):
+    transport = _raw_stdio() if raw_stdio else create_client_server_memory_streams()
+    async with transport as (client_streams, server_streams):
         client_read, client_write = client_streams
         server_read, server_write = server_streams
         async with anyio.create_task_group() as tg:
@@ -353,6 +388,21 @@ async def test_legacy_inventory(monkeypatch, era, record_property):
     release = anyio.Event()
     fixture = {"value": None}
 
+    def objects_from_reply(reply: dict, sequence: int) -> dict:
+        objects = {}
+        for path in legacy_frame_schema(sequence):
+            value = reply
+            if path != "outer":
+                for member in path.split("."):
+                    if member == "related_task":
+                        member = RELATED_TASK_METADATA_KEY
+                    value = value[int(member)] if isinstance(value, list) else value[member]
+            objects[path] = {
+                "keys": sorted(value),
+                "null": sorted(key for key, member in value.items() if member is None),
+            }
+        return objects
+
     def fixture_result():
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=json.dumps(fixture))],
@@ -369,7 +419,7 @@ async def test_legacy_inventory(monkeypatch, era, record_property):
         return fixture_result()
 
     monkeypatch.setattr(stdio_runner, "call_tool", call)
-    async with _connected(era) as (wire, init):
+    async with _connected(era, raw_stdio=True) as (wire, init):
         assert set(init) == {"protocolVersion", "capabilities", "serverInfo", "instructions"}
         assert init["protocolVersion"] == era
         assert set(init["serverInfo"]) == {"name", "version"}
@@ -423,18 +473,6 @@ async def test_legacy_inventory(monkeypatch, era, record_property):
 
         frames = []
         for method, sent, reply in wire.responses:
-            objects = {}
-            for path in legacy_frame_schema(sent):
-                value = reply
-                if path != "outer":
-                    for member in path.split("."):
-                        if member == "related_task":
-                            member = RELATED_TASK_METADATA_KEY
-                        value = value[int(member)] if isinstance(value, list) else value[member]
-                objects[path] = {
-                    "keys": sorted(value),
-                    "null": sorted(key for key, member in value.items() if member is None),
-                }
             text_digest = None
             if sent in {3, 8}:
                 text_digest = projection_digest(json.loads(reply["result"]["content"][0]["text"]))
@@ -444,12 +482,24 @@ async def test_legacy_inventory(monkeypatch, era, record_property):
                     "sent": sent,
                     "received": reply["id"],
                     "envelope": "tool_result" if "content" in reply["result"] else "rpc_result",
-                    "objects": objects,
+                    "objects": objects_from_reply(reply, sent),
                     "text_sha256": text_digest,
                 }
             )
-        inventory = {"offered": era, "negotiated": init["protocolVersion"], "frames": frames}
+        inventory = {
+            "offered": era,
+            "negotiated": init["protocolVersion"],
+            "frames": frames,
+            "transport": "locked_sdk_stdio",
+            "handler": "injected_call_tool",
+        }
         verify_legacy_inventory(inventory, era)
+        without_null = deepcopy(wire.responses[2][2])
+        del without_null["result"]["structuredContent"]["value"]
+        altered = deepcopy(inventory)
+        altered["frames"][2]["objects"] = objects_from_reply(without_null, 3)
+        with pytest.raises(ValueError, match="^legacy_inventory$"):
+            verify_legacy_inventory(altered, era)
         record_property("wire_observation", inventory)
 
 

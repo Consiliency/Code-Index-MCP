@@ -23,6 +23,7 @@ from urllib.request import Request, urlopen
 
 TOKEN = "release_smoke_token"
 SOURCE = 'def release_smoke_token():\n    return "installed lexical fixture"\n'
+COMPARATOR_SOURCE = 'def outside_scope_token():\n    return "untouched fixture"\n'
 PASSWORD = "synthetic-smoke-admin-password-00000000"
 
 
@@ -96,12 +97,14 @@ def command(argv: list[str], root: Path) -> None:
     )
 
 
-def prepare(root: Path, entrypoint: str) -> None:
+def prepare(root: Path, entrypoint: str, *, comparator: bool = False) -> None:
     fixture = root / "fixture"
     fixture.mkdir()
     (root / "home").mkdir()
     (root / "unregistered").mkdir()
     (fixture / "smoke.py").write_text(SOURCE)
+    if comparator:
+        (fixture / "outside.py").write_text(COMPARATOR_SOURCE)
     (fixture / ".gitignore").write_text(".mcp-index/\n")
     command(["git", "init", "-b", "main", str(fixture)], root)
     command(["git", "-C", str(fixture), "add", "."], root)
@@ -176,6 +179,31 @@ def payload(result, *, expected_error=False):
 
 def rows(value):
     return value if isinstance(value, list) else value.get("results", [])
+
+
+def check_ready_miss(value: object, storage_state: str) -> None:
+    from protocol_receipts import require
+
+    require(type(value) is dict, "ready_miss_payload")
+    require(type(value.get("results")) is list and not value["results"], "ready_miss_results")
+    readiness = value.get("readiness")
+    require(type(readiness) is dict and readiness.get("state") == "ready", "ready_miss_reply")
+    require(not value.get("code") and storage_state == "ready", "ready_miss_storage")
+
+
+def check_unsupported_offer(error: object, offer: str, july: str) -> None:
+    from protocol_receipts import keys, require
+
+    keys(error, {"code", "message", "data"}, "unsupported_offer_error")
+    require(error["code"] == -32022, "unsupported_offer_code")
+    data = error["data"]
+    keys(data, {"requested", "supported"}, "unsupported_offer_data")
+    supported = data["supported"]
+    require(
+        type(supported) is list and all(type(item) is str for item in supported),
+        "unsupported_offer_supported_type",
+    )
+    require(data["requested"] == offer and july in supported, "unsupported_offer_versions")
 
 
 def unavailable(value, state, *, code="index_unavailable"):
@@ -307,7 +335,7 @@ def _json_digest(value: object) -> str:
 
 
 def _installed_identity(witness: dict, install: Path, executable: Path, pid: int) -> dict:
-    from protocol_receipts import CAPS, require
+    from protocol_receipts import CAPS, require, wheel_version
 
     require(witness["pid"] == pid, "identity_pid")
     require(witness["prefix"] == str(install / "venv"), "identity_prefix")
@@ -324,7 +352,7 @@ def _installed_identity(witness: dict, install: Path, executable: Path, pid: int
     require(
         witness["versions"]
         == {
-            "index-it-mcp": version("index-it-mcp"),
+            "index-it-mcp": wheel_version(next((install / "wheel").glob("*.whl"))),
             "mcp": "2.3.0",
             "mcp-types": "2.3.0",
         },
@@ -506,12 +534,13 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
         CAPS,
         JULY,
         PACKAGED,
-        WIRE_CASES,
         ReceiptError,
         binding,
         load,
         outcome_id,
         publish,
+        storage_id,
+        wire_case,
     )
     from mcp_server.cli import stdio_runner
     from mcp_server.core.repo_resolver import RepoResolver
@@ -525,6 +554,8 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
     stage = "startup"
     started = time.time_ns()
     sessions = {}
+    storage = []
+    generations = {}
     install = Path(entrypoint).parent.parent.parent
     receipt = Path(os.environ["MCP_WIRE_RECEIPT"])
     manifest = load(Path(os.environ["MCP_WIRE_MANIFEST"]))
@@ -560,21 +591,47 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
     def readiness(path: Path) -> str:
         return classify(path).state.value
 
-    def published_index() -> Path:
-        state = classify(fixture)
-        assert state.ready and state.index_path is not None
-        return Path(state.index_path)
-
-    def indexed_symbol(database: Path) -> tuple:
+    def indexed_symbol(database: Path, name: str) -> tuple:
         with contextlib.closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
             rows = db.execute(
                 "SELECT files.relative_path, symbols.line_start, files.content_hash "
                 "FROM symbols JOIN files ON symbols.file_id = files.id "
                 "WHERE symbols.name = ? AND COALESCE(files.is_deleted, 0) = 0",
-                (TOKEN,),
+                (name,),
             ).fetchall()
         (symbol,) = rows
         return symbol
+
+    def observe(
+        wire: _ProtocolConnection, session: str, frames: list[int], timing: str, scope: str
+    ) -> dict:
+        state = classify(fixture)
+        generation = None
+        symbols = {}
+        if state.ready:
+            database = Path(state.index_path)
+            generation = generations.setdefault(database, len(generations) + 1)
+            for label, name, filename, contents in (
+                ("target", TOKEN, "smoke.py", SOURCE),
+                ("comparator", "outside_scope_token", "outside.py", COMPARATOR_SOURCE),
+            ):
+                actual = indexed_symbol(database, name)
+                assert actual == (filename, 1, hashlib.sha256(contents.encode()).hexdigest())
+                symbols[label] = _json_digest(actual)
+        witness = {
+            "kind": "independent_storage",
+            "session": session,
+            "frames": frames,
+            "timing": timing,
+            "scope": scope,
+            "state": state.state.value,
+            "generation": generation,
+            "symbols": symbols,
+            "witness_id": storage_id(session, frames[0], timing),
+            "read_after": len(wire.frames),
+        }
+        storage.append(witness)
+        return witness
 
     def check_hit(value: dict, token: str = TOKEN) -> None:
         matches = rows(value)
@@ -668,6 +725,9 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
                 "worker_tree_peak_rss": workers_peak,
                 "exit_code": child.returncode,
             }
+            for witness in storage:
+                if witness["session"] == label:
+                    witness["pid"] = child.pid
         finally:
             if child.returncode is None:
                 child.terminate()
@@ -687,10 +747,30 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
 
     try:
         probe = _installed_identity(stdio_runner._startup_witness(), install, python, os.getpid())
-        assert manifest["fixture_sha256"] == hashlib.sha256(SOURCE.encode()).hexdigest()
+        startup_witness = stdio_runner._startup_witness()
+        for invalid, reason in (
+            ({**startup_witness, "workers": 3}, "identity_caps"),
+            (
+                {
+                    **startup_witness,
+                    "modules": {
+                        **startup_witness["modules"],
+                        "project": str(root / "mcp_server/__init__.py"),
+                    },
+                },
+                "identity_origin",
+            ),
+        ):
+            try:
+                _installed_identity(invalid, install, python, os.getpid())
+            except ReceiptError as failure:
+                assert str(failure) == reason
+            else:
+                raise AssertionError(reason)
+        assert manifest["fixture_sha256"] == _json_digest([SOURCE, COMPARATOR_SOURCE])
         assert manifest["config_sha256"] == _json_digest(CAPS)
         stage = "setup"
-        prepare(root, entrypoint)
+        prepare(root, entrypoint, comparator=True)
         command(["git", "-C", str(fixture), "worktree", "add", "-b", "linked", str(sibling)], root)
 
         def common(path: Path) -> str:
@@ -712,7 +792,9 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
 
         stage = "transitions"
         async with connected(stage, auth=True) as wire:
-            assert readiness(fixture) == "missing_index"
+            assert (
+                observe(wire, stage, [1, 2, 3], "before", "repository")["state"] == "missing_index"
+            )
             discover = await wire.catalog("server/discover")
             listed = await wire.catalog("tools/list")
             await wire.call("search_code", search, "handshake_required")
@@ -724,13 +806,16 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
             unavailable(
                 await wire.call("search_code", search, "index_unavailable"), "missing_index"
             )
-            assert readiness(fixture) == "missing_index"
+            assert (
+                observe(wire, stage, [6, 7, 8, 9], "before", "repository")["state"]
+                == "missing_index"
+            )
             assert await wire.catalog("server/discover") == discover
             assert await wire.catalog("tools/list") == listed
             rebuilt = await wire.call("reindex", {"repository": str(fixture)}, "success")
             assert "error" not in rebuilt
-            assert readiness(fixture) == "ready"
-            wire.frames[-1]["commit_count"] = 1
+            wire.frames[-1]["commit_count"] = None
+            assert observe(wire, stage, [10, 11, 12, 13], "after", "repository")["state"] == "ready"
             assert await wire.catalog("server/discover") == discover
             assert await wire.catalog("tools/list") == listed
             check_hit(await wire.call("search_code", search, "hit"))
@@ -748,7 +833,26 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
             miss = await wire.call(
                 "search_code", {**search, "query": "missing_811993"}, "ready_miss"
             )
-            assert rows(miss) == [] and not miss.get("code") and readiness(fixture) == "ready"
+            storage_state = observe(wire, stage, [3], "after", "repository")["state"]
+            check_ready_miss(miss, storage_state)
+            frame = wire.frames[-1]
+            frame["shape"].update(
+                readiness=miss["readiness"]["state"], results_count=len(miss["results"])
+            )
+            frame["sha256"] = _json_digest(frame["shape"])
+            for invalid, reason in (
+                (
+                    {key: value for key, value in miss.items() if key != "results"},
+                    "ready_miss_results",
+                ),
+                ({**miss, "readiness": {"state": "missing_index"}}, "ready_miss_reply"),
+            ):
+                try:
+                    check_ready_miss(invalid, storage_state)
+                except ReceiptError as error:
+                    assert str(error) == reason
+                else:
+                    raise AssertionError(reason)
             refused = await wire.call(
                 "search_code", {**search, "repository": str(sibling)}, "index_unavailable"
             )
@@ -759,9 +863,15 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
         async with connected(stage) as wire:
             offer = "2099-01-01"
             error, frame = await wire.request("server/discover", {}, offer=offer, expect_error=True)
-            assert error.keys() == {"code", "message", "data"} and error["code"] == -32022
-            assert error["data"].keys() == {"requested", "supported"}
-            assert error["data"]["requested"] == offer and JULY in error["data"]["supported"]
+            check_unsupported_offer(error, offer, JULY)
+            for supported in (JULY, {JULY: True}, [JULY, 7]):
+                invalid = {**error, "data": {**error["data"], "supported": supported}}
+                try:
+                    check_unsupported_offer(invalid, offer, JULY)
+                except ReceiptError as failure:
+                    assert str(failure) == "unsupported_offer_supported_type"
+                else:
+                    raise AssertionError("unsupported_offer_supported_type")
             shape = {"code": -32022, "request_matches": True, "supports_july": True}
             frame.update(
                 envelope="rpc_error",
@@ -781,11 +891,10 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
             check_hit(await wire.call("search_code", search, "hit"))
         stage = "mutations"
         async with connected(stage) as wire:
-            expected = ("smoke.py", 1, hashlib.sha256(SOURCE.encode()).hexdigest())
             mutations = []
             for obsolete in (False, True):
-                before = published_index()
-                assert indexed_symbol(before) == expected
+                frame = len(wire.frames) + 1
+                before = observe(wire, stage, [frame], "before", "target")
                 changed = await wire.call(
                     "reindex", {"path": str(source)}, "success", obsolete=obsolete
                 )
@@ -800,9 +909,10 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
                 assert Path(changed["path"]) == source and changed["mode"] == "file"
                 assert changed["mutation_performed"] is True
                 assert changed["indexed_files"] == changed["durable_files"] == 1
-                after = published_index()
-                assert after != before and indexed_symbol(after) == expected
-                wire.frames[-1]["commit_count"] = 1
+                after = observe(wire, stage, [frame], "after", "target")
+                assert after["generation"] != before["generation"]
+                assert after["symbols"] == before["symbols"]
+                wire.frames[-1]["commit_count"] = None
                 mutations.append(changed)
                 check_hit(await wire.call("search_code", search, "hit"))
             assert mutations[0] == mutations[1]
@@ -817,24 +927,14 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
                 "elapsed_ns": time.time_ns() - started,
                 "probe": probe,
                 "sessions": sessions,
+                "storage": storage,
                 "witnesses": {
                     "sibling_common_dir": True,
                     "default_ready_after_sibling": True,
-                    "transition_states": ["missing_index", "missing_index", "ready"],
-                    "mutation_equivalent": True,
                     "wrong_interpreter": "identity_prefix",
                     "missing_cap": "identity_caps",
                 },
-                "cases": [
-                    {
-                        "case_id": case,
-                        "evidence_kind": "packaged_stdio",
-                        "protocol": "2025-11-25" if WIRE_CASES[case][0] == "november" else JULY,
-                        "session": WIRE_CASES[case][0],
-                        "frames": [number for number, _ in WIRE_CASES[case][1]],
-                    }
-                    for case in PACKAGED
-                ],
+                "cases": [wire_case(case, storage) for case in PACKAGED],
             },
         )
     except Exception:
