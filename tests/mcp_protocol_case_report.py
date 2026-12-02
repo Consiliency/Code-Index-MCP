@@ -6,6 +6,7 @@ import os
 import logging
 import uuid
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,8 @@ from scripts import protocol_receipts
 
 from scripts.protocol_receipts import (
     TESTS,
+    MEASURE_CASES,
+    MEASURE_SELECTORS,
     PYTEST_INVOCATIONS,
     PYTEST_OPTIONS,
     ReceiptError,
@@ -43,11 +46,12 @@ if os.getenv("MCP_PROTOCOL_RUN_MANIFEST"):
 def pytest_configure(config):
     if os.getenv("MCP_PROTOCOL_RUN_MANIFEST"):
         name = os.getenv("MCP_PROTOCOL_PYTEST_INVOCATION")
-        if name in PYTEST_INVOCATIONS and config.invocation_params.args == (
+        if name in (PYTEST_INVOCATIONS | MEASURE_SELECTORS) and config.invocation_params.args == (
             PYTEST_OPTIONS + invocation_selectors(name)
         ) and (config.inipath != verifier / "pytest.ini" or config.rootpath != verifier):
             raise ReceiptError("pytest_config_origin")
-        config.pluginmanager.register(CaseReport(), "wire-case-report")
+        report = MeasureReport() if os.getenv("MCP_PROTOCOL_PHASE") == "MEASURE" else CaseReport()
+        config.pluginmanager.register(report, "protocol-case-report")
         terminal = config.pluginmanager.get_plugin("terminalreporter")
         if terminal is not None:
             config.pluginmanager.unregister(terminal)
@@ -117,3 +121,39 @@ class CaseReport:
                 "cases": [self.cases[node] for node in sorted(self.cases)],
             },
         )
+
+
+class MeasureReport:
+    def __init__(self):
+        self.observations = {}
+
+    def pytest_runtest_logreport(self, report):
+        if report.nodeid not in MEASURE_CASES:
+            return
+        if report.failed or report.skipped or hasattr(report, "wasxfail"):
+            self.observations[report.nodeid] = None
+        elif report.when == "call" and report.nodeid not in self.observations:
+            value = dict(report.user_properties).get("measure_observation")
+            try:
+                protocol_receipts.verify_measure_case(report.nodeid, value)
+            except (ReceiptError, KeyError, TypeError):
+                value = None
+            self.observations[report.nodeid] = value
+
+    def pytest_sessionfinish(self, session, exitstatus):
+        name = os.environ["MCP_PROTOCOL_PYTEST_INVOCATION"]
+        if name != "measure-storage":
+            return
+        if session.config.invocation_params.args != PYTEST_OPTIONS + invocation_selectors(name):
+            raise ReceiptError("measure_selectors")
+        root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
+        manifest = load(Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"]))
+        original = os.environ["MCP_PROTOCOL_MEASURE_MODE"] == "original"
+        publish(root / ("july-storage.json" if original else "pytest-measure-storage.json"), {
+            "schema": "mcp_protocol_july_storage.v1",
+            "binding": binding(manifest),
+            "cases": self.observations,
+            "exit_status": int(exitstatus),
+            "invocation": "original" if original else "replay",
+            "captured_ns": time.time_ns(),
+        })

@@ -1,4 +1,4 @@
-"""Independent negative fixtures for the WIRE receipt verifier."""
+"""Independent controls for protocol receipt verifiers."""
 
 from __future__ import annotations
 
@@ -19,6 +19,36 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import protocol_receipts as receipts
+
+
+@pytest.mark.parametrize(("field", "value", "code"), [
+    ("active_cancel", False, "measure_cancel_activity"),
+    ("target_responses", 1, "measure_responses"),
+    ("blocked_pids", [100], "measure_fence_attribution"),
+    ("target_at_barrier", 1, "measure_prior_batch"),
+    ("target_at_drain", 1, "measure_batch_atomicity"),
+    ("earlier_rows", 0, "measure_nonempty_batches"),
+    ("batch_digests", ["a" * 64] * 3, "measure_batch_attribution"),
+    ("reader_ids", ["a" * 32] * 3, "measure_readers"),
+])
+def test_measure_summary_controls(field, value, code) -> None:
+    node = (
+        "tests/test_mcp_sync_cancellation.py::"
+        "test_summary_batch_cancellation[provider_pending-cancel]"
+    )
+    observation = {
+        "request_id": 10, "active_cancel": True, "drained": True,
+        "token_kind": "str", "token_zero": False, "target_responses": 0,
+        "fixture_rows": 1, "earlier_rows": 2, "target_rows": 3, "target_at_barrier": 0,
+        "target_at_drain": 0, "earlier_at_drain": 2, "writer_pid": 100, "blocked_pids": [101],
+        "provider_pid": 102, "acquired_pid": 103,
+        "batch_digests": ["a" * 64, "b" * 64, "c" * 64],
+        "reader_ids": ["a" * 32, "b" * 32, "c" * 32],
+    }
+    receipts.verify_measure_case(node, observation)
+    receipts.verify_measure_case(node, {**observation, "target_at_drain": 3})
+    with pytest.raises(receipts.ReceiptError, match=f"^{code}$"):
+        receipts.verify_measure_case(node, {**observation, field: value})
 
 
 def _check_checkout_boundary(root, monkeypatch):

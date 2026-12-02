@@ -20,6 +20,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import time
 import tomllib
 import zipfile
 from dataclasses import dataclass, replace
@@ -79,6 +80,41 @@ TESTS = {
     },
 }
 SCENARIOS = {"packaged_stdio": PACKAGED, **{kind: tuple(cases) for kind, cases in TESTS.items()}}
+MEASURE_CASES = {
+    f"tests/test_mcp_sync_cancellation.py::test_{scope}_reindex_cancellation[{timing}-{arm}]":
+    (scope, timing, arm)
+    for scope, timings in {
+        "scoped": ("first_transaction", "committed_stage"),
+        "staged": ("first_transaction", "before_publish", "after_publish"),
+    }.items()
+    for timing in timings
+    for arm in ("cancel", "control")
+}
+MEASURE_CASES.update({
+    f"tests/test_mcp_sync_cancellation.py::test_summary_batch_cancellation[{timing}-{arm}]":
+    ("summary", timing, arm)
+    for timing in ("provider_pending", "provider_returned")
+    for arm in ("cancel", "control")
+})
+MEASURE_CASES["tests/test_mcp_sync_cancellation.py::test_july_cancel_session"] = (
+    "packaged", "reachability", "control",
+)
+MEASURE_SELECTORS = {
+    "measure-storage": ("tests/test_mcp_sync_cancellation.py",),
+    "measure-controls": ("tests/test_mcp_protocol_receipts.py", "tests/test_mcp_client_progress_collector.py"),
+    "measure-docs": (
+        "tests/docs/test_mcp_measure_note.py",
+        "tests/docs/test_mcpeval_surface_matrix.py",
+        "tests/docs/test_mcpeval_evidence_contract.py",
+    ),
+}
+ACCEPTED_WIRE_SHA256 = "88f86014ee78a7df5439f7780a2a4482429d1fbce0f793b5cc84856b64540fa2"
+MEASURE_FILES = {
+    "plans/phase-plan-v14-MEASURE.md",
+    "scripts/collect_mcp_client_progress.py",
+    "scripts/validate_mcp_measure_note.py",
+    *(file for selectors in MEASURE_SELECTORS.values() for file in selectors),
+}
 VERIFIER_FILES = frozenset(
     {
         "scripts/check_mcp_protocol_phase.sh",
@@ -135,6 +171,8 @@ PYTEST_OPTIONS = (
 
 
 def invocation_selectors(name: str) -> tuple[str, ...]:
+    if name in MEASURE_SELECTORS:
+        return MEASURE_SELECTORS[name]
     return tuple(
         dict.fromkeys(
             node.split("::", 1)[0]
@@ -218,14 +256,15 @@ def is_digest(value: Any, length: int = 64) -> bool:
     return type(value) is str and re.fullmatch(rf"[0-9a-f]{{{length}}}", value) is not None
 
 
-def verify_checkout(root: Path, revision: str) -> None:
+def verify_checkout(root: Path, revision: str, phase: str = PHASE) -> None:
     require(git_revision(root) == revision, "verifier_revision")
     for relative in ("pytest.py", "pytest", "scripts/__init__.py", "sitecustomize.py"):
         path = root / relative
         require(not path.exists() and not path.is_symlink(), "verifier_import_shadow")
     conftest_dirs = {root}
     tests = root / "tests"
-    for invocation in PYTEST_INVOCATIONS:
+    invocations = PYTEST_INVOCATIONS if phase == PHASE else MEASURE_SELECTORS
+    for invocation in invocations:
         for selector in invocation_selectors(invocation):
             directory = (root / selector.split("::", 1)[0]).parent
             while directory != tests:
@@ -234,6 +273,11 @@ def verify_checkout(root: Path, revision: str) -> None:
     for directory in conftest_dirs:
         path = directory / "conftest.py"
         require(not path.exists() and not path.is_symlink(), "verifier_conftest")
+    files = VERIFIER_FILES if phase == PHASE else VERIFIER_FILES | MEASURE_FILES
+    if phase == "MEASURE":
+        # The note is generated from originals after collection. The dedicated
+        # verifier compares it byte-for-byte with their normalized projection.
+        files = files - {"docs/status/MCP_COMPATIBILITY_EVALUATION.md"}
     status = subprocess.check_output(
         [
             "git",
@@ -246,13 +290,13 @@ def verify_checkout(root: Path, revision: str) -> None:
             "mcp_server",
             "pyproject.toml",
             "uv.lock",
-            *sorted(VERIFIER_FILES),
+            *sorted(files),
         ],
         cwd=root,
         stderr=subprocess.DEVNULL,
     )
     require(not status, "verifier_checkout")
-    for filename in sorted(VERIFIER_FILES):
+    for filename in sorted(files):
         path = root / filename
         source = subprocess.run(
             ["git", "cat-file", "blob", f"{revision}:{filename}"],
@@ -305,6 +349,7 @@ def verify_source(source: Path, manifest: dict[str, Any]) -> None:
 
 
 DIAGNOSTIC_MARKERS = (
+    b"MEASURE_RAW_SENTINEL",
     b"WIRE_PYTEST_",
     b"WIRE_RAW_",
     b"WIRE_PRIVATE_DIAGNOSTIC_SENTINEL",
@@ -377,7 +422,28 @@ def verify_environments(
     require(checked.returncode == 0, "verifier_locked_environment")
 
 
-def preflight(manifest_path: Path, root: Path) -> dict[str, Any]:
+def verify_measure_resources() -> None:
+    """Check the Linux process-tree limits, including inherited limits."""
+    unified = Path("/proc/self/cgroup").read_text().splitlines()
+    path = next((entry[3:] for entry in unified if entry.startswith("0::/")), None)
+    require(path is not None, "measure_cgroup")
+    mount = Path("/sys/fs/cgroup")
+    group = mount / path.lstrip("/")
+    memory_limits = []
+    cpu_limits = []
+    while group != mount:
+        memory = (group / "memory.max").read_text().strip()
+        quota, period = (group / "cpu.max").read_text().split()
+        if memory != "max":
+            memory_limits.append(int(memory))
+        if quota != "max":
+            cpu_limits.append(int(quota) / int(period))
+        group = group.parent
+    require(memory_limits and 0 < min(memory_limits) <= 4 * 1024**3, "measure_memory_limit")
+    require(cpu_limits and 0 < min(cpu_limits) <= 2, "measure_cpu_limit")
+
+
+def preflight(manifest_path: Path, root: Path, phase: str = PHASE) -> dict[str, Any]:
     private(root, directory=True)
     require(manifest_path.parent == root, "manifest_location")
     manifest = load(manifest_path)
@@ -402,10 +468,10 @@ def preflight(manifest_path: Path, root: Path) -> dict[str, Any]:
             "caps",
             "scenarios",
             "verifier_python",
-        },
+        } | ({"measure"} if phase == "MEASURE" else set()),
     )
     require(
-        manifest["schema"] == "mcp_protocol_run.v1" and manifest["phase"] == PHASE,
+        manifest["schema"] == "mcp_protocol_run.v1" and manifest["phase"] == phase,
         "manifest_schema",
     )
     require(is_digest(manifest["nonce"], 32), "manifest_nonce")
@@ -420,12 +486,15 @@ def preflight(manifest_path: Path, root: Path) -> dict[str, Any]:
     source = Path(manifest["source_checkout"])
     require(source.is_absolute() and source.resolve() == source, "source_path")
     verify_external_root(root, source, verifier)
-    verify_checkout(verifier, manifest["verifier_revision"])
+    verify_checkout(verifier, manifest["verifier_revision"], phase)
     verify_source(source, manifest)
     require(manifest["platform"] == [platform.system(), platform.machine()], "platform")
     require(manifest["caps"] == CAPS, "manifest_caps")
     require(
-        manifest["scenarios"] == {kind: list(ids) for kind, ids in SCENARIOS.items()},
+        manifest["scenarios"] == (
+            {kind: list(ids) for kind, ids in SCENARIOS.items()} if phase == PHASE
+            else {"measure_storage": list(MEASURE_CASES)}
+        ),
         "manifest_scenarios",
     )
     for name, value in {
@@ -479,6 +548,30 @@ def preflight(manifest_path: Path, root: Path) -> dict[str, Any]:
     )
     require(record["dependencies"] == verify_install_files(install, record), "install_dependencies")
     verify_environments(source, verifier, install, record)
+    if phase == "MEASURE":
+        verify_measure_resources()
+        inputs = manifest["measure"]
+        keys(inputs, {"accepted_wire", "client", "reference", "operation", "authority"})
+        require(inputs["client"] == "Claude Code", "measure_client")
+        require(inputs["reference"] == "Consiliency/Code-Index-MCP", "measure_reference")
+        require(inputs["operation"] == "whole_repository_reindex", "measure_operation")
+        require(inputs["authority"] == {"client_usd": 0, "indexer_usd": 0, "native_invocation": False},
+                "measure_authority")
+        accepted = private(Path(inputs["accepted_wire"]))
+        require(digest(accepted) == ACCEPTED_WIRE_SHA256, "measure_wire_digest")
+        wire = load(accepted)
+        require(wire["schema"] == "mcp_protocol_wire.v1", "wire_schema")
+        for field in ("source_revision", "lock_sha256", "wheel_sha256"):
+            require(wire["binding"][field] == manifest[field], "measure_wire_binding")
+        for entry in ("mcp_server", "pyproject.toml", "uv.lock"):
+            object_ids = [
+                subprocess.check_output(
+                    ["git", "rev-parse", f"HEAD:{entry}"], cwd=checkout,
+                    stderr=subprocess.DEVNULL, timeout=10,
+                )
+                for checkout in (source, verifier)
+            ]
+            require(object_ids[0] == object_ids[1], "measure_runtime_drift")
     return manifest
 
 
@@ -550,6 +643,164 @@ def binding(manifest: dict[str, Any]) -> dict[str, Any]:
             "platform",
         )
     }
+
+
+def verify_measure_case(node: str, observation: Any) -> None:
+    scope, timing, arm = MEASURE_CASES[node]
+    if scope == "packaged":
+        require(observation == {
+            "kind": "retained_entrypoint", "protocol": JULY,
+            "summary_reachability": "provider_unavailable", "exit_status": 0,
+        } and type(observation["exit_status"]) is int, "measure_packaged_result")
+        return
+    wire_keys = {"request_id", "active_cancel", "drained", "token_kind", "token_zero",
+                 "target_responses"}
+    if scope == "summary":
+        keys(observation, {
+            "fixture_rows", "earlier_rows", "target_rows", "target_at_barrier",
+            "target_at_drain", "earlier_at_drain", "writer_pid", "blocked_pids",
+            "provider_pid", "acquired_pid", "batch_digests", "reader_ids",
+        } | wire_keys)
+    else:
+        keys(observation, {
+            "baseline", "barrier", "drain", "writer_pid", "blocked_pid", "acquired_pid",
+            "file_commits", "publications",
+        } | wire_keys)
+    require(type(observation["request_id"]) is int and observation["request_id"] == 10
+            and observation["active_cancel"] is (arm == "cancel")
+            and observation["drained"] is True, "measure_cancel_activity")
+    require(observation["token_kind"] == ("int" if scope == "staged" else "str")
+            and observation["token_zero"] is (scope == "staged"), "measure_token")
+    require(type(observation["target_responses"]) is int
+            and observation["target_responses"] == int(arm == "control"), "measure_responses")
+    pids = [observation["writer_pid"], observation["acquired_pid"]]
+    if scope == "summary":
+        digests = observation["batch_digests"]
+        require(type(digests) is list and len(digests) == 3
+                and all(is_digest(item) for item in digests)
+                and len(set(digests)) == len(digests), "measure_batch_attribution")
+        readers = observation["reader_ids"]
+        require(type(readers) is list and len(readers) == 3
+                and all(is_digest(item, 32) for item in readers)
+                and len(set(readers)) == len(readers), "measure_readers")
+        blocked = observation["blocked_pids"]
+        require(type(blocked) is list and 1 <= len(blocked) <= 2, "measure_fence_count")
+        pids.extend([observation["provider_pid"], *blocked])
+    else:
+        pids.append(observation["blocked_pid"])
+    require(all(type(pid) is int and pid > 0 for pid in pids)
+            and len(set(pids)) == len(pids), "measure_fence_attribution")
+    if scope == "summary":
+        counts = ("fixture_rows", "earlier_rows", "target_rows", "target_at_barrier",
+                  "target_at_drain", "earlier_at_drain")
+        require(all(type(observation[key]) is int and 0 <= observation[key] <= 10
+                    for key in counts), "measure_batch_counts")
+        require(observation["fixture_rows"] == 1 and observation["earlier_rows"] >= 2
+                and observation["target_rows"] >= 2, "measure_nonempty_batches")
+        require(observation["earlier_at_drain"] == observation["earlier_rows"]
+                and observation["target_at_barrier"] == 0, "measure_prior_batch")
+        require(observation["target_at_drain"] in (0, observation["target_rows"])
+                and (arm != "control" or observation["target_at_drain"] == observation["target_rows"]),
+                "measure_batch_atomicity")
+        return
+    before, during, after = (observation[key] for key in ("baseline", "barrier", "drain"))
+    for sample in (before, during, after):
+        keys(sample, {"generation", "registration", "readiness", "reader",
+                      "selected", "stage", "stage_generation", "promoted"})
+        require(is_digest(sample["generation"], 32) and is_digest(sample["registration"], 32),
+                "measure_generation_identity")
+        require(is_digest(sample["reader"], 32), "measure_readers")
+        require(type(sample["promoted"]) is bool and sample["readiness"] in {
+            "ready", "stale_commit", "index_publication_pending",
+        }, "measure_readiness")
+        for table in (sample["selected"], sample["stage"]):
+            if table is None:
+                continue
+            keys(table, {"count", "digest"})
+            require(type(table["count"]) is int and 0 <= table["count"] <= 3
+                    and is_digest(table["digest"]), "measure_marker")
+    require(len({sample["registration"] for sample in (before, during, after)}) == 1,
+            "measure_registration_changed")
+    require(len({sample["reader"] for sample in (before, during, after)}) == 3, "measure_readers")
+    require(before["stage"] is None and before["stage_generation"] is None
+            and not before["promoted"] and before["selected"]["count"] == 0,
+            "measure_baseline")
+    expected = {"first_transaction": 0, "committed_stage": 1, "before_publish": 3, "after_publish": 3}
+    require(during["stage"] is not None and during["stage"]["count"] == expected[timing],
+            "measure_staged_count")
+    require(after["promoted"] and after["stage"] == after["selected"]
+            and after["selected"]["count"] == 3, "measure_drain_selection")
+    if timing == "after_publish":
+        require(during["promoted"] and during["generation"] == after["generation"]
+                and during["stage"] == during["selected"] == after["selected"], "measure_post_publish")
+    else:
+        require(not during["promoted"] and during["generation"] == before["generation"]
+                and during["selected"] == before["selected"], "measure_pre_publish")
+    require(before["generation"] != after["generation"]
+            and during["stage_generation"] == after["stage_generation"] == after["generation"]
+            and observation["publications"] == [after["generation"]], "measure_publication")
+    require(type(observation["file_commits"]) is int and observation["file_commits"] == 3,
+            "measure_file_commits")
+
+
+def read_measure_storage(root: Path, manifest: dict[str, Any], *, replay: bool = False) -> dict:
+    value = load(root / ("pytest-measure-storage.json" if replay else "july-storage.json"))
+    keys(value, {"schema", "binding", "cases", "exit_status", "invocation", "captured_ns"})
+    require(value["schema"] == "mcp_protocol_july_storage.v1", "measure_storage_schema")
+    require(value["binding"] == binding(manifest), "measure_storage_binding")
+    require(value["invocation"] == ("replay" if replay else "original"), "measure_storage_invocation")
+    require(type(value["exit_status"]) is int and value["exit_status"] == 0, "measure_pytest_exit")
+    require(type(value["captured_ns"]) is int and value["captured_ns"] > 0, "measure_storage_time")
+    started = private(root / ("driver.started" if replay else "storage.started"))
+    require(started.stat().st_mtime_ns <= value["captured_ns"] <= time.time_ns(), "measure_storage_time")
+    keys(value["cases"], set(MEASURE_CASES), "measure_case_inventory")
+    for node, observation in value["cases"].items():
+        verify_measure_case(node, observation)
+    for scope, timing, arm in MEASURE_CASES.values():
+        if scope == "packaged" or arm != "cancel":
+            continue
+        name = "summary_batch" if scope == "summary" else scope + "_reindex"
+        template = f"tests/test_mcp_sync_cancellation.py::test_{name}_cancellation[{timing}-{{}}]"
+        cancel = value["cases"][template.format("cancel")]
+        control = value["cases"][template.format("control")]
+        if scope == "summary":
+            require(all(cancel[key] == control[key]
+                        for key in ("fixture_rows", "earlier_rows", "target_rows", "batch_digests")),
+                    "measure_control_batch")
+        else:
+            require(all(cancel[key]["stage"] == control[key]["stage"] for key in ("barrier", "drain")),
+                    "measure_control_stage")
+    return value
+
+
+def read_client_original(root: Path, manifest: dict[str, Any]) -> dict:
+    value = load(root / "client-progress.json")
+    keys(value, {
+        "schema", "binding", "storage_sha256", "collected_ns", "client", "version",
+        "reference", "operation", "evidence_kind", "authority", "disposition",
+        "observed_spend_usd", "reason", "owner", "next_condition",
+    })
+    require(value["schema"] == "mcp_protocol_client_progress.v1"
+            and value["binding"] == binding(manifest), "measure_client_binding")
+    storage = read_measure_storage(root, manifest)
+    require(value["storage_sha256"] == digest(root / "july-storage.json")
+            and type(value["collected_ns"]) is int
+            and value["collected_ns"] > storage["captured_ns"], "measure_client_storage_link")
+    require(all(value[key] == manifest["measure"][key]
+                for key in ("client", "reference", "operation", "authority")), "measure_client_identity")
+    require(value["evidence_kind"] == "local_version_probe" and value["disposition"] == "open",
+            "measure_client_unobserved")
+    version = value["version"]
+    require(version is None or (type(version) is str and re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,4}){2}", version)),
+            "measure_client_version")
+    require(value["reason"] == ("native_invocation_not_authorized" if version else "client_version_unavailable")
+            and value["owner"] == "MEASURE implementation lead"
+            and value["next_condition"] == "authorized_fixture_july_call_with_native_observers",
+            "measure_client_open_details")
+    keys(value["observed_spend_usd"], {"client", "indexer"})
+    require(all(type(amount) is int and amount == 0 for amount in value["observed_spend_usd"].values()),
+            "measure_client_spend")
+    return value
 
 
 def projection_digest(value: Any) -> str:
@@ -1595,13 +1846,21 @@ def clean_pytest_scratch(root: Path, scratch: Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("preflight", "verify", "audit", "clean-pytest"))
-    parser.add_argument("--phase", choices=(PHASE,), required=True)
+    parser.add_argument("command", choices=(
+        "preflight", "verify", "audit", "clean-pytest", "check-storage-original",
+        "check-client-original", "require-observation", "decision",
+    ))
+    parser.add_argument("observation", nargs="?", choices=("client-progress.json",))
+    parser.add_argument("--phase", choices=(PHASE, "MEASURE"), required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--scratch", type=Path)
     args = parser.parse_args()
     try:
+        require((args.observation is not None) == (args.command == "require-observation"),
+                "observation_selector")
+        if args.phase == PHASE:
+            require(args.command in {"preflight", "verify", "audit", "clean-pytest"}, "phase_command")
         if args.command == "clean-pytest":
             clean_pytest_scratch(args.root, args.scratch)
         elif args.command == "audit":
@@ -1618,17 +1877,36 @@ def main() -> int:
                 ),
             )
         else:
-            manifest = preflight(args.manifest, args.root)
-            if args.command == "verify":
+            manifest = preflight(args.manifest, args.root, args.phase)
+            if args.command == "check-storage-original":
+                read_measure_storage(args.root, manifest)
+            elif args.command == "check-client-original":
+                read_client_original(args.root, manifest)
+            elif args.command == "decision":
+                print(read_client_original(args.root, manifest)["disposition"])
+                return 0
+            elif args.command == "require-observation":
+                require(read_client_original(args.root, manifest)["disposition"] != "open",
+                        "measure_client_open")
+            elif args.command == "verify" and args.phase == "MEASURE":
+                replay = read_measure_storage(args.root, manifest, replay=True)
+                original = read_measure_storage(args.root, manifest)
+                require(replay["captured_ns"] > original["captured_ns"], "measure_replay_time")
+                for node, result in original["cases"].items():
+                    if MEASURE_CASES[node][0] == "summary":
+                        require(result["target_at_drain"] == replay["cases"][node]["target_at_drain"],
+                                "measure_replay_summary")
+                require(read_client_original(args.root, manifest)["disposition"] != "open", "measure_client_open")
+            elif args.command == "verify":
                 verify_wire(args.root, manifest)
                 verify_pytest(args.root, manifest)
     except ReceiptError as exc:
-        print(f"WIRE receipt rejected ({exc})", file=sys.stderr)
+        print(f"{args.phase} receipt rejected ({exc})", file=sys.stderr)
         return 1
     except Exception:
-        print("WIRE receipt rejected (unreadable_or_malformed)", file=sys.stderr)
+        print(f"{args.phase} receipt rejected (unreadable_or_malformed)", file=sys.stderr)
         return 1
-    print(f"WIRE {args.command} passed")
+    print(f"{args.phase} {args.command} passed")
     return 0
 
 
