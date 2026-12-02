@@ -696,6 +696,9 @@ async def test_july_cancel_session(repository, tmp_path, record_property):
     repo, _, registry, repo_id, _, _ = repository
     packaged = tmp_path / "packaged"
     packaged.mkdir(mode=0o700)
+    sink = packaged / "mcp_server.log"
+    # Match the retained WIRE entrypoint probe's startup diagnostic sink.
+    sink.symlink_to(os.devnull)
     env = environment(packaged)
     env.update(
         {
@@ -748,6 +751,8 @@ async def test_july_cancel_session(repository, tmp_path, record_property):
         if child.returncode is None:
             child.kill()
             await child.wait()
+        assert sink.is_symlink() and sink.readlink() == Path(os.devnull)
+        sink.unlink()
     record_property(
         "measure_observation",
         {
