@@ -1,0 +1,166 @@
+name: WIRE packaged qualification
+on:
+  push:
+    branches: ['t3/wire-qualification-*']
+permissions:
+  contents: read
+concurrency:
+  group: code-index-mcp-wire-qualification
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ed0e021a7fad988c3ced00ece5adbd618526b360
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.14'
+      - name: Qualify under resource caps
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "$PWD" > "$RUNNER_TEMP/wire-source"
+          cat > "$RUNNER_TEMP/wire.sh" <<'BASH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          umask 077
+          cd "$(cat "$RUNNER_TEMP/wire-source")"
+          export PATH="$(dirname "$WIRE_BASE_PYTHON"):$HOME/.local/bin:/usr/bin:/bin"
+          export UV_CONCURRENT_BUILDS=2 UV_CONCURRENT_DOWNLOADS=2 UV_CONCURRENT_INSTALLS=2
+          export CARGO_BUILD_JOBS=2 MAKEFLAGS=-j2
+          export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 RAYON_NUM_THREADS=2
+          export MCP_MAX_PLUGIN_WORKERS=2 MCP_MAX_MEMORY_MB=512 PYTHON_DOTENV_DISABLED=1
+          export MCP_SKIP_PLUGIN_PREINDEX=true
+          export MCP_PROTOCOL_INSTALL_ROOT="$RUNNER_TEMP/wire-private/install"
+          export TREE_SITTER_LANGUAGE_PACK_CACHE_DIR="$RUNNER_TEMP/wire-private/grammars"
+          mkdir -m 700 "$RUNNER_TEMP/wire-private"
+          cd "$GITHUB_WORKSPACE"
+          {
+              printf 'WIRE owner=%s host=%s revision=%s job=%s pid=%s\n' "$(id -un)" "$(hostname)" "$(git rev-parse HEAD)" "$GITHUB_RUN_ID" "$$"
+              free -h
+              cat /proc/loadavg /proc/pressure/memory
+              nproc
+              cg="$(cut -d: -f3 /proc/self/cgroup)"
+              cat "/sys/fs/cgroup$cg/memory.max" "/sys/fs/cgroup$cg/memory.current" "/sys/fs/cgroup$cg/cpu.max"
+              awk '/MemAvailable:/{exit !($2 >= 6291456)}' /proc/meminfo
+          } > "$RUNNER_TEMP/wire-private/admission.log"
+          "$WIRE_BASE_PYTHON" -m pip install uv > "$RUNNER_TEMP/wire-private/setup.log" 2>&1
+          uv sync --locked --extra dev --python "$WIRE_BASE_PYTHON" >> "$RUNNER_TEMP/wire-private/setup.log" 2>&1
+          export MCP_PROTOCOL_VERIFIER_PYTHON="$PWD/.venv/bin/python"
+          "$PWD/.venv/bin/mcp-index" grammars prefetch --language python --cache-dir "$TREE_SITTER_LANGUAGE_PACK_CACHE_DIR" >> "$RUNNER_TEMP/wire-private/setup.log" 2>&1
+          printf '%s\n' 'WIRE setup passed'
+          set +e
+          timeout --signal=TERM --kill-after=30s 20m "$MCP_PROTOCOL_VERIFIER_PYTHON" scripts/release_smoke.py --protocol-provision --source-checkout "$PWD" --source-revision "$(git rev-parse HEAD)" --install-root "$MCP_PROTOCOL_INSTALL_ROOT" > "$RUNNER_TEMP/wire-private/provision.log" 2>&1
+          provision_status=$?
+          set -e
+          printf 'WIRE provision exit=%s\n' "$provision_status"
+          if [[ $provision_status != 0 ]]; then
+              grep -E '^WIRE failed \([a-z_]+\)$' "$RUNNER_TEMP/wire-private/provision.log" || true
+              exit "$provision_status"
+          fi
+          export MCP_PROTOCOL_WHEEL="$(find "$MCP_PROTOCOL_INSTALL_ROOT/wheel" -name '*.whl' -type f -print)"
+          export MCP_PROTOCOL_WHEEL_SHA256="$(sha256sum "$MCP_PROTOCOL_WHEEL" | cut -d' ' -f1)"
+          export MCP_WIRE_SOURCE_REVISION="$(git rev-parse HEAD)"
+          export MCP_WIRE_LOCK_SHA256="$(sha256sum uv.lock | cut -d' ' -f1)"
+          manifest() {
+              export MCP_PROTOCOL_EVIDENCE_ROOT="$RUNNER_TEMP/wire-private/$1"
+              export MCP_PROTOCOL_RUN_MANIFEST="$MCP_PROTOCOL_EVIDENCE_ROOT/run.json"
+              mkdir -m 700 "$MCP_PROTOCOL_EVIDENCE_ROOT"
+              "$MCP_PROTOCOL_VERIFIER_PYTHON" - <<'PY'
+          import hashlib, json, os, secrets
+          from pathlib import Path
+          caps = {"workers": 2, "memory_bytes": 536870912}
+          scenarios = {
+              "packaged_stdio": "july_discover july_symbol july_lexical_hit july_ready_miss july_sibling_refusal july_offer_retry july_first_call november_fresh july_catalog_transitions july_sync_mutations july_stream_discipline".split(),
+              "development_wire": "discover_missing_caps discover_missing_version modern_call_missing_metadata legacy_unknown_offer malformed_recovery middleware_startup_guard legacy_2024-11-05 legacy_2025-03-26 legacy_2025-06-18 legacy_2025-11-25 development_child_identity".split(),
+              "synthetic_peer": "fallback_legacy_reply fallback_timeout retry_version_error".split(),
+              "checker_control": ["receipt_controls"],
+              "documentation": ["dated_wire_claims"],
+          }
+          digest = lambda data: hashlib.sha256(data).hexdigest()
+          data = {
+              "schema": "mcp_protocol_run.v1", "phase": "WIRE", "nonce": secrets.token_hex(16),
+              "owner": os.getuid(), "authority": "disposable_local_fixture",
+              "verifier_revision": os.environ["MCP_WIRE_SOURCE_REVISION"],
+              "source_revision": os.environ["MCP_WIRE_SOURCE_REVISION"],
+              "lock_sha256": os.environ["MCP_WIRE_LOCK_SHA256"],
+              "fixture_sha256": digest(b'def release_smoke_token():\n    return "installed lexical fixture"\n'),
+              "config_sha256": digest(json.dumps(caps, sort_keys=True).encode()),
+              "wheel": os.environ["MCP_PROTOCOL_WHEEL"], "wheel_sha256": os.environ["MCP_PROTOCOL_WHEEL_SHA256"],
+              "install_root": os.environ["MCP_PROTOCOL_INSTALL_ROOT"],
+              "verifier_python": os.environ["MCP_PROTOCOL_VERIFIER_PYTHON"],
+              "caps": caps, "scenarios": scenarios,
+          }
+          with Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"]).open("x") as stream:
+              json.dump(data, stream)
+          PY
+          }
+          manifest producer
+          set +e
+          timeout --signal=TERM --kill-after=15s 5m "$MCP_PROTOCOL_VERIFIER_PYTHON" scripts/release_smoke.py --wheel --wheel-path "$MCP_PROTOCOL_WHEEL" --wheel-sha256 "$MCP_PROTOCOL_WHEEL_SHA256" --install-root "$MCP_PROTOCOL_INSTALL_ROOT" --protocol-only --wire-receipt "$MCP_PROTOCOL_EVIDENCE_ROOT/wire.json" > "$RUNNER_TEMP/wire-private/producer.log" 2>&1
+          producer_status=$?
+          printf 'WIRE producer exit=%s\n' "$producer_status"
+          grep -E '^WIRE (packaged replay passed|failed \([a-z_]+\))$' "$RUNNER_TEMP/wire-private/producer.log" || true
+          set -e
+          manifest integrated
+          set +e
+          bash scripts/check_mcp_protocol_phase.sh WIRE > "$RUNNER_TEMP/wire-private/suite.log" 2>&1
+          suite_status=$?
+          set -e
+          printf 'WIRE suite exit=%s\n' "$suite_status"
+          grep -E '^WIRE ([a-z_]+ (passed|failed)|receipt rejected \([a-z_]+\))$' "$RUNNER_TEMP/wire-private/suite.log" || true
+          printf '%s\n' "$producer_status $suite_status" > "$RUNNER_TEMP/wire-private/completion"
+          test "$producer_status" = 0 && test "$suite_status" = 0
+          BASH
+          chmod 700 "$RUNNER_TEMP/wire.sh"
+          sudo systemd-run --scope --quiet -p CPUQuota=200% -p MemoryMax=4G -p MemorySwapMax=0 \
+              runuser -u "$(id -un)" -- env WIRE_BASE_PYTHON="$(command -v python)" \
+              RUNNER_TEMP="$RUNNER_TEMP" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+              bash "$RUNNER_TEMP/wire.sh"
+      - name: Encrypt retained qualification artifacts
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -d "$RUNNER_TEMP/wire-private"
+          cat > "$RUNNER_TEMP/wire-recipient.pem" <<'PEM'
+          -----BEGIN CERTIFICATE-----
+          MIIECzCCAnOgAwIBAgIUfwLpqj7ARDNWMuEGtDlD0wKwAscwDQYJKoZIhvcNAQEL
+          BQAwFTETMBEGA1UEAwwKV0lSRS1wcm9vZjAeFw0yNjEyMDIxNzAzMTNaFw0yNjEy
+          MDkxNzAzMTNaMBUxEzARBgNVBAMMCldJUkUtcHJvb2YwggGiMA0GCSqGSIb3DQEB
+          AQUAA4IBjwAwggGKAoIBgQDIgU6wvAHVN4B1sWr9bCpszHFPdBtpkhgpwmdoI/lQ
+          WeN+as69qk8RMOfVqs7yRi1DqhkPWI5G3y23oI/Qye6bZNHpW6Y2RrG+uthbzz7q
+          vPgZgYHFzxScCj1nTLNnTbujfo8mU1LeSIQUnUcWC3JQsH2pjyZX20F/2Bra87gE
+          1kSDJNKsBxHW+wLeq0qxyXzXfA+dw5A4slXpgEfE8h2P7xHjsSKmC1wOZHJr8lQ+
+          oNJmbo+yNjYdm3zKByGTT4wf48QF+qNyhww9q83L8ubiDu7bcd4epIB5qTjsWZJ2
+          ppF2lgI95znb8puCTM33/Qw3yV9XiDsuDjMc/KNyzRfIC9Ulq5Tphd01ls3UWni/
+          78sNczByvAq13EVZwKgKYgARyomkRKSTGYbZ8x2clvV40v0g+8CZEKMjo275X/UD
+          ziDo6OxB6suRoKZkMtpYHXGDIvduEkW3zi6adHgPY40GGCvdXj8gyq8Kov61oMfV
+          aB+ZrDZ3lptQZJHp9tzSeRMCAwEAAaNTMFEwHQYDVR0OBBYEFOk1TWZexpBXF5kB
+          cQpZ4NjVFnZGMB8GA1UdIwQYMBaAFOk1TWZexpBXF5kBcQpZ4NjVFnZGMA8GA1Ud
+          EwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGBAAAJXPJQo+YtfSikcegVY5qk
+          rLPathQWaShso4JevqmjjV/JCi6KNvpEAN6uN5ATsIP161jy3CE9qj+22YgsAx0D
+          XnEOhw8ruZsKOR0+kECSuPJrRbibqZlFvrAzuZZRdQM14eVA1fvTE3BI28q8vIDV
+          hGJMwm/xRk2/34E0ctWOnIAUU4bmRTvhKCDeIvFZkSRRv5Tg21uRKH605cuEv2T3
+          qNuC1t9YYX8LI/eGvzS1LCQgY5GH/eJjY025A5khsYuFP5t5hHPhZRL0HYq2LtKI
+          ZNucpzkkA3sQBPKuVujCG5oC0cuEeVADJWfP8bbwQvw7xr+wpBkg4KzJ6nXOVBqn
+          1SmxvFWnPP24WoCS83hXQaNge6NY+uDIXA2rR6AgQAsNJ6o7phWKS1sF5w1AJie+
+          mlxQlfd1ofxQ+zW0FH8FLWWvMEFmSdtQlXxoXBAdkTLrO6beNuJE7cAL3VUrHNX9
+          DQxVdMsQJrPHr11CQTj+j+qldGIgnA4T3c8JM7NFRQ==
+          -----END CERTIFICATE-----
+          PEM
+          tar -C "$RUNNER_TEMP" -czf - wire-private | openssl cms -encrypt -binary -stream -aes-256-cbc -outform DER -out "$RUNNER_TEMP/wire-proof.cms" "$RUNNER_TEMP/wire-recipient.pem"
+      - name: Upload encrypted qualification evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: wire-encrypted-evidence
+          path: ${{ runner.temp }}/wire-proof.cms
+          retention-days: 7
+          compression-level: 0
