@@ -15,6 +15,7 @@ from scripts.validate_mcp_measure_note import END, START, validate
         "open; owner: lead; selected: 1; staged: 0",
         "open; owner: lead; selected: 0; staged: 1; other claim",
     ],
+    ids=("adopt", "decline", "missing_owner", "swapped_markers", "extra_claim"),
 )
 def test_measure_note_rejects_edited_claims(edited: str) -> None:
     expected = f"{START}\nopen; owner: lead; selected: 0; staged: 1\n{END}"

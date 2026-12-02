@@ -68,8 +68,7 @@ if [[ $phase == MEASURE ]]; then
         "${receipt[@]}" check-storage-original "${receipt_args[@]}"
         exit
     fi
-    [[ -f "$root/storage.started" && ! -L "$root/storage.started" ]]
-    (set -o noclobber; : > "$root/driver.started")
+    "${receipt[@]}" start-measure "${receipt_args[@]}"
     export MCP_PROTOCOL_MEASURE_MODE=replay
     status=0
     run_pytest measure-storage "$storage" || status=1

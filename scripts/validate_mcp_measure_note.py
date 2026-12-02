@@ -41,10 +41,27 @@ def render(root: Path, manifest: dict) -> str:
                 f'Drain selected the published generation with {drain["selected"]["count"]} markers'
             )
         rows.append(f"| {scope} | {timing.replace('_', ' ')} | {effect} |")
-    reason = {
-        "native_invocation_not_authorized": "Native invocation authority is absent.",
-        "client_version_unavailable": "The installed client version could not be verified.",
-    }[client["reason"]]
+    if client["schema"] == "mcp_protocol_client_progress.v1":
+        reason = {
+            "native_invocation_not_authorized": "Native invocation authority is absent.",
+            "client_version_unavailable": "The offline verifier did not establish an installed client version.",
+        }[client["reason"]]
+        client_details = [
+            f"{reason} Native July negotiation, token, timeout, status and full-operation duration "
+            "remain unobserved. Observed client and indexer spend was $0.",
+            f'Owner: {client["owner"]}. Next condition: complete a fixture-only July status call '
+            "with independent native status and deadline observations before full reindex.",
+        ]
+    else:
+        client_details = [
+            "The native launcher uses the allowlisted fixture projection for client-facing frames.",
+            f'Recorded reason: {client["reason"].replace("_", " ")}.',
+        ]
+        if client["next_condition"] is not None:
+            client_details.append(
+                f'Owner: {client["owner"]}. Next condition: '
+                f'{client["next_condition"].replace("_", " ")}.'
+            )
     return "\n".join(
         [
             START,
@@ -61,19 +78,19 @@ def render(root: Path, manifest: dict) -> str:
             "provider-unavailable result for summaries. The cancellation rows come from instrumented "
             "production writer paths in disposable stores with matched uncancelled runs. The scoped "
             "fixture used a ready registration with older selected file rows. The summary fixture "
-            "supplied a deterministic provider. An independent process checked the real writer lock "
-            "during the reindexes and summary fences and acquired it after release.",
+            "supplied a deterministic provider. One process probed the held writer lock and a "
+            "separate process acquired it after release. Counts describe the three changed markers. "
+            "Fresh reads confirmed the baseline markers while the previous generation was selected.",
             "",
-            "The cancelled requests produced zero correlated responses through drain and a later "
-            "successful call. Synchronous token suppression remains unexercised because "
+            "The cancelled requests produced zero related notifications or responses through "
+            "transport EOF. Each unrelated request received exactly one response, including the "
+            "successful calls after writer settlement. Synchronous token suppression remains "
+            "unexercised because "
             "these writers emitted no progress notifications.",
             "",
             f'Client pair: {client["client"]} {client["version"] or "(version unavailable)"} and the '
             f'whole-repository reindex of {client["reference"]}. Disposition: **{client["disposition"]}**.',
-            f"{reason} Native July negotiation, token, timeout, status and full-operation duration "
-            "remain unobserved. Observed client and indexer spend was $0.",
-            f'Owner: {client["owner"]}. Next condition: authorize a fixture-only July status call '
-            "and establish independent native status and deadline observations before full reindex.",
+            *client_details,
             END,
         ]
     )

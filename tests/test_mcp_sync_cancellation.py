@@ -30,7 +30,12 @@ from mcp_server.storage.git_index_manager import GitAwareIndexManager
 from mcp_server.storage.repository_registry import RepositoryRegistry
 from mcp_server.storage.store_registry import StoreRegistry
 from scripts.installed_runtime_smoke import _ProtocolConnection, environment
-from scripts.protocol_receipts import projection_digest
+from scripts.protocol_receipts import (
+    MEASURE_INJECTIONS,
+    ReceiptError,
+    projection_digest,
+    verify_measure_case,
+)
 from tests.test_git_index_manager import _get_head_commit, _make_git_repo
 from tests.test_mcp2_stdio_wire import MODERN_META
 
@@ -69,14 +74,12 @@ class Recorder:
         self.drained = anyio.Event()
 
     async def record(self) -> None:
-        try:
-            async for line in self.receive:
-                frame = json.loads(line)
-                self.frames.append(("out", frame))
-                if frame.get("id") in self.replies:
-                    self.replies[frame["id"]].set()
-        finally:
-            self.drained.set()
+        async for line in self.receive:
+            frame = json.loads(line)
+            self.frames.append(("out", frame))
+            if frame.get("id") in self.replies:
+                self.replies[frame["id"]].set()
+        self.drained.set()
 
     async def request(self, request_id: int, method: str, **params) -> None:
         self.replies[request_id] = anyio.Event()
@@ -234,13 +237,14 @@ def _markers(path: Path, hashes: set[str]) -> dict:
     matched = [row for row in matched if row[1] in hashes]
     return {
         "count": len(matched),
-        "digest": hashlib.sha256(json.dumps(matched).encode()).hexdigest(),
+        "digest": projection_digest(matched),
     }
 
 
 async def _exercise(repository, monkeypatch, timing: str, cancelled: bool, scoped: bool) -> dict:
     repo, paths, registry, repo_id, manager, resolver = repository
     target = str(repo / "nested") if scoped else registry.get(repo_id).name
+    old_hashes = {hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
     for path in paths:
         path.write_text(f"# Updated {path.stem}\n\nChanged fixture material.\n")
     _commit(repo, "changed fixture")
@@ -325,6 +329,7 @@ async def _exercise(repository, monkeypatch, timing: str, cancelled: bool, scope
             "readiness": resolver.classify(repo).state.value,
             "reader": uuid.uuid4().hex,
             "selected": _markers(current.index_path, hashes),
+            "selected_baseline": _markers(current.index_path, old_hashes),
             "stage": _markers(stage, hashes) if stage is not None and stage.exists() else None,
             "stage_generation": stage.stem if stage is not None else None,
             "promoted": stage == current.index_path,
@@ -405,7 +410,10 @@ async def _exercise(repository, monkeypatch, timing: str, cancelled: bool, scope
     assert after["selected"]["count"] == len(paths)
     assert after["generation"] == publishes[0] != before["generation"]
     assert len(commits) == len(paths) and len(publishes) == 1
-    return {
+    unrelated = (1, 11, 12, 13)
+    observation = {
+        "kind": "instrumented_writer",
+        "injections": MEASURE_INJECTIONS["scoped" if scoped else "staged"],
         "baseline": before,
         "barrier": during,
         "drain": after,
@@ -414,11 +422,40 @@ async def _exercise(repository, monkeypatch, timing: str, cancelled: bool, scope
         "acquired_pid": acquired,
         "file_commits": len(commits),
         "publications": publishes,
-        **_wire_observation(wire, 10, token, cancelled),
+        **_wire_observation(wire, 10, token, cancelled, unrelated),
     }
+    if cancelled:
+        for frame, failure in (
+            (
+                {
+                    "jsonrpc": "2.0",
+                    "method": "notifications/cancelled",
+                    "params": {"requestId": 10},
+                },
+                "related outbound notification",
+            ),
+            (wire.responses(11)[0], "outbound response multiplicity"),
+        ):
+            wire.frames.append(("out", frame))
+            try:
+                with pytest.raises(AssertionError, match=failure):
+                    _wire_observation(wire, 10, token, cancelled, unrelated)
+            finally:
+                wire.frames.pop()
+    if timing == "before_publish":
+        broken_stage = {**during["stage"], "digest": projection_digest([])}
+        node = (
+            "tests/test_mcp_sync_cancellation.py::test_staged_reindex_cancellation"
+            f"[before_publish-{'cancel' if cancelled else 'control'}]"
+        )
+        with pytest.raises(ReceiptError, match="measure_stage_identity"):
+            verify_measure_case(node, {**observation, "barrier": {**during, "stage": broken_stage}})
+    return observation
 
 
-def _wire_observation(wire: Recorder, target: int, token: str | int, cancelled: bool) -> dict:
+def _wire_observation(
+    wire: Recorder, target: int, token: str | int, cancelled: bool, unrelated: tuple[int, ...]
+) -> dict:
     # Link allowlisted wire coordinates only. Raw arguments, results and token
     # values never leave the full-duplex recorder.
     requests = [
@@ -437,13 +474,34 @@ def _wire_observation(wire: Recorder, target: int, token: str | int, cancelled: 
         and frame["params"]["requestId"] == target
     ]
     assert len(correlated) == 1
+    assert wire.drained.is_set()
+    expected = {request: 1 for request in unrelated}
+    expected[target] = int(not cancelled)
+    assert set(expected) == set(wire.replies)
+    counts = dict.fromkeys(expected, 0)
+    for direction, frame in wire.frames:
+        if direction != "out":
+            continue
+        if "method" in frame:
+            params = frame.get("params", {})
+            assert (
+                params.get("requestId") != target and params.get("progressToken") != token
+            ), "related outbound notification"
+            pytest.fail("unexpected outbound method")
+        request = frame.get("id")
+        assert type(request) is int and request in counts, "unexpected outbound response"
+        assert frame.get("jsonrpc") == "2.0" and "result" in frame and "error" not in frame
+        counts[request] += 1
+    assert counts == expected, "outbound response multiplicity"
     return {
         "request_id": target,
         "active_cancel": cancelled,
         "drained": wire.drained.is_set(),
         "token_kind": type(issued).__name__,
         "token_zero": type(issued) is int and issued == 0,
-        "target_responses": len(wire.responses(target)),
+        "target_responses": counts[target],
+        "unrelated_responses": [counts[request] for request in unrelated],
+        "related_notifications": 0,
     }
 
 
@@ -490,7 +548,7 @@ async def test_summary_batch_cancellation(
     preexisting = "measure-preexisting"
     active, release, settled, stopped = (anyio.Event() for _ in range(4))
     cancel_seen, ingresses = _watch_cancel(monkeypatch, 10)
-    blocked = []
+    fences = []
 
     def initialize(writer, *args, **kwargs):
         init(writer, *args, **{**kwargs, "summarization_config": config})
@@ -534,7 +592,14 @@ async def test_summary_batch_cancellation(
         def fence():
             with gate() as decision:
                 if decision:
-                    blocked.append(_probe(repo, repo_id, "blocked"))
+                    fences.append(
+                        {
+                            "pid": _probe(repo, repo_id, "blocked"),
+                            "batch_digest": projection_digest(
+                                [fingerprint, sorted(batch_hashes[-1])]
+                            ),
+                        }
+                    )
                 yield decision
 
         return fence
@@ -657,34 +722,40 @@ async def test_summary_batch_cancellation(
     assert during == baseline | earlier
     assert after in (during, during | target)
     assert cancelled or after == during | target
-    assert blocked and len(writers) == 1
+    assert fences and len(writers) == 1
     assert len(wire.responses(10)) == int(not cancelled)
     assert not any(
         frame.get("method") == "notifications/progress"
         for direction, frame in wire.frames
         if direction == "out"
     )
-    record_property(
-        "measure_observation",
-        {
-            "fixture_rows": len(baseline),
-            "earlier_rows": len(earlier),
-            "target_rows": len(target),
-            "target_at_barrier": len(during & target),
-            "target_at_drain": len(after & target),
-            "earlier_at_drain": len(after & earlier),
-            "writer_pid": os.getpid(),
-            "blocked_pids": blocked,
-            "provider_pid": provider_pid,
-            "batch_digests": [
-                projection_digest([fingerprint, sorted(batch)])
-                for batch in (baseline, earlier, target)
-            ],
-            "reader_ids": readers,
-            "acquired_pid": acquired_pid,
-            **_wire_observation(wire, 10, "fixture-summary", cancelled),
-        },
-    )
+    observation = {
+        "kind": "instrumented_writer",
+        "injections": MEASURE_INJECTIONS["summary"],
+        "fixture_rows": len(baseline),
+        "earlier_rows": len(earlier),
+        "target_rows": len(target),
+        "target_at_barrier": len(during & target),
+        "target_at_drain": len(after & target),
+        "earlier_at_drain": len(after & earlier),
+        "writer_pid": os.getpid(),
+        "fences": fences,
+        "provider_pid": provider_pid,
+        "batch_digests": [
+            projection_digest([fingerprint, sorted(batch)]) for batch in (baseline, earlier, target)
+        ],
+        "reader_ids": readers,
+        "acquired_pid": acquired_pid,
+        **_wire_observation(wire, 10, "fixture-summary", cancelled, (1, 11, 12)),
+    }
+    if not cancelled:
+        node = (
+            "tests/test_mcp_sync_cancellation.py::test_summary_batch_cancellation"
+            f"[{timing}-control]"
+        )
+        with pytest.raises(ReceiptError, match="measure_fence_batch"):
+            verify_measure_case(node, {**observation, "fences": fences[:1]})
+    record_property("measure_observation", observation)
 
 
 @pytest.mark.asyncio
@@ -757,6 +828,7 @@ async def test_july_cancel_session(repository, tmp_path, record_property):
         "measure_observation",
         {
             "kind": "retained_entrypoint",
+            "injections": [],
             "protocol": "2026-07-28",
             "summary_reachability": "provider_unavailable",
             "exit_status": child.returncode,

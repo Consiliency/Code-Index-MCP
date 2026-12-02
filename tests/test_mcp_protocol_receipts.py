@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import zipfile
 from dataclasses import replace
 from pathlib import Path
@@ -21,34 +22,256 @@ import pytest
 from scripts import protocol_receipts as receipts
 
 
-@pytest.mark.parametrize(("field", "value", "code"), [
-    ("active_cancel", False, "measure_cancel_activity"),
-    ("target_responses", 1, "measure_responses"),
-    ("blocked_pids", [100], "measure_fence_attribution"),
-    ("target_at_barrier", 1, "measure_prior_batch"),
-    ("target_at_drain", 1, "measure_batch_atomicity"),
-    ("earlier_rows", 0, "measure_nonempty_batches"),
-    ("batch_digests", ["a" * 64] * 3, "measure_batch_attribution"),
-    ("reader_ids", ["a" * 32] * 3, "measure_readers"),
-])
+@pytest.mark.parametrize(
+    ("field", "value", "code"),
+    [
+        ("active_cancel", False, "measure_cancel_activity"),
+        ("target_responses", 1, "measure_responses"),
+        ("fences", [{"pid": 100, "batch_digest": "b" * 64}], "measure_fence_attribution"),
+        ("target_at_barrier", 1, "measure_prior_batch"),
+        ("target_at_drain", 1, "measure_batch_atomicity"),
+        ("earlier_rows", 0, "measure_nonempty_batches"),
+        ("batch_digests", ["a" * 64] * 3, "measure_batch_attribution"),
+        ("reader_ids", ["a" * 32] * 3, "measure_readers"),
+    ],
+    ids=(
+        "activity",
+        "responses",
+        "fence",
+        "prior_batch",
+        "atomicity",
+        "empty_batch",
+        "attribution",
+        "readers",
+    ),
+)
 def test_measure_summary_controls(field, value, code) -> None:
     node = (
         "tests/test_mcp_sync_cancellation.py::"
         "test_summary_batch_cancellation[provider_pending-cancel]"
     )
     observation = {
-        "request_id": 10, "active_cancel": True, "drained": True,
-        "token_kind": "str", "token_zero": False, "target_responses": 0,
-        "fixture_rows": 1, "earlier_rows": 2, "target_rows": 3, "target_at_barrier": 0,
-        "target_at_drain": 0, "earlier_at_drain": 2, "writer_pid": 100, "blocked_pids": [101],
-        "provider_pid": 102, "acquired_pid": 103,
+        "request_id": 10,
+        "active_cancel": True,
+        "drained": True,
+        "token_kind": "str",
+        "token_zero": False,
+        "target_responses": 0,
+        "kind": "instrumented_writer",
+        "injections": receipts.MEASURE_INJECTIONS["summary"],
+        "unrelated_responses": [1, 1, 1],
+        "related_notifications": 0,
+        "fixture_rows": 1,
+        "earlier_rows": 2,
+        "target_rows": 3,
+        "target_at_barrier": 0,
+        "target_at_drain": 0,
+        "earlier_at_drain": 2,
+        "writer_pid": 100,
+        "fences": [{"pid": 101, "batch_digest": "b" * 64}],
+        "provider_pid": 102,
+        "acquired_pid": 103,
         "batch_digests": ["a" * 64, "b" * 64, "c" * 64],
         "reader_ids": ["a" * 32, "b" * 32, "c" * 32],
     }
     receipts.verify_measure_case(node, observation)
-    receipts.verify_measure_case(node, {**observation, "target_at_drain": 3})
+    receipts.verify_measure_case(
+        node,
+        {
+            **observation,
+            "target_at_drain": 3,
+            "fences": [*observation["fences"], {"pid": 104, "batch_digest": "c" * 64}],
+        },
+    )
     with pytest.raises(receipts.ReceiptError, match=f"^{code}$"):
         receipts.verify_measure_case(node, {**observation, field: value})
+
+
+def _measure_manifest() -> dict:
+    return {
+        "phase": "MEASURE",
+        "nonce": "a" * 32,
+        "owner": os.getuid(),
+        "verifier_revision": "a" * 40,
+        "source_revision": "b" * 40,
+        "lock_sha256": "a" * 64,
+        "fixture_sha256": "b" * 64,
+        "config_sha256": "c" * 64,
+        "wheel_sha256": "d" * 64,
+        "platform": ["Linux", "x86_64"],
+        "measure": {
+            "client": "Claude Code",
+            "reference": "Consiliency/Code-Index-MCP",
+            "operation": "whole_repository_reindex",
+            "authority": {"client_usd": 0, "indexer_usd": 0, "native_invocation": False},
+        },
+    }
+
+
+def test_measure_integrated_custody(tmp_path) -> None:
+    tmp_path.chmod(0o700)
+    manifest = _measure_manifest()
+    original = {"captured_ns": time.time_ns()}
+    receipts.publish(tmp_path / "storage.started", {})
+    receipts.publish(tmp_path / "july-storage.json", original)
+    client_path = tmp_path / "client-progress.json"
+    client = {"collected_ns": time.time_ns()}
+    receipts.publish(client_path, client)
+    note = tmp_path / "note"
+    note.write_text("Fixture note")
+    receipts.start_measure(tmp_path, manifest, note)
+    replay = {"captured_ns": time.time_ns()}
+    receipts.verify_measure_custody(tmp_path, manifest, note, original, client, replay)
+    with pytest.raises(receipts.ReceiptError, match="stale_destination"):
+        receipts.start_measure(tmp_path, manifest, note)
+    with pytest.raises(receipts.ReceiptError, match="measure_original_chronology"):
+        receipts.verify_measure_custody(
+            tmp_path,
+            manifest,
+            note,
+            original,
+            {"collected_ns": replay["captured_ns"] + 1},
+            replay,
+        )
+    note.write_text("Changed fixture note")
+    with pytest.raises(receipts.ReceiptError, match="measure_start_inputs"):
+        receipts.verify_measure_custody(tmp_path, manifest, note, original, client, replay)
+    (tmp_path / "driver.started").unlink()
+    client_path.unlink()
+    receipts.start_measure(tmp_path, manifest, note)
+    receipts.publish(client_path, client)
+    replay["captured_ns"] = time.time_ns()
+    with pytest.raises(receipts.ReceiptError, match="measure_start_inputs"):
+        receipts.verify_measure_custody(tmp_path, manifest, note, original, client, replay)
+
+
+def test_measure_control_inventory(tmp_path) -> None:
+    tmp_path.chmod(0o700)
+    manifest = _measure_manifest()
+    reports = {}
+    for name in receipts.MEASURE_CONTROL_GROUPS:
+        reports[name] = {
+            "schema": "mcp_protocol_measure_controls.v1",
+            "binding": receipts.binding(manifest),
+            "invocation": name,
+            "exit_status": 0,
+            "cases": {
+                node: {"setup": "passed", "call": "passed", "teardown": "passed"}
+                for node in receipts.measure_control_nodes(name)
+            },
+        }
+        receipts.publish(tmp_path / f"pytest-{name}.json", reports[name])
+    receipts.verify_measure_controls(tmp_path, manifest)
+    for name, report in reports.items():
+        path = tmp_path / f"pytest-{name}.json"
+        for outcomes in ("skipped", "xfail", "missing_teardown"):
+            mutated = copy.deepcopy(report)
+            case = next(iter(mutated["cases"].values()))
+            if outcomes == "missing_teardown":
+                del case["teardown"]
+            else:
+                case["call"] = outcomes
+            path.unlink()
+            receipts.publish(path, mutated)
+            with pytest.raises(receipts.ReceiptError, match="measure_control_outcomes"):
+                receipts.verify_measure_controls(tmp_path, manifest)
+        path.unlink()
+        receipts.publish(path, report)
+
+
+def test_measure_native_original(tmp_path, monkeypatch) -> None:
+    from scripts import collect_mcp_client_progress as collector
+
+    tmp_path.chmod(0o700)
+    manifest = _measure_manifest()
+    storage = {"captured_ns": time.time_ns()}
+    storage_path = tmp_path / "july-storage.json"
+    receipts.publish(storage_path, storage)
+    monkeypatch.setattr(receipts, "read_measure_storage", lambda *a, **k: storage)
+    auth_path = tmp_path / "native-authorization.json"
+    executable = str(Path(sys.executable).resolve())
+    auth = {
+        "schema": "mcp_measure_native_authorization.v1",
+        "binding": receipts.binding(manifest),
+        "approval": "a" * 64,
+        "model_authority": "approved_subscription_fixture_only",
+        "client": executable,
+        "observer": executable,
+        "client_argv": [],
+        "client_sha256": receipts.digest(Path(executable)),
+        "observer_sha256": receipts.digest(Path(executable)),
+        "client_usd": 0,
+        "indexer_usd": 0,
+        "version": "2.1.331",
+        "launcher_sha256": receipts.digest(collector.LAUNCHER),
+    }
+    receipts.publish(auth_path, auth)
+    receipts.publish(
+        tmp_path / "native-started.json",
+        {
+            "binding": receipts.binding(manifest),
+            "started_ns": time.time_ns(),
+            "authorization_sha256": receipts.digest(auth_path),
+            "storage_sha256": receipts.digest(storage_path),
+        },
+    )
+    value = {
+        "schema": "mcp_protocol_client_progress.v2",
+        "binding": receipts.binding(manifest),
+        "storage_sha256": receipts.digest(storage_path),
+        "collected_ns": time.time_ns(),
+        **{key: manifest["measure"][key] for key in ("client", "reference", "operation")},
+        "version": "2.1.331",
+        "evidence_kind": "native_feasibility_attempt",
+        "authorization_sha256": receipts.digest(auth_path),
+        "launcher_sha256": auth["launcher_sha256"],
+        "runs": {},
+        "disposition": "open",
+        "reason": "native_run_interrupted",
+        "owner": "MEASURE implementation lead",
+        "next_condition": collector.MISSING["native_run_interrupted"],
+    }
+    path = tmp_path / "client-progress.json"
+    receipts.publish(path, value)
+    assert receipts.read_client_original(tmp_path, manifest)["disposition"] == "open"
+    for changes, error in (
+        ({"evidence_kind": "offline_fixture"}, "measure_native_kind"),
+        ({"disposition": "decline"}, "measure_native_disposition"),
+        ({"collected_ns": time.time_ns() + 10**12}, "measure_client_storage_link"),
+    ):
+        path.unlink()
+        receipts.publish(path, {**value, **changes})
+        with pytest.raises(receipts.ReceiptError, match=error):
+            receipts.read_client_original(tmp_path, manifest)
+
+    path.unlink()
+    legacy = {
+        key: value[key]
+        for key in (
+            "binding",
+            "storage_sha256",
+            "collected_ns",
+            "client",
+            "reference",
+            "operation",
+            "owner",
+        )
+    }
+    receipts.publish(
+        path,
+        {
+            **legacy,
+            "schema": "mcp_protocol_client_progress.v1",
+            "version": None,
+            "evidence_kind": "local_version_probe",
+            "authority": manifest["measure"]["authority"],
+            "disposition": "open",
+            "reason": "client_version_unavailable",
+            "observed_spend_usd": {"client": 0, "indexer": 0},
+            "next_condition": "authorized_fixture_july_call_with_native_observers",
+        },
+    )
+    assert receipts.read_client_original(tmp_path, manifest)["disposition"] == "open"
 
 
 def _check_checkout_boundary(root, monkeypatch):

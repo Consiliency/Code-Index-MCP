@@ -174,7 +174,7 @@ Evidence paths are relative to the private run root. Malformed evidence blocks c
 
 ## Acceptance Criteria
 
-- [ ] EC-MEASURE-1 — proven by the effective suite's `test_july_cancel_session`, falsified by an inactive writer, discarded frame or post-cancel message for the correlated request.
+- [ ] EC-MEASURE-1 — active-writer silence is exercised by the scoped, staged and summary cancellation cases through transport EOF. Inactive cancellation, related outbound messages or duplicate unrelated replies falsify the observation. `test_july_cancel_session` covers retained entrypoint reachability and unknown and completed cancellation IDs.
 - [ ] EC-MEASURE-2 — proven by the effective suite's scoped, staged and batch cancellation cases and `july-storage.json`, falsified by contradictory publication, batch or independent lock evidence.
 - [ ] EC-MEASURE-3 — proven by the authorized collector command and effective suite validation of `client-progress.json`, falsified by a missing real full-operation duration, native deadline, client identity or July negotiation.
 - [ ] EC-MEASURE-4 — proven by `bash scripts/check_mcp_protocol_phase.sh MEASURE` and the owned `scripts/validate_mcp_measure_note.py` receipt-to-doc check, falsified by unmatched comparison, unsupported disposition or missing per-operation storage effects.

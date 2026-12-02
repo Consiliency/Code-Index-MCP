@@ -127,8 +127,20 @@ class CaseReport:
 class MeasureReport:
     def __init__(self):
         self.observations = {}
+        self.name = os.environ["MCP_PROTOCOL_PYTEST_INVOCATION"]
+        self.control_cases = {}
+
+    def pytest_collection_finish(self, session):
+        if self.name not in protocol_receipts.MEASURE_CONTROL_GROUPS:
+            return
+        expected = protocol_receipts.measure_control_nodes(self.name)
+        self.control_cases = {item.nodeid: {} for item in session.items if item.nodeid in expected}
 
     def pytest_runtest_logreport(self, report):
+        if report.nodeid in self.control_cases:
+            outcomes = self.control_cases[report.nodeid]
+            outcome = "xfail" if hasattr(report, "wasxfail") else report.outcome
+            outcomes[report.when] = outcome if report.when not in outcomes else "duplicate"
         if report.nodeid not in MEASURE_CASES:
             return
         if report.failed or report.skipped or hasattr(report, "wasxfail"):
@@ -142,19 +154,32 @@ class MeasureReport:
             self.observations[report.nodeid] = value
 
     def pytest_sessionfinish(self, session, exitstatus):
-        name = os.environ["MCP_PROTOCOL_PYTEST_INVOCATION"]
-        if name != "measure-storage":
-            return
+        name = self.name
         if session.config.invocation_params.args != PYTEST_OPTIONS + invocation_selectors(name):
             raise ReceiptError("measure_selectors")
         root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
         manifest = load(Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"]))
+        if name in protocol_receipts.MEASURE_CONTROL_GROUPS:
+            publish(
+                root / f"pytest-{name}.json",
+                {
+                    "schema": "mcp_protocol_measure_controls.v1",
+                    "binding": binding(manifest),
+                    "invocation": name,
+                    "cases": self.control_cases,
+                    "exit_status": int(exitstatus),
+                },
+            )
+            return
         original = os.environ["MCP_PROTOCOL_MEASURE_MODE"] == "original"
-        publish(root / ("july-storage.json" if original else "pytest-measure-storage.json"), {
-            "schema": "mcp_protocol_july_storage.v1",
-            "binding": binding(manifest),
-            "cases": self.observations,
-            "exit_status": int(exitstatus),
-            "invocation": "original" if original else "replay",
-            "captured_ns": time.time_ns(),
-        })
+        publish(
+            root / ("july-storage.json" if original else "pytest-measure-storage.json"),
+            {
+                "schema": "mcp_protocol_july_storage.v2",
+                "binding": binding(manifest),
+                "cases": self.observations,
+                "exit_status": int(exitstatus),
+                "invocation": "original" if original else "replay",
+                "captured_ns": time.time_ns(),
+            },
+        )
