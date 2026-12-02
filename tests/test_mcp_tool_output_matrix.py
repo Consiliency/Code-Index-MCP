@@ -19,6 +19,7 @@ from mcp.shared.exceptions import MCPError
 from mcp_server.cli import stdio_runner
 from mcp_server.config.settings import Settings
 from mcp_server.indexing.summarization import ChunkWriter, FileBatchSummarizer, LazyChunkWriter
+from mcp_server.plugins.plugin_factory import PluginFactory
 from mcp_server.storage.sqlite_store import SQLiteStore
 from scripts.installed_runtime_smoke import SOURCE, TOKEN, environment, prepare
 from scripts.protocol_receipts import (
@@ -463,7 +464,9 @@ async def test_source_catalog_and_sanitization(monkeypatch, era):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("era", ["2025-11-25", "2026-07-28"])
 async def test_shared_dispatch_outcomes_match_listed_schemas(monkeypatch, era):
-    monkeypatch.setenv("MCP_CLIENT_SECRET", "disposable-test-secret")
+    secret = "private-handshake-secret"
+    wrong_secret = "private-wrong-secret"
+    monkeypatch.setenv("MCP_CLIENT_SECRET", secret)
     monkeypatch.setattr(stdio_runner, "_gate", None)
     monkeypatch.setattr(stdio_runner, "dispatcher", object())
     discovery = era == "2026-07-28"
@@ -479,6 +482,7 @@ async def test_shared_dispatch_outcomes_match_listed_schemas(monkeypatch, era):
         assert reply["structuredContent"] == payload
         assert "private-" not in json.dumps(reply)
         assert_single_match(tool["outputSchema"], payload)
+        return payload
 
     async def fail(**kwargs):
         raise RuntimeError("private-dispatch-error")
@@ -501,7 +505,21 @@ async def test_shared_dispatch_outcomes_match_listed_schemas(monkeypatch, era):
             assert reply["isError"] is True
             assert payload["code"] == "handshake_required"
             assert_single_match(tool["outputSchema"], payload)
-        await observe(wire, tools[-1], {"secret": "disposable-test-secret"}, None)
+        handshake = tools[-1]
+        assert (await observe(wire, handshake, {"secret": wrong_secret}, "Invalid secret.")) == {
+            "error": "Invalid secret.",
+            "code": "handshake_required",
+        }
+        for invalid in ({}, {"secret": [wrong_secret]}):
+            refused = await wire.result(
+                "tools/call", {**metadata, "name": "handshake", "arguments": invalid}
+            )
+            assert refused["isError"] is True
+            assert "structuredContent" not in refused
+            assert "private-" not in json.dumps(refused)
+        assert (await observe(wire, handshake, {"secret": secret}, None)) == {
+            "authenticated": True
+        }
         monkeypatch.setattr(stdio_runner, "initialization_error", "private-init-error")
         for tool in protected:
             await observe(
@@ -516,6 +534,27 @@ async def test_shared_dispatch_outcomes_match_listed_schemas(monkeypatch, era):
                 await observe(wire, tool, arguments.get(name, {}), f"Tool execution failed: {name}")
                 injection.setattr(stdio_runner.tool_handlers, handler, empty)
                 await observe(wire, tool, arguments.get(name, {}), "No response generated")
+        availability_calls = []
+
+        def unavailable_plugins():
+            availability_calls.append(True)
+            raise RuntimeError("private-plugin-availability-error")
+
+        with monkeypatch.context() as injection:
+            injection.setattr(PluginFactory, "get_plugin_availability", unavailable_plugins)
+            plugin_tool = next(tool for tool in protected if tool["name"] == "list_plugins")
+            await observe(wire, plugin_tool, {}, "Tool execution failed: list_plugins")
+        assert availability_calls == [True]
+
+    monkeypatch.delenv("MCP_CLIENT_SECRET")
+    monkeypatch.setattr(stdio_runner, "_gate", None)
+    async with _connected(None if discovery else era, raw_stdio=True) as (wire, _):
+        if discovery:
+            await wire.result("server/discover", metadata)
+        assert (await observe(wire, handshake, {"secret": secret}, "Invalid secret.")) == {
+            "error": "Invalid secret.",
+            "code": "handshake_required",
+        }
 
 
 @pytest.mark.asyncio
