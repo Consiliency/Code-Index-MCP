@@ -840,3 +840,32 @@ async def test_injected_summary_overwrite_witness(
             assert mapping_after is None
         else:
             assert after == before and mapping_after == mapping_before
+
+    if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
+        variant = {
+            ("summarize_sample", False, False): "batch_read_only",
+            ("summarize_sample", True, False): "overwrite",
+            ("summarize_sample", False, True): "fallback_overwrite",
+            ("write_summaries", True, False): "overwrite",
+            ("search_code", False, False): "queued_unchanged",
+        }[(name, persist, batch_fails)]
+        outcome = {
+            "schema": "mcp_protocol_tools_injected_effect.v1",
+            "case_id": f"tools.{name}.sync.{variant}",
+            "protocol": "2025-11-25",
+            "fixture": "resolved_sqlite_writer",
+            "evidence_kind": "injected_handler",
+            "injections": ["provider", "runner_dependencies"],
+            "provider_requests": dict(Counter(provider_calls)),
+            "enqueued": len(enqueued) if writer is not None else 0,
+            "queue_drained": writer is not None and writer.queue.empty(),
+            "summary_overwritten": before != after,
+            "semantic_mapping_removed": mapping_before is not None and mapping_after is None,
+            "persist_argument": persist,
+            "is_error": result["isError"],
+        }
+        outcome["projection_sha256"] = projection_digest(outcome)
+        publish(
+            Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"]) / f"tools-injected-{name}-{variant}.json",
+            outcome,
+        )

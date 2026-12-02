@@ -117,7 +117,8 @@ def loopback_provider(token: str, *, mode: str = "ok", observe=None) -> Threadin
                 if observe:
                     is_query = any(query in text for text in inputs for query, _ in canary.QUERIES)
                     observe("query_embedding" if is_query else "index_embedding")
-                if mode == "refuse" and any(
+                current_mode = mode() if callable(mode) else mode
+                if current_mode == "refuse" and any(
                     query in text for text in inputs for query, _ in canary.QUERIES
                 ):
                     self.respond({"error": "synthetic query refusal"}, status=400)
@@ -131,7 +132,7 @@ def loopback_provider(token: str, *, mode: str = "ok", observe=None) -> Threadin
                                 "object": "embedding",
                                 "index": i,
                                 "embedding": orthogonal_embedding(
-                                    text, swap_queries=mode == "swap"
+                                    text, swap_queries=current_mode == "swap"
                                 ),
                             }
                             for i, text in enumerate(inputs)
