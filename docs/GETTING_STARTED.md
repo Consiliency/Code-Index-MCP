@@ -73,7 +73,10 @@ tree-sitter-language-pack 1.20 downloads parser libraries on first use instead
 of shipping them in its wheel, and sandboxed plugin workers never download.
 Prefetching is therefore **mandatory**: without it every file whose plugin needs
 a grammar fails with `grammar_unavailable`, and a reindex does not publish.
-Prefetch once per install, and again after every language-pack upgrade:
+Prefetch once per install, and again after every language-pack upgrade. The
+command first downloads the platform parser bundle and checks its size and
+SHA-256 against the release pinned in treesitter-chunker 8, then extracts the
+grammars from it; it fails rather than use a bundle it cannot verify:
 
 ```bash
 mcp-index grammars prefetch                      # default cache root

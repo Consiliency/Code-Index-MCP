@@ -23,6 +23,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **treesitter-chunker 8.x** (`treesitter-chunker>=8,<9`, locked 8.0.0).
+  Indexes are stamped `treesitter_chunk_id_v8`. An index built with 7.x or
+  older reports `scheme_mismatch`, fails closed and needs a full `reindex`;
+  semantic vectors and summaries read as profile-incompatible until rebuilt.
+  Chunk ids, spans and lines are unchanged for the text the indexer passes
+  (it reads sources with universal newlines). JavaScript, TypeScript and TSX
+  files with lone CR line endings now report real line numbers where a path
+  chunks the file's raw bytes (the semantic indexer and the cross-reference
+  graph). See `BREAKING-CHANGES.md`.
+- **`mcp-index grammars prefetch` first caches the verified parser bundle.**
+  It runs treesitter-chunker 8's prewarm before the language pack's own
+  prefetch: the pinned release manifest and the platform archive are checked
+  by size and SHA-256 under one deadline (`--prewarm-deadline`, 300 seconds by
+  default), then the grammars are extracted from that archive with no further
+  download. A bundle that cannot be verified fails the command instead of
+  falling back to the pack's first-use download. A cache that already holds
+  the bundle verifies offline. The cache root's parent directories must be
+  owned by root or the running user and not writable by others (sticky
+  directories such as `/tmp` are accepted). `--no-prewarm` restores the old
+  behaviour for a platform without a verified bundle. Image builds, CI, the
+  release smoke and the pilot all go through this command.
 - **Per-language degradation when a tree-sitter grammar is unavailable**
   (Consiliency/Code-Index-MCP#117). Staged full and incremental builds leave a
   language whose grammar cannot load offline out of the generation whole and

@@ -216,8 +216,9 @@ topology, or install-surface support expansion.
 
 ## Parser stack and grammar cache
 
-The parser stack is treesitter-chunker 7.x, tree-sitter 0.26.x and
-tree-sitter-language-pack 1.20.x (Consiliency/Code-Index-MCP#115). Support
+The parser stack is treesitter-chunker 8.x, tree-sitter 0.26.x and
+tree-sitter-language-pack 1.20.0 (Consiliency/Code-Index-MCP#115). Verified
+prewarm in chunker 8.0.0 requires that exact language-pack release. Support
 tiers above are unchanged by the upgrade.
 
 - **Grammar delivery.** Language-pack 1.20 no longer bundles parser libraries.
@@ -226,8 +227,12 @@ tiers above are unchanged by the upgrade.
   registry grammars). The root is `TREE_SITTER_LANGUAGE_PACK_CACHE_DIR`, else
   `$XDG_CACHE_HOME`, else `$HOME/.cache`, else the running user's passwd home
   `.cache`. Run `mcp-index grammars prefetch` while
-  network access is available; `mcp-index grammars check` verifies every
-  grammar loads offline. A cold cache with no network fails with
+  network access is available. It first caches the platform parser bundle
+  after checking it against the release manifest, size and SHA-256 pinned in
+  treesitter-chunker 8, then extracts every registry grammar from that bundle,
+  and fails if the bundle cannot be verified. The cache root must not sit
+  below a directory another user can write, sticky directories excepted.
+  `mcp-index grammars check` verifies every grammar loads offline. A cold cache with no network fails with
   `DownloadError`/`LanguageNotFoundError`. A warm cache works offline and
   read-only. The pack refuses a cache directory that is not owned by the
   running user or is group- or other-writable, so the cache is per user. For
@@ -329,10 +334,11 @@ tiers above are unchanged by the upgrade.
   grammar is `csharp`.
 - **Platform floor.** The language-pack Linux wheels need glibc 2.34 or newer.
 - **Index identity.** The scheme follows the chunker major: treesitter-chunker
-  7.x indexes are stamped `treesitter_chunk_id_v7`. An index built with 6.x
-  (`treesitter_chunk_id_v6`) or 4.x (`treesitter_chunk_id_v4`) reports
-  `scheme_mismatch`, fails closed and needs a full `reindex`; it is never mixed
-  with 7.x ids. The 7.x chunk-id algorithm is unchanged from 6.x for the text
+  8.x indexes are stamped `treesitter_chunk_id_v8`. An index built with 7.x
+  (`treesitter_chunk_id_v7`), 6.x (`treesitter_chunk_id_v6`) or 4.x
+  (`treesitter_chunk_id_v4`) reports `scheme_mismatch`, fails closed and needs
+  a full `reindex`; it is never mixed with 8.x ids. The 8.x chunk-id algorithm
+  is unchanged from 6.x and 7.x for the text
   the indexer passes it, so the rebuild is required by the scheme guard, not by
   changed ids. Semantic profiles fingerprint the chunker version, so older
   vectors and summaries read as profile-incompatible until rebuilt.

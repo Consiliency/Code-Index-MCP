@@ -624,8 +624,27 @@ assert written == [], f"BAML recorded under HOME by default: {written}"
         mount = ["-v", f"{root}:/smoke"]
         probe = ["python", "-I", "/smoke/installed_runtime_smoke.py", "--root", "/smoke"]
         # The image's configured USER owns the fixture; no root override or fake services.
-        for mode in ("schema", "prepare", "python"):
+        for mode in ("schema", "prepare"):
             _run(["docker", "run", "--rm", *mount, image_id, *probe, "--mode", mode])
+        # Cold-image proof: the first index is a TypeScript file, as the image's
+        # non-root USER with no network, so the grammars can only come from the
+        # parser libraries prewarmed and exported at build time.
+        _run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                *mount,
+                image_id,
+                *probe,
+                "--mode",
+                "typescript",
+                "--offline",
+            ]
+        )
+        _run(["docker", "run", "--rm", *mount, image_id, *probe, "--mode", "python"])
         port = 8000 if network == "host" else _free_port()
         env = {
             "HOME": "/smoke/home",

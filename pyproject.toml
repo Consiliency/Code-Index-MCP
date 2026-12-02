@@ -33,8 +33,8 @@ dependencies = [
     "jsonschema>=4.20.0",
     "fastapi>=0.100.0",
     "uvicorn>=0.23.0",
-    "treesitter-chunker>=7,<8",
-    # ABI-paired with treesitter-chunker 6.x and 7.x: chunker requires tree_sitter>=0.26,<0.27
+    "treesitter-chunker>=8,<9",
+    # ABI-paired with treesitter-chunker 6.x through 8.x: chunker requires tree_sitter>=0.26,<0.27
     # and tree-sitter-language-pack>=1.20,<1.21 (parser libraries must match the
     # tree_sitter ABI). 6.x moved the joint window up to the tree_sitter 0.26.x ABI
     # (4.x was tree_sitter 0.25.x). Language-pack 1.20 no longer bundles grammars:
@@ -42,7 +42,8 @@ dependencies = [
     # sandbox images prefetch them with `mcp-index grammars prefetch`
     # (Consiliency/Code-Index-MCP#115).
     "tree-sitter>=0.26,<0.27",
-    "tree-sitter-language-pack>=1.20,<1.21",
+    # Chunker 8.0.0 verifies its prewarm manifest for this exact pack release.
+    "tree-sitter-language-pack==1.20.0",
     "jedi>=0.19.0",
     "watchdog>=3.0.0",
     "pathspec>=1.0.4,<2",
