@@ -1631,6 +1631,10 @@ def clean_pytest_scratch(root: Path, scratch: Path) -> None:
 
 PMCP_PROTOCOL = "2025-11-25"
 PMCP_SERVER = "tools-fixture"
+TOOLS_ORIGINAL_BEFORE_SHA256 = "f89cdd38f446f33938108596a688298e4ecc6f388635a370ec42176c12bb4106"
+TOOLS_ORIGINAL_GATEWAY_DEPENDENCIES_SHA256 = (
+    "79e122f5678256e9c2ae9e97c6a3f3be6381bdd61d4138a264b12c24e472dcf0"
+)
 PMCP_CASE_WRAPPERS = {
     "catalog": "catalog_search",
     "describe": "describe",
@@ -1670,6 +1674,11 @@ PMCP_BACKEND_OUTCOMES = {
     "unknown_get": ("tasks/get", None, -32602, None),
     "unknown_result": ("tasks/result", None, -32602, None),
 }
+PMCP_TASK_FLAGS = frozenset({
+    "capacity", "retry", "summary_unavailable", "terminal_cancel_refused",
+    "invalid_query_required", "handshake_required",
+})
+PMCP_ENVELOPE_FIELDS = frozenset({"rpc_code", "tool_error", "protocol"})
 TOOLS_SELECTORS = (
     "tests/test_mcp_tool_output_matrix.py",
     "tests/smoke/test_mcp_pmcp_consumer.py",
@@ -1735,6 +1744,17 @@ def pmcp_configuration_digest() -> str:
     })
 
 
+def pmcp_dependency_digest(launcher: Path) -> str:
+    dependencies = subprocess.check_output(
+        ["uv", "pip", "freeze", "--python", str(launcher.with_name("python"))],
+        cwd=launcher.parent, stderr=subprocess.DEVNULL, timeout=20,
+    )
+    lines = dependencies.splitlines(keepends=True)
+    gateway = [line for line in lines if re.match(rb"^pmcp[ =@]", line)]
+    require(gateway == [b"pmcp==3.0.3\n"], "tools_gateway_distribution")
+    return hashlib.sha256(b"".join(line for line in lines if line not in gateway)).hexdigest()
+
+
 def verify_tools_output_schema(
     schema: dict, payload: dict, *, malformed: tuple[dict, ...] = ({},),
 ) -> None:
@@ -1752,8 +1772,124 @@ def verify_tools_output_schema(
     )
 
 
+def verify_tools_packaged_observation(
+    observation: dict, *, sessions: set[str], version: str, entrypoint_sha256: str,
+) -> None:
+    """Verify serialized schema, request and installed-child evidence."""
+    from jsonschema import Draft202012Validator
+
+    injections = observation.get("injections", [])
+    require(
+        observation["evidence_kind"] == "packaged_stdio"
+        and (injections == [] or type(injections) is int and injections == 0),
+        "tools_packaged_provenance",
+    )
+    keys(observation["sessions"], sessions, "tools_packaged_sessions")
+    pids = set()
+    request_ids = {}
+    for label, session in observation["sessions"].items():
+        keys(session, {
+            "identity", "entrypoint_sha256", "injections", "catalog",
+            "catalog_request_id", "catalog_response_id",
+        }, "tools_packaged_session")
+        require(
+            session["injections"] == [] and session["entrypoint_sha256"] == entrypoint_sha256,
+            "tools_packaged_provenance",
+        )
+        identity = session["identity"]
+        _verify_identity(identity, version)
+        require(identity["pid"] not in pids, "tools_packaged_boot")
+        pids.add(identity["pid"])
+        request_ids[label] = {verify_tools_request(
+            session["catalog_request_id"], session["catalog_response_id"],
+        )}
+        keys(session["catalog"], set(CATALOG), "tools_packaged_catalog")
+        for schema in session["catalog"].values():
+            Draft202012Validator.check_schema(schema)
+            require(not Draft202012Validator(schema).is_valid({}), "tools_blanket_schema")
+
+    for case_id, case in observation["cases"].items():
+        require(case["session"] in sessions, "tools_packaged_case_session")
+        request_id = verify_tools_request(case["request_id"], case["response_id"])
+        seen = request_ids[case["session"]]
+        require(request_id not in seen and is_digest(case["frame_sha256"]), "tools_packaged_frame")
+        seen.add(request_id)
+        parts = case_id.split(".")
+        require(len(parts) == 4 and parts[0] == "tools", "tools_packaged_case_id")
+        operation = parts[1]
+        if "payload" in case:
+            require(
+                operation in CATALOG
+                and type(case["is_error"]) is bool
+                and case["text_matches"] is True
+                and type(case["payload"]) is dict
+                and case["code"] == case["payload"].get("code"),
+                "tools_packaged_payload",
+            )
+            schema = observation["sessions"][case["session"]]["catalog"][operation]
+            verify_tools_output_schema(schema, case["payload"])
+
+
+def verify_tools_request(request_id: Any, response_id: Any) -> int:
+    require(
+        type(request_id) is int and request_id > 0
+        and type(response_id) is int and response_id == request_id,
+        "tools_request_correlation",
+    )
+    return request_id
+
+
+def verify_tools_projection(receipt: dict) -> None:
+    require(
+        receipt.get("projection_sha256") == projection_digest({
+            key: value for key, value in receipt.items() if key != "projection_sha256"
+        }),
+        "tools_projection_digest",
+    )
+
+
+def verify_tools_injected_observation(observation: dict) -> None:
+    """Check an injected writer with the same schema predicate and storage counts."""
+    require(
+        observation["evidence_kind"] == "injected_handler"
+        and observation["injections"] == ["provider", "runner_dependencies"],
+        "tools_injected_provenance",
+    )
+    verify_tools_request(observation["request_id"], observation["response_id"])
+    verify_tools_output_schema(observation["output_schema"], observation["payload"])
+
+
+def verify_tools_packaged_controls(
+    observation: dict, injected: dict, *, version: str, entrypoint_sha256: str,
+) -> None:
+    """Run authentic-input mutations through the production witness predicates."""
+    from copy import deepcopy
+
+    options = {
+        "sessions": {"cold", "ready"},
+        "version": version,
+        "entrypoint_sha256": entrypoint_sha256,
+    }
+    verify_tools_packaged_observation(observation, **options)
+    verify_tools_injected_observation(injected)
+
+    blanket = deepcopy(observation)
+    blanket["sessions"]["ready"]["catalog"]["search_code"] = {"type": "object"}
+    relabeled = {**injected, "evidence_kind": "packaged_stdio"}
+    for mutation, rejection in (
+        (blanket, "tools_blanket_schema"),
+        (relabeled, "tools_packaged_provenance"),
+    ):
+        try:
+            verify_tools_packaged_observation(mutation, **options)
+        except ReceiptError as exc:
+            require(str(exc) == rejection, "tools_control_rejection")
+        else:
+            raise ReceiptError("tools_control_accepted")
+
+
 def verify_pmcp_envelope(envelope: Any) -> None:
-    keys(envelope, {"rpc_code", "tool_error", "protocol"}, "pmcp_envelope")
+    keys(envelope, PMCP_ENVELOPE_FIELDS, "pmcp_envelope")
     require(
         (envelope["rpc_code"] is None or type(envelope["rpc_code"]) is int)
         and (envelope["tool_error"] is None or type(envelope["tool_error"]) is bool)
@@ -1763,14 +1899,104 @@ def verify_pmcp_envelope(envelope: Any) -> None:
     )
 
 
+def verify_pmcp_task_shape(shape: Any) -> None:
+    keys(shape, PMCP_TASK_FLAGS | {"task_status"}, "pmcp_task_shape")
+    require(
+        shape["task_status"] in (None, "working", "completed", "failed", "cancelled")
+        and all(type(shape[key]) is bool for key in PMCP_TASK_FLAGS),
+        "pmcp_task_shape",
+    )
+
+
+def verify_pmcp_correlation(record: dict) -> None:
+    cases = record["cases"]
+    require(record["installed_startup_verified"] is True, "pmcp_backend_startup")
+    keys(record["correlation"], set(cases), "pmcp_correlation_cases")
+    gateway_requests = set()
+    backend_requests = set()
+    for case_id, proof in record["correlation"].items():
+        fields = {"gateway_request", "disposition", "gateway", "usable_result", "events"}
+        keys(
+            proof, fields | ({"worker_checkpoint_witnessed"} if case_id == "race_cancel" else set()),
+            "pmcp_correlation_case",
+        )
+        gateway_id = proof["gateway_request"]
+        require(
+            type(gateway_id) is int and gateway_id > 2 and gateway_id not in gateway_requests,
+            "pmcp_gateway_request",
+        )
+        gateway_requests.add(gateway_id)
+        verify_pmcp_task_shape(proof["gateway"])
+        require(type(proof["usable_result"]) is bool, "pmcp_gateway_outcome")
+        if case_id in {"ordinary", "later"}:
+            require(proof["usable_result"] is True, "pmcp_gateway_outcome")
+        if case_id in {"wrong_secret", "authorized"}:
+            require(
+                proof["gateway"]["handshake_required"] is (case_id == "wrong_secret"),
+                "pmcp_gateway_auth",
+            )
+        events = proof["events"]
+        backend = cases[case_id]["backend"]
+        require(type(events) is list and type(backend) is list, "pmcp_correlation_events")
+        require(
+            proof["disposition"] == ("forwarded" if backend else "local"),
+            "pmcp_disposition",
+        )
+        directions = [event["event"] for event in events]
+        expected = [
+            direction for _ in backend for direction in ("ingress", "egress")
+        ]
+        if case_id == "race_cancel":
+            require(proof["worker_checkpoint_witnessed"] is True, "pmcp_race_barrier")
+            expected = ["ingress", "completion_barrier", "egress"]
+        require(directions == expected, "pmcp_ingress_egress")
+        ingress = [event for event in events if event["event"] == "ingress"]
+        egress = [event for event in events if event["event"] == "egress"]
+        for sent, received, frame in zip(ingress, egress, backend, strict=True):
+            keys(sent, {
+                "event", "request", "method", "tool", "task_mode", "task_origin", "barrier",
+            }, "pmcp_ingress")
+            keys(received, {
+                "event", "request", "task_status",
+            } | PMCP_ENVELOPE_FIELDS | PMCP_TASK_FLAGS, "pmcp_egress")
+            request = sent["request"]
+            require(
+                type(request) is int and request > 0 and request not in backend_requests
+                and type(received["request"]) is int and received["request"] == request
+                and sent["method"] == frame["method"] and sent["tool"] == frame["tool"]
+                and all(received[key] == frame[key] for key in PMCP_ENVELOPE_FIELDS)
+                and type(sent["task_mode"]) is bool
+                and sent["barrier"] is (case_id == "race_cancel")
+                and (sent["task_origin"] is None or type(sent["task_origin"]) is int),
+                "pmcp_correlated_backend",
+            )
+            backend_requests.add(request)
+            verify_pmcp_task_shape({
+                key: received[key] for key in PMCP_TASK_FLAGS | {"task_status"}
+            })
+        if case_id == "race_cancel":
+            sent, completed, received = events
+            keys(completed, {"event", "task_origin"}, "pmcp_race_barrier")
+            require(
+                sent["method"] == "tasks/cancel"
+                and type(sent["task_origin"]) is int
+                and completed["task_origin"] == sent["task_origin"]
+                and received["terminal_cancel_refused"] is True,
+                "pmcp_race_barrier",
+            )
+
+
 def verify_pmcp_checkpoint(
-    path: Path, expected: dict[str, Any], checkpoint: str,
+    path: Path, expected: dict[str, Any], checkpoint: str, *, require_ingress: bool = False,
 ) -> dict[str, Any]:
     """Validate a PMCP projection against separately admitted runtime identities."""
     identity = {
         "source_revision", "lock_sha256", "wheel_sha256", "gateway_wheel_sha256",
         "gateway_entrypoint_sha256", "config_sha256",
     }
+    dependency_field = "gateway_dependencies_sha256"
+    if require_ingress:
+        identity.add(dependency_field)
     keys(expected, identity, "pmcp_identity")
     for key, value in expected.items():
         require(is_digest(value, 40 if key == "source_revision" else 64), "pmcp_identity")
@@ -1784,7 +2010,9 @@ def verify_pmcp_checkpoint(
     require(receipt["projection_sha256"] == projection_digest(body), "pmcp_projection_digest")
     require(
         checkpoint in ("before", "after-tools")
-        and receipt["schema"] == "mcp_protocol_pmcp.v1"
+        and receipt["schema"] == (
+            "mcp_protocol_pmcp.v2" if require_ingress else "mcp_protocol_pmcp.v1"
+        )
         and receipt["checkpoint"] == checkpoint
         and receipt["gateway_version"] == "3.0.3"
         and is_digest(receipt["nonce"], 32)
@@ -1795,10 +2023,13 @@ def verify_pmcp_checkpoint(
     )
     keys(receipt["sessions"], {"open", "gated"}, "pmcp_sessions")
     for session, record in receipt["sessions"].items():
-        keys(record, {
+        fields = {
             "gateway_protocol", "backend_protocol", "cases",
             "direct_unknown_tool", "direct_unknown_method",
-        }, "pmcp_session")
+        }
+        if require_ingress:
+            fields |= {"correlation", "installed_startup_verified"}
+        keys(record, fields, "pmcp_session")
         require(
             record["gateway_protocol"] == record["backend_protocol"] == PMCP_PROTOCOL,
             "pmcp_protocol",
@@ -1853,6 +2084,8 @@ def verify_pmcp_checkpoint(
                 "protocol": None,
             }]
             require(case["backend"] == backend, "pmcp_backend_outcome")
+        if require_ingress:
+            verify_pmcp_correlation(record)
     return receipt
 
 
@@ -1869,7 +2102,8 @@ def admit_tools_run(manifest_path: Path, root: Path) -> tuple[dict, dict, dict]:
     require(run["schema"] == "mcp_protocol_tools_run.v1", "tools_run")
     before_path = Path(run["before_receipt"])
     require(
-        is_digest(run["before_sha256"]) and digest(private(before_path)) == run["before_sha256"],
+        run["before_sha256"] == TOOLS_ORIGINAL_BEFORE_SHA256
+        and digest(private(before_path)) == run["before_sha256"],
         "tools_before_digest",
     )
     before = verify_pmcp_checkpoint(before_path, run["before_identity"], "before")
@@ -1911,6 +2145,11 @@ def admit_tools_run(manifest_path: Path, root: Path) -> tuple[dict, dict, dict]:
         == before["gateway_wheel_sha256"] == os.environ.get("MCP_TOOLS_PMCP_WHEEL_SHA256"),
         "tools_gateway_wheel",
     )
+    expected["gateway_dependencies_sha256"] = pmcp_dependency_digest(launcher)
+    require(
+        expected["gateway_dependencies_sha256"] == TOOLS_ORIGINAL_GATEWAY_DEPENDENCIES_SHA256,
+        "tools_gateway_dependencies",
+    )
     return run, before, expected
 
 
@@ -1918,6 +2157,9 @@ def tools_verifier_binding() -> dict:
     """Bind the selected driver, exact pytest invocation and executing source."""
     checkout = Path(__file__).resolve().parents[1]
     revision = git_revision(checkout)
+    for directory in {str(Path(selector).parent) for selector in TOOLS_SELECTORS} - {"tests"}:
+        path = checkout / directory / "conftest.py"
+        require(not path.exists() and not path.is_symlink(), "tools_verifier_conftest")
     files = {
         *TOOLS_SELECTORS, *VERIFIER_FILES, "uv.lock",
         "mcp_server/cli/stdio_runner.py", "mcp_server/cli/tool_handlers.py",
@@ -1958,6 +2200,7 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
         isinstance(collected, list)
         and all(isinstance(node, str) and node.split("::", 1)[0] in TOOLS_SELECTORS for node in collected)
         and collected == sorted(set(collected))
+        and {node.split("::", 1)[0] for node in collected} == set(TOOLS_SELECTORS)
         and TOOLS_REQUIRED_NODES.issubset(collected),
         "tools_suite_collection",
     )
@@ -1991,7 +2234,9 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
             "tools_installed_outcomes",
         )
         installed.append(observation)
-    after = verify_pmcp_checkpoint(root / "pmcp-after-tools.json", expected, "after-tools")
+    after = verify_pmcp_checkpoint(
+        root / "pmcp-after-tools.json", expected, "after-tools", require_ingress=True,
+    )
     require(before["nonce"] != after["nonce"], "tools_checkpoint_reuse")
     for session, baseline in before["sessions"].items():
         candidate = after["sessions"][session]
@@ -2029,8 +2274,10 @@ def main() -> int:
             require(args.phase == "TOOLS" and args.checkpoint is not None, "pmcp_phase")
             private(args.root, directory=True)
             require(args.manifest.parent == args.root, "manifest_location")
+            expected = load(args.manifest)
             verify_pmcp_checkpoint(
-                args.root / f"pmcp-{args.checkpoint}.json", load(args.manifest), args.checkpoint,
+                args.root / f"pmcp-{args.checkpoint}.json", expected, args.checkpoint,
+                require_ingress="gateway_dependencies_sha256" in expected,
             )
         elif args.phase == "TOOLS":
             if args.command == "preflight":
