@@ -2,17 +2,23 @@
 
 import asyncio
 import json
+import os
+import subprocess
 import threading
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from jsonschema import Draft202012Validator
+from mcp.shared.exceptions import MCPError
 
 from mcp_server.cli import stdio_runner
 from mcp_server.indexing.summarization import FileBatchSummarizer
 from mcp_server.storage.sqlite_store import SQLiteStore
+from scripts.installed_runtime_smoke import TOKEN, environment, prepare
+from scripts.protocol_receipts import digest, load
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
+from tests.smoke.test_mcp_pmcp_consumer import open_wire
 from tests.test_mcp2_stdio_wire import MODERN_META, _connected
 
 CATALOG = (
@@ -30,6 +36,110 @@ CATALOG = (
 def assert_single_match(schema: dict, payload: dict) -> None:
     Draft202012Validator(schema).validate(payload)
     assert sum(Draft202012Validator(branch).is_valid(payload) for branch in schema["oneOf"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("era", ["2025-11-25", "2026-07-28"])
+async def test_source_unknown_name_escape(monkeypatch, era):
+    monkeypatch.setenv("MCP_CLIENT_SECRET", "tools-fixture-secret")
+    for attr in ("_gate", "_init_lock", "dispatcher", "sqlite_store", "initialization_error"):
+        monkeypatch.setattr(stdio_runner, attr, None)
+    setup_calls = []
+
+    async def broken_setup():
+        setup_calls.append("setup")
+        raise RuntimeError("private-setup-failure")
+
+    monkeypatch.setattr(stdio_runner, "initialize_services", broken_setup)
+    modern = era == "2026-07-28"
+    metadata = {"_meta": MODERN_META} if modern else {}
+    unknown = {**metadata, "name": "private-unknown-tool", "arguments": {}}
+    invalid = {**metadata, "name": "search_code", "arguments": {}}
+    expected = {
+        "code": -32602, "message": "Unknown tool", "data": {"available_tools": list(CATALOG)},
+    }
+    async with _connected(None if modern else era, raw_stdio=True) as (wire, _):
+        listed = (await wire.result("tools/list", metadata))["tools"]
+        assert tuple(tool["name"] for tool in listed) == CATALOG
+        denied = await wire.result("tools/call", unknown)
+        assert denied == await wire.result("tools/call", invalid)
+        assert denied["structuredContent"]["code"] == "handshake_required"
+        await wire.result("tools/call", {
+            **metadata, "name": "handshake", "arguments": {"secret": "tools-fixture-secret"},
+        })
+        received = await wire.request("tools/call", unknown)
+        assert received["error"] == expected and "result" not in received
+        with pytest.raises(MCPError) as direct:
+            await stdio_runner.call_tool(unknown["name"], {})
+        assert direct.value.error.model_dump(exclude_none=True) == expected
+        assert setup_calls == []
+        invalid_result = await wire.result("tools/call", invalid)
+        assert invalid_result["isError"] and "structuredContent" not in invalid_result
+        assert setup_calls == []
+        valid = await wire.result("tools/call", {**metadata, "name": "list_plugins"})
+        assert valid["isError"] is True
+        assert "private-setup" not in json.dumps(valid)
+        assert setup_calls == ["setup"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("era", ["2024-11-05", "2025-03-26", "2025-11-25", "2026-07-28"])
+async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
+    if os.environ.get("MCP_PROTOCOL_PHASE") != "TOOLS":
+        pytest.skip("requires the admitted TOOLS qualification environment")
+    install = load(Path(os.environ["MCP_PROTOCOL_INSTALL_ROOT"]) / "install.json")
+    entrypoint = install["entrypoint"]
+    assert digest(Path(entrypoint)) == install["entrypoint_sha256"]
+    assert digest(Path(install["wheel"])) == install["wheel_sha256"]
+    env = environment(tmp_path)
+    env.update({
+        "MCP_MAX_PLUGIN_WORKERS": "2", "MCP_MAX_MEMORY_MB": "512",
+        "PYTHON_DOTENV_DISABLED": "1", "PYTHONNOUSERSITE": "1",
+        "OMP_NUM_THREADS": "2", "OPENBLAS_NUM_THREADS": "2",
+        "MKL_NUM_THREADS": "2", "RAYON_NUM_THREADS": "2",
+    })
+    # This CLI registration creates state in the private fixture. The actual
+    # observations come from a subsequent fresh installed server process.
+    (tmp_path / "mcp_server.log").symlink_to(os.devnull)
+    prepare(tmp_path, entrypoint)
+    subprocess.run(
+        [entrypoint, "repository", "sync", "--force-full"],
+        cwd=tmp_path / "fixture", env=env, check=True, timeout=120,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    modern = era == "2026-07-28"
+    metadata = {"_meta": MODERN_META} if modern else {}
+    async with open_wire([entrypoint, "stdio"], tmp_path, env) as wire:
+        if modern:
+            discovered = await wire.call("server/discover", metadata)
+            assert era in discovered["result"]["supportedVersions"]
+        else:
+            assert await wire.initialize(era) == era
+        listed = (await wire.call("tools/list", metadata))["result"]["tools"]
+        assert tuple(tool["name"] for tool in listed) == CATALOG
+        schemas = {tool["name"]: tool["outputSchema"] for tool in listed}
+        for schema in schemas.values():
+            Draft202012Validator.check_schema(schema)
+        calls = {
+            "get_status": {},
+            "search_code": {"query": TOKEN, "repository": str(tmp_path / "fixture")},
+        }
+        for name, arguments in calls.items():
+            reply = await wire.call(
+                "tools/call", {**metadata, "name": name, "arguments": arguments},
+            )
+            assert "error" not in reply
+            result = reply["result"]
+            assert result["isError"] is False
+            body = json.loads(result["content"][0]["text"])
+            structured = result["structuredContent"]
+            if name == "search_code":
+                assert [(Path(row["file"]).name, row["line"]) for row in body] == [("smoke.py", 1)]
+                assert structured == {"results": body}
+            else:
+                assert structured == body
+                assert [repo["readiness"] for repo in body["repositories"]] == ["ready"]
+            assert_single_match(schemas[name], structured)
 
 
 @pytest.mark.asyncio

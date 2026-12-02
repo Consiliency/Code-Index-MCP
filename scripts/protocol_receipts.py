@@ -1627,16 +1627,229 @@ def clean_pytest_scratch(root: Path, scratch: Path) -> None:
         shutil.rmtree(scratch)
 
 
+PMCP_PROTOCOL = "2025-11-25"
+PMCP_SERVER = "tools-fixture"
+PMCP_CASE_WRAPPERS = {
+    "catalog": "catalog_search",
+    "describe": "describe",
+    "ordinary": "invoke",
+    "unknown_tool": "invoke",
+    "invalid_args": "invoke",
+    "forbidden_task": "invoke",
+    "invalid_cursor": "tasks_list",
+    "unknown_get": "tasks_get",
+    "unknown_result": "tasks_result",
+    "unknown_cancel": "tasks_cancel",
+    "later": "invoke",
+}
+PMCP_GATE_WRAPPERS = {
+    "locked": "tasks_list",
+    "wrong_secret": "invoke",
+    "still_locked": "tasks_list",
+    "authorized": "invoke",
+}
+PMCP_FRAME_METHODS = {
+    "initialize", "server/discover", "tools/list", "tools/call", "tasks/list",
+    "tasks/get", "tasks/result", "tasks/cancel",
+}
+
+
+def pmcp_configuration_digest() -> str:
+    return projection_digest({
+        "gateway": "3.0.3", "server": PMCP_SERVER, "transport": "stdio",
+        "sessions": ["open", "gated"], "plugin_workers": 2, "plugin_memory_mb": 512,
+    })
+
+
+def verify_pmcp_envelope(envelope: Any) -> None:
+    keys(envelope, {"rpc_code", "tool_error", "protocol"}, "pmcp_envelope")
+    require(
+        (envelope["rpc_code"] is None or type(envelope["rpc_code"]) is int)
+        and (envelope["tool_error"] is None or type(envelope["tool_error"]) is bool)
+        and envelope["protocol"] in (None, PMCP_PROTOCOL, JULY)
+        and (envelope["rpc_code"] is None or envelope["tool_error"] is None),
+        "pmcp_envelope",
+    )
+
+
+def verify_pmcp_checkpoint(
+    path: Path, expected: dict[str, Any], checkpoint: str,
+) -> dict[str, Any]:
+    """Validate a PMCP projection against separately admitted runtime identities."""
+    identity = {
+        "source_revision", "lock_sha256", "wheel_sha256", "gateway_wheel_sha256",
+        "gateway_entrypoint_sha256", "config_sha256",
+    }
+    keys(expected, identity, "pmcp_identity")
+    for key, value in expected.items():
+        require(is_digest(value, 40 if key == "source_revision" else 64), "pmcp_identity")
+    require(expected["config_sha256"] == pmcp_configuration_digest(), "pmcp_configuration")
+    receipt = load(path)
+    keys(receipt, identity | {
+        "schema", "checkpoint", "gateway_version", "nonce", "owner", "elapsed_ns",
+        "sessions", "projection_sha256",
+    }, "pmcp_receipt")
+    body = {key: value for key, value in receipt.items() if key != "projection_sha256"}
+    require(receipt["projection_sha256"] == projection_digest(body), "pmcp_projection_digest")
+    require(
+        checkpoint in ("before", "after-tools")
+        and receipt["schema"] == "mcp_protocol_pmcp.v1"
+        and receipt["checkpoint"] == checkpoint
+        and receipt["gateway_version"] == "3.0.3"
+        and is_digest(receipt["nonce"], 32)
+        and type(receipt["owner"]) is int and receipt["owner"] >= 0
+        and type(receipt["elapsed_ns"]) is int and receipt["elapsed_ns"] > 0
+        and all(receipt[key] == expected[key] for key in identity),
+        "pmcp_identity",
+    )
+    keys(receipt["sessions"], {"open", "gated"}, "pmcp_sessions")
+    for session, record in receipt["sessions"].items():
+        keys(record, {
+            "gateway_protocol", "backend_protocol", "cases",
+            "direct_unknown_tool", "direct_unknown_method",
+        }, "pmcp_session")
+        require(
+            record["gateway_protocol"] == record["backend_protocol"] == PMCP_PROTOCOL,
+            "pmcp_protocol",
+        )
+        unknown_tool = record["direct_unknown_tool"]
+        unknown_method = record["direct_unknown_method"]
+        verify_pmcp_envelope(unknown_tool)
+        verify_pmcp_envelope(unknown_method)
+        require(
+            unknown_tool == {
+                "rpc_code": None if checkpoint == "before" else -32602,
+                "tool_error": True if checkpoint == "before" else None,
+                "protocol": None,
+            }
+            and unknown_method == {"rpc_code": -32601, "tool_error": None, "protocol": None},
+            "pmcp_direct_fallback",
+        )
+        cases = record["cases"]
+        scenarios = dict(PMCP_CASE_WRAPPERS)
+        if session == "gated":
+            scenarios.update(PMCP_GATE_WRAPPERS)
+        keys(cases, set(scenarios), "pmcp_cases")
+        for case_id, wrapper in scenarios.items():
+            case = cases[case_id]
+            keys(case, {"wrapper", "ok", "envelope", "backend"}, "pmcp_case")
+            require(
+                case["wrapper"] == f"gateway.{wrapper}" and type(case["ok"]) is bool,
+                "pmcp_case",
+            )
+            verify_pmcp_envelope(case["envelope"])
+            require(isinstance(case["backend"], list), "pmcp_frames")
+            for frame in case["backend"]:
+                keys(frame, {"method", "tool", "rpc_code", "tool_error", "protocol"}, "pmcp_frame")
+                require(
+                    frame["method"] in PMCP_FRAME_METHODS
+                    and frame["tool"] in (None, *CATALOG, "tools_receipt_missing"),
+                    "pmcp_frame",
+                )
+                verify_pmcp_envelope({
+                    key: frame[key] for key in ("rpc_code", "tool_error", "protocol")
+                })
+        usable = [{
+            "method": "tools/call", "tool": "list_plugins", "rpc_code": None,
+            "tool_error": False, "protocol": None,
+        }]
+        for case_id in ("ordinary", "later"):
+            require(cases[case_id]["ok"] and cases[case_id]["backend"] == usable, "pmcp_forwarding")
+        require(
+            not cases["unknown_tool"]["ok"] and cases["unknown_tool"]["backend"] == [],
+            "pmcp_local_unknown",
+        )
+    return receipt
+
+
+def admit_tools_run(manifest_path: Path, root: Path) -> tuple[dict, dict, dict]:
+    """Admit the original checkpoint and the retained candidate independently."""
+    private(root, directory=True)
+    require(manifest_path.parent == root, "manifest_location")
+    run = load(manifest_path)
+    keys(run, {
+        "schema", "candidate_wire_manifest", "candidate_wire_sha256",
+        "before_receipt", "before_sha256", "before_identity",
+        "gateway_executable", "gateway_wheel", "gateway_wheel_sha256",
+    }, "tools_run")
+    require(run["schema"] == "mcp_protocol_tools_run.v1", "tools_run")
+    before_path = Path(run["before_receipt"])
+    require(
+        is_digest(run["before_sha256"]) and digest(private(before_path)) == run["before_sha256"],
+        "tools_before_digest",
+    )
+    before = verify_pmcp_checkpoint(before_path, run["before_identity"], "before")
+    wire_manifest = Path(run["candidate_wire_manifest"])
+    require(
+        is_digest(run["candidate_wire_sha256"])
+        and digest(private(wire_manifest.parent / "wire.json")) == run["candidate_wire_sha256"],
+        "tools_candidate_wire_digest",
+    )
+    candidate = preflight(wire_manifest, wire_manifest.parent)
+    verify_wire(wire_manifest.parent, candidate)
+    require(
+        candidate["source_revision"] != before["source_revision"]
+        and candidate["wheel_sha256"] != before["wheel_sha256"],
+        "tools_candidate_identity",
+    )
+    launcher = Path(run["gateway_executable"])
+    require(
+        str(launcher) == os.environ.get("MCP_TOOLS_PMCP")
+        and launcher.is_absolute() and launcher.resolve() == launcher
+        and launcher.is_file() and os.access(launcher, os.X_OK),
+        "tools_gateway_entrypoint",
+    )
+    expected = {
+        key: candidate[key] for key in ("source_revision", "lock_sha256", "wheel_sha256")
+    }
+    expected.update({
+        "gateway_wheel_sha256": run["gateway_wheel_sha256"],
+        "gateway_entrypoint_sha256": digest(launcher),
+        "config_sha256": pmcp_configuration_digest(),
+    })
+    require(
+        digest(private(Path(run["gateway_wheel"]))) == expected["gateway_wheel_sha256"]
+        == before["gateway_wheel_sha256"] == os.environ.get("MCP_TOOLS_PMCP_WHEEL_SHA256"),
+        "tools_gateway_wheel",
+    )
+    return run, before, expected
+
+
+def verify_tools_run(manifest_path: Path, root: Path) -> None:
+    _, before, expected = admit_tools_run(manifest_path, root)
+    after = verify_pmcp_checkpoint(root / "pmcp-after-tools.json", expected, "after-tools")
+    require(before["nonce"] != after["nonce"], "tools_checkpoint_reuse")
+    for session, baseline in before["sessions"].items():
+        candidate = after["sessions"][session]
+        for case in set(baseline["cases"]) - {"invalid_args"}:
+            require(baseline["cases"][case] == candidate["cases"][case], "tools_checkpoint_drift")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("preflight", "verify", "audit", "clean-pytest"))
-    parser.add_argument("--phase", choices=(PHASE,), required=True)
+    parser.add_argument("command", choices=("preflight", "verify", "audit", "clean-pytest", "pmcp"))
+    parser.add_argument("--phase", choices=(PHASE, "TOOLS"), required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--scratch", type=Path)
+    parser.add_argument("--checkpoint", choices=("before", "after-tools"))
     args = parser.parse_args()
     try:
-        if args.command == "clean-pytest":
+        if args.command == "pmcp":
+            require(args.phase == "TOOLS" and args.checkpoint is not None, "pmcp_phase")
+            private(args.root, directory=True)
+            require(args.manifest.parent == args.root, "manifest_location")
+            verify_pmcp_checkpoint(
+                args.root / f"pmcp-{args.checkpoint}.json", load(args.manifest), args.checkpoint,
+            )
+        elif args.phase == "TOOLS":
+            if args.command == "preflight":
+                admit_tools_run(args.manifest, args.root)
+            elif args.command == "verify":
+                verify_tools_run(args.manifest, args.root)
+            else:
+                raise ReceiptError("unsupported_tools_command")
+        elif args.command == "clean-pytest":
             clean_pytest_scratch(args.root, args.scratch)
         elif args.command == "audit":
             require(args.manifest.parent == args.root, "manifest_location")
@@ -1657,12 +1870,12 @@ def main() -> int:
                 verify_wire(args.root, manifest)
                 verify_pytest(args.root, manifest)
     except ReceiptError as exc:
-        print(f"WIRE receipt rejected ({exc})", file=sys.stderr)
+        print(f"{args.phase} receipt rejected ({exc})", file=sys.stderr)
         return 1
     except Exception:
-        print("WIRE receipt rejected (unreadable_or_malformed)", file=sys.stderr)
+        print(f"{args.phase} receipt rejected (unreadable_or_malformed)", file=sys.stderr)
         return 1
-    print(f"WIRE {args.command} passed")
+    print(f"{args.phase} {args.command} passed")
     return 0
 
 

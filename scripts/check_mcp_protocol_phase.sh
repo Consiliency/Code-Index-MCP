@@ -1,18 +1,53 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 1 || $1 != WIRE ]]; then
-    printf '%s\n' 'Expected the implemented phase WIRE' >&2
+if [[ $# != 1 || ( $1 != WIRE && $1 != TOOLS ) ]]; then
+    printf '%s\n' 'Expected WIRE or TOOLS' >&2
     exit 2
 fi
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 umask 077
 python=${MCP_PROTOCOL_VERIFIER_PYTHON:?}
-root=${MCP_PROTOCOL_EVIDENCE_ROOT:?}
-manifest=${MCP_PROTOCOL_RUN_MANIFEST:?}
 if [[ $python != /* || ! -x $python ]]; then
     printf '%s\n' 'Expected an absolute verifier interpreter' >&2
     exit 2
 fi
+if [[ $1 == TOOLS ]]; then
+    tools_root=${MCP_TOOLS_EVIDENCE_ROOT:?}
+    tools_manifest=${MCP_TOOLS_RUN_MANIFEST:?}
+    export MCP_MAX_PLUGIN_WORKERS=2 MCP_MAX_MEMORY_MB=512
+    export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 RAYON_NUM_THREADS=2
+    export PYTEST_ADDOPTS= PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
+    unset PYTHONPATH PYTHONHOME
+    export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+    receipt=("$python" scripts/protocol_receipts.py)
+    "${receipt[@]}" preflight --phase TOOLS --manifest "$tools_manifest" --root "$tools_root"
+    if ! (set -o noclobber; : > "$tools_root/driver.started"); then
+        printf '%s\n' 'TOOLS evidence root has already been used' >&2
+        exit 1
+    fi
+    tools_scratch=$(mktemp -d "$tools_root/pytest-scratch.XXXXXXXX")
+    trap 'rm -rf -- "$tools_scratch"' EXIT
+    tools_pytest=("$python" -m pytest -c pytest.ini --confcutdir=tests -o addopts= -o log_cli=false
+        --no-cov --tb=no --show-capture=no -p no:xdist -p no:cacheprovider
+        -p pytest_cov.plugin -p pytest_asyncio.plugin -p pytest_timeout -q)
+    if ! env -u MCP_PROTOCOL_RUN_MANIFEST MCP_PROTOCOL_PHASE=TOOLS MCP_PROTOCOL_CHECKPOINT=after-tools \
+        MCP_PROTOCOL_EVIDENCE_ROOT="$tools_root" TMPDIR="$tools_scratch" \
+        "${tools_pytest[@]}" tests/test_mcp_tool_output_matrix.py tests/smoke/test_mcp_pmcp_consumer.py \
+        tests/test_mcp_protocol_receipts.py tests/test_mcp2_stdio_wire.py \
+        tests/docs/test_mcpmeta_tool_metadata_contract.py tests/docs/test_mcpstruct_call_tool_contract.py \
+        tests/test_stdio_tool_descriptions.py tests/test_tool_schema_handler_parity.py \
+        tests/test_mcpauth_stdio_contract.py tests/test_mcptasks_reindex.py \
+        tests/test_mcptasks_write_summaries.py tests/test_issue_145_serve_during_rebuild.py \
+        tests/docs/test_mcpeval_surface_matrix.py tests/docs/test_mcpeval_evidence_contract.py \
+        tests/docs/test_mcpeval_prompt_pack.py >/dev/null 2>&1; then
+        printf '%s\n' 'TOOLS pytest failed' >&2
+        exit 1
+    fi
+    "${receipt[@]}" verify --phase TOOLS --manifest "$tools_manifest" --root "$tools_root"
+    exit
+fi
+root=${MCP_PROTOCOL_EVIDENCE_ROOT:?}
+manifest=${MCP_PROTOCOL_RUN_MANIFEST:?}
 export MCP_MAX_PLUGIN_WORKERS=2 MCP_MAX_MEMORY_MB=512
 export MCP_PROTOCOL_PHASE=WIRE
 export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 RAYON_NUM_THREADS=2
