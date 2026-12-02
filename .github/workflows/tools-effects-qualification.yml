@@ -1,0 +1,55 @@
+name: TOOLS effects qualification
+on:
+  push:
+    branches: ['t3/tools-qualification-effects']
+permissions:
+  contents: read
+concurrency:
+  group: code-index-mcp-tools-qualification
+  cancel-in-progress: false
+jobs:
+  effects:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      QDRANT_IMAGE: qdrant/qdrant:v1.17.0@sha256:f1c7272cdac52b38c1a0e89313922d940ba50afd90d593a1605dbbc214e66ffb
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.14'
+      - name: Prepare disposable resources
+        run: |
+          install -d -m 700 "$RUNNER_TEMP/tools-effects"
+          docker pull "$QDRANT_IMAGE"
+          python -m pip install uv
+      - name: Verify packaged effects under resource caps
+        run: |
+          sudo systemd-run --scope --quiet -p CPUQuota=200% -p MemoryMax=4G -p MemorySwapMax=0 \
+            runuser -u "$(id -un)" -- env PATH="$PATH" RUNNER_TEMP="$RUNNER_TEMP" \
+            GITHUB_WORKSPACE="$GITHUB_WORKSPACE" bash -euo pipefail -c '
+              cd "$GITHUB_WORKSPACE"
+              umask 077
+              private="$RUNNER_TEMP/tools-effects"
+              export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 RAYON_NUM_THREADS=2 UV_CONCURRENT_BUILDS=1 UV_CONCURRENT_INSTALLS=2
+              uv sync --locked --extra dev >"$private/setup.log" 2>&1
+              py="$GITHUB_WORKSPACE/.venv/bin/python"
+              export TREE_SITTER_LANGUAGE_PACK_CACHE_DIR="$private/grammars"
+              .venv/bin/mcp-index grammars prefetch --language python --cache-dir "$TREE_SITTER_LANGUAGE_PACK_CACHE_DIR" >>"$private/setup.log" 2>&1
+              export MCP_PROTOCOL_INSTALL_ROOT="$private/install"
+              export MCP_PROTOCOL_EVIDENCE_ROOT="$private/projection"
+              mkdir -m 700 "$MCP_PROTOCOL_EVIDENCE_ROOT"
+              "$py" scripts/release_smoke.py --protocol-provision --source-checkout "$GITHUB_WORKSPACE" --source-revision "$(git rev-parse HEAD)" --install-root "$MCP_PROTOCOL_INSTALL_ROOT" >"$private/provision.log" 2>&1
+              export MCP_PROTOCOL_PHASE=TOOLS
+              "$py" -m pytest -o addopts= -o log_cli=false --no-cov --tb=short --show-capture=no -p no:xdist -q tests/test_mcp_packaged_effects.py >"$private/pytest.log" 2>&1
+            '
+      - name: Retain metadata-only observations
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: tools-effects
+          path: ${{ runner.temp }}/tools-effects/projection
+          if-no-files-found: warn
+          retention-days: 7
