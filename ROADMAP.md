@@ -2,6 +2,10 @@
 
 > **Note for AI Agents**: This roadmap is designed for autonomous AI agents to understand project status and determine next implementation steps. Focus on completing high-priority items that unblock further progress. Work in parallel when possible.
 
+## STDIO interoperability
+
+The [v14 phase roadmap](specs/phase-plans-v14.md) defines six planned phases for installed-wheel interoperability, tool outcomes, legacy Tasks and July client evidence. All 28 exit criteria are open.
+
 ## Project Overview
 Code-Index-MCP is a local-first code indexing system providing fast symbol search and code navigation across multiple programming languages. The architecture includes language-specific plugins, persistence layer, and operational components.
 
