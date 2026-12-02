@@ -1660,6 +1660,10 @@ TOOLS_REQUIRED_NODES = frozenset({
     "tests/test_mcp_tool_output_matrix.py::test_search_timeout_sanitizes_after_service_entry",
     "tests/test_mcp_tool_output_matrix.py::test_sample_sanitizes_an_individual_failure_in_a_mixed_result",
     *(
+        f"tests/test_mcp_tool_output_matrix.py::test_legacy_serialization_preserves_lexical_list_and_status_object[{era}]"
+        for era in ("2024-11-05", "2025-03-26")
+    ),
+    *(
         f"tests/test_mcp_tool_output_matrix.py::test_installed_catalog_and_lexical_outcomes[{era}]"
         for era in ("2024-11-05", "2025-03-26", PMCP_PROTOCOL, JULY)
     ),

@@ -1,7 +1,9 @@
 """Source controls for the output schemas emitted by the locked SDK."""
 
 import asyncio
+from collections import Counter
 from contextlib import closing
+from copy import deepcopy
 import json
 import os
 import sqlite3
@@ -19,7 +21,14 @@ from mcp_server.config.settings import Settings
 from mcp_server.indexing.summarization import ChunkWriter, FileBatchSummarizer, LazyChunkWriter
 from mcp_server.storage.sqlite_store import SQLiteStore
 from scripts.installed_runtime_smoke import SOURCE, TOKEN, environment, prepare
-from scripts.protocol_receipts import digest, load, projection_digest, publish, verify_tools_output_schema
+from scripts.protocol_receipts import (
+    ReceiptError,
+    digest,
+    load,
+    projection_digest,
+    publish,
+    verify_tools_output_schema,
+)
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
 from tests.smoke.test_mcp_pmcp_consumer import open_wire
 from tests.test_mcp2_stdio_wire import MODERN_META, _connected
@@ -38,6 +47,12 @@ CATALOG = (
 
 def assert_single_match(schema: dict, payload: dict) -> None:
     verify_tools_output_schema(schema, payload)
+
+
+def assert_ready_misses(symbol: dict, search: dict, query: str) -> None:
+    assert symbol["result"] == "not_found" and symbol["symbol"] == query
+    assert symbol["readiness"]["state"] == "ready"
+    assert search["results"] == [] and search["query"] == query
 
 
 @pytest.mark.asyncio
@@ -300,7 +315,10 @@ async def test_legacy_serialization_preserves_lexical_list_and_status_object(
         async with _connected(era, raw_stdio=True) as (wire, init):
             assert init["protocolVersion"] == era
             tools = (await wire.result("tools/list"))["tools"]
-            schemas = {tool["name"]: tool.get("outputSchema") for tool in tools}
+            assert tuple(tool["name"] for tool in tools) == CATALOG
+            schemas = {tool["name"]: tool["outputSchema"] for tool in tools}
+            for schema in schemas.values():
+                Draft202012Validator.check_schema(schema)
             search = await wire.result(
                 "tools/call",
                 {
@@ -324,6 +342,30 @@ async def test_legacy_serialization_preserves_lexical_list_and_status_object(
             assert status["structuredContent"] == body
             assert_single_match(schemas["search_code"], search["structuredContent"])
             assert_single_match(schemas["get_status"], body)
+            missing = "tools_receipt_nonexistent_symbol"
+            misses = {}
+            for name, parameter in (("symbol_lookup", "symbol"), ("search_code", "query")):
+                result = await wire.result(
+                    "tools/call", {
+                        "name": name,
+                        "arguments": {parameter: missing, "repository": str(repo)},
+                    },
+                )
+                payload = json.loads(result["content"][0]["text"])
+                assert result["isError"] is False
+                assert result["structuredContent"] == payload
+                assert_single_match(schemas[name], payload)
+                misses[name] = payload
+            assert_ready_misses(misses["symbol_lookup"], misses["search_code"], missing)
+            plugins = await wire.result("tools/call", {"name": "list_plugins", "arguments": {}})
+            body = json.loads(plugins["content"][0]["text"])
+            assert plugins["isError"] is False
+            assert plugins["structuredContent"] == body
+            assert_single_match(schemas["list_plugins"], body)
+            assert body["plugin_availability"]
+            assert body["availability_counts"] == Counter(
+                row["state"] for row in body["plugin_availability"]
+            )
 
 
 @pytest.mark.asyncio
@@ -448,6 +490,7 @@ async def test_shared_dispatch_outcomes_match_listed_schemas(monkeypatch, era):
         if discovery:
             await wire.result("server/discover", metadata)
         tools = (await wire.result("tools/list", metadata))["tools"]
+        assert tuple(tool["name"] for tool in tools) == CATALOG
         protected = tools[:-1]
         arguments = {"symbol_lookup": {"symbol": "fixture"}, "search_code": {"query": "fixture"}}
         for tool in protected:
@@ -740,6 +783,13 @@ async def test_injected_summary_overwrite_witness(
             assert [Path(row["file"]).name for row in body["results"]] == [source.name]
         tool = next(item for item in listed if item["name"] == name)
         assert_single_match(tool["outputSchema"], body)
+        if name == "write_summaries":
+            malformed = ({}, {**body, "chunks_summarized": "one"})
+            verify_tools_output_schema(tool["outputSchema"], body, malformed=malformed)
+            modified = deepcopy(tool)
+            modified["outputSchema"] = {"type": "object"}
+            with pytest.raises(ReceiptError, match="^tools_blanket_schema$"):
+                verify_tools_output_schema(modified["outputSchema"], body, malformed=malformed)
         after, mapping_after = snapshot()
         assert mapping_before == (42,)
         if overwrites:

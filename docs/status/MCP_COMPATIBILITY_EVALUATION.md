@@ -81,6 +81,8 @@ The hosted WIRE replay used the exact landed source and verifier
 The hosted PMCP run reinstalled those same wheel bytes in an isolated
 environment with PMCP 3.0.3. The validated before receipt SHA-256 was
 `f89cdd38f446f33938108596a688298e4ecc6f388635a370ec42176c12bb4106`.
+The original run started at 20:19:52 UTC, before the dispatch commit
+`9071a7c` at 20:23:13 UTC.
 [Exact-baseline WIRE run](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46961007223)
 [PMCP before run](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46962093594)
 
@@ -129,10 +131,12 @@ the terminal cancellation locally. The task receipt SHA-256 was
 `d8b08741e0d3c2a8210ddee9211fc2adc34da810a8e3a71c6c824b464480b2cb`.
 [Configured candidate and task replay](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46967547070)
 
-The corresponding exact-baseline task receipt SHA-256 was
+The later task replay on the exact baseline wheel produced receipt SHA-256
 `f06981a7d7aca2131890bbdb84b5946cb15cf22ebbf3b45c2bd4b0da0fa7b03e`.
 The gateway wheel and dependency digests matched across runs, and the 27
-paired case projections were identical.
+paired case projections were identical. This supplement is a post-change
+replay. The original before receipt remains the historical source for the
+observations it contains. Capacity and raced cancellation remain unverified.
 [Matched PMCP task baseline](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46967922211)
 
 The TOOLS dispatch change returns JSON-RPC `-32602` for an authenticated
