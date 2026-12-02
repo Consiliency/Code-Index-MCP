@@ -21,6 +21,18 @@ import pytest
 from scripts import protocol_receipts as receipts
 
 
+def test_tools_catalog_rejects_blanket_schema_at_the_observation_predicate():
+    from mcp_server.cli.stdio_runner import _build_tool_list
+
+    name = "search_code"
+    tool = next(item for item in _build_tool_list() if item.name == name)
+    observation = {"results": [{"file": "fixture.py"}]}
+    malformed = ({}, {"results": "not a result list"})
+    receipts.verify_tools_output_schema(tool.output_schema, observation, malformed=malformed)
+    with pytest.raises(receipts.ReceiptError, match="^tools_blanket_schema$"):
+        receipts.verify_tools_output_schema({"type": "object"}, observation, malformed=malformed)
+
+
 def test_pmcp_checker_rejects_relabeling_and_missing_observations(tmp_path):
     root = tmp_path / "receipts"
     root.mkdir(mode=0o700)

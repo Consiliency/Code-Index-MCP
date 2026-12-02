@@ -19,7 +19,7 @@ from mcp_server.config.settings import Settings
 from mcp_server.indexing.summarization import ChunkWriter, FileBatchSummarizer, LazyChunkWriter
 from mcp_server.storage.sqlite_store import SQLiteStore
 from scripts.installed_runtime_smoke import SOURCE, TOKEN, environment, prepare
-from scripts.protocol_receipts import digest, load, projection_digest, publish
+from scripts.protocol_receipts import digest, load, projection_digest, publish, verify_tools_output_schema
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
 from tests.smoke.test_mcp_pmcp_consumer import open_wire
 from tests.test_mcp2_stdio_wire import MODERN_META, _connected
@@ -37,8 +37,7 @@ CATALOG = (
 
 
 def assert_single_match(schema: dict, payload: dict) -> None:
-    Draft202012Validator(schema).validate(payload)
-    assert sum(Draft202012Validator(branch).is_valid(payload) for branch in schema["oneOf"]) == 1
+    verify_tools_output_schema(schema, payload)
 
 
 @pytest.mark.asyncio
@@ -180,23 +179,70 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
             assert_single_match(schemas["summarize_sample"], sample["structuredContent"])
         tool_flags["summarize_sample"] = sample["isError"]
 
-        def symbol_names():
+        def published_database():
             # Read via a new connection. Drop obsolete generation copies from
             # the candidates by asking which generation the registry publishes.
             registry = json.loads((tmp_path / "registry.json").read_text())
             [record] = registry.values()
-            database = Path(record["index_path"])
+            return Path(record["index_path"])
+
+        def symbol_names():
+            database = published_database()
             with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as reader:
                 return {row[0] for row in reader.execute("SELECT name FROM symbols")}
 
         assert TOKEN in symbol_names()
+        indexed_file, structured = await call(wire, "reindex", {"path": str(source)})
+        assert indexed_file["mode"] == "file"
+        assert_single_match(schemas["reindex"], structured)
+        old_database = published_database()
+        with closing(sqlite3.connect(old_database)) as seed:
+            (file_id, obsolete_chunk) = seed.execute(
+                "SELECT file_id, chunk_id FROM code_chunks ORDER BY chunk_index LIMIT 1"
+            ).fetchone()
+            seed.execute(
+                "INSERT INTO chunk_summaries"
+                "(chunk_hash,file_id,chunk_start,chunk_end,summary_text,prompt_fingerprint) "
+                "VALUES (?,?,1,1,'Obsolete fixture summary.','old-fingerprint')",
+                (obsolete_chunk, file_id),
+            )
+            seed.execute(
+                "INSERT INTO semantic_points(profile_id,chunk_id,point_id,collection) "
+                "VALUES ('tools-fixture',?,42,'tools-fixture')",
+                (obsolete_chunk,),
+            )
+            seed.commit()
+
+        def derived_rows(database):
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as reader:
+                return (
+                    reader.execute(
+                        "SELECT prompt_fingerprint FROM chunk_summaries WHERE chunk_hash = ?",
+                        (obsolete_chunk,),
+                    ).fetchone(),
+                    reader.execute(
+                        "SELECT point_id FROM semantic_points WHERE chunk_id = ?",
+                        (obsolete_chunk,),
+                    ).fetchone(),
+                )
+
+        assert derived_rows(old_database) == (("old-fingerprint",), (42,))
         replacement = "tools_receipt_replaced"
         source.write_text(SOURCE.replace(TOKEN, replacement))
-        updated, structured = await call(wire, "reindex", {"path": str(source)})
-        assert updated["mode"] == "file" and updated["mutation_performed"]
+        subprocess.run(
+            ["git", "-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid",
+             "-c", "commit.gpgsign=false", "commit", "-qam", "Replace synthetic symbol"],
+            cwd=repo, env=env, check=True, timeout=15,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        updated, structured = await call(wire, "reindex", {"repository": str(repo)})
+        assert updated["mode"] == "staged_full" and updated["mutation_performed"]
         assert_single_match(schemas["reindex"], structured)
         published = symbol_names()
         assert replacement in published and TOKEN not in published
+        new_database = published_database()
+        assert new_database != old_database
+        assert derived_rows(new_database) == (None, None)
         tool_flags["reindex"] = False
     outcome = {
         "schema": "mcp_protocol_tools_installed.v1",
@@ -209,6 +255,7 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
         "cold_state": before["repositories"][0]["readiness"],
         "old_symbol_removed": TOKEN not in published,
         "new_symbol_present": replacement in published,
+        "derived_rows_removed": True,
     }
     outcome["projection_sha256"] = projection_digest(outcome)
     evidence_root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
