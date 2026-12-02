@@ -273,6 +273,30 @@ The gateway negotiated November. The separate direct sessions exercised
 four protocol eras. The comparison proves the measured wrapper dispositions
 and direct client differences on those named runtimes.
 
+### Integration checks after the TOOLS sequencing decision
+
+The candidate integrated main `2d95a9fb`, including the approved TASKS plan
+and offline MEASURE. The driver retains WIRE, TOOLS selected qualification
+and MEASURE storage collection entry points. The unqualified TOOLS
+invocation checks the matching PMCP task supplement before reporting an
+incomplete outcome inventory.
+
+Local reference probes reused the earlier `baf8eba9` wheel. In November
+and July the first ready status request made two successful Qdrant requests
+and the warm repeat made no requests. Separate SDK calls with the real
+semantic registry and an injected indexer counted generation-directory
+creation, construction, and balanced leases on first use and reuse on the
+warm call. The configured probes found the amended source point in the new
+generation, retained the old collection, and observed publication to a
+different collection on the same commit. Fresh reads after November
+shutdown rechecked the active point and generation. These probes retain
+their reference-wheel and fixture scope.
+
+The hosted attempt for integration head `3d786652` stopped at the load
+admission check before wheel construction. The earlier named-wheel
+qualification and retrospective comparison remain the accepted evidence.
+[Hosted admission result](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46986175486)
+
 ## Scope
 
 - MCP spec target: `2025-11-25`
