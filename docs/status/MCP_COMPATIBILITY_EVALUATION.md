@@ -306,6 +306,28 @@ retained wheel and individual passing witnesses remain available. The full
 TOOLS gate stays open.
 [Hosted exact-wheel run](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46987071275)
 
+The hosted WIRE and selected TOOLS gates passed on source and verifier
+`89c21290951ab2aef87f647b0e4d8f272907170e`. The retained wheel SHA-256 is
+`2f152959818d481c1732f3aca5715f2378cbf3f4ea46db795577b18e5a326150`.
+The WIRE receipt is
+`0ec0c5f68c5dd94368cbe6efe1c4f342346169cc5f6adc81dd8bc6fc6170af08`
+and the selected TOOLS receipt is
+`953dd9103f3f59181f28c4af8aacfbc4f766909eae94d7fff78a25e236a59899`.
+The selected suite collected 225 nodes and bound 63 required outcomes.
+The later integrated supplement comparison step failed.
+[Exact hosted selected qualification](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46989734078)
+
+A separate hosted run reinstalled the exact `89c21290` wheel, independently
+admitted its PMCP 3.0.3 launcher, and verified the capacity and lifecycle
+comparison against the preserved retrospective baseline. The candidate
+supplement is
+`ce79c1fabf77ceabc0c34c2eb0a622c252b2dbea6ef9c4304b26f385f0f95adf`
+and the comparison is
+`48ceb0f68b83f97a16d6589b15f9dd21c7b1356fb594aac9aabc60b35553a86e`.
+These receipts qualify the named wheel and scenarios. Full TOOLS exit
+remains open for the complete outcome inventory and integrated admission.
+[Exact hosted PMCP comparison](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46991298781)
+
 ## Scope
 
 - MCP spec target: `2025-11-25`
