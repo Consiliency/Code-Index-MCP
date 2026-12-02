@@ -21,6 +21,88 @@ import pytest
 from scripts import protocol_receipts as receipts
 
 
+def test_pmcp_checker_rejects_relabeling_and_missing_observations(tmp_path):
+    root = tmp_path / "receipts"
+    root.mkdir(mode=0o700)
+    identity = {
+        "source_revision": "a" * 40,
+        "lock_sha256": "b" * 64,
+        "wheel_sha256": "c" * 64,
+        "gateway_wheel_sha256": "d" * 64,
+        "gateway_entrypoint_sha256": "e" * 64,
+        "config_sha256": receipts.pmcp_configuration_digest(),
+    }
+    success = {"rpc_code": None, "tool_error": False, "protocol": None}
+    empty = {"rpc_code": None, "tool_error": None, "protocol": None}
+    wrappers = {
+        "catalog": "catalog_search", "describe": "describe", "ordinary": "invoke",
+        "unknown_tool": "invoke", "invalid_args": "invoke", "forbidden_task": "invoke",
+        "invalid_cursor": "tasks_list", "unknown_get": "tasks_get", "unknown_result": "tasks_result",
+        "unknown_cancel": "tasks_cancel", "later": "invoke",
+    }
+
+    def session(gated):
+        cases = {
+            key: {"wrapper": f"gateway.{wrapper}", "ok": False, "envelope": empty, "backend": []}
+            for key, wrapper in wrappers.items()
+        }
+        if gated:
+            for label, wrapper in (
+                ("locked", "tasks_list"), ("still_locked", "tasks_list"),
+                ("wrong_secret", "invoke"), ("authorized", "invoke"),
+            ):
+                cases[label] = {
+                    "wrapper": f"gateway.{wrapper}", "ok": False, "envelope": empty, "backend": [],
+                }
+        for label in ("ordinary", "later"):
+            cases[label].update(ok=True, backend=[
+                {"method": "tools/call", "tool": "list_plugins", **success}
+            ])
+        return {
+            "gateway_protocol": "2025-11-25",
+            "backend_protocol": "2025-11-25",
+            "direct_unknown_tool": {**empty, "tool_error": True},
+            "direct_unknown_method": {**empty, "rpc_code": -32601},
+            "cases": cases,
+        }
+
+    good = {
+        "schema": "mcp_protocol_pmcp.v1",
+        "checkpoint": "before",
+        "gateway_version": "3.0.3",
+        "nonce": "f" * 32,
+        "owner": 1000,
+        "elapsed_ns": 1,
+        "sessions": {"open": session(False), "gated": session(True)},
+        **identity,
+    }
+
+    def run(payload, name):
+        path = root / f"{name}.json"
+        receipts.publish(path, {**payload, "projection_sha256": receipts.projection_digest(payload)})
+        return receipts.verify_pmcp_checkpoint(path, identity, "before")
+
+    assert run(good, "untouched")["checkpoint"] == "before"
+    changed = copy.deepcopy(good)
+    changed["sessions"]["open"]["cases"]["unknown_tool"]["backend"] = copy.deepcopy(
+        changed["sessions"]["open"]["cases"]["ordinary"]["backend"]
+    )
+    with pytest.raises(receipts.ReceiptError, match="^pmcp_local_unknown$"):
+        run(changed, "forged-forwarding")
+    changed = copy.deepcopy(good)
+    del changed["sessions"]["gated"]["cases"]["locked"]
+    with pytest.raises(receipts.ReceiptError, match="^pmcp_cases$"):
+        run(changed, "missing-case")
+    for key in ("source_revision", "wheel_sha256", "gateway_wheel_sha256", "config_sha256"):
+        changed = {**good, key: "0" * len(identity[key])}
+        with pytest.raises(receipts.ReceiptError, match="^pmcp_identity$"):
+            run(changed, key)
+    changed = copy.deepcopy(good)
+    changed["sessions"]["open"]["cases"]["ordinary"]["backend"][0]["private_key"] = "sentinel"
+    with pytest.raises(receipts.ReceiptError, match="^pmcp_frame$"):
+        run(changed, "contaminated")
+
+
 def test_tools_witness_inventory_distinguishes_packaged_and_injected_observations():
     catalog = receipts.outcome_contract("TOOLS", "tools_list", "sync", "catalog")
     assert receipts.outcome_id("TOOLS", "tools_list", "sync", "catalog") == (

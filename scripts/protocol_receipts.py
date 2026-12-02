@@ -1652,6 +1652,23 @@ PMCP_FRAME_METHODS = {
     "initialize", "server/discover", "tools/list", "tools/call", "tasks/list",
     "tasks/get", "tasks/result", "tasks/cancel",
 }
+TOOLS_REQUIRED_NODES = frozenset({
+    "tests/smoke/test_mcp_pmcp_consumer.py::test_pmcp_checkpoint",
+    "tests/test_mcp_tool_output_matrix.py::test_search_timeout_sanitizes_after_service_entry",
+    "tests/test_mcp_tool_output_matrix.py::test_sample_sanitizes_an_individual_failure_in_a_mixed_result",
+    *(
+        f"tests/test_mcp_tool_output_matrix.py::test_installed_catalog_and_lexical_outcomes[{era}]"
+        for era in ("2024-11-05", "2025-03-26", PMCP_PROTOCOL, JULY)
+    ),
+    *(
+        f"tests/test_mcp_tool_output_matrix.py::{name}[{era}]"
+        for name in (
+            "test_source_catalog_and_sanitization", "test_source_unknown_name_escape",
+            "test_shared_dispatch_outcomes_match_listed_schemas",
+        )
+        for era in (PMCP_PROTOCOL, JULY)
+    ),
+})
 
 
 def pmcp_configuration_digest() -> str:
@@ -1816,13 +1833,27 @@ def admit_tools_run(manifest_path: Path, root: Path) -> tuple[dict, dict, dict]:
 
 
 def verify_tools_run(manifest_path: Path, root: Path) -> None:
-    _, before, expected = admit_tools_run(manifest_path, root)
+    run, before, expected = admit_tools_run(manifest_path, root)
+    suite = load(root / "tools-pytest.json")
+    keys(suite, {"schema", "manifest_sha256", "exit_status", "cases"}, "tools_suite")
+    require(
+        suite["schema"] == "mcp_protocol_tools_pytest.v1"
+        and suite["manifest_sha256"] == digest(manifest_path)
+        and type(suite["exit_status"]) is int and suite["exit_status"] == 0,
+        "tools_suite",
+    )
+    keys(suite["cases"], TOOLS_REQUIRED_NODES, "tools_suite_cases")
+    require(set(suite["cases"].values()) == {"passed"}, "tools_suite_outcome")
     after = verify_pmcp_checkpoint(root / "pmcp-after-tools.json", expected, "after-tools")
     require(before["nonce"] != after["nonce"], "tools_checkpoint_reuse")
     for session, baseline in before["sessions"].items():
         candidate = after["sessions"][session]
         for case in set(baseline["cases"]) - {"invalid_args"}:
             require(baseline["cases"][case] == candidate["cases"][case], "tools_checkpoint_drift")
+    audit_outputs(
+        root, frozenset({manifest_path}),
+        (root, Path(__file__).resolve().parents[1], Path(run["before_receipt"]).parent),
+    )
 
 
 def main() -> int:

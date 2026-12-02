@@ -21,9 +21,11 @@ from scripts.protocol_receipts import (
     load,
     publish,
     verify_test_observation,
+    TOOLS_REQUIRED_NODES,
+    digest,
 )
 
-if os.getenv("MCP_PROTOCOL_RUN_MANIFEST"):
+if os.getenv("MCP_PROTOCOL_RUN_MANIFEST") or os.getenv("MCP_TOOLS_RUN_MANIFEST"):
     verifier = Path(__file__).resolve().parents[1]
     if (
         Path(__file__) != verifier / "tests/mcp_protocol_case_report.py"
@@ -41,6 +43,16 @@ if os.getenv("MCP_PROTOCOL_RUN_MANIFEST"):
 
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config):
+    if (
+        os.getenv("MCP_PROTOCOL_PHASE") == "TOOLS"
+        and os.getenv("MCP_TOOLS_RUN_MANIFEST")
+        and not os.getenv("MCP_PROTOCOL_RUN_MANIFEST")
+    ):
+        config.pluginmanager.register(ToolsCaseReport(), "tools-case-report")
+        terminal = config.pluginmanager.get_plugin("terminalreporter")
+        if terminal is not None:
+            config.pluginmanager.unregister(terminal)
+        return
     if os.getenv("MCP_PROTOCOL_RUN_MANIFEST"):
         name = os.getenv("MCP_PROTOCOL_PYTEST_INVOCATION")
         if name in PYTEST_INVOCATIONS and config.invocation_params.args == (
@@ -51,6 +63,37 @@ def pytest_configure(config):
         terminal = config.pluginmanager.get_plugin("terminalreporter")
         if terminal is not None:
             config.pluginmanager.unregister(terminal)
+
+
+class ToolsCaseReport:
+    def __init__(self):
+        self.cases = {}
+
+    def pytest_collection_finish(self, session):
+        for item in session.items:
+            if item.nodeid in TOOLS_REQUIRED_NODES:
+                self.cases[item.nodeid] = "duplicate" if item.nodeid in self.cases else "missing"
+
+    def pytest_runtest_logreport(self, report):
+        state = self.cases.get(report.nodeid)
+        if state is None or state == "duplicate":
+            return
+        if hasattr(report, "wasxfail"):
+            self.cases[report.nodeid] = "xfail"
+        elif report.skipped or report.failed:
+            self.cases[report.nodeid] = report.outcome
+        elif report.when == "call" and state == "missing":
+            self.cases[report.nodeid] = "passed"
+
+    def pytest_sessionfinish(self, session, exitstatus):
+        root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
+        manifest = Path(os.environ["MCP_TOOLS_RUN_MANIFEST"])
+        publish(root / "tools-pytest.json", {
+            "schema": "mcp_protocol_tools_pytest.v1",
+            "manifest_sha256": digest(manifest),
+            "exit_status": int(exitstatus),
+            "cases": self.cases,
+        })
 
 
 class CaseReport:
