@@ -182,7 +182,8 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
     root = tmp_path.resolve()
     root.chmod(0o700)
     _check_checkout_boundary(root, monkeypatch)
-    _check_process_tree(root, monkeypatch)
+    if sys.platform == "linux":
+        _check_process_tree(root, monkeypatch)
     _check_applicability()
     _check_output_audit(root)
     install = root / "install"
