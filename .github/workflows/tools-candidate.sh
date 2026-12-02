@@ -37,7 +37,7 @@ trap 'printf "TOOLS candidate %s failed (line %s)\n" "$stage" "$LINENO" >&3' ERR
     awk -v cores="$(nproc)" '{exit !($1 <= cores)}' /proc/loadavg
 } > "$private/admission.log" 2>&1
 stage=checkout
-revision=bff75a512d2d4b62ff6c1d10ff89f74b448ef23a
+revision=89c21290951ab2aef87f647b0e4d8f272907170e
 git -C "$GITHUB_WORKSPACE" worktree add --detach "$private/source" "$revision" > "$private/checkout.log" 2>&1
 verifier_revision=$revision
 git -C "$GITHUB_WORKSPACE" worktree add --detach "$private/verifier" "$verifier_revision" >> "$private/checkout.log" 2>&1
