@@ -641,6 +641,14 @@ def verify_wire(root: Path, manifest: dict[str, Any]) -> None:
 def _verify_identity(value: Any) -> None:
     keys(value, {"origin", "python", "versions", "workers", "memory_bytes", "rss_bytes", "pid"})
     require(value["origin"] == "retained_venv", "identity_origin")
+    _verify_versions(value)
+    require(
+        all(type(value[key]) is int and value[key] > 0 for key in ("pid", "rss_bytes")),
+        "identity_metrics",
+    )
+
+
+def _verify_versions(value: Any) -> None:
     python = value["python"]
     require(
         type(python) is list
@@ -658,10 +666,6 @@ def _verify_identity(value: Any) -> None:
     require(
         all(type(value[key]) is int and value[key] == cap for key, cap in CAPS.items()),
         "identity_caps",
-    )
-    require(
-        all(type(value[key]) is int and value[key] > 0 for key in ("pid", "rss_bytes")),
-        "identity_metrics",
     )
 
 
@@ -791,6 +795,26 @@ def verify_test_observation(case: str, observation: Any) -> None:
     era = case.removeprefix("legacy_")
     if era in LEGACY:
         verify_legacy_inventory(observation, era)
+    elif case == "development_child_identity":
+        keys(
+            observation,
+            {"origin", "python", "versions", "workers", "memory_bytes"},
+            "development_identity_keys",
+        )
+        require(observation["origin"] == "development_checkout", "development_origin")
+        _verify_versions(observation)
+    elif case in {"fallback_legacy_reply", "fallback_timeout", "retry_version_error"}:
+        if case == "retry_version_error":
+            expected = {
+                "methods": ["server/discover", "server/discover"],
+                "offers": ["2099-01-01", JULY],
+            }
+        else:
+            expected = {
+                "methods": ["server/discover", "initialize", "notifications/initialized"],
+                "offers": [JULY],
+            }
+        require(observation == expected, "synthetic_transcript")
     else:
         require(observation is None, "pytest_observation")
 

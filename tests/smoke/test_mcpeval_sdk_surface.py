@@ -63,7 +63,7 @@ async def _verified_stdio_client(params):
 
                 task = asyncio.create_task(drain())
                 try:
-                    yield streams
+                    yield streams, witness
                 finally:
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
@@ -120,6 +120,7 @@ async def _wait_for_terminal_task(client: _RawStdioJsonRpc, task_id: str) -> dic
 @pytest.mark.asyncio
 async def test_official_sdk_proves_mcpeval_metadata_structured_fail_closed_and_task_surfaces(
     tmp_path: Path,
+    record_property,
 ) -> None:
     matrix = build_production_matrix(tmp_path)
     linked = matrix.linked_worktree()
@@ -154,7 +155,17 @@ async def test_official_sdk_proves_mcpeval_metadata_structured_fail_closed_and_t
         env=env,
     )
 
-    async with _verified_stdio_client(params) as (read_stream, write_stream):
+    async with _verified_stdio_client(params) as ((read_stream, write_stream), witness):
+        record_property(
+            "wire_observation",
+            {
+                "origin": "development_checkout",
+                "python": witness["python"],
+                "versions": witness["versions"],
+                "workers": witness["workers"],
+                "memory_bytes": witness["memory_bytes"],
+            },
+        )
         async with ClientSession(read_stream, write_stream) as session:
             init = await session.initialize()
             assert init.protocol_version == "2025-11-25"

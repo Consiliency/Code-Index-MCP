@@ -4,6 +4,24 @@ MCPEVAL recorded these v8 observations on 2026-05-04. The
 [v14 WIRE qualification](../../specs/phase-plans-v14.md) covers the later
 dual-era STDIO surface.
 
+## WIRE qualification, 2026-12-02
+
+An installed `index-it-mcp` 1.6.0 wheel on Ubuntu x86-64 with Python 3.14.10
+and the locked `mcp` and `mcp-types` 2.3.0 served the fixture through both
+July discovery and a fresh November handshake. The packaged replay observed
+source-matching symbol and lexical results, a ready miss, a linked-worktree
+refusal, and an unsupported July offer followed by a successful retry in the
+same process. Ordinary and obsolete-task-augmented scoped reindex calls both
+completed synchronously and published a generation containing the expected
+fixture symbol. [GitHub qualification run](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46932337402)
+
+Development wire tests exercised the four handshake-era offers under the
+November 2025 methods model. The tested variants had the same serialized
+key sets across all four offers and retained the JSON text fallback. The
+version-selection controls used a synthetic peer. These observations cover
+local STDIO on the tested platform and SDK pins. Named clients, remote
+transports, alternate SDK pins, macOS wheels and Windows wheels were untested.
+
 ## Scope
 
 - MCP spec target: `2025-11-25`

@@ -457,12 +457,17 @@ async def test_legacy_inventory(monkeypatch, era, record_property):
 @pytest.mark.parametrize(
     "case", ("fallback_legacy_reply", "fallback_timeout", "retry_version_error")
 )
-async def test_client_discovery_selection(monkeypatch, case):
+async def test_client_discovery_selection(monkeypatch, case, record_property):
     from mcp import ClientSession
+    from mcp.client import _probe
     from mcp.client import session as client_module
-    from mcp.client._probe import negotiate_auto
 
     monkeypatch.setattr(client_module, "DISCOVER_TIMEOUT_SECONDS", 0.1)
+    if case == "retry_version_error":
+        monkeypatch.setattr(_probe, "LATEST_MODERN_VERSION", "2099-01-01")
+    methods = []
+    offers = []
+    versions = "io.modelcontextprotocol/protocolVersion"
     async with create_client_server_memory_streams() as (client_streams, server_streams):
         client_read, client_write = client_streams
         peer_read, peer_write = server_streams
@@ -474,13 +479,13 @@ async def test_client_discovery_selection(monkeypatch, case):
         async def peer():
             first = await next_request()
             assert first.method == "server/discover"
+            methods.append(first.method)
+            offers.append(first.params["_meta"][versions])
             if case != "fallback_timeout":
                 code = -32022 if case == "retry_version_error" else -32601
                 data = (
                     {
-                        "requested": first.params["_meta"][
-                            "io.modelcontextprotocol/protocolVersion"
-                        ],
+                        "requested": first.params["_meta"][versions],
                         "supported": ["2026-07-28"],
                     }
                     if code == -32022
@@ -497,9 +502,11 @@ async def test_client_discovery_selection(monkeypatch, case):
                 )
             second = await next_request()
             assert second.id != first.id
+            methods.append(second.method)
             if case == "retry_version_error":
                 assert second.method == "server/discover"
-                assert second.params["_meta"] == first.params["_meta"]
+                assert second.params["_meta"] == {**first.params["_meta"], versions: "2026-07-28"}
+                offers.append(second.params["_meta"][versions])
                 result = {
                     "supportedVersions": ["2026-07-28"],
                     "capabilities": {},
@@ -524,15 +531,18 @@ async def test_client_discovery_selection(monkeypatch, case):
                 )
             )
             if case != "retry_version_error":
-                assert (await next_request()).method == "notifications/initialized"
+                notification = await next_request()
+                assert notification.method == "notifications/initialized"
+                methods.append(notification.method)
 
         async with anyio.create_task_group() as group:
             group.start_soon(peer)
             async with ClientSession(client_read, client_write) as client:
-                await negotiate_auto(client)
+                await _probe.negotiate_auto(client)
                 assert client.protocol_version == (
                     "2026-07-28" if case == "retry_version_error" else "2025-11-25"
                 )
+        record_property("wire_observation", {"methods": methods, "offers": offers})
 
 
 @pytest.mark.asyncio

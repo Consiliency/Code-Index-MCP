@@ -347,7 +347,12 @@ class _ProtocolConnection:
         self.frames = []
 
     async def request(
-        self, method: str, params: dict, *, offer: str = "2026-07-28"
+        self,
+        method: str,
+        params: dict,
+        *,
+        offer: str = "2026-07-28",
+        expect_error: bool = False,
     ) -> tuple[dict, dict]:
         index = len(self.frames) + 1
         if self.modern:
@@ -366,7 +371,7 @@ class _ProtocolConnection:
         line = await asyncio.wait_for(self.child.stdout.readline(), timeout=25)
         reply = json.loads(line)
         assert type(reply["id"]) is int and reply["id"] == index and reply["jsonrpc"] == "2.0"
-        member = "error" if "error" in reply else "result"
+        member = "error" if expect_error else "result"
         assert set(reply) == {"jsonrpc", "id", member}
         frame = {
             "method": method,
@@ -746,8 +751,9 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
         stage = "retry"
         async with connected(stage) as wire:
             offer = "2099-01-01"
-            error, frame = await wire.request("server/discover", {}, offer=offer)
-            assert error["code"] == -32022
+            error, frame = await wire.request("server/discover", {}, offer=offer, expect_error=True)
+            assert error.keys() == {"code", "message", "data"} and error["code"] == -32022
+            assert error["data"].keys() == {"requested", "supported"}
             assert error["data"]["requested"] == offer and JULY in error["data"]["supported"]
             shape = {"code": -32022, "request_matches": True, "supports_july": True}
             frame.update(

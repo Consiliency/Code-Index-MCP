@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import copy
+import asyncio
+import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -240,7 +243,25 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
     with pytest.raises(receipts.ReceiptError, match="^missing_wheel$"):
         receipts.preflight(path, root)
 
-    def legacy_observation(case):
+    def observation_for(case):
+        if case == "development_child_identity":
+            return {
+                "origin": "development_checkout",
+                "python": [3, 14, 0],
+                "versions": {"index-it-mcp": "1.6.0", "mcp": "2.3.0", "mcp-types": "2.3.0"},
+                "workers": 2,
+                "memory_bytes": 536870912,
+            }
+        if case == "retry_version_error":
+            return {
+                "methods": ["server/discover", "server/discover"],
+                "offers": ["2099-01-01", "2026-07-28"],
+            }
+        if case in {"fallback_legacy_reply", "fallback_timeout"}:
+            return {
+                "methods": ["server/discover", "initialize", "notifications/initialized"],
+                "offers": ["2026-07-28"],
+            }
         era = case.removeprefix("legacy_")
         if era not in receipts.LEGACY:
             return None
@@ -276,7 +297,7 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
             "selected": True,
             "outcome": "passed",
             "polarity": "negative_control" if kind == "checker_control" else "positive",
-            "observation": legacy_observation(case),
+            "observation": observation_for(case),
         }
         for kind, cases in receipts.TESTS.items()
         for case, node in cases.items()
@@ -317,7 +338,7 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
         (lambda record: record["frames"][5].update(envelope="tool_result"), "legacy_envelope"),
     ]:
         era = "2024-11-05"
-        observation = legacy_observation(f"legacy_{era}")
+        observation = observation_for(f"legacy_{era}")
         mutate(observation)
         with pytest.raises(receipts.ReceiptError, match=f"^{reason}$"):
             receipts.verify_legacy_inventory(observation, era)
@@ -372,3 +393,53 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
         for output in (result.stdout, result.stderr, invocation.read_bytes()):
             assert b"WIRE_PYTEST_" not in output
         invocation.unlink()
+
+    monkeypatch.syspath_prepend(str(Path(receipts.__file__).resolve().parent))
+    asyncio.run(_reject_contaminated_raw_catalog())
+
+
+async def _reject_contaminated_raw_catalog():
+    from installed_runtime_smoke import _ProtocolConnection
+    from importlib.metadata import version
+
+    class Writer:
+        def __init__(self):
+            self.messages = []
+
+        def write(self, data):
+            self.messages.append(json.loads(data))
+
+        async def drain(self):
+            pass
+
+    good = {
+        "supportedVersions": ["2026-07-28"],
+        "capabilities": {"tools": {"listChanged": False}},
+        "resultType": "complete",
+        "ttlMs": 0,
+        "cacheScope": "private",
+        "instructions": "fixture catalog",
+        "_meta": {
+            "io.modelcontextprotocol/serverInfo": {
+                "name": "code-index-mcp-fast-search",
+                "version": version("index-it-mcp"),
+            }
+        },
+    }
+    for value, accepted in (
+        (good, True),
+        ({**good, "WIRE_RAW_KEY_SENTINEL": True}, False),
+        ({**good, "cacheScope": "WIRE_RAW_VALUE_SENTINEL"}, False),
+    ):
+        reader = asyncio.StreamReader()
+        reader.feed_data(json.dumps({"jsonrpc": "2.0", "id": 1, "result": value}).encode() + b"\n")
+        writer = Writer()
+        wire = _ProtocolConnection(SimpleNamespace(stdin=writer, stdout=reader), modern=True)
+        if accepted:
+            assert await wire.catalog("server/discover") == good
+        else:
+            with pytest.raises(AssertionError):
+                await wire.catalog("server/discover")
+            assert "shape" not in wire.frames[0]
+        assert [request["method"] for request in writer.messages] == ["server/discover"]
+        assert wire.frames[0]["received"] == 1
