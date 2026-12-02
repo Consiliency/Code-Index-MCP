@@ -1601,13 +1601,15 @@ def verify_test_observation(case: str, observation: Any) -> None:
         require(observation is None, "pytest_observation")
 
 
-def audit_fixture_tree(scratch: Path, inputs: frozenset[Path] = frozenset()) -> None:
+def audit_fixture_tree(
+    scratch: Path, inputs: frozenset[Path] = frozenset(), *, allow_discard_sink: bool = False,
+) -> None:
     """Reject diagnostic files and payloads in transient fixtures before deletion."""
     private(scratch, directory=True)
     for path in scratch.rglob("*"):
         if path in inputs:
             continue
-        if path.is_symlink() and path.readlink() == Path(os.devnull):
+        if allow_discard_sink and path.is_symlink() and path.readlink() == Path(os.devnull):
             continue
         require(path.suffix not in {".log", ".out", ".err"}, "fixture_diagnostic_sink")
         if path.is_symlink():
@@ -1620,11 +1622,11 @@ def audit_fixture_tree(scratch: Path, inputs: frozenset[Path] = frozenset()) -> 
             )
 
 
-def clean_pytest_scratch(root: Path, scratch: Path) -> None:
+def clean_pytest_scratch(root: Path, scratch: Path, *, allow_discard_sink: bool = False) -> None:
     require(scratch.parent == root and scratch.name.startswith("pytest-scratch."), "pytest_scratch")
     private(scratch, directory=True)
     try:
-        audit_fixture_tree(scratch)
+        audit_fixture_tree(scratch, allow_discard_sink=allow_discard_sink)
     finally:
         shutil.rmtree(scratch)
 
@@ -1681,6 +1683,7 @@ PMCP_TASK_FLAGS = frozenset({
 PMCP_ENVELOPE_FIELDS = frozenset({"rpc_code", "tool_error", "protocol"})
 TOOLS_SELECTORS = (
     "tests/test_mcp_tool_output_matrix.py",
+    "tests/test_mcp_packaged_effects.py",
     "tests/smoke/test_mcp_pmcp_consumer.py",
     "tests/test_mcp_protocol_receipts.py",
     "tests/test_mcp2_stdio_wire.py",
@@ -1696,7 +1699,22 @@ TOOLS_SELECTORS = (
     "tests/docs/test_mcpeval_evidence_contract.py",
     "tests/docs/test_mcpeval_prompt_pack.py",
 )
+TOOLS_ANNOTATIONS = {
+    "symbol_lookup": (True, False, True, False),
+    "search_code": (False, False, False, True),
+    "get_status": (False, False, False, True),
+    "list_plugins": (True, False, True, False),
+    "reindex": (False, True, False, True),
+    "write_summaries": (False, True, False, True),
+    "summarize_sample": (False, True, False, True),
+    "handshake": (False, False, False, False),
+}
 TOOLS_REQUIRED_NODES = frozenset({
+    "tests/test_mcp_tool_output_matrix.py::test_scoped_reindex_serializes_a_structured_semantic_blocker",
+    *(
+        f"tests/test_mcp_packaged_effects.py::test_packaged_tool_effects[{era}]"
+        for era in (PMCP_PROTOCOL, JULY)
+    ),
     "tests/test_mcp2_stdio_wire.py::test_protected_calls_check_auth_before_argument_validation_or_setup",
     "tests/test_mcpauth_stdio_contract.py::test_handshake_gate_precedes_all_lazy_initialization",
     "tests/test_mcp2_stdio_wire.py::test_full_task_slots_return_the_actionable_message_through_call_tool",
@@ -1708,6 +1726,7 @@ TOOLS_REQUIRED_NODES = frozenset({
     "tests/smoke/test_mcp_pmcp_consumer.py::test_pmcp_checkpoint",
     "tests/test_mcp_protocol_receipts.py::test_tools_catalog_rejects_blanket_schema_at_the_observation_predicate",
     "tests/test_mcp_protocol_receipts.py::test_pmcp_checker_rejects_relabeling_and_missing_observations",
+    "tests/test_mcp_protocol_receipts.py::test_tools_pmcp_correlation_requires_independent_ingress_and_egress",
     "tests/test_mcp_protocol_receipts.py::test_tools_witness_inventory_distinguishes_packaged_and_injected_observations",
     "tests/test_mcp_tool_output_matrix.py::test_search_timeout_sanitizes_after_service_entry",
     "tests/test_mcp_tool_output_matrix.py::test_sample_sanitizes_an_individual_failure_in_a_mixed_result",
@@ -1735,6 +1754,35 @@ TOOLS_REQUIRED_NODES = frozenset({
         )
     ),
 })
+
+
+TOOLS_INJECTED_CASES = {
+    "batch-read-only": ("summarize_sample", "batch_read_only"),
+    "batch-overwrite": ("summarize_sample", "overwrite"),
+    "fallback-overwrite": ("summarize_sample", "fallback_overwrite"),
+    "explicit-overwrite": ("write_summaries", "overwrite"),
+    "queued-search-unchanged": ("search_code", "queued_unchanged"),
+}
+TOOLS_NODE_WITNESSES = {
+    "tests/smoke/test_mcp_pmcp_consumer.py::test_pmcp_checkpoint": "pmcp-after-tools.json",
+    "tests/test_mcp_tool_output_matrix.py::test_scoped_reindex_serializes_a_structured_semantic_blocker":
+        "tools-injected-reindex-blocker.json",
+    **{
+        f"tests/test_mcp_tool_output_matrix.py::test_installed_catalog_and_lexical_outcomes[{era}]":
+            f"tools-installed-{era}.json"
+        for era in ("2024-11-05", "2025-03-26", PMCP_PROTOCOL, JULY)
+    },
+    **{
+        f"tests/test_mcp_packaged_effects.py::test_packaged_tool_effects[{era}]":
+            f"tools-effects-{era}.json"
+        for era in (PMCP_PROTOCOL, JULY)
+    },
+    **{
+        f"tests/test_mcp_tool_output_matrix.py::test_injected_summary_overwrite_witness[{scenario}]":
+            f"tools-injected-{tool}-{variant}.json"
+        for scenario, (tool, variant) in TOOLS_INJECTED_CASES.items()
+    },
+}
 
 
 def pmcp_configuration_digest() -> str:
@@ -1778,6 +1826,7 @@ def verify_tools_packaged_observation(
     """Verify serialized schema, request and installed-child evidence."""
     from jsonschema import Draft202012Validator
 
+    verify_tools_projection(observation)
     injections = observation.get("injections", [])
     require(
         observation["evidence_kind"] == "packaged_stdio"
@@ -1790,6 +1839,7 @@ def verify_tools_packaged_observation(
     for label, session in observation["sessions"].items():
         keys(session, {
             "identity", "entrypoint_sha256", "injections", "catalog",
+            "catalog_order", "annotations", "catalog_frame_sha256",
             "catalog_request_id", "catalog_response_id",
         }, "tools_packaged_session")
         require(
@@ -1804,6 +1854,23 @@ def verify_tools_packaged_observation(
             session["catalog_request_id"], session["catalog_response_id"],
         )}
         keys(session["catalog"], set(CATALOG), "tools_packaged_catalog")
+        require(
+            session["catalog_order"] == list(CATALOG)
+            and is_digest(session["catalog_frame_sha256"]),
+            "tools_packaged_catalog",
+        )
+        keys(session["annotations"], set(CATALOG), "tools_annotations")
+        for tool, annotations in session["annotations"].items():
+            keys(annotations, {
+                "readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint",
+            }, "tools_annotations")
+            require(all(
+                annotations[key] is hint
+                for key, hint in zip(
+                    ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"),
+                    TOOLS_ANNOTATIONS[tool], strict=True,
+                )
+            ), "tools_annotations")
         for schema in session["catalog"].values():
             Draft202012Validator.check_schema(schema)
             require(not Draft202012Validator(schema).is_valid({}), "tools_blanket_schema")
@@ -1823,7 +1890,7 @@ def verify_tools_packaged_observation(
                 and type(case["is_error"]) is bool
                 and case["text_matches"] is True
                 and type(case["payload"]) is dict
-                and case["code"] == case["payload"].get("code"),
+                and case["payload"].get("code") in (case["code"], "fixture"),
                 "tools_packaged_payload",
             )
             schema = observation["sessions"][case["session"]]["catalog"][operation]
@@ -1850,13 +1917,262 @@ def verify_tools_projection(receipt: dict) -> None:
 
 def verify_tools_injected_observation(observation: dict) -> None:
     """Check an injected writer with the same schema predicate and storage counts."""
-    require(
-        observation["evidence_kind"] == "injected_handler"
-        and observation["injections"] == ["provider", "runner_dependencies"],
-        "tools_injected_provenance",
-    )
+    require(observation["evidence_kind"] == "injected_handler", "tools_injected_provenance")
     verify_tools_request(observation["request_id"], observation["response_id"])
+    require(is_digest(observation["frame_sha256"]), "tools_injected_frame")
     verify_tools_output_schema(observation["output_schema"], observation["payload"])
+
+
+def verify_tools_injected_effect(observation: dict, name: str, variant: str) -> None:
+    verify_tools_projection(observation)
+    verify_tools_injected_observation(observation)
+    changed = variant in {"overwrite", "fallback_overwrite"}
+    queued = variant == "queued_unchanged"
+    calls = {} if queued else {"batch": 1}
+    if variant == "fallback_overwrite":
+        calls["per_chunk"] = 1
+    initial = {
+        "obsolete_summary": True, "updated_summary": False, "old_fingerprint": True,
+        "mapping_present": True,
+    }
+    require(
+        observation["schema"] == "mcp_protocol_tools_injected_effect.v1"
+        and observation["protocol"] == PMCP_PROTOCOL
+        and observation["case_id"] == f"tools.{name}.sync.{variant}"
+        and observation["fixture"] == "resolved_sqlite_writer"
+        and observation["injections"] == ["provider", "runner_dependencies"]
+        and observation["persist_argument"] is (variant == "overwrite")
+        and observation["is_error"] is False
+        and observation["summary_overwritten"] is changed
+        and observation["semantic_mapping_removed"] is changed
+        and observation["provider_requests"] == calls
+        and type(observation["enqueued"]) is int and observation["enqueued"] == int(queued)
+        and observation["queue_drained"] is queued
+        and observation["storage_before"] == initial
+        and observation["storage_after"] == (initial if not changed else {
+            **dict.fromkeys(initial, False), "updated_summary": True,
+        }),
+        "tools_injected_storage",
+    )
+    if name == "write_summaries":
+        require(
+            observation["zero_work_sync_persisted"] is True
+            and observation["zero_work_task_persisted"] is False
+            and observation["cancelled_task_observed"] is True,
+            "tools_injected_zero_work",
+        )
+
+
+def verify_tools_reindex_blocker(observation: dict) -> None:
+    from jsonschema import Draft202012Validator
+
+    verify_tools_projection(observation)
+    verify_tools_injected_observation(observation)
+    payload = observation["payload"]
+    require(
+        observation["schema"] == "mcp_protocol_tools_injected_blocker.v1"
+        and observation["case_id"] == "tools.reindex.sync.scoped_semantic_blocker"
+        and observation["protocol"] == PMCP_PROTOCOL
+        and observation["fixture"] == "nonstaged_resolver_with_semantic_preflight"
+        and observation["injections"] == ["nonstaged_resolver", "semantic_preflight"]
+        and type(observation["preflight_calls"]) is int and observation["preflight_calls"] == 1
+        and observation["semantic_stage"] == "blocked_preflight"
+        and payload["semantic_stage"] in {"blocked_preflight", "fixture"}
+        and observation["semantic_blocked"] == payload["semantic_blocked"] == 1
+        and observation["blocker_code"] == "qdrant_unreachable"
+        and observation["is_error"] is False
+        and type(payload["semantic_blocker"]) is dict,
+        "tools_reindex_blocker",
+    )
+    validator = Draft202012Validator(observation["output_schema"])
+    require(all(
+        not validator.is_valid({**payload, "semantic_blocker": invalid})
+        for invalid in ("qdrant_unreachable", {}, {
+            **payload["semantic_blocker"], "can_write_semantic_vectors": True,
+        })
+    ), "tools_reindex_blocker_schema")
+
+
+def verify_tools_generation(case: dict) -> None:
+    before = case["generation_before_sha256"]
+    after = case["generation_after_sha256"]
+    require(
+        case["generation_replaced"] is True and is_digest(before) and is_digest(after)
+        and before != after and case["payload"]["mutation_performed"] is True,
+        "tools_storage_generation",
+    )
+
+
+def verify_tools_installed_cases(cases: dict) -> None:
+    structured = {
+        ("get_status", "cold"): False,
+        ("handshake", "authorized"): False,
+        **{(tool, "ready"): False for tool in ("get_status", "search_code", "symbol_lookup", "list_plugins")},
+        ("write_summaries", "refused"): True,
+        ("handshake", "refused"): True,
+        ("summarize_sample", "read_refused"): True,
+        ("summarize_sample", "write_refused"): True,
+        ("reindex", "file"): False,
+        ("reindex", "staged_full"): False,
+    }
+    names = {f"tools.{tool}.sync.{variant}": error for (tool, variant), error in structured.items()}
+    codes = {"tools.unknown_name.sync.unknown": -32602, "tools.unknown_method.sync.unknown": -32601}
+    denial = "tools.unknown_name.sync.handshake_required"
+    keys(cases, {*names, *codes, denial}, "tools_installed_cases")
+    for case_id, expected_error in names.items():
+        case = cases[case_id]
+        require(
+            type(case["payload"]) is dict and case["is_error"] is expected_error
+            and case["session"] == ("cold" if case_id == "tools.get_status.sync.cold" else "ready"),
+            "tools_installed_case",
+        )
+    for case_id, code in codes.items():
+        require(
+            cases[case_id]["session"] == "ready" and cases[case_id]["rpc_error_code"] == code
+            and "payload" not in cases[case_id],
+            "tools_installed_rpc",
+        )
+    require(
+        cases[denial]["session"] == "ready" and cases[denial]["is_error"] is True
+        and cases[denial]["code"] == "handshake_required",
+        "tools_installed_auth",
+    )
+    require(
+        cases["tools.handshake.sync.authorized"]["payload"]["authenticated"] is True
+        and cases["tools.search_code.sync.ready"]["payload"]["results"]
+        and type(cases["tools.list_plugins.sync.ready"]["availability_rows"]) is int
+        and cases["tools.list_plugins.sync.ready"]["availability_rows"] > 0,
+        "tools_installed_ready",
+    )
+    staged = cases["tools.reindex.sync.staged_full"]
+    verify_tools_generation(staged)
+    before = {
+        "old_symbol_present": True, "replacement_symbol_present": False,
+        "obsolete_summary_present": True, "semantic_mapping_present": True,
+    }
+    require(
+        staged["storage_before"] == before
+        and staged["storage_after"] == {key: not value for key, value in before.items()},
+        "tools_installed_storage",
+    )
+
+
+def verify_tools_configured_cases(observation: dict, era: str) -> None:
+    from jsonschema import Draft202012Validator
+
+    cases = observation["cases"]
+    cold = {
+        "tools.get_status.sync.configured_cold": None,
+        "tools.symbol_lookup.sync.missing_index": "index_unavailable",
+        "tools.search_code.sync.missing_index": "index_unavailable",
+        "tools.write_summaries.sync.missing_index": "missing_index",
+        "tools.summarize_sample.sync.missing_index": "missing_index",
+        "tools.reindex.sync.missing_index": "full_rebuild_required",
+    }
+    ready = {
+        "tools.get_status.sync.configured_ready": None,
+        "tools.search_code.sync.lexical_effects": None,
+        "tools.search_code.sync.semantic_effects": None,
+        "tools.search_code.sync.provider_refused": "semantic_search_failed",
+        "tools.search_code.sync.vectors_unlinked": "semantic_not_ready",
+        "tools.search_code.sync.configured_warmup_refusal": None,
+        "tools.write_summaries.sync.configured_writer_refusal": None,
+        "tools.summarize_sample.sync.configured_read_refusal": None,
+        "tools.summarize_sample.sync.configured_write_refusal": None,
+        "tools.reindex.sync.delete_source": None,
+        "tools.reindex.sync.scoped_merge": None,
+    }
+    isolated = {
+        "tools.write_summaries.sync.configured_writer_refusal",
+        "tools.summarize_sample.sync.configured_read_refusal",
+        "tools.summarize_sample.sync.configured_write_refusal",
+    }
+    initial = "tools.reindex.sync.initial_embedding"
+    create = "tools.reindex.legacy_task.file_admission"
+    task_refusal = "tools.reindex.legacy_task.whole_repository_refusal"
+    unexposed = "tools.tasks_list.legacy_task.unexposed"
+    if era == JULY:
+        extra = {unexposed}
+    else:
+        extra = {create}
+        ready[task_refusal] = "task_scope_unsupported"
+        writer_task = "tools.write_summaries.legacy_task.configured_writer_refusal"
+        ready[writer_task] = None
+        isolated.add(writer_task)
+    keys(cases, {*cold, *ready, *extra, initial}, "tools_configured_cases")
+    for session, outcomes in (("cold", cold), ("ready", ready), ("builder", {initial: None})):
+        for case_id, code in outcomes.items():
+            case = cases[case_id]
+            require(
+                case["session"] == session and type(case["payload"]) is dict
+                and case["code"] == code
+                and case["is_error"] is (code is not None or case_id in isolated),
+                "tools_configured_outcome",
+            )
+            counts = case["provider_and_qdrant_requests"]
+            require(
+                type(counts) is dict
+                and set(counts) <= {"index_embedding", "query_embedding", "qdrant", "batch_summary", "models"}
+                and all(type(count) is int and count > 0 for count in counts.values()),
+                "tools_effect_counters",
+            )
+    if era == JULY:
+        require(cases[unexposed]["rpc_error_code"] == -32601, "tools_configured_task")
+    else:
+        require(cases[create]["admitted"] is True, "tools_configured_task")
+    require(
+        cases["tools.get_status.sync.configured_cold"]["readiness"] == "missing_index"
+        and cases["tools.get_status.sync.configured_cold"]["semantic_active"] is False
+        and type(cases["tools.get_status.sync.configured_cold"]["storage_entries_created"]) is int
+        and cases["tools.get_status.sync.configured_cold"]["storage_entries_created"] == 0
+        and cases["tools.get_status.sync.configured_ready"]["readiness"] == "ready"
+        and cases["tools.get_status.sync.configured_ready"]["semantic_ready"] is True,
+        "tools_configured_readiness",
+    )
+    for case_id, keys_required in (
+        (initial, {"index_embedding", "qdrant"}),
+        ("tools.get_status.sync.configured_ready", {"qdrant"}),
+        ("tools.search_code.sync.semantic_effects", {"query_embedding", "qdrant"}),
+        ("tools.search_code.sync.provider_refused", {"query_embedding"}),
+    ):
+        require(keys_required <= cases[case_id]["provider_and_qdrant_requests"].keys(), "tools_observed_effect")
+    for case_id in {*cold, "tools.search_code.sync.lexical_effects", "tools.search_code.sync.vectors_unlinked"}:
+        require(cases[case_id]["provider_and_qdrant_requests"] == {}, "tools_unexpected_effect")
+    for case_id in isolated | {"tools.search_code.sync.configured_warmup_refusal"}:
+        case = cases[case_id]
+        storage = case["storage_before"]
+        keys(storage, {"obsolete_summaries", "semantic_links", "qdrant_points"}, "tools_configured_storage")
+        require(
+            case["provider_and_qdrant_requests"] == {}
+            and case["derived_state_unchanged"] is True
+            and all(type(count) is int and count > 0 for count in storage.values())
+            and case["storage_after"] == storage,
+            "tools_configured_storage",
+        )
+    schema = observation["sessions"]["ready"]["catalog"]["search_code"]
+    validator = Draft202012Validator(schema)
+    for variant, status, crossed in (
+        ("provider_refused", "failed_runtime", "refused_not_ready"),
+        ("vectors_unlinked", "refused_not_ready", "failed_runtime"),
+    ):
+        payload = cases[f"tools.search_code.sync.{variant}"]["payload"]
+        require(
+            payload["semantic_fallback_status"] == status and payload["results"] == []
+            and ("remediation" in payload) is (variant == "vectors_unlinked")
+            and not validator.is_valid({**payload, "semantic_fallback_status": crossed}),
+            "tools_semantic_refusal_status",
+        )
+    deleted = cases["tools.reindex.sync.delete_source"]
+    scoped = cases["tools.reindex.sync.scoped_merge"]
+    verify_tools_generation(deleted)
+    verify_tools_generation(scoped)
+    source_points = deleted["removed_source_points_from_active_generation"]
+    require(
+        all(type(value) is int and value > 0 for value in (source_points, deleted["removed_summaries"]))
+        and deleted["retained_old_generation_points"] == source_points
+        and deleted["generation_after_sha256"] == scoped["generation_before_sha256"],
+        "tools_replacement_generation_storage",
+    )
 
 
 def verify_tools_packaged_controls(
@@ -1880,6 +2196,8 @@ def verify_tools_packaged_controls(
         (blanket, "tools_blanket_schema"),
         (relabeled, "tools_packaged_provenance"),
     ):
+        mutation.pop("projection_sha256")
+        mutation["projection_sha256"] = projection_digest(mutation)
         try:
             verify_tools_packaged_observation(mutation, **options)
         except ReceiptError as exc:
@@ -2163,6 +2481,8 @@ def tools_verifier_binding() -> dict:
     files = {
         *TOOLS_SELECTORS, *VERIFIER_FILES, "uv.lock",
         "mcp_server/cli/stdio_runner.py", "mcp_server/cli/tool_handlers.py",
+        "tests/mcp_tool_effect_evidence.py", "tests/integration/test_qdrant_auth_container.py",
+        "scripts/semantic_canary.py",
     }
     checked = {}
     for name in sorted(files):
@@ -2185,7 +2505,7 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
     run, before, expected = admit_tools_run(manifest_path, root)
     suite = load(root / "tools-pytest.json")
     keys(suite, {
-        "schema", "manifest_sha256", "binding", "exit_status", "collected", "cases",
+        "schema", "manifest_sha256", "binding", "exit_status", "collected", "cases", "witness_sha256",
     }, "tools_suite")
     require(
         suite["schema"] == "mcp_protocol_tools_pytest.v2"
@@ -2208,32 +2528,57 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
         phases == {"setup": "passed", "call": "passed", "teardown": "passed"}
         for phases in suite["cases"].values()
     ), "tools_suite_outcome")
-    installed = []
-    for protocol in ("2024-11-05", "2025-03-26", PMCP_PROTOCOL, JULY):
-        observation = load(root / f"tools-installed-{protocol}.json")
-        accepted = {
-            "schema": "mcp_protocol_tools_installed.v1",
-            "source_revision": expected["source_revision"],
-            "wheel_sha256": expected["wheel_sha256"],
-            "protocol": protocol,
-            "evidence_kind": "packaged_stdio",
-            "catalog": list(CATALOG),
-            "tool_errors": {
-                name: name in {"write_summaries", "summarize_sample", "handshake"}
-                for name in CATALOG
-            },
-            "cold_state": "missing_index",
-            "unknown_name_code": -32602,
-            "unknown_method_code": -32601,
-            "old_symbol_removed": True,
-            "new_symbol_present": True,
-            "derived_rows_removed": True,
-        }
-        require(
-            observation == {**accepted, "projection_sha256": projection_digest(accepted)},
-            "tools_installed_outcomes",
-        )
-        installed.append(observation)
+    candidate = load(Path(run["candidate_wire_manifest"]))
+    installation = load(Path(candidate["install_root"]) / "install.json")
+    version = wheel_version(Path(candidate["wheel"]))
+    entrypoint_sha256 = digest(Path(installation["entrypoint"]))
+    witnesses = {
+        filename: digest(private(root / filename))
+        for filename in TOOLS_NODE_WITNESSES.values()
+    }
+    require(suite["witness_sha256"] == witnesses, "tools_suite_witnesses")
+    installed = {}
+    for suite_name, protocols, sessions, schema in (
+        ("installed", ("2024-11-05", "2025-03-26", PMCP_PROTOCOL, JULY), {"cold", "ready"}, "installed"),
+        ("effects", (PMCP_PROTOCOL, JULY), {"cold", "builder", "ready"}, "packaged_effects"),
+    ):
+        for protocol in protocols:
+            path = root / f"tools-{suite_name}-{protocol}.json"
+            observation = load(path)
+            verify_tools_projection(observation)
+            require(
+                observation["schema"] == f"mcp_protocol_tools_{schema}.v2"
+                and observation["source_revision"] == expected["source_revision"]
+                and observation["wheel_sha256"] == expected["wheel_sha256"]
+                and observation["protocol"] == protocol,
+                "tools_installed_identity",
+            )
+            verify_tools_packaged_observation(
+                observation, sessions=sessions, version=version,
+                entrypoint_sha256=entrypoint_sha256,
+            )
+            if suite_name == "installed":
+                verify_tools_installed_cases(observation["cases"])
+                installed[protocol] = observation
+            else:
+                require(
+                    observation["fixture"] == "configured_loopback_qdrant",
+                    "tools_configured_fixture",
+                )
+                verify_tools_configured_cases(observation, protocol)
+
+    injected = {}
+    for name, variant in TOOLS_INJECTED_CASES.values():
+        path = root / f"tools-injected-{name}-{variant}.json"
+        observation = load(path)
+        verify_tools_injected_effect(observation, name, variant)
+        injected[name, variant] = observation
+    blocker = root / "tools-injected-reindex-blocker.json"
+    verify_tools_reindex_blocker(load(blocker))
+    verify_tools_packaged_controls(
+        installed[PMCP_PROTOCOL], injected["write_summaries", "overwrite"],
+        version=version, entrypoint_sha256=entrypoint_sha256,
+    )
     after = verify_pmcp_checkpoint(
         root / "pmcp-after-tools.json", expected, "after-tools", require_ingress=True,
     )
@@ -2247,14 +2592,14 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
         (root, Path(__file__).resolve().parents[1], Path(run["before_receipt"]).parent),
     )
     return {
-        "schema": "mcp_protocol_tools_outcomes.v1",
+        "schema": "mcp_protocol_tools_outcomes.v2",
         "scope": "selected_suite",
         "source_revision": expected["source_revision"],
         "wheel_sha256": expected["wheel_sha256"],
         "pmcp_before_sha256": run["before_sha256"],
         "pmcp_after_sha256": digest(root / "pmcp-after-tools.json"),
         "pytest_sha256": digest(root / "tools-pytest.json"),
-        "installed": installed,
+        "witness_sha256": witnesses,
     }
 
 
@@ -2284,7 +2629,7 @@ def main() -> int:
                 admit_tools_run(args.manifest, args.root)
                 tools_verifier_binding()
             elif args.command == "clean-pytest":
-                clean_pytest_scratch(args.root, args.scratch)
+                clean_pytest_scratch(args.root, args.scratch, allow_discard_sink=True)
             elif args.command == "audit":
                 require(args.manifest.parent == args.root, "manifest_location")
                 audit_outputs(

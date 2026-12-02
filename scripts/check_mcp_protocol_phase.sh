@@ -46,7 +46,8 @@ if [[ $1 == TOOLS ]]; then
         TMPDIR="$tools_scratch" TEMP="$tools_scratch" TMP="$tools_scratch" \
         PYTEST_DEBUG_TEMPROOT="$tools_scratch" ARTIFACT_LOCAL_CACHE_DIR="$tools_scratch/artifacts" \
         XDG_CACHE_HOME="$tools_scratch/cache" XDG_STATE_HOME="$tools_scratch/state" \
-        "${tools_pytest[@]}" tests/test_mcp_tool_output_matrix.py tests/smoke/test_mcp_pmcp_consumer.py \
+        "${tools_pytest[@]}" tests/test_mcp_tool_output_matrix.py tests/test_mcp_packaged_effects.py \
+        tests/smoke/test_mcp_pmcp_consumer.py \
         tests/test_mcp_protocol_receipts.py tests/test_mcp2_stdio_wire.py \
         tests/docs/test_mcpmeta_tool_metadata_contract.py tests/docs/test_mcpstruct_call_tool_contract.py \
         tests/test_stdio_tool_descriptions.py tests/test_tool_schema_handler_parity.py \

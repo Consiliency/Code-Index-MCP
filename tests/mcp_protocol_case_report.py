@@ -19,9 +19,11 @@ from scripts.protocol_receipts import (
     binding,
     invocation_selectors,
     load,
+    private,
     publish,
     verify_test_observation,
     TOOLS_REQUIRED_NODES,
+    TOOLS_NODE_WITNESSES,
     TOOLS_SELECTORS,
     digest,
     tools_verifier_binding,
@@ -78,6 +80,8 @@ class ToolsCaseReport:
         self.cases = {}
         self.collected = []
         self.binding = tools_verifier_binding()
+        self.root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
+        self.witnesses = {}
 
     def pytest_deselected(self, items):
         if items:
@@ -97,17 +101,20 @@ class ToolsCaseReport:
             phases[report.when] = "duplicate"
         else:
             phases[report.when] = "xfail" if hasattr(report, "wasxfail") else report.outcome
+        filename = TOOLS_NODE_WITNESSES.get(report.nodeid)
+        if report.when == "call" and phases["call"] == "passed" and filename is not None:
+            self.witnesses[filename] = digest(private(self.root / filename))
 
     def pytest_sessionfinish(self, session, exitstatus):
-        root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
         manifest = Path(os.environ["MCP_TOOLS_RUN_MANIFEST"])
-        publish(root / "tools-pytest.json", {
+        publish(self.root / "tools-pytest.json", {
             "schema": "mcp_protocol_tools_pytest.v2",
             "manifest_sha256": digest(manifest),
             "binding": self.binding,
             "exit_status": int(exitstatus),
             "collected": self.collected,
             "cases": self.cases,
+            "witness_sha256": self.witnesses,
         })
 
 

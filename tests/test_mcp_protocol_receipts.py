@@ -180,6 +180,43 @@ def test_tools_witness_inventory_distinguishes_packaged_and_injected_observation
         verify(replace(writer, kind="packaged_stdio"))
 
 
+def test_tools_pmcp_correlation_requires_independent_ingress_and_egress():
+    task = {**dict.fromkeys(receipts.PMCP_TASK_FLAGS, False), "task_status": None}
+    envelope = {"rpc_code": None, "tool_error": False, "protocol": None}
+    sent = {
+        "event": "ingress", "request": 3, "method": "tools/call", "tool": "list_plugins",
+        "task_mode": False, "task_origin": None, "barrier": False,
+    }
+    received = {"event": "egress", "request": 3, **envelope, **task}
+    session = {
+        "installed_startup_verified": True,
+        "cases": {
+            "ordinary": {"backend": [{"method": "tools/call", "tool": "list_plugins", **envelope}]},
+            "invalid_args": {"backend": []},
+        },
+        "correlation": {
+            "ordinary": {
+                "gateway_request": 3, "disposition": "forwarded", "gateway": task,
+                "usable_result": True, "events": [sent, received],
+            },
+            "invalid_args": {
+                "gateway_request": 4, "disposition": "local", "gateway": task,
+                "usable_result": False, "events": [],
+            },
+        },
+    }
+    receipts.verify_pmcp_correlation(session)
+    for event in (sent, received):
+        changed = copy.deepcopy(session)
+        changed["correlation"]["ordinary"]["events"] = [event]
+        with pytest.raises(receipts.ReceiptError, match="^pmcp_ingress_egress$"):
+            receipts.verify_pmcp_correlation(changed)
+    changed = copy.deepcopy(session)
+    changed["correlation"]["invalid_args"]["events"] = [sent]
+    with pytest.raises(receipts.ReceiptError, match="^pmcp_ingress_egress$"):
+        receipts.verify_pmcp_correlation(changed)
+
+
 def _check_checkout_boundary(root, monkeypatch):
     source, verifier, external = (root / name for name in ("source", "verifier", "external"))
     for path in (source, verifier, external):
