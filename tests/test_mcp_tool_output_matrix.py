@@ -5,6 +5,7 @@ from contextlib import closing
 import json
 import os
 import sqlite3
+import subprocess
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,10 +15,11 @@ from jsonschema import Draft202012Validator
 from mcp.shared.exceptions import MCPError
 
 from mcp_server.cli import stdio_runner
-from mcp_server.indexing.summarization import FileBatchSummarizer
+from mcp_server.config.settings import Settings
+from mcp_server.indexing.summarization import ChunkWriter, FileBatchSummarizer, LazyChunkWriter
 from mcp_server.storage.sqlite_store import SQLiteStore
 from scripts.installed_runtime_smoke import SOURCE, TOKEN, environment, prepare
-from scripts.protocol_receipts import digest, load
+from scripts.protocol_receipts import digest, load, projection_digest, publish
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
 from tests.smoke.test_mcp_pmcp_consumer import open_wire
 from tests.test_mcp2_stdio_wire import MODERN_META, _connected
@@ -126,8 +128,12 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
         await negotiate(cold)
         before, _ = await call(cold, "get_status", {})
         assert [item["readiness"] for item in before["repositories"]] == ["missing_index"]
-        rebuild, _ = await call(cold, "reindex", {"repository": str(repo)})
-        assert rebuild["mode"] == "staged_full" and rebuild["mutation_performed"]
+
+    subprocess.run(
+        [entrypoint, "repository", "sync", "--force-full"],
+        cwd=repo, env=env, check=True, timeout=120,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
 
     async with open_wire([entrypoint, "stdio"], tmp_path, env, install=install) as wire:
         await negotiate(wire)
@@ -142,6 +148,7 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
             "symbol_lookup": {"symbol": TOKEN, "repository": str(repo)},
             "list_plugins": {},
         }
+        tool_flags = {}
         for name, arguments in calls.items():
             body, structured = await call(wire, name, arguments)
             if name == "search_code":
@@ -154,6 +161,7 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
                 if name == "symbol_lookup":
                     assert Path(body["defined_in"]).name == source.name
             assert_single_match(schemas[name], structured)
+            tool_flags[name] = False
         for name, arguments in (
             ("write_summaries", {"repository": str(repo)}),
             ("handshake", {"secret": "tools-fixture-no-config"}),
@@ -161,12 +169,16 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
             body, structured = await call(wire, name, arguments, expected_error=True)
             assert body == structured
             assert_single_match(schemas[name], structured)
+            tool_flags[name] = True
         for persisted in (False, True):
             sample = await wire.call("tools/call", {
                 **metadata, "name": "summarize_sample",
                 "arguments": {"paths": [str(source)], "persist": persisted},
             })
-            assert_single_match(schemas["summarize_sample"], sample["result"]["structuredContent"])
+            sample = sample["result"]
+            assert sample["isError"] is True
+            assert_single_match(schemas["summarize_sample"], sample["structuredContent"])
+        tool_flags["summarize_sample"] = sample["isError"]
 
         def symbol_names():
             # Read via a new connection. Drop obsolete generation copies from
@@ -185,6 +197,22 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
         assert_single_match(schemas["reindex"], structured)
         published = symbol_names()
         assert replacement in published and TOKEN not in published
+        tool_flags["reindex"] = False
+    outcome = {
+        "schema": "mcp_protocol_tools_installed.v1",
+        "source_revision": install["source_revision"],
+        "wheel_sha256": install["wheel_sha256"],
+        "protocol": era,
+        "evidence_kind": "packaged_stdio",
+        "catalog": [tool["name"] for tool in listed],
+        "tool_errors": tool_flags,
+        "cold_state": before["repositories"][0]["readiness"],
+        "old_symbol_removed": TOKEN not in published,
+        "new_symbol_present": replacement in published,
+    }
+    outcome["projection_sha256"] = projection_digest(outcome)
+    evidence_root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
+    publish(evidence_root / f"tools-installed-{era}.json", outcome)
 
 
 @pytest.mark.asyncio
@@ -490,3 +518,166 @@ async def test_sample_sanitizes_an_individual_failure_in_a_mixed_result(tmp_path
             assert not Draft202012Validator(schema).is_valid(malformed)
     finally:
         store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "persist", "batch_fails", "overwrites"),
+    [
+        ("summarize_sample", False, False, False),
+        ("summarize_sample", True, False, True),
+        ("summarize_sample", False, True, True),
+        ("write_summaries", True, False, True),
+        ("search_code", False, False, False),
+    ],
+    ids=[
+        "batch-read-only", "batch-overwrite", "fallback-overwrite", "explicit-overwrite",
+        "queued-search-unchanged",
+    ],
+)
+async def test_injected_summary_overwrite_witness(
+    tmp_path, monkeypatch, caplog, name, persist, batch_fails, overwrites,
+):
+    """Exercise real fallback and persistence with deterministic provider responses."""
+    monkeypatch.delenv("MCP_CLIENT_SECRET", raising=False)
+    monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "standalone_local")
+    monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(tmp_path))
+    monkeypatch.setenv("MCP_INDEX_STORAGE_PATH", str(tmp_path / "indexes"))
+    for key in ("CEREBRAS_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(stdio_runner, "_gate", None)
+    monkeypatch.setattr(
+        stdio_runner,
+        "_lazy_summarizer",
+        SimpleNamespace(
+            can_summarize=lambda: True,
+            _get_model_name=lambda: "tools-fixture-model",
+            update_session=lambda session: None,
+        ),
+    )
+    monkeypatch.setattr(
+        Settings, "get_profile_summarization_config",
+        lambda self, profile: {"base_url": "http://127.0.0.1:1/v1", "model_name": "tools-fixture-model"},
+    )
+    monkeypatch.setattr(
+        ChunkWriter, "_resolve_effective_profile_model", lambda self, **kwargs: None,
+    )
+    provider_calls = []
+    sentinel = "private-fixture-provider-error"
+    summary = "Synthetic updated summary."
+
+    async def provider(self, system, prompt, **kwargs):
+        if "Summarize each chunk" in prompt:
+            provider_calls.append("batch")
+            if batch_fails:
+                raise RuntimeError(sentinel)
+            return json.dumps({"summaries": [{"chunk_id": chunk_id, "summary": summary}]}), "fixture"
+        provider_calls.append("per_chunk")
+        return summary, "fixture"
+
+    monkeypatch.setattr(ChunkWriter, "_call_profile_api", provider)
+    repo, _ = build_temp_repo(tmp_path, "fixture", seed_files={"sample.py": "value = 42\n"})
+    source = repo / "sample.py"
+    chunk_id = "tools-receipt-sample"
+    with boot_test_server(tmp_path, [repo]) as backend:
+        monkeypatch.setattr(stdio_runner, "dispatcher", backend.dispatcher)
+        monkeypatch.setattr(stdio_runner, "_repo_resolver", backend.repo_resolver)
+        context = backend.repo_resolver.resolve(repo)
+        store = context.sqlite_store
+        with closing(sqlite3.connect(store.db_path)) as connection:
+            file_id = connection.execute(
+                "SELECT id FROM files WHERE relative_path = 'sample.py'"
+            ).fetchone()[0]
+            connection.execute("DELETE FROM code_chunks WHERE file_id = ?", (file_id,))
+            connection.commit()
+        store.store_chunk(
+            file_id=file_id, content="value = 42\n", content_start=0, content_end=11,
+            line_start=1, line_end=1, chunk_id=chunk_id, node_id="fixture-node",
+            treesitter_file_id="fixture-file", language="python", node_type="assignment",
+        )
+        store.store_chunk_summary(
+            chunk_hash=chunk_id, file_id=file_id, chunk_start=1, chunk_end=1,
+            summary_text="Synthetic obsolete summary.", llm_model="old-model",
+            is_authoritative=name != "search_code",
+            profile_id="tools-fixture", prompt_fingerprint="old-fingerprint",
+        )
+        with closing(sqlite3.connect(store.db_path)) as connection:
+            connection.execute(
+                "INSERT INTO semantic_points(profile_id, chunk_id, point_id, collection) "
+                "VALUES ('tools-fixture', ?, 42, 'tools-fixture')",
+                (chunk_id,),
+            )
+            connection.commit()
+
+        def snapshot():
+            with closing(sqlite3.connect(Path(store.db_path).as_uri() + "?mode=ro", uri=True)) as reader:
+                row = reader.execute(
+                    "SELECT summary_text, prompt_fingerprint FROM chunk_summaries WHERE chunk_hash = ?",
+                    (chunk_id,),
+                ).fetchone()
+                mapping = reader.execute(
+                    "SELECT point_id FROM semantic_points WHERE chunk_id = ?", (chunk_id,),
+                ).fetchone()
+                return row, mapping
+
+        before, mapping_before = snapshot()
+        arguments = {
+            "summarize_sample": {"paths": [str(source)], "persist": persist},
+            "write_summaries": {"repository": str(repo), "limit": 1},
+            "search_code": {"repository": str(repo), "query": "value"},
+        }[name]
+        expected_calls = ["batch", "per_chunk"] if batch_fails else ["batch"]
+        writer = None
+        if name == "search_code":
+            expected_calls = []
+            assert store.find_chunk_at_line(str(source), 1)["chunk_hash"] == chunk_id
+            writer = LazyChunkWriter(
+                store.db_path, None,
+                summarization_config={
+                    "base_url": "http://127.0.0.1:1/v1",
+                    "model_name": "tools-fixture-model",
+                    "profile_id": "tools-fixture",
+                },
+            )
+            monkeypatch.setattr(stdio_runner, "sqlite_store", store)
+            monkeypatch.setattr(stdio_runner, "_lazy_summarizer", writer)
+            enqueued = []
+            enqueue = writer.enqueue
+
+            def record_enqueue(chunk, *, write_fence=None):
+                assert "metadata" in chunk
+                enqueued.append(chunk["chunk_hash"])
+                enqueue(chunk, write_fence=write_fence)
+
+            monkeypatch.setattr(writer, "enqueue", record_enqueue)
+            writer.start()
+        try:
+            async with _connected(raw_stdio=True) as (wire, _):
+                listed = (await wire.result("tools/list"))["tools"]
+                result = await wire.result("tools/call", {"name": name, "arguments": arguments})
+                if writer is not None:
+                    assert enqueued == [chunk_id]
+                    await asyncio.wait_for(writer.queue.join(), 5)
+                    assert "Error summarizing chunk (TypeError)" in caplog.messages
+        finally:
+            if writer is not None:
+                await writer.stop()
+        assert provider_calls == expected_calls, result.get("structuredContent")
+        assert result["isError"] is False and sentinel not in json.dumps(result)
+        body = result["structuredContent"]
+        if name == "summarize_sample":
+            assert body["persisted"] is persist
+            assert body["files"][0]["summaries"][0]["summary"] == summary
+        elif name == "write_summaries":
+            assert body["persisted"] is True and body["chunks_summarized"] == 1
+        else:
+            assert [Path(row["file"]).name for row in body["results"]] == [source.name]
+        tool = next(item for item in listed if item["name"] == name)
+        assert_single_match(tool["outputSchema"], body)
+        after, mapping_after = snapshot()
+        assert mapping_before == (42,)
+        if overwrites:
+            assert before != after and after[0] == summary and after[1] != "old-fingerprint"
+            assert mapping_after is None
+        else:
+            assert after == before and mapping_after == mapping_before

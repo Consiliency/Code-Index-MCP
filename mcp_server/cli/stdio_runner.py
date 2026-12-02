@@ -905,7 +905,8 @@ def _build_tool_list() -> list[types.Tool]:
                 "Run the full LLM summarization pass over all un-summarized chunks in the index. "
                 "Runs only when repository readiness is ready; non-ready repositories return a "
                 "structured readiness refusal without persistence. Sends indexed chunks to "
-                "the configured summarization provider and persists results. Use "
+                "the configured summarization provider and persists results, replacing stale "
+                "summaries and invalidating their semantic mappings. Use "
                 "summarize_sample first to validate quality."
             ),
             input_schema=_object_schema(
@@ -923,7 +924,7 @@ def _build_tool_list() -> list[types.Tool]:
             ),
             annotations=_tool_annotations(
                 read_only=False,
-                destructive=False,
+                destructive=True,
                 idempotent=False,
                 open_world=True,
             ),
@@ -969,7 +970,8 @@ def _build_tool_list() -> list[types.Tool]:
                 "for quality evaluation only when repository readiness is ready; non-ready "
                 "repositories return a structured readiness refusal without persistence. "
                 "Sends sample content to the configured summarization provider. "
-                "Set persist=true to request persistence. "
+                "Set persist=true to request batch persistence. The per-chunk recovery path can "
+                "replace stale summaries and invalidate their semantic mappings even when persist is false. "
                 "Each entry in paths is checked against the sandbox; mismatches return path_outside_allowed_roots."
             ),
             input_schema=_object_schema(
@@ -986,7 +988,7 @@ def _build_tool_list() -> list[types.Tool]:
                     },
                     "persist": {
                         "type": "boolean",
-                        "description": "Save summaries to index (default false for evaluation).",
+                        "description": "Save batch summaries to the index. Per-chunk recovery can write regardless.",
                         "default": False,
                     },
                     "repository": {
@@ -997,7 +999,7 @@ def _build_tool_list() -> list[types.Tool]:
             ),
             annotations=_tool_annotations(
                 read_only=False,
-                destructive=False,
+                destructive=True,
                 idempotent=False,
                 open_world=True,
             ),

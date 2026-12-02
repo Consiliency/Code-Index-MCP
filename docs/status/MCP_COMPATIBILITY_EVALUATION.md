@@ -92,11 +92,32 @@ locally. Unknown task get and result requests were forwarded and returned
 result with `isError: true`. The separate direct unknown-method request
 returned `-32601`.
 
+The first hosted candidate replay used backend and verifier `d453745`, wheel
+SHA-256 `178b36b781dd7ef16951666d9482b3cd643335aaf5e1fc0ae56b6d382329c6d5`,
+and after-tools receipt SHA-256
+`423bcb4e71a96bb76ac4a3262a985cb2c5e71115352a8ca1f309ddc9888110e4`.
+The paired direct requests observed the new unknown-name RPC fault and the
+unchanged unknown-method code. PMCP continued to handle the unknown name
+locally and forward ordinary calls. This replay covers the observed wrappers,
+the direct lexical and status results in four protocol revisions, and the
+recorded task boundary controls. The full active, terminal and raced task
+lifecycle and configured provider mutation matrix are still open.
+[First candidate replay](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46962835180)
+
 The TOOLS dispatch change returns JSON-RPC `-32602` for an authenticated
 unknown tool, with the ordered public names in `error.data.available_tools`.
 Callers that inspect `isError` for an unknown name should handle the RPC
 exception and refresh their catalog with `tools/list`. Protected calls still
 require the handshake when the server is configured with a client secret.
+
+Source fixtures with real SQLite storage and injected provider responses
+observed replacement of an obsolete summary and removal of its semantic
+mapping through both explicit summary writing and sample persistence. A
+successful sample batch with `persist=false` left both rows intact. After a
+batch failure, per-chunk recovery could replace the summary and remove its
+mapping with `persist=false`, even though the response's `persisted` field
+remained false. The catalog marks both summary tools destructive and
+describes that recovery behavior.
 
 ## Scope
 
