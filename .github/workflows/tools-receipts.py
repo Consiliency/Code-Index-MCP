@@ -1,0 +1,1815 @@
+#!/usr/bin/env python3
+"""Private, fail-closed input and receipt checks for the WIRE phase."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import csv
+from email.parser import BytesParser
+import hashlib
+import io
+from importlib.machinery import PathFinder
+import json
+import os
+import platform
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import sysconfig
+import tempfile
+import tomllib
+import zipfile
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+PHASE = "WIRE"
+JULY = "2026-07-28"
+LEGACY = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
+CATALOG = (
+    "symbol_lookup",
+    "search_code",
+    "get_status",
+    "list_plugins",
+    "reindex",
+    "write_summaries",
+    "summarize_sample",
+    "handshake",
+)
+CAPS = {"workers": 2, "memory_bytes": 512 * 1024 * 1024}
+PACKAGED = (
+    "july_discover",
+    "july_symbol",
+    "july_lexical_hit",
+    "july_ready_miss",
+    "july_sibling_refusal",
+    "july_offer_retry",
+    "july_first_call",
+    "november_fresh",
+    "july_catalog_transitions",
+    "july_sync_mutations",
+    "july_stream_discipline",
+)
+TESTS = {
+    "development_wire": {
+        "discover_missing_caps": "tests/test_mcp2_stdio_wire.py::test_discover_missing_caps",
+        "discover_missing_version": "tests/test_mcp2_stdio_wire.py::test_discover_missing_version",
+        "modern_call_missing_metadata": "tests/test_mcp2_stdio_wire.py::test_modern_call_missing_metadata",
+        "legacy_unknown_offer": "tests/test_mcp2_stdio_wire.py::test_legacy_unknown_offer",
+        "malformed_recovery": "tests/test_mcp2_stdio_wire.py::test_malformed_stdio_lines_get_json_rpc_errors_and_valid_lines_pass",
+        "middleware_startup_guard": "tests/test_mcp2_stdio_wire.py::test_startup_refuses_an_mcp_without_the_middleware_contract",
+        **{
+            f"legacy_{era}": f"tests/test_mcp2_stdio_wire.py::test_legacy_inventory[{era}]"
+            for era in LEGACY
+        },
+        "development_child_identity": "tests/smoke/test_mcpeval_sdk_surface.py::test_official_sdk_proves_mcpeval_metadata_structured_fail_closed_and_task_surfaces",
+    },
+    "synthetic_peer": {
+        f"{case}": f"tests/test_mcp2_stdio_wire.py::test_client_discovery_selection[{case}]"
+        for case in ("fallback_legacy_reply", "fallback_timeout", "retry_version_error")
+    },
+    "checker_control": {
+        "receipt_controls": "tests/test_mcp_protocol_receipts.py::test_wire_receipt_controls",
+    },
+    "documentation": {
+        "dated_wire_claims": "tests/docs/test_mcpbase_baseline_audit.py::test_v8_history_and_wire_evidence_scope",
+    },
+}
+SCENARIOS = {"packaged_stdio": PACKAGED, **{kind: tuple(cases) for kind, cases in TESTS.items()}}
+VERIFIER_FILES = frozenset(
+    {
+        "scripts/check_mcp_protocol_phase.sh",
+        "scripts/protocol_receipts.py",
+        "scripts/release_smoke.py",
+        "scripts/installed_runtime_smoke.py",
+        "tests/mcp_protocol_case_report.py",
+        "tests/conftest.py",
+        "tests/__init__.py",
+        "tests/fixtures/multi_repo.py",
+        "tests/fixtures/__init__.py",
+        "tests/test_release_metadata.py",
+        "pytest.ini",
+        "pyproject.toml",
+        "plans/phase-plan-v14-WIRE.md",
+        "docs/SUPPORT_MATRIX.md",
+        "docs/status/MCP_BASELINE_COMPATIBILITY_AUDIT.md",
+        "docs/status/MCP_COMPATIBILITY_EVALUATION.md",
+        "specs/phase-plans-v8.md",
+        "specs/phase-plans-v14.md",
+        *(node.split("::", 1)[0] for cases in TESTS.values() for node in cases.values()),
+    }
+)
+PYTEST_INVOCATIONS = {
+    "development": ("development_wire", "synthetic_peer"),
+    "documentation": ("documentation",),
+    "controls": ("checker_control",),
+}
+PYTEST_OPTIONS = (
+    "-c",
+    "pytest.ini",
+    "--confcutdir=tests",
+    "-o",
+    "addopts=",
+    "-o",
+    "log_cli=false",
+    "--no-cov",
+    "--tb=no",
+    "--show-capture=no",
+    "-p",
+    "no:xdist",
+    "-p",
+    "no:cacheprovider",
+    "-p",
+    "pytest_cov.plugin",
+    "-p",
+    "pytest_asyncio.plugin",
+    "-p",
+    "pytest_timeout",
+    "-p",
+    "tests.mcp_protocol_case_report",
+    "-q",
+)
+
+
+def invocation_selectors(name: str) -> tuple[str, ...]:
+    return tuple(
+        dict.fromkeys(
+            node.split("::", 1)[0]
+            for kind in PYTEST_INVOCATIONS[name]
+            for node in TESTS[kind].values()
+        )
+    )
+
+
+class ReceiptError(ValueError):
+    """A sanitized validation failure."""
+
+
+def require(condition: Any, reason: str) -> None:
+    if not condition:
+        raise ReceiptError(reason)
+
+
+def digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def private(path: Path, *, directory: bool = False) -> Path:
+    require(path.is_absolute() and ".." not in path.parts, "unsafe_path")
+    require(path.resolve() == path, "unsafe_path")
+    info = path.stat()
+    kind, mode = (stat.S_ISDIR, 0o700) if directory else (stat.S_ISREG, 0o600)
+    require(kind(info.st_mode) and stat.S_IMODE(info.st_mode) == mode, "unsafe_mode")
+    require(
+        info.st_uid == os.getuid() and (directory or info.st_nlink == 1), "unsafe_owner_or_link"
+    )
+    return path
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        require(key not in result, "duplicate_key")
+        result[key] = value
+    return result
+
+
+def load(path: Path) -> Any:
+    private(path)
+    require(path.stat().st_size <= 4 * 1024 * 1024, "receipt_size")
+    return json.loads(
+        path.read_bytes(),
+        object_pairs_hook=_unique_keys,
+        parse_constant=lambda _: require(False, "nonfinite_value"),
+    )
+
+
+def publish(path: Path, payload: Any) -> None:
+    """Publish complete JSON atomically without overwriting any destination."""
+    private(path.parent, directory=True)
+    require(not path.exists() and not path.is_symlink(), "stale_destination")
+    fd, temporary = tempfile.mkstemp(prefix=".writing-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            json.dump(payload, stream, sort_keys=True, allow_nan=False)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, path, follow_symlinks=False)
+    finally:
+        os.unlink(temporary)
+
+
+def git_revision(root: Path) -> str:
+    return subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=root, stderr=subprocess.DEVNULL, text=True
+    ).strip()
+
+
+def keys(value: Any, expected: set[str], reason: str = "unexpected_keys") -> None:
+    require(type(value) is dict and value.keys() == expected, reason)
+
+
+def is_digest(value: Any, length: int = 64) -> bool:
+    return type(value) is str and re.fullmatch(rf"[0-9a-f]{{{length}}}", value) is not None
+
+
+def verify_checkout(root: Path, revision: str) -> None:
+    require(git_revision(root) == revision, "verifier_revision")
+    for relative in ("pytest.py", "pytest", "scripts/__init__.py", "sitecustomize.py"):
+        path = root / relative
+        require(not path.exists() and not path.is_symlink(), "verifier_import_shadow")
+    conftest_dirs = {root}
+    tests = root / "tests"
+    for invocation in PYTEST_INVOCATIONS:
+        for selector in invocation_selectors(invocation):
+            directory = (root / selector.split("::", 1)[0]).parent
+            while directory != tests:
+                conftest_dirs.add(directory)
+                directory = directory.parent
+    for directory in conftest_dirs:
+        path = directory / "conftest.py"
+        require(not path.exists() and not path.is_symlink(), "verifier_conftest")
+    status = subprocess.check_output(
+        [
+            "git",
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--",
+            "scripts",
+            "tests",
+            "mcp_server",
+            "pyproject.toml",
+            "uv.lock",
+            *sorted(VERIFIER_FILES),
+        ],
+        cwd=root,
+        stderr=subprocess.DEVNULL,
+    )
+    require(not status, "verifier_checkout")
+    for filename in sorted(VERIFIER_FILES):
+        path = root / filename
+        source = subprocess.run(
+            ["git", "cat-file", "blob", f"{revision}:{filename}"],
+            cwd=root,
+            capture_output=True,
+            timeout=10,
+        )
+        require(
+            source.returncode == 0
+            and path.is_file()
+            and path.resolve() == path
+            and source.stdout == path.read_bytes(),
+            "verifier_bytes",
+        )
+
+
+def verify_pytest_plugins(root: Path) -> None:
+    """Check the explicit pytest imports without executing their loaders."""
+    site = Path(sysconfig.get_path("purelib")).resolve()
+    search = [str(root), *sys.path[1:]]
+    for module in ("pytest", "_pytest", "pytest_cov", "pytest_asyncio", "pytest_timeout"):
+        spec = PathFinder.find_spec(module, search)
+        filename = f"{module}.py" if module == "pytest_timeout" else f"{module}/__init__.py"
+        require(
+            spec is not None and spec.origin is not None
+            and Path(spec.origin).resolve() == site / filename,
+            "pytest_module_origin",
+        )
+        if module in {"pytest_cov", "pytest_asyncio"}:
+            plugin = PathFinder.find_spec(f"{module}.plugin", spec.submodule_search_locations)
+            require(
+                plugin is not None and plugin.origin is not None
+                and Path(plugin.origin).resolve() == site / module / "plugin.py",
+                "pytest_module_origin",
+            )
+
+
+def verify_external_root(root: Path, source: Path, verifier: Path) -> None:
+    require(
+        not any(
+            root.resolve().is_relative_to(checkout.resolve()) for checkout in (source, verifier)
+        ),
+        "checkout_evidence_root",
+    )
+
+
+def verify_source(source: Path, manifest: dict[str, Any]) -> None:
+    require(git_revision(source) == manifest["source_revision"], "source_revision")
+    require(digest(source / "uv.lock") == manifest["lock_sha256"], "source_lock")
+
+
+DIAGNOSTIC_MARKERS = (
+    b"WIRE_PYTEST_",
+    b"WIRE_RAW_",
+    b"WIRE_PRIVATE_DIAGNOSTIC_SENTINEL",
+    b"WIRE_SDK_CHILD_DIAGNOSTIC_SENTINEL",
+    b"WIRE_VALUE_SENTINEL",
+    b"WIRE_KEY_SENTINEL",
+    b"Traceback (most recent call last)",
+)
+
+
+def audit_outputs(
+    root: Path, excluded: frozenset[Path] = frozenset(), private_paths: tuple[Path, ...] = ()
+) -> None:
+    """Scan persisted outputs, including nested files, without echoing their contents."""
+    pending = [private(root, directory=True)]
+    markers = DIAGNOSTIC_MARKERS + tuple(os.fsencode(path) for path in private_paths)
+    while pending:
+        directory = pending.pop()
+        for path in directory.iterdir():
+            if path in excluded:
+                continue
+            require(not path.is_symlink(), "diagnostic_output_link")
+            if path.is_dir():
+                pending.append(private(path, directory=True))
+                continue
+            content = private(path).read_bytes()
+            require(not any(marker in content for marker in markers), "diagnostic_output")
+
+
+def verify_environments(
+    source: Path, verifier: Path, install: Path, record: dict[str, Any]
+) -> None:
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+    from release_smoke import validate_wheel_source
+
+    validate_wheel_source(Path(record["wheel"]), source)
+
+    export = subprocess.check_output(
+        ["uv", "export", "--locked", "--no-dev", "--no-emit-project", "--no-hashes"],
+        cwd=source,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        timeout=30,
+    )
+    constraints = {}
+    for line in export.splitlines():
+        if not line or line.startswith(("#", " ")):
+            continue
+        requirement = Requirement(line)
+        if requirement.marker is not None and not requirement.marker.evaluate():
+            continue
+        (specifier,) = requirement.specifier
+        require(specifier.operator == "==", "install_lock_pin")
+        constraints[canonicalize_name(requirement.name)] = specifier.version
+    installed = {
+        canonicalize_name(name): version
+        for name, version in record["dependencies"].items()
+        if name != "index-it-mcp"
+    }
+    require(installed == constraints, "install_locked_inventory")
+    checked = subprocess.run(
+        ["uv", "sync", "--check", "--locked", "--extra", "dev", "--python", sys.executable],
+        cwd=verifier,
+        env={**os.environ, "UV_PROJECT_ENVIRONMENT": sys.prefix},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=30,
+    )
+    require(checked.returncode == 0, "verifier_locked_environment")
+
+
+def preflight(manifest_path: Path, root: Path) -> dict[str, Any]:
+    private(root, directory=True)
+    require(manifest_path.parent == root, "manifest_location")
+    manifest = load(manifest_path)
+    keys(
+        manifest,
+        {
+            "schema",
+            "phase",
+            "nonce",
+            "owner",
+            "authority",
+            "verifier_revision",
+            "source_revision",
+            "source_checkout",
+            "platform",
+            "lock_sha256",
+            "fixture_sha256",
+            "config_sha256",
+            "wheel",
+            "wheel_sha256",
+            "install_root",
+            "caps",
+            "scenarios",
+            "verifier_python",
+        },
+    )
+    require(
+        manifest["schema"] == "mcp_protocol_run.v1" and manifest["phase"] == PHASE,
+        "manifest_schema",
+    )
+    require(is_digest(manifest["nonce"], 32), "manifest_nonce")
+    require(
+        manifest["owner"] == os.getuid() and manifest["authority"] == "disposable_local_fixture",
+        "manifest_authority",
+    )
+    for key in ("lock_sha256", "fixture_sha256", "config_sha256", "wheel_sha256"):
+        require(is_digest(manifest[key]), "manifest_digest")
+    require(is_digest(manifest["source_revision"], 40), "source_revision")
+    verifier = Path(__file__).resolve().parents[1]
+    source = Path(manifest["source_checkout"])
+    require(source.is_absolute() and source.resolve() == source, "source_path")
+    verify_external_root(root, source, verifier)
+    verify_checkout(verifier, manifest["verifier_revision"])
+    verify_source(source, manifest)
+    require(manifest["platform"] == [platform.system(), platform.machine()], "platform")
+    require(manifest["caps"] == CAPS, "manifest_caps")
+    require(
+        manifest["scenarios"] == {kind: list(ids) for kind, ids in SCENARIOS.items()},
+        "manifest_scenarios",
+    )
+    for name, value in {
+        "MCP_PROTOCOL_EVIDENCE_ROOT": str(root),
+        "MCP_PROTOCOL_RUN_MANIFEST": str(manifest_path),
+        "MCP_PROTOCOL_WHEEL": manifest["wheel"],
+        "MCP_PROTOCOL_WHEEL_SHA256": manifest["wheel_sha256"],
+        "MCP_PROTOCOL_INSTALL_ROOT": manifest["install_root"],
+        "MCP_PROTOCOL_VERIFIER_PYTHON": manifest["verifier_python"],
+    }.items():
+        require(os.environ.get(name) == value, "manifest_environment")
+    require(manifest["verifier_python"] == sys.executable, "verifier_python")
+    verify_pytest_plugins(verifier)
+    install = private(Path(manifest["install_root"]), directory=True)
+    wheel = Path(manifest["wheel"])
+    require(wheel.parent == install / "wheel", "wheel_location")
+    private(wheel.parent, directory=True)
+    require(wheel.exists(), "missing_wheel")
+    require(digest(private(wheel)) == manifest["wheel_sha256"], "wheel_digest")
+    record = load(install / "install.json")
+    keys(
+        record,
+        {
+            "source_revision",
+            "lock_sha256",
+            "wheel_sha256",
+            "wheel",
+            "entrypoint",
+            "entrypoint_sha256",
+            "constraints_sha256",
+            "python",
+            "dependencies",
+        },
+        "install_record",
+    )
+    for key in ("source_revision", "lock_sha256", "wheel_sha256"):
+        require(record[key] == manifest[key], "install_binding")
+    require(record["wheel"] == str(wheel), "install_binding")
+    require(record["entrypoint"] == str(install / "venv/bin/index-it-mcp"), "install_executable")
+    entrypoint = Path(record["entrypoint"])
+    require(
+        entrypoint.is_file()
+        and entrypoint.resolve() == entrypoint
+        and os.access(entrypoint, os.X_OK),
+        "install_executable",
+    )
+    require(digest(entrypoint) == record["entrypoint_sha256"], "install_entrypoint_digest")
+    require(
+        digest(private(install / "constraints.txt")) == record["constraints_sha256"],
+        "install_constraints_digest",
+    )
+    require(record["dependencies"] == verify_install_files(install, record), "install_dependencies")
+    verify_environments(source, verifier, install, record)
+    return manifest
+
+
+def verify_install_files(install: Path, record: dict[str, Any]) -> dict[str, str]:
+    python = install / "venv/bin/python"
+    require(record["python"] == str(python), "install_python")
+    command = (
+        "import importlib.metadata as m,json,sys,sysconfig;"
+        "print(json.dumps([sys.prefix,sysconfig.get_path('purelib'),"
+        "{d.metadata['Name'].lower():d.version for d in m.distributions()}]))"
+    )
+    prefix, site, dependencies = json.loads(
+        subprocess.check_output(
+            [str(python), "-I", "-c", command],
+            cwd=install,
+            env={"PATH": os.defpath},
+            stderr=subprocess.DEVNULL,
+            timeout=20,
+        )
+    )
+    require(Path(prefix).resolve() == install / "venv", "install_prefix")
+    site = Path(site)
+    require(site.resolve().is_relative_to(install / "venv"), "install_origin")
+    with zipfile.ZipFile(record["wheel"]) as wheel:
+        records = [name for name in wheel.namelist() if name.endswith(".dist-info/RECORD")]
+        require(len(records) == 1, "wheel_record")
+        for name, expected, size in csv.reader(io.StringIO(wheel.read(records[0]).decode())):
+            if name == records[0]:
+                continue
+            target = site / name
+            require(target.resolve().is_relative_to(site), "install_record_path")
+            require(type(expected) is str and expected.startswith("sha256="), "install_record_hash")
+            actual = base64.urlsafe_b64encode(bytes.fromhex(digest(target))).decode().rstrip("=")
+            require(
+                expected == "sha256=" + actual and target.stat().st_size == int(size),
+                "install_file_digest",
+            )
+    require(dependencies.get("mcp") == dependencies.get("mcp-types") == "2.3.0", "install_sdk")
+    require(
+        dependencies.get("index-it-mcp") == wheel_version(Path(record["wheel"])), "install_package"
+    )
+    return dependencies
+
+
+def wheel_version(path: Path) -> str:
+    with zipfile.ZipFile(path) as wheel:
+        metadata = [name for name in wheel.namelist() if name.endswith(".dist-info/METADATA")]
+        require(len(metadata) == 1, "wheel_metadata")
+        headers = BytesParser().parsebytes(wheel.read(metadata[0]), headersonly=True)
+        require(headers.get_all("Name") == ["index-it-mcp"], "wheel_metadata_name")
+        versions = headers.get_all("Version", [])
+        require(len(versions) == 1 and bool(versions[0]), "wheel_metadata_version")
+        return versions[0]
+
+
+def binding(manifest: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: manifest[key]
+        for key in (
+            "phase",
+            "nonce",
+            "owner",
+            "verifier_revision",
+            "source_revision",
+            "lock_sha256",
+            "fixture_sha256",
+            "config_sha256",
+            "wheel_sha256",
+            "platform",
+        )
+    }
+
+
+def projection_digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def outcome_id(phase: str, operation: str, mode: str, outcome: str) -> str:
+    """Form the shared identifier for a normalized operation outcome."""
+    if phase in {"TOOLS", "TASKS"}:
+        require(
+            outcome_contract(phase, operation, mode, outcome)["criterion"], "outcome_inapplicable"
+        )
+    prefix = "tools" if phase == "TOOLS" else phase
+    return f"{prefix}.{operation}.{mode}.{outcome}"
+
+
+LEGACY_METHODS = (
+    "initialize",
+    "tools/list",
+    "tools/call",
+    "tools/call",
+    "tasks/get",
+    "tasks/list",
+    "tasks/cancel",
+    "tasks/result",
+)
+LEGACY_TASK_KEYS = {"taskId", "status", "createdAt", "lastUpdatedAt", "ttl", "pollInterval"}
+LEGACY_TOOL_KEYS = {"name", "title", "description", "inputSchema", "outputSchema", "annotations"}
+LEGACY_CALL_KEYS = {"content", "isError", "structuredContent"}
+LEGACY_TEXT = {"value": None}
+
+
+def legacy_frame_schema(sequence: int) -> dict[str, set[str]]:
+    """Return fixed object keys for each serialized inventory fixture."""
+    fields = {"outer": {"jsonrpc", "id", "result"}}
+    if sequence == 1:
+        fields.update(
+            {
+                "result": {"protocolVersion", "capabilities", "serverInfo", "instructions"},
+                "result.capabilities": {"experimental", "tools", "tasks"},
+                "result.capabilities.experimental": set(),
+                "result.capabilities.tools": {"listChanged"},
+                "result.capabilities.tasks": {"list", "cancel", "requests"},
+                "result.capabilities.tasks.list": set(),
+                "result.capabilities.tasks.cancel": set(),
+                "result.capabilities.tasks.requests": {"tools"},
+                "result.capabilities.tasks.requests.tools": {"call"},
+                "result.capabilities.tasks.requests.tools.call": set(),
+                "result.serverInfo": {"name", "version"},
+            }
+        )
+    elif sequence == 2:
+        fields["result"] = {"tools"}
+        for index, name in enumerate(CATALOG):
+            path = f"result.tools.{index}"
+            fields[path] = LEGACY_TOOL_KEYS
+            if name in {"reindex", "write_summaries"}:
+                fields[path] = LEGACY_TOOL_KEYS | {"execution"}
+                fields[path + ".execution"] = {"taskSupport"}
+    elif sequence in {3, 8}:
+        fields.update(
+            {
+                "result": LEGACY_CALL_KEYS,
+                "result.content.0": {"type", "text"},
+                "result.structuredContent": {"value"},
+            }
+        )
+        if sequence == 8:
+            fields["result"] = LEGACY_CALL_KEYS | {"_meta"}
+            fields["result._meta"] = {"io.modelcontextprotocol/related-task"}
+            fields["result._meta.related_task"] = {"taskId"}
+    elif sequence == 4:
+        fields["result"] = {"task"}
+        fields["result.task"] = LEGACY_TASK_KEYS
+    elif sequence == 5:
+        fields["result"] = LEGACY_TASK_KEYS
+    elif sequence == 6:
+        fields["result"] = {"tasks"}
+        fields["result.tasks.0"] = LEGACY_TASK_KEYS
+    elif sequence == 7:
+        fields["result"] = LEGACY_TASK_KEYS | {"statusMessage"}
+    return fields
+
+
+def verify_legacy_inventory(value: Any, era: str) -> None:
+    keys(value, {"offered", "negotiated", "frames", "transport", "handler"}, "legacy_keys")
+    require(
+        value["transport"] == "locked_sdk_stdio" and value["handler"] == "injected_call_tool",
+        "legacy_producer",
+    )
+    require(value["offered"] == value["negotiated"] == era, "legacy_revision")
+    require(
+        type(value["frames"]) is list and len(value["frames"]) == len(LEGACY_METHODS),
+        "legacy_frame_count",
+    )
+    for sequence, (method, frame) in enumerate(
+        zip(LEGACY_METHODS, value["frames"], strict=True), 1
+    ):
+        keys(
+            frame,
+            {"method", "sent", "received", "envelope", "objects", "text_sha256"},
+            "legacy_frame_keys",
+        )
+        require(
+            frame["method"] == method
+            and type(frame["sent"]) is int
+            and type(frame["received"]) is int
+            and frame["sent"] == frame["received"] == sequence,
+            "legacy_correlation",
+        )
+        expected = {
+            path: {
+                "keys": sorted(members),
+                "null": ["value"] if path == "result.structuredContent" else [],
+            }
+            for path, members in legacy_frame_schema(sequence).items()
+        }
+        require(frame["objects"] == expected, "legacy_inventory")
+        require(
+            frame["envelope"] == ("tool_result" if sequence in {3, 8} else "rpc_result"),
+            "legacy_envelope",
+        )
+        require(
+            frame["text_sha256"]
+            == (projection_digest(LEGACY_TEXT) if sequence in {3, 8} else None),
+            "legacy_text",
+        )
+
+
+METHODS = {"server/discover", "initialize", "notifications/initialized", "tools/list", "tools/call"}
+WIRE_CASES = {
+    "july_discover": ("retry", [(2, "rpc_result")]),
+    "july_symbol": ("queries", [(1, "tool_result")]),
+    "july_lexical_hit": ("queries", [(2, "tool_result")]),
+    "july_ready_miss": ("queries", [(3, "tool_result")]),
+    "july_sibling_refusal": ("queries", [(4, "tool_result")]),
+    "july_offer_retry": ("retry", [(1, "rpc_error"), (2, "rpc_result")]),
+    "july_first_call": ("first_call", [(1, "tool_result")]),
+    "november_fresh": ("november", [(1, "rpc_result"), (3, "rpc_result"), (4, "tool_result")]),
+    "july_catalog_transitions": (
+        "transitions",
+        [(i, "rpc_result" if i in {1, 2, 8, 9, 11, 12} else "tool_result") for i in range(1, 14)],
+    ),
+    "july_sync_mutations": ("mutations", [(i, "tool_result") for i in range(1, 5)]),
+    "july_stream_discipline": ("fresh_auth", [(1, "tool_result")]),
+}
+SESSION_METHODS = {
+    "retry": ["server/discover"] * 2,
+    "queries": ["tools/call"] * 4,
+    "first_call": ["tools/call"],
+    "november": ["initialize", "notifications/initialized", "tools/list", "tools/call"],
+    "transitions": (
+        ["server/discover", "tools/list"]
+        + ["tools/call"] * 5
+        + ["server/discover", "tools/list", "tools/call"]
+        + ["server/discover", "tools/list", "tools/call"]
+    ),
+    "mutations": ["tools/call"] * 4,
+    "fresh_auth": ["tools/call"],
+}
+TOOL_OUTCOMES = {
+    "queries": ["hit", "hit", "ready_miss", "index_unavailable"],
+    "first_call": ["hit"],
+    "november": ["hit"],
+    "transitions": [
+        "handshake_required",
+        "handshake_required",
+        "handshake_required",
+        "success",
+        "index_unavailable",
+        "success",
+        "hit",
+    ],
+    "mutations": ["success", "hit", "success", "hit"],
+    "fresh_auth": ["handshake_required"],
+    "retry": [],
+}
+
+
+TOOL_OPERATIONS = {
+    "queries": ["symbol_lookup", "search_code", "search_code", "search_code"],
+    "first_call": ["search_code"],
+    "november": ["search_code"],
+    "transitions": [
+        "search_code",
+        "handshake",
+        "search_code",
+        "handshake",
+        "search_code",
+        "reindex",
+        "search_code",
+    ],
+    "mutations": ["reindex", "search_code", "reindex", "search_code"],
+    "fresh_auth": ["search_code"],
+    "retry": [],
+}
+EVIDENCE_KINDS = frozenset(
+    (*SCENARIOS, "injected_handler", "independent_storage", "named_client", "pmcp_consumer")
+)
+MODES = frozenset({"sync", "task", "task_result"})
+TOOL_RESULT_OUTCOMES = frozenset(
+    {
+        "hit",
+        "ready_miss",
+        "not_found",
+        "served_stale",
+        "degraded",
+        "index_unavailable",
+        "semantic_not_ready",
+        "semantic_search_failed",
+        "invalid_input",
+        "handshake_required",
+        "initialization_error",
+        "dispatch_error",
+        "unknown_name",
+        "unknown_method",
+        "capacity",
+    }
+)
+MUTATION_OUTCOMES = frozenset(
+    {
+        "success",
+        "zero_work",
+        "partial_commit",
+        "scope_refusal",
+        "backend_unavailable",
+        "writer_busy",
+        "rebuild_in_progress",
+        "worker_error",
+        "cancelled",
+    }
+)
+TASK_OUTCOMES = frozenset(
+    {
+        "cancel_accepted",
+        "cancel_late",
+        "cancel_repeat",
+        "draining",
+        "poll_after_settlement",
+        "waiter_retrieval",
+        "expired",
+        "readmitted",
+        "checkpoint_owner",
+        "forbidden_mode",
+        "handshake_required",
+        "invalid_id",
+        "invalid_cursor",
+        "safe_error",
+    }
+)
+
+_SHARED_TOOL_OUTCOMES = frozenset(
+    {"invalid_input", "handshake_required", "initialization_error", "dispatch_error"}
+)
+_TOOL_SPECIFIC_OUTCOMES = {
+    "symbol_lookup": {"hit", "not_found", "index_unavailable", "served_stale", "degraded"},
+    "search_code": {
+        "hit",
+        "ready_miss",
+        "index_unavailable",
+        "served_stale",
+        "degraded",
+        "semantic_not_ready",
+        "semantic_search_failed",
+    },
+    "get_status": {"success"},
+    "list_plugins": {"success"},
+    "reindex": MUTATION_OUTCOMES - {"backend_unavailable", "partial_commit"},
+    "write_summaries": MUTATION_OUTCOMES | {"index_unavailable"},
+    "summarize_sample": {
+        "success",
+        "scope_refusal",
+        "index_unavailable",
+        "backend_unavailable",
+        "writer_busy",
+        "rebuild_in_progress",
+    },
+    "handshake": {"success", "invalid_input", "handshake_required"},
+}
+_TASK_METHOD_OUTCOMES = {
+    "tasks/get": {
+        "success",
+        "poll_after_settlement",
+        "invalid_id",
+        "handshake_required",
+        "unknown_method",
+    },
+    "tasks/list": {"success", "invalid_cursor", "handshake_required", "unknown_method"},
+    "tasks/result": {
+        "success",
+        "waiter_retrieval",
+        "expired",
+        "safe_error",
+        "invalid_id",
+        "handshake_required",
+        "unknown_method",
+    },
+    "tasks/cancel": {
+        "cancel_accepted",
+        "cancel_late",
+        "cancel_repeat",
+        "invalid_id",
+        "handshake_required",
+        "unknown_method",
+    },
+}
+_TASK_TOOLS = frozenset({"reindex", "write_summaries"})
+_TASK_RPC_ERRORS = frozenset(
+    {
+        "unknown_method",
+        "handshake_required",
+        "invalid_id",
+        "invalid_cursor",
+        "safe_error",
+        "cancel_late",
+        "cancel_repeat",
+        "expired",
+    }
+)
+_TASK_METHOD_CRITERIA = {
+    "unknown_method": "EC-TASKS-5",
+    "handshake_required": "EC-TASKS-5",
+    "invalid_id": "EC-TASKS-4",
+    "invalid_cursor": "EC-TASKS-4",
+    "safe_error": "EC-TASKS-6",
+    "cancel_accepted": "EC-TASKS-1",
+    "cancel_late": "EC-TASKS-1",
+    "cancel_repeat": "EC-TASKS-1",
+}
+_TOOLS_EFFECT_WITNESSES = {
+    ("search_code", "overwrite"): "injected_handler",
+    ("get_status", "cold_effects"): "packaged_stdio",
+    ("reindex", "replacement"): "packaged_stdio",
+    ("write_summaries", "overwrite"): "injected_handler",
+    ("summarize_sample", "overwrite"): "injected_handler",
+    ("summarize_sample", "fallback_without_persistence"): "injected_handler",
+}
+_TOOLS_SEARCH_FAILURES = {
+    "service_timeout",
+    "service_exception",
+    "invalid_category",
+}
+
+
+def outcome_contract(phase: str, operation: str, mode: str, outcome: str) -> dict:
+    """Return the owning criterion and evidence requirements for a shared outcome."""
+    criterion = None
+    envelope = "tool_result"
+    required = {"packaged_stdio"}
+    reason = "outcome is outside the operation's frozen branch inventory"
+    if (
+        phase in {"TOOLS", "TASKS"}
+        and operation in _TASK_TOOLS
+        and mode == "task"
+        and outcome == "capacity"
+    ):
+        # TOOLS owns the tool-result shape. TASKS owns its checkpoint replay.
+        criterion = "EC-TOOLS-3" if phase == "TOOLS" else "EC-TASKS-4"
+        required.add("pmcp_consumer")
+    elif phase == "TOOLS" and mode == "sync":
+        if (operation, outcome) == ("tools_list", "catalog"):
+            criterion = "EC-TOOLS-1"
+            envelope = "rpc_result"
+        elif (operation, outcome) in _TOOLS_EFFECT_WITNESSES:
+            criterion = "EC-TOOLS-4"
+            required = {_TOOLS_EFFECT_WITNESSES[operation, outcome], "independent_storage"}
+        elif operation == "search_code" and outcome in _TOOLS_SEARCH_FAILURES:
+            criterion = "EC-TOOLS-2"
+            required = {"injected_handler"}
+        elif (operation, outcome) in {
+            ("summarize_sample", "mixed_file_failure"),
+            ("summarize_sample", "batch_failure_recovery"),
+        }:
+            criterion = "EC-TOOLS-1"
+            required = {"injected_handler"}
+        elif (operation, outcome) in {
+            ("tools/call", "unknown_name"),
+            ("unknown_rpc_method", "unknown_method"),
+        }:
+            criterion = "EC-TOOLS-3"
+            envelope = "rpc_error"
+            required.add("pmcp_consumer")
+        elif operation in _TOOL_SPECIFIC_OUTCOMES:
+            allowed = _TOOL_SPECIFIC_OUTCOMES[operation]
+            if operation != "handshake":
+                allowed = allowed | _SHARED_TOOL_OUTCOMES
+            if outcome in allowed and outcome != "cancelled":
+                criterion = (
+                    "EC-TOOLS-5"
+                    if outcome in {"handshake_required", "invalid_input"}
+                    else "EC-TOOLS-2" if operation == "search_code" else "EC-TOOLS-1"
+                )
+            elif operation == "handshake" and outcome in _SHARED_TOOL_OUTCOMES:
+                reason = "handshake returns before shared setup and dispatch"
+            elif operation != "handshake" and outcome == "empty_response":
+                criterion = "EC-TOOLS-1"
+                required = {"injected_handler"}
+    elif phase == "TASKS":
+        if operation in _TASK_METHOD_OUTCOMES and mode == "task":
+            if outcome in _TASK_METHOD_OUTCOMES[operation]:
+                criterion = _TASK_METHOD_CRITERIA.get(outcome, "EC-TASKS-2")
+                envelope = "rpc_error" if outcome in _TASK_RPC_ERRORS else "rpc_result"
+                if operation == "tasks/result" and outcome in {"success", "waiter_retrieval"}:
+                    envelope = "tool_result"
+                required.add("pmcp_consumer")
+        elif (
+            operation in _TOOL_SPECIFIC_OUTCOMES and mode == "task" and outcome == "forbidden_mode"
+        ):
+            if operation not in _TASK_TOOLS:
+                criterion = "EC-TASKS-4"
+                envelope = "rpc_error"
+                required.add("pmcp_consumer")
+        elif operation in _TASK_TOOLS:
+            if mode == "task" and outcome == "success":
+                return {
+                    "criterion": "EC-TASKS-2",
+                    "envelope": "rpc_result",
+                    "required_kinds": ("packaged_stdio",),
+                    "pmcp_checkpoints": (),
+                    "unreachable_reason": None,
+                }
+            if mode == "task_result" and outcome in (
+                _TOOL_SPECIFIC_OUTCOMES[operation] | _SHARED_TOOL_OUTCOMES
+            ) - {"handshake_required", "initialization_error", "invalid_input"}:
+                criterion = "EC-TASKS-3"
+                required.add("independent_storage")
+            elif mode == "task" and outcome in {"draining", "readmitted"}:
+                criterion = "EC-TASKS-2"
+                required.add("independent_storage")
+            elif mode == "task" and operation == "reindex" and outcome == "checkpoint_owner":
+                criterion = "EC-TASKS-7"
+                required.add("independent_storage")
+            elif outcome == "checkpoint_owner":
+                reason = "the reindex writer owns the reindex checkpoint"
+        elif operation in CATALOG and mode == "task_result":
+            reason = "the catalog operation cannot create a task"
+    if criterion is None:
+        if outcome == "capacity":
+            reason = "capacity is checked when an eligible tool creates a task"
+        return {
+            "criterion": None,
+            "envelope": None,
+            "required_kinds": (),
+            "pmcp_checkpoints": (),
+            "unreachable_reason": reason,
+        }
+    if (
+        operation in {"reindex", "write_summaries", "summarize_sample"}
+        and outcome in MUTATION_OUTCOMES
+    ):
+        required.add("independent_storage")
+    checkpoints = ()
+    if "pmcp_consumer" in required:
+        checkpoints = ("before", "after-tools") if phase == "TOOLS" else ("after-tasks",)
+        if phase == "TASKS" and outcome == "capacity":
+            checkpoints = ("before", "after-tools", "after-tasks")
+    return {
+        "criterion": criterion,
+        "envelope": envelope,
+        "required_kinds": tuple(sorted(required)),
+        "pmcp_checkpoints": checkpoints,
+        "unreachable_reason": None,
+    }
+
+
+@dataclass(frozen=True)
+class OutcomeContext:
+    run: str
+    case: str
+    frame: int
+    request: str
+    checkpoint: str
+    protocol: str
+    fixture_variant: str
+    pmcp_disposition: str | None = None
+
+
+@dataclass(frozen=True)
+class OutcomeWitness:
+    kind: str
+    context: OutcomeContext
+    phase: str
+    operation: str
+    mode: str
+    outcome: str
+    injected_components: tuple[str, ...] = ()
+
+
+def valid_outcome_context(context: OutcomeContext) -> bool:
+    return (
+        type(context.frame) is int
+        and context.frame > 0
+        and all(
+            isinstance(value, str) and value.strip()
+            for value in (
+                context.run, context.case, context.request, context.checkpoint,
+                context.protocol, context.fixture_variant,
+            )
+        )
+    )
+
+
+def verify_outcome_links(
+    phase: str,
+    operation: str,
+    mode: str,
+    outcome: str,
+    criterion: str,
+    envelope: str,
+    witness_ids: dict[str, str],
+    witnesses: dict[str, OutcomeWitness],
+    context: OutcomeContext,
+    tools_sync_id: str | None = None,
+    *,
+    tools_sync_context: OutcomeContext | None = None,
+    tools_baseline_context: OutcomeContext | None = None,
+    tools_checkpoint_context: OutcomeContext | None = None,
+    injected_components: tuple[str, ...] = (),
+) -> None:
+    """Validate a candidate using independently admitted comparison contexts.
+
+    A capacity replay links both prior TOOLS consumer measurements.
+    Each consumer disposition is assessed in its own checkpoint context.
+    """
+    contract = outcome_contract(phase, operation, mode, outcome)
+    require(contract["criterion"] is not None, "outcome_inapplicable")
+    require(criterion == contract["criterion"], "outcome_criterion")
+    require(envelope == contract["envelope"], "outcome_envelope")
+    require(valid_outcome_context(context), "outcome_frame")
+    required = set(contract["required_kinds"])
+    checkpoints = contract["pmcp_checkpoints"]
+    comparison_roles = dict(zip(
+        ("pmcp_baseline", "pmcp_after_tools"),
+        checkpoints[:-1],
+    ))
+    comparisons = {
+        "pmcp_baseline": tools_baseline_context,
+        "pmcp_after_tools": tools_checkpoint_context,
+    }
+    required.update(comparison_roles)
+    if "injected_handler" in required:
+        require(injected_components, "outcome_injected_components")
+    if injected_components:
+        require(
+            type(injected_components) is tuple
+            and all(
+                type(component) is str and re.fullmatch(r"[a-zA-Z0-9_.]+", component)
+                for component in injected_components
+            ),
+            "outcome_injected_components",
+        )
+        required.add("injected_handler")
+    require(witness_ids.keys() == required, "outcome_evidence_kinds")
+    require(
+        all(
+            type(item) is str and re.fullmatch(r"[a-zA-Z0-9_./-]+", item)
+            for item in witness_ids.values()
+        )
+        and len(set(witness_ids.values())) == len(witness_ids),
+        "outcome_witness_ids",
+    )
+    if checkpoints:
+        require(context.checkpoint == checkpoints[-1], "outcome_pmcp_context")
+    runs = {context.run}
+    for role, comparison in comparisons.items():
+        if role not in comparison_roles:
+            require(comparison is None, "outcome_pmcp_context")
+            continue
+        require(
+            comparison is not None
+            and valid_outcome_context(comparison)
+            and comparison.checkpoint == comparison_roles[role]
+            and comparison.run not in runs
+            and comparison.protocol == context.protocol
+            and comparison.fixture_variant == context.fixture_variant,
+            "outcome_pmcp_context",
+        )
+        runs.add(comparison.run)
+    for kind, witness_id in witness_ids.items():
+        is_comparison = kind in comparison_roles
+        expected = comparisons[kind] if is_comparison else context
+        witness_kind = "pmcp_consumer" if is_comparison else kind
+        witness_phase = "TOOLS" if is_comparison else phase
+        require(expected is not None and valid_outcome_context(expected), "outcome_frame")
+        if witness_kind == "pmcp_consumer":
+            require(
+                expected.pmcp_disposition in {"local", "forwarded", "unexposed"},
+                "outcome_pmcp_context",
+            )
+        else:
+            expected = replace(expected, pmcp_disposition=None)
+        witness = witnesses.get(witness_id)
+        require(
+            witness is not None and valid_outcome_context(witness.context)
+            and witness
+            == OutcomeWitness(
+                witness_kind, expected, witness_phase, operation, mode, outcome,
+                injected_components if kind == "injected_handler" else (),
+            ),
+            "outcome_witness_link",
+        )
+    parity = (
+        phase == "TASKS"
+        and mode == "task_result"
+        and outcome_contract("TOOLS", operation, "sync", outcome)["criterion"] is not None
+    )
+    if parity:
+        sync = witnesses.get(tools_sync_id) if tools_sync_id is not None else None
+        require(
+            tools_sync_id == outcome_id("TOOLS", operation, "sync", outcome)
+            and tools_sync_context is not None
+            and valid_outcome_context(tools_sync_context)
+            and tools_sync_context.run != context.run
+            and tools_sync_context.protocol == context.protocol
+            and tools_sync_context.fixture_variant == context.fixture_variant
+            and tools_sync_context.checkpoint == "after-tools"
+            and tools_sync_context.pmcp_disposition is None
+            and sync is not None
+            and valid_outcome_context(sync.context)
+            and sync == OutcomeWitness(
+                "packaged_stdio", tools_sync_context, "TOOLS", operation, "sync", outcome
+            ),
+            "outcome_tools_sync",
+        )
+    else:
+        require(tools_sync_id is None and tools_sync_context is None, "outcome_tools_sync")
+
+
+STORAGE_LINKS = (
+    ("transitions", [1, 2, 3], "before", "repository", "missing_index", None),
+    ("transitions", [6, 7, 8, 9], "before", "repository", "missing_index", None),
+    ("transitions", [10, 11, 12, 13], "after", "repository", "ready", 1),
+    ("queries", [3], "after", "repository", "ready", 1),
+    ("mutations", [1], "before", "target", "ready", 1),
+    ("mutations", [1], "after", "target", "ready", 2),
+    ("mutations", [3], "before", "target", "ready", 2),
+    ("mutations", [3], "after", "target", "ready", 3),
+)
+WIRE_CRITERIA = {
+    "july_discover": "EC-WIRE-1",
+    "july_symbol": "EC-WIRE-1",
+    "july_lexical_hit": "EC-WIRE-1",
+    "july_ready_miss": "EC-WIRE-1",
+    "july_sibling_refusal": "EC-WIRE-1",
+    "july_offer_retry": "EC-WIRE-2",
+    "july_first_call": "EC-WIRE-2",
+    "november_fresh": "EC-WIRE-1",
+    "july_catalog_transitions": "EC-WIRE-3",
+    "july_sync_mutations": "EC-WIRE-3",
+    "july_stream_discipline": "EC-WIRE-3",
+}
+STORAGE_SYMBOLS = {
+    "target": "deb40d643ae7919512115470998aca91a7b690449fa067a3fd74d94bfbc4dfe3",
+    "comparator": "02a14eaef11d95f7e677edd2d52f76ba91f70f41ce7c0fb662e5c308748400f7",
+}
+STORAGE_READ_POSITIONS = (0, 7, 10, 3, 0, 1, 2, 3)
+
+
+def storage_id(session: str, frame: int, timing: str) -> str:
+    return f"storage/{session}/{frame}/{timing}"
+
+
+def integer_frames(value: Any) -> bool:
+    return type(value) is list and all(type(frame) is int for frame in value)
+
+
+def wire_case(name: str, storage: list[dict]) -> dict:
+    session, frames = WIRE_CASES[name]
+    numbers = [number for number, _ in frames]
+    ids = [
+        item["witness_id"]
+        for item in storage
+        if item["session"] == session and set(item["frames"]).issubset(numbers)
+    ]
+    return {
+        "case_id": name,
+        "criterion": WIRE_CRITERIA[name],
+        "evidence_kind": "packaged_stdio",
+        "protocol": "2025-11-25" if session == "november" else JULY,
+        "session": session,
+        "frames": numbers,
+        "witness_ids": ids,
+    }
+
+
+def verify_storage(witnesses: Any, sessions: dict) -> None:
+    require(
+        type(witnesses) is list and len(witnesses) == len(STORAGE_LINKS),
+        "storage_witness_count",
+    )
+    for witness, expected, read_after in zip(
+        witnesses, STORAGE_LINKS, STORAGE_READ_POSITIONS, strict=True
+    ):
+        keys(
+            witness,
+            {
+                "kind",
+                "session",
+                "frames",
+                "timing",
+                "scope",
+                "state",
+                "generation",
+                "symbols",
+                "pid",
+                "witness_id",
+                "read_after",
+            },
+            "storage_keys",
+        )
+        session, frames, timing, scope, state, generation = expected
+        require(
+            integer_frames(witness["frames"])
+            and (witness["session"], witness["frames"], witness["timing"], witness["scope"])
+            == (session, frames, timing, scope)
+            and witness["kind"] == "independent_storage"
+            and type(witness["pid"]) is int
+            and witness["pid"] == sessions[session]["identity"]["pid"]
+            and witness["witness_id"] == storage_id(session, frames[0], timing)
+            and type(witness["read_after"]) is int
+            and witness["read_after"] == read_after,
+            "storage_link",
+        )
+        require(
+            witness["state"] == state
+            and witness["generation"] == generation
+            and type(witness["generation"]) is type(generation),
+            "storage_generation",
+        )
+        symbols = witness["symbols"]
+        if state == "ready":
+            require(symbols == STORAGE_SYMBOLS, "storage_symbols")
+        else:
+            require(symbols == {}, "storage_symbols")
+
+
+def verify_wire(root: Path, manifest: dict[str, Any]) -> None:
+    path = root / "wire.json"
+    require(path.exists(), "missing_wire")
+    wire = load(path)
+    keys(
+        wire,
+        {
+            "schema",
+            "binding",
+            "started_ns",
+            "elapsed_ns",
+            "probe",
+            "sessions",
+            "storage",
+            "cases",
+            "witnesses",
+        },
+    )
+    require(wire["schema"] == "mcp_protocol_wire.v1", "wire_schema")
+    require(wire["binding"] == binding(manifest), "wire_binding")
+    for field in ("started_ns", "elapsed_ns"):
+        require(type(wire[field]) is int and wire[field] > 0, "wire_timestamp")
+    wheel = private(Path(manifest["wheel"]))
+    require(digest(wheel) == manifest["wheel_sha256"], "wheel_digest")
+    expected_version = wheel_version(wheel)
+    _verify_identity(wire["probe"], expected_version)
+    require(
+        wire["witnesses"]
+        == {
+            "sibling_common_dir": True,
+            "default_ready_after_sibling": True,
+            "wrong_interpreter": "identity_prefix",
+            "missing_cap": "identity_caps",
+        }
+        and wire["witnesses"]["sibling_common_dir"] is True
+        and wire["witnesses"]["default_ready_after_sibling"] is True,
+        "wire_witnesses",
+    )
+    keys(wire["sessions"], set(SESSION_METHODS))
+    pids = {wire["probe"]["pid"]}
+    for name, methods in SESSION_METHODS.items():
+        session = wire["sessions"][name]
+        keys(
+            session,
+            {
+                "identity",
+                "frames",
+                "stderr_lines",
+                "exit_code",
+                "reported_evictions",
+                "backend_peak_rss",
+                "worker_tree_peak_rss",
+                "stderr_control_seen",
+            },
+        )
+        _verify_identity(session["identity"], expected_version)
+        require(
+            all(
+                type(session[key]) is int and session[key] >= 0
+                for key in ("reported_evictions", "backend_peak_rss", "worker_tree_peak_rss")
+            )
+            and session["backend_peak_rss"] >= session["identity"]["rss_bytes"],
+            "stream_metrics",
+        )
+        pid = session["identity"]["pid"]
+        require(pid not in pids, "boot_identity")
+        pids.add(pid)
+        require(type(session["exit_code"]) is int and session["exit_code"] == 0, "child_exit")
+        require(
+            type(session["stderr_lines"]) is int and session["stderr_lines"] > 0,
+            "stream_diagnostics",
+        )
+        require(session["stderr_control_seen"] is (name == "first_call"), "stderr_control")
+        frames = session["frames"]
+        require(type(frames) is list and len(frames) == len(methods), f"{name}_frame_count")
+        tools = []
+        for index, (method, frame) in enumerate(zip(methods, frames, strict=True), 1):
+            _verify_frame(frame, method, index, name, pid)
+            require(
+                frame["outcome_id"]
+                == outcome_id(PHASE, frame["operation"], "sync", frame["outcome"]),
+                "frame_outcome_id",
+            )
+            if frame["envelope"] == "tool_result":
+                tools.append((frame["operation"], frame["outcome"]))
+        require(
+            tools == list(zip(TOOL_OPERATIONS[name], TOOL_OUTCOMES[name], strict=True)),
+            f"{name}_outcomes",
+        )
+    verify_storage(wire["storage"], wire["sessions"])
+    require(type(wire["cases"]) is list and len(wire["cases"]) == len(PACKAGED), "wire_cases")
+    for name, case in zip(PACKAGED, wire["cases"], strict=True):
+        label, frames = WIRE_CASES[name]
+        require(
+            case == wire_case(name, wire["storage"]) and integer_frames(case["frames"]),
+            "wire_case_binding",
+        )
+        for number, envelope in frames:
+            require(
+                wire["sessions"][label]["frames"][number - 1]["envelope"] == envelope,
+                "wire_case_envelope",
+            )
+
+
+def _verify_identity(value: Any, expected_version: str) -> None:
+    keys(value, {"origin", "python", "versions", "workers", "memory_bytes", "rss_bytes", "pid"})
+    require(value["origin"] == "retained_venv", "identity_origin")
+    _verify_versions(value)
+    require(value["versions"]["index-it-mcp"] == expected_version, "identity_package")
+    require(
+        all(type(value[key]) is int and value[key] > 0 for key in ("pid", "rss_bytes")),
+        "identity_metrics",
+    )
+
+
+def _verify_versions(value: Any) -> None:
+    python = value["python"]
+    require(
+        type(python) is list
+        and len(python) == 3
+        and all(type(n) is int for n in python)
+        and python[:2] >= [3, 14],
+        "identity_python",
+    )
+    keys(value["versions"], {"index-it-mcp", "mcp", "mcp-types"})
+    require(value["versions"]["mcp"] == value["versions"]["mcp-types"] == "2.3.0", "identity_sdk")
+    require(
+        re.fullmatch(r"\d+\.\d+\.\d+", value["versions"]["index-it-mcp"]) is not None,
+        "identity_package",
+    )
+    require(
+        all(type(value[key]) is int and value[key] == cap for key, cap in CAPS.items()),
+        "identity_caps",
+    )
+
+
+def _verify_frame(frame: Any, method: str, index: int, session: str, pid: int) -> None:
+    keys(
+        frame,
+        {
+            "method",
+            "operation",
+            "mode",
+            "variant",
+            "sent",
+            "received",
+            "envelope",
+            "outcome",
+            "shape",
+            "elapsed_ns",
+            "sha256",
+            "commit_count",
+            "pid",
+            "outcome_id",
+        },
+    )
+    require(
+        method in METHODS
+        and frame["method"] == method
+        and type(frame["sent"]) is int
+        and frame["sent"] == index,
+        "frame_sequence",
+    )
+    require(frame["mode"] == "sync", "frame_mode")
+    require(type(frame["pid"]) is int and frame["pid"] == pid, "frame_boot_identity")
+    require(
+        frame["variant"]
+        == ("obsolete_task" if (session, index) == ("mutations", 3) else "ordinary"),
+        "frame_variant",
+    )
+    expected_commits = (
+        None if (session, index) in {("transitions", 10), ("mutations", 1), ("mutations", 3)} else 0
+    )
+    require(
+        type(frame["commit_count"]) is type(expected_commits)
+        and frame["commit_count"] == expected_commits,
+        "frame_commits",
+    )
+    if method != "tools/call":
+        require(frame["operation"] == method, "frame_operation")
+    require(type(frame["elapsed_ns"]) is int and frame["elapsed_ns"] >= 0, "frame_timestamp")
+    require(is_digest(frame["sha256"]), "frame_digest")
+    shape = frame["shape"]
+    if method == "notifications/initialized":
+        require(
+            frame["received"] is None
+            and frame["envelope"] == "notification"
+            and shape == {}
+            and frame["outcome"] == "sent",
+            "notification_shape",
+        )
+        require(frame["sha256"] == projection_digest(shape), "frame_digest")
+        return
+    require(type(frame["received"]) is int and frame["received"] == index, "frame_correlation")
+    if session == "retry" and index == 1:
+        require(
+            frame["envelope"] == "rpc_error"
+            and frame["outcome"] == "unsupported_version"
+            and projection_digest(shape)
+            == projection_digest({"code": -32022, "request_matches": True, "supports_july": True}),
+            "retry_error",
+        )
+    elif method == "tools/call":
+        require(frame["envelope"] == "tool_result", "tool_envelope")
+        values = {
+            "isError": frame["outcome"] in {"handshake_required", "index_unavailable"},
+            "text": "json",
+            "structured": True,
+        }
+        if frame["outcome"] == "ready_miss":
+            values.update({"readiness": "ready", "results_count": 0})
+        require(projection_digest(shape) == projection_digest(values), "tool_shape")
+    else:
+        require(
+            frame["envelope"] == "rpc_result" and frame["outcome"] == "success", "result_envelope"
+        )
+        modern = session != "november"
+        expected = {"identity_matches": True}
+        if modern:
+            expected.update({"resultType": "complete", "ttlMs": 0, "cacheScope": "private"})
+        if method == "server/discover":
+            expected.update({"versions": [JULY], "capabilities": {"tools": {"listChanged": False}}})
+        elif method == "tools/list":
+            expected["tools"] = list(CATALOG)
+        elif method == "initialize":
+            expected["negotiated"] = "2025-11-25"
+        require(projection_digest(shape) == projection_digest(expected), "catalog_shape")
+    require(frame["sha256"] == projection_digest(shape), "frame_digest")
+
+
+def verify_pytest(root: Path, manifest: dict[str, Any]) -> None:
+    require(
+        {path.name for path in root.glob("pytest-*.json")}
+        == {f"pytest-{name}.json" for name in PYTEST_INVOCATIONS},
+        "pytest_invocations",
+    )
+    for name, kinds in PYTEST_INVOCATIONS.items():
+        path = root / f"pytest-{name}.json"
+        report = load(path)
+        keys(report, {"schema", "binding", "cases", "invocation", "selectors", "exit_status"})
+        require(report["schema"] == "mcp_protocol_pytest.v1", "pytest_schema")
+        require(report["binding"] == binding(manifest), "pytest_binding")
+        require(report["invocation"] == name, "pytest_invocation")
+        require(report["selectors"] == list(invocation_selectors(name)), "pytest_selectors")
+        require(type(report["exit_status"]) is int and report["exit_status"] == 0, "pytest_status")
+        require(type(report["cases"]) is list and report["cases"], "pytest_empty")
+        expected = {(kind, case): node for kind in kinds for case, node in TESTS[kind].items()}
+        seen = set()
+        for case in report["cases"]:
+            keys(
+                case,
+                {
+                    "case_id",
+                    "evidence_kind",
+                    "nodeid",
+                    "selected",
+                    "outcome",
+                    "polarity",
+                    "observation",
+                },
+            )
+            kind, case_id = case["evidence_kind"], case["case_id"]
+            identity = (kind, case_id)
+            require(
+                type(case["nodeid"]) is str and expected.get(identity) == case["nodeid"],
+                "pytest_nodeid",
+            )
+            require(identity not in seen, "duplicate_case")
+            require(case["selected"] is True and case["outcome"] == "passed", "pytest_outcome")
+            require(
+                case["polarity"]
+                == ("negative_control" if kind == "checker_control" else "positive"),
+                "pytest_polarity",
+            )
+            verify_test_observation(case_id, case["observation"])
+            seen.add(identity)
+        require(seen == expected.keys(), "pytest_missing_cases")
+
+
+def development_version() -> str:
+    metadata = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    return tomllib.loads(metadata.read_text(encoding="utf-8"))["project"]["version"]
+
+
+def verify_test_observation(case: str, observation: Any) -> None:
+    era = case.removeprefix("legacy_")
+    if era in LEGACY:
+        verify_legacy_inventory(observation, era)
+    elif case == "development_child_identity":
+        keys(observation, {
+            "origin", "python", "versions", "workers", "memory_bytes", "diagnostic_observed"
+        }, "development_identity_keys")
+        require(observation["origin"] == "development_checkout", "development_origin")
+        require(observation["diagnostic_observed"] is True, "development_diagnostic")
+        _verify_versions(observation)
+        require(
+            observation["versions"]["index-it-mcp"] == development_version(),
+            "development_version",
+        )
+    elif case in {"fallback_legacy_reply", "fallback_timeout", "retry_version_error"}:
+        if case == "retry_version_error":
+            expected = {
+                "methods": ["server/discover", "server/discover"],
+                "offers": ["2099-01-01", JULY],
+            }
+        else:
+            expected = {
+                "methods": ["server/discover", "initialize", "notifications/initialized"],
+                "offers": [JULY],
+            }
+        require(observation == expected, "synthetic_transcript")
+    else:
+        require(observation is None, "pytest_observation")
+
+
+def audit_fixture_tree(scratch: Path, inputs: frozenset[Path] = frozenset()) -> None:
+    """Reject diagnostic files and payloads in transient fixtures before deletion."""
+    private(scratch, directory=True)
+    for path in scratch.rglob("*"):
+        if path in inputs:
+            continue
+        require(path.suffix not in {".log", ".out", ".err"}, "fixture_diagnostic_sink")
+        if path.is_symlink():
+            require(path.resolve().is_relative_to(scratch), "fixture_external_link")
+        elif path.is_file():
+            content = path.read_bytes()
+            require(
+                not any(marker in content for marker in DIAGNOSTIC_MARKERS),
+                "fixture_diagnostic_content",
+            )
+
+
+def clean_pytest_scratch(root: Path, scratch: Path) -> None:
+    require(scratch.parent == root and scratch.name.startswith("pytest-scratch."), "pytest_scratch")
+    private(scratch, directory=True)
+    try:
+        audit_fixture_tree(scratch)
+    finally:
+        shutil.rmtree(scratch)
+
+
+PMCP_PROTOCOL = "2025-11-25"
+PMCP_SERVER = "tools-fixture"
+PMCP_CASE_WRAPPERS = {
+    "catalog": "catalog_search",
+    "describe": "describe",
+    "ordinary": "invoke",
+    "unknown_tool": "invoke",
+    "invalid_args": "invoke",
+    "forbidden_task": "invoke",
+    "invalid_cursor": "tasks_list",
+    "unknown_get": "tasks_get",
+    "unknown_result": "tasks_result",
+    "unknown_cancel": "tasks_cancel",
+    "later": "invoke",
+}
+PMCP_GATE_WRAPPERS = {
+    "locked": "tasks_list",
+    "wrong_secret": "invoke",
+    "still_locked": "tasks_list",
+    "authorized": "invoke",
+}
+PMCP_FRAME_METHODS = {
+    "initialize", "server/discover", "tools/list", "tools/call", "tasks/list",
+    "tasks/get", "tasks/result", "tasks/cancel",
+}
+
+
+def pmcp_configuration_digest() -> str:
+    return projection_digest({
+        "gateway": "3.0.3", "server": PMCP_SERVER, "transport": "stdio",
+        "sessions": ["open", "gated"], "plugin_workers": 2, "plugin_memory_mb": 512,
+    })
+
+
+def verify_pmcp_envelope(envelope: Any) -> None:
+    keys(envelope, {"rpc_code", "tool_error", "protocol"}, "pmcp_envelope")
+    require(
+        (envelope["rpc_code"] is None or type(envelope["rpc_code"]) is int)
+        and (envelope["tool_error"] is None or type(envelope["tool_error"]) is bool)
+        and envelope["protocol"] in (None, PMCP_PROTOCOL, JULY)
+        and (envelope["rpc_code"] is None or envelope["tool_error"] is None),
+        "pmcp_envelope",
+    )
+
+
+def verify_pmcp_checkpoint(
+    path: Path, expected: dict[str, Any], checkpoint: str,
+) -> dict[str, Any]:
+    """Validate a PMCP projection against separately admitted runtime identities."""
+    identity = {
+        "source_revision", "lock_sha256", "wheel_sha256", "gateway_wheel_sha256",
+        "gateway_entrypoint_sha256", "config_sha256",
+    }
+    keys(expected, identity, "pmcp_identity")
+    for key, value in expected.items():
+        require(is_digest(value, 40 if key == "source_revision" else 64), "pmcp_identity")
+    require(expected["config_sha256"] == pmcp_configuration_digest(), "pmcp_configuration")
+    receipt = load(path)
+    keys(receipt, identity | {
+        "schema", "checkpoint", "gateway_version", "nonce", "owner", "elapsed_ns",
+        "sessions", "projection_sha256",
+    }, "pmcp_receipt")
+    body = {key: value for key, value in receipt.items() if key != "projection_sha256"}
+    require(receipt["projection_sha256"] == projection_digest(body), "pmcp_projection_digest")
+    require(
+        checkpoint in ("before", "after-tools")
+        and receipt["schema"] == "mcp_protocol_pmcp.v1"
+        and receipt["checkpoint"] == checkpoint
+        and receipt["gateway_version"] == "3.0.3"
+        and is_digest(receipt["nonce"], 32)
+        and type(receipt["owner"]) is int and receipt["owner"] >= 0
+        and type(receipt["elapsed_ns"]) is int and receipt["elapsed_ns"] > 0
+        and all(receipt[key] == expected[key] for key in identity),
+        "pmcp_identity",
+    )
+    keys(receipt["sessions"], {"open", "gated"}, "pmcp_sessions")
+    for session, record in receipt["sessions"].items():
+        keys(record, {
+            "gateway_protocol", "backend_protocol", "cases",
+            "direct_unknown_tool", "direct_unknown_method",
+        }, "pmcp_session")
+        require(
+            record["gateway_protocol"] == record["backend_protocol"] == PMCP_PROTOCOL,
+            "pmcp_protocol",
+        )
+        unknown_tool = record["direct_unknown_tool"]
+        unknown_method = record["direct_unknown_method"]
+        verify_pmcp_envelope(unknown_tool)
+        verify_pmcp_envelope(unknown_method)
+        require(
+            unknown_tool == {
+                "rpc_code": None if checkpoint == "before" else -32602,
+                "tool_error": True if checkpoint == "before" else None,
+                "protocol": None,
+            }
+            and unknown_method == {"rpc_code": -32601, "tool_error": None, "protocol": None},
+            "pmcp_direct_fallback",
+        )
+        cases = record["cases"]
+        scenarios = dict(PMCP_CASE_WRAPPERS)
+        if session == "gated":
+            scenarios.update(PMCP_GATE_WRAPPERS)
+        keys(cases, set(scenarios), "pmcp_cases")
+        for case_id, wrapper in scenarios.items():
+            case = cases[case_id]
+            keys(case, {"wrapper", "ok", "envelope", "backend"}, "pmcp_case")
+            require(
+                case["wrapper"] == f"gateway.{wrapper}" and type(case["ok"]) is bool,
+                "pmcp_case",
+            )
+            verify_pmcp_envelope(case["envelope"])
+            require(isinstance(case["backend"], list), "pmcp_frames")
+            for frame in case["backend"]:
+                keys(frame, {"method", "tool", "rpc_code", "tool_error", "protocol"}, "pmcp_frame")
+                require(
+                    frame["method"] in PMCP_FRAME_METHODS
+                    and frame["tool"] in (None, *CATALOG, "tools_receipt_missing"),
+                    "pmcp_frame",
+                )
+                verify_pmcp_envelope({
+                    key: frame[key] for key in ("rpc_code", "tool_error", "protocol")
+                })
+        usable = [{
+            "method": "tools/call", "tool": "list_plugins", "rpc_code": None,
+            "tool_error": False, "protocol": None,
+        }]
+        for case_id in ("ordinary", "later"):
+            require(cases[case_id]["ok"] and cases[case_id]["backend"] == usable, "pmcp_forwarding")
+        require(
+            not cases["unknown_tool"]["ok"] and cases["unknown_tool"]["backend"] == [],
+            "pmcp_local_unknown",
+        )
+    return receipt
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("preflight", "verify", "audit", "clean-pytest", "pmcp"))
+    parser.add_argument("--phase", choices=(PHASE, "TOOLS"), required=True)
+    parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--scratch", type=Path)
+    parser.add_argument("--checkpoint", choices=("before", "after-tools"))
+    args = parser.parse_args()
+    try:
+        if args.command == "pmcp":
+            require(args.phase == "TOOLS" and args.checkpoint is not None, "pmcp_phase")
+            private(args.root, directory=True)
+            require(args.manifest.parent == args.root, "manifest_location")
+            verify_pmcp_checkpoint(
+                args.root / f"pmcp-{args.checkpoint}.json", load(args.manifest), args.checkpoint,
+            )
+        elif args.phase != PHASE:
+            raise ReceiptError("unsupported_tools_command")
+        elif args.command == "clean-pytest":
+            clean_pytest_scratch(args.root, args.scratch)
+        elif args.command == "audit":
+            require(args.manifest.parent == args.root, "manifest_location")
+            admitted = load(args.manifest)
+            audit_outputs(
+                args.root,
+                frozenset({args.manifest}),
+                (
+                    args.root,
+                    Path(__file__).resolve().parents[1],
+                    Path(admitted["source_checkout"]),
+                    Path(admitted["install_root"]),
+                ),
+            )
+        else:
+            manifest = preflight(args.manifest, args.root)
+            if args.command == "verify":
+                verify_wire(args.root, manifest)
+                verify_pytest(args.root, manifest)
+    except ReceiptError as exc:
+        print(f"{args.phase} receipt rejected ({exc})", file=sys.stderr)
+        return 1
+    except Exception:
+        print(f"{args.phase} receipt rejected (unreadable_or_malformed)", file=sys.stderr)
+        return 1
+    print(f"{args.phase} {args.command} passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

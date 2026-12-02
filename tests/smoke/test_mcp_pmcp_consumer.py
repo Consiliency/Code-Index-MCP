@@ -107,9 +107,9 @@ class Wire:
                 assert "id" not in message
         raise AssertionError("stdio stream ended before response")
 
-    async def initialize(self) -> str:
+    async def initialize(self, era: str = PROTOCOL) -> str:
         reply = await self.call("initialize", {
-            "protocolVersion": PROTOCOL,
+            "protocolVersion": era,
             "capabilities": {},
             "clientInfo": {"name": "tools-receipt", "version": "1"},
         })
@@ -170,7 +170,7 @@ async def inspect_gateway(
     })
     publish(policy, {"servers": {"allowlist": [SERVER]}, "tools": {"allowlist": [f"{SERVER}::*"]}})
     subprocess.run(
-        [str(launcher), "trust", "approve", str(config)], cwd=root, env=env, check=True,
+        [str(launcher), "trust", "approve", str(config)], cwd=config.parent, env=env, check=True,
         timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     argv = [
@@ -181,7 +181,7 @@ async def inspect_gateway(
     def frames() -> list[dict]:
         return [json.loads(line) for line in trace.read_text().splitlines()]
 
-    async with open_wire(argv, root, env) as wire:
+    async with open_wire(argv, config.parent, env) as wire:
         gateway_protocol = await wire.initialize()
         assert gateway_protocol == PROTOCOL
         tools = await wire.call("tools/list")

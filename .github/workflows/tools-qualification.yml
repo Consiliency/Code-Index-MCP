@@ -4,6 +4,7 @@ on:
     branches: ['t3/tools-qualification-*']
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: code-index-mcp-tools-qualification
   cancel-in-progress: false
@@ -16,10 +17,18 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 8
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.14'
+      - name: Retrieve pinned WIRE artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: tools-baseline
+          path: ${{ runner.temp }}/tools-retained
+          repository: ${{ github.repository }}
+          run-id: 46961007223
+          github-token: ${{ github.token }}
       - name: Verify exact baseline under resource caps
         shell: bash
         run: |
