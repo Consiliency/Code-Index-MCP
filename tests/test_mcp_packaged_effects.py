@@ -46,6 +46,8 @@ def effect_services(request):
     token = secrets.token_urlsafe(24)
     counters = Counter()
     lock = threading.Lock()
+    refuse_query = threading.Event()
+    refuse_preflight = threading.Event()
 
     def record(operation):
         with lock:
@@ -60,6 +62,10 @@ def effect_services(request):
             pass
 
         def forward(self):
+            if refuse_preflight.is_set() and self.command == "GET" and self.path == "/collections":
+                record("qdrant_list_refused")
+                self.send_error(503)
+                return
             body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
             response = httpx.request(
                 self.command, qdrant + self.path, content=body,
@@ -78,9 +84,12 @@ def effect_services(request):
         do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = forward
 
     relay = ThreadingHTTPServer(("127.0.0.1", 0), QdrantRelay)
-    provider = loopback_provider(token, observe=record)
+    provider = loopback_provider(
+        token, observe=record, mode=lambda: "refuse" if refuse_query.is_set() else "ok"
+    )
     with serving(relay) as qdrant_url, serving(provider) as provider_url:
-        yield qdrant, qdrant_url, qdrant_key, provider_url + "/v1", token, snapshot
+        yield (qdrant, qdrant_url, qdrant_key, provider_url + "/v1", token, snapshot,
+               refuse_query, refuse_preflight)
 
 
 def published_database(root):
@@ -109,7 +118,7 @@ def qdrant_points(url, key, collection, point_ids):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("era", ["2025-11-25", "2026-07-28"])
 async def test_packaged_tool_effects(tmp_path, era, effect_services):
-    qdrant, relay, qdrant_key, provider, token, counters = effect_services
+    qdrant, relay, qdrant_key, provider, token, counters, refuse_query, refuse_preflight = effect_services
     install = load(Path(os.environ["MCP_PROTOCOL_INSTALL_ROOT"]) / "install.json")
     entrypoint = install["entrypoint"]
     assert digest(Path(entrypoint)) == install["entrypoint_sha256"]
@@ -180,6 +189,22 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
         status, record = await observe(cold, "get_status", "configured_cold", {})
         assert [row["readiness"] for row in status["repositories"]] == ["missing_index"]
         record["readiness"] = "missing_index"
+        for name, arguments in (
+            ("symbol_lookup", {"symbol": "available_balance"}),
+            ("search_code", {"query": "available_balance"}),
+            ("write_summaries", {}),
+            ("summarize_sample", {}),
+            ("reindex", {"path": str(repo / "balance.py")}),
+        ):
+            payload, _ = await observe(cold, name, "missing_index", arguments, error=True)
+            expected = {
+                "symbol_lookup": "index_unavailable",
+                "search_code": "index_unavailable",
+                "write_summaries": "missing_index",
+                "summarize_sample": "missing_index",
+                "reindex": "full_rebuild_required",
+            }
+            assert payload["code"] == expected[name]
 
     async with open_wire([entrypoint, "stdio"], root, env, install=install) as builder:
         schemas = await catalog(builder)
@@ -211,6 +236,19 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
         collection = canary.check_search(semantic, expected_file, profile_id)
         assert record["provider_and_qdrant_requests"].get("query_embedding", 0) > 0
         assert record["provider_and_qdrant_requests"].get("qdrant", 0) > 0
+        refuse_query.set()
+        try:
+            refused, record = await observe(ready, "search_code", "provider_refused",
+                                            {**scoped, "query": query, "semantic": True}, error=True)
+        finally:
+            refuse_query.clear()
+        assert refused["code"] == "semantic_search_failed"
+        assert refused["semantic_fallback_status"] == "failed_runtime"
+        assert refused["results"] == [] and refused["semantic_profile_id"] == profile_id
+        assert record["provider_and_qdrant_requests"].get("query_embedding", 0) > 0
+        assert not Draft202012Validator(schemas["search_code"]).is_valid(
+            {**refused, "code": "semantic_not_ready"}
+        )
 
         [(file_id,)] = rows(database, "SELECT id FROM files WHERE relative_path = ?", (expected_file,))
         keys = rows(database, "SELECT chunk_id FROM code_chunks WHERE file_id = ?", (file_id,))
@@ -273,6 +311,27 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
             "removed_source_points_from_active_generation": len(previous_ids),
             "retained_old_generation_points": len(qdrant_points(qdrant, qdrant_key, collection, previous_ids)),
         })
+
+        nested = repo / "nested"
+        nested.mkdir()
+        (nested / "synthetic.py").write_text("def scoped_fixture(value):\n    return value + 42\n")
+        refuse_preflight.set()
+        try:
+            merged, record = await observe(
+                ready, "reindex", "scoped_semantic_blocker", {**scoped, "path": str(nested)}
+            )
+        finally:
+            refuse_preflight.clear()
+        assert merged["mode"] == "merge" and merged["mutation_performed"]
+        assert merged["semantic_stage"] == "blocked_preflight"
+        assert merged["semantic_blocked"] > 0
+        blocker = merged["semantic_blocker"]
+        assert blocker["can_write_semantic_vectors"] is False and blocker["failing_checks"]
+        assert record["provider_and_qdrant_requests"].get("qdrant_list_refused", 0) > 0
+        assert not Draft202012Validator(schemas["reindex"]).is_valid(
+            {**merged, "semantic_blocker": blocker["code"]}
+        )
+        record["semantic_blocker_observed"] = True
 
     evidence = {
         "schema": "mcp_protocol_tools_packaged_effects.v1",
