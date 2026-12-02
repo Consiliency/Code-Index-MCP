@@ -46,6 +46,7 @@ if [[ $1 == TOOLS ]]; then
         exit 1
     fi
     rm -rf -- "$tools_scratch"
+    "${receipt[@]}" project --phase TOOLS --manifest "$tools_manifest" --root "$tools_root"
     "${receipt[@]}" verify --phase TOOLS --manifest "$tools_manifest" --root "$tools_root"
     exit
 fi

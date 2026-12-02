@@ -1654,6 +1654,9 @@ PMCP_FRAME_METHODS = {
 }
 TOOLS_REQUIRED_NODES = frozenset({
     "tests/smoke/test_mcp_pmcp_consumer.py::test_pmcp_checkpoint",
+    "tests/test_mcp_protocol_receipts.py::test_tools_catalog_rejects_blanket_schema_at_the_observation_predicate",
+    "tests/test_mcp_protocol_receipts.py::test_pmcp_checker_rejects_relabeling_and_missing_observations",
+    "tests/test_mcp_protocol_receipts.py::test_tools_witness_inventory_distinguishes_packaged_and_injected_observations",
     "tests/test_mcp_tool_output_matrix.py::test_search_timeout_sanitizes_after_service_entry",
     "tests/test_mcp_tool_output_matrix.py::test_sample_sanitizes_an_individual_failure_in_a_mixed_result",
     *(
@@ -1856,7 +1859,7 @@ def admit_tools_run(manifest_path: Path, root: Path) -> tuple[dict, dict, dict]:
     return run, before, expected
 
 
-def verify_tools_run(manifest_path: Path, root: Path) -> None:
+def verify_tools_run(manifest_path: Path, root: Path) -> dict:
     run, before, expected = admit_tools_run(manifest_path, root)
     suite = load(root / "tools-pytest.json")
     keys(suite, {"schema", "manifest_sha256", "exit_status", "cases"}, "tools_suite")
@@ -1868,6 +1871,7 @@ def verify_tools_run(manifest_path: Path, root: Path) -> None:
     )
     keys(suite["cases"], TOOLS_REQUIRED_NODES, "tools_suite_cases")
     require(set(suite["cases"].values()) == {"passed"}, "tools_suite_outcome")
+    installed = []
     for protocol in ("2024-11-05", "2025-03-26", PMCP_PROTOCOL, JULY):
         observation = load(root / f"tools-installed-{protocol}.json")
         accepted = {
@@ -1890,6 +1894,7 @@ def verify_tools_run(manifest_path: Path, root: Path) -> None:
             observation == {**accepted, "projection_sha256": projection_digest(accepted)},
             "tools_installed_outcomes",
         )
+        installed.append(observation)
     after = verify_pmcp_checkpoint(root / "pmcp-after-tools.json", expected, "after-tools")
     require(before["nonce"] != after["nonce"], "tools_checkpoint_reuse")
     for session, baseline in before["sessions"].items():
@@ -1900,11 +1905,23 @@ def verify_tools_run(manifest_path: Path, root: Path) -> None:
         root, frozenset({manifest_path}),
         (root, Path(__file__).resolve().parents[1], Path(run["before_receipt"]).parent),
     )
+    return {
+        "schema": "mcp_protocol_tools_outcomes.v1",
+        "scope": "selected_suite",
+        "source_revision": expected["source_revision"],
+        "wheel_sha256": expected["wheel_sha256"],
+        "pmcp_before_sha256": run["before_sha256"],
+        "pmcp_after_sha256": digest(root / "pmcp-after-tools.json"),
+        "pytest_sha256": digest(root / "tools-pytest.json"),
+        "installed": installed,
+    }
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("preflight", "verify", "audit", "clean-pytest", "pmcp"))
+    parser.add_argument(
+        "command", choices=("preflight", "verify", "audit", "clean-pytest", "pmcp", "project")
+    )
     parser.add_argument("--phase", choices=(PHASE, "TOOLS"), required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--root", type=Path, required=True)
@@ -1922,8 +1939,13 @@ def main() -> int:
         elif args.phase == "TOOLS":
             if args.command == "preflight":
                 admit_tools_run(args.manifest, args.root)
+            elif args.command == "project":
+                publish(
+                    args.root / "tool-outcomes.json", verify_tools_run(args.manifest, args.root)
+                )
             elif args.command == "verify":
-                verify_tools_run(args.manifest, args.root)
+                observed = verify_tools_run(args.manifest, args.root)
+                require(load(args.root / "tool-outcomes.json") == observed, "tools_outcome_projection")
             else:
                 raise ReceiptError("unsupported_tools_command")
         elif args.command == "clean-pytest":
@@ -1941,6 +1963,8 @@ def main() -> int:
                     Path(admitted["install_root"]),
                 ),
             )
+        elif args.command == "project":
+            raise ReceiptError("unsupported_wire_command")
         else:
             manifest = preflight(args.manifest, args.root)
             if args.command == "verify":
@@ -1952,7 +1976,8 @@ def main() -> int:
     except Exception:
         print(f"{args.phase} receipt rejected (unreadable_or_malformed)", file=sys.stderr)
         return 1
-    print(f"{args.phase} {args.command} passed")
+    scope = " selected suite" if args.phase == "TOOLS" and args.command == "verify" else ""
+    print(f"{args.phase} {args.command}{scope} passed")
     return 0
 
 
