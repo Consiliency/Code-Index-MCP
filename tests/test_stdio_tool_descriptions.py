@@ -182,6 +182,13 @@ def test_secondary_tool_descriptions_are_readiness_gated_without_native_fallback
         assert "safe_fallback" not in description
 
 
+def test_reindex_description_explains_cold_recovery():
+    description = _tools_by_name()["reindex"].description
+    assert "synchronous whole-repository reindex" in description
+    assert "build and publish an index" in description
+    assert "including a missing index" in description
+
+
 def test_list_plugins_description_mentions_machine_readable_support_facts():
     description = _tools_by_name()["list_plugins"].description
     for expected in ("machine-readable", "specific-plugin", "registry-only", "activation"):

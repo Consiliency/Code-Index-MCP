@@ -22,7 +22,7 @@ import pytest
 
 from scripts.installed_runtime_smoke import SOURCE, environment, prepare
 from scripts.protocol_receipts import (
-    CATALOG, digest, load, pmcp_dependency_digest, projection_digest, publish,
+    CATALOG, audit_fixture_tree, digest, load, pmcp_dependency_digest, private, projection_digest, publish,
 )
 
 SERVER = "tools-fixture"
@@ -37,6 +37,24 @@ MODERN_META = {
     }
 }
 TASK_LIMIT = 256
+
+
+@contextlib.contextmanager
+def audited_gateway_scratch(root: Path, prefix: str, sessions: tuple[str, ...]):
+    """Audit transient gateway files after shutdown and before deletion."""
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=root) as name:
+        scratch = Path(name)
+        # The fixture writes this private configuration, including synthetic auth.
+        config_inputs = frozenset(scratch / label / "project" / ".mcp.json" for label in sessions)
+        try:
+            yield scratch
+        finally:
+            for config in config_inputs:
+                if config.exists() or config.is_symlink():
+                    private(config)
+            audit_fixture_tree(scratch, config_inputs, allow_discard_sink=True)
+
+
 CONTROL_OUTCOMES = {
     "catalog": (False, []),
     "describe": (False, []),
@@ -343,8 +361,8 @@ async def inspect_gateway(
             "RAYON_NUM_THREADS": "2",
         }
     )
+    (root / "mcp_server.log").symlink_to(os.devnull)
     if task_fixture:
-        (root / "mcp_server.log").symlink_to(os.devnull)
         prepare(root, str(entrypoint))
         subprocess.run(
             [str(entrypoint), "repository", "sync", "--force-full"],
@@ -746,12 +764,12 @@ async def test_pmcp_task_lifecycle_checkpoint() -> None:
     checkpoint = os.environ["MCP_PROTOCOL_CHECKPOINT"]
     assert checkpoint in {"before", "after-tools"}
     assert digest(Path(installation["wheel"])) == installation["wheel_sha256"]
-    with tempfile.TemporaryDirectory(prefix="pmcp-task-fixture-", dir=root) as scratch:
+    with audited_gateway_scratch(root, "pmcp-task-fixture-", ("gated",)) as scratch:
         session = await inspect_gateway(
             launcher,
             Path(sys.executable),
             Path(installation["entrypoint"]),
-            Path(scratch) / "gated",
+            scratch / "gated",
             secrets.token_urlsafe(36),
             task_fixture=True,
         )
@@ -784,12 +802,13 @@ async def collect_pmcp_capacity_and_race_supplement() -> None:
     assert version.stdout.strip() == b"pmcp 3.0.3"
     started = time.monotonic_ns()
     sessions = {}
-    with tempfile.TemporaryDirectory(prefix="pmcp-supplement-", dir=root) as scratch:
+    labels = ("open-lifecycle", "open-capacity", "gated-lifecycle", "gated-capacity")
+    with audited_gateway_scratch(root, "pmcp-supplement-", labels) as scratch:
         for label, secret in (("open", None), ("gated", secrets.token_urlsafe(36))):
             for scenario in ("lifecycle", "capacity"):
                 sessions[f"{label}_{scenario}"] = await inspect_gateway(
                     launcher, Path(sys.executable), Path(install["entrypoint"]),
-                    Path(scratch) / f"{label}-{scenario}", secret, task_fixture=True,
+                    scratch / f"{label}-{scenario}", secret, task_fixture=True,
                     supplement=True, capacity_only=scenario == "capacity", install=install,
                 )
     payload = {
@@ -849,13 +868,13 @@ async def test_pmcp_checkpoint() -> None:
     started = time.monotonic_ns()
     sessions = {}
     correlated = checkpoint == "after-tools"
-    with tempfile.TemporaryDirectory(prefix="pmcp-fixture-", dir=root) as scratch:
+    with audited_gateway_scratch(root, "pmcp-fixture-", ("open", "gated")) as scratch:
         for label, secret in (("open", None), ("gated", secrets.token_urlsafe(36))):
             sessions[label] = await inspect_gateway(
                 launcher,
                 Path(sys.executable),
                 entrypoint,
-                Path(scratch) / label,
+                scratch / label,
                 secret,
                 correlate=correlated,
                 install=installation if correlated else None,

@@ -1121,14 +1121,14 @@ def _grammar_status(repositories_degraded: Optional[list] = None) -> dict:
         from mcp_server.utils import grammar_cache
 
         return grammar_cache.grammar_status(repositories_degraded=repositories_degraded)
-    except Exception as exc:  # noqa: BLE001 - status must not fail
+    except Exception:  # noqa: BLE001 - status must not fail
         return {
             "state": "grammar_unavailable",
             "ready": False,
             "missing_grammars": [],
             "languages": [],
             "repositories_degraded": sorted(repositories_degraded or []),
-            "error": f"{type(exc).__name__}: {exc}",
+            "error": "Tree-sitter grammar availability check failed.",
             "remediation": "Run `mcp-index grammars check` for details.",
         }
 
@@ -1469,14 +1469,14 @@ async def handle_reindex(
                     ),
                 }
             )
-        except Exception as e:
+        except Exception:
             return _json_text_response(
                 {
                     "error": "Reindex failed",
                     "code": "reindex_failed",
                     "path": str(target_path),
                     "message": f"Error reindexing {path}",
-                    "details": str(e),
+                    "details": "The index could not be updated for this file.",
                     "mutation_performed": False,
                 }
             )

@@ -742,8 +742,10 @@ def _build_tool_list() -> list[types.Tool]:
             name="reindex",
             title="Reindex Repository",
             description=(
-                "Reindex files in the codebase only when repository readiness is ready. "
-                "Non-ready repositories return a structured readiness refusal without mutation. "
+                "Reindex files in the codebase. A synchronous whole-repository reindex can "
+                "build and publish an index when readiness indicates a recoverable state, "
+                "including a missing index. Scoped reindex requires a ready repository. Ineligible requests "
+                "can return a structured readiness refusal without mutation. "
                 "Updates the index for changed files or specific paths. The path must be inside "
                 "MCP_ALLOWED_ROOTS or the tool returns path_outside_allowed_roots. It can replace "
                 "existing derived index data and contact configured embedding and Qdrant services."

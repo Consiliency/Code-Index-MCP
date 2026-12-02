@@ -65,6 +65,7 @@ if [[ $1 == TOOLS ]]; then
     if [[ ${2:-} == --selected ]]; then
         exit 0
     fi
+    "${receipt[@]}" verify-supplement --phase TOOLS --manifest "$tools_manifest" --root "$tools_root"
     printf '%s\n' 'TOOLS full qualification requires the remaining planned outcome witnesses' >&2
     exit 1
 fi

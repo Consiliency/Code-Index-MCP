@@ -235,9 +235,43 @@ including invalid arguments, capacity retry and raced cancellation. The
 direct differences were the authenticated unknown-name RPC fault and
 the handshake denial for gated invalid arguments before authorization.
 The matched task evidence remains retrospective. The full phase still
-requires disposition of the historical pre-edit gap and the remaining
-planned outcome and effect coverage.
+requires the remaining planned outcome and effect coverage.
 [Exact-wheel task supplement](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46978857026)
+
+### 2026-12-02 sequencing decision for PR #172
+
+At 22:14:25 UTC the migration owner accepted the dated retrospective evidence
+for dispatch commit `9071a7cc`. This amends the SL-1.3 prerequisite to SL-2.3
+for this landing only. The original baseline on the landed WIRE backend
+`0dfae058` completed at 20:21:53 UTC and its receipt was verified at 20:22:10
+UTC. The first dispatch edit was at 20:22:37 UTC and the commit followed at
+20:23:13 UTC. The original receipt SHA-256 remains
+`f89cdd38f446f33938108596a688298e4ecc6f388635a370ec42176c12bb4106`.
+[Original pre-edit run](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46962093594)
+
+The original capture omitted full capacity and retry, gated task
+authentication controls, active and terminal cancellation, the completion-first
+race and retrieval of actual completed, failed and cancelled results. The
+owner accepted the separately timed, PMCP 3.0.3 retrospective baseline
+(SHA-256 `ab5210f52b17f540b68c703d0a751398c77f0401f3bc02d275a9dafbf07c655e`)
+and the exact-wheel comparison above as pre-landing evidence for those
+cases. The baseline and comparison retain their original timestamps and
+evidence kinds. The full TOOLS gate and independent presidential review
+still apply.
+[Retrospective baseline run](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46974606330)
+
+| Retrospective observation | UTC timestamp | Collector and backend |
+|---|---|---|
+| Baseline replay | 21:31:22.628254 | Collector `34cc03cb`, backend `0dfae058`, wheel `f1a19bb41f48c020a26d87bfdbb0d4b890aa1520c081a4ced1592582ca0a5fbb` |
+| Candidate replay | 21:54:58.301897 | Collector and backend `baf8eba9`, wheel `49601f1268c3c2b10e4cc9ae3167c0811d6afd0ff3dc565db95c6b6a76e59b6e`, comparison workflow `8026d4f6` |
+
+Both retrospective legs used PMCP 3.0.3 wheel
+`e02ddaf3ad34b97f19cb3c7faa6c337129aa4f03d74815911a9aa01d4d325925`
+with dependency inventory
+`79e122f5678256e9c2ae9e97c6a3f3be6381bdd61d4138a264b12c24e472dcf0`.
+The gateway negotiated November. The separate direct sessions exercised
+four protocol eras. The comparison proves the measured wrapper dispositions
+and direct client differences on those named runtimes.
 
 ## Scope
 

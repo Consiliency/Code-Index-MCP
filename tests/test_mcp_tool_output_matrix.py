@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, contextmanager
 from copy import deepcopy
 import json
 import os
@@ -25,6 +25,8 @@ from mcp_server.indexing.summarization import ChunkWriter, FileBatchSummarizer, 
 from mcp_server.plugins.plugin_factory import PluginFactory
 from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
 from mcp_server.storage.sqlite_store import SQLiteStore
+from mcp_server.utils import grammar_cache, semantic_indexer
+from mcp_server.utils.semantic_indexer_registry import SemanticIndexerRegistry
 from scripts.installed_runtime_smoke import SOURCE, TOKEN, environment, prepare
 from scripts.protocol_receipts import (
     ReceiptError,
@@ -34,7 +36,7 @@ from scripts.protocol_receipts import (
     publish,
     verify_tools_output_schema,
 )
-from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
+from tests.fixtures.multi_repo import boot_test_server, build_temp_repo, git, git_head
 from tests.mcp_tool_effect_evidence import frame_link, open_effect_wire, project_payload, tool_frame
 from tests.smoke.test_mcp_pmcp_consumer import open_wire
 from tests.test_mcp2_stdio_wire import MODERN_META, _connected
@@ -60,6 +62,245 @@ def assert_ready_misses(symbol: dict, search: dict, query: str) -> None:
     assert symbol["result"] == "not_found" and symbol["symbol"] == query
     assert symbol["readiness"]["state"] == "ready"
     assert search["results"] == [] and search["query"] == query
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("era", ["2025-11-25", "2026-07-28"])
+async def test_search_serializes_degraded_and_served_stale_metadata(tmp_path, monkeypatch, era):
+    """Read the published SQLite generation through SDK calls during a real rebuild."""
+    query = "fixture_alpha_value"
+    repo, repo_id = build_temp_repo(
+        tmp_path, "search-metadata", seed_files={"alpha.py": f"def {query}():\n    return 1\n"}
+    )
+    discovery = era == "2026-07-28"
+    metadata = {"_meta": MODERN_META} if discovery else {}
+    monkeypatch.delenv("MCP_CLIENT_SECRET", raising=False)
+    monkeypatch.setattr(stdio_runner, "_gate", None)
+    with boot_test_server(tmp_path, [repo]) as backend:
+        resolver = backend.repo_resolver
+        monkeypatch.setattr(stdio_runner, "dispatcher", backend.dispatcher)
+        monkeypatch.setattr(stdio_runner, "_repo_resolver", resolver)
+        index = Path(backend.registry.get_repository(repo_id).index_path)
+        with closing(sqlite3.connect(index)) as database:
+            database.execute(
+                "INSERT OR REPLACE INTO index_config (config_key, config_value) VALUES (?, ?)",
+                ("grammar_degradation", json.dumps({
+                    "version": 1, "languages": {"rust": {"grammars": ["rust"], "deferred_files": 3}},
+                })),
+            )
+            database.commit()
+        indexed = git_head(repo)
+        cases = {}
+        async with _connected(None if discovery else era, raw_stdio=True) as (wire, init):
+            if discovery:
+                assert era in (await wire.result("server/discover", metadata))["supportedVersions"]
+            else:
+                assert init["protocolVersion"] == era
+            listed = (await wire.result("tools/list", metadata))["tools"]
+            schemas = {tool["name"]: tool["outputSchema"] for tool in listed}
+
+            async def call(name, variant, arguments, *, error=False):
+                frame = await wire.request(
+                    "tools/call", {**metadata, "name": name, "arguments": {
+                        "repository": str(repo), **arguments,
+                    }}
+                )
+                method, request_id, reply_frame = wire.responses[-1]
+                assert method == "tools/call" and reply_frame == frame
+                reply = frame["result"]
+                payload = reply["structuredContent"]
+                assert reply["isError"] is error and json.loads(reply["content"][0]["text"]) == payload
+                assert_single_match(schemas[name], payload)
+                record = tool_frame(
+                    "source", request_id, frame, schemas[name]
+                )
+                for key in ("current_commit", "last_indexed_commit"):
+                    value = payload.get("readiness", {}).get(key)
+                    if value:
+                        record[f"{key}_sha256"] = projection_digest(value)
+                if rebuild := payload.get("readiness", {}).get("rebuild"):
+                    record["rebuild_target_sha256"] = projection_digest(rebuild["target_commit"])
+                cases[f"tools.{name}.sync.{variant}"] = record
+                return payload
+
+            degraded = await call("search_code", "degraded", {"query": query})
+            assert degraded["query"] == query and degraded["coverage"]["state"] == "degraded"
+            assert degraded["coverage"]["unavailable_languages"] == ["rust"]
+            assert degraded["coverage"]["deferred_files"] == 3 and degraded["coverage"]["remediation"]
+            assert any(Path(hit["file"]).name == "alpha.py" for hit in degraded["results"])
+            definition = await call("symbol_lookup", "definition", {"symbol": query})
+            assert definition["symbol"] == query
+            assert Path(definition["defined_in"]).name == "alpha.py" and definition["line"] == 1
+            miss = await call("symbol_lookup", "degraded_miss", {"symbol": "MissingFixtureSymbol"})
+            assert miss["result"] == "not_found" and miss["readiness"]["state"] == "ready"
+            assert miss["coverage"] == degraded["coverage"]
+
+            (repo / "beta.py").write_text("def fixture_beta_value():\n    return 2\n")
+            git(repo, "add", "beta.py")
+            git(repo, "commit", "-m", "Extend fixture")
+            target = git_head(repo)
+            unavailable = await call("search_code", "unavailable", {"query": query}, error=True)
+            assert unavailable["code"] == "index_unavailable"
+            assert unavailable["safe_fallback"] == "native_search" and unavailable["query"] == query
+            assert unavailable["readiness"]["current_commit"] == target
+            assert unavailable["readiness"]["last_indexed_commit"] == indexed
+            assert unavailable["remediation"] == unavailable["readiness"]["remediation"]
+
+            manager = resolver._index_manager
+            original_checkpoint = manager._rebuild_checkpoint
+            reached, release = threading.Event(), threading.Event()
+
+            def checkpoint(stage):
+                if stage == "before_publish":
+                    reached.set()
+                    assert release.wait(20)
+                return original_checkpoint(stage)
+
+            monkeypatch.setattr(manager, "_rebuild_checkpoint", checkpoint)
+            rebuild = asyncio.create_task(asyncio.to_thread(manager.sync_repository_index, repo_id))
+            try:
+                assert await asyncio.to_thread(reached.wait, 20)
+                stale = await call("search_code", "served_stale", {"query": query})
+                assert stale["query"] == query and stale["readiness"]["state"] == "stale_commit"
+                assert stale["readiness"]["last_indexed_commit"] == indexed
+                assert stale["readiness"]["current_commit"] == target
+                assert stale["readiness"]["rebuild"]["target_commit"] == target
+                assert stale["readiness"]["rebuild"]["in_progress"] is True
+                assert indexed[:12] in stale["note"] and target[:12] in stale["note"]
+                assert any(Path(hit["file"]).name == "alpha.py" for hit in stale["results"])
+                assert Path(stale["readiness"]["index_path"]) == index
+                definition = await call("symbol_lookup", "served_stale", {"symbol": query})
+                assert definition["symbol"] == query and definition["readiness"] == stale["readiness"]
+                assert Path(definition["defined_in"]).name == "alpha.py"
+            finally:
+                release.set()
+                synced = await rebuild
+            assert synced.action in {"incremental_update", "full_index"}
+            assert resolver.classify(repo).last_indexed_commit == target
+    if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
+        evidence = {
+            "schema": "mcp_protocol_tools_readiness.v1",
+            "fixture": "seeded_sqlite_live_rebuild",
+            "evidence_kind": "injected_handler",
+            "protocol": era,
+            "cases": cases,
+            "schemas": {name: schemas[name] for name in ("search_code", "symbol_lookup")},
+            "previous_commit_sha256": projection_digest(indexed),
+            "target_commit_sha256": projection_digest(target),
+        }
+        evidence["projection_sha256"] = projection_digest(evidence)
+        publish(Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"]) / f"tools-readiness-{era}.json", evidence)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("era", ["2025-11-25", "2026-07-28"])
+async def test_reindex_serializes_file_failure_safely(tmp_path, monkeypatch, era):
+    repo, _ = build_temp_repo(tmp_path, "file-failure")
+    source = repo / "placeholder.py"
+    discovery = era == "2026-07-28"
+    metadata = {"_meta": MODERN_META} if discovery else {}
+    monkeypatch.delenv("MCP_CLIENT_SECRET", raising=False)
+    monkeypatch.setattr(stdio_runner, "_gate", None)
+    entered = []
+    with boot_test_server(tmp_path, [repo]) as backend:
+        monkeypatch.setattr(stdio_runner, "dispatcher", backend.dispatcher)
+        monkeypatch.setattr(stdio_runner, "_repo_resolver", backend.repo_resolver)
+
+        def fail(context, target):
+            assert context.repo_id and target.name == source.name
+            entered.append(True)
+            raise RuntimeError("private-index-provider-error")
+
+        monkeypatch.setattr(backend.dispatcher, "index_file", fail)
+        async with _connected(None if discovery else era, raw_stdio=True) as (wire, init):
+            if discovery:
+                assert era in (await wire.result("server/discover", metadata))["supportedVersions"]
+            else:
+                assert init["protocolVersion"] == era
+            listed = (await wire.result("tools/list", metadata))["tools"]
+            schema = next(tool["outputSchema"] for tool in listed if tool["name"] == "reindex")
+            reply = await wire.result(
+                "tools/call", {**metadata, "name": "reindex", "arguments": {"path": str(source)}}
+            )
+            payload = reply["structuredContent"]
+            assert entered == [True]
+            assert reply["isError"] is True and json.loads(reply["content"][0]["text"]) == payload
+            assert_single_match(schema, payload)
+            assert payload["code"] == "reindex_failed" and payload["mutation_performed"] is False
+            assert "private-index-provider-error" not in json.dumps(reply)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("era", ["2025-11-25", "2026-07-28"])
+async def test_status_first_use_and_warm_semantic_leases(tmp_path, monkeypatch, era):
+    """Count real scoped leases and generation setup with a local indexer double."""
+    repo, repo_id = build_temp_repo(tmp_path, "status-effects")
+    discovery = era == "2026-07-28"
+    metadata = {"_meta": MODERN_META} if discovery else {}
+    operations = Counter()
+    with boot_test_server(tmp_path, [repo]) as backend:
+        registry = SemanticIndexerRegistry(backend.registry)
+        generation = registry.generation_root(backend.registry.get_repository(repo_id))
+        assert not generation.exists()
+        original_lease = registry.lease
+
+        def construct(**kwargs):
+            assert Path(kwargs["metadata_file"]).parent == generation and generation.is_dir()
+            operations["constructed"] += 1
+            return SimpleNamespace(
+                sqlite_store=kwargs["sqlite_store"],
+                qdrant=SimpleNamespace(close=lambda: None),
+            )
+
+        @contextmanager
+        def lease(*args, **kwargs):
+            with original_lease(*args, **kwargs) as resource:
+                operations["acquired"] += 1
+                yield resource
+            operations["released"] += 1
+
+        def grammar_failure(**_):
+            operations["grammar_attempted"] += 1
+            raise RuntimeError("private-grammar-provider-detail")
+
+        monkeypatch.delenv("MCP_CLIENT_SECRET", raising=False)
+        monkeypatch.setenv("MCP_WORKSPACE_ROOT", str(repo))
+        monkeypatch.setattr(stdio_runner, "_gate", None)
+        monkeypatch.setattr(stdio_runner, "dispatcher", backend.dispatcher)
+        monkeypatch.setattr(stdio_runner, "_repo_resolver", backend.repo_resolver)
+        monkeypatch.setattr(backend.dispatcher, "_semantic_enabled", True)
+        monkeypatch.setattr(backend.dispatcher, "_semantic_registry", registry)
+        monkeypatch.setattr(semantic_indexer, "SemanticIndexer", construct)
+        monkeypatch.setattr(registry, "lease", lease)
+        monkeypatch.setattr(grammar_cache, "grammar_status", grammar_failure)
+        try:
+            async with _connected(None if discovery else era, raw_stdio=True) as (wire, init):
+                if discovery:
+                    assert era in (await wire.result("server/discover", metadata))["supportedVersions"]
+                else:
+                    assert init["protocolVersion"] == era
+                tools = (await wire.result("tools/list", metadata))["tools"]
+                schema = next(tool["outputSchema"] for tool in tools if tool["name"] == "get_status")
+                assert not operations and not generation.exists()
+                for attempt in (1, 2):
+                    before = operations.copy()
+                    reply = await wire.result(
+                        "tools/call", {**metadata, "name": "get_status", "arguments": {}}
+                    )
+                    payload = reply["structuredContent"]
+                    assert_single_match(schema, payload)
+                    assert json.loads(reply["content"][0]["text"]) == payload
+                    assert reply["isError"] is False and payload["repositories"][0]["readiness"] == "ready"
+                    assert payload["features"]["semantic_indexer_active"] is True
+                    assert payload["grammars"]["state"] == "grammar_unavailable"
+                    assert "private-grammar-provider-detail" not in json.dumps(reply)
+                    delta = operations - before
+                    assert delta["grammar_attempted"] == 1
+                    assert delta["acquired"] == delta["released"] > 0
+                    assert delta["constructed"] == (1 if attempt == 1 else 0)
+                    assert generation.is_dir()
+        finally:
+            registry.shutdown()
 
 
 @pytest.mark.asyncio
@@ -624,17 +865,24 @@ async def test_shared_dispatch_outcomes_match_listed_schemas(monkeypatch, era):
     monkeypatch.setattr(stdio_runner, "dispatcher", object())
     discovery = era == "2026-07-28"
     metadata = {"_meta": MODERN_META} if discovery else {}
+    cases = {}
 
-    async def observe(wire, tool, arguments, error):
-        reply = await wire.result(
+    async def observe(wire, tool, arguments, error, variant, session="source"):
+        frame = await wire.request(
             "tools/call", {**metadata, "name": tool["name"], "arguments": arguments}
         )
+        _, request_id, response = wire.responses[-1]
+        assert frame == response
+        reply = frame["result"]
         assert reply["isError"] is bool(error)
         payload = json.loads(reply["content"][0]["text"])
         assert payload.get("error") == error
         assert reply["structuredContent"] == payload
         assert "private-" not in json.dumps(reply)
         assert_single_match(tool["outputSchema"], payload)
+        cases[f"tools.{tool['name']}.sync.{variant}"] = tool_frame(
+            session, request_id, frame, tool["outputSchema"]
+        )
         return payload
 
     async def fail(**kwargs):
@@ -651,15 +899,14 @@ async def test_shared_dispatch_outcomes_match_listed_schemas(monkeypatch, era):
         protected = tools[:-1]
         arguments = {"symbol_lookup": {"symbol": "fixture"}, "search_code": {"query": "fixture"}}
         for tool in protected:
-            reply = await wire.result(
-                "tools/call", {**metadata, "name": tool["name"], "arguments": {}}
+            payload = await observe(
+                wire, tool, {},
+                "Authentication required: call the 'handshake' tool with the correct secret first.",
+                "handshake_required",
             )
-            payload = reply["structuredContent"]
-            assert reply["isError"] is True
             assert payload["code"] == "handshake_required"
-            assert_single_match(tool["outputSchema"], payload)
         handshake = tools[-1]
-        assert (await observe(wire, handshake, {"secret": wrong_secret}, "Invalid secret.")) == {
+        assert (await observe(wire, handshake, {"secret": wrong_secret}, "Invalid secret.", "wrong_secret")) == {
             "error": "Invalid secret.",
             "code": "handshake_required",
         }
@@ -670,13 +917,14 @@ async def test_shared_dispatch_outcomes_match_listed_schemas(monkeypatch, era):
             assert refused["isError"] is True
             assert "structuredContent" not in refused
             assert "private-" not in json.dumps(refused)
-        assert (await observe(wire, handshake, {"secret": secret}, None)) == {
+        assert (await observe(wire, handshake, {"secret": secret}, None, "authorized")) == {
             "authenticated": True
         }
         monkeypatch.setattr(stdio_runner, "initialization_error", "private-init-error")
         for tool in protected:
             await observe(
-                wire, tool, arguments.get(tool["name"], {}), "MCP server initialization failed"
+                wire, tool, arguments.get(tool["name"], {}),
+                "MCP server initialization failed", "initialization_error"
             )
         monkeypatch.setattr(stdio_runner, "initialization_error", None)
         for tool in protected:
@@ -684,9 +932,9 @@ async def test_shared_dispatch_outcomes_match_listed_schemas(monkeypatch, era):
             handler = f"handle_{name}"
             with monkeypatch.context() as injection:
                 injection.setattr(stdio_runner.tool_handlers, handler, fail)
-                await observe(wire, tool, arguments.get(name, {}), f"Tool execution failed: {name}")
+                await observe(wire, tool, arguments.get(name, {}), f"Tool execution failed: {name}", "dispatch_error")
                 injection.setattr(stdio_runner.tool_handlers, handler, empty)
-                await observe(wire, tool, arguments.get(name, {}), "No response generated")
+                await observe(wire, tool, arguments.get(name, {}), "No response generated", "empty_response")
         availability_calls = []
 
         def unavailable_plugins():
@@ -696,7 +944,7 @@ async def test_shared_dispatch_outcomes_match_listed_schemas(monkeypatch, era):
         with monkeypatch.context() as injection:
             injection.setattr(PluginFactory, "get_plugin_availability", unavailable_plugins)
             plugin_tool = next(tool for tool in protected if tool["name"] == "list_plugins")
-            await observe(wire, plugin_tool, {}, "Tool execution failed: list_plugins")
+            await observe(wire, plugin_tool, {}, "Tool execution failed: list_plugins", "availability_failure")
         assert availability_calls == [True]
 
     monkeypatch.delenv("MCP_CLIENT_SECRET")
@@ -704,10 +952,25 @@ async def test_shared_dispatch_outcomes_match_listed_schemas(monkeypatch, era):
     async with _connected(None if discovery else era, raw_stdio=True) as (wire, _):
         if discovery:
             await wire.result("server/discover", metadata)
-        assert (await observe(wire, handshake, {"secret": secret}, "Invalid secret.")) == {
+        assert (await observe(
+            wire, handshake, {"secret": secret}, "Invalid secret.", "unconfigured", "unconfigured"
+        )) == {
             "error": "Invalid secret.",
             "code": "handshake_required",
         }
+    if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
+        evidence = {
+            "schema": "mcp_protocol_tools_shared_dispatch.v1",
+            "fixture": "sdk_stdio_common_producers",
+            "protocol": era,
+            "evidence_kind": "injected_handler",
+            "tools": [tool["name"] for tool in tools],
+            "schemas": {tool["name"]: tool["outputSchema"] for tool in tools},
+            "cases": cases,
+        }
+        evidence["projection_sha256"] = projection_digest(evidence)
+        root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
+        publish(root / f"tools-shared-dispatch-{era}.json", evidence)
 
 
 @pytest.mark.asyncio
@@ -754,7 +1017,8 @@ async def test_search_timeout_sanitizes_after_service_entry(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_sample_sanitizes_an_individual_failure_in_a_mixed_result(tmp_path, monkeypatch):
+@pytest.mark.parametrize("era", ["2025-11-25", "2026-07-28"])
+async def test_sample_sanitizes_an_individual_failure_in_a_mixed_result(tmp_path, monkeypatch, era):
     monkeypatch.delenv("MCP_CLIENT_SECRET", raising=False)
     monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(tmp_path))
     monkeypatch.setattr(stdio_runner, "_gate", None)
@@ -771,6 +1035,19 @@ async def test_sample_sanitizes_an_individual_failure_in_a_mixed_result(tmp_path
     store = SQLiteStore(tmp_path / "index.db")
     monkeypatch.setattr(stdio_runner, "sqlite_store", store)
     calls = []
+    read_failures = {
+        "missing.py": FileNotFoundError,
+        "directory.py": IsADirectoryError,
+        "denied.py": PermissionError,
+    }
+    attempted_reads = []
+
+    def open_file(path, *args, **kwargs):
+        name = Path(path).name
+        if name in read_failures:
+            attempted_reads.append(name)
+            raise read_failures[name]("private-file-read-error")
+        return open(path, *args, **kwargs)
 
     async def summarize(self, *, file_path, **kwargs):
         name = Path(file_path).name
@@ -789,26 +1066,35 @@ async def test_sample_sanitizes_an_individual_failure_in_a_mixed_result(tmp_path
         )
 
     monkeypatch.setattr(FileBatchSummarizer, "summarize_file_chunks", summarize)
+    monkeypatch.setattr(stdio_runner.tool_handlers, "open", open_file, raising=False)
     try:
         repo_id = store.ensure_repository_row(tmp_path)
-        paths = [tmp_path / "failing.py", tmp_path / "working.py"]
+        paths = [tmp_path / name for name in ("failing.py", "working.py", *read_failures)]
         for path in paths:
             path.write_text("pass\n", encoding="utf-8")
             store.store_file(repo_id, path=path, relative_path=path.name, language="python")
-        async with _connected(raw_stdio=True) as (wire, _):
-            tools = (await wire.result("tools/list"))["tools"]
+        discovery = era == "2026-07-28"
+        metadata = {"_meta": MODERN_META} if discovery else {}
+        async with _connected(None if discovery else era, raw_stdio=True) as (wire, init):
+            if discovery:
+                assert era in (await wire.result("server/discover", metadata))["supportedVersions"]
+            else:
+                assert init["protocolVersion"] == era
+            tools = (await wire.result("tools/list", metadata))["tools"]
             result = await wire.result(
                 "tools/call",
-                {"name": "summarize_sample", "arguments": {"paths": [str(path) for path in paths]}},
+                {**metadata, "name": "summarize_sample", "arguments": {"paths": [str(path) for path in paths]}},
             )
             payload = json.loads(result["content"][0]["text"])
             rows = {Path(row["file_path"]).name: row for row in payload["files"]}
             assert sorted(calls) == ["failing.py", "working.py"]
+            assert set(attempted_reads) == set(read_failures) and len(attempted_reads) == len(read_failures)
             assert rows["failing.py"]["error"] == "Could not summarize file"
             assert rows["working.py"]["summaries"] == []
+            assert all(rows[name]["error"] == "Could not read file" for name in read_failures)
             assert result["isError"] is False
             assert payload == result["structuredContent"]
-            for marker in ("private-provider-error", "/private/provider-path", "private-secret"):
+            for marker in ("private-provider-error", "/private/provider-path", "private-secret", "private-file-read-error"):
                 assert marker not in json.dumps(result)
             schema = tools[6]["outputSchema"]
             assert_single_match(schema, payload)

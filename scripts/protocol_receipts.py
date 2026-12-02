@@ -1731,7 +1731,6 @@ TOOLS_REQUIRED_NODES = frozenset({
     "tests/test_mcp_protocol_receipts.py::test_tools_pmcp_correlation_requires_independent_ingress_and_egress",
     "tests/test_mcp_protocol_receipts.py::test_tools_witness_inventory_distinguishes_packaged_and_injected_observations",
     "tests/test_mcp_tool_output_matrix.py::test_search_timeout_sanitizes_after_service_entry",
-    "tests/test_mcp_tool_output_matrix.py::test_sample_sanitizes_an_individual_failure_in_a_mixed_result",
     *(
         f"tests/test_mcp_tool_output_matrix.py::test_legacy_serialization_preserves_lexical_list_and_status_object[{era}]"
         for era in ("2024-11-05", "2025-03-26")
@@ -1745,6 +1744,10 @@ TOOLS_REQUIRED_NODES = frozenset({
         for name in (
             "test_source_catalog_and_sanitization", "test_source_unknown_name_escape",
             "test_shared_dispatch_outcomes_match_listed_schemas",
+            "test_search_serializes_degraded_and_served_stale_metadata",
+            "test_status_first_use_and_warm_semantic_leases",
+            "test_reindex_serializes_file_failure_safely",
+            "test_sample_sanitizes_an_individual_failure_in_a_mixed_result",
         )
         for era in (PMCP_PROTOCOL, JULY)
     ),
@@ -1777,6 +1780,16 @@ TOOLS_NODE_WITNESSES = {
     **{
         f"tests/test_mcp_packaged_effects.py::test_packaged_tool_effects[{era}]":
             f"tools-effects-{era}.json"
+        for era in (PMCP_PROTOCOL, JULY)
+    },
+    **{
+        f"tests/test_mcp_tool_output_matrix.py::test_search_serializes_degraded_and_served_stale_metadata[{era}]":
+            f"tools-readiness-{era}.json"
+        for era in (PMCP_PROTOCOL, JULY)
+    },
+    **{
+        f"tests/test_mcp_tool_output_matrix.py::test_shared_dispatch_outcomes_match_listed_schemas[{era}]":
+            f"tools-shared-dispatch-{era}.json"
         for era in (PMCP_PROTOCOL, JULY)
     },
     **{
@@ -2029,6 +2042,103 @@ def verify_tools_generation(case: dict) -> None:
     )
 
 
+def verify_tools_shared_dispatch_witness(observation: dict, era: str) -> None:
+    verify_tools_projection(observation)
+    require(
+        observation["schema"] == "mcp_protocol_tools_shared_dispatch.v1"
+        and observation["fixture"] == "sdk_stdio_common_producers"
+        and observation["evidence_kind"] == "injected_handler"
+        and observation["protocol"] == era and observation["tools"] == list(CATALOG),
+        "tools_shared_dispatch_identity",
+    )
+    schemas = observation["schemas"]
+    keys(schemas, set(CATALOG), "tools_shared_dispatch_schemas")
+    expected = {
+        (tool, variant): error for tool in CATALOG if tool != "handshake"
+        for variant, error in (
+            ("handshake_required", "fixture"),
+            ("initialization_error", "MCP server initialization failed"),
+            ("dispatch_error", f"Tool execution failed: {tool}"),
+            ("empty_response", "No response generated"),
+        )
+    }
+    expected.update({
+        ("list_plugins", "availability_failure"): "Tool execution failed: list_plugins",
+        ("handshake", "wrong_secret"): "fixture",
+        ("handshake", "unconfigured"): "fixture",
+        ("handshake", "authorized"): None,
+    })
+    cases = observation["cases"]
+    keys(cases, {f"tools.{tool}.sync.{variant}" for tool, variant in expected}, "tools_shared_dispatch_cases")
+    seen = set()
+    for (tool, variant), error in expected.items():
+        case = cases[f"tools.{tool}.sync.{variant}"]
+        payload = case["payload"]
+        verify_tools_output_schema(schemas[tool], payload)
+        request_id = verify_tools_request(case["request_id"], case["response_id"])
+        session = "unconfigured" if variant == "unconfigured" else "source"
+        require(
+            case["session"] == session and (session, request_id) not in seen
+            and is_digest(case["frame_sha256"]) and case["text_matches"] is True
+            and case["is_error"] is (error is not None)
+            and payload.get("error") in {error, "fixture"}
+            and (variant != "authorized" or payload.get("authenticated") is True),
+            "tools_shared_dispatch_outcome",
+        )
+        seen.add((session, request_id))
+
+
+def verify_tools_readiness_witness(observation: dict, era: str) -> None:
+    verify_tools_projection(observation)
+    require(
+        observation["schema"] == "mcp_protocol_tools_readiness.v1"
+        and observation["fixture"] == "seeded_sqlite_live_rebuild"
+        and observation["evidence_kind"] == "injected_handler"
+        and observation["protocol"] == era,
+        "tools_readiness_witness_identity",
+    )
+    schemas = observation["schemas"]
+    keys(schemas, {"search_code", "symbol_lookup"}, "tools_readiness_schemas")
+    cases = observation["cases"]
+    expected = {
+        "tools.search_code.sync.degraded", "tools.search_code.sync.unavailable",
+        "tools.search_code.sync.served_stale", "tools.symbol_lookup.sync.definition",
+        "tools.symbol_lookup.sync.degraded_miss", "tools.symbol_lookup.sync.served_stale",
+    }
+    keys(cases, expected, "tools_readiness_cases")
+    request_ids = set()
+    indexed = observation["previous_commit_sha256"]
+    target = observation["target_commit_sha256"]
+    require(is_digest(indexed) and is_digest(target) and indexed != target, "tools_readiness_commits")
+    for case_id, case in cases.items():
+        _, tool, _, variant = case_id.split(".")
+        verify_tools_output_schema(schemas[tool], case["payload"])
+        request_id = verify_tools_request(case["request_id"], case["response_id"])
+        require(
+            request_id not in request_ids and is_digest(case["frame_sha256"])
+            and case["text_matches"] is True and case["is_error"] is (variant == "unavailable"),
+            "tools_readiness_frame",
+        )
+        request_ids.add(request_id)
+        if variant in {"unavailable", "served_stale"}:
+            require(
+                case["last_indexed_commit_sha256"] == indexed and case["current_commit_sha256"] == target,
+                "tools_readiness_commits",
+            )
+        if variant == "served_stale":
+            require(
+                case["rebuild_target_sha256"] == target
+                and case["payload"]["readiness"]["rebuild"]["in_progress"] is True,
+                "tools_readiness_stale",
+            )
+    require(
+        all(cases[f"tools.search_code.sync.{v}"]["payload"]["results"] for v in ("degraded", "served_stale"))
+        and cases["tools.search_code.sync.unavailable"]["payload"]["safe_fallback"] == "native_search"
+        and cases["tools.symbol_lookup.sync.degraded_miss"]["payload"]["result"] == "not_found",
+        "tools_readiness_outcomes",
+    )
+
+
 def verify_tools_installed_cases(cases: dict) -> None:
     structured = {
         ("get_status", "cold"): False,
@@ -2097,6 +2207,8 @@ def verify_tools_configured_cases(observation: dict, era: str) -> None:
     }
     ready = {
         "tools.get_status.sync.configured_ready": None,
+        "tools.get_status.sync.configured_warm": None,
+        "tools.search_code.sync.ready_empty": None,
         "tools.search_code.sync.lexical_effects": None,
         "tools.search_code.sync.semantic_effects": None,
         "tools.search_code.sync.provider_refused": "semantic_search_failed",
@@ -2106,6 +2218,7 @@ def verify_tools_configured_cases(observation: dict, era: str) -> None:
         "tools.summarize_sample.sync.configured_read_refusal": None,
         "tools.summarize_sample.sync.configured_write_refusal": None,
         "tools.reindex.sync.delete_source": None,
+        "tools.reindex.sync.amend_source": None,
         "tools.reindex.sync.scoped_merge": None,
     }
     isolated = {
@@ -2138,14 +2251,32 @@ def verify_tools_configured_cases(observation: dict, era: str) -> None:
             counts = case["provider_and_qdrant_requests"]
             require(
                 type(counts) is dict
-                and set(counts) <= {"index_embedding", "query_embedding", "qdrant", "batch_summary", "models"}
-                and all(type(count) is int and count > 0 for count in counts.values()),
+                and set(counts) <= {
+                    "index_embedding", "query_embedding", "qdrant", "qdrant_ingress", "batch_summary", "models",
+                }
+                and all(type(count) is int and count > 0 for count in counts.values())
+                and counts.get("qdrant_ingress", 0) >= counts.get("qdrant", 0),
                 "tools_effect_counters",
             )
     if era == JULY:
         require(cases[unexposed]["rpc_error_code"] == -32601, "tools_configured_task")
     else:
-        require(cases[create]["admitted"] is True, "tools_configured_task")
+        task = cases[create]
+        require(
+            task["admitted"] is True
+            and type(task["active_semantic_points"]) is int and task["active_semantic_points"] > 0
+            and task["generation_before_sha256"] == cases["tools.reindex.sync.scoped_merge"][
+                "generation_after_sha256"
+            ]
+            and is_digest(task["generation_after_sha256"])
+            and task["published_commit_unchanged"] is True
+            and is_digest(task["active_point_values_sha256"])
+            and is_digest(task["active_collections_sha256"])
+            and type(task["provider_and_qdrant_requests_after_admission"]) is dict
+            and all(type(count) is int and count > 0
+                    for count in task["provider_and_qdrant_requests_after_admission"].values()),
+            "tools_configured_task",
+        )
     require(
         cases["tools.get_status.sync.configured_cold"]["readiness"] == "missing_index"
         and cases["tools.get_status.sync.configured_cold"]["semantic_active"] is False
@@ -2155,6 +2286,33 @@ def verify_tools_configured_cases(observation: dict, era: str) -> None:
         and cases["tools.get_status.sync.configured_ready"]["semantic_ready"] is True,
         "tools_configured_readiness",
     )
+    first_status = cases["tools.get_status.sync.configured_ready"]
+    warm_status = cases["tools.get_status.sync.configured_warm"]
+    ready_ids = sorted(case["request_id"] for case in cases.values() if case["session"] == "ready")
+    require(
+        [first_status["request_id"], warm_status["request_id"]] == ready_ids[:2]
+        and warm_status["readiness"] == "ready" and warm_status["semantic_ready"] is True,
+        "tools_configured_first_status",
+    )
+    empty = cases["tools.search_code.sync.ready_empty"]
+    require(
+        empty["payload"].get("results") == []
+        and empty["payload"].get("include_source_metadata") is True
+        and bool(empty["payload"].get("query"))
+        and empty["query_matches"] is True
+        and empty["readiness_state"] == "ready"
+        and empty["payload"]["readiness"]["ready"] is True
+        and empty["commits_match"] is True,
+        "tools_configured_ready_empty",
+    )
+    unavailable = cases["tools.search_code.sync.missing_index"]
+    require(
+        unavailable["readiness_state"] == "missing_index" and unavailable["query_matches"] is True
+        and unavailable["remediation_matches"] is True
+        and unavailable["payload"]["readiness"]["ready"] is False
+        and unavailable["payload"]["safe_fallback"] == "native_search",
+        "tools_configured_unavailable",
+    )
     for case_id, keys_required in (
         (initial, {"index_embedding", "qdrant"}),
         ("tools.get_status.sync.configured_ready", {"qdrant"}),
@@ -2162,7 +2320,11 @@ def verify_tools_configured_cases(observation: dict, era: str) -> None:
         ("tools.search_code.sync.provider_refused", {"query_embedding"}),
     ):
         require(keys_required <= cases[case_id]["provider_and_qdrant_requests"].keys(), "tools_observed_effect")
-    for case_id in {*cold, "tools.search_code.sync.lexical_effects", "tools.search_code.sync.vectors_unlinked"}:
+    for case_id in {
+        *cold, "tools.get_status.sync.configured_warm",
+        "tools.search_code.sync.lexical_effects", "tools.search_code.sync.ready_empty",
+        "tools.search_code.sync.vectors_unlinked",
+    }:
         require(cases[case_id]["provider_and_qdrant_requests"] == {}, "tools_unexpected_effect")
     for case_id in isolated | {"tools.search_code.sync.configured_warmup_refusal"}:
         case = cases[case_id]
@@ -2177,6 +2339,32 @@ def verify_tools_configured_cases(observation: dict, era: str) -> None:
         )
     schema = observation["sessions"]["ready"]["catalog"]["search_code"]
     validator = Draft202012Validator(schema)
+    for variant in ("lexical_effects", "semantic_effects"):
+        hit_case = cases[f"tools.search_code.sync.{variant}"]
+        require(
+            hit_case["payload"].get("results") and type(hit_case["fixture_file_hits"]) is int
+            and 0 < hit_case["fixture_file_hits"] <= len(hit_case["payload"]["results"]),
+            "tools_configured_search_hit",
+        )
+    semantic_case = cases["tools.search_code.sync.semantic_effects"]
+    semantic = semantic_case["payload"]
+    require(
+        semantic_case["query_matches"] is True
+        and semantic_case["semantic_fallback_status"] == "not_attempted"
+        and is_digest(semantic_case["collection_sha256"])
+        and semantic_case["profile_sha256"] == projection_digest("tools-effects")
+        and semantic.get("semantic_requested") is True
+        and semantic.get("semantic_source") == "semantic"
+        and bool(semantic.get("semantic_profile_id"))
+        and bool(semantic.get("semantic_collection_name"))
+        and all(
+            hit.get("semantic_source") == "semantic"
+            and hit.get("semantic_profile_id") == semantic["semantic_profile_id"]
+            and hit.get("semantic_collection_name") == semantic["semantic_collection_name"]
+            for hit in semantic["results"]
+        ),
+        "tools_configured_semantic_hit_metadata",
+    )
     for variant, status, crossed in (
         ("provider_refused", "failed_runtime", "refused_not_ready"),
         ("vectors_unlinked", "refused_not_ready", "failed_runtime"),
@@ -2189,15 +2377,35 @@ def verify_tools_configured_cases(observation: dict, era: str) -> None:
             "tools_semantic_refusal_status",
         )
     deleted = cases["tools.reindex.sync.delete_source"]
+    amended = cases["tools.reindex.sync.amend_source"]
     scoped = cases["tools.reindex.sync.scoped_merge"]
     verify_tools_generation(deleted)
+    verify_tools_generation(amended)
     verify_tools_generation(scoped)
     source_points = deleted["removed_source_points_from_active_generation"]
     require(
         all(type(value) is int and value > 0 for value in (source_points, deleted["removed_summaries"]))
         and deleted["retained_old_generation_points"] == source_points
-        and deleted["generation_after_sha256"] == scoped["generation_before_sha256"],
+        and deleted["generation_after_sha256"] == amended["generation_before_sha256"]
+        and amended["generation_after_sha256"] == scoped["generation_before_sha256"],
         "tools_replacement_generation_storage",
+    )
+    require(
+        type(amended["replacement_points"]) is int and amended["replacement_points"] > 0
+        and all(
+            is_digest(amended[f"original_{field}_sha256"])
+            and is_digest(amended[f"amended_{field}_sha256"])
+            and amended[f"original_{field}_sha256"] != amended[f"amended_{field}_sha256"]
+            for field in ("collections", "derivatives")
+        )
+        and is_digest(scoped["collections_sha256"])
+        and scoped["collections_reused"] is (
+            scoped["collections_sha256"] == amended["amended_collections_sha256"]
+        )
+        and scoped["same_commit"] is True
+        and scoped["same_commit_point_membership"] is True
+        and all(is_digest(scoped[f"{label}_point_values_sha256"]) for label in ("amended", "merged")),
+        "tools_amended_source_points",
     )
 
 
@@ -2762,6 +2970,9 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
                 verify_tools_configured_cases(observation, protocol)
 
     injected = {}
+    for era in (PMCP_PROTOCOL, JULY):
+        verify_tools_readiness_witness(load(root / f"tools-readiness-{era}.json"), era)
+        verify_tools_shared_dispatch_witness(load(root / f"tools-shared-dispatch-{era}.json"), era)
     for name, variant in TOOLS_INJECTED_CASES.values():
         path = root / f"tools-injected-{name}-{variant}.json"
         observation = load(path)
@@ -2797,10 +3008,24 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
     }
 
 
+def verify_tools_run_supplement(manifest_path: Path, root: Path) -> dict:
+    """Bind the supplemental comparison to the selected run's admitted runtime."""
+    _, _, expected = admit_tools_run(manifest_path, root)
+    comparison = verify_pmcp_supplement_pair(
+        root / "pmcp-supplement-before.json",
+        root / "pmcp-supplement-after-tools.json",
+        expected,
+        collector_revision=tools_verifier_binding()["revision"],
+    )
+    comparison_path = private(root / "pmcp-supplement-comparison.json")
+    require(load(comparison_path) == comparison, "tools_supplement_comparison")
+    return comparison
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "command", choices=("preflight", "verify", "audit", "clean-pytest", "pmcp", "project")
+        "command", choices=("preflight", "verify", "verify-supplement", "audit", "clean-pytest", "pmcp", "project")
     )
     parser.add_argument("--phase", choices=(PHASE, "TOOLS"), required=True)
     parser.add_argument("--manifest", type=Path, required=True)
@@ -2837,6 +3062,8 @@ def main() -> int:
             elif args.command == "verify":
                 observed = verify_tools_run(args.manifest, args.root)
                 require(load(args.root / "tool-outcomes.json") == observed, "tools_outcome_projection")
+            elif args.command == "verify-supplement":
+                verify_tools_run_supplement(args.manifest, args.root)
             else:
                 raise ReceiptError("unsupported_tools_command")
         elif args.command == "clean-pytest":
