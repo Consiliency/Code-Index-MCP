@@ -87,6 +87,7 @@ class ToolsCaseReport:
         self.binding = tools_verifier_binding()
         self.root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
         self.witnesses = {}
+        self.unexpected_failures = {}
 
     def pytest_deselected(self, items):
         if items:
@@ -101,6 +102,11 @@ class ToolsCaseReport:
     def pytest_runtest_logreport(self, report):
         phases = self.cases.get(report.nodeid)
         if phases is None:
+            if report.failed:
+                # Keep only identifiers already present in the collected inventory.
+                # Assertion details and captured output can contain fixture data.
+                node = protocol_receipts.projection_digest(report.nodeid)
+                self.unexpected_failures.setdefault(node, set()).add(report.when)
             return
         if report.when in phases:
             phases[report.when] = "duplicate"
@@ -111,6 +117,12 @@ class ToolsCaseReport:
             self.witnesses[filename] = digest(private(self.root / filename))
 
     def pytest_sessionfinish(self, session, exitstatus):
+        if self.unexpected_failures:
+            publish(self.root / "tools-unexpected-failures.json", {
+                "schema": "mcp_protocol_tools_failure_index.v1",
+                "binding": self.binding,
+                "failed": {node: sorted(phases) for node, phases in self.unexpected_failures.items()},
+            })
         manifest = Path(os.environ["MCP_TOOLS_RUN_MANIFEST"])
         publish(self.root / "tools-pytest.json", {
             "schema": "mcp_protocol_tools_pytest.v2",
