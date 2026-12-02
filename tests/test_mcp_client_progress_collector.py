@@ -4,7 +4,9 @@ import asyncio
 import json
 import os
 import subprocess
+import sys
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import anyio
@@ -60,7 +62,7 @@ class Output:
 
 def test_lifetime_and_backpressure() -> None:
     async def exercise() -> None:
-        adapter = Adapter("emitting", "fixture")
+        adapter = Adapter("emitting", "fixture", mutation_limit=8)
         output = Output()
         adapter.output = SimpleNamespace(writer=output)
         session = object()
@@ -70,28 +72,75 @@ def test_lifetime_and_backpressure() -> None:
         adapter.emit(old, 2)
         adapter.cancel(True)
         adapter.cancel(10)
-        new = adapter.begin(session, 10, 0)
+        old.next_send = 0
+        adapter.emit(old, 99)
+        new = adapter.begin(session, 10, "new")
+        adapter.loop.call_soon(adapter.emit, old, 99)
         output.blocked = True
         adapter.emit(new, 1)
         output.blocked = False
         adapter.emit(new, 1)
-        adapter.loop.call_soon(adapter.emit, old, 99)
         adapter.emit(other, 2)
         await asyncio.sleep(0)
         adapter.close(new)
+        new.next_send = 0
         adapter.emit(new, 99)
+        reused = adapter.begin(session, 10, 0)
+        adapter.emit(reused, 1)
+        adapter.close(reused)
+        reused.next_send = 0
+        adapter.emit(reused, 99)
         for request_id, token in [(31, True), (32, None)]:
             adapter.emit(adapter.begin(session, request_id, token), 1)
         adapter.disconnect()
+        other.next_send = 0
         adapter.emit(other, 99)
         assert [frame["params"] for frame in output.frames] == [
             {"progressToken": 0, "progress": 1},
-            {"progressToken": 0, "progress": 1},
+            {"progressToken": "new", "progress": 1},
             {"progressToken": "other", "progress": 2},
+            {"progressToken": 0, "progress": 1},
         ]
         assert old.cancelled and not other.cancelled
 
     asyncio.run(exercise())
+
+
+@pytest.mark.asyncio
+async def test_handler_closes_lifetime_on_success_and_error(monkeypatch) -> None:
+    adapter = Adapter("emitting", "fixture", mutation_limit=2)
+    output = Output()
+    adapter.output = SimpleNamespace(writer=output)
+    session = object()
+    handled = []
+
+    async def handle(ctx, _params):
+        active = adapter.current.get()
+        handled.append(active)
+        adapter.emit(active, 1)
+        if ctx.request_id == 2:
+            raise RuntimeError("fixture failure")
+        return "completed"
+
+    monkeypatch.setattr(stdio_runner, "_make_call_tool_handler", lambda _: handle)
+    params = SimpleNamespace(name="reindex", arguments={"repository": "fixture"}, task=None)
+    with adapter.install(stdio_runner):
+        tool = stdio_runner._make_call_tool_handler(None)
+        for request_id in (1, 2):
+            context = SimpleNamespace(
+                session=session, request_id=request_id, protocol_version="2026-07-28",
+                params={"_meta": {"progressToken": 0}},
+            )
+            if request_id == 1:
+                assert await tool(context, params) == "completed"
+            else:
+                with pytest.raises(RuntimeError, match="fixture failure"):
+                    await tool(context, params)
+            old = handled[-1]
+            old.next_send = 0
+            adapter.emit(old, 2)
+            assert not adapter.active
+    assert [frame["params"]["progress"] for frame in output.frames] == [1, 1]
 
 
 def test_suppressed_keeps_wire_quiet() -> None:
@@ -247,8 +296,11 @@ def sample(arm: str, token: str | None = "int") -> dict:
             "ordinal": 1,
             "writer_success": True,
             "stage_published": True,
+            "stage_sha256": "a" * 64,
+            "fresh_generation_sha256": "a" * 64,
             "staged_files": 2,
             "fresh_rows": 2,
+            "fresh_attributed_rows": 2,
             "writer_started_ns": 500,
             "writer_settled_ns": 900_000_500,
             "token_type": token,
@@ -325,14 +377,107 @@ def test_legacy_feasibility_stops_before_any_mutation(tmp_path, monkeypatch) -> 
     assert result["evidence_kind"] == "native_feasibility_attempt"
 
 
+def test_collection_probes_over_deadline_completion(tmp_path, monkeypatch) -> None:
+    calls = []
+    baseline = sample("suppressed", None)
+    baseline["native"].update(effective_timeout_ms=1000, elapsed_ms=900)
+    baseline["work"]["writer_settled_ns"] = 1_200_000_500
+
+    def run_arm(_root, _manifest, _auth, label, arm):
+        calls.append((label, arm))
+        if label == "feasibility":
+            return {**baseline, "july_discovery": True, "work": None}
+        return baseline
+
+    monkeypatch.setattr(collector, "run_arm", run_arm)
+    monkeypatch.setattr(collector.receipts, "binding", lambda _: {})
+    for name in ("july-storage.json", "native-authorization.json"):
+        (tmp_path / name).write_text("{}")
+    manifest = {
+        "measure": {"client": "Claude Code", "reference": "fixture", "operation": "reindex"}
+    }
+    result = collector.collect_native(tmp_path, manifest, {"version": "2.1.331"})
+    assert calls == [("feasibility", "suppressed"), ("baseline", "suppressed"), ("probe", "suppressed")]
+    assert result["disposition"] == "open" and result["reason"] == "comparison_inconclusive"
+
+
+def test_collection_records_malformed_observer(tmp_path, monkeypatch) -> None:
+    observer = tmp_path / "observer"
+    observer.write_text('#!/bin/sh\nprintf "{" > "$(dirname "$1")/native.json"\n')
+    observer.chmod(0o700)
+    # Replace only fixture provisioning. The real orchestration invokes and reaps
+    # the offline executable and processes its private output.
+    def provision(argv, **kwargs):
+        if argv[1] == "clone":
+            Path(argv[-1]).mkdir()
+
+    observations = []
+    read_native = collector.native_observation
+
+    def inspect_observation(path: Path) -> dict:
+        observations.append(path.read_text())
+        return read_native(path)
+
+    monkeypatch.setattr(collector.subprocess, "run", provision)
+    monkeypatch.setattr(collector, "native_observation", inspect_observation)
+    monkeypatch.setattr(collector.receipts, "binding", lambda _: {})
+    for name in ("july-storage.json", "native-authorization.json"):
+        (tmp_path / name).write_text("{}")
+    manifest = {
+        "source_checkout": str(tmp_path),
+        "install_root": str(tmp_path),
+        "measure": {"client": "Claude Code", "reference": "fixture", "operation": "reindex"},
+    }
+    result = collector.collect_native(
+        tmp_path, manifest,
+        {"version": "2.1.331", "client": "/unused", "observer": str(observer),
+         "client_argv": ["/unused"], "model_authority": "approved_subscription_fixture_only",
+         "client_usd": 0},
+    )
+    assert result["runs"] == {}
+    assert observations == ["{"]
+    assert result["disposition"] == "open" and result["reason"] == "native_run_interrupted"
+    assert not list(tmp_path.glob("feasibility-*"))
+
+
+def test_offline_collection_skips_version_probe(tmp_path, monkeypatch) -> None:
+    tmp_path.chmod(0o700)
+    manifest = {
+        "measure": {"client": "Claude Code", "reference": "fixture", "operation": "reindex",
+                    "authority": {"client_usd": 0, "indexer_usd": 0, "native_invocation": False}}
+    }
+    receipts = collector.receipts
+    receipts.publish(tmp_path / "july-storage.json", {"captured_ns": 1})
+    monkeypatch.setattr(receipts, "preflight", lambda *_: manifest)
+    monkeypatch.setattr(receipts, "read_measure_storage", lambda *_: {"captured_ns": 1})
+    monkeypatch.setattr(receipts, "binding", lambda _: {})
+    argv = ["collector", "--stage", "measure", "--manifest", str(tmp_path / "run.json"),
+            "--root", str(tmp_path)]
+    probes = []
+    monkeypatch.setattr(collector, "client_version", lambda: probes.append("attempt"))
+    monkeypatch.setattr(sys, "argv", [*argv, "--offline"])
+    assert collector.main() == 0
+    original = receipts.read_client_original(tmp_path, manifest)
+    assert original["reason"] == "client_version_probe_skipped" and not probes
+    monkeypatch.setattr(sys, "argv", argv)
+    assert collector.main() == 1
+    assert receipts.read_client_original(tmp_path, manifest) == original and not probes
+    (tmp_path / "client-progress.json").unlink()
+    assert collector.main() == 0
+    assert receipts.read_client_original(tmp_path, manifest)["reason"] == "client_version_unavailable"
+    assert probes == ["attempt"]
+
+
 def test_native_observer_rejects_raw_output(tmp_path) -> None:
     tmp_path.chmod(0o700)
     path = tmp_path / "native.json"
     collector.receipts.publish(
         path,
         {
-            "schema": "mcp_measure_native_observer.v1",
+            "schema": "mcp_measure_native_observer.v2",
             **sample("suppressed")["native"],
+            "arm_id": "a" * 64,
+            "call_sha256": None,
             "client_usd": 0,
             "raw_output": "MEASURE_RAW_SENTINEL",
         },
@@ -388,10 +533,23 @@ async def test_emitting_real_writer_silences_cancelled_request(repository, monke
                         _meta={**MODERN_META, "progressToken": 0},
                     )
                     await progress.wait()
+                    await wire.request(
+                        13, "tools/call", name="reindex",
+                        arguments={"repository": adapter.repository}, _meta=MODERN_META,
+                    )
+                    await wire.replies[13].wait()
+                    assert [frame["result"]["isError"] for frame in wire.responses(13)] == [True]
                     await wire.cancel(10)
                     await wire.request(11, "tools/list")
                     await wire.result(11)
                     assert adapter.requests[0].cancelled
+                    adapter.requests[0].next_send = 0
+                    await wire.request(
+                        14, "tools/call", name="reindex",
+                        arguments={"repository": adapter.repository}, _meta=MODERN_META,
+                    )
+                    await wire.replies[14].wait()
+                    assert [frame["result"]["isError"] for frame in wire.responses(14)] == [True]
                 finally:
                     release.set()
                 while adapter.requests[0].settled_ns is None:
@@ -486,6 +644,9 @@ def test_installed_adapter_mechanics(tmp_path, request, arm: str) -> None:
             repo.name,
             "--report",
             str(tmp_path / "backend.json"),
+            "--arm-key",
+            "a" * 64,
+            "--require-status",
             cwd=tmp_path,
             env=env,
             stdin=asyncio.subprocess.PIPE,
@@ -519,11 +680,11 @@ def test_installed_adapter_mechanics(tmp_path, request, arm: str) -> None:
                 "name": "search_code", "arguments": {"query": sentinel},
             })
             assert denied_tool["isError"] is True
-            child.stdin.write(
-                json.dumps(
-                    {
+            async def send_reindex(*ids: int) -> None:
+                for request_id in ids:
+                    frame = {
                         "jsonrpc": "2.0",
-                        "id": 10,
+                        "id": request_id,
                         "method": "tools/call",
                         "params": {
                             "name": "reindex",
@@ -531,18 +692,24 @@ def test_installed_adapter_mechanics(tmp_path, request, arm: str) -> None:
                             "_meta": {**MODERN_META, "progressToken": 0},
                         },
                     }
-                ).encode()
-                + b"\n"
-            )
-            await child.stdin.drain()
+                    child.stdin.write(json.dumps(frame).encode() + b"\n")
+                await child.stdin.drain()
+
+            await send_reindex(10, 11)
             frames = []
+            results = {}
             async with asyncio.timeout(25):
-                while True:
+                while len(results) < 2:
                     frame = json.loads(await capture_line())
-                    if frame.get("id") == 10:
-                        result = frame["result"]
-                        break
-                    frames.append(frame)
+                    if frame.get("id") in (10, 11):
+                        results[frame["id"]] = frame["result"]
+                    else:
+                        frames.append(frame)
+                await send_reindex(12)
+                retry = json.loads(await capture_line())
+            result = results[10]
+            assert results[11]["isError"] is True
+            assert retry["id"] == 12 and retry["result"]["isError"] is True
             assert result["resultType"] == "complete"
             assert result.get("isError") is not True, "fixture reindex failed"
             assert result["structuredContent"] == {"status": "success", "mutation_performed": True}

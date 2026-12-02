@@ -135,6 +135,7 @@ MEASURE_CONTROL_GROUPS = {
             ),
             "test_version_probe_accepts_named_client": (),
             "test_lifetime_and_backpressure": (),
+            "test_handler_closes_lifetime_on_success_and_error": (),
             "test_suppressed_keeps_wire_quiet": (),
             "test_wire_requires_correlated_july_discovery_before_status": (),
             "test_wire_projects_sensitive_results": (),
@@ -142,6 +143,9 @@ MEASURE_CONTROL_GROUPS = {
             "test_tokenless_completed_and_timeout_are_different": (),
             "test_native_authorization_defaults_closed": (),
             "test_legacy_feasibility_stops_before_any_mutation": (),
+            "test_collection_probes_over_deadline_completion": (),
+            "test_collection_records_malformed_observer": (),
+            "test_offline_collection_skips_version_probe": (),
             "test_native_observer_rejects_raw_output": (),
             "test_emitting_real_writer_silences_cancelled_request": (),
             "test_installed_adapter_mechanics": ("suppressed", "emitting"),
@@ -149,6 +153,7 @@ MEASURE_CONTROL_GROUPS = {
     },
     "measure-docs": {
         "tests/docs/test_mcp_measure_note.py": {
+            "test_measure_note_requires_ready_scoped_baseline": (),
             "test_measure_note_rejects_edited_claims": (
                 "adopt",
                 "decline",
@@ -723,9 +728,12 @@ def binding(manifest: dict[str, Any]) -> dict[str, Any]:
 
 MEASURE_INJECTIONS = {
     "packaged": [],
-    "scoped": ["writer_barriers", "fixture_store"],
-    "staged": ["writer_barriers", "fixture_store"],
-    "summary": ["writer_barriers", "fixture_store", "deterministic_provider"],
+    "scoped": ["writer_barriers", "fixture_store", "fixture_resolver"],
+    "staged": ["writer_barriers", "fixture_store", "fixture_resolver"],
+    "summary": [
+        "writer_barriers", "fixture_store", "fixture_resolver",
+        "deterministic_provider", "summary_admission_override",
+    ],
 }
 
 
@@ -881,6 +889,7 @@ def verify_measure_case(node: str, observation: Any) -> None:
             keys(table, {"count", "digest"})
             require(type(table["count"]) is int and 0 <= table["count"] <= 3
                     and is_digest(table["digest"]), "measure_marker")
+    require(scope != "scoped" or before["readiness"] == "ready", "measure_scoped_readiness")
     require(len({sample["registration"] for sample in (before, during, after)}) == 1,
             "measure_registration_changed")
     require(len({sample["reader"] for sample in (before, during, after)}) == 3, "measure_readers")
@@ -978,12 +987,18 @@ def read_client_original(root: Path, manifest: dict[str, Any]) -> dict:
     require(value["schema"] == "mcp_protocol_client_progress.v1", "measure_client_binding")
     require(all(value[key] == manifest["measure"][key]
                 for key in ("client", "reference", "operation", "authority")), "measure_client_identity")
-    require(value["evidence_kind"] == "local_version_probe" and value["disposition"] == "open",
+    offline = value["evidence_kind"] == "offline_no_version_probe"
+    require((offline or value["evidence_kind"] == "local_version_probe")
+            and value["disposition"] == "open",
             "measure_client_unobserved")
     version = value["version"]
     require(version is None or (type(version) is str and re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,4}){2}", version)),
             "measure_client_version")
-    require(value["reason"] == ("native_invocation_not_authorized" if version else "client_version_unavailable")
+    reason = "native_invocation_not_authorized" if version else "client_version_unavailable"
+    if offline:
+        require(version is None, "measure_client_version")
+        reason = "client_version_probe_skipped"
+    require(value["reason"] == reason
             and value["owner"] == "MEASURE implementation lead"
             and value["next_condition"] == "authorized_fixture_july_call_with_native_observers",
             "measure_client_open_details")
@@ -1062,11 +1077,13 @@ def verify_native_client(root: Path, manifest: dict, value: dict, storage: dict)
         "measure_native_chronology",
     )
     fixture = collector.fixture_identity(manifest)[0] if runs else None
+    arm_ids = set()
     for label, run in runs.items():
         keys(
             run,
             {
                 "arm",
+                "arm_id",
                 "fixture",
                 "july_discovery",
                 "july_status",
@@ -1088,6 +1105,9 @@ def verify_native_client(root: Path, manifest: dict, value: dict, storage: dict)
         require(native["version"] == value["version"], "measure_native_version")
         if run["work"] is not None:
             collector.verify_backend_work(run["work"], run["arm"])
+        collector.verify_call_binding(run, label)
+        require(run["arm_id"] not in arm_ids, "native_arm_reused")
+        arm_ids.add(run["arm_id"])
 
     expected = ("open", "native_run_interrupted")
     if "feasibility" in runs:
@@ -1098,16 +1118,16 @@ def verify_native_client(root: Path, manifest: dict, value: dict, storage: dict)
     if "baseline" in runs:
         baseline, probe = runs["baseline"], runs.get("probe")
         if probe is not None:
-            require(collector.settled(baseline), "measure_native_probe")
+            require(
+                collector.probe_required(baseline)
+                and probe["arm"] == ("emitting" if baseline["work"]["token_type"] else "suppressed"),
+                "measure_native_probe",
+            )
         if not baseline["july_status"]:
             expected = ("open", "july_status_unavailable")
         else:
             expected = collector.decision(baseline, probe)
-            if (
-                probe is None
-                and expected == ("open", "comparison_inconclusive")
-                and (value["reason"] == "native_run_interrupted")
-            ):
+            if probe is None and collector.probe_required(baseline):
                 expected = ("open", "native_run_interrupted")
     require(
         (value["disposition"], value["reason"]) == expected

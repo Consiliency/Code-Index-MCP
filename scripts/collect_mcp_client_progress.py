@@ -4,10 +4,10 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import hashlib
 import os
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -65,7 +65,7 @@ def authorization(root: Path, manifest: dict) -> dict | None:
         value["schema"] == "mcp_measure_native_authorization.v1"
         and value["binding"] == receipts.binding(manifest)
         and receipts.is_digest(value["approval"])
-        and value["model_authority"] in ("local_only", "approved_subscription_fixture_only")
+        and value["model_authority"] == "approved_subscription_fixture_only"
         and value["launcher_sha256"] == receipts.digest(LAUNCHER)
         and type(value["client_usd"]) is int
         and value["client_usd"] == 0
@@ -106,6 +106,8 @@ def verify_native_observation(value: dict) -> dict:
         {
             "schema",
             "version",
+            "arm_id",
+            "call_sha256",
             "call_ordinal",
             "default_timeout_ms",
             "effective_timeout_ms",
@@ -119,7 +121,9 @@ def verify_native_observation(value: dict) -> dict:
         },
     )
     receipts.require(
-        value["schema"] == "mcp_measure_native_observer.v1"
+        value["schema"] == "mcp_measure_native_observer.v2"
+        and receipts.is_digest(value["arm_id"])
+        and (value["call_sha256"] is None or receipts.is_digest(value["call_sha256"]))
         and type(value["version"]) is str
         and parse_version(f"{value['version']} (Claude Code)") == value["version"]
         and value["deadline_mode"] in ("normal", "shortened", "unobserved")
@@ -146,6 +150,7 @@ def backend_observation(path: Path, arm: str) -> dict:
         {
             "schema",
             "arm",
+            "arm_id",
             "launcher_sha256",
             "installed_module_sha256",
             "requests",
@@ -156,7 +161,8 @@ def backend_observation(path: Path, arm: str) -> dict:
         },
     )
     receipts.require(
-        value["schema"] == "mcp_measurement_backend.v2"
+        value["schema"] == "mcp_measurement_backend.v3"
+        and receipts.is_digest(value["arm_id"])
         and value["client_projection"] == CLIENT_PROJECTION
         and value["arm"] == arm
         and value["launcher_sha256"] == receipts.digest(LAUNCHER)
@@ -177,17 +183,21 @@ def verify_backend_work(work: dict, arm: str) -> None:
         work,
         {
             "ordinal",
+            "call_sha256",
             "token_type",
             "token_zero",
             "staged_files",
             "stage_sha256",
             "stage_published",
+            "published_generation_sha256",
             "writer_started_ns",
             "writer_settled_ns",
             "writer_success",
             "cancelled",
             "synthetic_updates",
             "fresh_rows",
+            "fresh_generation_sha256",
+            "fresh_attributed_rows",
         },
     )
     receipts.require(
@@ -196,13 +206,17 @@ def verify_backend_work(work: dict, arm: str) -> None:
         and work["token_type"] in (None, "int", "str")
         and type(work["token_zero"]) is bool
         and (not work["token_zero"] or work["token_type"] == "int")
-        and (work["stage_sha256"] is None or receipts.is_digest(work["stage_sha256"]))
+        and receipts.is_digest(work["call_sha256"])
+        and all(
+            work[key] is None or receipts.is_digest(work[key])
+            for key in ("stage_sha256", "published_generation_sha256", "fresh_generation_sha256")
+        )
         and all(
             type(work[key]) is bool for key in ("stage_published", "writer_success", "cancelled")
         )
         and all(
             type(work[key]) is int and work[key] >= 0
-            for key in ("staged_files", "synthetic_updates", "fresh_rows")
+            for key in ("staged_files", "synthetic_updates", "fresh_rows", "fresh_attributed_rows")
         )
         and all(
             work[key] is None or (type(work[key]) is int and work[key] > 0)
@@ -214,6 +228,44 @@ def verify_backend_work(work: dict, arm: str) -> None:
         ),
         "backend_work",
     )
+    stage = work["stage_sha256"]
+    published = work["published_generation_sha256"]
+    started, finished = work["writer_started_ns"], work["writer_settled_ns"]
+    receipts.require(
+        bool(work["staged_files"]) == (stage is not None)
+        and work["stage_published"] == (stage is not None and stage == published)
+        and work["fresh_attributed_rows"] <= min(work["fresh_rows"], work["staged_files"])
+        and (not work["fresh_rows"] or work["fresh_generation_sha256"] is not None)
+        and (finished is None or (started is not None and finished > started))
+        and (not work["writer_success"] or finished is not None)
+        and (
+            published is None
+            or (
+                published == work["fresh_generation_sha256"]
+                and (stage is None or stage == published)
+                and work["staged_files"] == work["fresh_rows"] == work["fresh_attributed_rows"]
+            )
+        ),
+        "backend_publication",
+    )
+
+
+def verify_call_binding(run: dict, label: str) -> None:
+    native, work = run["native"], run["work"]
+    receipts.require(
+        receipts.is_digest(run["arm_id"])
+        and native["arm_id"] == run["arm_id"]
+        and (
+            (work is None and native["call_sha256"] is None)
+            or (
+                label != "feasibility"
+                and work is not None
+                and native["call_sha256"] == work["call_sha256"]
+                and native["call_ordinal"] == work["ordinal"]
+            )
+        ),
+        "native_run_binding",
+    )
 
 
 def settled(run: dict) -> bool:
@@ -223,12 +275,32 @@ def settled(run: dict) -> bool:
         and work
         and work["writer_success"] is True
         and work["stage_published"] is True
+        and work["stage_sha256"] is not None
         and work["staged_files"] > 0
-        and work["fresh_rows"] > 0
+        and work["staged_files"] == work["fresh_rows"] == work["fresh_attributed_rows"]
+        and work["stage_sha256"] == work["fresh_generation_sha256"]
         and type(work["writer_started_ns"]) is int
         and type(work["writer_settled_ns"]) is int
         and work["writer_settled_ns"] > work["writer_started_ns"]
         and work["ordinal"] == run["native"]["call_ordinal"]
+    )
+
+
+def writer_duration_ms(work: dict) -> float:
+    return (work["writer_settled_ns"] - work["writer_started_ns"]) / 1_000_000
+
+
+def probe_required(run: dict) -> bool:
+    if not settled(run):
+        return False
+    native, work = run["native"], run["work"]
+    deadline = native["effective_timeout_ms"]
+    return bool(
+        work["token_type"] is not None or native["outcome"] == "timeout"
+        or (
+            deadline and native["outcome"] == "completed"
+            and max(writer_duration_ms(work), native["elapsed_ms"] or 0) >= deadline
+        )
     )
 
 
@@ -247,7 +319,7 @@ def decision(baseline: dict, probe: dict | None) -> tuple[str, str]:
     if native["outcome"] == "timeout" and native["elapsed_ms"] < deadline:
         return "open", "comparison_inconclusive"
     token = work["token_type"]
-    duration = (work["writer_settled_ns"] - work["writer_started_ns"]) / 1_000_000
+    duration = writer_duration_ms(work)
     if (
         token is None
         and native["outcome"] == "completed"
@@ -305,8 +377,16 @@ def decision(baseline: dict, probe: dict | None) -> tuple[str, str]:
 
 def run_arm(root: Path, manifest: dict, auth: dict, label: str, arm: str) -> dict:
     """Run the pinned observer with a strict fixture config and private outputs."""
-    with tempfile.TemporaryDirectory(prefix=f"{label}-", dir=root) as path:
-        return observe_arm(Path(path), manifest, auth, label, arm)
+    home = Path(tempfile.mkdtemp(prefix=f"{label}-", dir=root))
+    retained = False
+    try:
+        return observe_arm(home, manifest, auth, label, arm)
+    except ObserverDrainError:
+        retained = True
+        raise
+    finally:
+        if not retained:
+            shutil.rmtree(home)
 
 
 def fixture_identity(manifest: dict) -> tuple[str, str]:
@@ -328,6 +408,8 @@ def fixture_identity(manifest: dict) -> tuple[str, str]:
 
 
 def observe_arm(home: Path, manifest: dict, auth: dict, label: str, arm: str) -> dict:
+    arm_key = secrets.token_hex(32)
+    arm_id = hashlib.sha256(bytes.fromhex(arm_key)).hexdigest()
     project = home / "project"
     project.mkdir(mode=0o700)
     (project / "mcp_server.log").symlink_to(os.devnull)
@@ -406,6 +488,8 @@ def observe_arm(home: Path, manifest: dict, auth: dict, label: str, arm: str) ->
         "--report",
         str(home / "backend.json"),
         "--require-status",
+        "--arm-key",
+        arm_key,
     ]
     if label == "feasibility":
         args.append("--status-only")
@@ -431,6 +515,8 @@ def observe_arm(home: Path, manifest: dict, auth: dict, label: str, arm: str) ->
             "argv": [*auth["client_argv"], "--strict-mcp-config", "--mcp-config", str(config)],
             "operations": ["get_status"] if label == "feasibility" else ["get_status", "reindex"],
             "repository": "measure-fixture",
+            "arm_key": arm_key,
+            "arm_id": arm_id,
             "output": str(home / "native.json"),
             "model_authority": auth["model_authority"],
             "client_usd": auth["client_usd"],
@@ -447,7 +533,7 @@ def observe_arm(home: Path, manifest: dict, auth: dict, label: str, arm: str) ->
         "CLAUDE_CONFIG_DIR": env["CLAUDE_CONFIG_DIR"],
         "XDG_CONFIG_HOME": env["XDG_CONFIG_HOME"],
     }
-    with subprocess.Popen(
+    process = subprocess.Popen(
         [auth["observer"], str(observer_input), str(budget)],
         cwd=project,
         env=observer_env,
@@ -456,32 +542,26 @@ def observe_arm(home: Path, manifest: dict, auth: dict, label: str, arm: str) ->
         stderr=subprocess.DEVNULL,
         start_new_session=True,
         umask=0o077,
-    ) as process:
-        try:
-            status = process.wait(timeout=budget + 300)
-        finally:
-            # The observer is expected to drain the backend before returning.
-            # A surviving process group makes this run unsuitable for evidence.
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGTERM)
-                try:
-                    process.wait(timeout=15)
-                finally:
-                    with contextlib.suppress(ProcessLookupError):
-                        os.killpg(process.pid, signal.SIGKILL)
-                raise subprocess.SubprocessError("observer_process_group_not_drained")
-        if status:
-            raise subprocess.CalledProcessError(status, auth["observer"])
-    backend = backend_observation(home / "backend.json", arm)
+    )
+    try:
+        status = process.wait(timeout=budget + 300)
+    finally:
+        if not drain_observer_group(process):
+            raise subprocess.SubprocessError("observer_process_group_not_drained")
+    if status:
+        raise subprocess.CalledProcessError(status, auth["observer"])
     native = native_observation(home / "native.json")
+    backend = backend_observation(home / "backend.json", arm)
     fixture, module = fixture_identity(manifest)
     receipts.require(
-        native["version"] == auth["version"] and backend["installed_module_sha256"] == module,
+        native["version"] == auth["version"] and backend["installed_module_sha256"] == module
+        and backend["arm_id"] == arm_id,
         "native_run_binding",
     )
     work = backend["requests"]
-    return {
+    run = {
         "arm": arm,
+        "arm_id": arm_id,
         "fixture": fixture,
         "july_discovery": backend["july_discovery"],
         "july_status": backend["july_status"],
@@ -490,6 +570,37 @@ def observe_arm(home: Path, manifest: dict, auth: dict, label: str, arm: str) ->
         "native": native,
         "work": work[0] if work else None,
     }
+    verify_call_binding(run, label)
+    return run
+
+
+def drain_observer_group(process: subprocess.Popen) -> bool:
+    """Wait for the process group, including survivors of a reaped leader."""
+    def signal_group(sig: int) -> bool:
+        process.poll()
+        try:
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            return False
+        except OSError as exc:
+            raise ObserverDrainError("observer_process_group_exit_unverified") from exc
+        return True
+
+    for sig, grace in ((signal.SIGTERM, 15), (signal.SIGKILL, 5)):
+        if not signal_group(sig):
+            return sig == signal.SIGTERM
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline:
+            if not signal_group(0):
+                return False
+            time.sleep(0.05)
+    if not signal_group(0):
+        return False
+    raise ObserverDrainError("observer_process_group_exit_unverified")
+
+
+class ObserverDrainError(subprocess.SubprocessError):
+    """The fixture must be retained because process-tree exit is unverified."""
 
 
 def feasibility_blocker(run: dict) -> str | None:
@@ -520,16 +631,15 @@ def collect_native(root: Path, manifest: dict, auth: dict) -> dict:
         else:
             baseline = runs["baseline"] = run_arm(root, manifest, auth, "baseline", "suppressed")
             probe = None
-            if baseline["july_status"] and settled(baseline):
+            if probe_required(baseline):
                 token = baseline["work"]["token_type"]
-                if token is not None or baseline["native"]["outcome"] == "timeout":
-                    arm = "emitting" if token is not None else "suppressed"
-                    probe = runs["probe"] = run_arm(root, manifest, auth, "probe", arm)
+                arm = "emitting" if token is not None else "suppressed"
+                probe = runs["probe"] = run_arm(root, manifest, auth, "probe", arm)
             if baseline["july_status"]:
                 disposition, reason = decision(baseline, probe)
             else:
                 reason = "july_status_unavailable"
-    except subprocess.SubprocessError, OSError, receipts.ReceiptError:
+    except subprocess.SubprocessError, OSError, receipts.ReceiptError, ValueError, TypeError, KeyError:
         pass
     return {
         "schema": "mcp_protocol_client_progress.v2",
@@ -639,12 +749,13 @@ def main() -> int:
             "version": version,
             "reference": manifest["measure"]["reference"],
             "operation": manifest["measure"]["operation"],
-            "evidence_kind": "local_version_probe",
+            "evidence_kind": "offline_no_version_probe" if args.offline else "local_version_probe",
             "authority": manifest["measure"]["authority"],
             "observed_spend_usd": {"client": 0, "indexer": 0},
             "disposition": "open",
             "reason": (
-                "native_invocation_not_authorized" if version else "client_version_unavailable"
+                "client_version_probe_skipped" if args.offline else
+                ("native_invocation_not_authorized" if version else "client_version_unavailable")
             ),
             "owner": "MEASURE implementation lead",
             "next_condition": "authorized_fixture_july_call_with_native_observers",

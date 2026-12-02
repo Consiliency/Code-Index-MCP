@@ -248,6 +248,7 @@ def test_measure_native_original(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(collector, "fixture_identity", lambda _: (fixture, "f" * 64))
     cheap = {
         "arm": "suppressed",
+        "arm_id": "a" * 64,
         "fixture": fixture,
         "july_discovery": True,
         "july_status": True,
@@ -255,7 +256,9 @@ def test_measure_native_original(tmp_path, monkeypatch) -> None:
         "work": None,
         "client_projection": collector.CLIENT_PROJECTION,
         "native": {
-            "schema": "mcp_measure_native_observer.v1",
+            "schema": "mcp_measure_native_observer.v2",
+            "arm_id": "a" * 64,
+            "call_sha256": None,
             "version": value["version"],
             "call_ordinal": 1,
             "default_timeout_ms": 1000,
@@ -286,11 +289,52 @@ def test_measure_native_original(tmp_path, monkeypatch) -> None:
         {
             **unavailable,
             "evidence_kind": "named_client_instrumented_backend",
-            "runs": {"feasibility": cheap, "baseline": cheap},
+            "runs": {
+                "feasibility": cheap,
+                "baseline": {**cheap, "arm_id": "b" * 64,
+                             "native": {**cheap["native"], "arm_id": "b" * 64}},
+            },
         },
     )
     with pytest.raises(receipts.ReceiptError, match="measure_native_feasibility"):
         receipts.read_client_original(tmp_path, manifest)
+
+    cheap["native"]["visible"] = "none"
+    baseline = {
+        **cheap,
+        "arm_id": "b" * 64,
+        "native": {**cheap["native"], "arm_id": "b" * 64, "call_sha256": "c" * 64},
+        "work": {
+            "ordinal": 1, "call_sha256": "c" * 64,
+            "token_type": None, "token_zero": False, "synthetic_updates": 0,
+            "writer_success": True, "cancelled": False,
+            "writer_started_ns": 1, "writer_settled_ns": 100_000_001,
+            "stage_sha256": "d" * 64, "stage_published": True,
+            "published_generation_sha256": "d" * 64, "fresh_generation_sha256": "d" * 64,
+            "staged_files": 3, "fresh_rows": 3, "fresh_attributed_rows": 3,
+        },
+    }
+    completed = {
+        **value, "evidence_kind": "named_client_instrumented_backend",
+        "runs": {"feasibility": cheap, "baseline": baseline},
+        "disposition": "decline", "reason": "short_tokenless_completion", "next_condition": None,
+    }
+    path.unlink()
+    receipts.publish(path, completed)
+    assert receipts.read_client_original(tmp_path, manifest)["disposition"] == "decline"
+    for field, changes, error in (
+        ("work", {"stage_sha256": None}, "backend_publication"),
+        ("work", {"fresh_rows": 1, "fresh_attributed_rows": 1}, "backend_publication"),
+        ("work", {"fresh_generation_sha256": "f" * 64}, "backend_publication"),
+        ("native", {"arm_id": cheap["arm_id"]}, "native_run_binding"),
+        ("native", {"call_sha256": "f" * 64}, "native_run_binding"),
+    ):
+        invalid = copy.deepcopy(completed)
+        invalid["runs"]["baseline"][field].update(changes)
+        path.unlink()
+        receipts.publish(path, invalid)
+        with pytest.raises(receipts.ReceiptError, match=error):
+            receipts.read_client_original(tmp_path, manifest)
 
     path.unlink()
     legacy = {

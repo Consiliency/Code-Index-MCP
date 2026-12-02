@@ -45,6 +45,7 @@ def render(root: Path, manifest: dict) -> str:
         reason = {
             "native_invocation_not_authorized": "Native invocation authority is absent.",
             "client_version_unavailable": "The offline verifier did not establish an installed client version.",
+            "client_version_probe_skipped": "The offline collection skipped the client version probe. Native invocation authority is absent.",
         }[client["reason"]]
         client_details = [
             f"{reason} Native July negotiation, token, timeout, status and full-operation duration "

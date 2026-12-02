@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -50,6 +51,12 @@ TOOLS = {
 
 def typed_id(value: Any) -> tuple[type, str | int] | None:
     return (type(value), value) if type(value) in (str, int) else None
+
+
+def call_digest(arm_key: str, request_id: tuple[type, str | int]) -> str:
+    """Correlate the observed typed wire ID without retaining its raw value."""
+    encoded = json.dumps(["reindex", request_id[0].__name__, request_id[1]]).encode()
+    return hmac.digest(bytes.fromhex(arm_key), encoded, "sha256").hex()
 
 
 class Wire:
@@ -201,12 +208,14 @@ class Request:
 
 class Adapter:
     def __init__(
-        self, arm: str, repository: str, *, require_status: bool = False, status_only: bool = False
+        self, arm: str, repository: str, *, require_status: bool = False,
+        status_only: bool = False, mutation_limit: int = 1,
     ) -> None:
         self.arm = arm
         self.repository = repository
         self.require_status = require_status
         self.status_only = status_only
+        self.mutation_limit = 0 if status_only else mutation_limit
         self.active: dict[tuple[type, str | int], Request] = {}
         self.current: ContextVar[Request | None] = ContextVar("measurement_request", default=None)
         self.loop = asyncio.get_running_loop()
@@ -217,7 +226,10 @@ class Adapter:
 
     def begin(self, session: object, request_id: Any, token: Any) -> Request | None:
         key = typed_id(request_id)
-        if self.disconnected or key is None or key in self.active or len(self.requests) >= 8:
+        if (
+            self.disconnected or key is None or key in self.active
+            or len(self.requests) >= self.mutation_limit
+        ):
             return None
         request = Request(session, key, typed_id(token), len(self.requests) + 1)
         self.active[key] = request
@@ -355,10 +367,11 @@ class Adapter:
             request = self.current.get()
             if request is not None and ctx.staging and result.status.value == "indexed":
                 generation = ctx.registry_entry.index_generation
+                relative = path.relative_to(ctx.workspace_root)
                 if request.stage is None:
                     request.stage = generation
-                if generation == request.stage and path not in request.files:
-                    request.files.add(path)
+                if generation == request.stage and relative not in request.files:
+                    request.files.add(relative)
                     self.offer(request)
             return result
 
@@ -416,16 +429,17 @@ class Adapter:
             yield
 
 
-def fresh_rows(registry_path: Path, name: str, generation: str | None) -> int:
+def fresh_selection(registry_path: Path, name: str) -> tuple[str | None, set[Path]]:
     from mcp_server.storage.repository_registry import RepositoryRegistry
 
     matches = [repo for repo in RepositoryRegistry(registry_path).list_all() if repo.name == name]
-    if generation is None or len(matches) != 1 or matches[0].index_generation != generation:
-        return 0
+    if len(matches) != 1 or not matches[0].index_generation or not matches[0].index_path:
+        return None, set()
     with closing(
         sqlite3.connect(Path(matches[0].index_path).as_uri() + "?mode=ro", uri=True)
     ) as db:
-        return db.execute("SELECT count(*) FROM files").fetchone()[0]
+        rows = db.execute("SELECT relative_path FROM files WHERE NOT is_deleted")
+        return matches[0].index_generation, {Path(row[0]) for row in rows}
 
 
 async def serve(args: argparse.Namespace, publish: Callable) -> None:
@@ -441,9 +455,11 @@ async def serve(args: argparse.Namespace, publish: Callable) -> None:
         await stdio_runner._serve(registry_path=args.registry)
     requests = []
     for request in adapter.requests:
+        generation, files = fresh_selection(args.registry, args.repository)
         requests.append(
             {
                 "ordinal": request.ordinal,
+                "call_sha256": call_digest(args.arm_key, request.request_id),
                 "token_type": request.token[0].__name__ if request.token is not None else None,
                 "token_zero": request.token == (int, 0),
                 "staged_files": len(request.files),
@@ -451,20 +467,29 @@ async def serve(args: argparse.Namespace, publish: Callable) -> None:
                     hashlib.sha256(request.stage.encode()).hexdigest() if request.stage else None
                 ),
                 "stage_published": request.stage is not None and request.stage == request.published,
+                "published_generation_sha256": (
+                    hashlib.sha256(request.published.encode()).hexdigest()
+                    if request.published else None
+                ),
                 "writer_started_ns": request.started_ns,
                 "writer_settled_ns": request.settled_ns,
                 "writer_success": request.writer_success,
                 "cancelled": request.cancelled,
                 "synthetic_updates": request.sent,
-                "fresh_rows": fresh_rows(args.registry, args.repository, request.published),
+                "fresh_generation_sha256": (
+                    hashlib.sha256(generation.encode()).hexdigest() if generation else None
+                ),
+                "fresh_rows": len(files),
+                "fresh_attributed_rows": len(files & request.files),
             }
         )
     publish(
         args.report,
         {
-            "schema": "mcp_measurement_backend.v2",
+            "schema": "mcp_measurement_backend.v3",
             "client_projection": PROJECTION,
             "arm": args.arm,
+            "arm_id": hashlib.sha256(bytes.fromhex(args.arm_key)).hexdigest(),
             "launcher_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             "installed_module_sha256": hashlib.sha256(origin.read_bytes()).hexdigest(),
             "july_discovery": adapter.wire.july_discovery,
@@ -483,9 +508,12 @@ def main() -> None:
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--require-status", action="store_true")
     parser.add_argument("--status-only", action="store_true")
+    parser.add_argument("--arm-key", required=True, help=argparse.SUPPRESS)
     args = parser.parse_args()
     # The launcher runs under -I with the retained install's interpreter.
     receipts = runpy.run_path(str(Path(__file__).with_name("protocol_receipts.py")))
+    if not receipts["is_digest"](args.arm_key):
+        raise SystemExit("Invalid measurement arm key")
     receipts["private"](args.report.parent, directory=True)
     root = args.report.parent
     if args.registry != root / "registry.json" or args.report != root / "backend.json":

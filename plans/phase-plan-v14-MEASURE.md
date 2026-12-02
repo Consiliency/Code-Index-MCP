@@ -87,7 +87,7 @@ For both reindex scopes, capture baseline, cancel (after ingress and before barr
 
 In summary cases, use multiple chunks per batch and at least two eligible batches in the same request for the prior-commit control. Fresh reads must attribute three disjoint sets by chunk hash/profile/prompt and request-correlated batch IDs: preexisting fixture summaries, the earlier batch committed by this invocation, and the target batch. Require all-or-none target rows at cancel and drain, earlier-batch retention, and a matched uncancelled run that commits the nonempty target batch via the same transaction. While the provider waits, a separate process must acquire and release the registered repository lock; during the real allowed batch fence its bounded attempt must fail and then reacquire after release. Allow the main loop to process cancellation at yielding barriers. Use a thread/process barrier inside the synchronous fence for the contention control.
 
-For each mutation use a separate process contending through `IndexingLockRegistry.acquire(repo_id, repo_path=<canonical registered workspace root>)` while the real writer holds the lock and reacquiring after release. Record ordered events and fresh reader/contender identities. Describe observed drain behavior. If the landed candidate supports cooperative stop, prove its zero/partial-commit and before/after-publish boundary independently. Unexpected production defects require scoped amendment before runtime edits.
+For each mutation use a separate process contending through `IndexingLockRegistry.acquire(repo_id, repo_path=<canonical registered workspace root>)` while the real writer holds the lock. The current fixtures use a second contender after release and establish exclusion and later availability. Same-process reacquisition remains a separate acceptance obligation. Record ordered events and fresh reader/contender identities. Describe observed drain behavior. If the landed candidate supports cooperative stop, prove its zero/partial-commit and before/after-publish boundary independently. Unexpected production defects require scoped amendment before runtime edits.
 
 ### SL-2 — Named-client collection
 - **Scope**: Collect native client feasibility, full-reindex timing and the bounded comparison when required.
@@ -136,14 +136,29 @@ Planning intake checks: discover these commands and the effective suite from fro
 - `git ls-files --error-unmatch pyproject.toml uv.lock`
 - `git diff --check`
 
-- `uv run --locked --extra dev python scripts/collect_mcp_client_progress.py --stage measure --manifest "$MCP_PROTOCOL_RUN_MANIFEST" --root "$MCP_PROTOCOL_EVIDENCE_ROOT"` (evidence: operational)
-
 Execution-only lane commands after admission and locked development provisioning. The collector runs at SL-2 outside integrated verification and produces the runner-stamped original for EC-MEASURE-3. The fenced commands include future phase-owned paths. The effective suite is discovered from frontmatter and runs only at SL-3.
 
 ```bash
 bash -n scripts/check_mcp_protocol_phase.sh
 bash scripts/check_mcp_protocol_phase.sh MEASURE --collect-measure-storage
-uv run --locked --extra dev python scripts/collect_mcp_client_progress.py --stage measure --manifest "$MCP_PROTOCOL_RUN_MANIFEST" --root "$MCP_PROTOCOL_EVIDENCE_ROOT"
+```
+
+Choose one collection mode before creating the write-once `client-progress.json`.
+
+- Offline qualification uses `--offline`. It starts no client and records a skipped version probe with an open disposition.
+- A version-only collection omits both mode flags. It tries the local version command and records version unavailability if the probe cannot establish the version. This mode grants no native invocation authority.
+- Native collection requires separate fixture-only subscription approval, zero client and indexer USD limits, and a private `native-authorization.json` matching the approved SHA-256, pinned executable, observer, and launcher. Supply the approved digest via `--native-approval-sha256`. The launcher and reader accept `approved_subscription_fixture_only` for native collection. Local fixture qualification uses the offline mode. A later authorized collection needs a fresh admitted evidence root if the original was already created.
+
+```bash
+# Offline qualification
+uv run --locked --extra dev python scripts/collect_mcp_client_progress.py --stage measure --manifest "$MCP_PROTOCOL_RUN_MANIFEST" --root "$MCP_PROTOCOL_EVIDENCE_ROOT" --offline
+# Separately authorized native collection, in place of the offline command
+uv run --locked --extra dev python scripts/collect_mcp_client_progress.py --stage measure --manifest "$MCP_PROTOCOL_RUN_MANIFEST" --root "$MCP_PROTOCOL_EVIDENCE_ROOT" --native-approval-sha256 "${MCP_PROTOCOL_NATIVE_APPROVAL_SHA256:?}"
+```
+
+Each full arm consumes its single mutation allowance before dispatch. The observer receives a fresh private arm key. It must derive `call_sha256` from the actual typed full-call wire ID using the launcher's `call_digest` contract and report the corresponding `arm_id` in `mcp_measure_native_observer.v2`. For the status-only arm, report a null full-call digest. Keep the key and raw ID out of receipts. The observer must drain its supervised process tree before returning. The collector checks the remaining observer process group before releasing the fixture.
+
+```bash
 uv run --locked --extra dev python scripts/protocol_receipts.py check-client-original --phase MEASURE --manifest "$MCP_PROTOCOL_RUN_MANIFEST" --root "$MCP_PROTOCOL_EVIDENCE_ROOT"
 uv run --locked --extra dev python scripts/validate_mcp_measure_note.py --manifest "$MCP_PROTOCOL_RUN_MANIFEST" --root "$MCP_PROTOCOL_EVIDENCE_ROOT" --doc docs/status/MCP_COMPATIBILITY_EVALUATION.md
 bash scripts/check_mcp_protocol_phase.sh MEASURE
@@ -153,7 +168,7 @@ Use the driver’s serial pytest helper with landed WIRE plugin isolation, expli
 
 ## Execution Notes
 
-One named client/version, reference repo, operation and predeclared ceiling. The default is $0 for indexer and client separately. Account or subscription presence grants no inference, data transfer or spend authority. Admit only authorized local or explicitly approved use. Record authorization/config class and cost by component. Share 120 minutes with the conditional delivered replay: 15 setup, 5 cheap call, at most four serial full runs of 20 minutes each, and 20 drain/cleanup. Reserve slots for baseline, completion control if needed, emission arm and conditional delivery. Stop admitting at limit, track drain/overrun and verify child exit. Expansion requires owner authority or the result stays open. Track wheel provisioning separately within roadmap budgets.
+One named client/version, reference repo, operation and predeclared ceiling. The default is $0 for indexer and client separately. Account or subscription presence grants no inference, data transfer or spend authority. Record authorization/config class and cost by component. Share 120 minutes with the conditional delivered replay: 15 setup, 5 cheap call, at most four serial full runs of 20 minutes each, and 20 drain/cleanup. Reserve slots for baseline, completion control if needed, emission arm and conditional delivery. Stop admitting at limit, track drain/overrun and verify child exit. Expansion requires owner authority or the result stays open. Track wheel provisioning separately within roadmap budgets.
 
 Check available memory, swap, load, cores, pressure and effective cgroup limits/usage before each run and after admission. Use repo-wide project admission for heavy work, private lock and documented cross-user coordination or authorized CI. Defer if unreliable. Track owner, host, capped command, PID/job, private log and exit status. Use serial tests and one build/index at a time; cap native pools at two, effective backend/probe manager workers at two and manager memory at 512 MiB. Constrain the process tree to 2 CPUs/4 GiB. Record effective caps, peak backend/worker RSS, pressure, evictions and index quality. Wrong settings fail preflight. Report proof cost above about five minutes, retain independent failure evidence and follow interruption rules without automatic retries.
 
