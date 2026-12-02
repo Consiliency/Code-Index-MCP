@@ -1668,6 +1668,13 @@ TOOLS_REQUIRED_NODES = frozenset({
         )
         for era in (PMCP_PROTOCOL, JULY)
     ),
+    *(
+        f"tests/test_mcp_tool_output_matrix.py::test_injected_summary_overwrite_witness[{scenario}]"
+        for scenario in (
+            "batch-read-only", "batch-overwrite", "fallback-overwrite", "explicit-overwrite",
+            "queued-search-unchanged",
+        )
+    ),
 })
 
 
@@ -1844,6 +1851,27 @@ def verify_tools_run(manifest_path: Path, root: Path) -> None:
     )
     keys(suite["cases"], TOOLS_REQUIRED_NODES, "tools_suite_cases")
     require(set(suite["cases"].values()) == {"passed"}, "tools_suite_outcome")
+    for protocol in ("2024-11-05", "2025-03-26", PMCP_PROTOCOL, JULY):
+        observation = load(root / f"tools-installed-{protocol}.json")
+        accepted = {
+            "schema": "mcp_protocol_tools_installed.v1",
+            "source_revision": expected["source_revision"],
+            "wheel_sha256": expected["wheel_sha256"],
+            "protocol": protocol,
+            "evidence_kind": "packaged_stdio",
+            "catalog": list(CATALOG),
+            "tool_errors": {
+                name: name in {"write_summaries", "summarize_sample", "handshake"}
+                for name in CATALOG
+            },
+            "cold_state": "missing_index",
+            "old_symbol_removed": True,
+            "new_symbol_present": True,
+        }
+        require(
+            observation == {**accepted, "projection_sha256": projection_digest(accepted)},
+            "tools_installed_outcomes",
+        )
     after = verify_pmcp_checkpoint(root / "pmcp-after-tools.json", expected, "after-tools")
     require(before["nonce"] != after["nonce"], "tools_checkpoint_reuse")
     for session, baseline in before["sessions"].items():
