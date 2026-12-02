@@ -378,7 +378,8 @@ async def inspect_gateway(
                     "gateway.invoke",
                     args("reindex", {"path": str(path)}, task={"ttl": 120000}),
                 )
-                assert created["ok"] and created["task"]["status"] == "working"
+                assert created["ok"] and created["task"] is not None
+                assert created["task"]["status"] == "working"
                 return {"server_name": SERVER, "task_id": created["task"]["task_id"]}
 
             async def finish(label: str, task: dict, status: str) -> None:
@@ -398,6 +399,12 @@ async def inspect_gateway(
             assert observations["terminal_cancel"]["backend"] == []
 
             writer_lock = source.parent / ".mcp-index" / "writer.lock"
+            # Force a failure after admission against the ready generation.
+            with writer_lock.open("rb") as hold:
+                fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                failed = await submit("failed", source)
+                await finish("failed", failed, "failed")
+
             with writer_lock.open("rb") as hold:
                 fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 active = await submit("active", source)
@@ -413,13 +420,6 @@ async def inspect_gateway(
                 await asyncio.sleep(0.15)
                 fcntl.flock(hold, fcntl.LOCK_UN)
             await finish("active", active, "cancelled")
-
-            # Exercise a failure after admission. Holding the actual writer
-            # lock past its deadline avoids a pre-dispatch path refusal.
-            with writer_lock.open("rb") as hold:
-                fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                failed = await submit("failed", source)
-                await finish("failed", failed, "failed")
         later = await observe("later", "gateway.invoke", args("list_plugins"))
         assert later["ok"] is True
         startup = [frame["protocol"] for frame in frames() if frame["method"] == "initialize"]

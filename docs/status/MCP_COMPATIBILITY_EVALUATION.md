@@ -119,6 +119,12 @@ mapping with `persist=false`, even though the response's `persisted` field
 remained false. The catalog marks both summary tools destructive and
 describes that recovery behavior.
 
+In the conditional search fixture, a lexical hit enqueued one chunk against
+the served generation. The worker rejected the queued metadata before calling
+the provider. A fresh SQLite reader found the original summary and mapping
+intact. The fixture counts enqueue and storage separately because the
+packaged stateless backend did not expose that writer path.
+
 ## Scope
 
 - MCP spec target: `2025-11-25`
