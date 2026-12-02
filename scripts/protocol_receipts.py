@@ -2445,7 +2445,22 @@ TOOLS_ANNOTATIONS = {
     "summarize_sample": (False, True, False, True),
     "handshake": (False, False, False, False),
 }
+TOOLS_SUMMARY_REFUSAL_CASES = {
+    f"tests/test_mcp_tool_output_matrix.py::test_summary_refusal_counts_request_commits"
+    f"[{committed}-{how}-{tool}-{era}]": (era, tool, how, committed)
+    for era in (PMCP_PROTOCOL, JULY)
+    for tool in ("write_summaries", "summarize_sample")
+    for how in ("busy_lock", "rebuild_lock")
+    for committed in (0, 1)
+}
+
+
 TOOLS_REQUIRED_NODES = frozenset({
+    *TOOLS_SUMMARY_REFUSAL_CASES,
+    *(
+        f"tests/test_mcp_tool_output_matrix.py::test_known_reindex_task_payload_shapes[{variant}]"
+        for variant in ("file", "unchanged", "cancelled_file", "cancelled_directory")
+    ),
     "tests/test_mcp_tool_output_matrix.py::test_scoped_reindex_serializes_a_structured_semantic_blocker",
     *(
         f"tests/test_mcp_packaged_effects.py::test_packaged_tool_effects[{era}]"
@@ -2482,6 +2497,7 @@ TOOLS_REQUIRED_NODES = frozenset({
             "test_status_first_use_and_warm_semantic_leases",
             "test_reindex_serializes_file_failure_safely",
             "test_sample_sanitizes_an_individual_failure_in_a_mixed_result",
+            "test_tool_scope_and_sqlite_refusals",
         )
         for era in (PMCP_PROTOCOL, JULY)
     ),
@@ -2506,6 +2522,10 @@ TOOLS_NODE_WITNESSES = {
     "tests/smoke/test_mcp_pmcp_consumer.py::test_pmcp_checkpoint": "pmcp-after-tools.json",
     "tests/test_mcp_tool_output_matrix.py::test_scoped_reindex_serializes_a_structured_semantic_blocker":
         "tools-injected-reindex-blocker.json",
+    **{
+        node: f"tools-writer-refusal-{era}-{tool}-{how}-{committed}.json"
+        for node, (era, tool, how, committed) in TOOLS_SUMMARY_REFUSAL_CASES.items()
+    },
     **{
         f"tests/test_mcp_tool_output_matrix.py::test_installed_catalog_and_lexical_outcomes[{era}]":
             f"tools-installed-{era}.json"
@@ -2773,6 +2793,32 @@ def verify_tools_generation(case: dict) -> None:
         case["generation_replaced"] is True and is_digest(before) and is_digest(after)
         and before != after and case["payload"]["mutation_performed"] is True,
         "tools_storage_generation",
+    )
+
+
+def verify_tools_writer_refusal_witness(
+    observation: dict, era: str, tool: str, how: str, committed: int,
+) -> None:
+    verify_tools_projection(observation)
+    payload = observation["payload"]
+    verify_tools_output_schema(observation["output_schema"], payload)
+    verify_tools_request(observation["request_id"], observation["response_id"])
+    code = "writer_busy" if how == "busy_lock" else "rebuild_in_progress"
+    require(
+        observation["schema"] == "mcp_protocol_tools_writer_refusal.v1"
+        and observation["fixture"] == "sqlite_with_competing_writer"
+        and observation["evidence_kind"] == "injected_handler"
+        and observation["protocol"] == era and observation["tool"] == payload["tool"] == tool
+        and observation["session"] == "source" and observation["text_matches"] is True
+        and is_digest(observation["frame_sha256"])
+        and observation["code"] == payload["code"] == code
+        and observation["is_error"] is True and payload["retryable"] is True
+        and payload["mutation_performed"] is bool(committed)
+        and type(observation["committed"]) is type(payload["summaries_committed"]) is int
+        and observation["committed"] == payload["summaries_committed"] == committed
+        and type(observation["provider_calls"]) is int
+        and observation["provider_calls"] == committed + 1,
+        "tools_writer_refusal_witness",
     )
 
 
@@ -3704,6 +3750,8 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
                 verify_tools_configured_cases(observation, protocol)
 
     injected = {}
+    for node, spec in TOOLS_SUMMARY_REFUSAL_CASES.items():
+        verify_tools_writer_refusal_witness(load(root / TOOLS_NODE_WITNESSES[node]), *spec)
     for era in (PMCP_PROTOCOL, JULY):
         verify_tools_readiness_witness(load(root / f"tools-readiness-{era}.json"), era)
         verify_tools_shared_dispatch_witness(load(root / f"tools-shared-dispatch-{era}.json"), era)

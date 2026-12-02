@@ -18,10 +18,17 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import TaskMetadata
 
 from mcp_server.cli import stdio_runner
+from mcp_server.cli.task_reindex import run_reindex_task
 from mcp_server.cli.task_write_summaries import run_write_summaries_task
 from mcp_server.config.settings import Settings
+from mcp_server.dispatcher.dispatcher_enhanced import IndexResult, IndexResultStatus
 from mcp_server.setup.semantic_preflight import SemanticWriteBlocker
-from mcp_server.indexing.summarization import ChunkWriter, FileBatchSummarizer, LazyChunkWriter
+from mcp_server.indexing.summarization import (
+    ChunkWriter,
+    ComprehensiveChunkWriter,
+    FileBatchSummarizer,
+    LazyChunkWriter,
+)
 from mcp_server.plugins.plugin_factory import PluginFactory
 from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
 from mcp_server.storage.sqlite_store import SQLiteStore
@@ -39,6 +46,7 @@ from scripts.protocol_receipts import (
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo, git, git_head
 from tests.mcp_tool_effect_evidence import frame_link, open_effect_wire, project_payload, tool_frame
 from tests.smoke.test_mcp_pmcp_consumer import open_wire
+from tests.test_issue_145_serve_during_rebuild import _RebuildStarter, _seed_chunk
 from tests.test_mcp2_stdio_wire import MODERN_META, _connected
 from tests.test_mcptasks_write_summaries import _FakeTask
 
@@ -194,6 +202,67 @@ async def test_search_serializes_degraded_and_served_stale_metadata(tmp_path, mo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("era", ["2025-11-25", "2026-07-28"])
+async def test_tool_scope_and_sqlite_refusals(tmp_path, monkeypatch, era):
+    roots = tmp_path / "allowed"
+    repo, _ = build_temp_repo(roots, "scope-a")
+    other, _ = build_temp_repo(roots, "scope-b")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    not_present = repo / "missing.py"
+    discovery = era == "2026-07-28"
+    metadata = {"_meta": MODERN_META} if discovery else {}
+    monkeypatch.delenv("MCP_CLIENT_SECRET", raising=False)
+    monkeypatch.setattr(stdio_runner, "_gate", None)
+    monkeypatch.setattr(stdio_runner, "_lazy_summarizer", SimpleNamespace(
+        can_summarize=lambda: True, update_session=lambda session: None,
+    ))
+    with boot_test_server(tmp_path, [repo, other]) as backend:
+        monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(roots))
+        monkeypatch.setattr(stdio_runner, "dispatcher", backend.dispatcher)
+        monkeypatch.setattr(stdio_runner, "_repo_resolver", backend.repo_resolver)
+        async with _connected(None if discovery else era, raw_stdio=True) as (wire, init):
+            if discovery:
+                assert era in (await wire.result("server/discover", metadata))["supportedVersions"]
+            else:
+                assert init["protocolVersion"] == era
+            listed = (await wire.result("tools/list", metadata))["tools"]
+            schemas = {tool["name"]: tool["outputSchema"] for tool in listed}
+
+            async def refusal(name, arguments):
+                reply = await wire.result(
+                    "tools/call", {**metadata, "name": name, "arguments": arguments}
+                )
+                payload = reply["structuredContent"]
+                assert reply["isError"] is True and json.loads(reply["content"][0]["text"]) == payload
+                assert_single_match(schemas[name], payload)
+                return payload
+
+            for name, arguments in (
+                ("symbol_lookup", {"symbol": "missing", "repository": str(outside)}),
+                ("reindex", {"repository": str(outside)}),
+                ("summarize_sample", {"paths": [str(outside)]}),
+            ):
+                assert (await refusal(name, arguments))["code"] == "path_outside_allowed_roots"
+            for name, scope in (("reindex", "path"), ("summarize_sample", "paths")):
+                foreign = str(other / "placeholder.py")
+                explicit = [foreign] if scope == "paths" else foreign
+                result = await refusal(name, {"repository": str(repo), scope: explicit})
+                assert result["code"] == "conflicting_path_and_repository"
+            assert (await refusal("reindex", {
+                "repository": str(repo), "path": str(not_present),
+            }))["error"] == "Path not found"
+            invalid = await refusal("symbol_lookup", {"symbol": "missing", "repository": "unknown-scope"})
+            assert invalid["code"] == "index_unavailable"
+            assert invalid["safe_fallback"] == "native_search"
+
+            monkeypatch.setattr(stdio_runner, "_repo_resolver", None)
+            monkeypatch.setattr(stdio_runner, "sqlite_store", None)
+            for name in ("write_summaries", "summarize_sample"):
+                assert (await refusal(name, {}))["error"] == "sqlite_store not initialized"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("era", ["2025-11-25", "2026-07-28"])
 async def test_reindex_serializes_file_failure_safely(tmp_path, monkeypatch, era):
     repo, _ = build_temp_repo(tmp_path, "file-failure")
     source = repo / "placeholder.py"
@@ -228,6 +297,164 @@ async def test_reindex_serializes_file_failure_safely(tmp_path, monkeypatch, era
             assert_single_match(schema, payload)
             assert payload["code"] == "reindex_failed" and payload["mutation_performed"] is False
             assert "private-index-provider-error" not in json.dumps(reply)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("variant", ["file", "unchanged", "cancelled_file", "cancelled_directory"])
+async def test_known_reindex_task_payload_shapes(tmp_path, monkeypatch, variant):
+    repo, repo_id = build_temp_repo(tmp_path, "reindex-task-shape")
+    source = repo / "placeholder.py"
+    registry = MCPTaskRegistry()
+    state = await registry.create_task(TaskMetadata())
+    task = _FakeTask(state.task_id)
+    cancelled = variant.startswith("cancelled_")
+    target = repo if variant == "cancelled_directory" else source
+    entered = []
+    with boot_test_server(tmp_path, [repo]) as backend:
+        resolver = backend.repo_resolver
+        context = resolver.resolve_ready(repo)
+        initial = backend.registry.get(repo_id)
+
+        def index_file(current, path):
+            entered.append("file")
+            if cancelled:
+                task.request_cancellation()
+            status = IndexResultStatus.INDEXED if variant == "file" else IndexResultStatus.SKIPPED_UNCHANGED
+            return IndexResult(status, path, None, None)
+
+        def index_directory(current, path, *, recursive, progress_callback, cancel_check):
+            entered.append("directory")
+            assert current.staging and recursive and progress_callback and not cancel_check()
+            task.request_cancellation()
+            return {"cancelled": True}
+
+        monkeypatch.setattr(backend.dispatcher, "index_file", index_file)
+        monkeypatch.setattr(backend.dispatcher, "index_directory", index_directory)
+        result = await run_reindex_task(
+            task=task, registry=registry, dispatcher=backend.dispatcher, ctx=context,
+            active_store=context.sqlite_store, target_path=target, requested_path=str(target),
+            repo_resolver=resolver,
+        )
+        payload = result.structured_content
+        assert result.is_error is False
+        assert json.loads(result.content[0].text) == payload
+        assert entered == (["directory"] if target == repo else ["file"])
+        assert payload["mode"] == ("merge" if target == repo else "file")
+        assert payload["cancelled"] is cancelled
+        if cancelled:
+            assert payload["lexical_rows"] is None and payload["durable_files"] is None
+            assert payload["merge_note"] == "Reindex cancelled without publishing a generation."
+            assert payload["mutation_performed"] is False
+            assert backend.registry.get(repo_id).index_generation == initial.index_generation
+        else:
+            assert payload["error"] is None
+            assert payload["indexed_files"] == (1 if variant == "file" else 0)
+        for era in ("2025-11-25", "2026-07-28"):
+            discovery = era == "2026-07-28"
+            metadata = {"_meta": MODERN_META} if discovery else {}
+            async with _connected(None if discovery else era, raw_stdio=True) as (wire, init):
+                if discovery:
+                    assert era in (await wire.result("server/discover", metadata))["supportedVersions"]
+                else:
+                    assert init["protocolVersion"] == era
+                listed = (await wire.result("tools/list", metadata))["tools"]
+                schema = next(tool["outputSchema"] for tool in listed if tool["name"] == "reindex")
+                assert_single_match(schema, payload)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("era", ["2025-11-25", "2026-07-28"])
+@pytest.mark.parametrize("name", ["write_summaries", "summarize_sample"])
+@pytest.mark.parametrize("how", ["busy_lock", "rebuild_lock"])
+@pytest.mark.parametrize("committed", [0, 1])
+async def test_summary_refusal_counts_request_commits(tmp_path, monkeypatch, era, name, how, committed):
+    """Take the real writer fence during the selected provider call."""
+    paths = ["alpha.py", "beta.py"][:committed + 1]
+    repo, repo_id = build_temp_repo(
+        tmp_path, "writer-refusal", seed_files={path: "def fixture_value():\n    return 1\n" for path in paths}
+    )
+    discovery = era == "2026-07-28"
+    metadata = {"_meta": MODERN_META} if discovery else {}
+    monkeypatch.delenv("MCP_CLIENT_SECRET", raising=False)
+    monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "standalone_local")
+    for key in ("CEREBRAS_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(stdio_runner, "_gate", None)
+    monkeypatch.setattr(stdio_runner, "_lazy_summarizer", SimpleNamespace(
+        can_summarize=lambda: True, _get_model_name=lambda: "fixture",
+        update_session=lambda session: None,
+    ))
+    with boot_test_server(tmp_path, [repo]) as backend:
+        monkeypatch.setattr(stdio_runner, "dispatcher", backend.dispatcher)
+        monkeypatch.setattr(stdio_runner, "_repo_resolver", backend.repo_resolver)
+        published = Path(backend.registry.get(repo_id).index_path)
+        for path in paths:
+            _seed_chunk(published, filename=path, chunk_id=path)
+        competitor = _RebuildStarter(backend, repo_id, repo, how)
+        offered = []
+
+        async def provider(self, *args, **kwargs):
+            chunks = next(
+                value for value in (*args, *kwargs.values())
+                if isinstance(value, list) and value and isinstance(value[0], dict)
+            )
+            [chunk] = chunks
+            offered.append(chunk["chunk_id"])
+            if len(offered) == committed + 1:
+                competitor.start()
+            return [SimpleNamespace(chunk_id=chunk["chunk_id"], summary="Request fixture summary.")]
+
+        monkeypatch.setattr(FileBatchSummarizer, "_call_batch_api", provider)
+        monkeypatch.setattr(FileBatchSummarizer, "_call_profile_batch_api", provider)
+        monkeypatch.setattr(FileBatchSummarizer, "_get_model_name", lambda self, **kwargs: "fixture")
+        monkeypatch.setattr(ComprehensiveChunkWriter, "can_summarize", lambda self: True)
+
+        def stored_keys():
+            with closing(sqlite3.connect(published.as_uri() + "?mode=ro", uri=True)) as reader:
+                return reader.execute("SELECT chunk_hash, summary_text FROM chunk_summaries").fetchall()
+
+        assert stored_keys() == []
+        try:
+            async with _connected(None if discovery else era, raw_stdio=True) as (wire, init):
+                if discovery:
+                    assert era in (await wire.result("server/discover", metadata))["supportedVersions"]
+                else:
+                    assert init["protocolVersion"] == era
+                listed = (await wire.result("tools/list", metadata))["tools"]
+                schema = next(tool["outputSchema"] for tool in listed if tool["name"] == name)
+                arguments = {"repository": str(repo)}
+                if name == "summarize_sample":
+                    arguments.update(paths=[str(repo / path) for path in paths], persist=True)
+                frame = await wire.request(
+                    "tools/call", {**metadata, "name": name, "arguments": arguments}
+                )
+                request_id = wire.responses[-1][1]
+                reply = frame["result"]
+        finally:
+            competitor.stop()
+        payload = reply["structuredContent"]
+        assert_single_match(schema, payload)
+        assert reply["isError"] is True and json.loads(reply["content"][0]["text"]) == payload
+        assert payload["code"] == ("writer_busy" if how == "busy_lock" else "rebuild_in_progress")
+        assert payload["retryable"] is True and payload["mutation_performed"] is bool(committed)
+        assert payload["summaries_committed"] == committed
+        assert sorted(offered) == paths
+        assert stored_keys() == [(key, "Request fixture summary.") for key in offered[:committed]]
+        if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
+            witness = {
+                "schema": "mcp_protocol_tools_writer_refusal.v1",
+                "fixture": "sqlite_with_competing_writer",
+                "evidence_kind": "injected_handler",
+                "protocol": era,
+                "tool": name,
+                "committed": committed,
+                "provider_calls": len(offered),
+                "output_schema": schema,
+                **tool_frame("source", request_id, frame, schema),
+            }
+            witness["projection_sha256"] = projection_digest(witness)
+            root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
+            publish(root / f"tools-writer-refusal-{era}-{name}-{how}-{committed}.json", witness)
 
 
 @pytest.mark.asyncio
