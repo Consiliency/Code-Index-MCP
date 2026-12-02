@@ -122,8 +122,8 @@ uv run pytest \
 <!-- V14 MEASURE START -->
 ## V14 MEASURE cancellation and client evidence
 
-- July storage receipt SHA-256 `7d19eab0a9ec8dbb1b0bc061ba4dc987c8985e8ac2b29a52ad49d99d48c48854`
-- Named-client receipt SHA-256 `d76359bc869229397a9194ea6644c54dbfd76d6ac39c6647caa90448aa6a51a5`
+- July storage receipt SHA-256 `ee81367460ac56ca36e420a7cf9cbfb34cc7e429ad130d1d73849666e97af311`
+- Named-client receipt SHA-256 `fc1979ceb172e67ee9c2061d7f2101fbf836f229772c9da9bec3eb050b9d9eac`
 
 | Operation | Cancel barrier | Observed storage effect |
 | --- | --- | --- |
@@ -140,6 +140,6 @@ The retained entrypoint negotiated July, handled an ordinary status call and ret
 The cancelled requests produced zero related notifications or responses through transport EOF. Each unrelated request received exactly one response, including the successful calls after writer settlement. Synchronous token suppression remains unexercised because these writers emitted no progress notifications.
 
 Client pair: Claude Code (version unavailable) and the whole-repository reindex of Consiliency/Code-Index-MCP. Disposition: **open**.
-The offline verifier did not establish an installed client version. Native July negotiation, token, timeout, status and full-operation duration remain unobserved. Observed client and indexer spend was $0.
+The offline collection skipped the client version probe. Native invocation authority is absent. Native July negotiation, token, timeout, status and full-operation duration remain unobserved. Observed client and indexer spend was $0.
 Owner: MEASURE implementation lead. Next condition: complete a fixture-only July status call with independent native status and deadline observations before full reindex.
 <!-- V14 MEASURE END -->
