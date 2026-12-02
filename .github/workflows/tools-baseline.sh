@@ -131,7 +131,7 @@ unset MCP_PROTOCOL_RUN_MANIFEST
 mkdir -m 700 "$MCP_PROTOCOL_EVIDENCE_ROOT"
 stage=pmcp_before
 cd "$GITHUB_WORKSPACE"
-timeout --signal=TERM --kill-after=30s 8m "$MCP_PROTOCOL_VERIFIER_PYTHON" -m pytest -o addopts= -o log_cli=false --no-cov --tb=no --show-capture=no -p no:xdist -p no:cacheprovider -q tests/smoke/test_mcp_pmcp_consumer.py > "$private/pmcp.log" 2>&1
+timeout --signal=TERM --kill-after=30s 8m "$MCP_PROTOCOL_VERIFIER_PYTHON" -m pytest -o addopts= -o log_cli=false --no-cov --tb=no --show-capture=no -p no:xdist -p no:cacheprovider -q tests/smoke/test_mcp_pmcp_consumer.py::test_pmcp_checkpoint > "$private/pmcp.log" 2>&1
 stage=pmcp_receipt
 "$MCP_PROTOCOL_VERIFIER_PYTHON" - <<'PY'
 import importlib.util
@@ -158,3 +158,10 @@ PY
 cp "$MCP_PROTOCOL_EVIDENCE_ROOT/pmcp-before.json" "$RUNNER_TEMP/tools-export/"
 (cd "$RUNNER_TEMP/tools-export" && sha256sum -- *.whl *.json pmcp-dependencies.txt > SHA256SUMS)
 printf '%s\n' 'TOOLS PMCP before observed'
+
+stage=pmcp_tasks_before
+export MCP_TOOLS_TASK_CHECKPOINT=1
+timeout --signal=TERM --kill-after=30s 8m "$MCP_PROTOCOL_VERIFIER_PYTHON" -m pytest -o addopts= -o log_cli=false --no-cov --tb=no --show-capture=no -p no:xdist -p no:cacheprovider -q tests/smoke/test_mcp_pmcp_consumer.py::test_pmcp_task_lifecycle_checkpoint > "$private/pmcp-tasks.log" 2>&1
+cp "$MCP_PROTOCOL_EVIDENCE_ROOT/pmcp-tasks-before.json" "$RUNNER_TEMP/tools-export/"
+(cd "$RUNNER_TEMP/tools-export" && sha256sum -- *.whl *.json pmcp-dependencies.txt > SHA256SUMS)
+printf '%s\n' 'TOOLS PMCP task baseline observed'
