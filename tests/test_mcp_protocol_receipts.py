@@ -47,6 +47,52 @@ def test_tools_reporter_retains_only_failed_node_digest_and_phase(tmp_path, monk
     }
 
 
+def test_tools_supplement_accepts_an_independently_measured_gateway(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    root.chmod(0o700)
+    launcher = root / "pmcp"
+    launcher.write_text("independent launcher")
+    launcher.chmod(0o700)
+    wheel = root / "pmcp.whl"
+    wheel.write_bytes(b"gateway wheel fixture")
+    wheel.chmod(0o600)
+    expected = {
+        "gateway_wheel_sha256": receipts.digest(wheel),
+        "gateway_entrypoint_sha256": "a" * 64,
+        "gateway_dependencies_sha256": "b" * 64,
+        "wheel_sha256": "c" * 64,
+    }
+    manifest = root / "manifest.json"
+    comparison = {"candidate_wheel_sha256": expected["wheel_sha256"]}
+    receipts.publish(root / "pmcp-supplement-comparison.json", comparison)
+    monkeypatch.setattr(receipts, "admit_tools_run", lambda *args: ({}, {}, expected))
+    monkeypatch.setattr(receipts, "tools_verifier_binding", lambda: {"revision": "fixture"})
+    monkeypatch.setattr(receipts, "pmcp_dependency_digest", lambda *args: expected["gateway_dependencies_sha256"])
+    observed = []
+
+    def compare(before, after, admitted, *, collector_revision):
+        assert before.parent == after.parent == root and collector_revision == "fixture"
+        observed.append(admitted)
+        return comparison
+
+    monkeypatch.setattr(receipts, "verify_pmcp_supplement_pair", compare)
+    assert receipts.verify_tools_run_supplement(manifest, root) == comparison
+    assert observed.pop() == expected
+    assert receipts.verify_tools_run_supplement(
+        manifest, root, gateway_executable=launcher, gateway_wheel=wheel
+    ) == comparison
+    assert observed.pop() == {**expected, "gateway_entrypoint_sha256": receipts.digest(launcher)}
+    with pytest.raises(receipts.ReceiptError, match="^tools_supplement_gateway_inputs$"):
+        receipts.verify_tools_run_supplement(manifest, root, gateway_executable=launcher)
+    monkeypatch.setattr(receipts, "pmcp_dependency_digest", lambda *args: "d" * 64)
+    with pytest.raises(receipts.ReceiptError, match="^tools_supplement_gateway_dependencies$"):
+        receipts.verify_tools_run_supplement(manifest, root, gateway_executable=launcher, gateway_wheel=wheel)
+    wheel.write_bytes(b"different gateway wheel")
+    with pytest.raises(receipts.ReceiptError, match="^tools_supplement_gateway_wheel$"):
+        receipts.verify_tools_run_supplement(manifest, root, gateway_executable=launcher, gateway_wheel=wheel)
+    assert not observed
+
+
 def test_tools_catalog_rejects_blanket_schema_at_the_observation_predicate():
     from mcp_server.cli.stdio_runner import _build_tool_list
 

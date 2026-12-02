@@ -3790,9 +3790,25 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
     }
 
 
-def verify_tools_run_supplement(manifest_path: Path, root: Path) -> dict:
+def verify_tools_run_supplement(
+    manifest_path: Path, root: Path, *,
+    gateway_executable: Path | None = None, gateway_wheel: Path | None = None,
+) -> dict:
     """Bind the supplemental comparison to the selected run's admitted runtime."""
     _, _, expected = admit_tools_run(manifest_path, root)
+    require((gateway_executable is None) == (gateway_wheel is None), "tools_supplement_gateway_inputs")
+    if gateway_executable is not None and gateway_wheel is not None:
+        require(
+            gateway_executable.is_absolute() and gateway_executable.resolve() == gateway_executable
+            and gateway_executable.is_file() and os.access(gateway_executable, os.X_OK),
+            "tools_supplement_gateway_executable",
+        )
+        require(digest(private(gateway_wheel)) == expected["gateway_wheel_sha256"],
+                "tools_supplement_gateway_wheel")
+        dependencies = pmcp_dependency_digest(gateway_executable, gateway_wheel)
+        require(dependencies == expected["gateway_dependencies_sha256"],
+                "tools_supplement_gateway_dependencies")
+        expected = {**expected, "gateway_entrypoint_sha256": digest(gateway_executable)}
     comparison = verify_pmcp_supplement_pair(
         root / "pmcp-supplement-before.json",
         root / "pmcp-supplement-after-tools.json",
@@ -3829,6 +3845,8 @@ def main() -> int:
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--scratch", type=Path)
     parser.add_argument("--checkpoint", choices=("before", "after-tools"))
+    parser.add_argument("--supplement-gateway-executable", type=Path)
+    parser.add_argument("--supplement-gateway-wheel", type=Path)
     args = parser.parse_args()
     try:
         require((args.observation is not None) == (args.command == "require-observation"),
@@ -3837,6 +3855,9 @@ def main() -> int:
             require(args.command in {"preflight", "verify", "audit", "clean-pytest"}, "phase_command")
         if args.phase == "MEASURE":
             require(args.command not in {"pmcp", "project", "verify-supplement"}, "phase_command")
+        if args.phase != "TOOLS" or args.command != "verify-supplement":
+            require(args.supplement_gateway_executable is None and args.supplement_gateway_wheel is None,
+                    "tools_supplement_gateway_inputs")
         if args.command == "pmcp":
             require(args.phase == "TOOLS" and args.checkpoint is not None, "pmcp_phase")
             private(args.root, directory=True)
@@ -3866,7 +3887,11 @@ def main() -> int:
                 observed = verify_tools_run(args.manifest, args.root)
                 require(load(args.root / "tool-outcomes.json") == observed, "tools_outcome_projection")
             elif args.command == "verify-supplement":
-                verify_tools_run_supplement(args.manifest, args.root)
+                verify_tools_run_supplement(
+                    args.manifest, args.root,
+                    gateway_executable=args.supplement_gateway_executable,
+                    gateway_wheel=args.supplement_gateway_wheel,
+                )
             else:
                 raise ReceiptError("unsupported_tools_command")
         elif args.command == "clean-pytest":

@@ -68,7 +68,14 @@ if [[ $1 == TOOLS ]]; then
     if [[ ${2:-} == --selected ]]; then
         exit 0
     fi
-    "${receipt[@]}" verify-supplement --phase TOOLS --manifest "$tools_manifest" --root "$tools_root"
+    supplement_args=()
+    if [[ -n ${MCP_TOOLS_SUPPLEMENT_GATEWAY_EXECUTABLE:-} || -n ${MCP_TOOLS_SUPPLEMENT_GATEWAY_WHEEL:-} ]]; then
+        supplement_args=(
+            --supplement-gateway-executable "${MCP_TOOLS_SUPPLEMENT_GATEWAY_EXECUTABLE:?}"
+            --supplement-gateway-wheel "${MCP_TOOLS_SUPPLEMENT_GATEWAY_WHEEL:?}"
+        )
+    fi
+    "${receipt[@]}" verify-supplement --phase TOOLS --manifest "$tools_manifest" --root "$tools_root" +        "${supplement_args[@]}"
     printf '%s\n' 'TOOLS full qualification requires the remaining planned outcome witnesses' >&2
     exit 1
 fi
