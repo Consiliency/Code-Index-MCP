@@ -15,11 +15,15 @@ from types import SimpleNamespace
 import pytest
 from jsonschema import Draft202012Validator
 from mcp.shared.exceptions import MCPError
+from mcp.types import TaskMetadata
 
 from mcp_server.cli import stdio_runner
+from mcp_server.cli.task_write_summaries import run_write_summaries_task
 from mcp_server.config.settings import Settings
+from mcp_server.setup.semantic_preflight import SemanticWriteBlocker
 from mcp_server.indexing.summarization import ChunkWriter, FileBatchSummarizer, LazyChunkWriter
 from mcp_server.plugins.plugin_factory import PluginFactory
+from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
 from mcp_server.storage.sqlite_store import SQLiteStore
 from scripts.installed_runtime_smoke import SOURCE, TOKEN, environment, prepare
 from scripts.protocol_receipts import (
@@ -31,8 +35,10 @@ from scripts.protocol_receipts import (
     verify_tools_output_schema,
 )
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
+from tests.mcp_tool_effect_evidence import frame_link, open_effect_wire, project_payload, tool_frame
 from tests.smoke.test_mcp_pmcp_consumer import open_wire
 from tests.test_mcp2_stdio_wire import MODERN_META, _connected
+from tests.test_mcptasks_write_summaries import _FakeTask
 
 CATALOG = (
     "symbol_lookup",
@@ -54,6 +60,87 @@ def assert_ready_misses(symbol: dict, search: dict, query: str) -> None:
     assert symbol["result"] == "not_found" and symbol["symbol"] == query
     assert symbol["readiness"]["state"] == "ready"
     assert search["results"] == [] and search["query"] == query
+
+
+@pytest.mark.asyncio
+async def test_scoped_reindex_serializes_a_structured_semantic_blocker(tmp_path, monkeypatch):
+    """Run the non-staged dispatcher producer behind a conditional resolver."""
+    from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
+
+    monkeypatch.delenv("MCP_CLIENT_SECRET", raising=False)
+    monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(tmp_path))
+    monkeypatch.setattr(stdio_runner, "_gate", None)
+    repo, _ = build_temp_repo(
+        tmp_path, "fixture", seed_files={"sample.py": "def fixture_value(): return 42\n"}
+    )
+    blocker = SemanticWriteBlocker(
+        code="qdrant_unreachable",
+        message="Qdrant is unavailable",
+        failing_checks=[{"name": "qdrant"}],
+        remediation=["Restore Qdrant connectivity."],
+    )
+    preflight_calls = []
+
+    def report(**kwargs):
+        preflight_calls.append(True)
+        return SimpleNamespace(to_dict=lambda: {
+            "can_write_semantic_vectors": False,
+            "blocker": blocker.to_dict(),
+        })
+
+    with boot_test_server(tmp_path, [repo]) as backend:
+        resolver = backend.repo_resolver
+        context = resolver.resolve_ready(repo)
+        monkeypatch.setattr(stdio_runner, "dispatcher", backend.dispatcher)
+        monkeypatch.setattr(stdio_runner, "_git_index_manager", None)
+        monkeypatch.setattr(stdio_runner, "_repo_resolver", SimpleNamespace(
+            classify=resolver.classify,
+            resolve=lambda _: context,
+        ))
+        monkeypatch.setattr(EnhancedDispatcher, "_get_semantic_indexer", lambda *_: object())
+        monkeypatch.setattr(EnhancedDispatcher, "_count_missing_summaries_for_paths", lambda *_: 0)
+        monkeypatch.setattr("mcp_server.setup.semantic_preflight.run_semantic_preflight", report)
+        async with _connected(raw_stdio=True) as (wire, _):
+            listed = (await wire.result("tools/list"))["tools"]
+            schema = next(tool["outputSchema"] for tool in listed if tool["name"] == "reindex")
+            frame = await wire.request("tools/call", {
+                "name": "reindex", "arguments": {"path": str(repo)},
+            })
+            reply = frame["result"]
+        body = reply["structuredContent"]
+        assert reply["isError"] is False and json.loads(reply["content"][0]["text"]) == body
+        assert preflight_calls == [True]
+        assert body["semantic_stage"] == "blocked_preflight"
+        assert body["semantic_blocked"] == 1 and body["semantic_blocker"] == blocker.to_dict()
+        assert_single_match(schema, body)
+        for invalid in (blocker.code, {"message": blocker.message}, {
+            **blocker.to_dict(), "can_write_semantic_vectors": True,
+        }):
+            assert not Draft202012Validator(schema).is_valid({**body, "semantic_blocker": invalid})
+        if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
+            outcome = {
+                "schema": "mcp_protocol_tools_injected_blocker.v1",
+                "case_id": "tools.reindex.sync.scoped_semantic_blocker",
+                "protocol": "2025-11-25",
+                "evidence_kind": "injected_handler",
+                "fixture": "nonstaged_resolver_with_semantic_preflight",
+                "injections": ["nonstaged_resolver", "semantic_preflight"],
+                "preflight_calls": len(preflight_calls),
+                "semantic_stage": body["semantic_stage"],
+                "semantic_blocked": body["semantic_blocked"],
+                "blocker_code": body["semantic_blocker"]["code"],
+                "is_error": reply["isError"],
+                "request_id": wire.responses[-1][1],
+                "response_id": frame["id"],
+                "frame_sha256": projection_digest(frame),
+                "payload": project_payload(schema, body),
+                "output_schema": schema,
+            }
+            outcome["projection_sha256"] = projection_digest(outcome)
+            publish(
+                Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"]) / "tools-injected-reindex-blocker.json",
+                outcome,
+            )
 
 
 @pytest.mark.asyncio
@@ -130,18 +217,27 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
         else:
             assert await wire.initialize(era) == era
 
-    async def call(wire, name, arguments, *, expected_error=False):
+    cases = {}
+    sessions = {}
+
+    async def call(wire, name, arguments, *, expected_error=False, outcome):
         reply = await wire.call("tools/call", {**metadata, "name": name, "arguments": arguments})
         assert "error" not in reply
         result = reply["result"]
         assert result["isError"] is expected_error
+        cases[f"tools.{name}.sync.{outcome}"] = tool_frame(
+            session, wire.sequence, reply, wire.session["catalog"][name],
+        )
         return json.loads(result["content"][0]["text"]), result["structuredContent"]
 
     repo = tmp_path / "fixture"
     source = repo / "smoke.py"
-    async with open_wire([entrypoint, "stdio"], tmp_path, env, install=install) as cold:
+    session = "cold"
+    async with open_effect_wire(install, tmp_path, env) as cold:
         await negotiate(cold)
-        before, _ = await call(cold, "get_status", {})
+        await cold.list_schemas(metadata)
+        sessions[session] = cold.session
+        before, _ = await call(cold, "get_status", {}, outcome="cold")
         assert [item["readiness"] for item in before["repositories"]] == ["missing_index"]
 
     subprocess.run(
@@ -152,9 +248,11 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
 
     secret = "tools-installed-fixture-secret"
     ready_env = {**env, "MCP_CLIENT_SECRET": secret}
-    async with open_wire([entrypoint, "stdio"], tmp_path, ready_env, install=install) as wire:
+    session = "ready"
+    async with open_effect_wire(install, tmp_path, ready_env) as wire:
         await negotiate(wire)
-        listed = (await wire.call("tools/list", metadata))["result"]["tools"]
+        listed = await wire.list_schemas(metadata)
+        sessions[session] = wire.session
         assert tuple(tool["name"] for tool in listed) == CATALOG
         schemas = {tool["name"]: tool["outputSchema"] for tool in listed}
         for schema in schemas.values():
@@ -162,7 +260,13 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
         unknown = {**metadata, "name": "tools_installed_missing_name", "arguments": {}}
         denial = await wire.call("tools/call", unknown)
         assert denial["result"]["structuredContent"]["code"] == "handshake_required"
-        authorized, _ = await call(wire, "handshake", {"secret": secret})
+        assert denial["result"]["isError"] is True
+        cases["tools.unknown_name.sync.handshake_required"] = {
+            **frame_link(session, wire.sequence, denial),
+            "is_error": denial["result"]["isError"],
+            "code": denial["result"]["structuredContent"]["code"],
+        }
+        authorized, _ = await call(wire, "handshake", {"secret": secret}, outcome="authorized")
         assert authorized == {"authenticated": True}
         unknown_reply = await wire.call("tools/call", unknown)
         assert "result" not in unknown_reply
@@ -171,8 +275,14 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
             "message": "Unknown tool",
             "data": {"available_tools": list(CATALOG)},
         }
+        cases["tools.unknown_name.sync.unknown"] = {
+            **frame_link(session, wire.sequence, unknown_reply), "rpc_error_code": -32602,
+        }
         wrong_method = await wire.call("tools/missing_method", metadata)
         assert wrong_method["error"]["code"] == -32601
+        cases["tools.unknown_method.sync.unknown"] = {
+            **frame_link(session, wire.sequence, wrong_method), "rpc_error_code": -32601,
+        }
         assert secret not in json.dumps([denial, authorized, unknown_reply, wrong_method])
         calls = {
             "get_status": {},
@@ -182,7 +292,7 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
         }
         tool_flags = {}
         for name, arguments in calls.items():
-            body, structured = await call(wire, name, arguments)
+            body, structured = await call(wire, name, arguments, outcome="ready")
             if name == "search_code":
                 assert [(Path(row["file"]).name, row["line"]) for row in body] == [("smoke.py", 1)]
                 assert structured == {"results": body}
@@ -198,26 +308,29 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
             ("write_summaries", {"repository": str(repo)}),
             ("handshake", {"secret": "tools-fixture-no-config"}),
         ):
-            body, structured = await call(wire, name, arguments, expected_error=True)
+            body, structured = await call(
+                wire, name, arguments, expected_error=True, outcome="refused"
+            )
             assert body == structured
             assert_single_match(schemas[name], structured)
             tool_flags[name] = True
         for persisted in (False, True):
-            sample = await wire.call("tools/call", {
-                **metadata, "name": "summarize_sample",
-                "arguments": {"paths": [str(source)], "persist": persisted},
-            })
-            sample = sample["result"]
-            assert sample["isError"] is True
-            assert_single_match(schemas["summarize_sample"], sample["structuredContent"])
-        tool_flags["summarize_sample"] = sample["isError"]
+            _, sample = await call(
+                wire, "summarize_sample", {"paths": [str(source)], "persist": persisted},
+                expected_error=True, outcome="write_refused" if persisted else "read_refused",
+            )
+            assert_single_match(schemas["summarize_sample"], sample)
+        tool_flags["summarize_sample"] = True
 
-        def published_database():
+        def published_record():
             # Read via a new connection. Drop obsolete generation copies from
             # the candidates by asking which generation the registry publishes.
             registry = json.loads((tmp_path / "registry.json").read_text())
             [record] = registry.values()
-            return Path(record["index_path"])
+            return record
+
+        def published_database():
+            return Path(published_record()["index_path"])
 
         def symbol_names():
             database = published_database()
@@ -225,10 +338,11 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
                 return {row[0] for row in reader.execute("SELECT name FROM symbols")}
 
         assert TOKEN in symbol_names()
-        indexed_file, structured = await call(wire, "reindex", {"path": str(source)})
+        indexed_file, structured = await call(wire, "reindex", {"path": str(source)}, outcome="file")
         assert indexed_file["mode"] == "file"
         assert_single_match(schemas["reindex"], structured)
         old_database = published_database()
+        old_generation = published_record()["index_generation"]
         with closing(sqlite3.connect(old_database)) as seed:
             (file_id, obsolete_chunk) = seed.execute(
                 "SELECT file_id, chunk_id FROM code_chunks ORDER BY chunk_index LIMIT 1"
@@ -259,8 +373,11 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
                     ).fetchone(),
                 )
 
-        assert derived_rows(old_database) == (("old-fingerprint",), (42,))
         replacement = "tools_receipt_replaced"
+        before_symbols = symbol_names()
+        before_derived = derived_rows(old_database)
+        assert before_derived == (("old-fingerprint",), (42,))
+        assert TOKEN in before_symbols and replacement not in before_symbols
         source.write_text(SOURCE.replace(TOKEN, replacement))
         subprocess.run(
             ["git", "-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid",
@@ -268,17 +385,39 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
             cwd=repo, env=env, check=True, timeout=15,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-        updated, structured = await call(wire, "reindex", {"repository": str(repo)})
+        updated, structured = await call(wire, "reindex", {"repository": str(repo)}, outcome="staged_full")
         assert updated["mode"] == "staged_full" and updated["mutation_performed"]
         assert_single_match(schemas["reindex"], structured)
         published = symbol_names()
         assert replacement in published and TOKEN not in published
         new_database = published_database()
+        new_generation = published_record()["index_generation"]
+        after_derived = derived_rows(new_database)
         assert new_database != old_database
-        assert derived_rows(new_database) == (None, None)
+        assert new_generation != old_generation and after_derived == (None, None)
+        cases["tools.reindex.sync.staged_full"].update({
+            "generation_replaced": True,
+            "generation_before_sha256": projection_digest(old_generation),
+            "generation_after_sha256": projection_digest(new_generation),
+            "storage_before": {
+                "old_symbol_present": TOKEN in before_symbols,
+                "replacement_symbol_present": replacement in before_symbols,
+                "obsolete_summary_present": before_derived[0] == ("old-fingerprint",),
+                "semantic_mapping_present": before_derived[1] == (42,),
+            },
+            "storage_after": {
+                "old_symbol_present": TOKEN in published,
+                "replacement_symbol_present": replacement in published,
+                "obsolete_summary_present": after_derived[0] == ("old-fingerprint",),
+                "semantic_mapping_present": after_derived[1] == (42,),
+            },
+            "old_symbol_removed": TOKEN not in published,
+            "new_symbol_present": replacement in published,
+            "derived_rows_removed": True,
+        })
         tool_flags["reindex"] = False
     outcome = {
-        "schema": "mcp_protocol_tools_installed.v1",
+        "schema": "mcp_protocol_tools_installed.v2",
         "source_revision": install["source_revision"],
         "wheel_sha256": install["wheel_sha256"],
         "protocol": era,
@@ -291,6 +430,8 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
         "old_symbol_removed": TOKEN not in published,
         "new_symbol_present": replacement in published,
         "derived_rows_removed": True,
+        "sessions": sessions,
+        "cases": cases,
     }
     outcome["projection_sha256"] = projection_digest(outcome)
     evidence_root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
@@ -806,7 +947,15 @@ async def test_injected_summary_overwrite_witness(
         try:
             async with _connected(raw_stdio=True) as (wire, _):
                 listed = (await wire.result("tools/list"))["tools"]
-                result = await wire.result("tools/call", {"name": name, "arguments": arguments})
+                reply = await wire.request("tools/call", {"name": name, "arguments": arguments})
+                request_id = wire.responses[-1][1]
+                result = reply["result"]
+                if name == "write_summaries":
+                    unchanged = snapshot()
+                    empty = await wire.result("tools/call", {"name": name, "arguments": arguments})
+                    empty_body = empty["structuredContent"]
+                    assert empty["isError"] is False and empty_body["chunks_summarized"] == 0
+                    assert empty_body["persisted"] is True and snapshot() == unchanged
                 if writer is not None:
                     assert enqueued == [chunk_id]
                     await asyncio.wait_for(writer.queue.join(), 5)
@@ -827,6 +976,23 @@ async def test_injected_summary_overwrite_witness(
         tool = next(item for item in listed if item["name"] == name)
         assert_single_match(tool["outputSchema"], body)
         if name == "write_summaries":
+            assert_single_match(tool["outputSchema"], empty_body)
+            registry = MCPTaskRegistry()
+            for cancelled in (False, True):
+                state = await registry.create_task(TaskMetadata())
+                task = _FakeTask(state.task_id)
+                if cancelled:
+                    task.request_cancellation()
+                task_output = await run_write_summaries_task(
+                    task=task, registry=registry, active_store=store, current_session=None,
+                    client_name=None, limit_arg=1, model_used="tools-fixture-model",
+                )
+                task_body = task_output.structured_content
+                assert task_output.is_error is False and task_body["chunks_summarized"] == 0
+                assert task_body["persisted"] is False and snapshot() == unchanged
+                assert task_body.get("cancelled", False) is cancelled
+                assert_single_match(tool["outputSchema"], task_body)
+            assert provider_calls == expected_calls
             malformed = ({}, {**body, "chunks_summarized": "one"})
             verify_tools_output_schema(tool["outputSchema"], body, malformed=malformed)
             modified = deepcopy(tool)
@@ -863,7 +1029,28 @@ async def test_injected_summary_overwrite_witness(
             "semantic_mapping_removed": mapping_before is not None and mapping_after is None,
             "persist_argument": persist,
             "is_error": result["isError"],
+            "request_id": request_id,
+            "response_id": reply["id"],
+            "frame_sha256": projection_digest(reply),
+            "payload": project_payload(tool["outputSchema"], body),
+            "output_schema": tool["outputSchema"],
+            "storage_before": {
+                "obsolete_summary": before[0] == "Synthetic obsolete summary.",
+                "updated_summary": before[0] == summary,
+                "old_fingerprint": before[1] == "old-fingerprint",
+                "mapping_present": mapping_before is not None,
+            },
+            "storage_after": {
+                "obsolete_summary": after[0] == "Synthetic obsolete summary.",
+                "updated_summary": after[0] == summary,
+                "old_fingerprint": after[1] == "old-fingerprint",
+                "mapping_present": mapping_after is not None,
+            },
         }
+        if name == "write_summaries":
+            outcome["zero_work_sync_persisted"] = empty_body["persisted"]
+            outcome["zero_work_task_persisted"] = task_body["persisted"]
+            outcome["cancelled_task_observed"] = task_body["cancelled"]
         outcome["projection_sha256"] = projection_digest(outcome)
         publish(
             Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"]) / f"tools-injected-{name}-{variant}.json",
