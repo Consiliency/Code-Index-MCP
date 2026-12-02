@@ -24,10 +24,20 @@ trap 'printf "TOOLS candidate %s failed (line %s)\n" "$stage" "$LINENO" >&3' ERR
     test "$(cat "$cg/cpu.max")" = '200000 100000'
     awk '/MemAvailable:/{exit !($2 >= 6291456)}' /proc/meminfo
     awk '/SwapTotal:/{total=$2}/SwapFree:/{free=$2}END{exit !(total==0 || free>=total/2)}' /proc/meminfo
+    capacity_deadline=$((SECONDS + 90))
+    until awk -v cores="$(nproc)" '{exit !($1 <= cores)}' /proc/loadavg; do
+        if (( SECONDS >= capacity_deadline )); then
+            printf 'TOOLS hosted runner exceeded its load threshold for 90 seconds\n' >&3
+            exit 1
+        fi
+        sleep 10
+    done
+    awk '/MemAvailable:/{exit !($2 >= 6291456)}' /proc/meminfo
+    awk '/SwapTotal:/{total=$2}/SwapFree:/{free=$2}END{exit !(total==0 || free>=total/2)}' /proc/meminfo
     awk -v cores="$(nproc)" '{exit !($1 <= cores)}' /proc/loadavg
 } > "$private/admission.log" 2>&1
 stage=checkout
-revision=3d786652cc4a5f5e3eb47328e61375fed474186c
+revision=51deb3edec57468c5dfca5bf0b7fdaf798e6c06f
 git -C "$GITHUB_WORKSPACE" worktree add --detach "$private/source" "$revision" > "$private/checkout.log" 2>&1
 verifier_revision=$revision
 git -C "$GITHUB_WORKSPACE" worktree add --detach "$private/verifier" "$verifier_revision" >> "$private/checkout.log" 2>&1
@@ -135,6 +145,10 @@ timeout --signal=TERM --kill-after=30s 15m bash scripts/check_mcp_protocol_phase
 status=$?
 set -e
 grep -E '^TOOLS (pytest failed|preflight passed|project passed|verify selected suite passed|receipt rejected \([a-z_]+\))$' "$private/tools.log" || true
+shopt -s nullglob
+for receipt in "$MCP_TOOLS_EVIDENCE_ROOT"/tools-writer-refusal-*.json; do
+    cp "$receipt" "$RUNNER_TEMP/tools-export/"
+done
 for receipt in pmcp-after-tools.json tools-pytest.json tool-outcomes.json tools-installed-{2024-11-05,2025-03-26,2025-11-25,2026-07-28}.json tools-effects-{2025-11-25,2026-07-28}.json tools-readiness-{2025-11-25,2026-07-28}.json tools-shared-dispatch-{2025-11-25,2026-07-28}.json tools-injected-{search_code-queued_unchanged,summarize_sample-batch_read_only,summarize_sample-fallback_overwrite,summarize_sample-overwrite,write_summaries-overwrite,reindex-blocker}.json; do
     if test -f "$MCP_TOOLS_EVIDENCE_ROOT/$receipt"; then
         cp "$MCP_TOOLS_EVIDENCE_ROOT/$receipt" "$RUNNER_TEMP/tools-export/"
