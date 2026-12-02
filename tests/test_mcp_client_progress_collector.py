@@ -295,6 +295,7 @@ def sample(arm: str, token: str | None = "int") -> dict:
         "work": {
             "ordinal": 1,
             "writer_success": True,
+            "cancelled": False,
             "stage_published": True,
             "stage_sha256": "a" * 64,
             "fresh_generation_sha256": "a" * 64,
@@ -346,6 +347,7 @@ def test_tokenless_completed_and_timeout_are_different() -> None:
     probe = sample("suppressed", None)
     for run in (base, probe):
         run["native"].update(outcome="timeout", elapsed_ms=1500, token_path="unavailable")
+        run["work"].update(writer_settled_ns=2_000_000_500, cancelled=True)
     assert collector.decision(base, probe) == ("decline", "tokenless_timeout_without_native_path")
 
 
@@ -380,7 +382,7 @@ def test_legacy_feasibility_stops_before_any_mutation(tmp_path, monkeypatch) -> 
 def test_collection_probes_over_deadline_completion(tmp_path, monkeypatch) -> None:
     calls = []
     baseline = sample("suppressed", None)
-    baseline["native"].update(effective_timeout_ms=1000, elapsed_ms=900)
+    baseline["native"].update(effective_timeout_ms=1000, elapsed_ms=1200)
     baseline["work"]["writer_settled_ns"] = 1_200_000_500
 
     def run_arm(_root, _manifest, _auth, label, arm):
@@ -463,9 +465,119 @@ def test_offline_collection_skips_version_probe(tmp_path, monkeypatch) -> None:
     assert collector.main() == 1
     assert receipts.read_client_original(tmp_path, manifest) == original and not probes
     (tmp_path / "client-progress.json").unlink()
+    assert collector.main() == 1 and not probes
+    (tmp_path / receipts.CLIENT_MODE).unlink()
     assert collector.main() == 0
     assert receipts.read_client_original(tmp_path, manifest)["reason"] == "client_version_unavailable"
     assert probes == ["attempt"]
+
+
+def test_collection_mode_across_processes(tmp_path) -> None:
+    receipts = collector.receipts
+    script = """
+import sys
+from scripts import collect_mcp_client_progress as collector
+manifest = {"measure": {
+    "client": "Claude Code", "reference": "fixture", "operation": "reindex",
+    "authority": {"client_usd": 0, "indexer_usd": 0, "native_invocation": False},
+}}
+collector.receipts.preflight = lambda *_: manifest
+collector.receipts.read_measure_storage = lambda *_: {"captured_ns": 1}
+collector.receipts.binding = lambda _: {}
+collector.authorization = lambda *_: {
+    "client": "offline-double", "version": "2.1.331",
+    "model_authority": "approved_subscription_fixture_only",
+}
+def client_version(*args):
+    if not args:
+        print("version-double-entered", flush=True)
+        sys.stdin.readline()
+    return "2.1.331"
+def native(*_):
+    print("native-double-entered", flush=True)
+    sys.stdin.readline()
+    raise AssertionError("interrupted native run unexpectedly continued")
+collector.client_version = client_version
+collector.collect_native = native
+sys.exit(collector.main())
+"""
+
+    async def launch(root: Path, mode: str) -> asyncio.subprocess.Process:
+        options = {
+            "native": ["--native-approval-sha256", receipts.digest(root / "native-authorization.json")],
+            "offline": ["--offline"],
+            "version": [],
+        }
+        return await asyncio.create_subprocess_exec(
+            sys.executable, "-c", script, "--stage", "measure", "--manifest",
+            str(root / "run.json"), "--root", str(root), *options[mode],
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+
+    def fixture(name: str) -> Path:
+        root = tmp_path / name
+        root.mkdir(mode=0o700)
+        receipts.publish(root / "july-storage.json", {"captured_ns": 1})
+        receipts.publish(root / "native-authorization.json", {})
+        return root
+
+    async def exercise() -> None:
+        children = []
+
+        async def start(root: Path, mode: str) -> asyncio.subprocess.Process:
+            child = await launch(root, mode)
+            children.append(child)
+            return child
+
+        try:
+            async with asyncio.timeout(25):
+                root = fixture("offline-first")
+                contenders = await asyncio.gather(start(root, "offline"), start(root, "offline"))
+                assert sorted(await asyncio.gather(*(p.wait() for p in contenders))) == [0, 1]
+                original = root / "client-progress.json"
+                before = original.read_bytes()
+                for mode in ("native", "version"):
+                    child = await start(root, mode)
+                    assert await child.wait() == 1 and not await child.stdout.read()
+                assert original.read_bytes() == before
+                assert not (root / "native-started.json").exists()
+
+                root = fixture("native-first")
+                native = await start(root, "native")
+                assert await native.stdout.readline() == b"native-double-entered\n"
+                marker = root / "native-started.json"
+                before = marker.read_bytes()
+                child = await start(root, "offline")
+                assert await child.wait() == 1
+                native.kill()
+                await native.wait()
+                for mode in ("offline", "native", "version"):
+                    child = await start(root, mode)
+                    assert await child.wait() == 1 and not await child.stdout.read()
+                assert marker.read_bytes() == before and not (root / "client-progress.json").exists()
+                # Older interrupted collections have only the native-start record.
+                (root / receipts.CLIENT_MODE).unlink()
+                child = await start(root, "offline")
+                assert await child.wait() == 1 and not await child.stdout.read()
+                assert marker.read_bytes() == before and not (root / receipts.CLIENT_MODE).exists()
+
+                root = fixture("version-first")
+                version = await start(root, "version")
+                assert await version.stdout.readline() == b"version-double-entered\n"
+                for mode in ("offline", "native"):
+                    child = await start(root, mode)
+                    assert await child.wait() == 1 and not await child.stdout.read()
+                version.stdin.close()
+                assert await version.wait() == 0
+                assert receipts.load(root / "client-progress.json")["version"] == "2.1.331"
+        finally:
+            for p in children:
+                if p.returncode is None:
+                    p.kill()
+                    await p.wait()
+
+    asyncio.run(exercise())
 
 
 def test_native_observer_rejects_raw_output(tmp_path) -> None:
@@ -631,21 +743,21 @@ def test_installed_adapter_mechanics(tmp_path, request, arm: str) -> None:
     )
     registry.chmod(0o600)
 
-    async def exercise() -> None:
-        child = await asyncio.create_subprocess_exec(
+    async def launcher(directory: Path) -> asyncio.subprocess.Process:
+        return await asyncio.create_subprocess_exec(
             python,
             "-I",
             str(collector.LAUNCHER),
             "--arm",
             arm,
             "--registry",
-            str(registry),
+            str(directory / "registry.json"),
             "--repository",
             repo.name,
             "--report",
-            str(tmp_path / "backend.json"),
+            str(directory / "backend.json"),
             "--arm-key",
-            "a" * 64,
+            ("a" if directory == tmp_path else "b") * 64,
             "--require-status",
             cwd=tmp_path,
             env=env,
@@ -653,6 +765,9 @@ def test_installed_adapter_mechanics(tmp_path, request, arm: str) -> None:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
+
+    async def exercise() -> None:
+        child = await launcher(tmp_path)
         try:
             projected_lines = []
 
@@ -729,6 +844,54 @@ def test_installed_adapter_mechanics(tmp_path, request, arm: str) -> None:
                 child.kill()
                 await child.wait()
 
+    async def exercise_shared_arm() -> None:
+        shared = tmp_path / "shared-arm"
+        shared.mkdir(mode=0o700)
+        shared_registry = shared / "registry.json"
+        shared_registry.write_bytes(registry.read_bytes())
+        shared_registry.chmod(0o600)
+        children = []
+
+        async def start() -> _ProtocolConnection:
+            child = await launcher(shared)
+            children.append(child)
+            connection = _ProtocolConnection(child, modern=True)
+            await connection.request("server/discover", {})
+            await connection.request("tools/list", {})
+            assert await connection.call("get_status", {}, "success") == {"status": "success"}
+            return connection
+
+        async def reindex(connection: _ProtocolConnection) -> bool:
+            result, _ = await connection.request(
+                "tools/call", {"name": "reindex", "arguments": {"repository": repo.name}},
+            )
+            return result.get("isError", False)
+
+        try:
+            async with asyncio.timeout(35):
+                contenders = await asyncio.gather(start(), start())
+                results = await asyncio.gather(*(reindex(connection) for connection in contenders))
+                assert sorted(results) == [False, True]
+                report_path = shared / "backend.json"
+                assert not report_path.exists()
+                winner, loser = (
+                    contenders[results.index(result)].child for result in (False, True)
+                )
+                loser.stdin.close()
+                assert await loser.wait() == 0 and not report_path.exists()
+                winner.kill()
+                assert await winner.wait() != 0 and not report_path.exists()
+                restarted = await start()
+                assert await reindex(restarted)
+                children[-1].stdin.close()
+                assert await children[-1].wait() == 0 and not report_path.exists()
+        finally:
+            for child in children:
+                if child.returncode is None:
+                    child.kill()
+                    await child.wait()
+
+    asyncio.run(exercise_shared_arm())
     asyncio.run(exercise())
     report = collector.backend_observation(tmp_path / "backend.json", arm)
     assert report["july_discovery"] and report["july_status"]

@@ -290,6 +290,23 @@ def writer_duration_ms(work: dict) -> float:
     return (work["writer_settled_ns"] - work["writer_started_ns"]) / 1_000_000
 
 
+def consistent_completion(run: dict) -> bool:
+    native, work = run["native"], run["work"]
+    if native["outcome"] != "completed" or work is None:
+        return True
+    if work["cancelled"]:
+        return False
+    elapsed = native["elapsed_ms"]
+    started, finished = work["writer_started_ns"], work["writer_settled_ns"]
+    # The observer reports whole milliseconds. Allow one tick for quantization.
+    return (
+        elapsed is not None
+        and started is not None
+        and finished is not None
+        and finished - started <= (elapsed + 1) * 1_000_000
+    )
+
+
 def probe_required(run: dict) -> bool:
     if not settled(run):
         return False
@@ -305,6 +322,8 @@ def probe_required(run: dict) -> bool:
 
 
 def decision(baseline: dict, probe: dict | None) -> tuple[str, str]:
+    if not consistent_completion(baseline) or (probe is not None and not consistent_completion(probe)):
+        return "open", "comparison_inconclusive"
     if not settled(baseline):
         return "open", "writer_unobserved"
     native, work = baseline["native"], baseline["work"]
@@ -571,6 +590,7 @@ def observe_arm(home: Path, manifest: dict, auth: dict, label: str, arm: str) ->
         "work": work[0] if work else None,
     }
     verify_call_binding(run, label)
+    receipts.require(consistent_completion(run), "measure_native_completion")
     return run
 
 
@@ -712,6 +732,9 @@ def main() -> int:
         receipts.require(
             not destination.exists() and not destination.is_symlink(), "stale_destination"
         )
+        started = args.root / "native-started.json"
+        receipts.require(not started.exists() and not started.is_symlink(), "native_already_started")
+        collection_mode = "offline_no_version_probe" if args.offline else "local_version_probe"
         if args.native_approval_sha256 is not None:
             approval = receipts.private(args.root / "native-authorization.json")
             receipts.require(
@@ -725,9 +748,15 @@ def main() -> int:
                 and auth["model_authority"] == "approved_subscription_fixture_only",
                 "native_authority",
             )
+            collection_mode = "native"
+        receipts.publish(
+            args.root / receipts.CLIENT_MODE,
+            receipts.client_mode_claim(args.root, manifest, collection_mode),
+        )
+        if args.native_approval_sha256 is not None:
             receipts.require(client_version(auth["client"]) == auth["version"], "native_version")
             receipts.publish(
-                args.root / "native-started.json",
+                started,
                 {
                     "binding": receipts.binding(manifest),
                     "authorization_sha256": args.native_approval_sha256,
@@ -749,7 +778,7 @@ def main() -> int:
             "version": version,
             "reference": manifest["measure"]["reference"],
             "operation": manifest["measure"]["operation"],
-            "evidence_kind": "offline_no_version_probe" if args.offline else "local_version_probe",
+            "evidence_kind": collection_mode,
             "authority": manifest["measure"]["authority"],
             "observed_spend_usd": {"client": 0, "indexer": 0},
             "disposition": "open",

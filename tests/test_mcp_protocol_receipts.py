@@ -326,6 +326,8 @@ def test_measure_native_original(tmp_path, monkeypatch) -> None:
         ("work", {"stage_sha256": None}, "backend_publication"),
         ("work", {"fresh_rows": 1, "fresh_attributed_rows": 1}, "backend_publication"),
         ("work", {"fresh_generation_sha256": "f" * 64}, "backend_publication"),
+        ("work", {"writer_settled_ns": 101_000_002}, "measure_native_completion"),
+        ("work", {"cancelled": True}, "measure_native_completion"),
         ("native", {"arm_id": cheap["arm_id"]}, "native_run_binding"),
         ("native", {"call_sha256": "f" * 64}, "native_run_binding"),
     ):
@@ -335,6 +337,39 @@ def test_measure_native_original(tmp_path, monkeypatch) -> None:
         receipts.publish(path, invalid)
         with pytest.raises(receipts.ReceiptError, match=error):
             receipts.read_client_original(tmp_path, manifest)
+
+    # An integer-millisecond observer can round down by one tick.
+    baseline["work"]["writer_settled_ns"] = 101_000_001
+    path.unlink()
+    receipts.publish(path, completed)
+    assert receipts.read_client_original(tmp_path, manifest)["disposition"] == "decline"
+
+    matched = copy.deepcopy(completed)
+    base = matched["runs"]["baseline"]
+    base["work"]["token_type"] = "int"
+    probe = matched["runs"]["probe"] = copy.deepcopy(base)
+    probe.update(arm="emitting", arm_id="e" * 64)
+    probe["native"].update(arm_id=probe["arm_id"], call_sha256="f" * 64, visible="advance")
+    probe["work"].update(call_sha256="f" * 64, synthetic_updates=1)
+    matched.update(disposition="adopt", reason="native_visible_advance")
+    for run in (base, probe):
+        for field, changes in (
+            ("work", {"writer_settled_ns": 900_000_001}),
+            ("work", {"cancelled": True}),
+        ):
+            saved = run[field].copy()
+            run[field].update(changes)
+            assert collector.decision(base, probe) == ("open", "comparison_inconclusive")
+            path.unlink()
+            receipts.publish(path, matched)
+            with pytest.raises(receipts.ReceiptError, match="measure_native_completion"):
+                receipts.read_client_original(tmp_path, manifest)
+            run[field] = saved
+    base["native"].update(outcome="timeout", elapsed_ms=1000)
+    base["work"].update(writer_settled_ns=1_200_000_001, cancelled=True)
+    path.unlink()
+    receipts.publish(path, matched)
+    assert receipts.read_client_original(tmp_path, manifest)["disposition"] == "adopt"
 
     path.unlink()
     legacy = {
@@ -363,6 +398,9 @@ def test_measure_native_original(tmp_path, monkeypatch) -> None:
             "next_condition": "authorized_fixture_july_call_with_native_observers",
         },
     )
+    with pytest.raises(receipts.ReceiptError, match="measure_client_mode"):
+        receipts.read_client_original(tmp_path, manifest)
+    (tmp_path / "native-started.json").unlink()
     assert receipts.read_client_original(tmp_path, manifest)["disposition"] == "open"
 
 

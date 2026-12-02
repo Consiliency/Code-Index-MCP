@@ -206,16 +206,33 @@ class Request:
     next_offer: float = 0
 
 
+def claim_mutation(path: Path) -> bool:
+    """Reserve the arm until its private fixture is retired."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return False
+    os.close(fd)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+    return True
+
+
 class Adapter:
     def __init__(
         self, arm: str, repository: str, *, require_status: bool = False,
         status_only: bool = False, mutation_limit: int = 1,
+        mutation_claim: Path | None = None,
     ) -> None:
         self.arm = arm
         self.repository = repository
         self.require_status = require_status
         self.status_only = status_only
         self.mutation_limit = 0 if status_only else mutation_limit
+        self.mutation_claim = mutation_claim
         self.active: dict[tuple[type, str | int], Request] = {}
         self.current: ContextVar[Request | None] = ContextVar("measurement_request", default=None)
         self.loop = asyncio.get_running_loop()
@@ -230,6 +247,8 @@ class Adapter:
             self.disconnected or key is None or key in self.active
             or len(self.requests) >= self.mutation_limit
         ):
+            return None
+        if self.mutation_claim is not None and not claim_mutation(self.mutation_claim):
             return None
         request = Request(session, key, typed_id(token), len(self.requests) + 1)
         self.active[key] = request
@@ -448,11 +467,17 @@ async def serve(args: argparse.Namespace, publish: Callable) -> None:
     origin = Path(stdio_runner.__file__).resolve()
     if not origin.is_relative_to(Path(sys.prefix).resolve()) or not sys.flags.isolated:
         raise ValueError("installed_runtime_required")
+    mutation_claim = args.report.with_name("mutation-claimed")
     adapter = Adapter(
-        args.arm, args.repository, require_status=args.require_status, status_only=args.status_only
+        args.arm, args.repository, require_status=args.require_status, status_only=args.status_only,
+        mutation_claim=mutation_claim,
     )
     with adapter.install(stdio_runner):
         await stdio_runner._serve(registry_path=args.registry)
+    # An empty report also closes the arm. A competing launcher cannot
+    # publish an empty report over the launcher that owns the writer.
+    if not adapter.requests and not claim_mutation(mutation_claim):
+        return
     requests = []
     for request in adapter.requests:
         generation, files = fresh_selection(args.registry, args.repository)

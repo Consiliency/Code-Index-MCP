@@ -146,6 +146,7 @@ MEASURE_CONTROL_GROUPS = {
             "test_collection_probes_over_deadline_completion": (),
             "test_collection_records_malformed_observer": (),
             "test_offline_collection_skips_version_probe": (),
+            "test_collection_mode_across_processes": (),
             "test_native_observer_rejects_raw_output": (),
             "test_emitting_real_writer_silences_cancelled_request": (),
             "test_installed_adapter_mechanics": ("suppressed", "emitting"),
@@ -316,6 +317,11 @@ def publish(path: Path, payload: Any) -> None:
         os.link(temporary, path, follow_symlinks=False)
     finally:
         os.unlink(temporary)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def git_revision(root: Path) -> str:
@@ -964,6 +970,17 @@ def read_measure_storage(root: Path, manifest: dict[str, Any], *, replay: bool =
     return value
 
 
+CLIENT_MODE = "client-collection-mode.json"
+
+
+def client_mode_claim(root: Path, manifest: dict, mode: str) -> dict:
+    return {
+        "binding": binding(manifest),
+        "storage_sha256": digest(root / "july-storage.json"),
+        "mode": mode,
+    }
+
+
 def read_client_original(root: Path, manifest: dict[str, Any]) -> dict:
     value = load(root / "client-progress.json")
     storage = read_measure_storage(root, manifest)
@@ -976,7 +993,14 @@ def read_client_original(root: Path, manifest: dict[str, Any]) -> dict:
         and storage["captured_ns"] < value["collected_ns"] <= time.time_ns(),
         "measure_client_storage_link",
     )
-    if value.get("schema") == "mcp_protocol_client_progress.v2":
+    native = value.get("schema") == "mcp_protocol_client_progress.v2"
+    claim = root / CLIENT_MODE
+    if claim.exists() or claim.is_symlink():
+        require(
+            load(claim) == client_mode_claim(root, manifest, "native" if native else value.get("evidence_kind")),
+            "measure_client_mode",
+        )
+    if native:
         verify_native_client(root, manifest, value, storage)
         return value
     keys(value, {
@@ -985,6 +1009,8 @@ def read_client_original(root: Path, manifest: dict[str, Any]) -> dict:
         "observed_spend_usd", "reason", "owner", "next_condition",
     })
     require(value["schema"] == "mcp_protocol_client_progress.v1", "measure_client_binding")
+    started = root / "native-started.json"
+    require(not started.exists() and not started.is_symlink(), "measure_client_mode")
     require(all(value[key] == manifest["measure"][key]
                 for key in ("client", "reference", "operation", "authority")), "measure_client_identity")
     offline = value["evidence_kind"] == "offline_no_version_probe"
@@ -1106,6 +1132,7 @@ def verify_native_client(root: Path, manifest: dict, value: dict, storage: dict)
         if run["work"] is not None:
             collector.verify_backend_work(run["work"], run["arm"])
         collector.verify_call_binding(run, label)
+        require(collector.consistent_completion(run), "measure_native_completion")
         require(run["arm_id"] not in arm_ids, "native_arm_reused")
         arm_ids.add(run["arm_id"])
 
@@ -1147,6 +1174,9 @@ def measure_inputs(root: Path, note: Path) -> dict:
             inputs[label] = digest(private(root / filename))
         except OSError, ReceiptError:
             inputs[label] = None
+    claim = root / CLIENT_MODE
+    if claim.exists() or claim.is_symlink():
+        inputs["client_mode"] = digest(private(claim))
     inputs["note"] = digest(note) if note.is_file() and not note.is_symlink() else None
     return inputs
 
