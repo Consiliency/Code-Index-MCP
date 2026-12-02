@@ -29,6 +29,14 @@ jobs:
           repository: ${{ github.repository }}
           run-id: 46962093594
           github-token: ${{ github.token }}
+      - name: Retrieve pinned candidate wheel
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: tools-candidate
+          path: ${{ runner.temp }}/tools-retained-candidate
+          repository: ${{ github.repository }}
+          run-id: 46965258309
+          github-token: ${{ github.token }}
       - name: Verify exact candidate under resource caps
         shell: bash
         run: |

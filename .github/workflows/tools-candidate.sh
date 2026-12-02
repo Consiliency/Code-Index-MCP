@@ -28,7 +28,7 @@ trap 'printf "TOOLS candidate %s failed\n" "$stage" >&2' ERR
 stage=checkout
 revision=55b5a7f39fb885203fb7fe92f460eb04a6f3845a
 git -C "$GITHUB_WORKSPACE" worktree add --detach "$private/source" "$revision" > "$private/checkout.log" 2>&1
-verifier_revision=55b5a7f39fb885203fb7fe92f460eb04a6f3845a
+verifier_revision=8fa7ce90cfe85f252b841b29a5ae9f369bf24afd
 git -C "$GITHUB_WORKSPACE" worktree add --detach "$private/verifier" "$verifier_revision" >> "$private/checkout.log" 2>&1
 export MCP_TOOLS_VERIFIER_REVISION="$verifier_revision"
 cd "$private/verifier"
@@ -39,9 +39,45 @@ export MCP_PROTOCOL_VERIFIER_PYTHON="$PWD/.venv/bin/python"
 export TREE_SITTER_LANGUAGE_PACK_CACHE_DIR="$private/grammars"
 "$PWD/.venv/bin/mcp-index" grammars prefetch --language python --cache-dir "$TREE_SITTER_LANGUAGE_PACK_CACHE_DIR" >> "$private/setup.log" 2>&1
 export MCP_PROTOCOL_INSTALL_ROOT="$private/install"
-stage=provision
+stage=retained_install
 cd "$private/source"
-timeout --signal=TERM --kill-after=30s 20m "$MCP_PROTOCOL_VERIFIER_PYTHON" scripts/release_smoke.py --protocol-provision --source-checkout "$PWD" --source-revision "$revision" --install-root "$MCP_PROTOCOL_INSTALL_ROOT" > "$private/provision.log" 2>&1
+retained="$RUNNER_TEMP/tools-retained-candidate"
+export MCP_TOOLS_BASELINE_REVISION="$revision"
+export MCP_TOOLS_BASELINE_SHA256=03ede034891292b8ed327e8c41cfe1d5079ab262ff8e59f6bec9e09512b87bb3
+test "$(sha256sum "$retained/wire.json" | cut -d' ' -f1)" = ac20a20864f316831c81ba1eda12475c1b21829cc5bf10e25ddceeb886662ae0
+mkdir -m 700 "$MCP_PROTOCOL_INSTALL_ROOT"
+export MCP_TOOLS_ORIGINAL_WHEEL="$retained/index_it_mcp-1.6.0-py3-none-any.whl"
+"$MCP_PROTOCOL_VERIFIER_PYTHON" - <<'PY' > "$private/provision.log" 2>&1
+import os
+from pathlib import Path
+import venv
+from scripts.release_smoke import _run, _stage_wheel, _venv_bin
+from scripts.protocol_receipts import digest, publish, verify_install_files
+root = Path(os.environ["MCP_PROTOCOL_INSTALL_ROOT"])
+source = Path.cwd()
+revision = os.environ["MCP_TOOLS_BASELINE_REVISION"]
+wheel_sha256 = os.environ["MCP_TOOLS_BASELINE_SHA256"]
+wheel = _stage_wheel(root / "wheel", Path(os.environ["MCP_TOOLS_ORIGINAL_WHEEL"]),
+                     wheel_sha256, source=source)
+wheel.chmod(0o600)
+constraints = root / "constraints.txt"
+_run(["uv", "export", "--frozen", "--no-dev", "--no-emit-project", "--no-hashes",
+      "--output-file", str(constraints)], cwd=source)
+venv.EnvBuilder(with_pip=False).create(root / "venv")
+python = _venv_bin(root / "venv", "python")
+_run(["uv", "pip", "install", "--python", str(python), "-c", str(constraints),
+      str(wheel)], cwd=root, timeout=600)
+_run(["uv", "pip", "check", "--python", str(python)], cwd=root)
+entrypoint = _venv_bin(root / "venv", "index-it-mcp")
+record = {
+    "source_revision": revision, "lock_sha256": digest(source / "uv.lock"),
+    "wheel_sha256": wheel_sha256, "wheel": str(wheel), "entrypoint": str(entrypoint),
+    "entrypoint_sha256": digest(entrypoint), "constraints_sha256": digest(constraints),
+    "python": str(python),
+}
+record["dependencies"] = verify_install_files(root, record)
+publish(root / "install.json", record)
+PY
 export MCP_PROTOCOL_EVIDENCE_ROOT="$private/wire"
 export MCP_PROTOCOL_RUN_MANIFEST="$MCP_PROTOCOL_EVIDENCE_ROOT/run.json"
 export MCP_PROTOCOL_WHEEL="$(find "$MCP_PROTOCOL_INSTALL_ROOT/wheel" -name '*.whl' -type f -print)"
@@ -139,3 +175,12 @@ for receipt in pmcp-after-tools.json tools-pytest.json tools-installed-{2024-11-
 done
 (cd "$RUNNER_TEMP/tools-export" && sha256sum -- *.whl *.json pmcp-dependencies.txt > SHA256SUMS)
 test "$status" = 0
+
+stage=pmcp_task_lifecycle
+export MCP_TOOLS_TASK_CHECKPOINT=1 MCP_PROTOCOL_CHECKPOINT=after-tools
+export MCP_PROTOCOL_EVIDENCE_ROOT="$MCP_TOOLS_EVIDENCE_ROOT"
+unset MCP_PROTOCOL_RUN_MANIFEST MCP_TOOLS_RUN_MANIFEST
+timeout --signal=TERM --kill-after=30s 8m "$MCP_PROTOCOL_VERIFIER_PYTHON" -m pytest -o addopts= -o log_cli=false --no-cov --tb=no --show-capture=no -p no:xdist -p no:cacheprovider -q tests/smoke/test_mcp_pmcp_consumer.py::test_pmcp_task_lifecycle_checkpoint > "$private/pmcp-tasks.log" 2>&1
+cp "$MCP_TOOLS_EVIDENCE_ROOT/pmcp-tasks-after-tools.json" "$RUNNER_TEMP/tools-export/"
+(cd "$RUNNER_TEMP/tools-export" && sha256sum -- *.whl *.json pmcp-dependencies.txt > SHA256SUMS)
+printf '%s\n' 'TOOLS PMCP task candidate observed'
