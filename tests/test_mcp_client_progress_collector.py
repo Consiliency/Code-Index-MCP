@@ -337,8 +337,11 @@ def test_native_observer_rejects_raw_output(tmp_path) -> None:
             "raw_output": "MEASURE_RAW_SENTINEL",
         },
     )
-    with pytest.raises(collector.receipts.ReceiptError):
-        collector.native_observation(path)
+    try:
+        with pytest.raises(collector.receipts.ReceiptError):
+            collector.native_observation(path)
+    finally:
+        path.unlink()
 
 
 @pytest.mark.asyncio
