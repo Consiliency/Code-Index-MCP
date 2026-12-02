@@ -65,13 +65,17 @@ def test_tools_supplement_accepts_an_independently_measured_gateway(tmp_path, mo
     manifest = root / "manifest.json"
     comparison = {"candidate_wheel_sha256": expected["wheel_sha256"]}
     receipts.publish(root / "pmcp-supplement-comparison.json", comparison)
+    after_path = root / "pmcp-supplement-after-tools.json"
+    receipts.publish(after_path, {"checkpoint": "after-tools"})
     monkeypatch.setattr(receipts, "admit_tools_run", lambda *args: ({}, {}, expected))
     monkeypatch.setattr(receipts, "tools_verifier_binding", lambda: {"revision": "fixture"})
     monkeypatch.setattr(receipts, "pmcp_dependency_digest", lambda *args: expected["gateway_dependencies_sha256"])
     observed = []
 
+    collector = "fixture"
+
     def compare(before, after, admitted, *, collector_revision):
-        assert before.parent == after.parent == root and collector_revision == "fixture"
+        assert before.parent == after.parent == root and collector_revision == collector
         observed.append(admitted)
         return comparison
 
@@ -82,6 +86,17 @@ def test_tools_supplement_accepts_an_independently_measured_gateway(tmp_path, mo
         manifest, root, gateway_executable=launcher, gateway_wheel=wheel
     ) == comparison
     assert observed.pop() == {**expected, "gateway_entrypoint_sha256": receipts.digest(launcher)}
+    monkeypatch.setattr(receipts, "TOOLS_ARCHIVED_SUPPLEMENT_SHA256", receipts.digest(after_path))
+    collector = receipts.TOOLS_ARCHIVED_SUPPLEMENT_COLLECTOR
+    assert receipts.verify_tools_run_supplement(manifest, root) == comparison
+    assert observed.pop() == {
+        **expected, "gateway_entrypoint_sha256": receipts.TOOLS_ARCHIVED_SUPPLEMENT_ENTRYPOINT_SHA256,
+    }
+    after_path.write_text('{"checkpoint":"after-tools"}\n')
+    assert receipts.digest(after_path) != receipts.TOOLS_ARCHIVED_SUPPLEMENT_SHA256
+    collector = "fixture"
+    assert receipts.verify_tools_run_supplement(manifest, root) == comparison
+    assert observed.pop() == expected
     with pytest.raises(receipts.ReceiptError, match="^tools_supplement_gateway_inputs$"):
         receipts.verify_tools_run_supplement(manifest, root, gateway_executable=launcher)
     monkeypatch.setattr(receipts, "pmcp_dependency_digest", lambda *args: "d" * 64)

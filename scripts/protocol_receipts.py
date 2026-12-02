@@ -2373,6 +2373,11 @@ TOOLS_ORIGINAL_GATEWAY_DEPENDENCIES_SHA256 = (
     "79e122f5678256e9c2ae9e97c6a3f3be6381bdd61d4138a264b12c24e472dcf0"
 )
 TOOLS_RETROSPECTIVE_BASELINE_SHA256 = "ab5210f52b17f540b68c703d0a751398c77f0401f3bc02d275a9dafbf07c655e"
+# Original candidate capture from hosted run 46991298781. The collector is
+# independently pinned so a newer verifier can replay the exact archived wheel.
+TOOLS_ARCHIVED_SUPPLEMENT_SHA256 = "ce79c1fabf77ceabc0c34c2eb0a622c252b2dbea6ef9c4304b26f385f0f95adf"
+TOOLS_ARCHIVED_SUPPLEMENT_COLLECTOR = "89c21290951ab2aef87f647b0e4d8f272907170e"
+TOOLS_ARCHIVED_SUPPLEMENT_ENTRYPOINT_SHA256 = "c2dfbc6bdbde9b2ea6cc53c0b09db3f6475b7ba6a7a436b1c4fb2302e438a7c4"
 PMCP_CASE_WRAPPERS = {
     "catalog": "catalog_search",
     "describe": "describe",
@@ -2479,7 +2484,6 @@ TOOLS_REQUIRED_NODES = frozenset({
     "tests/test_mcp_protocol_receipts.py::test_pmcp_checker_rejects_relabeling_and_missing_observations",
     "tests/test_mcp_protocol_receipts.py::test_tools_pmcp_correlation_requires_independent_ingress_and_egress",
     "tests/test_mcp_protocol_receipts.py::test_tools_witness_inventory_distinguishes_packaged_and_injected_observations",
-    "tests/test_mcp_tool_output_matrix.py::test_search_timeout_sanitizes_after_service_entry",
     *(
         f"tests/test_mcp_tool_output_matrix.py::test_legacy_serialization_preserves_lexical_list_and_status_object[{era}]"
         for era in ("2024-11-05", "2025-03-26")
@@ -2497,6 +2501,7 @@ TOOLS_REQUIRED_NODES = frozenset({
             "test_status_first_use_and_warm_semantic_leases",
             "test_reindex_serializes_file_failure_safely",
             "test_sample_sanitizes_an_individual_failure_in_a_mixed_result",
+            "test_search_timeout_sanitizes_after_service_entry",
             "test_tool_scope_and_sqlite_refusals",
         )
         for era in (PMCP_PROTOCOL, JULY)
@@ -2545,6 +2550,25 @@ TOOLS_NODE_WITNESSES = {
         f"tests/test_mcp_tool_output_matrix.py::test_shared_dispatch_outcomes_match_listed_schemas[{era}]":
             f"tools-shared-dispatch-{era}.json"
         for era in (PMCP_PROTOCOL, JULY)
+    },
+    **{
+        f"tests/test_mcp_tool_output_matrix.py::test_tool_scope_and_sqlite_refusals[{era}]":
+            f"tools-scope-refusals-{era}.json"
+        for era in (PMCP_PROTOCOL, JULY)
+    },
+    **{
+        f"tests/test_mcp_tool_output_matrix.py::test_source_catalog_and_sanitization[{era}]":
+            f"tools-search-refusals-{era}.json"
+        for era in (PMCP_PROTOCOL, JULY)
+    },
+    **{
+        f"tests/test_mcp_tool_output_matrix.py::{name}[{era}]": f"tools-{slug}-{era}.json"
+        for era in (PMCP_PROTOCOL, JULY)
+        for name, slug in (
+            ("test_search_timeout_sanitizes_after_service_entry", "search-timeout"),
+            ("test_sample_sanitizes_an_individual_failure_in_a_mixed_result", "sample-mixed"),
+            ("test_reindex_serializes_file_failure_safely", "reindex-file"),
+        )
     },
     **{
         f"tests/test_mcp_tool_output_matrix.py::test_injected_summary_overwrite_witness[{scenario}]":
@@ -2825,7 +2849,7 @@ def verify_tools_writer_refusal_witness(
 def verify_tools_shared_dispatch_witness(observation: dict, era: str) -> None:
     verify_tools_projection(observation)
     require(
-        observation["schema"] == "mcp_protocol_tools_shared_dispatch.v1"
+        observation["schema"] == "mcp_protocol_tools_shared_dispatch.v2"
         and observation["fixture"] == "sdk_stdio_common_producers"
         and observation["evidence_kind"] == "injected_handler"
         and observation["protocol"] == era and observation["tools"] == list(CATALOG),
@@ -2848,8 +2872,20 @@ def verify_tools_shared_dispatch_witness(observation: dict, era: str) -> None:
         ("handshake", "unconfigured"): "fixture",
         ("handshake", "authorized"): None,
     })
+    text_cases = {(tool, "sdk_dispatch_error"): "Tool execution failed" for tool in CATALOG}
+    for tool, field in {"handshake": "secret", "symbol_lookup": "symbol", "search_code": "query"}.items():
+        text_cases[tool, "missing_argument"] = f"Input validation error: {field!r} is a required property"
+    for tool, field in {
+        "handshake": "secret", "symbol_lookup": "symbol", "search_code": "query",
+        "reindex": "path", "write_summaries": "repository", "summarize_sample": "paths",
+    }.items():
+        text_cases[tool, "invalid_argument"] = f"Input validation error: {field} failed the type rule"
+    for tool in ("get_status", "list_plugins"):
+        text_cases[tool, "invalid_argument"] = "Input validation error: arguments failed the additionalProperties rule"
+    text_cases["search_code", "invalid_source_type"] = "Input validation error: source_type failed the enum rule"
     cases = observation["cases"]
-    keys(cases, {f"tools.{tool}.sync.{variant}" for tool, variant in expected}, "tools_shared_dispatch_cases")
+    keys(cases, {f"tools.{tool}.sync.{variant}" for tool, variant in expected.keys() | text_cases.keys()},
+         "tools_shared_dispatch_cases")
     seen = set()
     for (tool, variant), error in expected.items():
         case = cases[f"tools.{tool}.sync.{variant}"]
@@ -2861,11 +2897,170 @@ def verify_tools_shared_dispatch_witness(observation: dict, era: str) -> None:
             case["session"] == session and (session, request_id) not in seen
             and is_digest(case["frame_sha256"]) and case["text_matches"] is True
             and case["is_error"] is (error is not None)
-            and payload.get("error") in {error, "fixture"}
+            and payload.get("error") == error
+            and (variant != "handshake_required" or payload.get("code") == "handshake_required")
+            and (variant not in {"dispatch_error", "empty_response", "availability_failure"}
+                 or payload.get("tool") == tool)
             and (variant != "authorized" or payload.get("authenticated") is True),
             "tools_shared_dispatch_outcome",
         )
         seen.add((session, request_id))
+    for (tool, variant), message in text_cases.items():
+        case = cases[f"tools.{tool}.sync.{variant}"]
+        keys(case, {"session", "request_id", "response_id", "frame_sha256", "is_error",
+                    "structured_present", "text"}, "tools_shared_dispatch_text_fields")
+        request_id = verify_tools_request(case["request_id"], case["response_id"])
+        require(
+            case["session"] == "source" and ("source", request_id) not in seen
+            and is_digest(case["frame_sha256"]) and case["is_error"] is True
+            and case["structured_present"] is False and case["text"] == message,
+            "tools_shared_dispatch_text_outcome",
+        )
+        seen.add(("source", request_id))
+
+
+def verify_tools_reindex_file_outcomes(observation: dict, era: str) -> None:
+    verify_tools_projection(observation)
+    require(
+        observation["schema"] == "mcp_protocol_tools_reindex_file.v1"
+        and observation["fixture"] == "sdk_stdio_file_mutation"
+        and observation["evidence_kind"] == "injected_handler"
+        and observation["protocol"] == era and observation["entered"] == ["unchanged", "failed"],
+        "tools_reindex_file_identity",
+    )
+    cases = observation["cases"]
+    failed_id = "tools.reindex.sync.file_failed"
+    unchanged_id = "tools.reindex.sync.file_unchanged"
+    keys(cases, {failed_id, unchanged_id}, "tools_reindex_file_cases")
+    request_ids = set()
+    for case in cases.values():
+        request_ids.add(verify_tools_request(case["request_id"], case["response_id"]))
+        verify_tools_output_schema(observation["output_schema"], case["payload"])
+        require(case["session"] == "source" and is_digest(case["frame_sha256"])
+                and case["text_matches"] is True, "tools_reindex_file_frame")
+    failed, unchanged = cases[failed_id], cases[unchanged_id]
+    require(
+        len(request_ids) == 2
+        and failed["is_error"] is True and failed["code"] == failed["payload"]["code"] == "reindex_failed"
+        and failed["payload"]["mutation_performed"] is False
+        and unchanged["is_error"] is False and unchanged["payload"]["mode"] == "file"
+        and type(unchanged["payload"]["indexed_files"]) is int and unchanged["payload"]["indexed_files"] == 0
+        and unchanged["payload"]["mutation_performed"] is True,
+        "tools_reindex_file_outcomes",
+    )
+
+
+def verify_tools_nested_failure(observation: dict, era: str, fixture: str) -> None:
+    verify_tools_projection(observation)
+    search = fixture == "sdk_stdio_search_timeout"
+    expected_counts = {"service": 1, "settled": 1} if search else {"batch": 2, "read_failures": 3}
+    require(
+        observation["schema"] == "mcp_protocol_tools_nested_failure.v1"
+        and observation["fixture"] == fixture and observation["protocol"] == era
+        and observation["evidence_kind"] == "injected_handler"
+        and observation["entry_counts"] == expected_counts
+        and all(type(value) is int for value in observation["entry_counts"].values()),
+        "tools_nested_failure_identity",
+    )
+    case = observation["case"]
+    payload = case["payload"]
+    verify_tools_output_schema(observation["output_schema"], payload)
+    verify_tools_request(case["request_id"], case["response_id"])
+    require(
+        case["session"] == "source" and is_digest(case["frame_sha256"])
+        and case["text_matches"] is True and case["is_error"] is search,
+        "tools_nested_failure_frame",
+    )
+    if search:
+        require(payload.get("error") == "Search timeout" and bool(payload.get("details")),
+                "tools_nested_failure_timeout")
+    else:
+        outcomes = [row.get("error") for row in payload["files"]]
+        require(
+            len(outcomes) == 5 and outcomes.count("Could not summarize file") == 1
+            and outcomes.count("Could not read file") == 3 and outcomes.count(None) == 1,
+            "tools_nested_failure_sample_outcomes",
+        )
+
+
+def verify_tools_search_refusals(observation: dict, era: str) -> None:
+    verify_tools_projection(observation)
+    require(
+        observation["schema"] == "mcp_protocol_tools_search_refusals.v1"
+        and observation["fixture"] == "sdk_stdio_search_service"
+        and observation["evidence_kind"] == "injected_handler"
+        and observation["protocol"] == era
+        and type(observation["service_failures_entered"]) is int
+        and observation["service_failures_entered"] == 1,
+        "tools_search_refusals_identity",
+    )
+    expected = {
+        "service_failure": ("error", "Search failed"),
+        "invalid_friction_category": ("error", "Invalid friction categories"),
+        "whitespace_query": ("error", "Invalid query"),
+        "semantic_not_ready": ("code", "semantic_not_ready"),
+        "semantic_search_failed": ("code", "semantic_search_failed"),
+    }
+    cases = observation["cases"]
+    keys(cases, {f"tools.search_code.sync.{variant}" for variant in expected}, "tools_search_refusals_cases")
+    seen = set()
+    for variant, (field, value) in expected.items():
+        case = cases[f"tools.search_code.sync.{variant}"]
+        payload = case["payload"]
+        verify_tools_output_schema(observation["output_schema"], payload)
+        request_id = verify_tools_request(case["request_id"], case["response_id"])
+        require(
+            case["session"] == "source" and request_id not in seen
+            and is_digest(case["frame_sha256"]) and case["text_matches"] is True
+            and case["is_error"] is True and payload.get(field) == value
+            and case["code"] == payload.get("code")
+            and (bool(payload.get("details")) if field == "error" else payload.get("results") == []),
+            "tools_search_refusals_outcome",
+        )
+        seen.add(request_id)
+
+
+def verify_tools_scope_refusals(observation: dict, era: str) -> None:
+    verify_tools_projection(observation)
+    tools = {"symbol_lookup", "search_code", "reindex", "write_summaries", "summarize_sample"}
+    require(
+        observation["schema"] == "mcp_protocol_tools_scope_refusals.v1"
+        and observation["fixture"] == "sdk_stdio_scoped_repositories"
+        and observation["evidence_kind"] == "injected_handler"
+        and observation["protocol"] == era,
+        "tools_scope_refusals_identity",
+    )
+    schemas = observation["schemas"]
+    keys(schemas, tools, "tools_scope_refusals_schemas")
+    expected = {
+        **{(tool, "outside_allowed_roots"): ("code", "path_outside_allowed_roots") for tool in tools},
+        **{(tool, "conflicting_scope"): ("code", "conflicting_path_and_repository")
+           for tool in ("reindex", "summarize_sample")},
+        **{(tool, "missing_sqlite"): ("error", "sqlite_store not initialized")
+           for tool in ("write_summaries", "summarize_sample")},
+        **{(tool, "backend_unavailable"): ("error", "Summarization not available")
+           for tool in ("write_summaries", "summarize_sample")},
+        ("reindex", "missing_path"): ("error", "Path not found"),
+        ("reindex", "outside_selected_repository"): ("code", "path_outside_selected_repository"),
+        ("symbol_lookup", "unknown_repository"): ("safe_fallback", "native_search"),
+    }
+    cases = observation["cases"]
+    keys(cases, {f"tools.{tool}.sync.{variant}" for tool, variant in expected}, "tools_scope_refusals_cases")
+    seen = set()
+    for (tool, variant), (field, value) in expected.items():
+        case = cases[f"tools.{tool}.sync.{variant}"]
+        payload = case["payload"]
+        verify_tools_output_schema(schemas[tool], payload)
+        request_id = verify_tools_request(case["request_id"], case["response_id"])
+        require(
+            case["session"] == "source" and request_id not in seen
+            and is_digest(case["frame_sha256"]) and case["text_matches"] is True
+            and case["is_error"] is True and payload.get(field) == value
+            and case["code"] == payload.get("code")
+            and (variant != "unknown_repository" or case["code"] == "index_unavailable"),
+            "tools_scope_refusals_outcome",
+        )
+        seen.add(request_id)
 
 
 def verify_tools_readiness_witness(observation: dict, era: str) -> None:
@@ -3755,6 +3950,13 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
     for era in (PMCP_PROTOCOL, JULY):
         verify_tools_readiness_witness(load(root / f"tools-readiness-{era}.json"), era)
         verify_tools_shared_dispatch_witness(load(root / f"tools-shared-dispatch-{era}.json"), era)
+        verify_tools_scope_refusals(load(root / f"tools-scope-refusals-{era}.json"), era)
+        verify_tools_search_refusals(load(root / f"tools-search-refusals-{era}.json"), era)
+        verify_tools_reindex_file_outcomes(load(root / f"tools-reindex-file-{era}.json"), era)
+        verify_tools_nested_failure(load(root / f"tools-search-timeout-{era}.json"), era,
+                                    "sdk_stdio_search_timeout")
+        verify_tools_nested_failure(load(root / f"tools-sample-mixed-{era}.json"), era,
+                                    "sdk_stdio_sample_mixed")
     for name, variant in TOOLS_INJECTED_CASES.values():
         path = root / f"tools-injected-{name}-{variant}.json"
         observation = load(path)
@@ -3794,7 +3996,7 @@ def verify_tools_run_supplement(
     manifest_path: Path, root: Path, *,
     gateway_executable: Path | None = None, gateway_wheel: Path | None = None,
 ) -> dict:
-    """Bind the supplemental comparison to the selected run's admitted runtime."""
+    """Bind the supplemental comparison to the admitted candidate runtime."""
     _, _, expected = admit_tools_run(manifest_path, root)
     require((gateway_executable is None) == (gateway_wheel is None), "tools_supplement_gateway_inputs")
     if gateway_executable is not None and gateway_wheel is not None:
@@ -3809,11 +4011,21 @@ def verify_tools_run_supplement(
         require(dependencies == expected["gateway_dependencies_sha256"],
                 "tools_supplement_gateway_dependencies")
         expected = {**expected, "gateway_entrypoint_sha256": digest(gateway_executable)}
+    after_path = root / "pmcp-supplement-after-tools.json"
+    collector_revision = tools_verifier_binding()["revision"]
+    if digest(private(after_path)) == TOOLS_ARCHIVED_SUPPLEMENT_SHA256:
+        collector_revision = TOOLS_ARCHIVED_SUPPLEMENT_COLLECTOR
+        # The archived launcher has the hosted installation's absolute shebang.
+        # Admission above checks the current installation against the same wheel
+        # and dependencies. Use the original launcher binding for the replay.
+        expected = {
+            **expected, "gateway_entrypoint_sha256": TOOLS_ARCHIVED_SUPPLEMENT_ENTRYPOINT_SHA256,
+        }
     comparison = verify_pmcp_supplement_pair(
         root / "pmcp-supplement-before.json",
-        root / "pmcp-supplement-after-tools.json",
+        after_path,
         expected,
-        collector_revision=tools_verifier_binding()["revision"],
+        collector_revision=collector_revision,
     )
     comparison_path = private(root / "pmcp-supplement-comparison.json")
     require(load(comparison_path) == comparison, "tools_supplement_comparison")
@@ -3828,6 +4040,7 @@ def main() -> int:
             "preflight",
             "verify",
             "verify-supplement",
+            "verify-full",
             "audit",
             "clean-pytest",
             "pmcp",
@@ -3854,8 +4067,8 @@ def main() -> int:
         if args.phase == PHASE:
             require(args.command in {"preflight", "verify", "audit", "clean-pytest"}, "phase_command")
         if args.phase == "MEASURE":
-            require(args.command not in {"pmcp", "project", "verify-supplement"}, "phase_command")
-        if args.phase != "TOOLS" or args.command != "verify-supplement":
+            require(args.command not in {"pmcp", "project", "verify-supplement", "verify-full"}, "phase_command")
+        if args.phase != "TOOLS" or args.command not in {"verify-supplement", "verify-full"}:
             require(args.supplement_gateway_executable is None and args.supplement_gateway_wheel is None,
                     "tools_supplement_gateway_inputs")
         if args.command == "pmcp":
@@ -3886,12 +4099,21 @@ def main() -> int:
             elif args.command == "verify":
                 observed = verify_tools_run(args.manifest, args.root)
                 require(load(args.root / "tool-outcomes.json") == observed, "tools_outcome_projection")
-            elif args.command == "verify-supplement":
-                verify_tools_run_supplement(
+            elif args.command in {"verify-supplement", "verify-full"}:
+                if args.command == "verify-full":
+                    observed = verify_tools_run(args.manifest, args.root)
+                    require(load(args.root / "tool-outcomes.json") == observed, "tools_outcome_projection")
+                comparison = verify_tools_run_supplement(
                     args.manifest, args.root,
                     gateway_executable=args.supplement_gateway_executable,
                     gateway_wheel=args.supplement_gateway_wheel,
                 )
+                if args.command == "verify-full":
+                    require(
+                        comparison["candidate_wheel_sha256"] == observed["wheel_sha256"]
+                        and comparison["candidate_source_revision"] == observed["source_revision"],
+                        "tools_full_candidate_identity",
+                    )
             else:
                 raise ReceiptError("unsupported_tools_command")
         elif args.command == "clean-pytest":

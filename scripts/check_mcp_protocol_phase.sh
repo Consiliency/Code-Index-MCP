@@ -64,8 +64,8 @@ if [[ $1 == TOOLS ]]; then
     "${receipt[@]}" clean-pytest --phase TOOLS --manifest "$tools_manifest" \
         --root "$tools_root" --scratch "$tools_scratch"
     "${receipt[@]}" project --phase TOOLS --manifest "$tools_manifest" --root "$tools_root"
-    "${receipt[@]}" verify --phase TOOLS --manifest "$tools_manifest" --root "$tools_root"
     if [[ ${2:-} == --selected ]]; then
+        "${receipt[@]}" verify --phase TOOLS --manifest "$tools_manifest" --root "$tools_root"
         exit 0
     fi
     supplement_args=()
@@ -75,9 +75,9 @@ if [[ $1 == TOOLS ]]; then
             --supplement-gateway-wheel "${MCP_TOOLS_SUPPLEMENT_GATEWAY_WHEEL:?}"
         )
     fi
-    "${receipt[@]}" verify-supplement --phase TOOLS --manifest "$tools_manifest" --root "$tools_root" +        "${supplement_args[@]}"
-    printf '%s\n' 'TOOLS full qualification requires the remaining planned outcome witnesses' >&2
-    exit 1
+    "${receipt[@]}" verify-full --phase TOOLS --manifest "$tools_manifest" --root "$tools_root" \
+        "${supplement_args[@]}"
+    exit 0
 fi
 root=${MCP_PROTOCOL_EVIDENCE_ROOT:?}
 manifest=${MCP_PROTOCOL_RUN_MANIFEST:?}
