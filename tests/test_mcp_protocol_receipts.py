@@ -20,6 +20,28 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import protocol_receipts as receipts
+from tests import mcp_protocol_case_report
+
+
+def test_tools_reporter_retains_only_failed_node_digest_and_phase(tmp_path, monkeypatch):
+    tmp_path.chmod(0o700)
+    manifest = tmp_path / "manifest.json"
+    receipts.publish(manifest, {})
+    monkeypatch.setenv("MCP_PROTOCOL_EVIDENCE_ROOT", str(tmp_path))
+    monkeypatch.setenv("MCP_TOOLS_RUN_MANIFEST", str(manifest))
+    monkeypatch.setattr(mcp_protocol_case_report, "tools_verifier_binding", lambda: {"revision": "fixture"})
+    reporter = mcp_protocol_case_report.ToolsCaseReport()
+    node = "tests/test_mcp_protocol_receipts.py::test_fixture_failure"
+    reporter.pytest_runtest_logreport(SimpleNamespace(
+        nodeid=node, failed=True, when="call", longrepr="WIRE_PRIVATE_DIAGNOSTIC_SENTINEL",
+    ))
+    reporter.pytest_sessionfinish(None, 1)
+    report = receipts.load(tmp_path / "tools-unexpected-failures.json")
+    assert report == {
+        "schema": "mcp_protocol_tools_failure_index.v1",
+        "binding": {"revision": "fixture"},
+        "failed": {receipts.projection_digest(node): ["call"]},
+    }
 
 
 def test_tools_catalog_rejects_blanket_schema_at_the_observation_predicate():

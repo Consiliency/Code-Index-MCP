@@ -297,6 +297,15 @@ admission check before wheel construction. The earlier named-wheel
 qualification and retrospective comparison remain the accepted evidence.
 [Hosted admission result](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46986175486)
 
+The subsequent hosted qualifier built `51deb3ed` and passed WIRE on wheel
+SHA-256 `438b356838d491cb110a2251d56bb369a8897d32ab5e5e2cf91b78021f39f49e`.
+Its TOOLS receipt records passing setup, call, and teardown for all 63
+required cases among 224 collected nodes. The pytest invocation exited 1,
+so the selected verifier and the new PMCP supplement did not run. The
+retained wheel and individual passing witnesses remain available. The full
+TOOLS gate stays open.
+[Hosted exact-wheel run](https://github.com/Consiliency/Code-Index-MCP/actions/runs/46987071275)
+
 ## Scope
 
 - MCP spec target: `2025-11-25`
