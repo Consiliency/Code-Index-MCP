@@ -216,8 +216,15 @@ _SEMANTIC_REFUSAL_SCHEMA: dict[str, Any] = {
     ],
     "additionalProperties": False,
     "if": {"properties": {"code": {"const": "semantic_not_ready"}}},
-    "then": {"properties": {"semantic_fallback_status": {"const": "refused_not_ready"}}},
-    "else": {"properties": {"semantic_fallback_status": {"const": "failed_runtime"}}},
+    "then": {
+        "properties": {"semantic_fallback_status": {"const": "refused_not_ready"}},
+        "required": ["remediation"],
+        "not": {"required": ["details"]},
+    },
+    "else": {
+        "properties": {"semantic_fallback_status": {"const": "failed_runtime"}},
+        "not": {"required": ["remediation"]},
+    },
 }
 _CONFLICTING_SCOPE_SCHEMA: dict[str, Any] = {
     "type": "object",

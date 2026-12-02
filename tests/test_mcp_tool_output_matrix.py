@@ -302,6 +302,12 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
                     assert [item["readiness"] for item in body["repositories"]] == ["ready"]
                 if name == "symbol_lookup":
                     assert Path(body["defined_in"]).name == source.name
+                if name == "list_plugins":
+                    availability = body["plugin_availability"]
+                    assert availability
+                    counts = Counter(row["state"] for row in availability)
+                    assert body["availability_counts"] == counts
+                    cases["tools.list_plugins.sync.ready"]["availability_rows"] = len(availability)
             assert_single_match(schemas[name], structured)
             tool_flags[name] = False
         for name, arguments in (
@@ -594,9 +600,11 @@ async def test_source_catalog_and_sanitization(monkeypatch, era):
             alternate_status = (
                 "failed_runtime" if code == "semantic_not_ready" else "refused_not_ready"
             )
+            contradictory_field = "details" if code == "semantic_not_ready" else "remediation"
             for malformed in (
                 {**payload, "results": [{"file": "fixture.py"}]},
                 {**payload, "semantic_fallback_status": alternate_status},
+                {**payload, contradictory_field: "fixture"},
                 {"results": [], "code": code},
                 {**payload, "unexpected": True},
                 {},

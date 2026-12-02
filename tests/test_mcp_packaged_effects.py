@@ -207,6 +207,8 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
         assert [row["readiness"] for row in status["repositories"]] == ["missing_index"]
         record["readiness"] = "missing_index"
         record["storage_entries_created"] = len(set((root / "indexes").rglob("*")) - directories)
+        assert record["storage_entries_created"] == 0
+        assert record["provider_and_qdrant_requests"] == {}
         assert status["features"]["semantic_search_configured"] is True
         assert status["features"]["semantic_indexer_active"] is False
         record["semantic_active"] = False
@@ -340,14 +342,29 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
         source_keys = {key for (key,) in keys}
         previous_ids = sorted({pid for key, pid in before[1] if key in source_keys})
         assert previous_ids and set(previous_ids) <= {p["id"] for p in before[2]}
+
+        def record_unchanged(record):
+            after = derived()
+            assert after == before and published_database(root) == database
+            record["derived_state_unchanged"] = True
+            record["storage_before"] = {
+                "obsolete_summaries": len(before[0]),
+                "semantic_links": len(before[1]),
+                "qdrant_points": len(before[2]),
+            }
+            record["storage_after"] = {
+                "obsolete_summaries": len(after[0]),
+                "semantic_links": len(after[1]),
+                "qdrant_points": len(after[2]),
+            }
+
         warmup, record = await observe(
             ready, "search_code", "configured_warmup_refusal",
             {**scoped, "query": "available_balance"},
         )
         assert warmup["results"] and status["summarization"]["available"] is False
         assert record["provider_and_qdrant_requests"] == {}
-        assert derived() == before and published_database(root) == database
-        record["derived_state_unchanged"] = True
+        record_unchanged(record)
         record["writer_available"] = False
         for name, outcome, args in (
             ("write_summaries", "configured_writer_refusal", scoped),
@@ -357,8 +374,15 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
             refused, record = await observe(ready, name, outcome, args, error=True)
             assert refused["error"] == "Summarization not available"
             assert record["provider_and_qdrant_requests"] == {}
-            assert derived() == before and published_database(root) == database
-            record["derived_state_unchanged"] = True
+            record_unchanged(record)
+            record["refusal"] = "summarization_unavailable"
+        if not modern:
+            refused, record = await observe(
+                ready, "write_summaries", "configured_writer_refusal", scoped, error=True, task=True,
+            )
+            assert refused["error"] == "Summarization not available"
+            assert record["provider_and_qdrant_requests"] == {}
+            record_unchanged(record)
             record["refusal"] = "summarization_unavailable"
 
         source.unlink()
