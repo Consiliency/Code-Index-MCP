@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -370,6 +369,8 @@ async def inspect_gateway(
                 },
             )
         if task_fixture:
+            import fcntl
+
             source = root / "fixture" / "smoke.py"
 
             async def submit(label: str, path: Path) -> dict:
