@@ -33,14 +33,17 @@ def test_tools_reporter_retains_only_failed_node_digest_and_phase(tmp_path, monk
     reporter = mcp_protocol_case_report.ToolsCaseReport()
     node = "tests/test_mcp_protocol_receipts.py::test_fixture_failure"
     reporter.pytest_runtest_logreport(SimpleNamespace(
-        nodeid=node, failed=True, when="call", longrepr="WIRE_PRIVATE_DIAGNOSTIC_SENTINEL",
+        nodeid=node, failed=True, when="call",
+        longrepr=SimpleNamespace(reprcrash=SimpleNamespace(
+            lineno=42, message="WIRE_PRIVATE_DIAGNOSTIC_SENTINEL",
+        )),
     ))
     reporter.pytest_sessionfinish(None, 1)
     report = receipts.load(tmp_path / "tools-unexpected-failures.json")
     assert report == {
         "schema": "mcp_protocol_tools_failure_index.v1",
         "binding": {"revision": "fixture"},
-        "failed": {receipts.projection_digest(node): ["call"]},
+        "failed": {receipts.projection_digest(node): {"call": 42}},
     }
 
 
@@ -1088,7 +1091,23 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
     root.chmod(0o700)
     _check_checkout_boundary(root, monkeypatch)
     if sys.platform == "linux":
-        _check_process_tree(root, monkeypatch)
+        # The WIRE process supervisor must own every child it can reap.
+        # TOOLS runs this control after other fixtures that can retain workers.
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys; from pathlib import Path; from pytest import MonkeyPatch; "
+                "from tests.test_mcp_protocol_receipts import _check_process_tree; "
+                "patch = MonkeyPatch(); _check_process_tree(Path(sys.argv[1]), patch); patch.undo()",
+                str(root),
+            ],
+            cwd=Path(receipts.__file__).resolve().parents[1],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+            timeout=20,
+        )
     _check_applicability()
     _check_tools_checkpoints()
     _check_tasks_capacity()

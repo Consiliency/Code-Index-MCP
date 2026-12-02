@@ -106,7 +106,9 @@ class ToolsCaseReport:
                 # Keep only identifiers already present in the collected inventory.
                 # Assertion details and captured output can contain fixture data.
                 node = protocol_receipts.projection_digest(report.nodeid)
-                self.unexpected_failures.setdefault(node, set()).add(report.when)
+                location = getattr(getattr(report.longrepr, "reprcrash", None), "lineno", None)
+                line = location if type(location) is int and location > 0 else None
+                self.unexpected_failures.setdefault(node, {})[report.when] = line
             return
         if report.when in phases:
             phases[report.when] = "duplicate"
@@ -121,7 +123,7 @@ class ToolsCaseReport:
             publish(self.root / "tools-unexpected-failures.json", {
                 "schema": "mcp_protocol_tools_failure_index.v1",
                 "binding": self.binding,
-                "failed": {node: sorted(phases) for node, phases in self.unexpected_failures.items()},
+                "failed": self.unexpected_failures,
             })
         manifest = Path(os.environ["MCP_TOOLS_RUN_MANIFEST"])
         publish(self.root / "tools-pytest.json", {
