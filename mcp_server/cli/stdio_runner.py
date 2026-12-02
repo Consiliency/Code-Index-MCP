@@ -55,6 +55,16 @@ logger = logging.getLogger(__name__)
 
 # Server-level constants
 _SERVER_NAME = "code-index-mcp-fast-search"
+_PUBLIC_TOOL_NAMES = (
+    "symbol_lookup",
+    "search_code",
+    "get_status",
+    "list_plugins",
+    "reindex",
+    "write_summaries",
+    "summarize_sample",
+    "handshake",
+)
 _SHUTDOWN_GRACE_SECONDS = 3.0
 _SERVER_INSTRUCTIONS = (
     "This server provides a pre-built code index (BM25 + semantic vector search). "
@@ -1591,6 +1601,15 @@ _lazy_summarizer: Optional[Any] = None
 _init_lock: Optional[asyncio.Lock] = None
 
 
+class _UnknownToolError(MCPError):
+    """A dispatch-owned error for a name outside the static catalog."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            types.INVALID_PARAMS, "Unknown tool", {"available_tools": list(_PUBLIC_TOOL_NAMES)}
+        )
+
+
 def _check_tool_authentication(name: str, arguments: dict) -> types.CallToolResult | None:
     global _gate
     if _gate is None:
@@ -1623,6 +1642,8 @@ async def call_tool(
     gate_error = _check_tool_authentication(name, arguments or {})
     if gate_error is not None:
         return gate_error
+    if name not in _PUBLIC_TOOL_NAMES:
+        raise _UnknownToolError()
 
     if name == "handshake":
         logger.info("=== MCP Tool Call: handshake args=%s ===", {"secret": "[REDACTED]"})
@@ -1782,28 +1803,8 @@ async def call_tool(
                 current_session=_current_session,
                 client_name=_client_name,
             )
-        else:
-            response = [
-                types.TextContent(
-                    type="text",
-                    text=tool_handlers._ensure_response(
-                        {
-                            "error": "Unknown tool",
-                            "tool": name,
-                            "available_tools": [
-                                "symbol_lookup",
-                                "search_code",
-                                "get_status",
-                                "list_plugins",
-                                "reindex",
-                                "write_summaries",
-                                "summarize_sample",
-                                "handshake",
-                            ],
-                        }
-                    ),
-                )
-            ]
+    except _UnknownToolError:
+        raise
     except Exception as e:
         _tool_status = "error"
         if isinstance(e, MCPError) and isinstance(e.__cause__, TaskCapacityError):
@@ -1867,8 +1868,8 @@ def _make_call_tool_handler(task_runtime: TaskRuntime | None):
     The mcp 1.x ``@server.call_tool()`` decorator validated arguments against
     the tool's ``inputSchema`` and turned any handler exception into an
     ``isError`` result. The 2.x lowlevel server does neither (a raised
-    exception becomes a JSON-RPC error), so this keeps both behaviours for
-    clients (Consiliency/Code-Index-MCP#124).
+    exception becomes a JSON-RPC error), so known tools keep those behaviours
+    (Consiliency/Code-Index-MCP#124). Unknown names return an RPC error after auth.
     """
 
     async def _on_call_tool(
@@ -1881,6 +1882,8 @@ def _make_call_tool_handler(task_runtime: TaskRuntime | None):
             denial = _check_tool_authentication(name, arguments)
             if denial is not None:
                 return denial
+            if name not in _PUBLIC_TOOL_NAMES:
+                raise _UnknownToolError()
             tool = next((tool for tool in _build_tool_list() if tool.name == name), None)
             if tool is not None:
                 try:
@@ -1908,6 +1911,8 @@ def _make_call_tool_handler(task_runtime: TaskRuntime | None):
             result = await call_tool(
                 name, arguments, session=ctx.session, task_request=task_request
             )
+        except _UnknownToolError:
+            raise
         except Exception as exc:
             logger.error("MCP tool request failed (%s)", type(exc).__name__)
             return _tool_error_result("Tool execution failed")
