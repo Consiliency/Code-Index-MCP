@@ -455,6 +455,65 @@ The packaged summary writer still refuses. Other client, platform and
 provider combinations remain untested by this run. Independent review of
 the repair is pending.
 
+### TOOLS durable outcomes and parity
+
+An admitted whole-repository rebuild failure, failed recovery, or failed
+scoped update can leave the selected generation unchanged while persisting
+a failed database and making the index unqueryable. The ordinary error
+reports `mutation_performed: true`, `generation_published: false`,
+`cause: partial_index_failure`, and the whole-repository recovery hint.
+The manager retains its protected diagnostic. Fresh registry and disk
+observations identify the failed database that a retry replaces. The
+dirty-source and scoped-recovery refusals preserve the registry and disk
+state observed immediately before each call.
+
+The cancelled file and directory worker results retain their non-error
+cancellation envelope and report the durable failure separately from
+publication. Their parity rows are direct worker shapes. The November
+and July catalogs reject a change to only `mutation_performed` on the
+observed durable failure replies.
+
+The verifier binds the installed explicit writer and both sample
+refusals to the summarization-backend branch and rejects substitution
+with the genuine handshake denial. The configured refusal fixtures
+also bind the backend branch. Each modern era retains three distinct
+zero-work summary outcomes. The serialized sync call reports
+`persisted: true`. The direct normal and cancelled worker shapes report
+`persisted: false`. All three carry a non-error flag. TASKS retains
+actual task result retrieval and settlement.
+
+Hosted qualification on Linux x86-64 passed WIRE, the exact-wheel PMCP
+3.0.3 comparison, and the full
+`bash scripts/check_mcp_protocol_phase.sh TOOLS` gate. The wheel source,
+verifier, and PMCP collector were all
+`19d0558f9079945b4a610cf7e33ff48924af4b29`. The compatibility note was
+recorded after verification. The runner reported `TOOLS verify-full
+passed` under a two-CPU, 4 GiB cap with a 2,173,960,192-byte peak. The
+suite collected 233 tests and bound 70 required passes to 52 witnesses
+and 353 parity rows.
+[Hosted qualification](https://github.com/Consiliency/Code-Index-MCP/actions/runs/47008161650/job/143921878668)
+
+| Artifact | SHA-256 |
+|---|---|
+| Candidate wheel | `7667a661960266240702a95f7a48eb7e5d1d9e7382c67fac605d20545cb54772` |
+| Full TOOLS outcomes | `0d9603c925515cfbd51048ccd01ff81385e87a617171582d6bb15b647aa25c7a` |
+| TOOLS pytest binding | `e970272f087dd0a0fb7022a3e069013790726e922a1af025f113a5263ddb5092` |
+| WIRE replay | `93300dffa61a8893177aa1da2bcec950916fe11c185bd8fd1d9690cedf8c10e7` |
+| Ordinary PMCP after-tools | `85a9ebefde6a9d81d7c93c966b94674acae5f1670f441c8b46c2efd8fc48ed6c` |
+| Exact-wheel PMCP supplement | `843a711c65d852000d2c9c19bdc3e27871ef4bfe6924aee168f8098c88eaecd3` |
+| PMCP supplement comparison | `b8f55cd1de5f7fd75812147d8fc8de149ddc122b3981415b0ea98ca2d208461c` |
+| Runner verification | `74da82e30c3a8c860900ff5221947cd3244b20556374aeeb3210c4d0b5bf08cc` |
+| Sealed verification log | `7e38ed00c49a2fcaf9b526fd1bc6163a32400f8daf3b7a5a4f7219f40e7c24c8` |
+| GitHub evidence archive | `915e068fb340dd2a838618eca609ee46c9bae7d4a9cb6089d252a44e4bbffc7a` |
+
+The new candidate supplement was observed at 2026-12-03 01:14:12.284342
+UTC. The original ordinary before capture, retrospective baseline, and
+December 2 owner timing exception retain their original identities and
+scope. The run used the configured loopback fixtures and declared injected
+writers. It made no product model calls. WIRE was replayed and the merged
+MEASURE evidence and TASKS plan were preserved. The new candidate awaits
+the independent four-seat recheck.
+
 ## Scope
 
 - MCP spec target: `2025-11-25`
