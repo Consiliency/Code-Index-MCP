@@ -7757,6 +7757,7 @@ def reconcile_claims(manifest_path: Path, root: Path, mode: str, *, preflight_on
         gaps.sort(key=lambda gap: (gap["input"], gap["locator"]))
     matrix = None
     if "claims-tools" in reports and "tools" in verified and installed is not None:
+        candidate = load(Path(manifest["replay"]["manifest"]))
         retained = load(originals["tools"] / "export" / "tool-outcomes.json")
         rows_verified = verify_tools_matrix(root, candidate, candidate)
         verify_cumulative_tools_rows(retained["case_index"], rows_verified)
