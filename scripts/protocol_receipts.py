@@ -7473,16 +7473,13 @@ def verify_claims_installed_replay(manifest: dict) -> tuple[Path, dict]:
 
 
 def claims_driver_binding(manifest_path: Path, manifest: dict) -> dict:
-    return {
-        "manifest_sha256": digest(manifest_path), "mode": manifest["mode"],
-        "nonce": manifest["nonce"],
-    }
+    return {"manifest_sha256": digest(manifest_path), "mode": manifest["mode"]}
 
 
 def claims_replay_binding(manifest_path: Path, manifest: dict) -> dict:
     replay = manifest["replay"]
     return {
-        **claims_driver_binding(manifest_path, manifest),
+        **claims_driver_binding(manifest_path, manifest), "nonce": manifest["nonce"],
         "replay_manifest_sha256": replay["manifest_sha256"] if replay else None,
     }
 
