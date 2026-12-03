@@ -180,8 +180,11 @@ forced exit unverified.
 The new TASKS index uses frozen WIRE outcome IDs, records fixture variants
 and protocols independently, and links role-keyed storage and gateway
 observations to their receipts. The same canonical outcome can have several
-fixture variants. The dated exact-head ledger entries for this phase are
-under `TASKS` in the phase evidence ledger for this compatibility evaluation.
+fixture variants. The [draft qualification record](https://github.com/Consiliency/Code-Index-MCP/pull/175#december-3-tasks-exact-head-evidence)
+links the dated evidence ledger entry to its hosted job and artifact.
+Run [47088165415](https://github.com/Consiliency/Code-Index-MCP/actions/runs/47088165415)
+stopped before tests because its shallow checkout lacked the required
+landed TOOLS ancestor.
 
 ## TOOLS qualification, 2026-12-02
 
