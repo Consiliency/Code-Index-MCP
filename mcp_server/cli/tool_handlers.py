@@ -22,6 +22,7 @@ from mcp_server.cli.bootstrap import _allowed_roots, _path_within_allowed, valid
 from mcp_server.cli.task_reindex import (
     _file_mutation_count,
     _record_reindexed_files,
+    reindex_failure_effect,
     run_reindex_task,
 )
 from mcp_server.cli.task_write_summaries import (
@@ -52,7 +53,7 @@ from mcp_server.health.repository_readiness import (
 from mcp_server.indexing.source_metadata import normalize_friction_category
 
 if TYPE_CHECKING:
-    from mcp_server.storage.git_index_manager import GitAwareIndexManager
+    from mcp_server.storage.git_index_manager import GitAwareIndexManager, IndexSyncResult
 
 logger = logging.getLogger(__name__)
 
@@ -1203,11 +1204,22 @@ def _scoped_rebuild_required() -> list[types.TextContent]:
         {
             "error": "Reindex failed",
             "code": "reindex_failed",
-            "cause": "partial_index_failure",
             "details": "The scoped update failed and the index requires a full rebuild.",
-            "hint": "Reindex the registered repository without a file or nested path scope.",
-            "mutation_performed": True,
-            "generation_published": False,
+            **reindex_failure_effect(),
+        }
+    )
+
+
+def _staged_rebuild_failure(sync_result: IndexSyncResult) -> list[types.TextContent]:
+    return _json_text_response(
+        {
+            "error": "Reindex failed",
+            "code": sync_result.code or "reindex_failed",
+            "details": "The staged repository rebuild did not publish an index.",
+            "readiness": sync_result.readiness,
+            **(reindex_failure_effect() if sync_result.failure_recorded else {
+                "mutation_performed": False,
+            }),
         }
     )
 
@@ -1324,15 +1336,7 @@ async def handle_reindex(
             abandon_on_cancel=False,
         )
         if sync_result.action != "full_index":
-            return _json_text_response(
-                {
-                    "error": "Reindex failed",
-                    "code": sync_result.code or "reindex_failed",
-                    "details": "The staged repository rebuild did not publish an index.",
-                    "readiness": sync_result.readiness,
-                    "mutation_performed": False,
-                }
-            )
+            return _staged_rebuild_failure(sync_result)
         return _json_text_response(
             {
                 "path": str(recovery_target),
@@ -1412,15 +1416,7 @@ async def handle_reindex(
             git_index_manager.rebuild_repository_index, ctx.repo_id, abandon_on_cancel=False
         )
         if sync_result.action != "full_index":
-            return _json_text_response(
-                {
-                    "error": "Reindex failed",
-                    "code": sync_result.code or "reindex_failed",
-                    "details": "The staged repository rebuild did not publish an index.",
-                    "readiness": sync_result.readiness,
-                    "mutation_performed": False,
-                }
-            )
+            return _staged_rebuild_failure(sync_result)
         return _json_text_response(
             {
                 "path": str(target_path),

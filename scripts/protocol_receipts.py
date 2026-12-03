@@ -2814,12 +2814,48 @@ def verify_tools_injected_effect(
         "tools_injected_storage",
     )
     if name == "write_summaries":
+        verify_tools_summary_zero_work(observation, listed_schema)
+
+
+TOOLS_SUMMARY_ZERO_WORK_CASES = {
+    "tools.write_summaries.sync.zero_work": (True, False),
+    "tools.write_summaries.task_result.zero_work": (False, False),
+    "tools.write_summaries.task_result.cancelled": (False, True),
+}
+
+
+def verify_tools_summary_zero_work(observation: dict, schema: dict) -> list[dict]:
+    cases = observation["zero_work_cases"]
+    keys(cases, TOOLS_SUMMARY_ZERO_WORK_CASES.keys(), "tools_injected_zero_work_cases")
+    rows = []
+    for case_id, (persisted, cancelled) in TOOLS_SUMMARY_ZERO_WORK_CASES.items():
+        case = cases[case_id]
+        payload = case["payload"]
         require(
-            observation["zero_work_sync_persisted"] is True
-            and observation["zero_work_task_persisted"] is False
-            and observation["cancelled_task_observed"] is True,
+            payload["persisted"] is persisted and payload.get("cancelled", False) is cancelled
+            and type(payload["chunks_summarized"]) is int and payload["chunks_summarized"] == 0
+            and payload["semantic_vectors_written"] is False and "error" not in payload and "code" not in payload
+            and case["is_error"] is False and case["text_matches"] is True
+            and case["storage_unchanged"] is True and case["provider_requests"] == 0,
             "tools_injected_zero_work",
         )
+        origin = dict(observation)
+        if persisted:
+            require(
+                case["session"] == "source" and is_digest(case["frame_sha256"])
+                and verify_tools_request(case["request_id"], case["response_id"])
+                    > observation["request_id"],
+                "tools_summary_zero_work_frame",
+            )
+        else:
+            keys(case, {
+                "payload", "is_error", "text_matches", "storage_unchanged", "provider_requests",
+            }, "tools_summary_zero_work_worker_fields")
+            origin.update(fixture="direct_summary_worker", exclusion="shape_only_no_task_retrieval")
+        row = tools_case_projection(case_id, origin, case, schema)
+        require(row["schema_branch"] == 8, "tools_summary_zero_work_branch")
+        rows.append(row)
+    return rows
 
 
 def verify_tools_reindex_blocker(observation: dict) -> None:
@@ -2863,18 +2899,21 @@ def verify_tools_reindex_blocker(observation: dict) -> None:
     ), "tools_reindex_blocker_schema")
 
 
-def tools_case_projection(case_id: str, observation: dict, case: dict, schema: dict | None) -> dict:
-    """Map an admitted observation to one public case and schema branch."""
+def tools_schema_branch(schema: dict, payload: dict) -> int:
+    """Return the unique alternative selected by a valid tool payload."""
     from jsonschema import Draft202012Validator
 
+    verify_tools_output_schema(schema, payload)
+    return next(
+        index for index, alternative in enumerate(schema["oneOf"])
+        if Draft202012Validator(alternative).is_valid(payload)
+    )
+
+
+def tools_case_projection(case_id: str, observation: dict, case: dict, schema: dict | None) -> dict:
+    """Map an admitted observation to one public case and schema branch."""
     payload = case.get("payload")
-    branch = None
-    if schema is not None and payload is not None:
-        verify_tools_output_schema(schema, payload)
-        branch = next(
-            index for index, alternative in enumerate(schema["oneOf"])
-            if Draft202012Validator(alternative).is_valid(payload)
-        )
+    branch = tools_schema_branch(schema, payload) if schema is not None and payload is not None else None
     return {
         "case_id": case_id,
         "protocol": observation["protocol"],
@@ -2885,6 +2924,8 @@ def tools_case_projection(case_id: str, observation: dict, case: dict, schema: d
         "exclusion": observation.get("exclusion"),
         **{field: case[field] for field in ("result_present", "rpc_error_code", "available_tools")
            if field in case},
+        **{field: payload[field] for field in ("persisted", "cancelled", "mutation_performed", "generation_published", "cause")
+           if payload is not None and field in payload},
     }
 
 
@@ -2892,7 +2933,7 @@ def verify_tools_worker_shapes(observation: dict, variant: str, catalogs: dict) 
     verify_tools_projection(observation)
     case_id = f"tools.reindex.task_result.{variant}"
     require(
-        observation["schema"] == "mcp_protocol_tools_worker_shape.v1"
+        observation["schema"] == "mcp_protocol_tools_worker_shape.v2"
         and observation["case_id"] == case_id
         and observation["evidence_kind"] == "injected_handler"
         and observation["fixture"] == "direct_reindex_worker"
@@ -2901,23 +2942,35 @@ def verify_tools_worker_shapes(observation: dict, variant: str, catalogs: dict) 
     )
     shapes = observation["shapes"]
     keys(shapes, {PMCP_PROTOCOL, JULY}, "tools_worker_shape_eras")
+    cancelled = variant.startswith("cancelled_")
+    before = observation["storage_before"]
+    after = observation["storage_after"]
+    if cancelled:
+        verify_tools_reindex_failure_effect(before, after, retry=False)
+    else:
+        verify_tools_reindex_publication(before, after)
     rows = []
     for era, case in shapes.items():
         schema = catalogs[era]["reindex"]
         require(case["output_schema"] == schema, "tools_listed_schema_identity")
         payload = case["payload"]
-        cancelled = variant.startswith("cancelled_")
         require(
             case["is_error"] is False and case["text_matches"] is True
             and payload["cancelled"] is cancelled
             and payload["mode"] == ("merge" if variant == "cancelled_directory" else "file")
-            and payload["mutation_performed"] is (not cancelled)
+            and payload["mutation_performed"] is True
             and (payload.get("error") is None if not cancelled else
-                 payload["lexical_rows"] is None and payload["durable_files"] is None)
+                 payload["lexical_rows"] is None and payload["durable_files"] is None
+                 and payload["cause"] == "partial_index_failure"
+                 and payload["generation_published"] is False)
             and (cancelled or payload["indexed_files"] == int(variant == "file")),
             "tools_worker_shape",
         )
-        rows.append(tools_case_projection(case_id, {**observation, "protocol": era}, case, schema))
+        if cancelled:
+            verify_tools_output_schema(schema, payload, malformed=({}, {**payload, "mutation_performed": False}))
+        row = tools_case_projection(case_id, {**observation, "protocol": era}, case, schema)
+        require(row["schema_branch"] == (13 if cancelled else 10), "tools_worker_shape_branch")
+        rows.append(row)
     return rows
 
 
@@ -3035,60 +3088,139 @@ def verify_tools_shared_dispatch_witness(observation: dict, era: str) -> None:
         seen.add(("source", request_id))
 
 
+def tools_generation_files(state: dict) -> set[str]:
+    """Validate passive registry and disk observations before comparing them."""
+    keys(state, {
+        "reason", "readiness", "queryable", "selected_generation_sha256",
+        "selected_file_sha256", "generation_files_sha256",
+    }, "tools_reindex_storage_fields")
+    files = state["generation_files_sha256"]
+    require(
+        is_digest(state["selected_generation_sha256"])
+        and is_digest(state["selected_file_sha256"])
+        and type(files) is list and all(is_digest(value) for value in files)
+        and files == sorted(set(files)) and state["selected_file_sha256"] in files,
+        "tools_reindex_disk_identity",
+    )
+    return set(files)
+
+
+def verify_tools_reindex_failure_effect(
+    before: dict, after: dict, *, retry: bool, replaced_files: frozenset[str] = frozenset(),
+) -> frozenset[str]:
+    previous = tools_generation_files(before)
+    current = tools_generation_files(after)
+    require(
+        before["reason"] == ("partial_index_failure" if retry else None)
+        and before["readiness"] == ("missing_provenance" if retry else "ready")
+        and before["queryable"] is (not retry)
+        and after["reason"] == "partial_index_failure"
+        and after["readiness"] == "missing_provenance" and after["queryable"] is False
+        and before["selected_generation_sha256"] == after["selected_generation_sha256"]
+        and before["selected_file_sha256"] == after["selected_file_sha256"]
+        and len(current - previous) == 1 and previous - current == replaced_files,
+        "tools_reindex_failed_effects",
+    )
+    return frozenset(current - previous)
+
+
+def verify_tools_reindex_publication(before: dict, after: dict) -> None:
+    previous = tools_generation_files(before)
+    current = tools_generation_files(after)
+    require(
+        after["reason"] is None and after["readiness"] == "ready" and after["queryable"] is True
+        and before["selected_generation_sha256"] != after["selected_generation_sha256"]
+        and after["selected_file_sha256"] in current - previous,
+        "tools_reindex_publication_effects",
+    )
+
+
 def verify_tools_reindex_file_outcomes(observation: dict, era: str) -> None:
     verify_tools_projection(observation)
     require(
-        observation["schema"] == "mcp_protocol_tools_reindex_file.v2"
+        observation["schema"] == "mcp_protocol_tools_reindex_file.v3"
         and observation["fixture"] == "sdk_stdio_file_mutation"
         and observation["evidence_kind"] == "injected_handler"
         and observation["protocol"] == era
-        and observation["entered"] == ["unchanged", "staged_failed", "failed", "staged_failed"],
+        and observation["entered"] == [
+            "file_unchanged", "stage_created", "stage_created", "file_failed", "directory_failed",
+        ],
         "tools_reindex_file_identity",
     )
+    variants = {
+        "file_unchanged": (10, False, True),
+        "staged_stale_source": (12, True, False),
+        "staged_ready_failed": (11, True, True),
+        "scoped_recovery_refused": (8, True, False),
+        "staged_failed": (11, True, True),
+        "staged_recovered": (7, False, True),
+        "file_failed": (11, True, True),
+        "staged_recovered_after_file": (7, False, True),
+        "directory_failed": (11, True, True),
+    }
+    case_ids = {f"tools.reindex.sync.{variant}" for variant in variants}
     cases = observation["cases"]
-    failed_id = "tools.reindex.sync.file_failed"
-    staged_id = "tools.reindex.sync.staged_failed"
-    unchanged_id = "tools.reindex.sync.file_unchanged"
-    ready_staged_id = "tools.reindex.sync.staged_ready_failed"
-    keys(cases, {failed_id, staged_id, ready_staged_id, unchanged_id}, "tools_reindex_file_cases")
+    storage = observation["storage"]
+    keys(cases, case_ids, "tools_reindex_file_cases")
+    keys(storage, case_ids, "tools_reindex_storage_cases")
+    schema = observation["output_schema"]
     request_ids = set()
-    for case in cases.values():
-        request_ids.add(verify_tools_request(case["request_id"], case["response_id"]))
-        verify_tools_output_schema(observation["output_schema"], case["payload"])
-        require(case["session"] == "source" and is_digest(case["frame_sha256"])
-                and case["text_matches"] is True, "tools_reindex_file_frame")
-    for case_id in (failed_id, staged_id, ready_staged_id):
-        failed = cases[case_id]
+    previous_after = None
+    failed_files = frozenset()
+    for variant, (branch, is_error, mutation) in variants.items():
+        case_id = f"tools.reindex.sync.{variant}"
+        case = cases[case_id]
+        payload = case["payload"]
+        request_id = verify_tools_request(case["request_id"], case["response_id"])
         require(
-            failed["is_error"] is True and failed["code"] == "reindex_failed"
-            and failed["payload"]["error"] == "Reindex failed"
-            and failed["payload"]["mutation_performed"] is (case_id == failed_id),
-            "tools_reindex_failed_outcome",
+            request_id not in request_ids and case["session"] == "source"
+            and is_digest(case["frame_sha256"]) and case["text_matches"] is True
+            and case["is_error"] is is_error and payload["mutation_performed"] is mutation
+            and tools_case_projection(case_id, observation, case, schema)["schema_branch"] == branch,
+            "tools_reindex_file_frame",
         )
-    before = observation["storage_before"]
-    after = observation["storage_after"]
-    payload = cases[failed_id]["payload"]
-    require(
-        before["reason"] is None and before["readiness"] == "ready"
-        and before["queryable"] is True
-        and after["reason"] == payload.get("cause") == "partial_index_failure"
-        and after["readiness"] == "missing_provenance" and after["queryable"] is False
-        and type(before["generation_files"]) is int and before["generation_files"] > 0
-        and after["generation_files"] == before["generation_files"] + 1
-        and is_digest(before["selected_generation_sha256"])
-        and before["selected_generation_sha256"] == after["selected_generation_sha256"]
-        and payload.get("generation_published") is False
-        and payload.get("hint") == "Reindex the registered repository without a file or nested path scope.",
-        "tools_reindex_failed_effects",
-    )
-    unchanged = cases[unchanged_id]
-    require(
-        len(request_ids) == 4
-        and unchanged["is_error"] is False and unchanged["payload"]["mode"] == "file"
-        and type(unchanged["payload"]["indexed_files"]) is int and unchanged["payload"]["indexed_files"] == 0
-        and unchanged["payload"]["mutation_performed"] is True,
-        "tools_reindex_file_outcomes",
-    )
+        request_ids.add(request_id)
+        before = storage[case_id]["before"]
+        after = storage[case_id]["after"]
+        if previous_after is not None:
+            # The dirty-source control deliberately changes readiness around
+            # its call, independently of the registry and database identities.
+            fields = ("reason", "selected_generation_sha256", "selected_file_sha256", "generation_files_sha256")
+            require(all(previous_after[key] == before[key] for key in fields), "tools_reindex_storage_sequence")
+        previous_after = after
+        if branch == 11:
+            verify_tools_output_schema(schema, payload, malformed=({}, {**payload, "mutation_performed": False}))
+            require(
+                case["code"] == payload.get("code") == "reindex_failed"
+                and payload["error"] == "Reindex failed"
+                and payload["cause"] == "partial_index_failure"
+                and payload["generation_published"] is False
+                and payload["hint"] == "Reindex the registered repository without a file or nested path scope.",
+                "tools_reindex_failed_outcome",
+            )
+            failed_files = verify_tools_reindex_failure_effect(
+                before, after, retry=variant == "staged_failed", replaced_files=failed_files,
+            )
+        elif variant == "staged_stale_source":
+            tools_generation_files(before)
+            require(
+                case["code"] == "stale_commit" and before == after
+                and before["readiness"] == "stale_commit" and before["queryable"] is False
+                and "generation_published" not in payload and "cause" not in payload,
+                "tools_reindex_preadmission_effects",
+            )
+        elif variant == "scoped_recovery_refused":
+            tools_generation_files(before)
+            require(
+                case["code"] == "full_rebuild_required" and before == after
+                and before["reason"] == "partial_index_failure"
+                and before["readiness"] == "missing_provenance" and before["queryable"] is False,
+                "tools_reindex_scoped_recovery_refusal",
+            )
+        else:
+            verify_tools_reindex_publication(before, after)
+            if variant == "file_unchanged":
+                require(payload["indexed_files"] == 0, "tools_reindex_unchanged_files")
 
 
 def verify_tools_nested_failure(observation: dict, era: str, fixture: str) -> None:
@@ -3285,7 +3417,24 @@ def verify_tools_readiness_witness(observation: dict, era: str) -> None:
     )
 
 
-def verify_tools_installed_cases(cases: dict) -> None:
+TOOLS_INSTALLED_SUMMARY_REFUSALS = {
+    "tools.write_summaries.sync.refused": 6,
+    "tools.summarize_sample.sync.read_refused": 7,
+    "tools.summarize_sample.sync.write_refused": 7,
+}
+
+
+def verify_tools_installed_summary_refusal(case_id: str, case: dict, schema: dict) -> None:
+    require(
+        case["payload"].get("error") == "Summarization not available"
+        and case["code"] is None and "code" not in case["payload"]
+        and case["is_error"] is True
+        and tools_schema_branch(schema, case["payload"]) == TOOLS_INSTALLED_SUMMARY_REFUSALS[case_id],
+        "tools_installed_summary_refusal",
+    )
+
+
+def verify_tools_installed_cases(cases: dict, catalog: dict) -> None:
     structured = {
         ("get_status", "cold"): False,
         ("handshake", "authorized"): False,
@@ -3308,6 +3457,8 @@ def verify_tools_installed_cases(cases: dict) -> None:
             and case["session"] == ("cold" if case_id == "tools.get_status.sync.cold" else "ready"),
             "tools_installed_case",
         )
+    for case_id in TOOLS_INSTALLED_SUMMARY_REFUSALS:
+        verify_tools_installed_summary_refusal(case_id, cases[case_id], catalog[case_id.split(".")[1]])
     for case_id, code in codes.items():
         require(
             cases[case_id]["session"] == "ready" and cases[case_id]["rpc_error_code"] == code
@@ -3321,9 +3472,10 @@ def verify_tools_installed_cases(cases: dict) -> None:
     )
     require(
         cases[denial]["session"] == "ready" and cases[denial]["is_error"] is True
-        and cases[denial]["code"] == "handshake_required",
+        and cases[denial]["code"] == cases[denial]["denial_payload"].get("code") == "handshake_required",
         "tools_installed_auth",
     )
+    verify_tools_output_schema(catalog["write_summaries"], cases[denial]["denial_payload"])
     require(
         cases["tools.handshake.sync.authorized"]["payload"]["authenticated"] is True
         and cases["tools.search_code.sync.ready"]["payload"]["results"]
@@ -3587,6 +3739,34 @@ def verify_tools_packaged_controls(
             verify_tools_packaged_observation(mutation, **options)
         except ReceiptError as exc:
             require(str(exc) == rejection, "tools_control_rejection")
+        else:
+            raise ReceiptError("tools_control_accepted")
+
+
+def verify_tools_installed_refusal_controls(observation: dict, *, version: str, entrypoint_sha256: str) -> None:
+    """The installed authorization branch cannot substitute for a backend refusal."""
+    from copy import deepcopy
+
+    options = {"sessions": {"cold", "ready"}, "version": version, "entrypoint_sha256": entrypoint_sha256}
+    catalog = observation["sessions"]["ready"]["catalog"]
+    verify_tools_packaged_observation(observation, **options)
+    verify_tools_installed_cases(observation["cases"], catalog)
+    denial = observation["cases"]["tools.unknown_name.sync.handshake_required"]
+    for case_id in TOOLS_INSTALLED_SUMMARY_REFUSALS:
+        mutation = deepcopy(observation)
+        case = mutation["cases"][case_id]
+        case.update(payload=denial["denial_payload"], code=denial["code"])
+        case["frame_sha256"] = projection_digest({
+            key: value for key, value in case.items() if key != "frame_sha256"
+        })
+        mutation["projection_sha256"] = projection_digest({
+            key: value for key, value in mutation.items() if key != "projection_sha256"
+        })
+        verify_tools_packaged_observation(mutation, **options)
+        try:
+            verify_tools_installed_cases(mutation["cases"], catalog)
+        except ReceiptError as exc:
+            require(str(exc) == "tools_installed_summary_refusal", "tools_control_rejection")
         else:
             raise ReceiptError("tools_control_accepted")
 
@@ -4135,7 +4315,11 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
                 entrypoint_sha256=entrypoint_sha256,
             )
             if suite_name == "installed":
-                verify_tools_installed_cases(observation["cases"])
+                verify_tools_installed_cases(observation["cases"], observation["sessions"]["ready"]["catalog"])
+                if protocol in (PMCP_PROTOCOL, JULY):
+                    verify_tools_installed_refusal_controls(
+                        observation, version=version, entrypoint_sha256=entrypoint_sha256,
+                    )
                 installed[protocol] = observation
                 catalogs[protocol] = observation["sessions"]["ready"]["catalog"]
             else:
@@ -4192,6 +4376,8 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
             verify_tools_injected_effect(observation, name, variant, era, catalog[name])
             injected[era, name, variant] = observation
             retain(observation, {observation["case_id"]: observation}, catalog)
+            if name == "write_summaries":
+                case_index.extend(verify_tools_summary_zero_work(observation, catalog[name]))
     for variant in ("file", "unchanged", "cancelled_file", "cancelled_directory"):
         case_index.extend(verify_tools_worker_shapes(
             load(root / f"tools-reindex-worker-{variant}.json"), variant, catalogs,

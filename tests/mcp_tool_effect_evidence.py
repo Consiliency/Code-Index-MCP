@@ -30,6 +30,7 @@ def project_payload(schema: dict, payload: dict) -> dict:
     literals = _schema_strings(schema)
 
     public_values = {
+        "code": {"reindex_failed", "stale_commit"},
         "semantic_fallback_status": {"not_attempted", "refused_not_ready", "failed_runtime"},
         "state": {"degraded", "ready", "missing_index", "missing_provenance", "stale_commit"},
         "semantic_error": {"Semantic indexing failed."},

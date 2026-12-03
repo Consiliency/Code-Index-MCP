@@ -29,6 +29,7 @@ from mcp_server import __version__
 from mcp_server.cli import tool_handlers
 from mcp_server.cli.bootstrap import initialize_stateless_services, timeout, validate_index
 from mcp_server.cli.handshake import HandshakeGate
+from mcp_server.cli.task_reindex import REINDEX_CANCELLED_NEEDS_REBUILD, REINDEX_RECOVERY_HINT
 from mcp_server.cli.task_runtime import (
     TaskCreated,
     TaskRequest,
@@ -317,6 +318,25 @@ def _object_schema(
         "required": list(required),
         "additionalProperties": additional_properties,
     }
+
+
+_REINDEX_FAILURE_EFFECT = {
+    "cause": {"const": "partial_index_failure"},
+    "hint": {"const": REINDEX_RECOVERY_HINT},
+    "mutation_performed": {"const": True},
+    "generation_published": {"const": False},
+}
+_REINDEX_FAILURE_DISCRIMINATOR = {
+    "anyOf": [
+        {"properties": {"cause": {"const": "partial_index_failure"}}, "required": ["cause"]},
+        {"required": ["generation_published"]},
+    ],
+}
+
+
+def _without_reindex_failure_effect(schema: dict[str, Any]) -> dict[str, Any]:
+    """Keep shared permissive responses from accepting staged failure fields."""
+    return {**schema, "not": _REINDEX_FAILURE_DISCRIMINATOR}
 
 
 def _sample_file_schema() -> dict[str, Any]:
@@ -778,18 +798,17 @@ def _build_tool_list() -> list[types.Tool]:
             ),
             output_schema={
                 "oneOf": [
-                    _HANDSHAKE_REQUIRED_SCHEMA,
-                    _PATH_OUTSIDE_ALLOWED_ROOTS_SCHEMA,
-                    _INDEX_UNAVAILABLE_SCHEMA,
-                    _SECONDARY_READINESS_REFUSAL_SCHEMA,
-                    _CONFLICTING_SCOPE_SCHEMA,
+                    _without_reindex_failure_effect(_HANDSHAKE_REQUIRED_SCHEMA),
+                    _without_reindex_failure_effect(_PATH_OUTSIDE_ALLOWED_ROOTS_SCHEMA),
+                    _without_reindex_failure_effect(_INDEX_UNAVAILABLE_SCHEMA),
+                    _without_reindex_failure_effect(_SECONDARY_READINESS_REFUSAL_SCHEMA),
+                    _without_reindex_failure_effect(_CONFLICTING_SCOPE_SCHEMA),
                     _object_schema(
                         {
                             "error": {"const": "Path not found"},
                             "path": {"type": "string"},
                         },
                         required=("error", "path"),
-                        additional_properties=True,
                     ),
                     _object_schema(
                         {
@@ -812,7 +831,6 @@ def _build_tool_list() -> list[types.Tool]:
                             "semantic": {"type": ["object", "null"]},
                         },
                         required=("path", "mode", "indexed_files", "mutation_performed", "commit"),
-                        additional_properties=True,
                     ),
                     _object_schema(
                         {
@@ -820,9 +838,9 @@ def _build_tool_list() -> list[types.Tool]:
                             "code": {"const": "full_rebuild_required"},
                             "readiness": {"type": "object"},
                             "mutation_performed": {"const": False},
+                            "hint": {"type": "string"},
                         },
                         required=("error", "code", "readiness", "mutation_performed"),
-                        additional_properties=True,
                     ),
                     _object_schema(
                         {
@@ -834,7 +852,6 @@ def _build_tool_list() -> list[types.Tool]:
                             "hint": {"type": "string"},
                         },
                         required=("error", "code", "mutation_performed"),
-                        additional_properties=True,
                     ),
                     _object_schema(
                         {
@@ -858,14 +875,15 @@ def _build_tool_list() -> list[types.Tool]:
                     _object_schema(
                         {
                             "error": {"const": "Reindex failed"},
-                            "code": {"const": "reindex_failed"},
-                            "cause": {"const": "partial_index_failure"},
-                            "details": {"const": "The scoped update failed and the index requires a full rebuild."},
-                            "hint": {"const": "Reindex the registered repository without a file or nested path scope."},
-                            "mutation_performed": {"const": True},
-                            "generation_published": {"const": False},
+                            "code": {"type": "string"},
+                            "details": {"enum": [
+                                "The scoped update failed and the index requires a full rebuild.",
+                                "The staged repository rebuild did not publish an index.",
+                            ]},
+                            "readiness": {"type": ["object", "null"]},
+                            **_REINDEX_FAILURE_EFFECT,
                         },
-                        required=("error", "code", "cause", "details", "hint", "mutation_performed", "generation_published"),
+                        required=("error", "code", "details", *_REINDEX_FAILURE_EFFECT),
                     ),
                     _object_schema(
                         {
@@ -875,13 +893,13 @@ def _build_tool_list() -> list[types.Tool]:
                             "message": {"type": "string"},
                             "details": {"type": ["string", "null"]},
                             "mutation_performed": {"const": False},
+                            "readiness": {"type": ["object", "null"]},
                         },
                         required=(
                             "error",
                             "code",
                             "mutation_performed",
                         ),
-                        additional_properties=True,
                     ),
                     {
                         **_object_schema(
@@ -928,23 +946,48 @@ def _build_tool_list() -> list[types.Tool]:
                                 "semantic_indexer_present": {"type": ["boolean", "null"]},
                                 "merge_note": {"type": "string"},
                                 "cancelled": {"type": "boolean"},
+                                **{key: value for key, value in _REINDEX_FAILURE_EFFECT.items()
+                                   if key != "mutation_performed"},
                             },
                             required=("path", "mode", "mutation_performed", "merge_note"),
                         ),
-                        "if": {
-                            "not": {
-                                "properties": {"cancelled": {"const": True}},
-                                "required": ["cancelled"],
-                            }
-                        },
-                        "then": {
-                            "properties": {
-                                "mode": {"const": "merge"},
-                                "mutation_performed": {"const": True},
+                        "allOf": [
+                            {
+                                "if": {
+                                    "not": {
+                                        "properties": {"cancelled": {"const": True}},
+                                        "required": ["cancelled"],
+                                    }
+                                },
+                                "then": {
+                                    "properties": {
+                                        "mode": {"const": "merge"},
+                                        "mutation_performed": {"const": True},
+                                    },
+                                },
                             },
-                        },
+                            {
+                                "if": {
+                                    "anyOf": [
+                                        _REINDEX_FAILURE_DISCRIMINATOR,
+                                        {
+                                            "properties": {"merge_note": {"const": REINDEX_CANCELLED_NEEDS_REBUILD}},
+                                            "required": ["merge_note"],
+                                        },
+                                    ],
+                                },
+                                "then": {
+                                    "properties": {
+                                        **_REINDEX_FAILURE_EFFECT,
+                                        "cancelled": {"const": True},
+                                        "merge_note": {"const": REINDEX_CANCELLED_NEEDS_REBUILD},
+                                    },
+                                    "required": ["cancelled", *_REINDEX_FAILURE_EFFECT],
+                                },
+                            },
+                        ],
                     },
-                ]
+                ],
             },
         ),
         _tool(

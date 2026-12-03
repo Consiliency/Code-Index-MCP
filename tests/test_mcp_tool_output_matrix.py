@@ -39,17 +39,20 @@ from mcp_server.utils.semantic_indexer_registry import SemanticIndexerRegistry
 from scripts.installed_runtime_smoke import SOURCE, TOKEN, environment, prepare
 from scripts.protocol_receipts import (
     ReceiptError,
+    TOOLS_INSTALLED_SUMMARY_REFUSALS,
     digest,
     load,
     projection_digest,
     publish,
     verify_tools_injected_effect,
+    verify_tools_installed_summary_refusal,
     verify_tools_output_schema,
     verify_tools_readiness_witness,
     verify_tools_reindex_file_outcomes,
     verify_tools_scope_refusals,
     verify_tools_search_refusals,
     verify_tools_shared_dispatch_witness,
+    verify_tools_worker_shapes,
 )
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo, git, git_head
 from tests.mcp_tool_effect_evidence import frame_link, open_effect_wire, project_payload, tool_frame
@@ -329,51 +332,70 @@ async def test_tool_scope_and_sqlite_refusals(tmp_path, monkeypatch, era):
         publish(root / f"tools-scope-refusals-{era}.json", evidence)
 
 
+def reindex_generation_state(registry_path: Path, repo_id: str) -> dict:
+    record = RepositoryRegistry(registry_path).get(repo_id)
+    readiness = ReadinessClassifier.classify_registered(record)
+    selected = Path(record.index_path)
+    files = set(Path(record.index_location, "generations").glob("*.db"))
+    if selected.is_file():
+        files.add(selected)
+    return {
+        "reason": record.staleness_reason,
+        "readiness": readiness.state.value,
+        "queryable": readiness.queryable,
+        "selected_generation_sha256": projection_digest(record.index_generation),
+        "selected_file_sha256": projection_digest(str(selected)),
+        "generation_files_sha256": sorted(projection_digest(str(path)) for path in files),
+    }
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("era", ["2025-11-25", "2026-07-28"])
 async def test_reindex_serializes_file_failure_safely(tmp_path, monkeypatch, era):
-    repo, repo_id = build_temp_repo(tmp_path, "file-failure")
-    source = repo / "placeholder.py"
+    repo, repo_id = build_temp_repo(
+        tmp_path, "file-failure", seed_files={"placeholder.py": "def fixture_value():\n    return 42\n"}
+    )
+    directory = repo / "nested"
+    directory.mkdir()
+    git(repo, "mv", "placeholder.py", "nested/placeholder.py")
+    git(repo, "commit", "-qm", "Seed scoped fixture")
+    source = directory / "placeholder.py"
     discovery = era == "2026-07-28"
     metadata = {"_meta": MODERN_META} if discovery else {}
     monkeypatch.delenv("MCP_CLIENT_SECRET", raising=False)
     monkeypatch.setattr(stdio_runner, "_gate", None)
     entered = []
     cases = {}
+    storage = {}
+    sentinel = "private-stage-diagnostic"
     with boot_test_server(tmp_path, [repo]) as backend:
+        manager = backend.repo_resolver._index_manager
+        checkpoint = manager._rebuild_checkpoint
         monkeypatch.setattr(stdio_runner, "dispatcher", backend.dispatcher)
         monkeypatch.setattr(stdio_runner, "_repo_resolver", backend.repo_resolver)
+        monkeypatch.setattr(stdio_runner, "_git_index_manager", manager)
 
-        def fail(context, target):
-            assert context.repo_id and target.name == source.name
-            entered.append("failed")
-            raise RuntimeError("private-index-provider-error")
+        def fail_file(context, target):
+            assert context.staging and context.repo_id == repo_id and target == source
+            entered.append("file_failed")
+            raise RuntimeError(sentinel)
+
+        def fail_directory(context, target, *, recursive):
+            assert context.staging and target == directory and recursive
+            entered.append("directory_failed")
+            return {"indexed_files": 0, "failed_files": 0, "semantic_failed": 1, "semantic_error": sentinel}
 
         def unchanged(context, target):
-            assert context.repo_id and target.name == source.name
-            entered.append("unchanged")
+            assert context.staging and target == source
+            entered.append("file_unchanged")
             return IndexResult(IndexResultStatus.SKIPPED_UNCHANGED, target, None, None)
 
-        def staged_failure(repository_id):
-            assert repository_id == repo_id
-            entered.append("staged_failed")
-            return SimpleNamespace(action="failed", code=None, error="private-stage-diagnostic", readiness=None)
+        def fail_staging(stage):
+            checkpoint(stage)
+            if stage == "stage_created":
+                entered.append(stage)
+                raise RuntimeError(sentinel)
 
-        def generation_state():
-            record = RepositoryRegistry(backend.registry.registry_path).get(repo_id)
-            readiness = ReadinessClassifier.classify_registered(record)
-            files = Path(record.index_location, "generations").glob("*.db")
-            return {
-                "reason": record.staleness_reason,
-                "readiness": readiness.state.value,
-                "queryable": readiness.queryable,
-                "selected_generation_sha256": projection_digest(record.index_generation),
-                "generation_files": sum(1 for _ in files),
-            }
-
-        monkeypatch.setattr(stdio_runner, "_git_index_manager", SimpleNamespace(
-            rebuild_repository_index=staged_failure
-        ))
         async with _connected(None if discovery else era, raw_stdio=True) as (wire, init):
             if discovery:
                 assert era in (await wire.result("server/discover", metadata))["supportedVersions"]
@@ -381,75 +403,62 @@ async def test_reindex_serializes_file_failure_safely(tmp_path, monkeypatch, era
                 assert init["protocolVersion"] == era
             listed = (await wire.result("tools/list", metadata))["tools"]
             schema = next(tool["outputSchema"] for tool in listed if tool["name"] == "reindex")
-            monkeypatch.setattr(backend.dispatcher, "index_file", unchanged)
-            frame = await wire.request(
-                "tools/call", {**metadata, "name": "reindex", "arguments": {"path": str(source)}}
-            )
-            _, request_id, response = wire.responses[-1]
-            assert frame == response
-            payload = frame["result"]["structuredContent"]
-            assert entered == ["unchanged"]
-            assert frame["result"]["isError"] is False
-            assert payload["mode"] == "file" and payload["indexed_files"] == 0
-            assert payload["mutation_performed"] is True
-            cases["tools.reindex.sync.file_unchanged"] = tool_frame("source", request_id, frame, schema)
-            ready_full = await wire.request(
-                "tools/call", {**metadata, "name": "reindex", "arguments": {"repository": str(repo)}}
-            )
-            assert "private-stage-diagnostic" not in json.dumps(ready_full)
-            cases["tools.reindex.sync.staged_ready_failed"] = tool_frame(
-                "source", wire.responses[-1][1], ready_full, schema,
-            )
-            before = generation_state()
-            monkeypatch.setattr(backend.dispatcher, "index_file", fail)
-            frame = await wire.request(
-                "tools/call", {**metadata, "name": "reindex", "arguments": {"path": str(source)}}
-            )
-            _, request_id, response = wire.responses[-1]
-            assert frame == response
-            reply = frame["result"]
-            payload = reply["structuredContent"]
-            assert entered == ["unchanged", "staged_failed", "failed"]
-            assert reply["isError"] is True and json.loads(reply["content"][0]["text"]) == payload
-            assert_single_match(schema, payload)
-            assert payload["code"] == "reindex_failed" and payload["mutation_performed"] is True
-            assert payload["generation_published"] is False
-            assert payload["cause"] == "partial_index_failure"
-            assert payload["hint"] == "Reindex the registered repository without a file or nested path scope."
-            after = generation_state()
-            assert before["queryable"] and not after["queryable"]
-            assert before["selected_generation_sha256"] == after["selected_generation_sha256"]
-            assert after["reason"] == "partial_index_failure"
-            assert after["generation_files"] == before["generation_files"] + 1
-            assert "private-index-provider-error" not in json.dumps(reply)
-            cases["tools.reindex.sync.file_failed"] = tool_frame("source", request_id, frame, schema)
-            frame = await wire.request(
-                "tools/call", {**metadata, "name": "reindex", "arguments": {"repository": str(repo)}}
-            )
-            _, request_id, response = wire.responses[-1]
-            assert frame == response
-            reply = frame["result"]
-            payload = reply["structuredContent"]
-            assert entered == ["unchanged", "staged_failed", "failed", "staged_failed"]
-            assert reply["isError"] is True and payload["mutation_performed"] is False
-            assert payload["code"] == "reindex_failed" and payload["error"] == "Reindex failed"
-            assert "private-stage-diagnostic" not in json.dumps(reply)
-            cases["tools.reindex.sync.staged_failed"] = tool_frame("source", request_id, frame, schema)
+
+            async def observe(variant, arguments):
+                case_id = f"tools.reindex.sync.{variant}"
+                before = reindex_generation_state(backend.registry.registry_path, repo_id)
+                frame = await wire.request("tools/call", {**metadata, "name": "reindex", "arguments": arguments})
+                after = reindex_generation_state(backend.registry.registry_path, repo_id)
+                assert sentinel not in json.dumps(frame)
+                case = tool_frame("source", wire.responses[-1][1], frame, schema)
+                if case["payload"].get("cause") == "partial_index_failure":
+                    payload = frame["result"]["structuredContent"]
+                    verify_tools_output_schema(
+                        schema, payload, malformed=({}, {**payload, "mutation_performed": False}),
+                    )
+                cases[case_id] = case
+                storage[case_id] = {"before": before, "after": after}
+
+            whole = {"repository": str(repo)}
+            with monkeypatch.context() as patches:
+                patches.setattr(backend.dispatcher, "index_file", unchanged)
+                await observe("file_unchanged", {"path": str(source)})
+
+            committed = source.read_bytes()
+            with monkeypatch.context() as patches:
+                patches.setattr(manager, "_rebuild_checkpoint", fail_staging)
+                source.write_bytes(committed + b"\n# dirty control\n")
+                try:
+                    await observe("staged_stale_source", whole)
+                finally:
+                    source.write_bytes(committed)
+                await observe("staged_ready_failed", whole)
+                await observe("scoped_recovery_refused", {"path": str(source)})
+                await observe("staged_failed", whole)
+            await observe("staged_recovered", whole)
+
+            with monkeypatch.context() as patches:
+                patches.setattr(backend.dispatcher, "index_file", fail_file)
+                await observe("file_failed", {"path": str(source)})
+            await observe("staged_recovered_after_file", whole)
+            with monkeypatch.context() as patches:
+                patches.setattr(backend.dispatcher, "index_directory", fail_directory)
+                await observe("directory_failed", {"path": str(directory)})
+
+    evidence = {
+        "schema": "mcp_protocol_tools_reindex_file.v3",
+        "protocol": era,
+        "fixture": "sdk_stdio_file_mutation",
+        "evidence_kind": "injected_handler",
+        "output_schema": schema,
+        "cases": cases,
+        "entered": entered,
+        "storage": storage,
+    }
+    evidence["projection_sha256"] = projection_digest(evidence)
+    verify_tools_reindex_file_outcomes(evidence, era)
     if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
-        evidence = {
-            "schema": "mcp_protocol_tools_reindex_file.v2",
-            "protocol": era,
-            "fixture": "sdk_stdio_file_mutation",
-            "evidence_kind": "injected_handler",
-            "output_schema": schema,
-            "cases": cases,
-            "entered": entered,
-            "storage_before": before,
-            "storage_after": after,
-        }
-        evidence["projection_sha256"] = projection_digest(evidence)
         root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
-        verify_tools_reindex_file_outcomes(evidence, era)
         publish(root / f"tools-reindex-file-{era}.json", evidence)
 
 
@@ -467,7 +476,7 @@ async def test_known_reindex_task_payload_shapes(tmp_path, monkeypatch, variant)
     with boot_test_server(tmp_path, [repo]) as backend:
         resolver = backend.repo_resolver
         context = resolver.resolve_ready(repo)
-        initial = backend.registry.get(repo_id)
+        before = reindex_generation_state(backend.registry.registry_path, repo_id)
 
         def index_file(current, path):
             entered.append("file")
@@ -490,6 +499,7 @@ async def test_known_reindex_task_payload_shapes(tmp_path, monkeypatch, variant)
             repo_resolver=resolver,
         )
         payload = result.structured_content
+        after = reindex_generation_state(backend.registry.registry_path, repo_id)
         assert result.is_error is False
         assert json.loads(result.content[0].text) == payload
         assert entered == (["directory"] if target == repo else ["file"])
@@ -497,9 +507,10 @@ async def test_known_reindex_task_payload_shapes(tmp_path, monkeypatch, variant)
         assert payload["cancelled"] is cancelled
         if cancelled:
             assert payload["lexical_rows"] is None and payload["durable_files"] is None
-            assert payload["merge_note"] == "Reindex cancelled without publishing a generation."
-            assert payload["mutation_performed"] is False
-            assert backend.registry.get(repo_id).index_generation == initial.index_generation
+            assert payload["merge_note"] == "Reindex cancelled without publishing a generation; a full rebuild is required."
+            assert payload["mutation_performed"] is True
+            assert payload["generation_published"] is False
+            assert payload["cause"] == after["reason"] == "partial_index_failure"
         else:
             assert payload["error"] is None
             assert payload["indexed_files"] == (1 if variant == "file" else 0)
@@ -514,23 +525,33 @@ async def test_known_reindex_task_payload_shapes(tmp_path, monkeypatch, variant)
                     assert init["protocolVersion"] == era
                 listed = (await wire.result("tools/list", metadata))["tools"]
                 schema = next(tool["outputSchema"] for tool in listed if tool["name"] == "reindex")
-                assert_single_match(schema, payload)
+                if cancelled:
+                    verify_tools_output_schema(
+                        schema, payload, malformed=({}, {**payload, "mutation_performed": False}),
+                    )
+                else:
+                    assert_single_match(schema, payload)
                 shapes[era] = {
                     "output_schema": schema,
                     "payload": project_payload(schema, payload),
                     "is_error": result.is_error,
                     "text_matches": True,
                 }
+        observation = {
+            "schema": "mcp_protocol_tools_worker_shape.v2",
+            "case_id": f"tools.reindex.task_result.{variant}",
+            "evidence_kind": "injected_handler",
+            "fixture": "direct_reindex_worker",
+            "exclusion": "shape_only_no_task_retrieval",
+            "shapes": shapes,
+            "storage_before": before,
+            "storage_after": after,
+        }
+        observation["projection_sha256"] = projection_digest(observation)
+        verify_tools_worker_shapes(
+            observation, variant, {era: {"reindex": case["output_schema"]} for era, case in shapes.items()},
+        )
         if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
-            observation = {
-                "schema": "mcp_protocol_tools_worker_shape.v1",
-                "case_id": f"tools.reindex.task_result.{variant}",
-                "evidence_kind": "injected_handler",
-                "fixture": "direct_reindex_worker",
-                "exclusion": "shape_only_no_task_retrieval",
-                "shapes": shapes,
-            }
-            observation["projection_sha256"] = projection_digest(observation)
             publish(
                 Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"]) / f"tools-reindex-worker-{variant}.json",
                 observation,
@@ -887,9 +908,12 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
         assert "error" not in reply
         result = reply["result"]
         assert result["isError"] is expected_error
-        cases[f"tools.{name}.sync.{outcome}"] = tool_frame(
+        case_id = f"tools.{name}.sync.{outcome}"
+        cases[case_id] = tool_frame(
             session, wire.sequence, reply, wire.session["catalog"][name],
         )
+        if case_id in TOOLS_INSTALLED_SUMMARY_REFUSALS:
+            verify_tools_installed_summary_refusal(case_id, cases[case_id], wire.session["catalog"][name])
         return json.loads(result["content"][0]["text"]), result["structuredContent"]
 
     repo = tmp_path / "fixture"
@@ -927,6 +951,7 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
             **frame_link(session, wire.sequence, denial),
             "is_error": denial["result"]["isError"],
             "code": denial["result"]["structuredContent"]["code"],
+            "denial_payload": project_payload(schemas["write_summaries"], denial["result"]["structuredContent"]),
         }
         authorized, _ = await call(wire, "handshake", {"secret": secret}, outcome="authorized")
         assert authorized == {"authenticated": True}
@@ -1787,6 +1812,7 @@ async def test_injected_summary_overwrite_witness(
 
             monkeypatch.setattr(writer, "enqueue", record_enqueue)
             writer.start()
+        zero_work_cases = {}
         try:
             discovery = era == "2026-07-28"
             metadata = {"_meta": MODERN_META} if discovery else {}
@@ -1809,10 +1835,14 @@ async def test_injected_summary_overwrite_witness(
                 result = reply["result"]
                 if name == "write_summaries":
                     unchanged = snapshot()
-                    empty = await wire.result("tools/call", params)
-                    empty_body = empty["structuredContent"]
-                    assert empty["isError"] is False and empty_body["chunks_summarized"] == 0
-                    assert empty_body["persisted"] is True and snapshot() == unchanged
+                    calls_before = len(provider_calls)
+                    empty = await wire.request("tools/call", params)
+                    schema = next(item["outputSchema"] for item in listed if item["name"] == name)
+                    zero_work_cases["tools.write_summaries.sync.zero_work"] = {
+                        **tool_frame("source", wire.responses[-1][1], empty, schema),
+                        "storage_unchanged": snapshot() == unchanged,
+                        "provider_requests": len(provider_calls) - calls_before,
+                    }
                 if writer is not None:
                     assert enqueued == [chunk_id]
                     await asyncio.wait_for(writer.queue.join(), 5)
@@ -1833,22 +1863,26 @@ async def test_injected_summary_overwrite_witness(
         tool = next(item for item in listed if item["name"] == name)
         assert_single_match(tool["outputSchema"], body)
         if name == "write_summaries":
-            assert_single_match(tool["outputSchema"], empty_body)
             registry = MCPTaskRegistry()
             for cancelled in (False, True):
                 state = await registry.create_task(TaskMetadata())
                 task = _FakeTask(state.task_id)
                 if cancelled:
                     task.request_cancellation()
+                calls_before = len(provider_calls)
                 task_output = await run_write_summaries_task(
                     task=task, registry=registry, active_store=store, current_session=None,
                     client_name=None, limit_arg=1, model_used="tools-fixture-model",
                 )
                 task_body = task_output.structured_content
-                assert task_output.is_error is False and task_body["chunks_summarized"] == 0
-                assert task_body["persisted"] is False and snapshot() == unchanged
-                assert task_body.get("cancelled", False) is cancelled
-                assert_single_match(tool["outputSchema"], task_body)
+                variant = "cancelled" if cancelled else "zero_work"
+                zero_work_cases[f"tools.write_summaries.task_result.{variant}"] = {
+                    "payload": project_payload(tool["outputSchema"], task_body),
+                    "text_matches": json.loads(task_output.content[0].text) == task_body,
+                    "is_error": task_output.is_error,
+                    "storage_unchanged": snapshot() == unchanged,
+                    "provider_requests": len(provider_calls) - calls_before,
+                }
             assert provider_calls == expected_calls
             malformed = ({}, {**body, "chunks_summarized": "one"})
             verify_tools_output_schema(tool["outputSchema"], body, malformed=malformed)
@@ -1904,9 +1938,7 @@ async def test_injected_summary_overwrite_witness(
         },
     }
     if name == "write_summaries":
-        outcome["zero_work_sync_persisted"] = empty_body["persisted"]
-        outcome["zero_work_task_persisted"] = task_body["persisted"]
-        outcome["cancelled_task_observed"] = task_body["cancelled"]
+        outcome["zero_work_cases"] = zero_work_cases
     outcome["projection_sha256"] = projection_digest(outcome)
     schema = tool["outputSchema"]
     verify_tools_injected_effect(outcome, name, variant, era, schema)

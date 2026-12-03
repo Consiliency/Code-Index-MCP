@@ -19,6 +19,21 @@ from mcp_server.indexing.checkpoint import clear as clear_checkpoint
 from mcp_server.indexing.checkpoint import save
 from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
 
+REINDEX_RECOVERY_HINT = "Reindex the registered repository without a file or nested path scope."
+REINDEX_CANCELLED_NEEDS_REBUILD = (
+    "Reindex cancelled without publishing a generation; a full rebuild is required."
+)
+
+
+def reindex_failure_effect() -> dict[str, Any]:
+    """Public effect of an owner-checked, durably failed staged update."""
+    return {
+        "cause": "partial_index_failure",
+        "hint": REINDEX_RECOVERY_HINT,
+        "mutation_performed": True,
+        "generation_published": False,
+    }
+
 
 def _call_tool_result(payload: dict[str, Any], *, is_error: bool = False) -> types.CallToolResult:
     return types.CallToolResult(
@@ -254,7 +269,8 @@ async def run_reindex_task(
 
     if outcome.get("cancelled") or task.is_cancelled:
         mutation_performed = bool(outcome.get("mutation_performed"))
-        if mutation_performed:
+        failed_stage = mutation_performed and outcome.get("generation_published") is False
+        if mutation_performed and not failed_stage:
             clear_checkpoint(ctx.workspace_root)
         payload = {
             "path": str(target_path),
@@ -276,16 +292,23 @@ async def run_reindex_task(
             "summary_chunks_attempted": outcome.get("summary_chunks_attempted"),
             "summary_missing_chunks": outcome.get("summary_missing_chunks"),
             "total_embedding_units": outcome.get("total_embedding_units"),
-            "semantic_error": outcome.get("semantic_error"),
+            "semantic_error": (
+                "The required semantic update did not complete."
+                if outcome.get("semantic_error") else None
+            ),
             "semantic_blocker": outcome.get("semantic_blocker"),
             "semantic_paths_queued": outcome.get("semantic_paths_queued"),
             "semantic_indexer_present": outcome.get("semantic_indexer_present"),
             "merge_note": (
-                "Cancellation observed after a mutation; published changes were not rolled back."
-                if mutation_performed
-                else "Reindex cancelled without publishing a generation."
+                REINDEX_CANCELLED_NEEDS_REBUILD
+                if failed_stage else (
+                    "Cancellation observed after a mutation; published changes were not rolled back."
+                    if mutation_performed
+                    else "Reindex cancelled without publishing a generation."
+                )
             ),
             "cancelled": True,
+            **(reindex_failure_effect() if failed_stage else {}),
         }
         result = _call_tool_result(payload)
         await registry.store_result(task.task_id, result)

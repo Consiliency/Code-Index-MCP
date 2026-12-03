@@ -141,6 +141,8 @@ class IndexSyncResult:
     #: Languages the published generation left out because their grammars
     #: were unavailable, as stored in the marker (#117); None when complete.
     degraded_languages: Optional[Dict[str, Any]] = None
+    #: The admitted owner durably recorded a failed, unpublished generation.
+    failure_recorded: bool = False
 
 
 @dataclass
@@ -1827,8 +1829,9 @@ class GitAwareIndexManager:
                     if prefix is not None
                 ],
             )
+            failure_recorded = False
             if mutation_admitted:
-                self.registry.fail_generation_mutation(
+                failure_recorded = self.registry.fail_generation_mutation(
                     repo_id,
                     error=error,
                     expected_registration_id=repo_info.registration_id,
@@ -1862,6 +1865,7 @@ class GitAwareIndexManager:
                 semantic=result.semantic,
                 duration_seconds=(datetime.now() - start_time).total_seconds(),
                 code=exc.code if isinstance(exc, StagedRebuildError) else None,
+                failure_recorded=failure_recorded,
             )
         finally:
             if force_full:
