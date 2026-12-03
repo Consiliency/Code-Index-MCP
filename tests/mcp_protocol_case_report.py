@@ -107,10 +107,10 @@ class ClaimsCaseReport:
         path = Path(os.environ["MCP_CLAIMS_REPORT_MANIFEST"])
         mode = os.environ.get("MCP_CLAIMS_MODE", "interim")
         manifest = protocol_receipts.admit_claims(path, self.root, mode)
+        selectors = protocol_receipts.claims_selectors(mode)
         protocol_receipts.require(
-            self.name in protocol_receipts.CLAIMS_SELECTORS
-            and config.invocation_params.args
-            == PYTEST_OPTIONS + protocol_receipts.CLAIMS_SELECTORS[self.name]
+            self.name in selectors
+            and config.invocation_params.args == PYTEST_OPTIONS + selectors[self.name]
             and config.inipath == verifier / "pytest.ini"
             and config.rootpath == verifier
             and not os.getenv("MCP_PROTOCOL_CHECKPOINT")
@@ -134,7 +134,13 @@ class ClaimsCaseReport:
             and os.environ.get("MCP_PROTOCOL_EVIDENCE_ROOT") == str(evidence_root),
             "claims_report_read_binding",
         )
+        if self.name in {"claims-tools", "claims-measure-storage"}:
+            protocol_receipts.verify_claims_installed_replay(manifest)
         self.binding = protocol_receipts.claims_report_binding(path, manifest, self.name)
+        self.property, self.observation_cases, self.verify_observation = (
+            protocol_receipts.claims_observation_contract(self.name)
+        )
+        self.observations = {}
         self.nodes = manifest["nodes"][self.name]
         self.cases = {}
 
@@ -152,6 +158,12 @@ class ClaimsCaseReport:
             "claims_pytest_phases",
         )
         phases.append("xpass" if hasattr(report, "wasxfail") else report.outcome)
+        if report.when == "call" and report.nodeid in self.observation_cases:
+            values = [value for key, value in report.user_properties if key == self.property]
+            protocol_receipts.require(len(values) <= 1, "claims_duplicate_observation")
+            value = values[0] if values else None
+            self.verify_observation(report.nodeid, value)
+            self.observations[report.nodeid] = value
 
     def pytest_sessionfinish(self, session, exitstatus):
         if exitstatus != 0:
@@ -161,6 +173,10 @@ class ClaimsCaseReport:
         publish(self.root / f"pytest-{self.name}.json", {
             "schema": "mcp_claims_pytest.v1", "binding": self.binding,
             "cases": self.cases, "exit_status": 0,
+            **({"witness_sha256": protocol_receipts.claims_matrix_witnesses(self.root)}
+               if self.name == "claims-tools" else {}),
+            **({"observations": self.observations}
+               if self.name in protocol_receipts.CLAIMS_FINAL_SELECTORS else {}),
         })
 
 

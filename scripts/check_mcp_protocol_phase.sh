@@ -135,7 +135,7 @@ if [[ $phase == CLAIMS ]]; then
         -p pytest_cov.plugin -p pytest_asyncio.plugin -p pytest_timeout
         -p tests.mcp_protocol_case_report -q)
     if [[ $claims_mode == final ]]; then
-        "$python" - "$manifest" <<'PYTHON'
+        timeout --signal=TERM --kill-after=15s 5m "$python" - "$manifest" <<'PYTHON'
 import json
 import os
 from pathlib import Path
@@ -159,6 +159,24 @@ if manifest["replay"] is not None:
         "--wire-receipt", str(path.parent / "wire.json"),
     ])
 PYTHON
+        replay_env=$("$python" - "$manifest" <<'PYTHON'
+from pathlib import Path
+import sys
+from scripts import protocol_receipts as receipts
+
+binding = receipts.load(Path(sys.argv[1]))["replay"]
+if binding is not None:
+    replay = receipts.load(Path(binding["manifest"]))
+    for key in ("wheel", "wheel_sha256", "install_root"):
+        print(replay[key])
+PYTHON
+        )
+        if [[ -n $replay_env ]]; then
+            mapfile -t replay_settings <<< "$replay_env"
+            export MCP_PROTOCOL_WHEEL="${replay_settings[0]}"
+            export MCP_PROTOCOL_WHEEL_SHA256="${replay_settings[1]}"
+            export MCP_PROTOCOL_INSTALL_ROOT="${replay_settings[2]}"
+        fi
     fi
     claims_pytest claims-docs "$manifest" "$root" \
         tests/docs/test_mcpbase_baseline_audit.py tests/docs/test_mcpeval_surface_matrix.py \
@@ -169,6 +187,12 @@ PYTHON
         measure_root=$("$python" -c 'import json, sys; from pathlib import Path; print(Path(json.load(open(sys.argv[1]))["originals"]["measure"]) / "evidence")' "$manifest")
         claims_pytest claims-docs-measure-original "$measure_root/run.json" "$measure_root" \
             tests/docs/test_mcp_measure_note.py::test_measure_note_requires_ready_scoped_baseline
+    fi
+    if [[ $claims_mode == final ]]; then
+        group_inventory=$("$python" -c 'from scripts.protocol_receipts import CLAIMS_FINAL_SELECTORS; print("\n".join(" ".join((name, *selectors)) for name, selectors in CLAIMS_FINAL_SELECTORS.items()))')
+        while read -r -a group; do
+            claims_pytest "${group[0]}" "$manifest" "$root" "${group[@]:1}" || continue
+        done <<< "$group_inventory"
     fi
     "$python" - <<'PYTHON'
 import os

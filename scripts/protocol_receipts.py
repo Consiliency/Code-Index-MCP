@@ -350,7 +350,7 @@ def verify_checkout(root: Path, revision: str, phase: str = PHASE) -> None:
     tests = root / "tests"
     invocations = {
         PHASE: PYTEST_INVOCATIONS, "MEASURE": MEASURE_SELECTORS, "TASKS": TASKS_SELECTORS,
-        "CLAIMS": CLAIMS_SELECTORS,
+        "CLAIMS": claims_selectors("final"),
     }[phase]
     for invocation in invocations:
         for selector in (invocations[invocation] if phase == "CLAIMS" else invocation_selectors(invocation)):
@@ -2549,6 +2549,20 @@ TASKS_TOOLS_CASES = "c45e3a0d7ba2c9d6c763b195a983a643458c3f988e8360e4577d1be3a42
 def tools_matrix_invocation() -> bool:
     """Select the existing TOOLS matrix or the independently bound TASKS replay."""
     phase = os.getenv("MCP_PROTOCOL_PHASE")
+    if phase == "CLAIMS":
+        if (os.getenv("MCP_CLAIMS_MODE"), os.getenv("MCP_PROTOCOL_PYTEST_INVOCATION")) != (
+            "final", "claims-tools",
+        ):
+            return False
+        manifest = Path(os.environ["MCP_CLAIMS_REPORT_MANIFEST"])
+        root = Path(os.environ["MCP_CLAIMS_REPORT_ROOT"])
+        require(os.environ.get("MCP_PROTOCOL_RUN_MANIFEST") == str(manifest)
+                and os.environ.get("MCP_PROTOCOL_EVIDENCE_ROOT") == str(root)
+                and tuple(sys.argv[1:]) == PYTEST_OPTIONS + CLAIMS_FINAL_SELECTORS["claims-tools"]
+                and load(root / "driver.started") == {
+                    "manifest_sha256": digest(manifest), "mode": "final",
+                }, "claims_matrix_invocation")
+        return True
     return phase == "TOOLS" or (
         phase == "TASKS"
         and os.getenv("MCP_PROTOCOL_CHECKPOINT") == "after-tasks"
@@ -6426,6 +6440,15 @@ def verify_tasks_run(
                                  expiry_digest=expiry_digest)
 
 
+def verify_cumulative_tools_rows(frozen: list[dict], rows: list[dict]) -> None:
+    require(len(rows) == len(frozen), "tasks_matrix_coverage")
+    for old, new in zip(frozen, rows, strict=True):
+        expected = old
+        if old["case_id"] in TASKS_FORBIDDEN_ROWS:
+            expected = {**old, "is_error": None, "result_present": False, "rpc_error_code": -32601}
+        require(new == expected, "tasks_matrix_parity")
+
+
 def verify_tasks_evidence(
     manifest_path: Path, root: Path, manifest: dict, upstream: dict, *,
     project: bool = False, expiry_digest: str | None = None,
@@ -6439,12 +6462,7 @@ def verify_tasks_evidence(
     }
     rows = verify_tools_matrix(root, manifest, manifest)
     frozen = upstream["case_index"]
-    require(len(rows) == len(frozen), "tasks_matrix_coverage")
-    for old, new in zip(frozen, rows, strict=True):
-        expected = old
-        if old["case_id"] in TASKS_FORBIDDEN_ROWS:
-            expected = {**old, "is_error": None, "result_present": False, "rpc_error_code": -32601}
-        require(new == expected, "tasks_matrix_parity")
+    verify_cumulative_tools_rows(frozen, rows)
     pmcp = verify_tasks_pmcp(root, manifest_path, manifest)
     observations = {}
     for name in TASKS_OBSERVATIONS:
@@ -6763,6 +6781,42 @@ CLAIMS_SELECTORS = {
         "tests/docs/test_mcp_measure_note.py::test_measure_note_requires_ready_scoped_baseline",
     ),
 }
+CLAIMS_TOOLS_NODES = frozenset(
+    node for node in TOOLS_REQUIRED_NODES
+    if node.split("::", 1)[0] != "tests/smoke/test_mcp_pmcp_consumer.py"
+)
+CLAIMS_MATRIX_WITNESSES = frozenset(
+    TOOLS_NODE_WITNESSES[node] for node in CLAIMS_TOOLS_NODES if node in TOOLS_NODE_WITNESSES
+)
+
+
+CLAIMS_FINAL_SELECTORS = {
+    "claims-wire": (*invocation_selectors("development"), "tests/test_mcpauth_stdio_contract.py"),
+    "claims-tools": tuple(
+        path for path in TOOLS_SELECTORS if path != "tests/smoke/test_mcp_pmcp_consumer.py"
+    ),
+    "claims-task-races": TASKS_SELECTORS["task-races"],
+    "claims-legacy-storage": TASKS_SELECTORS["legacy-storage"],
+    "claims-measure-storage": MEASURE_SELECTORS["measure-storage"],
+    "claims-measure-controls": MEASURE_SELECTORS["measure-controls"],
+    "claims-controls": ("tests/test_mcp_protocol_receipts.py",),
+}
+
+
+def claims_selectors(mode: str) -> dict[str, tuple[str, ...]]:
+    return {**CLAIMS_SELECTORS, **(CLAIMS_FINAL_SELECTORS if mode == "final" else {})}
+
+
+def claims_observation_contract(group: str) -> tuple[str, dict, Callable]:
+    if group == "claims-wire":
+        cases = {node: case for kind in ("development_wire", "synthetic_peer")
+                 for case, node in TESTS[kind].items()}
+        return "wire_observation", cases, lambda node, value: verify_test_observation(cases[node], value)
+    if group == "claims-measure-storage":
+        return "measure_observation", MEASURE_CASES, verify_measure_case
+    return "tasks_observation", TASKS_OBSERVATIONS.get(group.removeprefix("claims-"), {}), verify_tasks_observation
+
+
 CLAIMS_REQUIRED_DOC_NODES = {
     "tests/docs/test_mcpauth_surface_alignment.py::test_mcpauth_docs_freeze_current_auth_boundary",
     "tests/docs/test_mcpauth_surface_alignment.py::test_transport_decision_still_defers_remote_mcp_auth",
@@ -7031,6 +7085,40 @@ def claims_tools(base: Path, before_path: str | None) -> tuple[dict, list[str]]:
     }, missing
 
 
+def claims_tools_archive(base: Path, ordinary: dict) -> dict:
+    """Check the archived full verifier run and retrospective checkpoint chronology."""
+    export = base / "export"
+    runner_path = export / "verification.json"
+    require(digest(private(runner_path)) ==
+            "535d355614ca774bb04da894db5453c9ad73d3304a6de0232e28dded60166742",
+            "claims_tools_runner_digest")
+    claims_runner(base, "TOOLS", "export", 0)
+    runner = load(runner_path)
+    before_path = export / "pmcp-supplement-before.json"
+    after_path = export / "pmcp-supplement-after-tools.json"
+    before, after = load(before_path), load(after_path)
+    expected = {key: ordinary[key] for key in (
+        "source_revision", "lock_sha256", "wheel_sha256", "gateway_wheel_sha256",
+        "gateway_entrypoint_sha256", "gateway_dependencies_sha256",
+    )}
+    comparison = verify_pmcp_supplement_pair(
+        before_path, after_path, expected, collector_revision=TASKS_QUALIFIED_TOOLS,
+    )
+    require(load(export / "pmcp-supplement-comparison.json") == comparison,
+            "claims_tools_supplement_comparison")
+    require(datetime.fromisoformat(before["observed_at"])
+            < datetime.fromisoformat(after["observed_at"])
+            < datetime.fromisoformat(runner["started_at"])
+            < datetime.fromisoformat(runner["finished_at"]), "claims_tools_archive_chronology")
+    return {
+        "runner_sha256": digest(runner_path), "runner_log_sha256": runner["log_sha256"],
+        "started_at": runner["started_at"], "finished_at": runner["finished_at"],
+        "retrospective_baseline_observed_at": before["observed_at"],
+        "candidate_supplement_observed_at": after["observed_at"],
+        "comparison": comparison,
+    }
+
+
 def claims_wire(base: Path) -> dict:
     evidence = base / "integrated-final"
     admitted = load(evidence / "run.json")
@@ -7094,8 +7182,9 @@ def admit_claims(manifest_path: Path, root: Path, mode: str) -> dict:
             )),
             "claims_replay_binding",
         )
-    keys(manifest["nodes"], set(CLAIMS_SELECTORS), "claims_report_groups")
-    for group, selectors in CLAIMS_SELECTORS.items():
+    groups = claims_selectors(mode)
+    keys(manifest["nodes"], set(groups), "claims_report_groups")
+    for group, selectors in groups.items():
         nodes = manifest["nodes"][group]
         require(type(nodes) is list and nodes and all(type(node) is str and any(
             node == selector or node.startswith((selector + "::", selector + "["))
@@ -7104,6 +7193,22 @@ def admit_claims(manifest_path: Path, root: Path, mode: str) -> dict:
     require(CLAIMS_REQUIRED_DOC_NODES <= set(manifest["nodes"]["claims-docs"])
             and manifest["nodes"]["claims-docs-measure-original"]
             == list(CLAIMS_SELECTORS["claims-docs-measure-original"]), "claims_required_nodes")
+    if mode == "final":
+        for group in CLAIMS_FINAL_SELECTORS:
+            _, cases, _ = claims_observation_contract(group)
+            required = set(cases)
+            if group == "claims-tools":
+                required.update(CLAIMS_TOOLS_NODES)
+            elif group == "claims-measure-controls":
+                required.update(measure_control_nodes("measure-controls"))
+            elif group == "claims-controls":
+                required.update(f"tests/test_mcp_protocol_receipts.py::{name}" for name in (
+                    "test_claims_reconcile_controls", "test_claims_installed_declaration_controls",
+                ))
+            require(required <= set(manifest["nodes"][group]), "claims_required_nodes")
+        for name in TASKS_OBSERVATIONS:
+            require(projection_digest(manifest["nodes"][f"claims-{name}"]) == TASKS_COLLECTION_SHA256[name],
+                    "claims_tasks_collection")
     verify_pytest_plugins(checkout)
     require(
         digest(checkout / "specs/phase-plans-v14.md")
@@ -7117,12 +7222,18 @@ def admit_claims(manifest_path: Path, root: Path, mode: str) -> dict:
     return manifest
 
 
+def claims_matrix_witnesses(root: Path) -> dict[str, str]:
+    require(all((root / name).exists() for name in CLAIMS_MATRIX_WITNESSES),
+            "claims_matrix_witness_missing")
+    return {name: digest(private(root / name)) for name in sorted(CLAIMS_MATRIX_WITNESSES)}
+
+
 def claims_report_binding(manifest_path: Path, manifest: dict, group: str) -> dict:
     original = manifest["originals"]["measure"] if group == "claims-docs-measure-original" else None
     return {
         "phase": "CLAIMS", "mode": manifest["mode"], "nonce": manifest["nonce"],
         "verifier_revision": manifest["verifier_revision"], "manifest_sha256": digest(manifest_path),
-        "group": group, "argv_sha256": projection_digest(PYTEST_OPTIONS + CLAIMS_SELECTORS[group]),
+        "group": group, "argv_sha256": projection_digest(PYTEST_OPTIONS + claims_selectors(manifest["mode"])[group]),
         "original_manifest_sha256": CLAIMS_ORIGINALS["measure"]["evidence/run.json"] if original else None,
     }
 
@@ -7164,6 +7275,28 @@ def claims_docs(checkout: Path) -> tuple[dict, list]:
     return docs, rows
 
 
+def verify_claims_installed_replay(manifest: dict) -> tuple[Path, dict]:
+    require(manifest["replay"] is not None, "claims_installed_replay")
+    replay_path = Path(manifest["replay"]["manifest"])
+    candidate = load(replay_path)
+    subprocess_env = {
+        **os.environ, "MCP_PROTOCOL_RUN_MANIFEST": str(replay_path),
+        "MCP_PROTOCOL_EVIDENCE_ROOT": str(replay_path.parent),
+        "MCP_PROTOCOL_WHEEL": candidate["wheel"],
+        "MCP_PROTOCOL_WHEEL_SHA256": candidate["wheel_sha256"],
+        "MCP_PROTOCOL_INSTALL_ROOT": candidate["install_root"],
+    }
+    # Use the CLI's normal import and environment checks even during read-only reconciliation.
+    checked = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "verify-claims-wire",
+         "--phase", "CLAIMS", "--mode", "final", "--manifest", str(replay_path),
+         "--root", str(replay_path.parent)],
+        env=subprocess_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90,
+    )
+    require(checked.returncode == 0, "claims_installed_replay")
+    return replay_path, candidate
+
+
 def reconcile_claims(manifest_path: Path, root: Path, mode: str, *, preflight_only: bool = False) -> dict:
     manifest = admit_claims(manifest_path, root, mode)
     checkout = Path(__file__).resolve().parents[1]
@@ -7189,6 +7322,11 @@ def reconcile_claims(manifest_path: Path, root: Path, mode: str, *, preflight_on
         verified["tools"], missing = claims_tools(originals["tools"], manifest["originals"]["tools_before"])
         if missing:
             gaps.append(claims_gap("tools", missing))
+        else:
+            base = originals["tools"]
+            verified["tools"]["archived_full_verifier"] = claims_tools_archive(
+                base, load(base / "export" / "pmcp-after-tools.json"),
+            )
     gaps.append({
         "input": "tools", "locator": CLAIMS_LOCATORS["tools"][0],
         "reason": "historical_full_verifier_and_checkpoint_custody_pending",
@@ -7201,35 +7339,12 @@ def reconcile_claims(manifest_path: Path, root: Path, mode: str, *, preflight_on
         "reason": "client_version_probe_skipped", "owner": "MEASURE implementation lead",
         "next_condition": "authorized_fixture_july_call_with_native_observers",
     })
-    if mode == "final":
-        gaps.append({
-            "input": "final-replay", "locator": "CLAIMS effective suite",
-            "reason": "final_replay_and_reduction_pending",
-            "owner": "CLAIMS implementation lead",
-            "next_condition": "qualify_required_groups_and_bind_witnesses_and_disposition",
-        })
     if preflight_only:
         return {"measure_docs": "measure" in originals}
 
     installed = None
     if mode == "final" and manifest["replay"] is not None:
-        replay_path = Path(manifest["replay"]["manifest"])
-        candidate = load(replay_path)
-        subprocess_env = {
-            **os.environ, "MCP_PROTOCOL_RUN_MANIFEST": str(replay_path),
-            "MCP_PROTOCOL_EVIDENCE_ROOT": str(replay_path.parent),
-            "MCP_PROTOCOL_WHEEL": candidate["wheel"],
-            "MCP_PROTOCOL_WHEEL_SHA256": candidate["wheel_sha256"],
-            "MCP_PROTOCOL_INSTALL_ROOT": candidate["install_root"],
-        }
-        # Use the CLI's normal import and environment checks even during read-only reconciliation.
-        checked = subprocess.run(
-            [sys.executable, str(Path(__file__).resolve()), "verify-claims-wire",
-             "--phase", "CLAIMS", "--mode", "final", "--manifest", str(replay_path),
-             "--root", str(replay_path.parent)],
-            env=subprocess_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90,
-        )
-        require(checked.returncode == 0, "claims_installed_replay")
+        replay_path, candidate = verify_claims_installed_replay(manifest)
         path = replay_path.parent / "wire.json"
         wire = load(path)
         installed = {
@@ -7273,8 +7388,10 @@ def reconcile_claims(manifest_path: Path, root: Path, mode: str, *, preflight_on
     if "measure" in originals:
         groups.append("claims-docs-measure-original")
     reports = {}
-    for group in CLAIMS_SELECTORS:
+    for group in claims_selectors(mode):
         path = root / f"pytest-{group}.json"
+        if mode == "final" and group in CLAIMS_FINAL_SELECTORS and path.exists():
+            groups.append(group)
         if group not in groups:
             require(not path.exists() and not path.is_symlink(), "claims_unbound_report")
             continue
@@ -7284,8 +7401,39 @@ def reconcile_claims(manifest_path: Path, root: Path, mode: str, *, preflight_on
             "cases": dict.fromkeys(manifest["nodes"][group], ["passed"] * 3),
             "exit_status": 0,
         }
-        require(load(path) == expected, "claims_pytest_report")
+        report = load(path)
+        if group in CLAIMS_FINAL_SELECTORS:
+            _, cases, verify_observation = claims_observation_contract(group)
+            observations = report.get("observations")
+            keys(observations, set(cases), "claims_observation_coverage")
+            for node, observation in observations.items():
+                verify_observation(node, observation)
+            expected["observations"] = observations
+        if group == "claims-tools":
+            expected["witness_sha256"] = claims_matrix_witnesses(root)
+        require(report == expected, "claims_pytest_report")
         reports[group] = digest(path)
+    if mode == "final":
+        for group in CLAIMS_FINAL_SELECTORS.keys() - reports.keys():
+            gaps.append({
+                "input": "final-replay", "locator": group,
+                "reason": "required_group_report_unavailable",
+                "owner": "CLAIMS implementation lead",
+                "next_condition": "run_and_verify_required_group_on_admitted_candidate",
+            })
+        gaps.sort(key=lambda gap: (gap["input"], gap["locator"]))
+    matrix = None
+    if "claims-tools" in reports and "tools" in verified and installed is not None:
+        retained = load(originals["tools"] / "export" / "tool-outcomes.json")
+        rows_verified = verify_tools_matrix(root, candidate, candidate)
+        verify_cumulative_tools_rows(retained["case_index"], rows_verified)
+        matrix = {"rows": len(rows_verified), "sha256": projection_digest(rows_verified)}
+    if "claims-measure-storage" in reports and "measure" in verified:
+        evidence = originals["measure"] / "evidence"
+        baseline = read_measure_storage(evidence, load(evidence / "run.json"))["cases"]
+        observed = load(root / "pytest-claims-measure-storage.json")["observations"]
+        require(all(measure_stable_projection(node, baseline[node]) == measure_stable_projection(node, value)
+                    for node, value in observed.items()), "claims_measure_replay_projection")
     projection = {
         "schema": "mcp_protocol_compatibility.v1", "phase": "CLAIMS", "mode": mode,
         "final_disposition": "open", "nonce": manifest["nonce"],
@@ -7295,6 +7443,8 @@ def reconcile_claims(manifest_path: Path, root: Path, mode: str, *, preflight_on
     }
     if installed is not None:
         projection["integrated_wire"] = installed
+    if matrix is not None:
+        projection["integrated_matrix"] = matrix
     published = root / "compatibility.json"
     if published.exists() or published.is_symlink():
         require(load(published) == projection, "claims_published_inventory")

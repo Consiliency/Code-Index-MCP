@@ -1898,7 +1898,25 @@ def test_claims_reconcile_controls(tmp_path, monkeypatch):
     with pytest.raises(receipts.ReceiptError, match="claims_mode"):
         receipts.reconcile_claims(path, final, "final")
     final_path = manifests / "final.json"
-    receipts.publish(final_path, {**manifest, "mode": "final", "nonce": "4" * 32, "replay": None})
+    final_nodes = dict(manifest["nodes"])
+    for group, selectors in receipts.CLAIMS_FINAL_SELECTORS.items():
+        _, cases, _ = receipts.claims_observation_contract(group)
+        final_nodes[group] = sorted(set(selectors) | set(cases))
+    final_nodes["claims-tools"] = sorted(receipts.CLAIMS_TOOLS_NODES)
+    final_nodes["claims-measure-controls"] = sorted(receipts.measure_control_nodes("measure-controls"))
+    final_nodes["claims-controls"] = sorted(
+        f"tests/test_mcp_protocol_receipts.py::{name}" for name in (
+            "test_claims_reconcile_controls", "test_claims_installed_declaration_controls",
+        )
+    )
+    monkeypatch.setattr(receipts, "TASKS_COLLECTION_SHA256", {
+        name: receipts.projection_digest(final_nodes[f"claims-{name}"])
+        for name in receipts.TASKS_OBSERVATIONS
+    })
+    final_manifest = {
+        **manifest, "mode": "final", "nonce": "4" * 32, "replay": None, "nodes": final_nodes,
+    }
+    receipts.publish(final_path, final_manifest)
     assert receipts.reconcile_claims(final_path, final, "final", preflight_only=True) == {
         "measure_docs": False,
     }
@@ -1908,7 +1926,7 @@ def test_claims_reconcile_controls(tmp_path, monkeypatch):
     })
     receipts.publish(final / report_path.name, {
         **report, "binding": receipts.claims_report_binding(
-            final_path, {**manifest, "mode": "final", "nonce": "4" * 32, "replay": None}, "claims-docs",
+            final_path, final_manifest, "claims-docs",
         ),
     })
     final_inventory = receipts.reconcile_claims(final_path, final, "final")
@@ -2142,3 +2160,29 @@ def test_claims_nonancestor_is_distinct_from_missing_history(monkeypatch) -> Non
     history = b"true"
     with pytest.raises(receipts.ReceiptError, match="^claims_history_unavailable$"):
         receipts.claims_git("merge-base", "--is-ancestor", "a" * 40, "b" * 40)
+
+
+def test_claims_matrix_wrong_group_and_missing_witness(tmp_path, monkeypatch) -> None:
+    tmp_path.chmod(0o700)
+    monkeypatch.setenv("MCP_PROTOCOL_PHASE", "CLAIMS")
+    monkeypatch.setenv("MCP_CLAIMS_MODE", "final")
+    monkeypatch.setenv("MCP_PROTOCOL_PYTEST_INVOCATION", "claims-wire")
+    monkeypatch.setenv("MCP_PROTOCOL_EVIDENCE_ROOT", str(tmp_path))
+    assert not receipts.tools_matrix_invocation()
+    assert not list(tmp_path.iterdir())
+
+    monkeypatch.setattr(receipts, "CLAIMS_MATRIX_WITNESSES", frozenset({"one.json", "two.json"}))
+    for name in receipts.CLAIMS_MATRIX_WITNESSES:
+        receipts.publish(tmp_path / name, {"fixture": name})
+    witness = tmp_path / "one.json"
+    original = witness.read_bytes()
+    hashes = receipts.claims_matrix_witnesses(tmp_path)
+    suite = tmp_path / "pytest-claims-tools.json"
+    receipts.publish(suite, {"witness_sha256": hashes, "exit_status": 0})
+    witness.unlink()
+    with pytest.raises(receipts.ReceiptError, match="claims_matrix_witness_missing"):
+        receipts.claims_matrix_witnesses(tmp_path)
+    assert receipts.load(suite)["witness_sha256"] == hashes
+    receipts.publish(witness, json.loads(original))
+    assert witness.read_bytes() == original
+    assert receipts.claims_matrix_witnesses(tmp_path) == hashes
