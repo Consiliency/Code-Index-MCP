@@ -1937,6 +1937,7 @@ def test_claims_reconcile_controls(tmp_path, monkeypatch):
     final_nodes["claims-controls"] = sorted(
         f"tests/test_mcp_protocol_receipts.py::{name}" for name in (
             "test_claims_reconcile_controls", "test_claims_installed_declaration_controls",
+            "test_claims_matrix_wrong_group_and_missing_witness",
         )
     )
     monkeypatch.setattr(receipts, "TASKS_COLLECTION_SHA256", {
@@ -1960,7 +1961,17 @@ def test_claims_reconcile_controls(tmp_path, monkeypatch):
     receipts.finish_claims_group(final_path, final, final_manifest, "claims-docs", 0, 0)
     receipts.run_claims_replay(final_path, final, final_manifest)
     assert receipts.load(final / "replay.status")["exit_status"] is None
+    # A passing controls report cannot establish witness removal without installed replay.
+    group = "claims-controls"
+    receipts.publish(final / f"pytest-{group}.json", {
+        **report, "binding": receipts.claims_report_binding(final_path, final_manifest, group),
+        "cases": dict.fromkeys(final_nodes[group], ["passed"] * 3),
+    })
+    receipts.finish_claims_group(final_path, final, final_manifest, group, 0, 0)
     final_inventory = receipts.reconcile_claims(final_path, final, "final")
+    assert set(final_inventory["reports"]) == {"claims-docs"}
+    assert any(gap["locator"] == group and gap["reason"] == "claims_controls_replay_required"
+               for gap in final_inventory["gaps"])
     assert final_inventory["final_disposition"] == "open"
     assert any(gap["input"] == "final-replay" for gap in final_inventory["gaps"])
     # A passing report remains on disk, but a failed audit/removal voids its credit.
@@ -2244,9 +2255,7 @@ def test_claims_matrix_wrong_group_and_missing_witness(tmp_path, monkeypatch, ca
     assert not receipts.tools_matrix_invocation()
     assert set(source.iterdir()) == before
     manifest = receipts.load(manifest_path)
-    if manifest["replay"] is None:
-        # A scoped original-backed local reduction has no installed candidate.
-        return
+    assert manifest["replay"] is not None, "claims_controls_replay_required"
 
     # Copy only persisted evidence. The original passing report and the pinned
     # frozen rows remain byte-identical throughout the reconciliation control.

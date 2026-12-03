@@ -7288,6 +7288,7 @@ def admit_claims(manifest_path: Path, root: Path, mode: str) -> dict:
             elif group == "claims-controls":
                 required.update(f"tests/test_mcp_protocol_receipts.py::{name}" for name in (
                     "test_claims_reconcile_controls", "test_claims_installed_declaration_controls",
+                    "test_claims_matrix_wrong_group_and_missing_witness",
                 ))
             require(required <= set(manifest["nodes"][group]), "claims_required_nodes")
         for name in TASKS_OBSERVATIONS:
@@ -7563,6 +7564,8 @@ def claims_admitted_group(manifest_path: Path, root: Path, manifest: dict, group
     if not report.exists() and not report.is_symlink():
         return "required_group_report_unavailable"
     require(state["report_sha256"] == digest(private(report)), "claims_pytest_report")
+    if group == "claims-controls" and manifest["replay"] is None:
+        return "claims_controls_replay_required"
     return None
 
 
