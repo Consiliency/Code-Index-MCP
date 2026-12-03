@@ -119,51 +119,27 @@ if [[ $phase == CLAIMS ]]; then
     export MCP_CLAIMS_REPORT_MANIFEST="$manifest" MCP_CLAIMS_REPORT_ROOT="$root"
     export MCP_CLAIMS_MODE="$claims_mode"
     claims_pytest() {
-        local group=$1 read_manifest=$2 read_root=$3 scratch status=0
+        local group=$1 read_manifest=$2 read_root=$3 scratch pytest_status=0 cleanup_status=0
         shift 3
-        scratch=$(mktemp -d "$root/pytest-scratch.XXXXXXXX") || return
-        run "$group" env MCP_PROTOCOL_RUN_MANIFEST="$read_manifest" \
-            MCP_PROTOCOL_EVIDENCE_ROOT="$read_root" MCP_PROTOCOL_PYTEST_INVOCATION="$group" \
-            TMPDIR="$scratch" TEMP="$scratch" TMP="$scratch" PYTEST_DEBUG_TEMPROOT="$scratch" \
-            ARTIFACT_LOCAL_CACHE_DIR="$scratch/artifacts" XDG_CACHE_HOME="$scratch/cache" \
-            XDG_STATE_HOME="$scratch/state" "${pytest[@]}" "$@" || status=1
-        rm -r -- "$scratch" || status=1
-        return "$status"
+        if scratch=$(mktemp -d "$root/pytest-scratch.XXXXXXXX"); then
+            env MCP_PROTOCOL_RUN_MANIFEST="$read_manifest" \
+                MCP_PROTOCOL_EVIDENCE_ROOT="$read_root" MCP_PROTOCOL_PYTEST_INVOCATION="$group" \
+                TMPDIR="$scratch" TEMP="$scratch" TMP="$scratch" PYTEST_DEBUG_TEMPROOT="$scratch" \
+                ARTIFACT_LOCAL_CACHE_DIR="$scratch/artifacts" XDG_CACHE_HOME="$scratch/cache" \
+                XDG_STATE_HOME="$scratch/state" "${pytest[@]}" "$@" >/dev/null 2>&1 || pytest_status=$?
+            "${receipt[@]}" clean-pytest "${claims_args[@]}" --scratch "$scratch" || cleanup_status=$?
+        else
+            cleanup_status=1
+        fi
+        "${receipt[@]}" finish-claims-group "${claims_args[@]}" --group "$group" \
+            --pytest-status "$pytest_status" --cleanup-status "$cleanup_status"
     }
     pytest=("$python" -m pytest -c pytest.ini --confcutdir=tests -o addopts= -o log_cli=false
         --no-cov --tb=no --show-capture=no -p no:xdist -p no:cacheprovider
         -p pytest_cov.plugin -p pytest_asyncio.plugin -p pytest_timeout
         -p tests.mcp_protocol_case_report -q)
     if [[ $claims_mode == final ]]; then
-        if timeout --signal=TERM --kill-after=15s 5m "$python" - "$manifest" <<'PYTHON'
-import json
-import os
-from pathlib import Path
-import sys
-
-manifest = json.loads(Path(sys.argv[1]).read_bytes())
-if manifest["replay"] is not None:
-    path = Path(manifest["replay"]["manifest"])
-    replay = json.loads(path.read_bytes())
-    os.environ.update(
-        MCP_PROTOCOL_RUN_MANIFEST=str(path),
-        MCP_PROTOCOL_EVIDENCE_ROOT=str(path.parent),
-        MCP_PROTOCOL_WHEEL=replay["wheel"],
-        MCP_PROTOCOL_WHEEL_SHA256=replay["wheel_sha256"],
-        MCP_PROTOCOL_INSTALL_ROOT=replay["install_root"],
-    )
-    os.execv(sys.executable, [
-        sys.executable, "scripts/release_smoke.py", "--wheel", "--protocol-only",
-        "--protocol-phase", "CLAIMS", "--wheel-path", replay["wheel"],
-        "--wheel-sha256", replay["wheel_sha256"], "--install-root", replay["install_root"],
-        "--wire-receipt", str(path.parent / "wire.json"),
-    ])
-PYTHON
-        then
-            printf '%s\n' 'CLAIMS installed stage finished'
-        else
-            printf '%s\n' 'CLAIMS installed replay failed' >&2
-        fi
+        "${receipt[@]}" run-claims-replay "${claims_args[@]}"
         replay_env=$("$python" - "$manifest" <<'PYTHON'
 from pathlib import Path
 import sys
@@ -196,7 +172,7 @@ PYTHON
     if [[ $claims_mode == final ]]; then
         group_inventory=$("$python" -c 'from scripts.protocol_receipts import CLAIMS_FINAL_SELECTORS; print("\n".join(" ".join((name, *selectors)) for name, selectors in CLAIMS_FINAL_SELECTORS.items()))')
         while read -r -a group; do
-            claims_pytest "${group[0]}" "$manifest" "$root" "${group[@]:1}" || continue
+            claims_pytest "${group[0]}" "$manifest" "$root" "${group[@]:1}"
         done <<< "$group_inventory"
     fi
     "$python" - <<'PYTHON'
