@@ -212,7 +212,8 @@ async def run_write_summaries_task(
         "persisted": persisted_any,
         "semantic_vectors_written": False,
         "summary_chunks_attempted": total_attempted,
-        "summary_missing_chunks": total_missing,
+        # Routed terminal replies count missing chunks among the attempted work.
+        "summary_missing_chunks": missing_from_attempts if classify_readiness is not None else total_missing,
     }
     refusal = (
         REBUILD_IN_PROGRESS
@@ -226,11 +227,6 @@ async def run_write_summaries_task(
             if key not in {"persisted", "semantic_vectors_written"}
         }
         counters["chunks_summarized"] = total_committed
-        # The routed tool matches the ordinary writer's attempted-chunk
-        # counter. Direct workers without a classifier keep their prior
-        # remaining-work counter.
-        if classify_readiness is not None:
-            counters["summary_missing_chunks"] = missing_from_attempts
         return _call_tool_result(
             summary_write_refusal(
                 refusal,
