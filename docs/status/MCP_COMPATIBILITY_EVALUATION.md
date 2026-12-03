@@ -639,9 +639,10 @@ The PMCP candidate supplement was observed at `2026-12-03T02:18:45.900382+00:00`
 
 The November and July reindex catalogs require all six effect and recovery
 fields for a cancelled mutation that retained an unpublished generation.
-Both reject the result when all six fields are removed together. A
-pre-dispatch handshake refusal cannot carry a reindex writer effect. The
-catalogs retain zero-work cancellation, cancellation after publication,
+Both reject the result when all six fields are removed together. Those
+catalogs rejected the retained-effect fields on a handshake refusal, but
+still accepted positive writer counters on that branch. The catalogs
+retain zero-work cancellation, cancellation after publication,
 current-owner recovery guidance, and either verified retention effect on
 its own. July validates the November task result against its own list.
 
@@ -688,6 +689,73 @@ independent panel.
 | Runner verification | `f3921a4b81cc5ddc94d2e4210af1fcbbe186feaeaf7233091d0709d74fbcafb0` |
 | Sealed verification log | `5fa011aa144933d8cc2b6448a755cce5bf485a254378c423657f369b8886ab78` |
 | GitHub evidence archive | `a21f3d06178268cd6588b1e202e25924938d664b3ac2d4975d2bf89bcf93f0c0` |
+
+### 2026-12-03 TOOLS packaged envelope and refusal contracts
+
+The installed unknown-name fault retains an absent result, JSON-RPC
+`-32602`, and all eight public names in catalog order. Packaged case
+records cannot choose the injected compatibility projection. The verifier
+uses that projection only for the verified injected writer and reindex
+blocker cases that historically omitted RPC columns.
+
+The installed handshake denial records equality between decoded JSON text
+and structured content from the same reply. The verifier requires this
+observation for structured denials and checks the sealed denial frame.
+RPC faults, text-only errors, and task admission retain their own envelope
+contracts. The packaged probe also calls reindex before authentication
+and records the actual two-field denial against the reindex catalog.
+
+Reindex authentication, path, resolution transition, readiness, and scope
+refusals have closed field sets. The handshake branch permits omitted
+counts, zero counts, and an explicit `mutation_performed: false`.
+The actual handshake denial omits those fields. Successful reindex and
+admitted failure effects retain their own result variants.
+
+The serialized Linux x86-64 run passed WIRE, both PMCP 3.0.3 comparisons,
+and full TOOLS. The source, verifier, and PMCP collector were
+`181eec1e0fe17d5135a33b92a509a5fd484d3711`. The qualification workflow was
+`6f3b4e06b77dcfb59b009a8c6060368df139a107`. The full suite ran in 239.086
+seconds under two CPUs and 4 GiB, with a 2,191,351,808-byte cgroup peak.
+The export records 253 collected nodes, 90 individually bound passes,
+and 66 witnesses. It preserves 369 existing parity rows and adds four
+packaged reindex denials. All 432 shipped runtime files matched the source.
+
+The production full gate rejected 29 mutations of genuine witnesses
+after the frame, witness, and suite digests were recomputed. Both modern
+eras cover the injected schema tag, reordered RPC names, false or absent
+denial text parity, positive writer counts, and adjacent refusal shapes.
+The gate passed with the original bytes restored and reproduced the exact
+outcomes digest. The ordinary PMCP comparison kept 11 open and 15 gated
+cases. The supplement kept 271 open and 278 gated capacity cases and 29
+open and 36 gated lifecycle cases. Its candidate observation was
+`2026-12-03T03:55:54.495433+00:00`. These fixtures made no product model
+calls.
+[Hosted qualification](https://github.com/Consiliency/Code-Index-MCP/actions/runs/47030788316/job/143994841855) ·
+[Sealed evidence archive](https://github.com/Consiliency/Code-Index-MCP/actions/runs/47030788316/artifacts/15682869867)
+
+| Artifact | SHA-256 |
+|---|---|
+| Candidate wheel | `11944ee3bc3fb462afe432bf13a2f9afa12b171450d0fbf18f9e65647a9a5d27` |
+| Full TOOLS outcomes | `177cfeae2559ba522169525d45c53b65ae55974e9edf3bf19c6a080807419637` |
+| TOOLS pytest binding | `9b68f2c343b20b22dec8eb63c8266e7504a640c1c8f01ce98c8763bc121f9067` |
+| Full-gate controls | `9087972fc21b348f1a5992baf6de3b9cb1db5fbfd8ada7a40fb7b299483154d6` |
+| WIRE replay | `34bfedb686d9389a87e0c99cacb178e4da11605ba66a8aaaf14e357cf61fa0d6` |
+| Ordinary PMCP after-tools | `71862653384dde8b077e7b41ac5f3d208eb644e50c78201adb41e6a3bfe22b7a` |
+| Exact-wheel PMCP supplement | `167ca1433eb4d74b3155d48b10969fcefe89811bd90c028a1b13497bb0517412` |
+| PMCP supplement comparison | `d1f6abdf1cb6fbef9a4126df4314726632fd156fca04e75b149dd3b82cd3f667` |
+| Runner verification | `bef6cc6dda4b1e1e37fd8a36c67c56b1a204d2c6a3b8e4bd00975814180b7291` |
+| Sealed verification log | `8975bf9b75d99ad7dc0441155b167645f2518811c3db713a54254732242bbf76` |
+| GitHub evidence archive | `fe529f0292820f47086099897f2f10e3e3827ae0e13587d3d6abbe2f05783cd8` |
+
+EC-TOOLS-2, EC-TOOLS-3, EC-TOOLS-5, EC-TOOLS-4 runtime effects, WIRE,
+and offline MEASURE retain their separately accepted scopes and origins.
+The December 2 owner timing amendment remains scoped to the separable
+dispatch change at `9071a7cc`. The original before capture and
+retrospective baseline retain their observation dates. The full-gate
+witness mutations are TOOLS SL-0 evidence. IF-0-TOOLS-2 adoption depends on
+reconciling the accepted dispatcher and gateway evidence with the landed
+bytes. IF-0-TOOLS-1, phase exit, and combined landing remain with
+independent review.
 
 ## Scope
 
