@@ -54,8 +54,6 @@ def safe_fault_backend(entrypoint: str, error: dict) -> None:
     import sys
     from pathlib import Path
 
-    from mcp.types import ErrorData
-
     from mcp_server.cli import tool_handlers
     from mcp_server.cli.task_runtime import SafeTaskProtocolError
 
@@ -65,7 +63,7 @@ def safe_fault_backend(entrypoint: str, error: dict) -> None:
         marker = Path.cwd() / "safe-fault-armed"
         if kwargs["target_path"].name == "outside.py" and marker.is_file():
             marker.unlink()
-            raise SafeTaskProtocolError(ErrorData(**error))
+            raise SafeTaskProtocolError(**error)
         return await run_reindex(**kwargs)
 
     tool_handlers.run_reindex_task = fault_once
