@@ -39,7 +39,7 @@ trap 'printf "TOOLS candidate %s failed (line %s)\n" "$stage" "$LINENO" >&3' ERR
 stage=checkout
 revision=e08610f0fc13372c7a738510b181b8e1a092d859
 git -C "$GITHUB_WORKSPACE" worktree add --detach "$private/source" "$revision" > "$private/checkout.log" 2>&1
-verifier_revision=8310ddc532a404f3130007c87dddcf20d1990552
+verifier_revision=3473ac160fbb94cda7df4f8c33efdfad7055515b
 git -C "$GITHUB_WORKSPACE" worktree add --detach "$private/verifier" "$verifier_revision" >> "$private/checkout.log" 2>&1
 export MCP_TOOLS_VERIFIER_REVISION="$verifier_revision"
 cd "$private/verifier"
