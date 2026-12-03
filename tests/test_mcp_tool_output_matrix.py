@@ -17,7 +17,7 @@ from jsonschema import Draft202012Validator
 from mcp.shared.exceptions import MCPError
 from mcp.types import TaskMetadata
 
-from mcp_server.cli import stdio_runner
+from mcp_server.cli import stdio_runner, task_runtime
 from mcp_server.cli.task_reindex import run_reindex_task
 from mcp_server.cli.task_write_summaries import run_write_summaries_task
 from mcp_server.config.settings import Settings
@@ -32,6 +32,7 @@ from mcp_server.indexing.summarization import (
 )
 from mcp_server.plugins.plugin_factory import PluginFactory
 from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
+from mcp_server.storage import git_index_manager
 from mcp_server.storage.git_index_manager import _GENERATION_HISTORY_FILE
 from mcp_server.storage.repository_registry import RepositoryRegistry
 from mcp_server.storage.sqlite_store import SQLiteStore
@@ -40,6 +41,9 @@ from mcp_server.utils.semantic_indexer_registry import SemanticIndexerRegistry
 from scripts.installed_runtime_smoke import SOURCE, TOKEN, environment, prepare
 from scripts.protocol_receipts import (
     ReceiptError,
+    TOOLS_OWNER_REPLACEMENT_BOUNDARIES,
+    verify_tools_cancelled_owner_replacement,
+    verify_tools_reindex_owner_replacement,
     TOOLS_INSTALLED_SUMMARY_REFUSALS,
     digest,
     load,
@@ -465,7 +469,7 @@ async def test_reindex_serializes_file_failure_safely(tmp_path, monkeypatch, era
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("era", ["2025-11-25", "2026-07-28"])
-@pytest.mark.parametrize("boundary", ["admission", "publication"])
+@pytest.mark.parametrize("boundary", TOOLS_OWNER_REPLACEMENT_BOUNDARIES)
 async def test_reindex_reports_owner_replacement(tmp_path, monkeypatch, era, boundary):
     repo, repo_id = build_temp_repo(
         tmp_path, "owner-replacement", seed_files={"placeholder.py": "def fixture(): return 42\n"}
@@ -512,6 +516,23 @@ async def test_reindex_reports_owner_replacement(tmp_path, monkeypatch, era, bou
             if stage == "before_publish":
                 replace_owner()
 
+        history_fault = boundary.endswith("_fault")
+        malformed_history = boundary.endswith("_malformed_history")
+        if malformed_history:
+            generations.mkdir(exist_ok=True)
+            history_path.write_text(json.dumps({
+                "version": git_index_manager._GENERATION_HISTORY_VERSION,
+                "generations": ["malformed"],
+            }))
+        history_reads = []
+
+        def read_fault(path):
+            assert path == history_path
+            history_reads.append(path)
+            raise RecursionError("history-read fixture")
+
+        if history_fault:
+            monkeypatch.setattr(git_index_manager, "_read_generation_history", read_fault)
         if boundary == "admission":
             monkeypatch.setattr(manager.registry, "begin_generation_mutation", replace_before_admission)
         else:
@@ -524,8 +545,12 @@ async def test_reindex_reports_owner_replacement(tmp_path, monkeypatch, era, bou
                 assert init["protocolVersion"] == era
             listed = (await wire.result("tools/list", metadata))["tools"]
             schema = next(tool["outputSchema"] for tool in listed if tool["name"] == "reindex")
+            arguments = (
+                {"path": str(repo / "placeholder.py")} if boundary.startswith("file_")
+                else {"repository": str(repo)}
+            )
             reply = await wire.request(
-                "tools/call", {**metadata, "name": "reindex", "arguments": {"repository": str(repo)}}
+                "tools/call", {**metadata, "name": "reindex", "arguments": arguments}
             )
             case = tool_frame("source", wire.responses[-1][1], reply, schema)
 
@@ -534,6 +559,12 @@ async def test_reindex_reports_owner_replacement(tmp_path, monkeypatch, era, bou
         assert current.registration_id != original.registration_id
         assert current == replacements[0]
         databases, history = read_disk()
+        if history_fault:
+            assert len(history_reads) == 2
+        if malformed_history:
+            assert history == ["malformed"]
+            history = before_history
+        history_recorded = not (history_fault or malformed_history)
         payload = case["payload"]
         assert case["is_error"] is True
         assert_single_match(schema, payload)
@@ -544,8 +575,11 @@ async def test_reindex_reports_owner_replacement(tmp_path, monkeypatch, era, bou
             assert "failed_database_retained" not in payload
         else:
             (failed_generation,) = databases - before_databases
-            assert set(history) - set(before_history) == {failed_generation}
-            assert history[failed_generation]["state"] == "failed"
+            assert set(history) - set(before_history) == (
+                {failed_generation} if history_recorded else set()
+            )
+            if history_recorded:
+                assert history[failed_generation]["state"] == "failed"
             with closing(sqlite3.connect(
                 (generations / f"{failed_generation}.db").as_uri() + "?mode=ro", uri=True
             )) as connection:
@@ -555,7 +589,7 @@ async def test_reindex_reports_owner_replacement(tmp_path, monkeypatch, era, bou
             assert payload["generation_published"] is False
             assert payload["registry_failure_recorded"] is False
             assert payload["failed_database_retained"] is True
-            assert payload["failed_history_recorded"] is True
+            assert payload["failed_history_recorded"] is history_recorded
             verify_tools_output_schema(
                 schema, payload, malformed=(
                     {**payload, "mutation_performed": False},
@@ -574,6 +608,8 @@ async def test_reindex_reports_owner_replacement(tmp_path, monkeypatch, era, bou
             "boundary": boundary,
             "output_schema": schema,
             "case": case,
+            "history_read_faults": len(history_reads),
+            "malformed_history_preserved": malformed_history,
             "replacement_preserved": current == replacements[0],
             "databases_added": len(databases - before_databases),
             "failed_entries_added": sum(
@@ -581,9 +617,167 @@ async def test_reindex_reports_owner_replacement(tmp_path, monkeypatch, era, bou
             ),
         }
         observation["projection_sha256"] = projection_digest(observation)
+        verify_tools_reindex_owner_replacement(observation, era, boundary)
         if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
             root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
             publish(root / f"tools-reindex-owner-{era}-{boundary}.json", observation)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["file", "directory"])
+async def test_cancelled_reindex_reports_owner_replacement(tmp_path, monkeypatch, scope):
+    repo, repo_id = build_temp_repo(
+        tmp_path, "cancelled-owner", seed_files={"fixture.py": "def fixture(): return 42\n"}
+    )
+    target = repo / "nested"
+    target.mkdir()
+    git(repo, "mv", "fixture.py", "nested/fixture.py")
+    git(repo, "commit", "-m", "Nest the fixture")
+    if scope == "file":
+        target /= "fixture.py"
+    registry = MCPTaskRegistry()
+    entered = threading.Event()
+    cancellation_accepted = threading.Event()
+
+    with boot_test_server(tmp_path, [repo]) as backend:
+        monkeypatch.setattr(stdio_runner, "_gate", None)
+        monkeypatch.setattr(stdio_runner, "dispatcher", backend.dispatcher)
+        monkeypatch.setattr(stdio_runner, "_repo_resolver", backend.repo_resolver)
+        monkeypatch.setattr(stdio_runner, "_git_index_manager", backend.repo_resolver._index_manager)
+        monkeypatch.setattr(stdio_runner, "_task_registry", registry)
+        request_cancellation = task_runtime.TaskContext.request_cancellation
+
+        def mark_cancelled(task):
+            result = request_cancellation(task)
+            cancellation_accepted.set()
+            return result
+
+        monkeypatch.setattr(task_runtime.TaskContext, "request_cancellation", mark_cancelled)
+
+        def read_registry():
+            return RepositoryRegistry(backend.registry.registry_path).get(repo_id)
+
+        original = read_registry()
+        generations = Path(original.index_location, "generations")
+        history_path = generations / _GENERATION_HISTORY_FILE
+        before = set(generations.glob("*.db"))
+        history_before = (
+            json.loads(history_path.read_text())["generations"] if history_path.exists() else {}
+        )
+        replacements = []
+        staged_paths = []
+
+        def pause(stage):
+            assert stage.staging
+            staged_paths.extend(set(generations.glob("*.db")) - before)
+            assert backend.registry.unregister_repository(repo_id)
+            assert backend.registry.register_repository(str(repo)) == repo_id
+            replacements.append(read_registry())
+            entered.set()
+            assert cancellation_accepted.wait(10)
+
+        def index_file(stage, path):
+            pause(stage)
+            return IndexResult(IndexResultStatus.SKIPPED_UNCHANGED, path, None, None)
+
+        def index_directory(stage, path, **kwargs):
+            pause(stage)
+            return {"indexed_files": 0, "cancelled": kwargs["cancel_check"]()}
+
+        monkeypatch.setattr(backend.dispatcher, "index_file", index_file)
+        monkeypatch.setattr(backend.dispatcher, "index_directory", index_directory)
+        november = "2025-11-25"
+        july = "2026-07-28"
+        async with _connected(november, registry=registry, raw_stdio=True) as (wire, init):
+            assert init["protocolVersion"] == november
+            listing = await wire.result("tools/list", {})
+            admission = await wire.result("tools/call", {
+                "name": "reindex", "arguments": {"path": str(target)}, "task": {"ttl": 60000},
+            })
+            assert admission["task"]["status"] == "working"
+            assert await asyncio.to_thread(entered.wait, 10)
+            params = {"taskId": admission["task"]["taskId"]}
+            acknowledgement = await wire.result("tasks/cancel", params)
+            assert acknowledgement["taskId"] == params["taskId"]
+            assert acknowledgement["status"] == "working"
+            assert acknowledgement["statusMessage"] == "Cancellation requested; waiting for a safe stop point."
+            reply = await wire.request("tasks/result", params)
+            request_id = wire.responses[-1][1]
+            result = reply["result"]
+            terminal = await wire.result("tasks/get", params)
+
+        assert terminal["status"] == "cancelled"
+        assert terminal["statusMessage"] == "Reindex cancelled without publishing a generation."
+        assert result["isError"] is False
+        payload = result["structuredContent"]
+        assert json.loads(result["content"][0]["text"]) == payload
+        assert payload["path"] == str(target)
+        assert payload["mode"] == ("file" if scope == "file" else "merge")
+        assert payload["merge_note"] == terminal["statusMessage"]
+        assert payload["cancelled"] is True
+        assert payload["mutation_performed"] is True
+        assert payload["generation_published"] is False
+        assert payload["registry_failure_recorded"] is False
+        assert payload["failed_database_retained"] is True
+        assert payload["failed_history_recorded"] is True
+        assert payload["cause"] == "repository_owner_changed"
+        assert payload["hint"] == "Check the current repository status before retrying."
+        assert read_registry() == replacements[0]
+        assert original.registration_id != read_registry().registration_id
+        (retained,) = set(generations.glob("*.db")) - before
+        assert staged_paths == [retained]
+        history_after = json.loads(history_path.read_text())["generations"]
+        assert set(history_after) - set(history_before) == {retained.stem}
+        assert history_after[retained.stem]["state"] == "failed"
+        with closing(sqlite3.connect(retained.as_uri() + "?mode=ro", uri=True)) as connection:
+            retained_file_rows = connection.execute("SELECT count(*) FROM files").fetchone()[0]
+            assert retained_file_rows > 0
+
+        async with _connected(None, raw_stdio=True) as (wire, _):
+            assert july in (await wire.result("server/discover", {"_meta": MODERN_META}))["supportedVersions"]
+            july_listing = await wire.result("tools/list", {"_meta": MODERN_META})
+
+        shapes = {}
+        for era, catalog in ((november, listing), (july, july_listing)):
+            schema = next(tool["outputSchema"] for tool in catalog["tools"] if tool["name"] == "reindex")
+            verify_tools_output_schema(schema, payload, malformed=(
+                {**payload, "mutation_performed": False},
+                {**payload, "generation_published": True},
+                {**payload, "registry_failure_recorded": True},
+                {**payload, "failed_database_retained": False, "failed_history_recorded": False},
+                {**payload, "hint": "Run a full rebuild."},
+                {key: value for key, value in payload.items() if key != "cause"},
+            ))
+            for flag in ("failed_database_retained", "failed_history_recorded"):
+                assert_single_match(schema, {**payload, flag: False})
+            shapes[era] = {
+                "output_schema": schema,
+                "case": tool_frame("source", request_id, reply, schema),
+            }
+        observation = {
+            "schema": "mcp_protocol_tools_cancelled_owner_replacement.v1",
+            "fixture": "sdk_stdio_cancelled_owner_replacement",
+            "evidence_kind": "injected_handler",
+            "scope": scope,
+            "status": terminal["status"],
+            "status_message": terminal["statusMessage"],
+            "replacement_preserved": read_registry() == replacements[0],
+            "databases_added": len(set(generations.glob("*.db")) - before),
+            "retained_file_rows": retained_file_rows,
+            "failed_entries_added": len(set(history_after) - set(history_before)),
+            "shapes": shapes,
+        }
+        observation["projection_sha256"] = projection_digest(observation)
+        catalogs = {era: {"reindex": row["output_schema"]} for era, row in shapes.items()}
+        verify_tools_cancelled_owner_replacement(observation, scope, catalogs)
+        for field, value in (("replacement_preserved", False), ("failed_entries_added", 0)):
+            altered = {**observation, field: value}
+            altered["projection_sha256"] = projection_digest(altered)
+            with pytest.raises(ReceiptError, match="tools_cancelled_owner_storage"):
+                verify_tools_cancelled_owner_replacement(altered, scope, catalogs)
+        if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
+            root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
+            publish(root / f"tools-reindex-cancelled-owner-{scope}.json", observation)
 
 
 @pytest.mark.asyncio

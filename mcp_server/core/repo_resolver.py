@@ -27,13 +27,10 @@ _MutationResult = TypeVar("_MutationResult")
 class RepositoryMutationCancelled(RuntimeError):
     """A cancelled staged mutation that was not published."""
 
-    def __init__(self, outcome: dict, *, failure_recorded: bool):
+    def __init__(self, outcome: dict, *, sync: IndexSyncResult):
         super().__init__("Staged mutation cancelled without publication")
-        self.outcome = {
-            **outcome,
-            "mutation_performed": failure_recorded,
-            "generation_published": False,
-        }
+        self.outcome = outcome
+        self.sync = sync
 
 
 class RepositoryMutationNeedsRebuild(RuntimeError):
@@ -258,9 +255,7 @@ class RepoResolver:
             )
             if sync.action != "full_index":
                 if outcome and isinstance(outcome[0], dict) and outcome[0].get("cancelled"):
-                    raise RepositoryMutationCancelled(
-                        outcome[0], failure_recorded=sync.failure_recorded
-                    )
+                    raise RepositoryMutationCancelled(outcome[0], sync=sync)
                 if sync.failure_recorded:
                     raise RepositoryMutationNeedsRebuild("Scoped index update requires a full rebuild")
                 if sync.failed_database_retained or sync.failed_history_recorded:

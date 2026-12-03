@@ -2460,11 +2460,22 @@ TOOLS_SUMMARY_REFUSAL_CASES = {
 }
 
 
+TOOLS_OWNER_REPLACEMENT_BOUNDARIES = (
+    "admission", "publication", "whole_history_fault", "file_history_fault",
+    "file_malformed_history", "file_publication",
+)
+TOOLS_CANCELLED_OWNER_NODES = {
+    f"tests/test_mcp_tool_output_matrix.py::test_cancelled_reindex_reports_owner_replacement[{scope}]": scope
+    for scope in ("file", "directory")
+}
+
+
 TOOLS_REQUIRED_NODES = frozenset({
     *TOOLS_SUMMARY_REFUSAL_CASES,
+    *TOOLS_CANCELLED_OWNER_NODES,
     *(
         f"tests/test_mcp_tool_output_matrix.py::test_reindex_reports_owner_replacement[{boundary}-{era}]"
-        for boundary in ("admission", "publication")
+        for boundary in TOOLS_OWNER_REPLACEMENT_BOUNDARIES
         for era in (PMCP_PROTOCOL, JULY)
     ),
     *(
@@ -2531,13 +2542,17 @@ TOOLS_INJECTED_CASES = {
     "queued-search-unchanged": ("search_code", "queued_unchanged"),
 }
 TOOLS_NODE_WITNESSES = {
+    **{
+        node: f"tools-reindex-cancelled-owner-{scope}.json"
+        for node, scope in TOOLS_CANCELLED_OWNER_NODES.items()
+    },
     "tests/smoke/test_mcp_pmcp_consumer.py::test_pmcp_checkpoint": "pmcp-after-tools.json",
     "tests/test_mcp_tool_output_matrix.py::test_scoped_reindex_serializes_a_structured_semantic_blocker":
         "tools-injected-reindex-blocker.json",
     **{
         f"tests/test_mcp_tool_output_matrix.py::test_reindex_reports_owner_replacement[{boundary}-{era}]":
             f"tools-reindex-owner-{era}-{boundary}.json"
-        for boundary in ("admission", "publication")
+        for boundary in TOOLS_OWNER_REPLACEMENT_BOUNDARIES
         for era in (PMCP_PROTOCOL, JULY)
     },
     **{
@@ -3236,7 +3251,10 @@ def verify_tools_reindex_file_outcomes(observation: dict, era: str) -> None:
 
 def verify_tools_reindex_owner_replacement(observation: dict, era: str, boundary: str) -> None:
     verify_tools_projection(observation)
-    retained = boundary == "publication"
+    retained = boundary != "admission"
+    history_fault = boundary.endswith("_fault")
+    malformed_history = boundary.endswith("_malformed_history")
+    history_recorded = retained and not (history_fault or malformed_history)
     case = observation["case"]
     case_id = f"tools.reindex.sync.owner_replaced_before_{boundary}"
     payload = case["payload"]
@@ -3247,8 +3265,13 @@ def verify_tools_reindex_owner_replacement(observation: dict, era: str, boundary
         and observation["evidence_kind"] == "injected_handler"
         and observation["protocol"] == era and observation["boundary"] == boundary
         and observation["replacement_preserved"] is True
-        and all(type(observation[k]) is int and observation[k] == int(retained)
-                for k in ("databases_added", "failed_entries_added"))
+        and observation["malformed_history_preserved"] is malformed_history
+        and type(observation["history_read_faults"]) is int
+        and observation["history_read_faults"] == (2 if history_fault else 0)
+        and type(observation["databases_added"]) is int
+        and observation["databases_added"] == int(retained)
+        and type(observation["failed_entries_added"]) is int
+        and observation["failed_entries_added"] == int(history_recorded)
         and case["session"] == "source" and is_digest(case["frame_sha256"])
         and case["text_matches"] is True and case["is_error"] is True
         and case["code"] == payload["code"] == "reindex_failed"
@@ -3263,9 +3286,61 @@ def verify_tools_reindex_owner_replacement(observation: dict, era: str, boundary
             and payload["generation_published"] is False
             and payload["registry_failure_recorded"] is False
             and payload["failed_database_retained"] is True
-            and payload["failed_history_recorded"] is True,
+            and payload["failed_history_recorded"] is history_recorded,
             "tools_reindex_owner_retained_effects",
         )
+
+
+def verify_tools_cancelled_owner_replacement(
+    observation: dict, scope: str, catalogs: dict,
+) -> list[dict]:
+    verify_tools_projection(observation)
+    require(
+        observation["schema"] == "mcp_protocol_tools_cancelled_owner_replacement.v1"
+        and observation["fixture"] == "sdk_stdio_cancelled_owner_replacement"
+        and observation["evidence_kind"] == "injected_handler"
+        and observation["scope"] == scope and scope in ("file", "directory")
+        and observation["status"] == "cancelled"
+        and observation["status_message"] == "Reindex cancelled without publishing a generation."
+        and observation["replacement_preserved"] is True
+        and type(observation["databases_added"]) is int and observation["databases_added"] == 1
+        and type(observation["retained_file_rows"]) is int and observation["retained_file_rows"] > 0
+        and type(observation["failed_entries_added"]) is int and observation["failed_entries_added"] == 1,
+        "tools_cancelled_owner_storage",
+    )
+    shapes = observation["shapes"]
+    keys(shapes, {PMCP_PROTOCOL, JULY}, "tools_cancelled_owner_eras")
+    require(shapes[PMCP_PROTOCOL]["case"] == shapes[JULY]["case"], "tools_cancelled_owner_frame")
+    rows = []
+    for era, shape in shapes.items():
+        schema = catalogs[era]["reindex"]
+        require(shape["output_schema"] == schema, "tools_listed_schema_identity")
+        case = shape["case"]
+        payload = case["payload"]
+        verify_tools_request(case["request_id"], case["response_id"])
+        require(
+            case["is_error"] is False and case["text_matches"] is True
+            and case["session"] == "source" and is_digest(case["frame_sha256"])
+            and payload["mode"] == ("file" if scope == "file" else "merge")
+            and payload["merge_note"] == observation["status_message"]
+            and payload["cancelled"] is True and payload["mutation_performed"] is True
+            and payload["cause"] == "repository_owner_changed"
+            and payload["generation_published"] is False
+            and payload["registry_failure_recorded"] is False
+            and payload["failed_database_retained"] is True
+            and payload["failed_history_recorded"] is True,
+            "tools_cancelled_owner_effect",
+        )
+        row = tools_case_projection(
+            f"tools.reindex.task_result.cancelled_owner_{scope}",
+            {**observation, "protocol": era, "exclusion": (
+                "november_task_result_shape_only" if era == JULY else None
+            )},
+            case, schema,
+        )
+        require(row["schema_branch"] == 13, "tools_cancelled_owner_branch")
+        rows.append(row)
+    return rows
 
 
 def verify_tools_nested_failure(observation: dict, era: str, fixture: str) -> None:
@@ -4268,7 +4343,8 @@ def tools_verifier_binding() -> dict:
     files = {
         *TOOLS_SELECTORS, *VERIFIER_FILES, "uv.lock",
         "mcp_server/cli/stdio_runner.py", "mcp_server/cli/tool_handlers.py",
-        "mcp_server/core/repo_resolver.py",
+        "mcp_server/cli/task_reindex.py", "mcp_server/core/repo_resolver.py",
+        "mcp_server/storage/git_index_manager.py",
         "tests/mcp_tool_effect_evidence.py", "tests/integration/test_qdrant_auth_container.py",
         "scripts/semantic_canary.py",
     }
@@ -4399,7 +4475,7 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
         retain(observation, {f"tools.{tool}.sync.{how}_{committed}": observation}, catalogs[era])
     for era in (PMCP_PROTOCOL, JULY):
         catalog = catalogs[era]
-        for boundary in ("admission", "publication"):
+        for boundary in TOOLS_OWNER_REPLACEMENT_BOUNDARIES:
             observation = load(root / f"tools-reindex-owner-{era}-{boundary}.json")
             require(observation["output_schema"] == catalog["reindex"], "tools_listed_schema_identity")
             verify_tools_reindex_owner_replacement(observation, era, boundary)
@@ -4442,6 +4518,10 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
     for variant in ("file", "unchanged", "cancelled_file", "cancelled_directory"):
         case_index.extend(verify_tools_worker_shapes(
             load(root / f"tools-reindex-worker-{variant}.json"), variant, catalogs,
+        ))
+    for node, scope in TOOLS_CANCELLED_OWNER_NODES.items():
+        case_index.extend(verify_tools_cancelled_owner_replacement(
+            load(root / TOOLS_NODE_WITNESSES[node]), scope, catalogs,
         ))
     blocker = root / "tools-injected-reindex-blocker.json"
     observation = load(blocker)

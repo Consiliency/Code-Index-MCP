@@ -29,7 +29,12 @@ from mcp_server import __version__
 from mcp_server.cli import tool_handlers
 from mcp_server.cli.bootstrap import initialize_stateless_services, timeout, validate_index
 from mcp_server.cli.handshake import HandshakeGate
-from mcp_server.cli.task_reindex import REINDEX_CANCELLED_NEEDS_REBUILD, REINDEX_RECOVERY_HINT
+from mcp_server.cli.task_reindex import (
+    REINDEX_CANCELLED_NEEDS_REBUILD,
+    REINDEX_CANCELLED_UNPUBLISHED,
+    REINDEX_OWNER_CHANGED_HINT,
+    REINDEX_RECOVERY_HINT,
+)
 from mcp_server.cli.task_runtime import (
     TaskCreated,
     TaskRequest,
@@ -328,12 +333,20 @@ _REINDEX_FAILURE_EFFECT = {
 }
 _REINDEX_OWNER_CHANGED_EFFECT = {
     "cause": {"const": "repository_owner_changed"},
-    "hint": {"const": "Check the current repository status before retrying."},
+    "hint": {"const": REINDEX_OWNER_CHANGED_HINT},
     "mutation_performed": {"const": True},
     "generation_published": {"const": False},
     "registry_failure_recorded": {"const": False},
     "failed_database_retained": {"type": "boolean"},
     "failed_history_recorded": {"type": "boolean"},
+}
+_REINDEX_RETAINED_GENERATION = [
+    {"properties": {"failed_database_retained": {"const": True}}},
+    {"properties": {"failed_history_recorded": {"const": True}}},
+]
+_REINDEX_OWNER_OBSERVATIONS = {
+    key: value for key, value in _REINDEX_OWNER_CHANGED_EFFECT.items()
+    if key not in _REINDEX_FAILURE_EFFECT
 }
 _REINDEX_FAILURE_DISCRIMINATOR = {
     "anyOf": [
@@ -955,8 +968,10 @@ def _build_tool_list() -> list[types.Tool]:
                                 "semantic_indexer_present": {"type": ["boolean", "null"]},
                                 "merge_note": {"type": "string"},
                                 "cancelled": {"type": "boolean"},
-                                **{key: value for key, value in _REINDEX_FAILURE_EFFECT.items()
-                                   if key != "mutation_performed"},
+                                "cause": {"enum": ["partial_index_failure", "repository_owner_changed"]},
+                                "hint": {"type": "string"},
+                                "generation_published": {"const": False},
+                                **_REINDEX_OWNER_OBSERVATIONS,
                             },
                             required=("path", "mode", "mutation_performed", "merge_note"),
                         ),
@@ -978,7 +993,11 @@ def _build_tool_list() -> list[types.Tool]:
                             {
                                 "if": {
                                     "anyOf": [
-                                        _REINDEX_FAILURE_DISCRIMINATOR,
+                                        *(
+                                            {"required": [key]}
+                                            for key in _REINDEX_OWNER_CHANGED_EFFECT
+                                            if key != "mutation_performed"
+                                        ),
                                         {
                                             "properties": {"merge_note": {"const": REINDEX_CANCELLED_NEEDS_REBUILD}},
                                             "required": ["merge_note"],
@@ -986,12 +1005,31 @@ def _build_tool_list() -> list[types.Tool]:
                                     ],
                                 },
                                 "then": {
-                                    "properties": {
-                                        **_REINDEX_FAILURE_EFFECT,
-                                        "cancelled": {"const": True},
-                                        "merge_note": {"const": REINDEX_CANCELLED_NEEDS_REBUILD},
-                                    },
-                                    "required": ["cancelled", *_REINDEX_FAILURE_EFFECT],
+                                    "properties": {"cancelled": {"const": True}},
+                                    "required": ["cancelled"],
+                                    "oneOf": [
+                                        {
+                                            "properties": {
+                                                **_REINDEX_FAILURE_EFFECT,
+                                                "merge_note": {"const": REINDEX_CANCELLED_NEEDS_REBUILD},
+                                            },
+                                            "required": list(_REINDEX_FAILURE_EFFECT),
+                                            "not": {
+                                                "anyOf": [
+                                                    {"required": [key]}
+                                                    for key in _REINDEX_OWNER_OBSERVATIONS
+                                                ],
+                                            },
+                                        },
+                                        {
+                                            "properties": {
+                                                **_REINDEX_OWNER_CHANGED_EFFECT,
+                                                "merge_note": {"const": REINDEX_CANCELLED_UNPUBLISHED},
+                                            },
+                                            "required": list(_REINDEX_OWNER_CHANGED_EFFECT),
+                                            "anyOf": _REINDEX_RETAINED_GENERATION,
+                                        },
+                                    ],
                                 },
                             },
                         ],
@@ -1007,10 +1045,7 @@ def _build_tool_list() -> list[types.Tool]:
                             },
                             required=("error", "code", "details", *_REINDEX_OWNER_CHANGED_EFFECT),
                         ),
-                        "anyOf": [
-                            {"properties": {"failed_database_retained": {"const": True}}},
-                            {"properties": {"failed_history_recorded": {"const": True}}},
-                        ],
+                        "anyOf": _REINDEX_RETAINED_GENERATION,
                     },
                 ],
             },

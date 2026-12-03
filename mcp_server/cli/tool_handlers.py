@@ -23,6 +23,7 @@ from mcp_server.cli.task_reindex import (
     _file_mutation_count,
     _record_reindexed_files,
     reindex_failure_effect,
+    staged_reindex_failure_effect,
     run_reindex_task,
 )
 from mcp_server.cli.task_write_summaries import (
@@ -1212,26 +1213,13 @@ def _scoped_rebuild_required() -> list[types.TextContent]:
 
 
 def _staged_rebuild_failure(sync_result: IndexSyncResult) -> list[types.TextContent]:
-    effect = {"mutation_performed": False}
-    if sync_result.failure_recorded:
-        effect = reindex_failure_effect()
-    elif sync_result.failed_database_retained or sync_result.failed_history_recorded:
-        effect = {
-            "cause": "repository_owner_changed",
-            "hint": "Check the current repository status before retrying.",
-            "mutation_performed": True,
-            "generation_published": False,
-            "registry_failure_recorded": False,
-            "failed_database_retained": sync_result.failed_database_retained,
-            "failed_history_recorded": sync_result.failed_history_recorded,
-        }
     return _json_text_response(
         {
             "error": "Reindex failed",
             "code": sync_result.code or "reindex_failed",
             "details": "The staged repository rebuild did not publish an index.",
             "readiness": sync_result.readiness,
-            **effect,
+            **staged_reindex_failure_effect(sync_result),
         }
     )
 

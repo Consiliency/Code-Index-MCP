@@ -1852,12 +1852,14 @@ class GitAwareIndexManager:
                             history = _read_generation_history(
                                 generation_dir / _GENERATION_HISTORY_FILE
                             )
-                        except (AttributeError, TypeError, OverflowError):
-                            # Retention is best effort for malformed history.
-                            history = {}
-                        failed_history_recorded = (
-                            history.get(generation, {}).get("state") == "failed"
-                        )
+                            failed_history_recorded = (
+                                history.get(generation, {}).get("state") == "failed"
+                            )
+                        except Exception as history_error:
+                            logger.warning(
+                                "Failed generation history inspection skipped (%s)",
+                                type(history_error).__name__,
+                            )
             if force_full and full_call_started and not full_call_completed:
                 raise
             if force_full:

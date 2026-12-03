@@ -6,7 +6,7 @@ import asyncio
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import anyio
 import mcp.types as types
@@ -19,7 +19,12 @@ from mcp_server.indexing.checkpoint import clear as clear_checkpoint
 from mcp_server.indexing.checkpoint import save
 from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
 
+if TYPE_CHECKING:
+    from mcp_server.storage.git_index_manager import IndexSyncResult
+
+REINDEX_CANCELLED_UNPUBLISHED = "Reindex cancelled without publishing a generation."
 REINDEX_RECOVERY_HINT = "Reindex the registered repository without a file or nested path scope."
+REINDEX_OWNER_CHANGED_HINT = "Check the current repository status before retrying."
 REINDEX_CANCELLED_NEEDS_REBUILD = (
     "Reindex cancelled without publishing a generation; a full rebuild is required."
 )
@@ -33,6 +38,23 @@ def reindex_failure_effect() -> dict[str, Any]:
         "mutation_performed": True,
         "generation_published": False,
     }
+
+
+def staged_reindex_failure_effect(sync: IndexSyncResult) -> dict[str, Any]:
+    """Project the durable effects observed for the writer's own failed generation."""
+    if sync.failure_recorded:
+        return reindex_failure_effect()
+    if sync.failed_database_retained or sync.failed_history_recorded:
+        return {
+            "cause": "repository_owner_changed",
+            "hint": REINDEX_OWNER_CHANGED_HINT,
+            "mutation_performed": True,
+            "generation_published": False,
+            "registry_failure_recorded": False,
+            "failed_database_retained": sync.failed_database_retained,
+            "failed_history_recorded": sync.failed_history_recorded,
+        }
+    return {"mutation_performed": False}
 
 
 def _call_tool_result(payload: dict[str, Any], *, is_error: bool = False) -> types.CallToolResult:
@@ -247,6 +269,7 @@ async def run_reindex_task(
         outcome["mutation_performed"] = not getattr(current, "staging", False)
         return outcome
 
+    staged_effect: dict[str, Any] = {}
     try:
         async with anyio.create_task_group() as tg:
             tg.start_soon(cancel_observer)
@@ -257,6 +280,7 @@ async def run_reindex_task(
                 )
             except RepositoryMutationCancelled as exc:
                 outcome = exc.outcome
+                staged_effect = staged_reindex_failure_effect(exc.sync)
             tg.cancel_scope.cancel()
     except Exception:
         if ctx is not None:
@@ -268,10 +292,19 @@ async def run_reindex_task(
         raise
 
     if outcome.get("cancelled") or task.is_cancelled:
-        mutation_performed = bool(outcome.get("mutation_performed"))
-        failed_stage = mutation_performed and outcome.get("generation_published") is False
+        mutation_performed = bool(
+            staged_effect.get("mutation_performed", outcome.get("mutation_performed"))
+        )
+        failed_stage = staged_effect.get("generation_published") is False
+        status_message = REINDEX_CANCELLED_UNPUBLISHED
         if mutation_performed and not failed_stage:
             clear_checkpoint(ctx.workspace_root)
+            status_message = (
+                "Cancellation observed after a mutation; published changes were not rolled back."
+            )
+        merge_note = status_message
+        if staged_effect.get("cause") == "partial_index_failure":
+            merge_note = REINDEX_CANCELLED_NEEDS_REBUILD
         payload = {
             "path": str(target_path),
             "mode": "file" if requested_path and target_path.is_file() else "merge",
@@ -299,26 +332,16 @@ async def run_reindex_task(
             "semantic_blocker": outcome.get("semantic_blocker"),
             "semantic_paths_queued": outcome.get("semantic_paths_queued"),
             "semantic_indexer_present": outcome.get("semantic_indexer_present"),
-            "merge_note": (
-                REINDEX_CANCELLED_NEEDS_REBUILD
-                if failed_stage else (
-                    "Cancellation observed after a mutation; published changes were not rolled back."
-                    if mutation_performed
-                    else "Reindex cancelled without publishing a generation."
-                )
-            ),
+            "merge_note": merge_note,
             "cancelled": True,
-            **(reindex_failure_effect() if failed_stage else {}),
+            **staged_effect,
         }
         result = _call_tool_result(payload)
         await registry.store_result(task.task_id, result)
         await registry.update_task(
             task.task_id,
             status="cancelled",
-            status_message=(
-                "Reindex cancelled without publishing a generation."
-                if failed_stage else payload["merge_note"]
-            ),
+            status_message=status_message,
         )
         return result
 
