@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import sqlite3
 import subprocess
@@ -54,10 +55,21 @@ def _assert_progress(snapshot: tuple[bytes | None, bytes | None], scope: str) ->
     saved, temporary = snapshot
     assert saved is not None, f"{scope} never saved progress"
     state = json.loads(saved)
-    paths = {f"{scope}/marker.py", f"{scope}/tail.py"}
+    paths = {f"{scope}/left/marker.py", f"{scope}/right/marker.py"}
     assert state["last_completed_path"] in paths
     assert set(state["remaining_paths"]) == paths - {state["last_completed_path"]}
     assert temporary is None, "atomic progress save left a temporary checkpoint"
+
+
+def _checkpoint_observation(snapshot: tuple[bytes | None, bytes | None]) -> dict:
+    saved, temporary = snapshot
+    state = json.loads(saved) if saved is not None else {}
+    return {
+        "state_sha256": hashlib.sha256(saved).hexdigest() if saved is not None else None,
+        "temporary_sha256": hashlib.sha256(temporary).hexdigest() if temporary is not None else None,
+        "last_completed_path": state.get("last_completed_path"),
+        "remaining_paths": sorted(state.get("remaining_paths", [])),
+    }
 
 
 def _probe_writer_lock(repo: Path) -> str:
@@ -117,9 +129,10 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
 
     with boot_test_server(tmp_path, [repo]) as server:
         for scope in progress:
-            (repo / scope).mkdir()
-            for name in ("marker", "tail"):
-                (repo / scope / f"{name}.py").write_text(f"{scope}_{name} = 1\n")
+            for name in ("left", "right"):
+                marker = repo / scope / name / "marker.py"
+                marker.parent.mkdir(parents=True)
+                marker.write_text(f"{scope}_{name} = 1\n")
         # Admit the fixture's deliberately incomplete G0 for this commit.
         # The production stage reads the committed snapshot, not untracked files.
         git(repo, "add", "first", "second")
@@ -139,13 +152,6 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
 
             def observe(update: dict) -> None:
                 nonlocal paused
-                if last_path := update.get("last_progress_path"):
-                    # Keep progress expressed in the registered checkout's path
-                    # space when the dispatcher walks the staged source tree.
-                    update = {
-                        **update,
-                        "last_progress_path": str(repo / scope / Path(last_path).name),
-                    }
                 progress_callback(update)
                 if update["stage"] == "cancelled":
                     events.append((scope, "cancelled-stage"))
@@ -240,7 +246,7 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
         async def hold_first_continuation(func, *args, **kwargs):
             result = await real_run_sync(func, *args, **kwargs)
             if (
-                getattr(func, "__name__", None) == "mutate_with_checkpoint"
+                getattr(func, "__name__", None) == "mutate"
                 and asyncio.current_task().get_name() == "first"
             ):
                 first_published.set()
@@ -271,7 +277,7 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
                 generation, state, reason, markers = await asyncio.to_thread(observe_generation)
                 assert payload["mutation_performed"] is (reason == "partial_index_failure")
                 assert generation == initial_generation
-                assert "first/marker.py" not in markers
+                assert not any(path.startswith("first/") for path in markers)
                 assert ("first", "cancelled-stage") in events
                 release_contender.set()
                 release["second"].set()
@@ -279,7 +285,7 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
                 if state == "ready":
                     assert second_result.structured_content["mutation_performed"] is True
                     _, _, _, markers = await asyncio.to_thread(observe_generation)
-                    assert markers == {"second/marker.py"}
+                    assert markers == {"second/left/marker.py", "second/right/marker.py"}
                 elif isinstance(second_result, ExceptionGroup):
                     assert len(second_result.exceptions) == 1
                     assert isinstance(second_result.exceptions[0], RuntimeError)
@@ -296,10 +302,14 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
                 assert (
                     held_checkpoint == first_checkpoint
                 ), "waiting writer changed checkpoint files"
+                settled_checkpoint = await asyncio.to_thread(_checkpoint_snapshot, repo)
                 record_property("tasks_observation", {
+                    "checkpoints": [_checkpoint_observation(snapshot) for snapshot in
+                                    (first_checkpoint, held_checkpoint, settled_checkpoint)],
+                    "generations": [initial_generation, generation],
                     "checkpoint_unchanged": held_checkpoint == first_checkpoint,
                     "generation_unchanged": generation == initial_generation,
-                    "unpublished_marker_absent": "first/marker.py" not in markers,
+                    "unpublished_marker_absent": "first/left/marker.py" not in markers,
                     "fence_reacquired": reacquired == "acquired",
                 })
             else:
@@ -307,9 +317,11 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
                 await wait_for_writer(first_published, jobs[0])
                 g1, state, _, markers = await asyncio.to_thread(observe_generation)
                 assert g1 != initial_generation and state == "ready"
-                assert markers == {"first/marker.py"}
+                assert markers == {"first/left/marker.py", "first/right/marker.py"}
+                assert await asyncio.to_thread(_checkpoint_snapshot, repo) == (None, None)
                 await start("second")
                 await wait_for_writer(progress["second"], jobs[1])
+                assert await asyncio.to_thread(_probe_writer_lock, repo) == "busy"
                 before = await asyncio.to_thread(_checkpoint_snapshot, repo)
                 _assert_progress(before, "second")
                 release_finalizer.set()
@@ -319,17 +331,25 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
                 assert (await asyncio.wait_for(jobs[1], 8)).structured_content["mutation_performed"]
                 g2, state, _, markers = await asyncio.to_thread(observe_generation)
                 assert g2 != g1 and state == "ready"
-                assert markers == {"first/marker.py", "second/marker.py"}
+                final_checkpoint = await asyncio.to_thread(_checkpoint_snapshot, repo)
+                assert final_checkpoint == (None, None)
+                assert markers == {
+                    f"{scope}/{part}/marker.py"
+                    for scope in ("first", "second") for part in ("left", "right")
+                }
                 reacquired = await asyncio.to_thread(_probe_writer_lock, repo)
                 assert reacquired == "acquired"
                 assert after == before, "first finalizer changed second writer's checkpoint files"
                 assert events.index(("first", "clear")) < events.index(("second", "lock"))
                 record_property("tasks_observation", {
+                    "checkpoints": [_checkpoint_observation(snapshot) for snapshot in
+                                    (before, after, final_checkpoint)],
+                    "generations": [initial_generation, g1, g2],
                     "checkpoint_unchanged": after == before,
                     "owner_clear_preceded_next_lock": (
                         events.index(("first", "clear")) < events.index(("second", "lock"))
                     ),
-                    "generation_published": g2 != g1 and "second/marker.py" in markers,
+                    "generation_published": g2 != g1 and "second/left/marker.py" in markers,
                     "fence_reacquired": reacquired == "acquired",
                 })
         finally:
@@ -444,8 +464,10 @@ async def test_file_task_preserves_failure_and_unchanged_result(tmp_path, failur
         assert result.structured_content["indexed_files"] == 0
         assert result.structured_content["mutation_performed"] is False
     else:
-        with pytest.raises(Exception):
-            await run_reindex_task(**arguments)
+        result = await run_reindex_task(**arguments)
+        assert result.is_error is True
+        assert result.structured_content["code"] == "reindex_failed"
+        assert result.structured_content["mutation_performed"] is False
         store._get_connection.assert_not_called()
         assert (tmp_path / ".reindex-state").exists()
 

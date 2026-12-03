@@ -2019,18 +2019,7 @@ async def call_tool(
             record_tool_call(log_name, _tool_status)
             return _tool_error_result(str(e.__cause__))
         logger.error("MCP tool execution failed (%s)", type(e).__name__)
-        response = [
-            types.TextContent(
-                type="text",
-                text=tool_handlers._ensure_response(
-                    {
-                        "error": f"Tool execution failed: {name}",
-                        "details": "The server could not complete the tool call.",
-                        "tool": name,
-                    }
-                ),
-            )
-        ]
+        response = tool_handlers._tool_execution_failure(name)
 
     record_tool_call(log_name, _tool_status)
 

@@ -37,7 +37,9 @@ ERROR_DATA = (
 
 
 def assert_rpc_error(frame: dict, request_id: int, error: dict) -> None:
-    assert frame == {"jsonrpc": "2.0", "id": request_id, "error": error}
+    assert json.dumps(frame, sort_keys=True) == json.dumps(
+        {"jsonrpc": "2.0", "id": request_id, "error": error}, sort_keys=True
+    )
     raw_schema = SCHEMA.read_bytes()
     assert hashlib.sha256(raw_schema).hexdigest() == (
         "1ffe4c5577974012f5fa02af14ea88df4b7146679df1abaaad497c8d9230ca8a"
@@ -124,7 +126,9 @@ async def test_safe_error_retrieval_preserves_ordinary_wire_data(monkeypatch, da
         released.set()
         retrieved = await wire.receive(retrieve_id)
         assert_rpc_error(retrieved, retrieve_id, ordinary["error"])
-        assert writes == {ordinary_id: error, retrieve_id: error}
+        assert json.dumps(writes, sort_keys=True) == json.dumps(
+            {ordinary_id: error, retrieve_id: error}, sort_keys=True
+        )
         record = await registry.get_record(task_id)
         assert record.finished_at is not None and record.task.status == "failed"
 
@@ -319,3 +323,51 @@ async def test_cancel_notification_stays_unchanged_until_and_after_worker_exit(m
             "first fixture operation", "second fixture operation", cancelled["statusMessage"],
         ]
         assert statuses[-1] == cancelled
+
+
+async def test_same_tool_safe_errors_retrieve_in_reverse_order(monkeypatch):
+    monkeypatch.setattr(stdio_runner, "_gate", HandshakeGate(secret=""))
+    monkeypatch.setattr(stdio_runner, "dispatcher", object())
+    monkeypatch.setattr(stdio_runner, "initialization_error", None)
+    errors = {
+        "first": {"code": -32601, "message": "Safe first fixture", "data": False},
+        "second": {"code": -32601, "message": "Safe second fixture", "data": 0},
+    }
+    entered = {key: anyio.Event() for key in errors}
+    release = {key: anyio.Event() for key in errors}
+
+    async def reindex(**kwargs):
+        case = kwargs["arguments"]["path"]
+
+        async def work(task):
+            entered[case].set()
+            with anyio.fail_after(5):
+                await release[case].wait()
+            error = errors[case]
+            raise SafeTaskProtocolError(error["code"], error["message"], error["data"])
+
+        return await kwargs["request_experimental"].run_task(work)
+
+    monkeypatch.setattr(stdio_runner.tool_handlers, "handle_reindex", reindex)
+    async with _connected(raw_stdio=True) as (wire, _):
+        tasks = {}
+        for case in errors:
+            admitted = await wire.result("tools/call", {
+                "name": "reindex", "arguments": {"path": case}, "task": {},
+            })
+            tasks[case] = admitted["task"]["taskId"]
+            with anyio.fail_after(3):
+                await entered[case].wait()
+        assert tasks["first"] != tasks["second"]
+        assert (await wire.result("tasks/cancel", {"taskId": tasks["second"]}))["status"] == "cancelled"
+        for case, conflicting, expected_status in (
+            ("second", "first", "cancelled"), ("first", "second", "failed"),
+        ):
+            request = await wire.send("tasks/result", {
+                "taskId": tasks[case],
+                "_meta": {RELATED_TASK_METADATA_KEY: {"taskId": tasks[conflicting]}},
+            })
+            release[case].set()
+            assert_rpc_error(await wire.receive(request), request, errors[case])
+            terminal = await wire.result("tasks/get", {"taskId": tasks[case]})
+            assert terminal["taskId"] == tasks[case] and terminal["status"] == expected_status

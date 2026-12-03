@@ -1224,6 +1224,29 @@ def _staged_rebuild_failure(sync_result: IndexSyncResult) -> list[types.TextCont
     )
 
 
+def _file_reindex_failure(target: Path, requested_path: str | None) -> list[types.TextContent]:
+    return _json_text_response(
+        {
+            "error": "Reindex failed",
+            "code": "reindex_failed",
+            "path": str(target),
+            "message": f"Error reindexing {requested_path}",
+            "details": "The index could not be updated for this file.",
+            "mutation_performed": False,
+        }
+    )
+
+
+def _tool_execution_failure(name: str) -> list[types.TextContent]:
+    return _json_text_response(
+        {
+            "error": f"Tool execution failed: {name}",
+            "details": "The server could not complete the tool call.",
+            "tool": name,
+        }
+    )
+
+
 async def handle_reindex(
     *,
     arguments: dict,
@@ -1488,16 +1511,7 @@ async def handle_reindex(
         except RepositoryMutationOwnerChanged as exc:
             return _staged_rebuild_failure(exc.sync)
         except Exception:
-            return _json_text_response(
-                {
-                    "error": "Reindex failed",
-                    "code": "reindex_failed",
-                    "path": str(target_path),
-                    "message": f"Error reindexing {path}",
-                    "details": "The index could not be updated for this file.",
-                    "mutation_performed": False,
-                }
-            )
+            return _file_reindex_failure(target_path, path)
     else:
         if request_experimental is not None and request_experimental.is_task:
             return await request_experimental.run_task(

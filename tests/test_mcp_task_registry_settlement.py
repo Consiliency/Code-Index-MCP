@@ -204,6 +204,11 @@ async def test_stale_finalizer_cannot_change_reused_task_id(registry) -> None:
             await runtime.run_task(types.TaskMetadata(ttl=FLOOR), first, task_id="reused")
         ).task
     assert (await registry.get_task(original.task_id)).status == "completed"
+    original_outcome = await registry.get_result(original.task_id)
+    assert first.context is not None
+    rejected = types.ErrorData(code=-32603, message="duplicate finalizer")
+    assert await registry.settle(original.task_id, first.context._owner, rejected) is None
+    assert await registry.get_result(original.task_id) == original_outcome
     Clock.advance(FLOOR)
     assert await registry.get_task(original.task_id) is None
     Clock.advance(1)
@@ -214,9 +219,9 @@ async def test_stale_finalizer_cannot_change_reused_task_id(registry) -> None:
         ).task
         try:
             await asyncio.wait_for(second.entered.wait(), 3)
-            assert first.context is not None
-            with suppress(ValueError):
-                await first.context.complete(await successful_work(first.context))
+            assert await registry.settle(
+                original.task_id, first.context._owner, rejected
+            ) is None
             observed = await registry.get_task(replacement.task_id)
             assert observed.model_dump() == replacement.model_dump(), "stale owner changed new task"
             assert await registry.get_result(replacement.task_id) is None
@@ -293,3 +298,42 @@ async def test_both_reader_orders_hold_pins_until_copy(registry, monkeypatch, re
         for reader in readers:
             reader.cancel()
         await asyncio.gather(*readers, return_exceptions=True)
+
+
+@pytest.mark.parametrize("end", ("reader-cancel", "registry-cleanup"))
+async def test_parked_reader_releases_its_pin(registry, monkeypatch, end):
+    runtime = TaskRuntime(registry)
+    parked = asyncio.Event()
+    wait_for_update = registry.wait_for_update
+
+    async def observe(task_id):
+        parked.set()
+        await wait_for_update(task_id)
+
+    monkeypatch.setattr(registry, "wait_for_update", observe)
+    worker = HeldWorker()
+    async with runtime.running():
+        task = (await runtime.run_task(types.TaskMetadata(), worker)).task
+        reader = asyncio.create_task(retrieve(runtime, task.task_id))
+        try:
+            await asyncio.wait_for(parked.wait(), 3)
+            assert registry._waiters == {task.task_id: 1}
+            if end == "reader-cancel":
+                reader.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await reader
+                assert (await registry.get_task(task.task_id)).status == "working"
+                await assert_full(registry)
+            else:
+                registry.cleanup()
+                with pytest.raises(MCPError) as missing:
+                    await asyncio.wait_for(reader, 3)
+                assert missing.value.error.model_dump(exclude_unset=True) == {
+                    "code": -32602, "message": "Task not found",
+                }
+            assert not registry._waiters
+        finally:
+            if not reader.done():
+                reader.cancel()
+            worker.released.set()
+    assert not registry._update_events

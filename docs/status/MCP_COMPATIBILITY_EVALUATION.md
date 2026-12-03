@@ -108,6 +108,18 @@ failed unpublished reindex can record durable recovery state without
 publishing a generation. Summary cancellation reports this request's own
 commits, including commits that finish while the worker drains.
 
+When a scoped reindex reaches a failure that the ordinary tool projects as
+`isError: true`, task retrieval returns that same tool result with related-task
+metadata and leaves the task failed. Unexpected task-runtime faults retain their
+sanitized JSON-RPC error. Checkpoint progress records repository-relative paths
+from the staged source tree. The TASKS gate requires independent case inventories,
+correlates PMCP client and backend observations, and verifies the race and storage
+receipts against the recorded inputs before sealing the run.
+
+The December 3 board withheld the TASKS exit and interface freeze at `82e303b5`.
+The EOF and SIGTERM evidence on that wheel is a local supplement covering orderly
+exit within grace with an active writer. Forced exit remains outside that scope.
+
 The exact-baseline supplemental capture remains retrospective. Run
 46974028483 recorded a failed post-cancel admission without enough evidence
 to diagnose its cause. The December 2 owner timing exception applies to

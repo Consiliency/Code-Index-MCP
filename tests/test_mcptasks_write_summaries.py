@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import threading
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,9 +14,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from mcp.types import TaskMetadata
 
-from mcp_server.cli import task_write_summaries
+from mcp_server.cli import stdio_runner, task_write_summaries
+from mcp_server.cli.handshake import HandshakeGate
 from mcp_server.cli.task_runtime import TaskRuntime
 from mcp_server.cli.task_write_summaries import run_write_summaries_task
+from mcp_server.indexing.lock_registry import (
+    clear_rebuild_owner,
+    lock_registry,
+    record_rebuild_owner,
+)
 from mcp_server.indexing.summarization import (
     ComprehensiveChunkWriter,
     FileBatchSummarizer,
@@ -26,6 +32,7 @@ from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
 from tests.test_issue_145_serve_during_rebuild import _seed_chunk
 from tests.test_mcptasks_reindex import _probe_writer_lock
+from tests.test_mcp2_stdio_wire import _connected
 
 
 @pytest.mark.asyncio
@@ -109,10 +116,11 @@ class _FakeTask:
 @pytest.mark.asyncio
 @pytest.mark.timeout(35)
 @pytest.mark.parametrize(
-    "outcome", ["commit-during-drain", "rollback-during-drain", "identical-keys"]
+    "outcome", ["commit-during-drain", "rollback-during-drain", "identical-keys",
+                "writer-busy", "rebuild-fenced"]
 )
 async def test_real_summary_batch_fence_and_visibility(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str, record_property
 ) -> None:
     files = {name: f"def {name[:-3]}():\n    return 1\n" for name in ("a.py", "z.py")}
     repo, repo_id = build_temp_repo(tmp_path, "summary-fence", seed_files=files)
@@ -180,8 +188,9 @@ async def test_real_summary_batch_fence_and_visibility(
         )
         fence = server.repo_resolver.generation_write_fence(repo_id, entry, repo)
         registry = MCPTaskRegistry()
-        task_state = await registry.create_task(TaskMetadata())
-        task = _FakeTask(task_state.task_id)
+        admitted = threading.Event()
+        retrieve = threading.Event()
+        task_id = ""
 
         def read_rows() -> dict[str, tuple]:
             with closing(sqlite3.connect(published.as_uri() + "?mode=ro", uri=True)) as connection:
@@ -193,11 +202,9 @@ async def test_real_summary_batch_fence_and_visibility(
                     )
                 }
 
-        def execute():
-            # The real SQLite batch is synchronous. Keep the observer's loop
-            # free to control it without replacing the fence or transaction.
-            return asyncio.run(
-                run_write_summaries_task(
+        async def handle_write_summaries(**kwargs):
+            async def work(task):
+                return await run_write_summaries_task(
                     task=task,
                     registry=registry,
                     active_store=store,
@@ -207,7 +214,28 @@ async def test_real_summary_batch_fence_and_visibility(
                     model_used="fixture-model",
                     write_fence=fence,
                 )
-            )
+
+            return await kwargs["request_experimental"].run_task(work)
+
+        monkeypatch.setattr(stdio_runner, "_gate", HandshakeGate(secret=""))
+        monkeypatch.setattr(stdio_runner, "dispatcher", object())
+        monkeypatch.setattr(stdio_runner.tool_handlers, "handle_write_summaries", handle_write_summaries)
+
+        async def serve():
+            nonlocal task_id
+            async with _connected(registry=registry, raw_stdio=True) as (wire, _):
+                admission = await wire.request("tools/call", {
+                    "name": "write_summaries", "arguments": {}, "task": {},
+                })
+                task_id = admission["result"]["task"]["taskId"]
+                admitted.set()
+                assert await asyncio.to_thread(retrieve.wait, 12)
+                retrieval = await wire.request("tasks/result", {"taskId": task_id})
+                terminal = await wire.request("tasks/get", {"taskId": task_id})
+                return admission, retrieval, terminal
+
+        def execute():
+            return asyncio.run(serve())
 
         def fill_identical_keys(prompt: str) -> None:
             with fence() as allowed:
@@ -225,15 +253,22 @@ async def test_real_summary_batch_fence_and_visibility(
                         prompt_fingerprint=prompt,
                     )
 
+        refusal = {
+            "writer-busy": "writer_busy", "rebuild-fenced": "rebuild_in_progress",
+        }.get(outcome)
+        competing_writer = ExitStack()
         job = asyncio.create_task(asyncio.to_thread(execute))
         try:
+            assert await asyncio.to_thread(admitted.wait, 7), "task was not admitted"
             assert await asyncio.to_thread(provider_parked.wait, 7), "provider did not park"
             before = await asyncio.to_thread(read_rows)
             assert set(before) == {"preexisting", "earlier"}
             assert before["preexisting"] == ("fixture:prior", "prior-profile", "prior-prompt")
             assert before["earlier"][:2] == ("request:earlier", "fixture-profile")
             assert before["earlier"][2]
-            assert await asyncio.to_thread(_probe_writer_lock, repo) == "acquired"
+            parked_contender = await asyncio.to_thread(_probe_writer_lock, repo)
+            assert parked_contender == "acquired"
+            transaction_contender = None
             if outcome == "identical-keys":
                 await asyncio.to_thread(fill_identical_keys, before["earlier"][2])
                 competitor_rows = await asyncio.to_thread(read_rows)
@@ -244,38 +279,66 @@ async def test_real_summary_batch_fence_and_visibility(
                         for chunk in ("target-1", "target-2")
                     },
                 }
-                task.request_cancellation()
+                await registry.request_cancellation(task_id)
+            if refusal:
+                competing_writer.enter_context(lock_registry.acquire(repo_id, repo_path=repo))
+                if outcome == "rebuild-fenced":
+                    owner = record_rebuild_owner(
+                        repo, registration_id=entry.registration_id,
+                        published_generation=entry.index_generation,
+                        target_commit=entry.current_commit,
+                    )
+                    assert owner is not None
+                    competing_writer.callback(clear_rebuild_owner, repo, owner["token"])
+                transaction_contender = await asyncio.to_thread(_probe_writer_lock, repo)
+                assert transaction_contender == "busy"
+                await registry.request_cancellation(task_id)
             release_provider.set()
-            if outcome != "identical-keys":
+            if outcome != "identical-keys" and not refusal:
                 assert await asyncio.to_thread(
                     first_insert.wait, 7
                 ), "transaction did not reach insert"
-                assert await asyncio.to_thread(_probe_writer_lock, repo) == "busy"
-                task.request_cancellation()
+                transaction_contender = await asyncio.to_thread(_probe_writer_lock, repo)
+                assert transaction_contender == "busy"
+                await registry.request_cancellation(task_id)
                 assert (
                     await asyncio.to_thread(read_rows) == before
                 ), "part of the target batch leaked"
         finally:
             release_provider.set()
             release_transaction.set()
+            retrieve.set()
             try:
-                result = await asyncio.wait_for(asyncio.shield(job), 8)
+                admission, retrieval, terminal = await asyncio.wait_for(asyncio.shield(job), 14)
             finally:
+                competing_writer.close()
                 for writer in instances:
                     if writer._sqlite_store is not None:
                         writer._sqlite_store.close()
 
         after = await asyncio.to_thread(read_rows)
-        assert await asyncio.to_thread(_probe_writer_lock, repo) == "acquired"
-        if outcome == "identical-keys":
+        final_contender = await asyncio.to_thread(_probe_writer_lock, repo)
+        assert final_contender == "acquired"
+        assert terminal["result"]["status"] == "cancelled"
+        result = retrieval["result"]
+        assert result["_meta"]["io.modelcontextprotocol/related-task"] == {"taskId": task_id}
+        assert terminal["result"]["taskId"] == task_id
+        assert result["isError"] is bool(refusal)
+        assert result["structuredContent"].get("code") == refusal
+        if refusal:
+            assert not first_insert.is_set()
+            assert after == before
+            assert result["structuredContent"]["chunks_summarized"] == 1
+            assert result["structuredContent"]["summaries_committed"] == 1
+        elif outcome == "identical-keys":
             assert not first_insert.is_set()
             assert after == competitor_rows
             assert (
-                result.structured_content["chunks_summarized"] == 1
+                result["structuredContent"]["chunks_summarized"] == 1
             ), "count included competitor rows"
         elif outcome == "rollback-during-drain":
             assert after == before
-            assert result.structured_content["chunks_summarized"] == 1
+            assert result["structuredContent"]["chunks_summarized"] == 1
         else:
             assert after == {
                 **before,
@@ -284,8 +347,23 @@ async def test_real_summary_batch_fence_and_visibility(
                     for chunk in ("target-1", "target-2")
                 },
             }
-            assert result.structured_content["chunks_summarized"] == 3
-        assert result.structured_content["cancelled"] is True
+            assert result["structuredContent"]["chunks_summarized"] == 3
+        if not refusal:
+            assert result["structuredContent"]["cancelled"] is True
+
+        record_property("tasks_observation", {
+            "request_ids": [admission["id"], retrieval["id"], terminal["id"]],
+            "related_task": result["_meta"]["io.modelcontextprotocol/related-task"]["taskId"] == task_id,
+            "terminal": terminal["result"]["status"],
+            "is_error": result["isError"],
+            "domain_code": result["structuredContent"].get("code"),
+            "committed": result["structuredContent"]["chunks_summarized"],
+            "before_rows": {key: value[0] for key, value in before.items()},
+            "after_rows": {key: value[0] for key, value in after.items()},
+            "provider_contender": parked_contender,
+            "transaction_contender": transaction_contender,
+            "final_contender": final_contender,
+        })
 
 
 @pytest.mark.asyncio

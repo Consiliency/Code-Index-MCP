@@ -144,6 +144,7 @@ if [[ $phase == TASKS ]]; then
     run_pytest task-docs tests/docs/test_mcptasks_protocol_contract.py \
         tests/docs/test_mcpeval_surface_matrix.py tests/docs/test_mcpeval_evidence_contract.py
     "${receipt[@]}" project "${receipt_args[@]}"
+    "${receipt[@]}" verify-task-controls "${receipt_args[@]}"
     "${receipt[@]}" verify "${receipt_args[@]}"
     exit 0
 fi

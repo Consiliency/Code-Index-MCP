@@ -26,7 +26,7 @@ import tomllib
 import zipfile
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 PHASE = "WIRE"
 JULY = "2026-07-28"
@@ -4920,8 +4920,68 @@ TASKS_OBSERVATIONS = {
 }
 
 
+_TASK_SUMMARY_PREFIX = (
+    "tests/test_mcptasks_write_summaries.py::test_real_summary_batch_fence_and_visibility"
+)
+for _summary_case, _commits, _target_owner, _contender, _refusal in (
+    ("commit-during-drain", 3, "request", "busy", None),
+    ("rollback-during-drain", 1, None, "busy", None),
+    ("identical-keys", 1, "competitor", None, None),
+    ("writer-busy", 1, None, "busy", "writer_busy"),
+    ("rebuild-fenced", 1, None, "busy", "rebuild_in_progress"),
+):
+    TASKS_OBSERVATIONS["legacy-storage"][f"{_TASK_SUMMARY_PREFIX}[{_summary_case}]"] = {
+        "request_ids": [2, 3, 4],
+        "related_task": True,
+        "terminal": "cancelled",
+        "is_error": bool(_refusal),
+        "domain_code": _refusal,
+        "committed": _commits,
+        "provider_contender": "acquired",
+        "transaction_contender": _contender,
+        "final_contender": "acquired",
+        "before_rows": {"preexisting": "fixture:prior", "earlier": "request:earlier"},
+        "after_rows": {
+            "preexisting": "fixture:prior", "earlier": "request:earlier",
+            **({f"target-{index}": f"{_target_owner}:target-{index}" for index in (1, 2)}
+               if _target_owner else {}),
+        },
+    }
+
+
 def verify_tasks_observation(node: str, observation: dict) -> None:
     expected = next((rows[node] for rows in TASKS_OBSERVATIONS.values() if node in rows), None)
+    if node.startswith(_TASK_WRITER_PREFIX):
+        keys(observation, set(expected) | {"checkpoints", "generations"}, "tasks_checkpoint_fields")
+        checkpoints = observation["checkpoints"]
+        generations = observation["generations"]
+        waiting = node.endswith("[waiting-writer]")
+        require(type(checkpoints) is list and len(checkpoints) == 3
+                and checkpoints[0] == checkpoints[1]
+                and type(generations) is list and len(generations) == (2 if waiting else 3),
+                "tasks_checkpoint_order")
+        for checkpoint in checkpoints:
+            keys(checkpoint, {"state_sha256", "temporary_sha256", "last_completed_path",
+                              "remaining_paths"}, "tasks_checkpoint_snapshot")
+            require(checkpoint["temporary_sha256"] is None
+                    and (checkpoint["state_sha256"] is None or is_digest(checkpoint["state_sha256"])),
+                    "tasks_checkpoint_digest")
+        scope = "first" if waiting else "second"
+        paths = {f"{scope}/left/marker.py", f"{scope}/right/marker.py"}
+        path = checkpoints[0]["last_completed_path"]
+        require(is_digest(checkpoints[0]["state_sha256"]) and path in paths
+                and checkpoints[0]["remaining_paths"] == sorted(paths - {path}),
+                "tasks_checkpoint_progress")
+        require(all(value is None or is_digest(value, 32) for value in generations),
+                "tasks_checkpoint_generation")
+        if waiting:
+            require(generations[0] == generations[1], "tasks_checkpoint_generation")
+        else:
+            require(len(set(generations)) == 3 and all(is_digest(g, 32) for g in generations[1:])
+                    and checkpoints[-1] == {"state_sha256": None, "temporary_sha256": None,
+                                            "last_completed_path": None, "remaining_paths": []},
+                    "tasks_checkpoint_publication")
+        observation = {key: observation[key] for key in expected}
     require(
         expected is not None and projection_digest(observation) == projection_digest(expected),
         "tasks_observation",
@@ -4987,6 +5047,18 @@ def admit_tasks_run(manifest_path: Path, root: Path) -> tuple[dict, dict]:
     return manifest, outcomes
 
 
+# SHA-256 of each sorted node-ID inventory. These are qualification inputs,
+# independent of pytest's collection and phase reports.
+TASKS_COLLECTION_SHA256 = {
+    "task-races": "0432e56708b5992b61f7b80dbe8337d46769f34f36fcc106800ac0ec0274f2c7",
+    "legacy-storage": "b8b426c530e1618e3c5391c805e4509c64f969c7626139afbd19cc0eaf269050",
+    "installed-tools-matrix": "bf27b0d229105c81a1700c51cf2f4aba78edc7f7c62e4ddf8493c456545aba93",
+    "pmcp-after-tasks": "d0e623a8ba5a61b6f9421bde5a50850fdd2c6a051603d8f501bfe43c270265fe",
+    "task-controls": "3b53ef3bf086c14195aac1bf5acf6cfd20c51287132756126c324fdbde804b20",
+    "task-docs": "894068e39ae908fcff19c62d8bed22f057bd575f8eebec4d1c5c7478c2e114e6",
+}
+
+
 def verify_tasks_collection(root: Path, manifest_path: Path, manifest: dict, name: str) -> dict:
     suite = load(root / f"{name}-pytest.json")
     keys(suite, {
@@ -5005,6 +5077,7 @@ def verify_tasks_collection(root: Path, manifest_path: Path, manifest: dict, nam
     require(
         type(collected) is list and bool(collected)
         and collected == sorted(set(collected))
+        and projection_digest(collected) == TASKS_COLLECTION_SHA256[name]
         and all(any(node == selector or node.startswith(selector + "::") for selector in selectors)
                 for node in collected)
         and all(any(node == selector or node.startswith(selector + "::") for node in collected)
@@ -5032,8 +5105,110 @@ def verify_tasks_collection(root: Path, manifest_path: Path, manifest: dict, nam
     return suite
 
 
+_TASKS_LOCAL_WRAPPERS = {
+    "catalog": "catalog_search", "describe": "describe",
+    "unknown_tool": "invoke", "invalid_args": "invoke",
+    "unknown_cancel": "tasks_cancel",
+    **{f"forbidden_{tool}": "invoke" for tool in (
+        "task", "get_status", "handshake", "search_code", "summarize_sample", "symbol_lookup",
+    )},
+}
+_TASKS_BASE_BACKEND = {
+    **{key: PMCP_BACKEND_OUTCOMES[key] for key in ("ordinary", "later", "unknown_get", "unknown_result")},
+    "invalid_cursor": ("tasks/list", None, -32602, None),
+}
+_TASKS_GATED_BACKEND = {
+    **{key: PMCP_BACKEND_OUTCOMES[key] for key in ("wrong_secret", "authorized")},
+    "locked": ("tasks/list", None, -32600, None),
+    "still_locked": ("tasks/list", None, -32600, None),
+    "locked_unknown_get": ("tasks/get", None, -32600, None),
+    "locked_unknown_result": ("tasks/result", None, -32600, None),
+}
+
+
+def verify_tasks_pmcp_client(label: str, session: dict) -> None:
+    keys(session, {
+        "backend_protocol", "gateway_protocol", "cases", "correlation", "direct_task_controls",
+        "direct_unknown_method", "direct_unknown_tool", "installed_startup_verified", "startup",
+    } | ({"paired_file_failure"} if label == "gated" else set()), "tasks_pmcp_session")
+    if label == "gated":
+        paired = session["paired_file_failure"]
+        keys(paired, {"requests", "error_code", "mutation_performed", "related_task",
+                      "terminal", "paths_match"}, "tasks_pmcp_paired_fields")
+        requests = paired["requests"]
+        require(type(requests) is list and len(requests) == 4
+                and all(type(request) is int and request > 1 for request in requests)
+                and requests == list(range(requests[0], requests[0] + 4))
+                and paired["error_code"] == "reindex_failed"
+                and paired["mutation_performed"] is False and paired["related_task"] is True
+                and paired["terminal"] == "failed" and paired["paths_match"] is True,
+                "tasks_pmcp_paired_file_failure")
+    require(session["gateway_protocol"] == PMCP_PROTOCOL, "tasks_pmcp_protocol")
+    for name, code in (("direct_unknown_method", -32601), ("direct_unknown_tool", -32602)):
+        require(session[name] == {"rpc_code": code, "tool_error": None, "protocol": None},
+                "tasks_pmcp_direct_unknown")
+    wrappers = dict(_TASKS_LOCAL_WRAPPERS)
+    backend = dict(_TASKS_BASE_BACKEND)
+    successes = {"ordinary", "later"}
+    if label == "gated":
+        wrappers["locked_unknown_cancel"] = "tasks_cancel"
+        backend.update(_TASKS_GATED_BACKEND)
+        successes.update(("wrong_secret", "authorized"))
+    for case, (method, _, _, _) in backend.items():
+        wrappers[case] = "invoke" if method == "tools/call" else method.replace("/", "_")
+    if label == "capacity":
+        wrappers.update({f"fill_{index:03}_start": "invoke" for index in range(256)})
+        wrappers.update(capacity="invoke", summary_at_capacity="invoke",
+                        capacity_first_working="tasks_get", capacity_last_working="tasks_get")
+        successes.update(set(wrappers) - set(_TASKS_LOCAL_WRAPPERS) - set(backend))
+    else:
+        lifecycle = {
+            "active_start": "invoke", "active_cancel": "tasks_cancel",
+            "active_before_release": "tasks_get", "active_result": "tasks_result",
+            "active_terminal": "tasks_get", "readmitted_start": "invoke",
+            "readmitted_result": "tasks_result", "readmitted_terminal": "tasks_get",
+            "terminal_cancel": "tasks_cancel",
+        }
+        if label == "gated":
+            lifecycle.update(failed_start="invoke", failed_result="tasks_result",
+                             failed_terminal="tasks_get", race_start="invoke",
+                             race_result="tasks_result", race_terminal="tasks_get")
+            wrappers["race_cancel"] = "tasks_cancel"
+        wrappers.update(lifecycle)
+        successes.update(lifecycle)
+    keys(session["cases"], set(wrappers), "tasks_pmcp_client_inventory")
+    storage = {"readmission_storage"} if label != "capacity" else set()
+    keys(session["correlation"], set(wrappers) | storage, "tasks_pmcp_correlation_inventory")
+    proofs = {case: session["correlation"][case] for case in wrappers}
+    verify_pmcp_correlation({**session, "correlation": proofs})
+    for case, record in session["cases"].items():
+        keys(record, {"wrapper", "ok", "envelope", "backend"}, "tasks_pmcp_client_fields")
+        require(record["wrapper"] == f"gateway.{wrappers[case]}"
+                and record["ok"] is (case in successes)
+                and record["envelope"] == {"rpc_code": None, "tool_error": False, "protocol": None},
+                "tasks_pmcp_client_outcome")
+        for frame in record["backend"]:
+            keys(frame, PMCP_ENVELOPE_FIELDS | {"method", "tool"}, "tasks_pmcp_backend_fields")
+            verify_pmcp_envelope({key: frame[key] for key in PMCP_ENVELOPE_FIELDS})
+        if case in backend:
+            require([tuple(frame[key] for key in ("method", "tool", "rpc_code", "tool_error"))
+                     for frame in record["backend"]] == [backend[case]], "tasks_pmcp_backend_outcome")
+            proof = proofs[case]
+            require(proof["usable_result"] is (case in successes), "tasks_pmcp_result_presence")
+            if case.startswith("locked") or case == "still_locked":
+                require(proof["events"][-1]["handshake_required"] is True, "tasks_pmcp_denial")
+        if case in _TASKS_LOCAL_WRAPPERS or case in {"locked_unknown_cancel", "terminal_cancel"}:
+            require(not record["backend"] and proofs[case]["usable_result"] is False,
+                    "tasks_pmcp_local_outcome")
+
+
 def verify_tasks_pmcp(root: Path, manifest_path: Path, manifest: dict) -> dict:
     receipt = load(root / "pmcp-after-tasks.json")
+    keys(receipt, {
+        "schema", "checkpoint", "source_revision", "wheel_sha256", "manifest_sha256",
+        "gateway_wheel_sha256", "gateway_entrypoint_sha256", "gateway_dependencies_sha256",
+        "elapsed_ns", "sessions", "projection_sha256",
+    }, "tasks_pmcp_fields")
     verify_tools_projection(receipt)
     require(
         receipt["schema"] == "mcp_protocol_pmcp_after_tasks.v1"
@@ -5076,6 +5251,7 @@ def verify_tasks_pmcp(root: Path, manifest_path: Path, manifest: dict) -> dict:
         return egress
 
     for label, session in sessions.items():
+        verify_tasks_pmcp_client(label, session)
         require(session["installed_startup_verified"] is True and session["backend_protocol"] == PMCP_PROTOCOL,
                 "tasks_pmcp_installed")
         startup = session["startup"]
@@ -5096,6 +5272,7 @@ def verify_tasks_pmcp(root: Path, manifest_path: Path, manifest: dict) -> dict:
         if label == "gated":
             direct_expected["forbidden_handshake"] = -32601
             direct_expected["completion_first_cancel"] = -32602
+            direct_expected.update({f"july_{method}": -32601 for method in ("get", "result", "list", "cancel")})
             direct_expected.update({
                 f"locked_{method}": -32600 for method in ("get", "result", "cancel", "list")
             })
@@ -5105,42 +5282,76 @@ def verify_tasks_pmcp(root: Path, manifest_path: Path, manifest: dict) -> dict:
         }, "tasks_pmcp_direct_controls")
         require(forwarded(cases, "ordinary", "tools/call")["tool_error"] is False,
                 "tasks_pmcp_control")
+        def admission(case: str) -> int:
+            reply = forwarded(cases, case, "tools/call")
+            proof = cases[case]
+            request = proof["events"][0]
+            require(request["tool"] == "reindex" and request["task_mode"] is True
+                    and request["task_origin"] is None
+                    and reply["rpc_code"] is None and reply["tool_error"] is None
+                    and reply["task_status"] == proof["gateway"]["task_status"] == "working"
+                    and proof["usable_result"] is False, "tasks_pmcp_admission")
+            return reply["request"]
+
+        def result(case: str, origin: int, status: str, *, error: bool = False) -> int:
+            reply = forwarded(cases, case, "tasks/result", origin=origin)
+            proof = cases[case]
+            require(reply["rpc_code"] is None and reply["tool_error"] is error
+                    and proof["usable_result"] is True
+                    and proof["gateway"]["task_status"] == status
+                    and len(proof["events"]) == 4
+                    and proof["events"][-1]["task_status"] == status
+                    and proof["events"][-1]["rpc_code"] is None, "tasks_pmcp_result")
+            return reply["request"]
+
+        def status(case: str, origin: int, expected: str, method: str = "tasks/get") -> int:
+            reply = forwarded(cases, case, method, origin=origin)
+            require(reply["rpc_code"] is None and reply["tool_error"] is None
+                    and reply["task_status"] == cases[case]["gateway"]["task_status"] == expected,
+                    "tasks_pmcp_status")
+            return reply["request"]
+
         if label == "capacity":
-            origins = {
-                forwarded(cases, f"fill_{index:03}_start", "tools/call")["request"]
-                for index in range(256)
-            }
+            origins = [admission(f"fill_{index:03}_start") for index in range(256)]
             refused = forwarded(cases, "capacity", "tools/call")
-            require(len(origins) == 256 and refused["capacity"] is True and refused["retry"] is True
-                    and refused["tool_error"] is True and refused["task_status"] is None,
+            summary = forwarded(cases, "summary_at_capacity", "tools/call")
+            require(origins == sorted(set(origins)) and origins[-1] < refused["request"]
+                    < status("capacity_first_working", origins[0], "working")
+                    < status("capacity_last_working", origins[-1], "working") < summary["request"]
+                    and refused["rpc_code"] is None and refused["capacity"] is True
+                    and refused["retry"] is True and refused["tool_error"] is True
+                    and refused["task_status"] is None
+                    and cases["capacity"]["gateway"]["capacity"] is True
+                    and cases["capacity"]["gateway"]["retry"] is True
+                    and cases["capacity"]["usable_result"] is True
+                    and summary["rpc_code"] is None and summary["tool_error"] is True
+                    and summary["summary_unavailable"] is True and summary["capacity"] is False
+                    and summary["task_status"] is None
+                    and cases["summary_at_capacity"]["gateway"]["summary_unavailable"] is True,
                     "tasks_pmcp_capacity")
             continue
-        active = forwarded(cases, "active_start", "tools/call")["request"]
-        cancel = forwarded(cases, "active_cancel", "tasks/cancel", origin=active)
-        before = forwarded(cases, "active_before_release", "tasks/get", origin=active)
-        drained = forwarded(cases, "active_result", "tasks/result", origin=active)
-        next_task = forwarded(cases, "readmitted_start", "tools/call")["request"]
-        second = forwarded(cases, "readmitted_result", "tasks/result", origin=next_task)
-        last = forwarded(cases, "readmitted_terminal", "tasks/get", origin=next_task)
-        require(
-            active < cancel["request"] < before["request"] < drained["request"] < next_task
-            < second["request"] < last["request"]
-            and cancel["task_status"] == before["task_status"] == "cancelled"
-            and cases["active_result"]["usable_result"] is True
-            and cases["readmitted_result"]["usable_result"] is True
-            and last["task_status"] == "completed",
-            "tasks_pmcp_readmission",
-        )
+        active = admission("active_start")
+        cancel = status("active_cancel", active, "cancelled", "tasks/cancel")
+        before = status("active_before_release", active, "cancelled")
+        drained = result("active_result", active, "cancelled")
+        active_terminal = status("active_terminal", active, "cancelled")
+        next_task = admission("readmitted_start")
+        second = result("readmitted_result", next_task, "completed")
+        last = status("readmitted_terminal", next_task, "completed")
+        require(active < cancel < before < drained < active_terminal < next_task < second < last,
+                "tasks_pmcp_readmission")
         if label == "gated":
-            failed = forwarded(cases, "failed_start", "tools/call")["request"]
-            fault = forwarded(cases, "failed_result", "tasks/result", origin=failed)
-            terminal = forwarded(cases, "failed_terminal", "tasks/get", origin=failed)
-            require(
-                fault["rpc_code"] == -32603 and terminal["task_status"] == "failed"
-                and terminal["handshake_required"] is False
-                and cases["failed_result"]["usable_result"] is False,
-                "tasks_pmcp_failed_retrieval",
-            )
+            failed = admission("failed_start")
+            fault = result("failed_result", failed, "failed", error=True)
+            terminal = status("failed_terminal", failed, "failed")
+            raced = admission("race_start")
+            race_request, race_completion, denied = cases["race_cancel"]["events"]
+            recovered = result("race_result", raced, "completed")
+            final = status("race_terminal", raced, "completed")
+            require(last < failed < fault < terminal < raced < denied["request"] < recovered < final
+                    and race_request["task_origin"] == race_completion["task_origin"] == raced
+                    and denied["rpc_code"] == -32602 and denied["terminal_cancel_refused"] is True
+                    and cases["race_cancel"]["usable_result"] is False, "tasks_pmcp_race")
         require(cases["readmission_storage"] == dict.fromkeys({
             "writer_held_after_cancel", "fence_reacquired", "ready_before_readmission",
             "generation_changed", "distinct_scoped_result",
@@ -5148,8 +5359,25 @@ def verify_tasks_pmcp(root: Path, manifest_path: Path, manifest: dict) -> dict:
     return receipt
 
 
-def verify_tasks_run(manifest_path: Path, root: Path) -> dict:
+def tasks_observation_receipt(manifest_path: Path, report: dict, suite_path: Path) -> dict:
+    """Project validated input observations with their exact run and suite identity."""
+    return {
+        "schema": "mcp_protocol_tasks_observations.v2",
+        "binding": report["binding"],
+        "manifest_sha256": digest(manifest_path),
+        "suite_sha256": digest(suite_path),
+        "observations": report["observations"],
+    }
+
+
+def verify_tasks_run(manifest_path: Path, root: Path, *, project: bool = False) -> dict:
     manifest, upstream = admit_tasks_run(manifest_path, root)
+    return verify_tasks_evidence(manifest_path, root, manifest, upstream, project=project)
+
+
+def verify_tasks_evidence(
+    manifest_path: Path, root: Path, manifest: dict, upstream: dict, *, project: bool = False
+) -> dict:
     reports = {
         name: verify_tasks_collection(root, manifest_path, manifest, name)
         for name in TASKS_SELECTORS
@@ -5163,17 +5391,137 @@ def verify_tasks_run(manifest_path: Path, root: Path) -> dict:
             expected = {**old, "is_error": None, "result_present": False, "rpc_error_code": -32601}
         require(new == expected, "tasks_matrix_parity")
     verify_tasks_pmcp(root, manifest_path, manifest)
+    observations = {}
+    for name in TASKS_OBSERVATIONS:
+        path = root / f"{name}.json"
+        if not project:
+            require(path.is_file(), "tasks_observation_projection_missing")
+        expected = tasks_observation_receipt(
+            manifest_path, reports[name], root / f"{name}-pytest.json"
+        )
+        if project:
+            publish(path, expected)
+        require(projection_digest(load(path)) == projection_digest(expected),
+                "tasks_observation_projection")
+        observations[name] = digest(path)
     return {
         "schema": "mcp_protocol_tasks_outcomes.v1",
         "binding": binding(manifest),
         "manifest_sha256": digest(manifest_path),
         "upstream": TASKS_UPSTREAM_INPUTS,
         "matrix_sha256": projection_digest(rows),
+        "observations_sha256": observations,
         "pmcp_sha256": digest(root / "pmcp-after-tasks.json"),
         "suites": {
             name: {"sha256": digest(root / f"{name}-pytest.json"), "required": len(report["cases"])}
             for name, report in reports.items()
         },
+    }
+
+
+def verify_tasks_rejecting_controls(manifest_path: Path, root: Path) -> dict:
+    """Run the board's falsifiers against the final verifier, restoring each original."""
+    manifest, upstream = admit_tasks_run(manifest_path, root)
+    original = verify_tasks_evidence(manifest_path, root, manifest, upstream)
+    pmcp = root / "pmcp-after-tasks.json"
+    pmcp_suite = root / "pmcp-after-tasks-pytest.json"
+    race_suite = root / "task-races-pytest.json"
+    rejects = {}
+
+    def challenge(label: str, path: Path, change: Callable[[dict], None] | None) -> None:
+        modified = load(path)
+        if change is not None:
+            change(modified)
+        paths = [path, pmcp_suite] if path == pmcp else [path]
+        with tempfile.TemporaryDirectory(prefix=".tasks-control-", dir=root) as saved:
+            moved = []
+            try:
+                for current in paths:
+                    backup = Path(saved) / current.name
+                    current.rename(backup)
+                    moved.append((current, backup))
+                if change is not None:
+                    if path == pmcp:
+                        modified.pop("projection_sha256")
+                        modified["projection_sha256"] = projection_digest(modified)
+                    publish(path, modified)
+                if path == pmcp:
+                    report = load(moved[1][1])
+                    report["witness_sha256"][pmcp.name] = digest(pmcp)
+                    publish(pmcp_suite, report)
+                try:
+                    verify_tasks_evidence(manifest_path, root, manifest, upstream)
+                except ReceiptError as exc:
+                    rejects[label] = str(exc)
+                else:
+                    raise ReceiptError("tasks_negative_control_accepted")
+            finally:
+                for current, backup in reversed(moved):
+                    current.unlink(missing_ok=True)
+                    backup.rename(current)
+
+    def drop_safe_variants(report: dict) -> None:
+        nodes = [node for node in report["cases"]
+                 if "::test_safe_error_retrieval_preserves_ordinary_wire_data[" in node]
+        require(len(nodes) == 7, "tasks_negative_control_input")
+        for node in nodes:
+            report["collected"].remove(node)
+            del report["cases"][node]
+
+    def omit_client(report: dict) -> None:
+        for session in report["sessions"].values():
+            session["cases"].clear()
+            for case in (*_TASKS_GATED_BACKEND, "terminal_cancel", "invalid_cursor",
+                         "forbidden_task", "forbidden_search_code", "catalog", "describe"):
+                session["correlation"].pop(case, None)
+
+    def failed_capacity(report: dict) -> None:
+        session = report["sessions"]["capacity"]
+        for index in range(256):
+            case = f"fill_{index:03}_start"
+            session["correlation"][case]["events"][1].update(task_status=None, rpc_code=-32602)
+            session["cases"][case]["backend"][0]["rpc_code"] = -32602
+
+    def absent_active_result(report: dict) -> None:
+        for label in ("open", "gated"):
+            session = report["sessions"][label]
+            bad = {"rpc_code": -32603, "tool_error": None}
+            session["correlation"]["active_result"]["events"][1].update(bad)
+            session["cases"]["active_result"]["backend"][0].update(bad)
+
+    def wrong_failed_wrapper(report: dict) -> None:
+        case = report["sessions"]["gated"]["cases"]["failed_result"]
+        case["ok"] = not case["ok"]
+
+    def reused_origin(report: dict) -> None:
+        cases = report["sessions"]["gated"]["correlation"]
+        duplicate = cases["readmitted_start"]["events"][0]["request"]
+        for event in cases["failed_start"]["events"]:
+            event["request"] = duplicate
+        for case in ("failed_result", "failed_terminal"):
+            for event in cases[case]["events"]:
+                if event["event"] == "ingress":
+                    event["task_origin"] = duplicate
+
+    challenge("missing_safe_variants", race_suite, drop_safe_variants)
+    challenge("missing_client_controls", pmcp, omit_client)
+    challenge("capacity_errors", pmcp, failed_capacity)
+    challenge("active_result_absent", pmcp, absent_active_result)
+    challenge("failed_wrapper_contradiction", pmcp, wrong_failed_wrapper)
+    challenge("reused_origin", pmcp, reused_origin)
+    challenge("extraneous_field", pmcp,
+              lambda report: report["sessions"]["gated"].update(free_text="unexpected fixture field"))
+    for name in TASKS_OBSERVATIONS:
+        path = root / f"{name}.json"
+        challenge(f"missing_{name}", path, None)
+        challenge(f"empty_{name}", path, lambda report: report["observations"].clear())
+    require(verify_tasks_evidence(manifest_path, root, manifest, upstream) == original,
+            "tasks_positive_not_restored")
+    return {
+        "schema": "mcp_protocol_tasks_rejecting_controls.v1",
+        "manifest_sha256": digest(manifest_path),
+        "task_outcomes_sha256": digest(root / "task-outcomes.json"),
+        "rejections": rejects,
     }
 
 
@@ -5196,6 +5544,7 @@ def main() -> int:
             "require-observation",
             "decision",
             "start-measure",
+            "verify-task-controls",
         ),
     )
     parser.add_argument("observation", nargs="?", choices=("client-progress.json",))
@@ -5274,16 +5623,11 @@ def main() -> int:
                 require(load(args.root / "task-outcomes.json") == verify_tasks_run(
                     args.manifest, args.root,
                 ), "tasks_projected_outcomes")
+            elif args.command == "verify-task-controls":
+                publish(args.root / "task-rejecting-controls.json",
+                        verify_tasks_rejecting_controls(args.manifest, args.root))
             elif args.command == "project":
-                observed = verify_tasks_run(args.manifest, args.root)
-                for name in TASKS_OBSERVATIONS:
-                    report = load(args.root / f"{name}-pytest.json")
-                    publish(args.root / f"{name}.json", {
-                        "schema": "mcp_protocol_tasks_observations.v1",
-                        "binding": observed["binding"],
-                        "suite_sha256": observed["suites"][name]["sha256"],
-                        "observations": report["observations"],
-                    })
+                observed = verify_tasks_run(args.manifest, args.root, project=True)
                 publish(args.root / "task-outcomes.json", observed)
             elif args.command == "clean-pytest":
                 clean_pytest_scratch(args.root, args.scratch, allow_discard_sink=True)

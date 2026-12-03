@@ -77,10 +77,26 @@ def test_tasks_installed_matrix_verifier_rejects_incomplete_replay(tmp_path, fau
 @pytest.mark.parametrize("name", ["task-races", "legacy-storage"])
 def test_tasks_observation_verifier_rejects_altered_schedule(name):
     for node, original in receipts.TASKS_OBSERVATIONS[name].items():
+        if node.startswith(receipts._TASK_WRITER_PREFIX):
+            waiting = node.endswith("[waiting-writer]")
+            scope = "first" if waiting else "second"
+            progress = {
+                "state_sha256": "a" * 64, "temporary_sha256": None,
+                "last_completed_path": f"{scope}/left/marker.py",
+                "remaining_paths": [f"{scope}/right/marker.py"],
+            }
+            original = {
+                **original,
+                "checkpoints": [progress, progress, {
+                    "state_sha256": None, "temporary_sha256": None,
+                    "last_completed_path": None, "remaining_paths": [],
+                }],
+                "generations": [None, None] if waiting else [None, "a" * 32, "b" * 32],
+            }
         receipts.verify_tasks_observation(node, original)
         for key, value in original.items():
             invalid = False if value is True else "wrong"
-            with pytest.raises(receipts.ReceiptError, match="tasks_observation"):
+            with pytest.raises(receipts.ReceiptError, match="tasks_(observation|checkpoint)"):
                 receipts.verify_tasks_observation(node, {**original, key: invalid})
 
 

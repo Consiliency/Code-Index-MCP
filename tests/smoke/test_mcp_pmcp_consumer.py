@@ -789,9 +789,43 @@ async def inspect_gateway(
                         fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         failed = await submit("failed", followup)
                         await finish("failed", failed, "failed")
-                    [failure] = observations["failed_result"]["backend"]
-                    assert failure["method"] == "tasks/result" and failure["rpc_code"] == -32603
-                    assert not observations["failed_result"]["ok"]
+                    failure, *_ = observations["failed_result"]["backend"]
+                    assert failure["method"] == "tasks/result"
+                    assert failure["rpc_code"] is None and failure["tool_error"] is True
+                    assert correlated["failed_result"]["usable_result"]
+                    assert observations["failed_result"]["ok"] is True
+
+                    parked.unlink()
+                    released.unlink()
+                    armed.touch(mode=0o600)
+                    raced = await submit("race", source)
+                    try:
+                        async with asyncio.timeout(8):
+                            while not parked.is_file():
+                                await asyncio.sleep(0.02)
+                        assert await asyncio.to_thread(_probe_writer_lock, source.parent) == "busy"
+                        (root / "race-armed").touch(mode=0o600, exist_ok=False)
+                        cancelling = asyncio.create_task(
+                            observe("race_cancel", "gateway.tasks_cancel", raced)
+                        )
+                        try:
+                            async with asyncio.timeout(5):
+                                while not any(event.get("barrier") for event in events()):
+                                    await asyncio.sleep(0.01)
+                            assert not cancelling.done()
+                        finally:
+                            released.touch(mode=0o600, exist_ok=True)
+                            cancellation = await cancelling
+                    finally:
+                        released.touch(mode=0o600, exist_ok=True)
+                    assert cancellation["ok"] is False
+                    ingress, completed, denied = correlated["race_cancel"]["events"]
+                    assert ingress["barrier"] and completed["event"] == "completion_barrier"
+                    assert ingress["task_origin"] == completed["task_origin"]
+                    assert denied["rpc_code"] == -32602 and denied["terminal_cancel_refused"]
+                    correlated["race_cancel"]["worker_checkpoint_witnessed"] = True
+                    await finish("race", raced, "completed")
+                    assert await asyncio.to_thread(_probe_writer_lock, source.parent) == "acquired"
                 correlated["readmission_storage"] = {
                     "writer_held_after_cancel": True,
                     "fence_reacquired": True,
@@ -851,6 +885,32 @@ async def inspect_gateway(
                 denied = await direct.call("tasks/cancel", params)
                 assert denied["error"]["code"] == -32602
                 direct_task_controls["completion_first_cancel"] = reply_shape(denied)
+                with writer_lock.open("rb") as hold:
+                    fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    call = {"name": "reindex", "arguments": {"path": str(source)}}
+                    ordinary = await direct.call("tools/call", call)
+                    admission = await direct.call("tools/call", {**call, "task": {}})
+                    task_id = admission["result"]["task"]["taskId"]
+                    retrieval = await direct.call("tasks/result", {"taskId": task_id})
+                    terminal = await direct.call("tasks/get", {"taskId": task_id})
+                retrieved = dict(retrieval["result"])
+                related = retrieved.pop("_meta")["io.modelcontextprotocol/related-task"]
+                assert related == {"taskId": task_id}
+                assert terminal["result"]["taskId"] == task_id
+                assert retrieved == ordinary["result"] and retrieved["isError"] is True
+                error = retrieved["structuredContent"]
+                assert error["code"] == "reindex_failed" and error["mutation_performed"] is False
+                assert terminal["result"]["status"] == "failed"
+                paired_file_failure = {
+                    "requests": [reply["id"] for reply in
+                                 (ordinary, admission, retrieval, terminal)],
+                    "error_code": error["code"],
+                    "mutation_performed": error["mutation_performed"],
+                    "related_task": related["taskId"] == terminal["result"]["taskId"],
+                    "terminal": terminal["result"]["status"],
+                    "paths_match": error["path"] == str(source),
+                }
+
         unknown_tool = await direct.call("tools/call", {"name": MISSING, "arguments": {}})
         unknown_method = await direct.call("tools/receipt_missing")
         direct_unknown = reply_shape(unknown_tool)
@@ -858,6 +918,18 @@ async def inspect_gateway(
         if direct_unknown["rpc_code"] == -32602:
             assert unknown_tool["error"]["data"] == {"available_tools": list(CATALOG)}
         assert direct_method["rpc_code"] == -32601
+    if after_tasks and secret is not None:
+        async with open_wire([str(entrypoint), "stdio"], root, backend_env, install=install) as july:
+            discovery = await july.call("server/discover", MODERN_META)
+            assert discovery["result"]["supportedVersions"] == ["2026-07-28"]
+            assert "tasks" not in discovery["result"]["capabilities"]
+            for method in ("get", "result", "list", "cancel"):
+                params = dict(MODERN_META)
+                if method != "list":
+                    params["taskId"] = "fixture-missing"
+                reply = await july.call(f"tasks/{method}", params)
+                assert reply["error"]["code"] == -32601 and "result" not in reply
+                direct_task_controls[f"july_{method}"] = reply_shape(reply)
     response = {
         "gateway_protocol": gateway_protocol,
         "backend_protocol": startup[0],
@@ -871,6 +943,8 @@ async def inspect_gateway(
         response["installed_startup_verified"] = True
     if after_tasks:
         response["direct_task_controls"] = direct_task_controls
+        if secret is not None:
+            response["paired_file_failure"] = paired_file_failure
         [startup_observation] = [row for row in events() if row["event"] == "installed_startup_verified"]
         response["startup"] = startup_observation
     if supplement:

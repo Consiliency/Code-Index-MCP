@@ -404,6 +404,60 @@ async def test_failed_task_work_marks_the_task_failed(monkeypatch):
     assert task["statusMessage"] == reply["error"]["message"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ("busy", "file", "directory"))
+async def test_reindex_mutation_failure_matches_ordinary_wire_result(tmp_path, monkeypatch, fault):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from mcp_server.cli.handshake import HandshakeGate
+    from mcp_server.indexing.lock_registry import lock_registry
+
+    folder = tmp_path / "scope"
+    folder.mkdir()
+    source = folder / "example.py"
+    source.write_text("answer = 42\n")
+    target = folder if fault == "directory" else source
+    registry = MCPTaskRegistry()
+    ctx = SimpleNamespace(repo_id="fixture", workspace_root=tmp_path, sqlite_store=None)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("private worker exception")
+
+    dispatcher = SimpleNamespace(index_file=fail, index_directory=fail)
+    for name, value in {
+        "dispatcher": dispatcher,
+        "sqlite_store": None,
+        "_gate": HandshakeGate(secret=""),
+        "_repo_resolver": SimpleNamespace(resolve=lambda _: ctx),
+        "_task_registry": registry,
+    }.items():
+        monkeypatch.setattr(stdio_runner, name, value)
+    monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(tmp_path))
+    acquire = lock_registry.acquire
+    monkeypatch.setattr(lock_registry, "acquire", lambda *a, **kw: acquire(*a, **kw, timeout=0.15))
+    hold = acquire(ctx.repo_id, repo_path=tmp_path) if fault == "busy" else nullcontext()
+    async with _connected(registry=registry, raw_stdio=True) as (wire, _):
+        with hold:
+            args = {"name": "reindex", "arguments": {"path": str(target)}}
+            ordinary = await wire.result("tools/call", args)
+            created = await wire.result("tools/call", {**args, "task": {}})
+            task_id = created["task"]["taskId"]
+            params = {"taskId": task_id}
+            retrieved = await wire.result("tasks/result", params)
+            assert (await wire.result("tasks/get", params))["status"] == "failed"
+    assert retrieved.pop("_meta") == {"io.modelcontextprotocol/related-task": {"taskId": task_id}}
+    assert retrieved == ordinary and retrieved["isError"] is True
+    assert "private worker exception" not in str(retrieved)
+    if fault != "directory":
+        assert retrieved["structuredContent"]["code"] == "reindex_failed"
+        assert retrieved["structuredContent"]["mutation_performed"] is False
+    else:
+        assert retrieved["structuredContent"]["error"] == "Tool execution failed: reindex"
+    if fault == "busy":
+        assert not (tmp_path / ".reindex-state").exists()
+
+
 def test_modern_protocol_revisions_have_no_task_surface():
     runtime = TaskRuntime(MCPTaskRegistry())
     server = stdio_runner._build_server(runtime)
