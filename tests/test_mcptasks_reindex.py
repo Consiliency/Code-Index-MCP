@@ -85,7 +85,7 @@ except TimeoutError:
 @pytest.mark.timeout(40)
 @pytest.mark.parametrize("cancel_owner", [True, False], ids=["waiting-writer", "late-finalizer"])
 async def test_checkpoint_ownership_across_real_reindex_writers(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel_owner: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel_owner: bool, record_property
 ) -> None:
     repo, repo_id = build_temp_repo(tmp_path, "checkpoint-repo")
     registry_file = tmp_path / "registry.json"
@@ -240,7 +240,7 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
         async def hold_first_continuation(func, *args, **kwargs):
             result = await real_run_sync(func, *args, **kwargs)
             if (
-                func is task_reindex.run_repository_mutation
+                getattr(func, "__name__", None) == "mutate_with_checkpoint"
                 and asyncio.current_task().get_name() == "first"
             ):
                 first_published.set()
@@ -260,13 +260,16 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
                 await start("second")
                 await wait_for_writer(contender_blocked, jobs[1])
                 held_checkpoint = await asyncio.to_thread(_checkpoint_snapshot, repo)
+                assert held_checkpoint == first_checkpoint
                 await tasks.request_cancellation(first.task_id)
                 first.request_cancellation()
                 release["first"].set()
                 first_result = await asyncio.wait_for(jobs[0], 8)
                 assert first_result.structured_content["cancelled"] is True
-                assert first_result.structured_content["mutation_performed"] is False
+                payload = first_result.structured_content
+                assert payload.get("generation_published") is not True
                 generation, state, reason, markers = await asyncio.to_thread(observe_generation)
+                assert payload["mutation_performed"] is (reason == "partial_index_failure")
                 assert generation == initial_generation
                 assert "first/marker.py" not in markers
                 assert ("first", "cancelled-stage") in events
@@ -288,10 +291,17 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
                     assert not progress["second"].is_set()
                 else:
                     assert second_result.is_error and not progress["second"].is_set()
-                assert await asyncio.to_thread(_probe_writer_lock, repo) == "acquired"
+                reacquired = await asyncio.to_thread(_probe_writer_lock, repo)
+                assert reacquired == "acquired"
                 assert (
                     held_checkpoint == first_checkpoint
                 ), "waiting writer changed checkpoint files"
+                record_property("tasks_observation", {
+                    "checkpoint_unchanged": held_checkpoint == first_checkpoint,
+                    "generation_unchanged": generation == initial_generation,
+                    "unpublished_marker_absent": "first/marker.py" not in markers,
+                    "fence_reacquired": reacquired == "acquired",
+                })
             else:
                 release["first"].set()
                 await wait_for_writer(first_published, jobs[0])
@@ -310,9 +320,18 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
                 g2, state, _, markers = await asyncio.to_thread(observe_generation)
                 assert g2 != g1 and state == "ready"
                 assert markers == {"first/marker.py", "second/marker.py"}
-                assert await asyncio.to_thread(_probe_writer_lock, repo) == "acquired"
+                reacquired = await asyncio.to_thread(_probe_writer_lock, repo)
+                assert reacquired == "acquired"
                 assert after == before, "first finalizer changed second writer's checkpoint files"
                 assert events.index(("first", "clear")) < events.index(("second", "lock"))
+                record_property("tasks_observation", {
+                    "checkpoint_unchanged": after == before,
+                    "owner_clear_preceded_next_lock": (
+                        events.index(("first", "clear")) < events.index(("second", "lock"))
+                    ),
+                    "generation_published": g2 != g1 and "second/marker.py" in markers,
+                    "fence_reacquired": reacquired == "acquired",
+                })
         finally:
             release_contender.set()
             for gate in release.values():
@@ -496,7 +515,7 @@ async def test_run_reindex_task_marks_terminal_payload_cancelled(tmp_path: Path)
     assert payload["cancelled"] is True
     record = await registry.get_record(task_state.task_id)
     assert record.task.status == "cancelled"
-    assert record.terminal_result is not None
+    assert record.finished_at is None
 
 
 @pytest.mark.asyncio
@@ -530,7 +549,7 @@ async def test_run_reindex_task_rejects_path_outside_selected_repo(tmp_path: Pat
     dispatcher.index_directory.assert_not_called()
     active_store.store_file.assert_not_called()
     record = await registry.get_record(task_state.task_id)
-    assert record.task.status == "failed"
+    assert record.task.status == "working"
 
 
 def test_record_reindexed_files_skips_foreign_symlink(tmp_path: Path) -> None:

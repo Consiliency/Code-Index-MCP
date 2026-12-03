@@ -2,10 +2,10 @@
 set -euo pipefail
 phase=${1:-}
 mode=${2:-}
-if [[ ( $phase != WIRE && $phase != TOOLS && $phase != MEASURE ) || $# -gt 2 ||
+if [[ ( $phase != WIRE && $phase != TOOLS && $phase != TASKS && $phase != MEASURE ) || $# -gt 2 ||
       ( $# == 2 && ! ( ( $phase == TOOLS && $mode == --selected ) ||
                       ( $phase == MEASURE && $mode == --collect-measure-storage ) ) ) ]]; then
-    printf '%s\n' 'Expected WIRE, TOOLS [--selected], or MEASURE [--collect-measure-storage]' >&2
+    printf '%s\n' 'Expected WIRE, TOOLS [--selected], TASKS, or MEASURE [--collect-measure-storage]' >&2
     exit 2
 fi
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -81,6 +81,12 @@ if [[ $1 == TOOLS ]]; then
         "${supplement_args[@]}"
     exit 0
 fi
+if [[ $phase == TASKS ]]; then
+    export MCP_PROTOCOL_RUN_MANIFEST=${MCP_TASKS_RUN_MANIFEST:?}
+    export MCP_PROTOCOL_EVIDENCE_ROOT=${MCP_TASKS_EVIDENCE_ROOT:?}
+    export MCP_PROTOCOL_CHECKPOINT=after-tasks
+    unset MCP_TOOLS_RUN_MANIFEST
+fi
 root=${MCP_PROTOCOL_EVIDENCE_ROOT:?}
 manifest=${MCP_PROTOCOL_RUN_MANIFEST:?}
 export MCP_MAX_PLUGIN_WORKERS=2 MCP_MAX_MEMORY_MB=512
@@ -124,6 +130,23 @@ run_pytest() {
 pytest=("$python" -m pytest -c pytest.ini --confcutdir=tests -o addopts= -o log_cli=false --no-cov --tb=no --show-capture=no
     -p no:xdist -p no:cacheprovider -p pytest_cov.plugin -p pytest_asyncio.plugin -p pytest_timeout
     -p tests.mcp_protocol_case_report -q)
+if [[ $phase == TASKS ]]; then
+    (set -o noclobber; : > "$root/driver.started")
+    run_pytest task-races tests/test_mcp_task_registry_settlement.py \
+        tests/test_mcp_task_result_contract.py tests/test_mcp2_stdio_wire.py \
+        tests/test_mcpauth_stdio_contract.py
+    run_pytest legacy-storage tests/test_mcptasks_reindex.py \
+        tests/test_mcptasks_write_summaries.py tests/test_issue_145_serve_during_rebuild.py
+    run_pytest installed-tools-matrix tests/test_mcp_tool_output_matrix.py \
+        tests/test_mcp_packaged_effects.py
+    run_pytest pmcp-after-tasks tests/smoke/test_mcp_pmcp_consumer.py::test_pmcp_after_tasks_checkpoint
+    run_pytest task-controls tests/test_mcp_protocol_receipts.py
+    run_pytest task-docs tests/docs/test_mcptasks_protocol_contract.py \
+        tests/docs/test_mcpeval_surface_matrix.py tests/docs/test_mcpeval_evidence_contract.py
+    "${receipt[@]}" project "${receipt_args[@]}"
+    "${receipt[@]}" verify "${receipt_args[@]}"
+    exit 0
+fi
 if [[ $phase == MEASURE ]]; then
     storage=tests/test_mcp_sync_cancellation.py
     if [[ $mode == --collect-measure-storage ]]; then

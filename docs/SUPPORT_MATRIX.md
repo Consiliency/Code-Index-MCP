@@ -116,6 +116,14 @@ The client/transport compatibility reducer for the current MCP surface is
   on each offer. The locked STDIO writer emits the same inventoried keys in
   the exercised variants with an injected `call_tool` fixture.
   JSON text remains decodable by a reader that predates structured results.
+  The legacy task registry is process-local and bounded at 256 records by
+  default. Cancellation publishes a terminal status immediately. Result
+  retrieval waits for worker settlement, and the registry retains the result
+  through the advertised TTL, its local retrieval floor, and any active
+  result readers. A configured STDIO handshake protects all four task
+  methods. July excludes the task methods before checking authentication.
+  See the [TASKS qualification record](status/MCP_COMPATIBILITY_EVALUATION.md#tasks-implementation)
+  for the installed consumer evidence and open combinations.
 - The [WIRE proof driver](../plans/phase-plan-v14-WIRE.md) distinguishes
   installed-wheel STDIO on a disposable local Git repository, development
   serialization under the locked SDK, and SDK negotiation against a synthetic

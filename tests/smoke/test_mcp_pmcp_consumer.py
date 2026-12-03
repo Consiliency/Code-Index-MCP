@@ -9,6 +9,8 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -344,6 +346,7 @@ async def inspect_gateway(
     supplement: bool = False,
     correlate: bool = False,
     capacity_only: bool = False,
+    after_tasks: bool = False,
     install: dict | None = None,
 ) -> dict:
     root = root.resolve()
@@ -363,7 +366,7 @@ async def inspect_gateway(
     )
     (root / "mcp_server.log").symlink_to(os.devnull)
     if task_fixture:
-        prepare(root, str(entrypoint))
+        prepare(root, str(entrypoint), comparator=after_tasks)
         subprocess.run(
             [str(entrypoint), "repository", "sync", "--force-full"],
             cwd=root / "fixture",
@@ -387,6 +390,30 @@ async def inspect_gateway(
     if capture:
         audit.touch(mode=0o600, exist_ok=False)
     backend_env = dict(env)
+    shim = root / "task-git-fixture"
+    armed = root / "writer-armed"
+    parked = root / "writer-parked"
+    released = root / "writer-release"
+    if after_tasks and not capacity_only:
+        git = shutil.which("git")
+        assert git is not None
+        shim.mkdir(mode=0o700)
+        # Interpose only the final source check, after the actual staged
+        # directory walk and before publication. Other Git calls are unchanged.
+        (shim / "git").write_text(
+            "#!/bin/sh\nset -eu\n"
+            f"if [ \"$*\" = 'diff --quiet --no-ext-diff HEAD --' ] "
+            f"&& [ -f {shlex.quote(str(armed))} ] && [ -f .reindex-state ]; then\n"
+            f"  rm {shlex.quote(str(armed))}\n"
+            f"  touch {shlex.quote(str(parked))}\n"
+            "  n=0\n"
+            f"  until [ -f {shlex.quote(str(released))} ]; do\n"
+            "    n=$((n + 1)); [ \"$n\" -lt 300 ] || exit 124; sleep .05\n"
+            "  done\nfi\n"
+            f"exec {shlex.quote(git)} \"$@\"\n"
+        )
+        (shim / "git").chmod(0o700)
+        backend_env["PATH"] = str(shim) + os.pathsep + backend_env["PATH"]
     if capture:
         backend_env["MCP_PROTOCOL_STARTUP_WITNESS"] = "1"
     if secret is not None:
@@ -508,7 +535,7 @@ async def inspect_gateway(
             await observe("locked", "gateway.tasks_list", {"server_name": SERVER})
             await observe("wrong_secret", "gateway.invoke", args("handshake", {"secret": "wrong"}))
             await observe("still_locked", "gateway.tasks_list", {"server_name": SERVER})
-            if supplement:
+            if supplement or after_tasks:
                 for operation in ("get", "result", "cancel"):
                     await observe(
                         f"locked_unknown_{operation}", f"gateway.tasks_{operation}",
@@ -528,6 +555,14 @@ async def inspect_gateway(
             "gateway.invoke",
             args("list_plugins", task={"ttl": 60000}),
         )
+        if after_tasks:
+            for name, arguments in (
+                ("get_status", {}), ("search_code", {"query": "fixture"}),
+                ("symbol_lookup", {"symbol": "fixture"}), ("summarize_sample", {}),
+                ("handshake", {"secret": secret or "fixture"}),
+            ):
+                await observe(f"forbidden_{name}", "gateway.invoke",
+                              args(name, arguments, task={"ttl": 60000}))
         await observe(
             "invalid_cursor",
             "gateway.tasks_list",
@@ -672,7 +707,56 @@ async def inspect_gateway(
                 assert summary_request["tool"] == "write_summaries" and summary_request["task_mode"]
                 assert summary["summary_unavailable"] and summary["tool_error"] is True
                 assert summary["task_status"] is None
-            if not capacity_only:
+            if after_tasks and not capacity_only:
+                from mcp_server.health.repository_readiness import ReadinessClassifier
+                from mcp_server.storage.repository_registry import RepositoryRegistry
+                from tests.test_mcptasks_reindex import _probe_writer_lock
+
+                def ready_generation() -> str:
+                    registry = RepositoryRegistry(root / "registry.json")
+                    readiness = ReadinessClassifier.classify_path(registry, source.parent)
+                    assert readiness.ready
+                    entry = registry.get(readiness.repository_id)
+                    assert entry is not None and entry.index_generation
+                    return entry.index_generation
+
+                initial = await asyncio.to_thread(ready_generation)
+                armed.touch(mode=0o600)
+                active = await submit("active", source.parent)
+                try:
+                    async with asyncio.timeout(8):
+                        while not parked.is_file():
+                            await asyncio.sleep(0.02)
+                    assert await asyncio.to_thread(_probe_writer_lock, source.parent) == "busy"
+                    cancelled = await observe("active_cancel", "gateway.tasks_cancel", active)
+                    assert cancelled["ok"] and cancelled["task"]["status"] == "cancelled"
+                    public = await observe("active_before_release", "gateway.tasks_get", active)
+                    assert public["ok"] and public["task"]["status"] == "cancelled"
+                    assert await asyncio.to_thread(_probe_writer_lock, source.parent) == "busy"
+                finally:
+                    released.touch(mode=0o600)
+                await finish("active", active, "cancelled")
+                assert correlated["active_result"]["usable_result"]
+                assert await asyncio.to_thread(_probe_writer_lock, source.parent) == "acquired"
+                published_generation = await asyncio.to_thread(ready_generation)
+                assert published_generation != initial
+                followup = source.parent / "outside.py"
+                next_task = await submit("readmitted", followup)
+                assert next_task != active
+                retrieved = await observe("readmitted_result", "gateway.tasks_result", next_task)
+                assert retrieved["ok"] and str(followup) in json.dumps(retrieved["result"])
+                terminal = await observe("readmitted_terminal", "gateway.tasks_get", next_task)
+                assert terminal["ok"] and terminal["task"]["status"] == "completed"
+                await observe("terminal_cancel", "gateway.tasks_cancel", next_task)
+                assert not observations["terminal_cancel"]["backend"]
+                correlated["readmission_storage"] = {
+                    "writer_held_after_cancel": True,
+                    "fence_reacquired": True,
+                    "ready_before_readmission": True,
+                    "generation_changed": True,
+                    "distinct_scoped_result": True,
+                }
+            elif not capacity_only:
                 await lifecycle()
         later = await observe("later", "gateway.invoke", args("list_plugins"))
         assert later["ok"] is True
@@ -751,6 +835,57 @@ async def inspect_gateway(
                     }
             response["direct_eras"] = direct_eras
     return response
+
+
+@pytest.mark.asyncio
+async def test_pmcp_after_tasks_checkpoint() -> None:
+    if (
+        os.environ.get("MCP_PROTOCOL_PHASE") != "TASKS"
+        or os.environ.get("MCP_PROTOCOL_PYTEST_INVOCATION") != "pmcp-after-tasks"
+    ):
+        pytest.skip("requires the admitted after-tasks replay")
+    root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
+    install = load(Path(os.environ["MCP_PROTOCOL_INSTALL_ROOT"]) / "install.json")
+    manifest = load(Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"]))
+    launcher = Path(manifest["tasks"]["gateway_executable"])
+    gateway_wheel = Path(manifest["tasks"]["gateway_wheel"])
+    assert digest(Path(install["wheel"])) == manifest["wheel_sha256"]
+    labels = ("open", "gated", "capacity")
+    sessions = {}
+    start = time.monotonic_ns()
+    with audited_gateway_scratch(root, "pmcp-after-tasks-", labels) as scratch:
+        for label in labels:
+            session_root = scratch / label
+            try:
+                sessions[label] = await inspect_gateway(
+                    launcher,
+                    Path(sys.executable),
+                    Path(install["entrypoint"]),
+                    session_root,
+                    secrets.token_urlsafe(36) if label == "gated" else None,
+                    task_fixture=True,
+                    correlate=True,
+                    capacity_only=label == "capacity",
+                    after_tasks=True,
+                    install=install,
+                )
+            finally:
+                for file in ("task-git-fixture/git", "writer-armed", "writer-parked", "writer-release"):
+                    (session_root / file).unlink(missing_ok=True)
+    payload = {
+        "schema": "mcp_protocol_pmcp_after_tasks.v1",
+        "checkpoint": "after-tasks",
+        "manifest_sha256": digest(Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"])),
+        "source_revision": install["source_revision"],
+        "wheel_sha256": install["wheel_sha256"],
+        "gateway_wheel_sha256": digest(gateway_wheel),
+        "gateway_entrypoint_sha256": digest(launcher),
+        "gateway_dependencies_sha256": pmcp_dependency_digest(launcher, gateway_wheel),
+        "elapsed_ns": time.monotonic_ns() - start,
+        "sessions": sessions,
+    }
+    payload["projection_sha256"] = projection_digest(payload)
+    publish(root / "pmcp-after-tasks.json", payload)
 
 
 @pytest.mark.asyncio

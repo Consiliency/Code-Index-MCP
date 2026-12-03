@@ -73,6 +73,50 @@ accepts the source checkout, revision and install root. Replay uses
 `--protocol-only --wheel --wheel-path`, `--wheel-sha256`,
 `--install-root` and `--wire-receipt`.
 
+## TASKS implementation
+
+The TASKS base is landed TOOLS commit
+`cedd0325c839784b10edde05399e11a408ddf787`. Its Git tree
+`76f720080c234efd02aa7f725f741195a6bf90cd` is identical to the independently
+qualified `9e19389420522720bf0a1a9c342637da6773e601`. The qualification was
+run 47046076257, job 144046053349, artifact 15692060659. The full 373-row
+matrix hashes to `c45e3a0d7ba2c9d6c763b195a983a643458c3f988e8360e4577d1be3a426e9ee`
+and the complete outcomes receipt hashes to
+`23126e5ebdf06535ec4369a80694f178a873b865b081306f7672234afc7416bf`.
+The upstream wheel, four-revision SDK conversion, ordinary dispatch catch
+behavior, TOOLS manifest and selectors, reporter, and PMCP 3.0.3 launcher
+configuration are the TASKS baseline. The after-tasks verifier reads the
+admitted before and after-tools checkpoints in place and checks the same
+matrix for parity. It expects the five ordinary forbidden task-mode rows to
+change from text tool errors to correlated JSON-RPC `-32601` errors.
+[Exact TOOLS qualification job](https://github.com/Consiliency/Code-Index-MCP/actions/runs/47046076257/job/144046053349)
+
+The four handshake revisions use the pinned SDK's November 2025 methods
+model. Earlier Tasks exposure is a project compatibility surface. With a
+secret configured, the process handshake gates task get, result, list and
+cancel before registry access. A pre-auth augmented handshake is rejected
+before secret verification. July has no Tasks capability or extension and
+retains synchronous behavior for calls carrying obsolete task metadata.
+
+The registry publishes sticky cancellation and waits for the worker to exit
+before exposing its settled result. An eligible record can be evicted after
+both the creation-based advertised deadline and the local settlement-based
+retrieval floor. Automatic expiry starts at settlement and pinned readers
+retain the record through result copying. A retrieval response carries the
+negotiated ordinary tool result or a correlated safe JSON-RPC error. A
+failed unpublished reindex can record durable recovery state without
+publishing a generation. Summary cancellation reports this request's own
+commits, including commits that finish while the worker drains.
+
+The exact-baseline supplemental capture remains retrospective. Run
+46974028483 recorded a failed post-cancel admission without enough evidence
+to diagnose its cause. The December 2 owner timing exception applies to
+dispatch `9071a7cc` only. WIRE, TOOLS and offline MEASURE retain their
+separate dispositions. Installed PMCP TASKS qualification requires its own
+after-tasks receipt, including a same-session readmission and a separate
+capacity run. The packaged stateless summary refusal and the injected
+real-store summary writer have separate fixture coverage.
+
 ## TOOLS qualification, 2026-12-02
 
 The hosted WIRE replay used the exact landed source and verifier

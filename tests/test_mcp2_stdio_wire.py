@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from contextlib import suppress
 from copy import deepcopy
 from importlib.metadata import version
 import json
@@ -43,25 +44,51 @@ class _Wire:
         self._receive = receive
         self._next_id = 0
         self.responses = []
+        self.notifications = []
+        self._pending = {}
 
-    async def request(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def send(self, method: str, params: dict[str, Any] | None = None) -> int:
         self._next_id += 1
+        request_id = self._next_id
+        self._pending[request_id] = (method, anyio.Event(), {})
         await self._send.send(
             SessionMessage(
-                types.JSONRPCRequest(jsonrpc="2.0", id=self._next_id, method=method, params=params)
+                types.JSONRPCRequest(jsonrpc="2.0", id=request_id, method=method, params=params)
             )
         )
+        return request_id
+
+    async def receive(self, request_id: int) -> dict[str, Any]:
+        _, available, data = self._pending[request_id]
         with anyio.fail_after(10):
-            while True:
-                message = await self._receive.receive()
-                data = (
-                    json.loads(message)
-                    if isinstance(message, str)
-                    else message.message.model_dump(by_alias=True, mode="json", exclude_none=True)
-                )
-                if data.get("id") == self._next_id:
-                    self.responses.append((method, self._next_id, data))
-                    return data
+            await available.wait()
+        del self._pending[request_id]
+        return data
+
+    async def read_replies(self) -> None:
+        async with self._receive:
+            with suppress(anyio.ClosedResourceError):
+                await self._read_replies()
+
+    async def _read_replies(self) -> None:
+        async for message in self._receive:
+            data = (
+                json.loads(message)
+                if isinstance(message, str)
+                else message.message.model_dump(by_alias=True, mode="json", exclude_none=True)
+            )
+            if "id" not in data:
+                self.notifications.append(data)
+                continue
+            request_id = data["id"]
+            method, available, reply = self._pending[request_id]
+            assert not available.is_set()
+            reply.update(data)
+            self.responses.append((method, request_id, data))
+            available.set()
+
+    async def request(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        return await self.receive(await self.send(method, params))
 
     async def result(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         reply = await self.request(method, params)
@@ -123,6 +150,7 @@ async def _connected(
 
             tg.start_soon(serve)
             wire = _Wire(client_write, client_read)
+            tg.start_soon(wire.read_replies)
             init = None
             if protocol_version is not None:
                 init = await wire.result(
@@ -286,18 +314,16 @@ async def test_handler_exceptions_stay_tool_error_results(monkeypatch, boundary,
 
 
 @pytest.mark.asyncio
-async def test_task_mode_on_a_non_task_tool_is_a_tool_error(monkeypatch):
+async def test_task_mode_on_a_non_task_tool_is_a_protocol_error(monkeypatch):
     monkeypatch.setattr(stdio_runner, "dispatcher", object())
     async with _connected() as (wire, _):
-        result = await wire.result(
+        reply = await wire.request(
             "tools/call",
             {"name": "search_code", "arguments": {"query": "x"}, "task": {"ttl": 1000}},
         )
-    assert result == {
-        "content": [
-            {"type": "text", "text": "This tool does not support task-augmented invocation"}
-        ],
-        "isError": True,
+    assert reply["error"] == {
+        "code": -32601,
+        "message": "This tool does not support task-augmented invocation",
     }
 
 
@@ -335,6 +361,7 @@ async def test_task_lifecycle_matches_the_v1_sdk_runtime(monkeypatch):
 
         cancelled = await wire.result("tasks/cancel", {"taskId": task_id})
         assert cancelled["taskId"] == task_id
+        assert cancelled["status"] == "cancelled"
         assert cancelled["statusMessage"] == (
             "Cancellation requested; waiting for a safe stop point."
         )
@@ -347,11 +374,10 @@ async def test_task_lifecycle_matches_the_v1_sdk_runtime(monkeypatch):
             "isError": False,
             "structuredContent": {"ok": True},
         }
-        assert (await wire.result("tasks/get", {"taskId": task_id}))["status"] == "completed"
+        assert (await wire.result("tasks/get", {"taskId": task_id})) == cancelled
 
         terminal_cancel = await wire.request("tasks/cancel", {"taskId": task_id})
-        assert terminal_cancel["error"]["code"] == 0
-        assert "terminal state" in terminal_cancel["error"]["message"]
+        assert terminal_cancel["error"]["code"] == -32602
 
         missing = await wire.request("tasks/get", {"taskId": "missing"})
         assert missing["error"] == {"code": -32602, "message": "Task not found: missing"}
@@ -369,11 +395,13 @@ async def test_failed_task_work_marks_the_task_failed(monkeypatch):
     async with _connected() as (wire, _):
         created = await wire.result("tools/call", {"name": "reindex", "arguments": {}, "task": {}})
         task_id = created["task"]["taskId"]
-        payload = await wire.result("tasks/result", {"taskId": task_id})
-        assert payload == {"_meta": {RELATED_TASK_METADATA_KEY: {"taskId": task_id}}}
+        reply = await wire.request("tasks/result", {"taskId": task_id})
+        assert reply["error"] == {
+            "code": -32603, "message": "The server could not complete the tool call."
+        }
         task = await wire.result("tasks/get", {"taskId": task_id})
     assert task["status"] == "failed"
-    assert task["statusMessage"] == "work failed"
+    assert task["statusMessage"] == reply["error"]["message"]
 
 
 def test_modern_protocol_revisions_have_no_task_surface():
@@ -758,34 +786,29 @@ async def test_concurrent_task_results_for_one_task_are_all_answered(monkeypatch
     release = anyio.Event()
     monkeypatch.setattr(stdio_runner, "call_tool", _blocking_task_call_tool(release))
 
-    async with _connected() as (wire, _):
+    registry = MCPTaskRegistry()
+    all_parked = anyio.Event()
+    wait_for_update = registry.wait_for_update
+
+    async def observe_wait(task_id):
+        if registry._waiters[task_id] == 3:
+            all_parked.set()
+        await wait_for_update(task_id)
+
+    monkeypatch.setattr(registry, "wait_for_update", observe_wait)
+    async with _connected(registry=registry, raw_stdio=True) as (wire, _):
         created = await wire.result(
             "tools/call", {"name": "reindex", "arguments": {}, "task": {"ttl": 60_000}}
         )
         task_id = created["task"]["taskId"]
-        for request_id in (101, 102, 103):
-            await wire._send.send(
-                SessionMessage(
-                    types.JSONRPCRequest(
-                        jsonrpc="2.0",
-                        id=request_id,
-                        method="tasks/result",
-                        params={"taskId": task_id},
-                    )
-                )
-            )
-        await anyio.sleep(0.2)
-        release.set()
-        replies = {}
+        ids = [await wire.send("tasks/result", {"taskId": task_id}) for _ in range(3)]
         with anyio.fail_after(5):
-            while len(replies) < 3:
-                message = await wire._receive.receive()
-                data = message.message.model_dump(by_alias=True, mode="json", exclude_none=True)
-                if data.get("id") in (101, 102, 103):
-                    replies[data["id"]] = data
+            await all_parked.wait()
+        release.set()
+        replies = [await wire.receive(request_id) for request_id in ids]
 
-    assert sorted(replies) == [101, 102, 103]
-    for reply in replies.values():
+    assert [reply["id"] for reply in replies] == ids
+    for reply in replies:
         assert reply["result"]["_meta"] == {RELATED_TASK_METADATA_KEY: {"taskId": task_id}}
 
 
@@ -821,6 +844,7 @@ async def test_client_disconnect_mid_task_finishes_the_task_without_crashing(mon
 
             tg.start_soon(serve)
             wire = _Wire(client_streams[1], client_streams[0])
+            tg.start_soon(wire.read_replies)
             await wire.result(
                 "initialize",
                 {
@@ -886,11 +910,16 @@ async def test_task_ttl_is_clamped_and_defaulted(monkeypatch, task, expected_ttl
 
 @pytest.mark.asyncio
 async def test_task_retention_evicts_finished_tasks_and_refuses_when_all_run():
+    from datetime import timedelta
+
     # min_ttl_ms=0: this case is about eviction order, not the retention floor.
     registry = MCPTaskRegistry(max_tasks=2, min_ttl_ms=0)
     first = await registry.create_task(types.TaskMetadata())
     await registry.update_task(first.task_id, status="completed")
     second = await registry.create_task(types.TaskMetadata())
+    with pytest.raises(TaskCapacityError):
+        await registry.create_task(types.TaskMetadata())
+    registry._tasks[first.task_id].created_at -= timedelta(hours=1)
     third = await registry.create_task(types.TaskMetadata())
 
     assert await registry.get_task(first.task_id) is None
@@ -900,23 +929,30 @@ async def test_task_retention_evicts_finished_tasks_and_refuses_when_all_run():
 
 
 @pytest.mark.asyncio
-async def test_running_tasks_never_expire_and_deleting_wakes_waiters():
+async def test_running_tasks_never_expire_and_active_deletion_keeps_reader_parked():
     registry = MCPTaskRegistry(max_ttl_ms=0)
     running = await registry.create_task(types.TaskMetadata(ttl=0))
     await anyio.sleep(0.01)
     assert await registry.get_task(running.task_id) is not None
 
     woke = anyio.Event()
+    parked = anyio.Event()
 
     async def waiter():
-        await registry.wait_for_update(running.task_id)
-        woke.set()
+        async with registry.pin_result(running.task_id) as record:
+            parked.set()
+            while record.finished_at is None:
+                await registry.wait_for_update(running.task_id)
+            assert await registry.get_result(running.task_id) == _ok_result()
+            woke.set()
 
     async with anyio.create_task_group() as tg:
         tg.start_soon(waiter)
-        tg.start_soon(waiter)
-        await anyio.sleep(0.05)
-        assert await registry.delete_task(running.task_id)
+        await parked.wait()
+        assert not await registry.delete_task(running.task_id)
+        assert not woke.is_set()
+        await registry.store_result(running.task_id, _ok_result())
+        await registry.update_task(running.task_id, status="completed")
         with anyio.fail_after(2):
             await woke.wait()
 
@@ -1030,6 +1066,7 @@ async def test_finished_task_within_the_floor_survives_its_expiry():
     assert await registry.get_result(task.task_id) is not None
 
     registry._tasks[task.task_id].finished_at = datetime.now(timezone.utc) - timedelta(minutes=2)
+    registry._tasks[task.task_id].created_at -= timedelta(minutes=2)
     assert await registry.get_task(task.task_id) is None
 
 
@@ -1075,6 +1112,7 @@ async def test_eviction_takes_older_finished_tasks_before_recent_ones():
     old = await registry.create_task(types.TaskMetadata())
     await registry.update_task(old.task_id, status="completed")
     registry._tasks[old.task_id].finished_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+    registry._tasks[old.task_id].created_at -= timedelta(hours=1)
     recent = await registry.create_task(types.TaskMetadata())
     await registry.update_task(recent.task_id, status="completed")
     await registry.create_task(types.TaskMetadata())  # running

@@ -118,7 +118,7 @@ class HeldWorker:
 
 
 @pytest.mark.parametrize("polling", [False, True], ids=["no-readers", "polling-only"])
-async def test_ttl_crossing_drain_without_parked_readers(registry, polling: bool) -> None:
+async def test_ttl_crossing_drain_without_parked_readers(registry, polling: bool, record_property) -> None:
     runtime = TaskRuntime(registry)
     worker = HeldWorker()
     async with runtime.running():
@@ -128,7 +128,9 @@ async def test_ttl_crossing_drain_without_parked_readers(registry, polling: bool
             Clock.advance(100)
             cancelled = await cancel(runtime, original.task_id)
             Clock.advance(FLOOR + 1)
-            assert registry._waiters.get(original.task_id, 0) == 0
+            readers_during_drain = registry._waiters.get(original.task_id, 0)
+            assert readers_during_drain == 0
+            assert (await registry.get_record(original.task_id)).finished_at is None
             during = await registry.get_task(original.task_id)
             assert during is not None
             check_wire(original, during)
@@ -139,6 +141,8 @@ async def test_ttl_crossing_drain_without_parked_readers(registry, polling: bool
     assert worker.exited.is_set()
     await assert_full(registry)
     settled = await registry.get_task(original.task_id)
+    settled_at = (await registry.get_record(original.task_id)).finished_at
+    assert settled_at == Clock.current
     check_wire(original, settled)
     assert settled.status == cancelled.status == "cancelled"
     assert settled.last_updated_at == cancelled.last_updated_at
@@ -148,6 +152,13 @@ async def test_ttl_crossing_drain_without_parked_readers(registry, polling: bool
     Clock.advance(FLOOR)
     assert await registry.get_task(original.task_id) is None
     await registry.create_task(types.TaskMetadata(), "replacement")
+    record_property("tasks_observation", {
+        "readers_during_drain": readers_during_drain,
+        "drained_past_wire_ttl": settled_at > Clock(2026, 1, 1, tzinfo=timezone.utc)
+        + timedelta(milliseconds=original.ttl),
+        "retrieved_after_settlement": polling and bool(payload["content"]),
+        "slot_reused": await registry.get_task("replacement") is not None,
+    })
 
 
 @pytest.mark.parametrize("fail", [False, True], ids=["success", "failure"])
@@ -214,7 +225,7 @@ async def test_stale_finalizer_cannot_change_reused_task_id(registry) -> None:
             second.released.set()
 
 
-async def test_both_reader_orders_hold_pins_until_copy(registry, monkeypatch) -> None:
+async def test_both_reader_orders_hold_pins_until_copy(registry, monkeypatch, record_property) -> None:
     runtime = TaskRuntime(registry)
     worker = HeldWorker()
     parked = [asyncio.Event(), asyncio.Event()]
@@ -259,8 +270,11 @@ async def test_both_reader_orders_hold_pins_until_copy(registry, monkeypatch) ->
                 worker.released.set()
         await asyncio.wait_for(asyncio.gather(*(event.wait() for event in copying)), 3)
         Clock.advance(FLOOR + 1)
+        pin_counts = []
         for index in range(2):
-            assert registry._waiters.get(task_id, 0) == 2 - index, "reader pin dropped before copy"
+            pin_count = registry._waiters.get(task_id, 0)
+            pin_counts.append(pin_count)
+            assert pin_count == 2 - index, "reader pin dropped before copy"
             assert await registry.get_task(task_id) is not None
             await assert_full(registry)
             assert not await registry.delete_task(task_id), "deleted with a reader pin held"
@@ -269,6 +283,12 @@ async def test_both_reader_orders_hold_pins_until_copy(registry, monkeypatch) ->
         assert readers[0].result() == readers[1].result()
         assert readers[0].result()["content"] == [{"type": "text", "text": "settled marker"}]
         await registry.create_task(types.TaskMetadata(), "replacement")
+        record_property("tasks_observation", {
+            "pins_before_copy": pin_counts,
+            "pins_after_copy": registry._waiters.get(task_id, 0),
+            "identical_results": readers[0].result() == readers[1].result(),
+            "slot_reused": await registry.get_task("replacement") is not None,
+        })
     finally:
         for reader in readers:
             reader.cancel()

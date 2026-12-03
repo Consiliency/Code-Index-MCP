@@ -16,6 +16,7 @@ from jsonschema import Draft202012Validator
 
 from scripts import semantic_canary as canary
 from scripts.protocol_receipts import (
+    tools_matrix_invocation,
     digest,
     load,
     projection_digest,
@@ -48,7 +49,7 @@ def serving(server):
 @pytest.fixture
 def effect_services(request):
     """Count server traffic independently from fresh-reader traffic."""
-    if os.environ.get("MCP_PROTOCOL_PHASE") != "TOOLS":
+    if not tools_matrix_invocation():
         pytest.skip("requires the admitted TOOLS qualification environment")
     qdrant, qdrant_key = request.getfixturevalue("authenticated_qdrant")
     token = secrets.token_urlsafe(24)

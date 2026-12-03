@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from threading import Event
 from typing import Any
 from uuid import uuid4
 
 import anyio
-from mcp.types import Result, Task, TaskMetadata, TaskStatus
+from mcp.types import ErrorData, Result, Task, TaskMetadata, TaskStatus
 from pydantic import TypeAdapter
 
 # mcp 2.x removed the experimental Tasks runtime (``mcp.shared.experimental``)
@@ -94,12 +97,18 @@ class TaskRecord:
     progress: dict[str, Any] = field(default_factory=dict)
     terminal_result: Result | None = None
     terminal_error: str | None = None
+    wire_error: ErrorData | None = None
+    owner: Event | None = None
     expires_at: datetime | None = None
     finished_at: datetime | None = None
 
 
 class MCPTaskRegistry:
-    """Single-process task store with extra repo-local bookkeeping."""
+    """Task store confined to the serving event loop.
+
+    State transitions do not suspend. Worker threads report progress through
+    the event loop and never mutate the registry directly.
+    """
 
     def __init__(
         self,
@@ -114,7 +123,7 @@ class MCPTaskRegistry:
         self._max_ttl_ms = max_ttl_ms
         self._min_ttl_ms = min(min_ttl_ms, max_ttl_ms)
         self._max_tasks = max_tasks
-        # Waiters parked in (or just woken from) wait_for_update, per task.
+        # Result readers pin the record from lookup through outcome copying.
         self._waiters: dict[str, int] = {}
         # One shared event per task with waiters. ``notify_update`` sets it and
         # drops it, so every parked waiter wakes and the next wait gets a fresh
@@ -144,10 +153,11 @@ class MCPTaskRegistry:
         not yet read the result, or one that finished within the minimum TTL,
         is never expired or evicted (#132 re-check R1).
         """
-        if self._waiters.get(task_id):
+        if record.finished_at is None or self._waiters.get(task_id):
             return True
-        return record.finished_at is not None and now - record.finished_at < timedelta(
-            milliseconds=self._min_ttl_ms
+        return now < max(
+            record.created_at + timedelta(milliseconds=record.task.ttl or 0),
+            record.finished_at + timedelta(milliseconds=self._min_ttl_ms),
         )
 
     def _cleanup_expired(self) -> None:
@@ -156,8 +166,7 @@ class MCPTaskRegistry:
         expired = [
             task_id
             for task_id, record in self._tasks.items()
-            if is_terminal(record.task.status)
-            and record.expires_at is not None
+            if record.expires_at is not None
             and now >= record.expires_at
             and not self._retained(task_id, record, now)
         ]
@@ -172,7 +181,7 @@ class MCPTaskRegistry:
         evictable = sorted(
             (record.finished_at or record.updated_at, task_id)
             for task_id, record in self._tasks.items()
-            if is_terminal(record.task.status) and not self._retained(task_id, record, now)
+            if not self._retained(task_id, record, now)
         )
         for _, task_id in evictable[: len(self._tasks) - self._max_tasks + 1]:
             self._forget(task_id)
@@ -195,6 +204,8 @@ class MCPTaskRegistry:
         self,
         metadata: TaskMetadata,
         task_id: str | None = None,
+        *,
+        owner: Event | None = None,
     ) -> Task:
         self._cleanup_expired()
         task = create_task_state(
@@ -214,6 +225,7 @@ class MCPTaskRegistry:
             metadata=metadata,
             created_at=now,
             updated_at=now,
+            owner=owner,
         )
         return self._copy_task(task)
 
@@ -231,6 +243,8 @@ class MCPTaskRegistry:
         status_message: str | None = None,
     ) -> Task:
         record = self._get_record(task_id)
+        if record.owner is not None or record.finished_at is not None:
+            return self._copy_task(record.task)
         if status is not None and status != record.task.status and is_terminal(record.task.status):
             raise ValueError(f"Cannot transition from terminal status '{record.task.status}'")
 
@@ -255,12 +269,55 @@ class MCPTaskRegistry:
 
     async def store_result(self, task_id: str, result: Result) -> None:
         record = self._get_record(task_id)
-        record.terminal_result = result
-        record.updated_at = datetime.now(timezone.utc)
+        if record.owner is None and record.finished_at is None:
+            record.terminal_result = result.model_copy(deep=True)
 
-    async def get_result(self, task_id: str) -> Result | None:
+    async def get_result(self, task_id: str) -> Result | ErrorData | None:
         record = self._tasks.get(task_id)
-        return None if record is None else record.terminal_result
+        if record is None or record.finished_at is None:
+            return None
+        outcome = record.wire_error or record.terminal_result
+        return outcome.model_copy(deep=True) if outcome is not None else None
+
+    async def settle(
+        self, task_id: str, owner: Event, outcome: Result | ErrorData
+    ) -> Task | None:
+        """Publish one outcome and release its worker slot at the worker boundary."""
+        record = self._tasks.get(task_id)
+        if record is None or record.owner is not owner or record.finished_at is not None:
+            return None
+        outcome = outcome.model_copy(deep=True)
+        now = datetime.now(timezone.utc)
+        record.finished_at = now
+        record.expires_at = now + timedelta(milliseconds=record.task.ttl or 0)
+        record.owner = None
+        if isinstance(outcome, ErrorData):
+            record.wire_error = outcome
+            record.terminal_error = outcome.message
+        else:
+            record.terminal_result = outcome
+        if not is_terminal(record.task.status):
+            failed = isinstance(outcome, ErrorData) or getattr(outcome, "is_error", False)
+            record.task.status = "failed" if failed else "completed"
+            record.task.status_message = outcome.message if isinstance(outcome, ErrorData) else None
+            record.updated_at = now
+            record.task.last_updated_at = wire_time(now)
+        self._wake(task_id)
+        return self._copy_task(record.task)
+
+    @asynccontextmanager
+    async def pin_result(self, task_id: str) -> AsyncIterator[TaskRecord]:
+        """Retain the record across every wait and the final copy."""
+        self._cleanup_expired()
+        record = self._get_record(task_id)
+        self._waiters[task_id] = self._waiters.get(task_id, 0) + 1
+        try:
+            yield record
+        finally:
+            if self._waiters[task_id] == 1:
+                del self._waiters[task_id]
+            else:
+                self._waiters[task_id] -= 1
 
     async def list_tasks(
         self,
@@ -282,7 +339,8 @@ class MCPTaskRegistry:
         return tasks, next_cursor
 
     async def delete_task(self, task_id: str) -> bool:
-        if task_id not in self._tasks:
+        record = self._tasks.get(task_id)
+        if record is None or self._retained(task_id, record, datetime.now(timezone.utc)):
             return False
         self._forget(task_id)
         return True
@@ -294,15 +352,7 @@ class MCPTaskRegistry:
         event = self._update_events.get(task_id)
         if event is None:
             event = self._update_events[task_id] = anyio.Event()
-        self._waiters[task_id] = self._waiters.get(task_id, 0) + 1
-        try:
-            await event.wait()
-        finally:
-            remaining = self._waiters.get(task_id, 0) - 1
-            if remaining > 0:
-                self._waiters[task_id] = remaining
-            else:
-                self._waiters.pop(task_id, None)
+        await event.wait()
 
     async def notify_update(self, task_id: str) -> None:
         self._wake(task_id)
@@ -323,10 +373,14 @@ class MCPTaskRegistry:
     async def request_cancellation(
         self, task_id: str, *, status_message: str | None = None
     ) -> Task:
+        self._cleanup_expired()
         record = self._get_record(task_id)
         if is_terminal(record.task.status):
             raise ValueError(f"Cannot cancel task in terminal state '{record.task.status}'")
         record.cancellation_requested = True
+        if record.owner is not None:
+            record.owner.set()
+        record.task.status = "cancelled"
         if status_message is not None:
             record.task.status_message = status_message
         record.updated_at = datetime.now(timezone.utc)
@@ -343,8 +397,11 @@ class MCPTaskRegistry:
         *,
         status_message: str,
         progress: dict[str, Any],
+        owner: Event | None = None,
     ) -> Task:
         record = self._get_record(task_id)
+        if is_terminal(record.task.status) or (owner is not None and record.owner is not owner):
+            return self._copy_task(record.task)
         record.progress = dict(progress)
         record.updated_at = datetime.now(timezone.utc)
         record.task.last_updated_at = wire_time(record.updated_at)
@@ -372,6 +429,8 @@ class MCPTaskRegistry:
             terminal_result=record.terminal_result,
             terminal_error=record.terminal_error,
             expires_at=record.expires_at,
+            finished_at=record.finished_at,
+            wire_error=record.wire_error.model_copy(deep=True) if record.wire_error else None,
         )
 
     def cleanup(self) -> None:

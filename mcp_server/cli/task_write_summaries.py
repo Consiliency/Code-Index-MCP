@@ -188,7 +188,7 @@ async def run_write_summaries_task(
         if write_fenced or (write_blocked is not None and write_blocked())
         else WRITER_BUSY if write_busy else None
     )
-    if refusal is not None and not task.is_cancelled:
+    if refusal is not None:
         # Same envelope as the synchronous tool, with the task's counters (#145).
         counters = {key: value for key, value in payload.items() if key != "persisted"}
         counters["chunks_summarized"] = total_committed
@@ -197,12 +197,6 @@ async def run_write_summaries_task(
         )
     if task.is_cancelled:
         payload["cancelled"] = True
-        result = _call_tool_result(payload)
-        await registry.store_result(task.task_id, result)
-        await registry.update_task(
-            task.task_id,
-            status="cancelled",
-            status_message="Cancelled before the next bounded summarization pass.",
-        )
-        return result
+        payload["chunks_summarized"] = total_committed
+        payload["persisted"] = total_committed > 0
     return _call_tool_result(payload)

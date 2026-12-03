@@ -249,6 +249,8 @@ PYTEST_OPTIONS = (
 
 
 def invocation_selectors(name: str) -> tuple[str, ...]:
+    if name in TASKS_SELECTORS:
+        return TASKS_SELECTORS[name]
     if name in MEASURE_SELECTORS:
         return MEASURE_SELECTORS[name]
     return tuple(
@@ -346,7 +348,9 @@ def verify_checkout(root: Path, revision: str, phase: str = PHASE) -> None:
         require(not path.exists() and not path.is_symlink(), "verifier_import_shadow")
     conftest_dirs = {root}
     tests = root / "tests"
-    invocations = PYTEST_INVOCATIONS if phase == PHASE else MEASURE_SELECTORS
+    invocations = {
+        PHASE: PYTEST_INVOCATIONS, "MEASURE": MEASURE_SELECTORS, "TASKS": TASKS_SELECTORS
+    }[phase]
     for invocation in invocations:
         for selector in invocation_selectors(invocation):
             directory = (root / selector.split("::", 1)[0]).parent
@@ -439,6 +443,7 @@ DIAGNOSTIC_MARKERS = (
     b"WIRE_SDK_CHILD_DIAGNOSTIC_SENTINEL",
     b"WIRE_VALUE_SENTINEL",
     b"WIRE_KEY_SENTINEL",
+    b"TASKS_PRIVATE_WORKER_SENTINEL",
     b"Traceback (most recent call last)",
 )
 
@@ -560,7 +565,7 @@ def preflight(manifest_path: Path, root: Path, phase: str = PHASE) -> dict[str, 
             "caps",
             "scenarios",
             "verifier_python",
-        } | ({"measure"} if phase == "MEASURE" else set()),
+        } | {"MEASURE": {"measure"}, "TASKS": {"tasks"}}.get(phase, set()),
     )
     require(
         manifest["schema"] == "mcp_protocol_run.v1" and manifest["phase"] == phase,
@@ -585,7 +590,8 @@ def preflight(manifest_path: Path, root: Path, phase: str = PHASE) -> dict[str, 
     require(
         manifest["scenarios"] == (
             {kind: list(ids) for kind, ids in SCENARIOS.items()} if phase == PHASE
-            else {"measure_storage": list(MEASURE_CASES)}
+            else {"measure_storage": list(MEASURE_CASES)} if phase == "MEASURE"
+            else {name: list(selectors) for name, selectors in TASKS_SELECTORS.items()}
         ),
         "manifest_scenarios",
     )
@@ -2440,6 +2446,53 @@ TOOLS_SELECTORS = (
     "tests/docs/test_mcpeval_evidence_contract.py",
     "tests/docs/test_mcpeval_prompt_pack.py",
 )
+TASKS_SELECTORS = {
+    "installed-tools-matrix": TOOLS_SELECTORS[:2],
+    "task-races": (
+        "tests/test_mcp_task_registry_settlement.py",
+        "tests/test_mcp_task_result_contract.py",
+        "tests/test_mcp2_stdio_wire.py",
+        "tests/test_mcpauth_stdio_contract.py",
+    ),
+    "legacy-storage": (
+        "tests/test_mcptasks_reindex.py",
+        "tests/test_mcptasks_write_summaries.py",
+        "tests/test_issue_145_serve_during_rebuild.py",
+    ),
+    "pmcp-after-tasks": (
+        "tests/smoke/test_mcp_pmcp_consumer.py::test_pmcp_after_tasks_checkpoint",
+    ),
+    "task-controls": ("tests/test_mcp_protocol_receipts.py",),
+    "task-docs": (
+        "tests/docs/test_mcptasks_protocol_contract.py",
+        "tests/docs/test_mcpeval_surface_matrix.py",
+        "tests/docs/test_mcpeval_evidence_contract.py",
+    ),
+}
+TASKS_UPSTREAM_INPUTS = {
+    "before": TOOLS_ORIGINAL_BEFORE_SHA256,
+    "after_tools": "94016e550fae267ef82bddd1594cbc3fc3585cfd1f4773ba7eb1947579f0424e",
+    "tool_outcomes": "23126e5ebdf06535ec4369a80694f178a873b865b081306f7672234afc7416bf",
+    "retrospective": "ab5210f52b17f540b68c703d0a751398c77f0401f3bc02d275a9dafbf07c655e",
+}
+TASKS_LANDED_TOOLS = "cedd0325c839784b10edde05399e11a408ddf787"
+TASKS_QUALIFIED_TOOLS = "9e19389420522720bf0a1a9c342637da6773e601"
+TASKS_TOOLS_TREE = "76f720080c234efd02aa7f725f741195a6bf90cd"
+TASKS_TOOLS_CASES = "c45e3a0d7ba2c9d6c763b195a983a643458c3f988e8360e4577d1be3a426e9ee"
+
+
+def tools_matrix_invocation() -> bool:
+    """Select the existing TOOLS matrix or the independently bound TASKS replay."""
+    phase = os.getenv("MCP_PROTOCOL_PHASE")
+    return phase == "TOOLS" or (
+        phase == "TASKS"
+        and os.getenv("MCP_PROTOCOL_CHECKPOINT") == "after-tasks"
+        and os.getenv("MCP_PROTOCOL_PYTEST_INVOCATION") == "installed-tools-matrix"
+        and bool(os.getenv("MCP_PROTOCOL_RUN_MANIFEST"))
+        and not os.getenv("MCP_TOOLS_RUN_MANIFEST")
+    )
+
+
 TOOLS_ANNOTATIONS = {
     "symbol_lookup": (True, False, True, False),
     "search_code": (False, False, False, True),
@@ -2950,6 +3003,10 @@ _TOOLS_RPC_FAULTS = {
     "tools.unknown_method.sync.unknown": -32601,
     "tools.tasks_list.task.unexposed": -32601,
 }
+TASKS_FORBIDDEN_ROWS = frozenset(
+    f"tools.{tool}.sync.forbidden_task"
+    for tool in ("symbol_lookup", "search_code", "get_status", "list_plugins", "summarize_sample")
+)
 _TOOLS_RPC_RESULT = "tools.reindex.task.file_admission"
 _TOOLS_DENIAL = "tools.unknown_name.sync.handshake_required"
 _TOOLS_ENVELOPE_FIELDS = {"result_present", "structured_present", "rpc_error_code"}
@@ -2966,6 +3023,8 @@ def verify_mixed_sample_payload(payload: dict, arguments: dict) -> None:
 def verify_tools_case_envelope(case_id: str, case: dict, *, shape_only: bool = False) -> None:
     """Check the envelope before projecting a wire or direct-worker outcome."""
     fault = _TOOLS_RPC_FAULTS.get(case_id)
+    if case_id in TASKS_FORBIDDEN_ROWS and case.get("result_present") is False:
+        fault = -32601
     payload_fields = {field for field in ("payload", "denial_payload", "text") if field in case}
     require(
         (case.get("available_tools") == list(CATALOG)
@@ -3136,7 +3195,9 @@ def verify_tools_writer_refusal_witness(
 def verify_tools_shared_dispatch_witness(observation: dict, era: str) -> None:
     verify_tools_projection(observation)
     require(
-        observation["schema"] == "mcp_protocol_tools_shared_dispatch.v2"
+        observation["schema"] in {
+            "mcp_protocol_tools_shared_dispatch.v2", "mcp_protocol_tools_shared_dispatch.v3",
+        }
         and observation["fixture"] == "sdk_stdio_common_producers"
         and observation["evidence_kind"] == "injected_handler"
         and observation["protocol"] == era and observation["tools"] == list(CATALOG),
@@ -3196,7 +3257,20 @@ def verify_tools_shared_dispatch_witness(observation: dict, era: str) -> None:
         )
         seen.add((session, request_id))
     for (tool, variant), message in text_cases.items():
-        case = cases[f"tools.{tool}.sync.{variant}"]
+        case_id = f"tools.{tool}.sync.{variant}"
+        case = cases[case_id]
+        if variant == "forbidden_task" and observation["schema"].endswith(".v3"):
+            keys(case, {"session", "request_id", "response_id", "frame_sha256", "is_error",
+                        "structured_present", "result_present", "rpc_error_code"})
+            verify_tools_case_envelope(case_id, case)
+            request_id = verify_tools_request(case["request_id"], case["response_id"])
+            require(
+                case["session"] == "source" and ("source", request_id) not in seen
+                and is_digest(case["frame_sha256"]) and case["rpc_error_code"] == -32601,
+                "tasks_forbidden_wire",
+            )
+            seen.add(("source", request_id))
+            continue
         keys(case, {"session", "request_id", "response_id", "frame_sha256", "is_error",
                     "structured_present", "text", "result_present", "rpc_error_code"},
              "tools_shared_dispatch_text_fields")
@@ -3399,7 +3473,10 @@ def verify_tools_cancelled_owner_replacement(
         and observation["evidence_kind"] == "injected_handler"
         and observation["scope"] == scope and scope in ("file", "directory")
         and observation["status"] == "cancelled"
-        and observation["status_message"] == "Reindex cancelled without publishing a generation."
+        and observation["status_message"] in {
+            "Reindex cancelled without publishing a generation.",
+            "Cancellation requested; waiting for a safe stop point.",
+        }
         and observation["replacement_preserved"] is True
         and type(observation["databases_added"]) is int and observation["databases_added"] == 1
         and type(observation["retained_file_rows"]) is int and observation["retained_file_rows"] > 0
@@ -3422,7 +3499,7 @@ def verify_tools_cancelled_owner_replacement(
             case["is_error"] is False and case["text_matches"] is True
             and case["session"] == "source" and is_digest(case["frame_sha256"])
             and payload["mode"] == ("file" if scope == "file" else "merge")
-            and payload["merge_note"] == observation["status_message"]
+            and payload["merge_note"] == "Reindex cancelled without publishing a generation."
             and payload["cancelled"] is True and payload["mutation_performed"] is True
             and payload["cause"] == "repository_owner_changed"
             and payload["generation_published"] is False
@@ -4541,43 +4618,12 @@ def installed_tools_catalog(installation: dict, root: Path) -> dict:
     return catalog
 
 
-def verify_tools_run(manifest_path: Path, root: Path) -> dict:
-    run, before, expected = admit_tools_run(manifest_path, root)
-    suite = load(root / "tools-pytest.json")
-    keys(suite, {
-        "schema", "manifest_sha256", "binding", "exit_status", "collected", "cases", "witness_sha256",
-    }, "tools_suite")
-    require(
-        suite["schema"] == "mcp_protocol_tools_pytest.v2"
-        and suite["manifest_sha256"] == digest(manifest_path)
-        and suite["binding"] == tools_verifier_binding()
-        and type(suite["exit_status"]) is int and suite["exit_status"] == 0,
-        "tools_suite",
-    )
-    keys(suite["cases"], TOOLS_REQUIRED_NODES, "tools_suite_cases")
-    collected = suite["collected"]
-    require(
-        isinstance(collected, list)
-        and all(isinstance(node, str) and node.split("::", 1)[0] in TOOLS_SELECTORS for node in collected)
-        and collected == sorted(set(collected))
-        and {node.split("::", 1)[0] for node in collected} == set(TOOLS_SELECTORS)
-        and TOOLS_REQUIRED_NODES.issubset(collected),
-        "tools_suite_collection",
-    )
-    require(all(
-        phases == {"setup": "passed", "call": "passed", "teardown": "passed"}
-        for phases in suite["cases"].values()
-    ), "tools_suite_outcome")
-    candidate = load(Path(run["candidate_wire_manifest"]))
+def verify_tools_matrix(root: Path, candidate: dict, expected: dict) -> list[dict]:
+    """Verify the common TOOLS matrix independently of the PMCP checkpoint."""
     installation = load(Path(candidate["install_root"]) / "install.json")
     wheel_catalog = installed_tools_catalog(installation, root)
     version = wheel_version(Path(candidate["wheel"]))
     entrypoint_sha256 = digest(Path(installation["entrypoint"]))
-    witnesses = {
-        filename: digest(private(root / filename))
-        for filename in TOOLS_NODE_WITNESSES.values()
-    }
-    require(suite["witness_sha256"] == witnesses, "tools_suite_witnesses")
     installed = {}
     catalogs = {}
     case_index = []
@@ -4710,6 +4756,46 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
         installed[PMCP_PROTOCOL], injected[PMCP_PROTOCOL, "write_summaries", "overwrite"],
         version=version, entrypoint_sha256=entrypoint_sha256,
     )
+    identity_fields = ("case_id", "protocol", "fixture", "evidence_kind")
+    identities = [tuple(row[field] for field in identity_fields) for row in case_index]
+    require(len(set(identities)) == len(case_index), "tools_duplicate_parity_row")
+    return sorted(case_index, key=lambda row: tuple(row[field] for field in identity_fields))
+
+
+def verify_tools_run(manifest_path: Path, root: Path) -> dict:
+    run, before, expected = admit_tools_run(manifest_path, root)
+    suite = load(root / "tools-pytest.json")
+    keys(suite, {
+        "schema", "manifest_sha256", "binding", "exit_status", "collected", "cases", "witness_sha256",
+    }, "tools_suite")
+    require(
+        suite["schema"] == "mcp_protocol_tools_pytest.v2"
+        and suite["manifest_sha256"] == digest(manifest_path)
+        and suite["binding"] == tools_verifier_binding()
+        and type(suite["exit_status"]) is int and suite["exit_status"] == 0,
+        "tools_suite",
+    )
+    keys(suite["cases"], TOOLS_REQUIRED_NODES, "tools_suite_cases")
+    collected = suite["collected"]
+    require(
+        isinstance(collected, list)
+        and all(isinstance(node, str) and node.split("::", 1)[0] in TOOLS_SELECTORS for node in collected)
+        and collected == sorted(set(collected))
+        and {node.split("::", 1)[0] for node in collected} == set(TOOLS_SELECTORS)
+        and TOOLS_REQUIRED_NODES.issubset(collected),
+        "tools_suite_collection",
+    )
+    require(all(
+        phases == {"setup": "passed", "call": "passed", "teardown": "passed"}
+        for phases in suite["cases"].values()
+    ), "tools_suite_outcome")
+    witnesses = {
+        filename: digest(private(root / filename))
+        for filename in TOOLS_NODE_WITNESSES.values()
+    }
+    require(suite["witness_sha256"] == witnesses, "tools_suite_witnesses")
+    candidate = load(Path(run["candidate_wire_manifest"]))
+    case_index = verify_tools_matrix(root, candidate, expected)
     after = verify_pmcp_checkpoint(
         root / "pmcp-after-tools.json", expected, "after-tools", require_ingress=True,
     )
@@ -4718,9 +4804,6 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
         candidate = after["sessions"][session]
         for case in baseline["cases"]:
             require(baseline["cases"][case] == candidate["cases"][case], "tools_checkpoint_drift")
-    identity_fields = ("case_id", "protocol", "fixture", "evidence_kind")
-    identities = [tuple(row[field] for field in identity_fields) for row in case_index]
-    require(len(set(identities)) == len(case_index), "tools_duplicate_parity_row")
     audit_outputs(
         root, frozenset({manifest_path}),
         (root, Path(__file__).resolve().parents[1], Path(run["before_receipt"]).parent),
@@ -4734,7 +4817,7 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
         "pmcp_after_sha256": digest(root / "pmcp-after-tools.json"),
         "pytest_sha256": digest(root / "tools-pytest.json"),
         "witness_sha256": witnesses,
-        "case_index": sorted(case_index, key=lambda row: tuple(row[field] for field in identity_fields)),
+        "case_index": case_index,
     }
 
 
@@ -4801,6 +4884,254 @@ def verify_tools_full(
     }
 
 
+def tasks_matrix_nodes() -> frozenset[str]:
+    return frozenset(
+        node for node in TOOLS_REQUIRED_NODES
+        if node.split("::", 1)[0] in TASKS_SELECTORS["installed-tools-matrix"]
+    )
+
+
+_TASK_RACE_PREFIX = "tests/test_mcp_task_registry_settlement.py::"
+_TASK_WRITER_PREFIX = "tests/test_mcptasks_reindex.py::test_checkpoint_ownership_across_real_reindex_writers"
+TASKS_OBSERVATIONS = {
+    "task-races": {
+        **{
+            _TASK_RACE_PREFIX + f"test_ttl_crossing_drain_without_parked_readers[{arm}]": {
+                "readers_during_drain": 0, "drained_past_wire_ttl": True,
+                "retrieved_after_settlement": arm == "polling-only", "slot_reused": True,
+            }
+            for arm in ("polling-only", "no-readers")
+        },
+        _TASK_RACE_PREFIX + "test_both_reader_orders_hold_pins_until_copy": {
+            "pins_before_copy": [2, 1], "pins_after_copy": 0,
+            "identical_results": True, "slot_reused": True,
+        },
+    },
+    "legacy-storage": {
+        _TASK_WRITER_PREFIX + "[waiting-writer]": {
+            "checkpoint_unchanged": True, "generation_unchanged": True,
+            "unpublished_marker_absent": True, "fence_reacquired": True,
+        },
+        _TASK_WRITER_PREFIX + "[late-finalizer]": {
+            "checkpoint_unchanged": True, "owner_clear_preceded_next_lock": True,
+            "generation_published": True, "fence_reacquired": True,
+        },
+    },
+}
+
+
+def verify_tasks_observation(node: str, observation: dict) -> None:
+    expected = next((rows[node] for rows in TASKS_OBSERVATIONS.values() if node in rows), None)
+    require(
+        expected is not None and projection_digest(observation) == projection_digest(expected),
+        "tasks_observation",
+    )
+
+
+def admit_tasks_run(manifest_path: Path, root: Path) -> tuple[dict, dict]:
+    manifest = preflight(manifest_path, root, "TASKS")
+    verify_measure_resources()
+    require(manifest["source_revision"] == manifest["verifier_revision"], "tasks_exact_head")
+    checkout = Path(__file__).resolve().parents[1]
+    for revision in (TASKS_LANDED_TOOLS, TASKS_QUALIFIED_TOOLS):
+        tree = subprocess.check_output(
+            ["git", "rev-parse", f"{revision}^{{tree}}"], cwd=checkout,
+            stderr=subprocess.DEVNULL, text=True, timeout=10,
+        ).strip()
+        require(tree == TASKS_TOOLS_TREE, "tasks_tools_tree")
+    require(subprocess.run(
+        ["git", "merge-base", "--is-ancestor", TASKS_LANDED_TOOLS, manifest["source_revision"]],
+        cwd=checkout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+    ).returncode == 0, "tasks_landed_ancestry")
+    inputs = manifest["tasks"]
+    keys(inputs, set(TASKS_UPSTREAM_INPUTS) | {"gateway_executable", "gateway_wheel"})
+    receipts = {}
+    for key, expected in TASKS_UPSTREAM_INPUTS.items():
+        path = private(Path(inputs[key]))
+        require(not path.is_relative_to(root), "tasks_upstream_is_replay")
+        require(digest(path) == expected, "tasks_upstream_digest")
+        receipts[key] = load(path)
+    outcomes = receipts["tool_outcomes"]
+    require(
+        outcomes["scope"] == "full_suite" and len(outcomes["case_index"]) == 373
+        and outcomes["source_revision"] == TASKS_QUALIFIED_TOOLS
+        and outcomes["pmcp_before_sha256"] == TASKS_UPSTREAM_INPUTS["before"]
+        and outcomes["pmcp_after_sha256"] == TASKS_UPSTREAM_INPUTS["after_tools"]
+        and outcomes["pmcp_retrospective_baseline_sha256"] == TASKS_UPSTREAM_INPUTS["retrospective"]
+        and projection_digest(outcomes["case_index"]) == TASKS_TOOLS_CASES,
+        "tasks_tools_matrix",
+    )
+    after = receipts["after_tools"]
+    gateway_wheel = private(Path(inputs["gateway_wheel"]))
+    gateway = Path(inputs["gateway_executable"])
+    require(
+        gateway.is_absolute() and gateway.resolve() == gateway and os.access(gateway, os.X_OK)
+        and digest(gateway_wheel) == after["gateway_wheel_sha256"]
+        and manifest["wheel_sha256"] != outcomes["wheel_sha256"]
+        and pmcp_configuration_digest() == after["config_sha256"]
+        and pmcp_dependency_digest(gateway, gateway_wheel) == after["gateway_dependencies_sha256"],
+        "tasks_gateway_identity",
+    )
+    require(
+        manifest["fixture_sha256"] == projection_digest({
+            path: digest(checkout / path)
+            for path in (
+                "tests/test_mcp_task_registry_settlement.py", "tests/test_mcp_task_result_contract.py",
+                "tests/test_mcptasks_reindex.py", "tests/test_mcptasks_write_summaries.py",
+                "tests/smoke/test_mcp_pmcp_consumer.py", "tests/fixtures/mcp/2025-11-25.schema.json",
+            )
+        })
+        and manifest["config_sha256"] == digest(checkout / "scripts/check_mcp_protocol_phase.sh"),
+        "tasks_fixture_binding",
+    )
+    return manifest, outcomes
+
+
+def verify_tasks_collection(root: Path, manifest_path: Path, manifest: dict, name: str) -> dict:
+    suite = load(root / f"{name}-pytest.json")
+    keys(suite, {
+        "schema", "manifest_sha256", "binding", "invocation", "exit_status",
+        "collected", "cases", "witness_sha256", "observations",
+    }, "tasks_pytest_fields")
+    selectors = TASKS_SELECTORS[name]
+    require(
+        suite["schema"] == "mcp_protocol_tasks_pytest.v1"
+        and suite["manifest_sha256"] == digest(manifest_path)
+        and suite["binding"] == binding(manifest) and suite["invocation"] == name
+        and type(suite["exit_status"]) is int and suite["exit_status"] == 0,
+        "tasks_pytest_binding",
+    )
+    collected = suite["collected"]
+    require(
+        type(collected) is list and bool(collected)
+        and collected == sorted(set(collected))
+        and all(any(node == selector or node.startswith(selector + "::") for selector in selectors)
+                for node in collected)
+        and all(any(node == selector or node.startswith(selector + "::") for node in collected)
+                for selector in selectors),
+        "tasks_pytest_collection",
+    )
+    required = tasks_matrix_nodes() if name == "installed-tools-matrix" else set(collected)
+    keys(suite["cases"], set(required), "tasks_pytest_cases")
+    require(required.issubset(collected) and all(
+        phases == {"setup": "passed", "call": "passed", "teardown": "passed"}
+        for phases in suite["cases"].values()
+    ), "tasks_pytest_outcome")
+    witnesses = {
+        TOOLS_NODE_WITNESSES[node] for node in required if node in TOOLS_NODE_WITNESSES
+    }
+    if name == "pmcp-after-tasks":
+        witnesses.add("pmcp-after-tasks.json")
+    require(suite["witness_sha256"] == {
+        filename: digest(private(root / filename)) for filename in witnesses
+    }, "tasks_pytest_witnesses")
+    keys(suite["observations"], set(TASKS_OBSERVATIONS.get(name, {})), "tasks_observation_coverage")
+    for node, observation in suite["observations"].items():
+        require(node in required, "tasks_observation_collection")
+        verify_tasks_observation(node, observation)
+    return suite
+
+
+def verify_tasks_pmcp(root: Path, manifest_path: Path, manifest: dict) -> dict:
+    receipt = load(root / "pmcp-after-tasks.json")
+    verify_tools_projection(receipt)
+    require(
+        receipt["schema"] == "mcp_protocol_pmcp_after_tasks.v1"
+        and receipt["checkpoint"] == "after-tasks"
+        and receipt["source_revision"] == manifest["source_revision"]
+        and receipt["wheel_sha256"] == manifest["wheel_sha256"]
+        and receipt["manifest_sha256"] == digest(manifest_path)
+        and receipt["gateway_wheel_sha256"] == digest(Path(manifest["tasks"]["gateway_wheel"]))
+        and receipt["gateway_entrypoint_sha256"] == digest(Path(manifest["tasks"]["gateway_executable"]))
+        and receipt["gateway_dependencies_sha256"] == TOOLS_ORIGINAL_GATEWAY_DEPENDENCIES_SHA256
+        and type(receipt["elapsed_ns"]) is int and 0 < receipt["elapsed_ns"] <= 30 * 60 * 10**9,
+        "tasks_pmcp_binding",
+    )
+    sessions = receipt["sessions"]
+    keys(sessions, {"open", "gated", "capacity"}, "tasks_pmcp_sessions")
+
+    def forwarded(cases: dict, label: str, method: str, *, origin: int | None = None) -> dict:
+        case = cases[label]
+        require(case["disposition"] == "forwarded" and len(case["events"]) == 2,
+                "tasks_pmcp_forwarding")
+        ingress, egress = case["events"]
+        require(
+            ingress["event"] == "ingress" and ingress["method"] == method
+            and egress["event"] == "egress"
+            and ingress["request"] == egress["request"]
+            and (origin is None or ingress["task_origin"] == origin),
+            "tasks_pmcp_correlation",
+        )
+        return egress
+
+    for label, session in sessions.items():
+        require(session["installed_startup_verified"] is True and session["backend_protocol"] == PMCP_PROTOCOL,
+                "tasks_pmcp_installed")
+        cases = session["correlation"]
+        require(forwarded(cases, "ordinary", "tools/call")["tool_error"] is False,
+                "tasks_pmcp_control")
+        if label == "capacity":
+            origins = {
+                forwarded(cases, f"fill_{index:03}_start", "tools/call")["request"]
+                for index in range(256)
+            }
+            refused = forwarded(cases, "capacity", "tools/call")
+            require(len(origins) == 256 and refused["capacity"] is True and refused["retry"] is True
+                    and refused["tool_error"] is True and refused["task_status"] is None,
+                    "tasks_pmcp_capacity")
+            continue
+        active = forwarded(cases, "active_start", "tools/call")["request"]
+        cancel = forwarded(cases, "active_cancel", "tasks/cancel", origin=active)
+        before = forwarded(cases, "active_before_release", "tasks/get", origin=active)
+        drained = forwarded(cases, "active_result", "tasks/result", origin=active)
+        next_task = forwarded(cases, "readmitted_start", "tools/call")["request"]
+        second = forwarded(cases, "readmitted_result", "tasks/result", origin=next_task)
+        last = forwarded(cases, "readmitted_terminal", "tasks/get", origin=next_task)
+        require(
+            active < cancel["request"] < before["request"] < drained["request"] < next_task
+            < second["request"] < last["request"]
+            and cancel["task_status"] == before["task_status"] == "cancelled"
+            and cases["active_result"]["usable_result"] is True
+            and cases["readmitted_result"]["usable_result"] is True
+            and last["task_status"] == "completed",
+            "tasks_pmcp_readmission",
+        )
+        require(cases["readmission_storage"] == dict.fromkeys({
+            "writer_held_after_cancel", "fence_reacquired", "ready_before_readmission",
+            "generation_changed", "distinct_scoped_result",
+        }, True), "tasks_pmcp_storage")
+    return receipt
+
+
+def verify_tasks_run(manifest_path: Path, root: Path) -> dict:
+    manifest, upstream = admit_tasks_run(manifest_path, root)
+    reports = {
+        name: verify_tasks_collection(root, manifest_path, manifest, name)
+        for name in TASKS_SELECTORS
+    }
+    rows = verify_tools_matrix(root, manifest, manifest)
+    frozen = upstream["case_index"]
+    require(len(rows) == len(frozen), "tasks_matrix_coverage")
+    for old, new in zip(frozen, rows, strict=True):
+        expected = old
+        if old["case_id"] in TASKS_FORBIDDEN_ROWS:
+            expected = {**old, "is_error": None, "result_present": False, "rpc_error_code": -32601}
+        require(new == expected, "tasks_matrix_parity")
+    verify_tasks_pmcp(root, manifest_path, manifest)
+    return {
+        "schema": "mcp_protocol_tasks_outcomes.v1",
+        "binding": binding(manifest),
+        "manifest_sha256": digest(manifest_path),
+        "upstream": TASKS_UPSTREAM_INPUTS,
+        "matrix_sha256": projection_digest(rows),
+        "pmcp_sha256": digest(root / "pmcp-after-tasks.json"),
+        "suites": {
+            name: {"sha256": digest(root / f"{name}-pytest.json"), "required": len(report["cases"])}
+            for name, report in reports.items()
+        },
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -4823,7 +5154,7 @@ def main() -> int:
         ),
     )
     parser.add_argument("observation", nargs="?", choices=("client-progress.json",))
-    parser.add_argument("--phase", choices=(PHASE, "TOOLS", "MEASURE"), required=True)
+    parser.add_argument("--phase", choices=(PHASE, "TOOLS", "TASKS", "MEASURE"), required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--scratch", type=Path)
@@ -4891,6 +5222,32 @@ def main() -> int:
                     require(load(projection) == observed, "tools_full_outcome_projection")
             else:
                 raise ReceiptError("unsupported_tools_command")
+        elif args.phase == "TASKS":
+            if args.command == "preflight":
+                admit_tasks_run(args.manifest, args.root)
+            elif args.command == "verify":
+                require(load(args.root / "task-outcomes.json") == verify_tasks_run(
+                    args.manifest, args.root,
+                ), "tasks_projected_outcomes")
+            elif args.command == "project":
+                observed = verify_tasks_run(args.manifest, args.root)
+                for name in TASKS_OBSERVATIONS:
+                    report = load(args.root / f"{name}-pytest.json")
+                    publish(args.root / f"{name}.json", {
+                        "schema": "mcp_protocol_tasks_observations.v1",
+                        "binding": observed["binding"],
+                        "suite_sha256": observed["suites"][name]["sha256"],
+                        "observations": report["observations"],
+                    })
+                publish(args.root / "task-outcomes.json", observed)
+            elif args.command == "clean-pytest":
+                clean_pytest_scratch(args.root, args.scratch, allow_discard_sink=True)
+            elif args.command == "audit":
+                audit_outputs(args.root, frozenset({args.manifest}), (
+                    args.root, Path(__file__).resolve().parents[1],
+                ))
+            else:
+                raise ReceiptError("unsupported_tasks_command")
         elif args.command == "clean-pytest":
             clean_pytest_scratch(args.root, args.scratch)
         elif args.command == "audit":

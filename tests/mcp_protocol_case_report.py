@@ -28,6 +28,8 @@ from scripts.protocol_receipts import (
     TOOLS_REQUIRED_NODES,
     TOOLS_NODE_WITNESSES,
     TOOLS_SELECTORS,
+    TASKS_SELECTORS,
+    tasks_matrix_nodes,
     digest,
     tools_verifier_binding,
 )
@@ -73,7 +75,18 @@ def pytest_configure(config):
         ) and (config.inipath != verifier / "pytest.ini" or config.rootpath != verifier):
             raise ReceiptError("pytest_config_origin")
         manifest = load(Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"]))
-        report = MeasureReport() if manifest["phase"] == "MEASURE" else CaseReport()
+        if manifest["phase"] == "TASKS":
+            if (
+                name not in TASKS_SELECTORS
+                or config.invocation_params.args != PYTEST_OPTIONS + TASKS_SELECTORS[name]
+                or config.inipath != verifier / "pytest.ini" or config.rootpath != verifier
+                or os.getenv("MCP_PROTOCOL_CHECKPOINT") != "after-tasks"
+                or os.getenv("MCP_TOOLS_RUN_MANIFEST")
+            ):
+                raise ReceiptError("tasks_pytest_invocation")
+            report = TasksCaseReport(name, manifest)
+        else:
+            report = MeasureReport() if manifest["phase"] == "MEASURE" else CaseReport()
         config.pluginmanager.register(report, "protocol-case-report")
         terminal = config.pluginmanager.get_plugin("terminalreporter")
         if terminal is not None:
@@ -134,6 +147,67 @@ class ToolsCaseReport:
             "collected": self.collected,
             "cases": self.cases,
             "witness_sha256": self.witnesses,
+        })
+
+
+class TasksCaseReport:
+    def __init__(self, name, manifest):
+        self.name = name
+        self.manifest = manifest
+        self.root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
+        self.collected = []
+        self.cases = {}
+        self.witnesses = {}
+        self.observations = {}
+
+    def pytest_deselected(self, items):
+        if items:
+            raise ReceiptError("tasks_pytest_deselection")
+
+    def pytest_collection_finish(self, session):
+        self.collected = sorted(item.nodeid for item in session.items)
+        if len(self.collected) != len(set(self.collected)):
+            raise ReceiptError("tasks_pytest_duplicate")
+        required = (
+            tasks_matrix_nodes().intersection(self.collected)
+            if self.name == "installed-tools-matrix" else self.collected
+        )
+        self.cases = {node: {} for node in required}
+
+    def pytest_runtest_logreport(self, report):
+        if report.nodeid not in self.cases:
+            return
+        phases = self.cases[report.nodeid]
+        phases[report.when] = (
+            "duplicate" if report.when in phases else
+            "xfail" if hasattr(report, "wasxfail") else report.outcome
+        )
+        if report.when != "call" or phases["call"] != "passed":
+            return
+        filename = (
+            "pmcp-after-tasks.json" if self.name == "pmcp-after-tasks"
+            else TOOLS_NODE_WITNESSES.get(report.nodeid)
+        )
+        if filename is not None:
+            self.witnesses[filename] = digest(private(self.root / filename))
+        observations = [value for key, value in report.user_properties if key == "tasks_observation"]
+        if observations:
+            if len(observations) != 1:
+                raise ReceiptError("tasks_duplicate_observation")
+            protocol_receipts.verify_tasks_observation(report.nodeid, observations[0])
+            self.observations[report.nodeid] = observations[0]
+
+    def pytest_sessionfinish(self, session, exitstatus):
+        publish(self.root / f"{self.name}-pytest.json", {
+            "schema": "mcp_protocol_tasks_pytest.v1",
+            "binding": binding(self.manifest),
+            "manifest_sha256": digest(Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"])),
+            "invocation": self.name,
+            "exit_status": int(exitstatus),
+            "collected": self.collected,
+            "cases": self.cases,
+            "witness_sha256": self.witnesses,
+            "observations": self.observations,
         })
 
 
