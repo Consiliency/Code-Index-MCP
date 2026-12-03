@@ -4,6 +4,123 @@ MCPEVAL recorded these v8 observations on 2026-05-04. The
 [v14 WIRE qualification](../../specs/phase-plans-v14.md) covers the later
 dual-era STDIO surface.
 
+<!-- V14 CLAIMS START -->
+## Interim compatibility evaluation, 2026-12-03
+
+Final integration remains open. These dated rows apply only to the listed
+configurations. Local STDIO and multi-repository operation remain beta, with
+controlled rollout only. No editor, remote, fleet, alternate SDK, macOS or
+Windows combination inherits a verdict from these rows.
+
+| Case | Revision | Client | Runtime and launch | Fixture and capability | Verdict | Evidence tier | Receipt or record |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| wire-july | 2026-07-28 | Raw STDIO wire-probe/0 | index-it-mcp 1.6.0 local wheel, Linux x86-64, Python 3.14.10, MCP 2.3.0 | Empty client capabilities, discovery, search, offer retry and obsolete params.task | Observed synchronous complete results | installed wheel | WIRE #169 wire.json |
+| wire-july-dev | 2026-07-28 | Claude-shaped claude-code/2.1.321 metadata | Development STDIO fixture | July metadata validation | Observed in fixture | development fixture | WIRE #169 pytest-development.json / test_mcp2_stdio_wire.py |
+| wire-november | 2025-11-25 | Raw initialized STDIO | index-it-mcp 1.6.0 local wheel, Linux x86-64, Python 3.14.10, MCP 2.3.0 | Disposable repository, initialize and catalog | Observed | installed wheel | WIRE #169 wire.json |
+| wire-model-2024-11-05 | 2024-11-05 | Raw initialized STDIO | MCP 2.3.0 November methods model | Development fixture, legacy inventory and projected envelopes | Observed in fixture | development fixture | WIRE legacy_2024-11-05 |
+| wire-model-2025-03-26 | 2025-03-26 | Raw initialized STDIO | MCP 2.3.0 November methods model | Development fixture, legacy inventory and projected envelopes | Observed in fixture | development fixture | WIRE legacy_2025-03-26 |
+| wire-model-2025-06-18 | 2025-06-18 | Raw initialized STDIO | MCP 2.3.0 November methods model | Development fixture, legacy inventory and projected envelopes | Observed in fixture | development fixture | WIRE legacy_2025-06-18 |
+| wire-model-2025-11-25 | 2025-11-25 | Raw initialized STDIO | MCP 2.3.0 November methods model | Development fixture, legacy inventory and projected envelopes | Observed in fixture | development fixture | WIRE legacy_2025-11-25 |
+| wire-fallback | July to initialized fallback | Synthetic peer | Development version selection | Unrecognized discovery, timeout and retry | Observed in fixture | synthetic peer | WIRE synthetic_peer |
+| sdk-november | 2025-11-25 | Python ClientSession | MCP 2.3.0, development STDIO child | Official SDK contract smoke | Observed in fixture | development fixture | WIRE development_child_identity |
+| tools-pmcp | 2025-11-25 | PMCP 3.0.3 | Packaged gateway and retained backend wheels | Ordinary before and after output, catalog and gateway comparison | Historical checkpoint attribution, with per-body verification status in the inventory | PMCP packaged checkpoint | TOOLS #172 / job 144046053349 |
+| tasks-pmcp | 2025-11-25 | PMCP 3.0.3 | Packaged gateway and installed R4 backend wheel | Task polling and result, admission, capacity, wrapper and gateway-local dispositions | Scoped TASKS exit | hosted packaged checkpoint | TASKS #176 reseal / #177 |
+| tasks-wire | 2025-11-25 | Raw legacy Tasks | R4 hosted wheel and offline reconstruction | Task retrieval, cancellation and settlement | Scoped TASKS exit | hosted capture and separate offline reconstruction | TASKS #176 task-case-index.json / #177 |
+| tasks-directory-parity | 2025-11-25 | Raw legacy Tasks | Development STDIO fixture | Directory reindex via injected dispatcher.index_directory | Dispatch-error parity with ordinary request | injected_handler | TASKS #176 task-case-index.json cases[31], task-races-pytest.json |
+| tasks-locked-summary-parity | 2025-11-25 | Raw legacy Tasks | Development STDIO fixture | SQLite-locked summary via injected ComprehensiveChunkWriter.can_summarize | Dispatch-error parity with ordinary request | injected_handler | TASKS #176 task-case-index.json cases[107], legacy-storage-pytest.json |
+| tasks-packaged-comparator | 2025-11-25 | Raw legacy Tasks | Installed R4 wheel | Direct requests 21–24 | Failed-result comparator | packaged_stdio | TASKS #176 reseal / #177 |
+| tasks-expiry | 2025-11-25 | Raw legacy Tasks | Installed R4 wheel with controlled clock | 1,000–5,000 ms fixture bounds, retrieval at 999 ms and expiry at 1,000 ms | Observed | local controlled-clock fixture | TASKS #176 task-expiry-wire.json / #177 |
+| measure-storage | 2026-07-28 | Raw STDIO and independent SQLite observers | Retained wheel plus instrumented production writer fixtures | Scoped and staged reindex, configured summary writer, fresh-process summary unavailable | Historical scoped cancellation observations | installed reachability and instrumented storage | MEASURE #173 july-storage.json |
+| measure-native | July negotiation unobserved | Claude Code, version unavailable | Offline collection, version probe skipped | Whole-repository reindex, native token, timeout, status and duration unobserved | Open | offline named-client record | MEASURE #173 client-progress.json |
+| july-declaration | 2026-07-28 | Raw STDIO | Integrated candidate wheel pending | Undeclared, unsupported declaration and obsolete task parameter | Open packaged declaration replay | intended synchronous fallback for unsupported declaration | CLAIMS integrated wire.json pending |
+| delivered | 2026-11-10 release record | PMCP prepare/offline | v1.6.0 delivered artifact | Partial delivered acceptance, rehearsal and browser unrun | deployed=false | delivered release record | V13 execution and v13-release.md |
+
+### Operator guidance
+
+Direct authenticated backend dispatch returns JSON-RPC `-32602` for unknown
+tool names. PMCP handles unknown names locally. November Tasks returns
+`-32602` for unknown task IDs and invalid list cursors. Unknown methods and
+forbidden legacy task augmentation return `-32601`. Capacity and validation
+failures can be text-only tool errors. Ordinary tool and domain results retain
+their own envelope and status. Callers that parse `isError` or expect code 0
+must inspect the RPC error envelope first and then interpret the ordinary
+result.
+
+November directory reindex and SQLite-locked summary dispatch errors matched
+the ordinary route in the two injected-handler fixtures (sealed cases[31] and
+cases[107]). The packaged failed-result comparator covers separate direct
+requests 21–24.
+
+For July requests, cancellation that wins the race suppresses the response
+and may leave the writer draining. For November Tasks, accepted
+`tasks/cancel` publishes a sticky `cancelled` state. If completion wins,
+`tasks/cancel` returns `-32602` and the winning result remains retrievable
+through `tasks/result`. A tokenless
+timeout with a still-draining writer remains a native observation gap.
+Controlled cancel fixtures establish the storage effects during drain.
+Before retrying a timed-out mutation, wait for drain and use fresh reads to
+inspect readiness, the selected generation and request-attributable
+committed counts. For initialized Tasks, retrieve the settled result by its
+task ID within the same process and retention window. Restart recovery
+remains unqualified. The shipped 60,000 ms floor and clamp have registry
+evidence.
+
+Post-admission path-race and reindex zero-work retrieval remain open.
+Fresh packaged processes observed summary unavailability. Configured
+writers can reach summary capacity, whose packaged witness remains open.
+Gateway-local dispositions and the `admission`, `registry` and `pmcp_local`
+labels retain their evidence-only scopes. Both summary routes stop on a
+zero-write pass. Persistently failing chunks may leave eligible chunks
+unreached and repeat provider attempts. Roughly 33× is the modeled
+pathological per-call attempt cost at the injected-provider tier.
+
+### D5 decision, 2026-12-03
+
+July Tasks is **deferred**. The installed WIRE probe observed synchronous
+complete results with empty client capabilities. A separate installed
+probe variant included obsolete `params.task` and still returned a
+synchronous complete result. Synchronous fallback is the intended contract
+for callers that declare the unsupported `io.modelcontextprotocol/tasks`
+extension. The integrated packaged observation for that declaration is open.
+Reopen only when all three conditions hold:
+
+1. The product owner prioritizes a named deferred-retrieval workflow.
+2. An actual client declares the extension per request, accepts a task handle,
+   polls it and consumes its final result.
+3. A supported SDK offers the integration or the owner accepts a bounded
+   adapter estimate with maintenance ownership.
+
+A separately authorized feasibility exchange may use one disposable reference
+implementation. Cost implementation, interoperability, maintenance per SDK
+minor and recovery tests. The [registry](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/fc5ae9668276a3acec47edcc16ef80f2e522c0f9/docs/extensions/overview.mdx)
+labels Tasks Beta, to Core. [SEP-2663](https://modelcontextprotocol.io/seps/2663-tasks-extension)
+is Final on the Extensions Track. The [dated extension schema](https://github.com/modelcontextprotocol/ext-tasks/blob/cc9aaac1047a9440b07486e38f37060bbebeef4c/README.md)
+is Stable. The [TypeScript v0.2.3 release](https://github.com/modelcontextprotocol/ext-tasks/releases/tag/v0.2.3)
+is a prerelease. The [Python SDK 2.3.0 roadmap](https://github.com/modelcontextprotocol/python-sdk/blob/v2.3.0/ROADMAP.md)
+records no extension implementation. The [client matrix](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/fc5ae9668276a3acec47edcc16ef80f2e522c0f9/docs/extensions/client-matrix.mdx)
+names Claude Code as a candidate without an observed exchange here.
+
+A future participating server advertises `capabilities.extensions`. The
+client declares `io.modelcontextprotocol/tasks` in per-request capabilities.
+The server may return `resultType="task"` with an immediately resolvable
+ID. `tasks/get` carries the eventual result or error, `tasks/update` supplies
+requested input, and July `tasks/cancel` acknowledges intent with an empty
+complete result while allowing eventual completion. July omits legacy
+`tasks/list` and blocking `tasks/result`. Process-lifetime retrieval needs
+polling, immediate resolution and chosen expiry. Restart recovery also needs
+scoped persistent handles, safe retries, bounded retention, result
+correlation, crash/restart after creation or commit and interrupted-writer
+recovery. The owner chooses that promise before funding it.
+
+Native MEASURE remains open with `client_version_probe_skipped`. The
+MEASURE implementation lead owns the next authorized fixture-only July
+status call with independent native status and deadline observers before
+full reindex. #107 sampler recovery, chunker 8 qualification and C8 retain
+independent gates. Sampler restart and prepared grammar cache evidence
+cover their own paths. Offline first use, non-root operation and v7
+migration retain their own qualification requirements.
+<!-- V14 CLAIMS END -->
+
 ## WIRE qualification, 2026-12-02
 
 An installed `index-it-mcp` 1.6.0 wheel on Ubuntu x86-64 with Python 3.14.10

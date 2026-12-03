@@ -2,10 +2,11 @@
 set -euo pipefail
 phase=${1:-}
 mode=${2:-}
-if [[ ( $phase != WIRE && $phase != TOOLS && $phase != TASKS && $phase != MEASURE ) || $# -gt 2 ||
+if [[ ( $phase != WIRE && $phase != TOOLS && $phase != TASKS && $phase != MEASURE && $phase != CLAIMS ) || $# -gt 2 ||
       ( $# == 2 && ! ( ( $phase == TOOLS && $mode == --selected ) ||
-                      ( $phase == MEASURE && $mode == --collect-measure-storage ) ) ) ]]; then
-    printf '%s\n' 'Expected WIRE, TOOLS [--selected], TASKS, or MEASURE [--collect-measure-storage]' >&2
+                      ( $phase == MEASURE && $mode == --collect-measure-storage ) ||
+                      ( $phase == CLAIMS && $mode == --interim ) ) ) ]]; then
+    printf '%s\n' 'Expected WIRE, TOOLS [--selected], TASKS, MEASURE [--collect-measure-storage], or CLAIMS [--interim]' >&2
     exit 2
 fi
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -97,14 +98,6 @@ export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
 unset PYTHONPATH PYTHONHOME
 export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
 receipt=("$python" scripts/protocol_receipts.py)
-audit() {
-    local status=$?
-    "${receipt[@]}" audit --phase "$phase" --manifest "$manifest" --root "$root" || status=1
-    exit "$status"
-}
-trap audit EXIT
-"${receipt[@]}" preflight --phase "$phase" --manifest "$manifest" --root "$root"
-receipt_args=(--phase "$phase" --manifest "$manifest" --root "$root")
 run() {
     local label=$1
     shift
@@ -115,6 +108,65 @@ run() {
         return 1
     fi
 }
+if [[ $phase == CLAIMS ]]; then
+    claims_mode=final
+    if [[ $mode == --interim ]]; then
+        claims_mode=interim
+    fi
+    unset MCP_PROTOCOL_CHECKPOINT MCP_TOOLS_RUN_MANIFEST MCP_TASKS_RUN_MANIFEST MCP_PROTOCOL_MEASURE_MODE
+    claims_args=(--phase CLAIMS --mode "$claims_mode" --manifest "$manifest" --root "$root")
+    available=$("${receipt[@]}" start-claims "${claims_args[@]}")
+    export MCP_CLAIMS_REPORT_MANIFEST="$manifest" MCP_CLAIMS_REPORT_ROOT="$root"
+    claims_pytest() {
+        local group=$1 read_manifest=$2 read_root=$3 scratch status=0
+        shift 3
+        scratch=$(mktemp -d "$root/pytest-scratch.XXXXXXXX") || return
+        run "$group" env MCP_PROTOCOL_RUN_MANIFEST="$read_manifest" \
+            MCP_PROTOCOL_EVIDENCE_ROOT="$read_root" MCP_PROTOCOL_PYTEST_INVOCATION="$group" \
+            TMPDIR="$scratch" TEMP="$scratch" TMP="$scratch" PYTEST_DEBUG_TEMPROOT="$scratch" \
+            ARTIFACT_LOCAL_CACHE_DIR="$scratch/artifacts" XDG_CACHE_HOME="$scratch/cache" \
+            XDG_STATE_HOME="$scratch/state" "${pytest[@]}" "$@" || status=1
+        rm -r -- "$scratch" || status=1
+        return "$status"
+    }
+    pytest=("$python" -m pytest -c pytest.ini --confcutdir=tests -o addopts= -o log_cli=false
+        --no-cov --tb=no --show-capture=no -p no:xdist -p no:cacheprovider
+        -p pytest_cov.plugin -p pytest_asyncio.plugin -p pytest_timeout
+        -p tests.mcp_protocol_case_report -q)
+    claims_pytest claims-docs "$manifest" "$root" \
+        tests/docs/test_mcpbase_baseline_audit.py tests/docs/test_mcpeval_surface_matrix.py \
+        tests/docs/test_mcpeval_evidence_contract.py tests/docs/test_mcpeval_prompt_pack.py \
+        tests/docs/test_mcpauth_surface_alignment.py tests/docs/test_mcptasks_protocol_contract.py \
+        tests/docs/test_mcp_measure_note.py::test_measure_note_rejects_edited_claims
+    if [[ $available == measure-original ]]; then
+        measure_root=$("$python" -c 'import json, sys; from pathlib import Path; print(Path(json.load(open(sys.argv[1]))["originals"]["measure"]) / "evidence")' "$manifest")
+        claims_pytest claims-docs-measure-original "$measure_root/run.json" "$measure_root" \
+            tests/docs/test_mcp_measure_note.py::test_measure_note_requires_ready_scoped_baseline
+    fi
+    "$python" - <<'PYTHON'
+import os
+from pathlib import Path
+from scripts import protocol_receipts as receipts
+
+root = Path(os.environ["MCP_CLAIMS_REPORT_ROOT"])
+manifest = Path(os.environ["MCP_CLAIMS_REPORT_MANIFEST"])
+try:
+    inventory = receipts.reconcile_claims(manifest, root, "interim")
+    receipts.publish(root / "compatibility.json", inventory)
+    receipts.audit_outputs(root, private_paths=(root, Path.cwd(), manifest))
+except receipts.ReceiptError as exc:
+    raise SystemExit(f"CLAIMS receipt rejected ({exc})") from None
+PYTHON
+    exit 0
+fi
+audit() {
+    local status=$?
+    "${receipt[@]}" audit --phase "$phase" --manifest "$manifest" --root "$root" || status=1
+    exit "$status"
+}
+trap audit EXIT
+"${receipt[@]}" preflight --phase "$phase" --manifest "$manifest" --root "$root"
+receipt_args=(--phase "$phase" --manifest "$manifest" --root "$root")
 run_pytest() {
     local name=$1 status=0 scratch
     shift

@@ -463,3 +463,9 @@ predates v13. Existing support tiers and opt-in retrieval gates are unchanged.
   `docs/validation/secondary-tool-readiness-evidence.md` remains readiness
   evidence only. It can justify readiness wording for existing secondary tools
   but must not be used as proof of broader support expansion.
+
+<!-- V14 CLAIMS START -->
+The [2026-12-03 interim compatibility evaluation](status/MCP_COMPATIBILITY_EVALUATION.md#interim-compatibility-evaluation-2026-12-03)
+records the tested client, runtime and platform scopes. Final integration
+remains open and rollout remains controlled.
+<!-- V14 CLAIMS END -->
