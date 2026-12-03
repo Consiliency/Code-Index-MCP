@@ -45,6 +45,7 @@ from scripts.protocol_receipts import (
     publish,
     verify_tools_injected_effect,
     verify_tools_output_schema,
+    verify_tools_readiness_witness,
     verify_tools_reindex_file_outcomes,
     verify_tools_scope_refusals,
     verify_tools_search_refusals,
@@ -206,6 +207,7 @@ async def test_search_serializes_degraded_and_served_stale_metadata(tmp_path, mo
             "target_commit_sha256": projection_digest(target),
         }
         evidence["projection_sha256"] = projection_digest(evidence)
+        verify_tools_readiness_witness(evidence, era)
         publish(Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"]) / f"tools-readiness-{era}.json", evidence)
 
 
