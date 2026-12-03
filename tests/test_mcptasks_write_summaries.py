@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 import threading
 from contextlib import ExitStack, closing
@@ -562,4 +563,99 @@ async def test_ordinary_and_task_summary_failure_match(
         "writer_outcomes": observed, "same_result": True, "related_task": True,
         "terminal": terminal["result"]["status"], "code": payload.get("code"),
         "readiness": (payload.get("readiness") or {}).get("state"),
+    })
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(35)
+async def test_ordinary_and_task_attempted_missing_count_matches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record_property
+) -> None:
+    repo, repo_id = build_temp_repo(
+        tmp_path, "summary-counter", seed_files={"a.py": "a = 1\n", "b.py": "b = 2\n"}
+    )
+    registry = MCPTaskRegistry()
+    lazy = SimpleNamespace(
+        can_summarize=lambda: True,
+        _get_model_name=lambda: "fixture-model",
+        update_session=lambda _: None,
+    )
+    attempted = []
+
+    async def fail_one(self, **kwargs) -> None:
+        attempted.append([chunk["chunk_id"] for chunk in kwargs["chunks"]])
+        raise OSError("disposable file summarizer unavailable")
+
+    monkeypatch.setattr(ComprehensiveChunkWriter, "can_summarize", lambda self: True)
+    monkeypatch.setattr(ComprehensiveChunkWriter, "summarize_file_chunks", fail_one)
+    with boot_test_server(tmp_path, [repo]) as server:
+        db = Path(server.registry.get(repo_id).index_path)
+        _seed_chunk(db, "a.py", "first")
+        _seed_chunk(db, "b.py", "second")
+
+        def read_rows() -> list[int]:
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as reader:
+                return list(reader.execute(
+                    "SELECT (SELECT COUNT(*) FROM code_chunks), "
+                    "(SELECT COUNT(*) FROM chunk_summaries)"
+                ).fetchone())
+
+        before = read_rows()
+        for name, value in {
+            "dispatcher": server.dispatcher,
+            "_repo_resolver": server.repo_resolver,
+            "sqlite_store": None,
+            "_gate": HandshakeGate(secret=""),
+            "_task_registry": registry,
+            "_lazy_summarizer": lazy,
+        }.items():
+            monkeypatch.setattr(stdio_runner, name, value)
+        async with _connected(registry=registry, raw_stdio=True) as (wire, _):
+            params = {"name": "write_summaries", "arguments": {"repository": str(repo), "limit": 1}}
+            ordinary = await wire.request("tools/call", params)
+            between = read_rows()
+            admission = await wire.request("tools/call", {**params, "task": {}})
+            task_id = admission["result"]["task"]["taskId"]
+            result = await wire.request("tasks/result", {"taskId": task_id})
+            status = await wire.request("tasks/get", {"taskId": task_id})
+        after = read_rows()
+
+    ordinary_result = ordinary["result"]
+    retrieved_result = result["result"]
+    assert retrieved_result["_meta"]["io.modelcontextprotocol/related-task"]["taskId"] == task_id
+    assert status["result"]["taskId"] == task_id
+    assert status["result"]["status"] == "completed"
+    assert before == between == after == [2, 0]
+    assert attempted == [["first"], ["first"]]
+
+    def comparable(frame: dict, *, persisted: bool) -> dict:
+        assert frame["isError"] is False
+        payload = frame["structuredContent"].copy()
+        assert json.loads(frame["content"][0]["text"]) == payload
+        assert payload.pop("persisted") is persisted
+        return payload
+
+    ordinary_payload = comparable(ordinary_result, persisted=True)
+    retrieved_payload = comparable(retrieved_result, persisted=False)
+    assert ordinary_payload == retrieved_payload == {
+        "chunks_summarized": 0,
+        "limit": 1,
+        "model_used": "fixture-model",
+        "semantic_vectors_written": False,
+        "summary_chunks_attempted": 1,
+        "summary_missing_chunks": 1,
+    }
+    record_property("tasks_observation", {
+        "request_ids": [frame["id"] for frame in (ordinary, admission, result, status)],
+        "observation_ids": {
+            "writer": "summary-attempted-missing:file-attempts",
+            "reader": "summary-attempted-missing:sqlite-counts",
+            "retrieval": "summary-attempted-missing:tasks-result",
+        },
+        "attempted_work": attempted,
+        "row_counts": [before, between, after],
+        "ordinary": ordinary_result["structuredContent"],
+        "retrieved": retrieved_result["structuredContent"],
+        "related_task": True,
+        "terminal": status["result"]["status"],
     })

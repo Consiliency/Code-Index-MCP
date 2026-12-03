@@ -151,6 +151,38 @@ without a live provider. The dated consumer verdict and exact revision,
 wheel and receipt digests belong to the corresponding hosted evidence
 ledger. The prior shutdown observations remain scoped to `82e303b5`.
 
+### December 3 TASKS counter repair and freeze evidence
+
+[Hosted run 47076043793](https://github.com/Consiliency/Code-Index-MCP/actions/runs/47076043793)
+recorded 272 passing cases and 17 restored-input controls on
+`91b22c3edcb6658964da3a95f7da204acf71e3c2`. It verified all 373 TOOLS
+comparison rows, with exactly the five expected November augmentation
+changes. The board held this head when an independent SQLite-backed wire
+pair measured one attempted missing summary on the ordinary path and two
+on retrieval. Both routes selected the same one of two outstanding chunks,
+and all independent reads found zero saved summaries. The repair aligns the
+routed result with the ordinary attempt count and preserves the distinct
+zero-work `persisted` flags and the direct worker contract.
+
+A December 3 supplementary local diagnostic used the retained wheel from
+run 47076043793, Python 3.14.10, MCP 2.3.0 and PMCP 3.0.3 with a disposable
+gated repository and a test-side worker fault. Backend requests 13, 14 and
+15 paired with gateway requests 25, 26 and 27. The task settled failed.
+Retrieval produced sanitized `-32603` with no data or result. The full PMCP
+wrapper reported failure and omitted the sentinel. The filtered response
+digest was `4b47c3a9f2ff7a65aff66ad630042c35a6638dfa0ce53911099a2f19ac0de94b`.
+The first local attempt required Python grammar provisioning. The neutral
+path readmission diagnostic passed locally. The failure in hosted run
+46974028483 remains undiagnosed. Shutdown coverage remains the historical
+EOF and SIGTERM supplement on `82e303b5`, with current-wheel shutdown and
+forced exit unverified.
+
+The new TASKS index uses frozen WIRE outcome IDs, records fixture variants
+and protocols independently, and links role-keyed storage and gateway
+observations to their receipts. The same canonical outcome can have several
+fixture variants. The dated exact-head ledger entries for this phase are
+under `TASKS` in the phase evidence ledger for this compatibility evaluation.
+
 ## TOOLS qualification, 2026-12-02
 
 The hosted WIRE replay used the exact landed source and verifier

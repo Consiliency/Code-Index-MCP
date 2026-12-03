@@ -5011,10 +5011,29 @@ for _case, _writer_outcome, _code in (
     }
 
 
+_TASK_SUMMARY_COUNTER_NODE = (
+    "tests/test_mcptasks_write_summaries.py::test_ordinary_and_task_attempted_missing_count_matches"
+)
+_TASK_SUMMARY_COUNTER_PAYLOAD = {
+    "chunks_summarized": 0, "limit": 1, "model_used": "fixture-model",
+    "semantic_vectors_written": False, "summary_chunks_attempted": 1,
+    "summary_missing_chunks": 1,
+}
+TASKS_OBSERVATIONS["legacy-storage"][_TASK_SUMMARY_COUNTER_NODE] = {
+    "request_ids": [2, 3, 4, 5],
+    "attempted_work": [["first"], ["first"]],
+    "row_counts": [[2, 0], [2, 0], [2, 0]],
+    "ordinary": {**_TASK_SUMMARY_COUNTER_PAYLOAD, "persisted": True},
+    "retrieved": {**_TASK_SUMMARY_COUNTER_PAYLOAD, "persisted": False},
+    "related_task": True,
+    "terminal": "completed",
+}
+
+
 def tasks_observation_roles(node: str) -> set[str]:
     if node.startswith((_TASK_WRITER_PREFIX, _TASK_SUMMARY_PREFIX)):
         return {"writer", "reader", "contender", "retrieval"}
-    if node == _TASK_CLEANUP_NODE:
+    if node in {_TASK_CLEANUP_NODE, _TASK_SUMMARY_COUNTER_NODE}:
         return {"writer", "reader", "retrieval"}
     if node.startswith(_TASK_SUMMARY_PAIR_PREFIX):
         return {"writer", "retrieval"}
@@ -5149,7 +5168,7 @@ def admit_tasks_run(manifest_path: Path, root: Path) -> tuple[dict, dict]:
 # independent of pytest's collection and phase reports.
 TASKS_COLLECTION_SHA256 = {
     "task-races": "0432e56708b5992b61f7b80dbe8337d46769f34f36fcc106800ac0ec0274f2c7",
-    "legacy-storage": "b73466034dea238a8625e04ff9059c3f798935967c433b1ce171d3e8bd4315ec",
+    "legacy-storage": "aadfdfa52c8ef8a8ec3e44934df96dba1c9c5f053614f69837f9210a6ef173ee",
     "installed-tools-matrix": "bf27b0d229105c81a1700c51cf2f4aba78edc7f7c62e4ddf8493c456545aba93",
     "pmcp-after-tasks": "d0e623a8ba5a61b6f9421bde5a50850fdd2c6a051603d8f501bfe43c270265fe",
     "task-controls": "3b53ef3bf086c14195aac1bf5acf6cfd20c51287132756126c324fdbde804b20",
@@ -5537,76 +5556,241 @@ def tasks_observation_receipt(manifest_path: Path, report: dict, suite_path: Pat
     }
 
 
+# The selectors are fixture variants. Several variants can witness the same
+# WIRE outcome without needing to extend the frozen outcome vocabulary.
+_TASK_WIRE = "tests/test_mcp2_stdio_wire.py::"
+_TASK_RESULTS = "tests/test_mcp_task_result_contract.py::"
+_TASK_SUMMARY = "write_summaries"
+_TASKS_OBSERVATION_CROSSWALK = {
+    _TASK_RACE_PREFIX + "test_ttl_crossing_drain_without_parked_readers[no-readers]":
+        ("reindex", "task", "draining", ("registry_clock",)),
+    _TASK_RACE_PREFIX + "test_ttl_crossing_drain_without_parked_readers[polling-only]":
+        ("tasks/get", "task", "poll_after_settlement", ("registry_clock",)),
+    _TASK_RACE_PREFIX + "test_both_reader_orders_hold_pins_until_copy":
+        ("tasks/result", "task", "waiter_retrieval", ("registry_clock",)),
+    _TASK_WRITER_PREFIX + "[waiting-writer]": ("reindex", "task", "checkpoint_owner", ()),
+    _TASK_WRITER_PREFIX + "[late-finalizer]": ("reindex", "task", "checkpoint_owner", ()),
+    _TASK_CLEANUP_NODE: ("reindex", "task_result", "worker_error", ("Path.unlink",)),
+    _TASK_SUMMARY_COUNTER_NODE:
+        (_TASK_SUMMARY, "task_result", "zero_work", ("ComprehensiveChunkWriter.summarize_file_chunks",)),
+    **{
+        f"{_TASK_SUMMARY_PREFIX}[{variant}]": (
+            _TASK_SUMMARY, "task_result", outcome,
+            ("FileBatchSummarizer._call_batch_api", "FileBatchSummarizer._persist_summary"),
+        )
+        for variant, outcome in {
+            "commit-during-drain": "cancelled",
+            "rollback-during-drain": "cancelled",
+            "identical-keys": "cancelled",
+            "writer-busy": "writer_busy",
+            "rebuild-fenced": "rebuild_in_progress",
+            "zero-work": "zero_work",
+        }.items()
+    },
+    **{
+        f"{_TASK_SUMMARY_PAIR_PREFIX}[{variant}]": (_TASK_SUMMARY, "task_result", outcome, (seam,))
+        for variant, outcome, seam in (
+            ("sqlite-locked", "worker_error", "ComprehensiveChunkWriter.can_summarize"),
+            ("writer-busy", "writer_busy", "ComprehensiveChunkWriter.process_scope"),
+            ("rebuild-fenced", "rebuild_in_progress", "ComprehensiveChunkWriter.process_scope"),
+        )
+    },
+}
+
+_TASKS_PMCP_CROSSWALK = {
+    "open": {
+        "active_cancel": ("tasks/cancel", "task", "cancel_accepted"),
+        "active_result": ("reindex", "task_result", "cancelled"),
+        "readmitted_result": ("reindex", "task", "readmitted"),
+    },
+    "gated": {
+        "locked": ("tasks/list", "task", "handshake_required"),
+        "still_locked": ("tasks/list", "task", "handshake_required"),
+        "locked_unknown_get": ("tasks/get", "task", "handshake_required"),
+        "locked_unknown_result": ("tasks/result", "task", "handshake_required"),
+        "active_result": ("reindex", "task_result", "cancelled"),
+        "readmitted_result": ("reindex", "task", "readmitted"),
+        "terminal_cancel": ("tasks/cancel", "task", "cancel_late"),
+        "race_cancel": ("tasks/cancel", "task", "cancel_accepted"),
+        "race_result": ("reindex", "task_result", "cancelled"),
+        "failed_result": ("reindex", "task_result", "worker_error"),
+        "safe_fault_settled": ("tasks/get", "task", "poll_after_settlement"),
+        "safe_fault_result": ("tasks/result", "task", "safe_error"),
+        "invalid_cursor": ("tasks/list", "task", "invalid_cursor"),
+        "unknown_get": ("tasks/get", "task", "invalid_id"),
+        "unknown_result": ("tasks/result", "task", "invalid_id"),
+        "unknown_cancel": ("tasks/cancel", "task", "invalid_id"),
+        **{
+            f"forbidden_{tool}": (tool, "task", "forbidden_mode")
+            for tool in ("get_status", "handshake", "search_code", "summarize_sample", "symbol_lookup")
+        },
+    },
+    "capacity": {
+        "capacity": ("reindex", "task", "capacity"),
+        # The writer's packaged refusal occurs before registry capacity.
+        "summary_at_capacity": ("write_summaries", "task_result", "backend_unavailable"),
+    },
+}
+
+_TASKS_RAW_CROSSWALK = {
+    _TASK_WIRE + "test_task_lifecycle_matches_the_v1_sdk_runtime": (
+        ("tasks/cancel", "task", "cancel_repeat", "2025-11-25", "stdio_runner.call_tool"),
+    ),
+    _TASK_WIRE + "test_concurrent_task_results_for_one_task_are_all_answered": (
+        ("tasks/result", "task", "waiter_retrieval", "2025-11-25", "stdio_runner.call_tool"),
+    ),
+    **{
+        _TASK_WIRE + f"test_reindex_mutation_failure_matches_ordinary_wire_result[{variant}]": (
+            ("reindex", "task_result", "worker_error", "2025-11-25", component),
+        )
+        for variant, component in (
+            ("busy", "lock_registry.acquire"),
+            ("file", "dispatcher.index_file"),
+            ("directory", "dispatcher.index_directory"),
+        )
+    },
+    _TASK_RESULTS + "test_task_rpc_gate_precedes_registry_and_forbidden_mode_precedes_setup": (
+        ("tasks/cancel", "task", "handshake_required", "2025-11-25", "MCPTaskRegistry.request_cancellation"),
+        ("tasks/cancel", "task", "invalid_id", "2025-11-25", "MCPTaskRegistry.request_cancellation"),
+        ("list_plugins", "task", "forbidden_mode", "2025-11-25", "HandshakeGate.verify"),
+    ),
+}
+
+
 def tasks_case_index(manifest: dict, reports: dict, pmcp: dict, root: Path) -> list[dict]:
-    """Join required TASKS scenarios to the verified witnesses for this revision."""
+    """Join each scenario to its admitted outcome and verified witnesses."""
     rows = []
 
-    def add(operation: str, mode: str, outcome: str, fixture: str, kind: str,
-            receipt: str, selector: str, witnesses: list, criterion: str) -> None:
+    def add(outcome_key: tuple, fixture: str, protocol: str | None, kind: str,
+            receipt: str, witnesses: dict, components: tuple = ()) -> None:
+        operation, mode, outcome = outcome_key
+        contract = outcome_contract("TASKS", operation, mode, outcome)
+        require(kind in EVIDENCE_KINDS, "tasks_index_kind")
+        parity = mode == "task_result" and outcome_contract("TOOLS", operation, "sync", outcome)["criterion"]
         rows.append({
-            "case_id": f"tasks.{operation}.{mode}.{outcome}",
-            "criterion": f"EC-TASKS-{criterion}",
+            "case_id": outcome_id("TASKS", operation, mode, outcome),
+            "criterion": contract["criterion"],
             "source_revision": manifest["source_revision"],
-            "fixture": fixture,
+            "fixture_variant": fixture,
+            "protocol": protocol,
             "evidence_kind": kind,
+            "injected_components": list(components),
             "receipt": receipt,
             "receipt_sha256": digest(root / receipt),
-            "selector": selector,
             "witness_ids": witnesses,
+            "tools_sync_id": outcome_id("TOOLS", operation, "sync", outcome) if parity else None,
         })
 
     for name in TASKS_OBSERVATIONS:
         for node, observed in sorted(reports[name]["observations"].items()):
-            variant = node.partition("[")[2].rstrip("]")
-            if node.startswith(_TASK_RACE_PREFIX):
-                operation, mode, outcome, criterion = (
-                    "registry", "controlled-clock", variant or "two-readers", "2",
-                )
-            elif node.startswith(_TASK_WRITER_PREFIX):
-                operation, mode, outcome, criterion = "reindex", "checkpoint", variant, "7"
-            elif node == _TASK_CLEANUP_NODE:
-                operation, mode, outcome, criterion = "reindex", "task", "published-cleanup-fault", "3"
-            elif node.startswith(_TASK_SUMMARY_PAIR_PREFIX):
-                operation, mode, outcome, criterion = "write_summaries", "paired", variant, "3"
-            else:
-                operation, mode, outcome, criterion = "write_summaries", "task", variant, "7"
-            fixture = "registry_schedule" if name == "task-races" else "disposable_sqlite"
-            kind = "controlled_registry" if name == "task-races" else "real_store_fixture"
-            if node.startswith(_TASK_SUMMARY_PAIR_PREFIX) and variant != "sqlite-locked":
-                kind = "injected_writer_refusal"
-            add(operation, mode, outcome, fixture, kind, f"{name}.json", node,
-                sorted(observed.get("observation_ids", {}).values()) or [node], criterion)
+            operation, mode, outcome, components = _TASKS_OBSERVATION_CROSSWALK[node]
+            schedule = name == "task-races"
+            add((operation, mode, outcome), node, None if schedule else "2025-11-25",
+                "injected_handler" if components else "independent_storage", f"{name}.json",
+                observed.get("observation_ids", {"schedule": node}), components)
 
-    pmcp_cases = {
-        "open": {"active_cancel": "1", "active_result": "1", "readmitted_result": "2"},
-        "gated": {
-            "locked": "5", "wrong_secret": "5", "still_locked": "5", "authorized": "5",
-            "locked_unknown_get": "5", "locked_unknown_result": "5", "locked_unknown_cancel": "5",
-            "active_result": "1", "readmitted_result": "2", "terminal_cancel": "1",
-            "race_cancel": "1", "race_result": "1", "failed_result": "3",
-            "safe_fault_settled": "6", "safe_fault_result": "6",
-        },
-        "capacity": {"capacity": "4", "summary_at_capacity": "4"},
-    }
-    for session, cases in pmcp_cases.items():
-        for case, criterion in cases.items():
-            proof = pmcp["sessions"][session]["correlation"][case]
-            operation = pmcp["sessions"][session]["cases"][case]["wrapper"].removeprefix("gateway.")
-            witnesses = [f"{session}/gateway/{proof['gateway_request']}"] + [
-                f"{session}/backend/{event['request']}" for event in proof["events"]
-                if event["event"] == "ingress"
-            ]
-            kind = ("injected_installed_worker" if case.startswith("safe_fault_")
-                    else "installed_pmcp_fixture")
-            add(operation, f"pmcp-{session}", case, f"pmcp_{session}", kind, "pmcp-after-tasks.json",
-                f"{session}/{case}", witnesses, criterion)
-    for node in sorted(reports["task-races"]["cases"]):
+    def pmcp_witnesses(session: str, case: str) -> dict:
+        proof = pmcp["sessions"][session]["correlation"][case]
+        witnesses = {"gateway": f"{session}/gateway/{proof['gateway_request']}"}
+        for ordinal, event in enumerate(event for event in proof["events"] if event["event"] == "ingress"):
+            witnesses[f"backend_{ordinal}"] = f"{session}/backend/{event['request']}"
+        return witnesses
+
+    for session, cases in _TASKS_PMCP_CROSSWALK.items():
+        for case, outcome_key in cases.items():
+            components = ("reindex_worker",) if case.startswith("safe_fault_") else ()
+            witnesses = pmcp_witnesses(session, case)
+            if case == "readmitted_result":
+                witnesses.update({
+                    f"admission_{role}": value
+                    for role, value in pmcp_witnesses(session, "readmitted_start").items()
+                })
+            add(outcome_key, f"{session}/{case}", "2025-11-25", "pmcp_consumer",
+                "pmcp-after-tasks.json", witnesses, components)
+
+    # These PMCP observations are stages of the gate proof. Keep their role
+    # explicit and cite the denied backend request supplying the WIRE outcome.
+    for case, denied_case in {
+        "wrong_secret": "still_locked", "authorized": "locked", "locked_unknown_cancel": "locked",
+    }.items():
+        add(("tasks/list", "task", "handshake_required"), f"gated/{case}", "2025-11-25",
+            "pmcp_consumer", "pmcp-after-tasks.json", {
+                **{f"context_{role}": value for role, value in pmcp_witnesses("gated", case).items()},
+                **pmcp_witnesses("gated", denied_case),
+            })
+
+    for session, record in pmcp["sessions"].items():
+        for case in record["direct_task_controls"]:
+            category, _, operation = case.partition("_")
+            if category == "forbidden":
+                outcome_key = (operation, "task", "forbidden_mode")
+            elif case == "completion_first_cancel":
+                outcome_key = ("tasks/cancel", "task", "cancel_late")
+            else:
+                outcome = {
+                    "invalid": "invalid_cursor" if operation == "list" else "invalid_id",
+                    "july": "unknown_method",
+                    "locked": "handshake_required",
+                }[category]
+                outcome_key = (f"tasks/{operation}", "task", outcome)
+            selector = f"{session}/direct_task_controls/{case}"
+            add(outcome_key, selector, "2026-07-28" if category == "july" else "2025-11-25",
+                "packaged_stdio", "pmcp-after-tasks.json", {"direct_backend": selector})
+
+    raw_cases = reports["task-races"]["cases"]
+    for node, outcomes in _TASKS_RAW_CROSSWALK.items():
+        require(node in raw_cases, "tasks_index_raw_witness")
+        for operation, mode, outcome, protocol, component in outcomes:
+            add((operation, mode, outcome), node, protocol, "injected_handler",
+                "task-races-pytest.json", {"wire": node}, (component,))
+    for node in sorted(raw_cases):
         if "::test_safe_error_retrieval_preserves_ordinary_wire_data[" in node:
-            variant = node.partition("[")[2].rstrip("]")
-            add("tasks_result", "paired", variant, "raw_november_session",
-                "injected_safe_protocol_error", "task-races-pytest.json", node, [node], "6")
-    require(len({row["case_id"] for row in rows}) == len(rows), "tasks_case_index_duplicate")
-    return sorted(rows, key=lambda row: row["case_id"])
+            add(("tasks/result", "task", "safe_error"), node, "2025-11-25",
+                "injected_handler", "task-races-pytest.json", {"wire": node},
+                ("ErrorData", "reindex_worker"))
+    return sorted(rows, key=lambda row: (row["case_id"], row["fixture_variant"]))
+
+
+def verify_tasks_index_rows(rows: list, expected: list, root: Path) -> None:
+    """Check submitted WIRE rows and bind the role map to admitted receipts."""
+    def key(row: dict) -> tuple:
+        return row["case_id"], row["fixture_variant"]
+
+    require(type(rows) is list and all(type(row) is dict for row in rows),
+            "tasks_index_inventory")
+    require(all({"case_id", "fixture_variant"} <= row.keys() for row in rows),
+            "tasks_index_inventory")
+    for row in rows:
+        case_id, variant = key(row)
+        require(type(case_id) is str and case_id.count(".") == 3
+                and type(variant) is str and bool(variant), "tasks_index_outcome")
+        prefix, operation, mode, outcome = case_id.split(".")
+        contract = outcome_contract("TASKS", operation, mode, outcome)
+        require(prefix == "TASKS" and contract["criterion"], "tasks_index_outcome")
+        require(row.get("criterion") == contract["criterion"], "tasks_index_criterion")
+        require(row.get("evidence_kind") in EVIDENCE_KINDS, "tasks_index_kind")
+
+    references = {key(row): row for row in expected}
+    require(len(references) == len(expected) and [key(row) for row in rows] == sorted(references),
+            "tasks_index_inventory")
+    storage_ids = []
+    for row in rows:
+        reference = references[key(row)]
+        keys(row, set(reference), "tasks_index_fields")
+        require(row.get("protocol") == reference["protocol"], "tasks_index_protocol")
+        require(row.get("evidence_kind") == reference["evidence_kind"]
+                and row.get("injected_components") == reference["injected_components"],
+                "tasks_index_kind")
+        require(row.get("tools_sync_id") == reference["tools_sync_id"], "tasks_index_parity")
+        require(row.get("receipt") == reference["receipt"]
+                and row.get("receipt_sha256") == digest(root / reference["receipt"])
+                and row.get("source_revision") == reference["source_revision"],
+                "tasks_index_receipt")
+        witnesses = row.get("witness_ids")
+        require(witnesses == reference["witness_ids"], "tasks_index_witness")
+        if row["receipt"] == "legacy-storage.json":
+            storage_ids.extend(witnesses.values())
+    require(len(storage_ids) == len(set(storage_ids)), "tasks_index_witness")
 
 
 def verify_tasks_run(manifest_path: Path, root: Path, *, project: bool = False) -> dict:
@@ -5645,14 +5829,19 @@ def verify_tasks_evidence(
         observations[name] = digest(path)
     index_path = root / "task-case-index.json"
     index = {
-        "schema": "mcp_protocol_tasks_case_index.v1",
+        "schema": "mcp_protocol_tasks_case_index.v2",
         "binding": binding(manifest),
         "manifest_sha256": digest(manifest_path),
         "cases": tasks_case_index(manifest, reports, pmcp, root),
     }
     if project:
         publish(index_path, index)
-    require(index_path.is_file() and load(index_path) == index, "tasks_case_index")
+    require(index_path.is_file(), "tasks_case_index")
+    submitted = load(index_path)
+    keys(submitted, set(index), "tasks_case_index")
+    require(all(submitted[field] == index[field] for field in index if field != "cases"),
+            "tasks_case_index")
+    verify_tasks_index_rows(submitted["cases"], index["cases"], root)
     return {
         "schema": "mcp_protocol_tasks_outcomes.v1",
         "binding": binding(manifest),
@@ -5687,6 +5876,15 @@ TASKS_CONTROL_REJECTIONS = {
     "wrong_waiting_writer_final_checkpoint": "tasks_checkpoint_retention",
     "wrong_terminal_cancel_identity": "tasks_pmcp_terminal_cancel_identity",
     "missing_task_case_index": "tasks_case_index",
+    "noncanonical_index_outcome": "tasks_index_outcome",
+    "wrong_index_criterion": "tasks_index_criterion",
+    "wrong_index_kind": "tasks_index_kind",
+    "wrong_index_protocol": "tasks_index_protocol",
+    "wrong_index_parity": "tasks_index_parity",
+    "wrong_index_receipt": "tasks_index_receipt",
+    "swapped_index_witness_roles": "tasks_index_witness",
+    "omitted_index_outcome": "tasks_index_inventory",
+    "attempted_missing_uses_backlog": "tasks_observation",
 }
 
 
@@ -5818,7 +6016,36 @@ def verify_tasks_rejecting_controls(manifest_path: Path, root: Path) -> dict:
             "last_completed_path": None, "remaining_paths": [],
         }
 
-    challenge("missing_task_case_index", root / "task-case-index.json", None)
+    index = root / "task-case-index.json"
+    challenge("missing_task_case_index", index, None)
+
+    def change_summary_row(report: dict, **fields) -> None:
+        row = next(row for row in report["cases"]
+                   if row["fixture_variant"] == _TASK_SUMMARY_COUNTER_NODE)
+        row.update(fields)
+
+    for label, changes in {
+        "noncanonical_index_outcome": {"case_id": "TASKS.write_summaries.task_result.backlog"},
+        "wrong_index_criterion": {"criterion": "EC-TASKS-7"},
+        "wrong_index_kind": {"evidence_kind": "packaged_stdio"},
+        "wrong_index_protocol": {"protocol": "2026-07-28"},
+        "wrong_index_parity": {"tools_sync_id": "tools.write_summaries.sync.success"},
+        "wrong_index_receipt": {"receipt_sha256": "0" * 64},
+    }.items():
+        challenge(label, index, lambda report: change_summary_row(report, **changes))
+
+    def swap_roles(report: dict) -> None:
+        row = next(row for row in report["cases"]
+                   if row["fixture_variant"] == _TASK_SUMMARY_COUNTER_NODE)
+        ids = row["witness_ids"]
+        ids["writer"], ids["reader"] = ids["reader"], ids["writer"]
+
+    def use_backlog(report: dict) -> None:
+        report["observations"][_TASK_SUMMARY_COUNTER_NODE]["retrieved"]["summary_missing_chunks"] = 2
+
+    challenge("swapped_index_witness_roles", index, swap_roles)
+    challenge("omitted_index_outcome", index, lambda report: report["cases"].pop())
+    challenge("attempted_missing_uses_backlog", root / "legacy-storage-pytest.json", use_backlog)
     challenge("auth_reversed", pmcp, reverse_auth_order)
     challenge("wrong_writer_refusal", pmcp, swap_refusals)
     challenge("wrong_terminal_cancel_identity", pmcp, replace_terminal_cancel)
