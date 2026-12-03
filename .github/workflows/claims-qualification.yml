@@ -1,0 +1,65 @@
+name: CLAIMS installed qualification
+on:
+  push:
+    branches: ['t3/claims-hosted-final-r3-20261203']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: code-index-mcp-v14-protocol-qualification
+  cancel-in-progress: false
+jobs:
+  qualification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.14'
+      - name: Retrieve the candidate wheel from the first qualification
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: '15754039010'
+          path: ${{ runner.temp }}/retained
+          repository: ${{ github.repository }}
+          run-id: 47165034977
+          github-token: ${{ github.token }}
+      - name: Retrieve accepted TOOLS originals
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          mkdir -m 700 "$RUNNER_TEMP/tools"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15692060659/zip" > "$RUNNER_TEMP/tools/original.zip"
+          printf '%s  %s\n' b962249af596b0a7f772be4cea228835c4dd732b12d2ee137a3c45fe7e085476 "$RUNNER_TEMP/tools/original.zip" | sha256sum -c --status
+          mkdir -m 700 "$RUNNER_TEMP/tools/export"
+          unzip -q "$RUNNER_TEMP/tools/original.zip" -d "$RUNNER_TEMP/tools/export"
+          chmod 600 "$RUNNER_TEMP/tools/export/"*
+      - name: Retrieve original PMCP before capture
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: tools-baseline
+          path: ${{ runner.temp }}/before
+          repository: ${{ github.repository }}
+          run-id: 46962093594
+          github-token: ${{ github.token }}
+      - name: Prepare pinned Qdrant fixture
+        run: docker pull qdrant/qdrant:v1.17.0@sha256:f1c7272cdac52b38c1a0e89313922d940ba50afd90d593a1605dbbc214e66ffb
+      - name: Qualify the shipping parent commit
+        run: |
+          sudo systemd-run --scope --quiet -p CPUQuota=200% -p MemoryMax=4G -p MemorySwapMax=0 \
+              runuser -u "$(id -un)" -- env BASE_PYTHON="$(command -v python)" \
+              RUNNER_TEMP="$RUNNER_TEMP" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+              bash "$GITHUB_WORKSPACE/.github/workflows/claims-candidate.sh"
+      - name: Retain filtered qualification receipts
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: claims-candidate
+          path: ${{ runner.temp }}/claims-export/
+          if-no-files-found: warn
+          retention-days: 14
