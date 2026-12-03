@@ -1,0 +1,62 @@
+{
+  "entry": {
+    "artifact": 15718806012,
+    "board_disposition": "R4_accepted_landing_approved_exit_and_freeze_pending",
+    "changed_tools_rows": [
+      "tools.get_status.sync.forbidden_task",
+      "tools.list_plugins.sync.forbidden_task",
+      "tools.search_code.sync.forbidden_task",
+      "tools.summarize_sample.sync.forbidden_task",
+      "tools.symbol_lookup.sync.forbidden_task"
+    ],
+    "claims": "ineligible",
+    "corrected_verifier_sha256": "17e4f6cd2c1ca8ec974f40f016b7087916ada5107a4c00925b3e664cbf3aa6a9",
+    "dispatch": "ce5c9278f122b3586c1e5c46325725d7ae28ab21",
+    "expiry_observed_at": "2026-12-03T13:02:39+00:00",
+    "expiry_tier": "correlated_raw_november_installed_runtime_with_injected_clock_and_worker",
+    "implementation_disposition": "sealed_offline_final_independent_board_pending",
+    "job": 144233492345,
+    "kind": "implementation_followup_seal",
+    "landed": "cb3436b130a93ffa17b5bc546627367582930f21",
+    "landed_tree": "379a0e548609860f4f6050334f66dec983485dc9",
+    "matched_runtime_files": 432,
+    "members": 82,
+    "offline_replay_scope": "offline replay with substitutions for unavailable runner-private manifest, gateway and entrypoint locators; catalog loaded from the authenticated wheel; authentic hosted admission and driver independently checked",
+    "original_r4_index_sha256": "72b30bf62245a42cac81ee591a53028948ef3d08006e131b836601f8d3c85177",
+    "owner_x2_disposition": "pending_authorized_owner_append_after_final_board",
+    "phase": "TASKS",
+    "prior_entry": {
+      "sha256": "fa6d6751f821e25669062858cf0367dc5c7f827357abc66496e33a8455db4918",
+      "timestamp": "2026-12-03T12:32:38Z"
+    },
+    "prior_storage_role_ids_retained": 44,
+    "receipt_sha256": {
+      "followup-controls.json": "96be1e8725b2454360ebf9f487be57046c70009a0f0a54cd9573ace3dc13a2f4",
+      "replay.json": "1b85e1214261d16e4eae2d676fc9229d72bb8329ef280b78a5fd940ab4ddbb9a",
+      "task-case-index.json": "9480c336e7bfab422a478fc971040ed7dcff94bb25f4ec3734df86e6289c05d2",
+      "task-expiry-wire.json": "f180461121ec4d9197e79e5ec7881c6c3fe98cdba40f3a430c415ece7dbb1e56",
+      "task-outcomes.json": "1faba15b3fe6da6ad64a3b4b831dabb8f5087f7d836494e31d8ff079ed414391"
+    },
+    "rejection_controls": 29,
+    "required_case_index_rows": 119,
+    "required_pytest_cases": 279,
+    "restored_positives_byte_identical": true,
+    "run": 47100736595,
+    "shipping": "53904d12a1e6e7852c93a02392c1c479aa1f3f29",
+    "supplemental_rejection_controls": 19,
+    "three_phase_counts": {
+      "installed-tools-matrix": 71,
+      "legacy-storage": 77,
+      "pmcp-after-tasks": 1,
+      "task-controls": 38,
+      "task-docs": 8,
+      "task-races": 84
+    },
+    "tools_rows": 373,
+    "unchanged_tools_rows": 368,
+    "wheel_sha256": "933b04c73539a1b3f001e1276009ab5b8762848da9c12a844fa353cbf4e08ace",
+    "zip_bytes": 2937576,
+    "zip_sha256": "b6266111cc28cb3407572004e63eb56f437ce99135cc208100a4d1cf04696807"
+  },
+  "timestamp": "2026-12-03T13:11:14Z"
+}

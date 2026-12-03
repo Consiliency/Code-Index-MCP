@@ -1,0 +1,21 @@
+{
+  "TASKS.reindex.task.checkpoint_owner": "tasks_index_applicable",
+  "TASKS.tasks/cancel.task.cancel_repeat": "tasks_index_applicable",
+  "TASKS.tasks/result.task.expired": "tasks_index_applicable",
+  "TASKS.tasks/result.task.safe_error": "tasks_index_applicable",
+  "TASKS.write_summaries.task_result.zero_work": "tasks_index_applicable",
+  "budget_attempt_trace_as_storage": "tasks_index_scope",
+  "budget_omits_injected_seam": "tasks_index_kind",
+  "expiry_wrong_clock_ms": "tasks_expiry",
+  "expiry_wrong_response": "tasks_expiry",
+  "expiry_wrong_result_present": "tasks_expiry",
+  "expiry_wrong_task_sha256": "tasks_expiry",
+  "gated/forbidden_task": "tasks_index_applicable",
+  "omit_reindex_pair_busy": "tasks_index_applicable",
+  "omit_reindex_pair_directory": "tasks_index_applicable",
+  "omit_reindex_pair_file": "tasks_index_applicable",
+  "polling_attributed_to_rpc": "tasks_index_protocol",
+  "reindex_pair_without_ordinary": "tasks_index_scope",
+  "scoped_criterion": "tasks_index_criterion",
+  "tests/test_mcp_task_result_contract.py::test_task_rpc_gate_precedes_registry_and_forbidden_mode_precedes_setup": "tasks_index_applicable"
+}
