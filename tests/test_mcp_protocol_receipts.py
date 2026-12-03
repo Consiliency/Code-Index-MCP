@@ -2191,25 +2191,49 @@ def test_claims_nonancestor_is_distinct_from_missing_history(monkeypatch) -> Non
 
 def test_claims_matrix_wrong_group_and_missing_witness(tmp_path, monkeypatch) -> None:
     tmp_path.chmod(0o700)
-    monkeypatch.setenv("MCP_PROTOCOL_PHASE", "CLAIMS")
-    monkeypatch.setenv("MCP_CLAIMS_MODE", "final")
-    monkeypatch.setenv("MCP_PROTOCOL_PYTEST_INVOCATION", "claims-wire")
-    monkeypatch.setenv("MCP_PROTOCOL_EVIDENCE_ROOT", str(tmp_path))
-    assert not receipts.tools_matrix_invocation()
-    assert not list(tmp_path.iterdir())
+    operational = (
+        os.getenv("MCP_PROTOCOL_PHASE") == "CLAIMS"
+        and os.getenv("MCP_PROTOCOL_PYTEST_INVOCATION") == "claims-controls"
+    )
+    if operational:
+        source = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
+        witness_names = receipts.CLAIMS_MATRIX_WITNESSES
+        report_path = source / "pytest-claims-tools.json"
+        report = receipts.load(report_path)
+        assert report["exit_status"] == 0
+        assert report["witness_sha256"] == receipts.claims_matrix_witnesses(source)
+        for name in (*sorted(witness_names), report_path.name):
+            with open(tmp_path / name, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as out:
+                out.write((source / name).read_bytes())
+        before = set(source.iterdir())
+        assert not receipts.tools_matrix_invocation()
+        assert set(source.iterdir()) == before
+    else:
+        monkeypatch.setenv("MCP_PROTOCOL_PHASE", "CLAIMS")
+        monkeypatch.setenv("MCP_CLAIMS_MODE", "final")
+        monkeypatch.setenv("MCP_PROTOCOL_PYTEST_INVOCATION", "claims-wire")
+        monkeypatch.setenv("MCP_PROTOCOL_EVIDENCE_ROOT", str(tmp_path))
+        assert not receipts.tools_matrix_invocation()
+        assert not list(tmp_path.iterdir())
+        witness_names = frozenset({"one.json", "two.json"})
+        monkeypatch.setattr(receipts, "CLAIMS_MATRIX_WITNESSES", witness_names)
+        for name in witness_names:
+            receipts.publish(tmp_path / name, {"fixture": name})
+        receipts.publish(tmp_path / "pytest-claims-tools.json", {
+            "witness_sha256": receipts.claims_matrix_witnesses(tmp_path), "exit_status": 0,
+        })
 
-    monkeypatch.setattr(receipts, "CLAIMS_MATRIX_WITNESSES", frozenset({"one.json", "two.json"}))
-    for name in receipts.CLAIMS_MATRIX_WITNESSES:
-        receipts.publish(tmp_path / name, {"fixture": name})
-    witness = tmp_path / "one.json"
-    original = witness.read_bytes()
-    hashes = receipts.claims_matrix_witnesses(tmp_path)
     suite = tmp_path / "pytest-claims-tools.json"
-    receipts.publish(suite, {"witness_sha256": hashes, "exit_status": 0})
+    passing = suite.read_bytes()
+    hashes = receipts.claims_matrix_witnesses(tmp_path)
+    assert receipts.load(suite)["witness_sha256"] == hashes
+    witness = tmp_path / min(witness_names)
+    original = witness.read_bytes()
     witness.unlink()
     with pytest.raises(receipts.ReceiptError, match="claims_matrix_witness_missing"):
         receipts.claims_matrix_witnesses(tmp_path)
-    assert receipts.load(suite)["witness_sha256"] == hashes
-    receipts.publish(witness, json.loads(original))
+    assert suite.read_bytes() == passing
+    with open(witness, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as out:
+        out.write(original)
     assert witness.read_bytes() == original
     assert receipts.claims_matrix_witnesses(tmp_path) == hashes
