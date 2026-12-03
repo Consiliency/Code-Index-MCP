@@ -3015,6 +3015,12 @@ def tools_case_projection(
         "tools_case_contract",
     )
     verify_tools_case_envelope(case_id, case, shape_only=shape_only)
+    exclusion = None
+    if shape_only:
+        exclusion = "shape_only_no_task_retrieval"
+    elif case_id.startswith("tools.reindex.task_result.cancelled_owner_") and observation["protocol"] == JULY:
+        exclusion = "november_task_result_shape_only"
+    require(observation.get("exclusion") == exclusion, "tools_case_exclusion")
     payload = case.get("payload")
     branch = tools_schema_branch(schema, payload) if schema is not None and payload is not None else None
     # These injected witnesses formerly kept only a frame hash. Keep their
@@ -3427,9 +3433,14 @@ def verify_tools_cancelled_owner_replacement(
     return rows
 
 
-def verify_tools_nested_failure(observation: dict, era: str, fixture: str) -> None:
+def verify_tools_nested_failure(observation: dict, era: str, slug: str) -> dict:
+    """Return the single checked wire case under its required parity ID."""
     verify_tools_projection(observation)
-    search = fixture == "sdk_stdio_search_timeout"
+    tool, fixture, branch = {
+        "search-timeout": ("search_code", "sdk_stdio_search_timeout", 5),
+        "sample-mixed": ("summarize_sample", "sdk_stdio_sample_mixed", 9),
+    }[slug]
+    search = slug == "search-timeout"
     expected_counts = {"service": 1, "settled": 1} if search else {"batch": 2, "read_failures": 3}
     require(
         observation["schema"] == "mcp_protocol_tools_nested_failure.v1"
@@ -3439,12 +3450,18 @@ def verify_tools_nested_failure(observation: dict, era: str, fixture: str) -> No
         and all(type(value) is int for value in observation["entry_counts"].values()),
         "tools_nested_failure_identity",
     )
-    case = observation["case"]
+    case_id = f"tools.{tool}.sync.{slug.replace('-', '_')}"
+    case = observation.get("case")
+    require(type(case) is dict, "tools_nested_failure_case")
+    verify_tools_case_envelope(case_id, case)
     payload = case["payload"]
     verify_tools_output_schema(observation["output_schema"], payload)
-    verify_tools_request(case["request_id"], case["response_id"])
     require(
-        case["session"] == "source" and is_digest(case["frame_sha256"])
+        verify_tools_request(case["request_id"], case["response_id"]) == 3
+        and case["session"] == "source"
+        and case["frame_sha256"] == projection_digest({
+            key: value for key, value in case.items() if key != "frame_sha256"
+        })
         and case["text_matches"] is True and case["is_error"] is search,
         "tools_nested_failure_frame",
     )
@@ -3458,6 +3475,14 @@ def verify_tools_nested_failure(observation: dict, era: str, fixture: str) -> No
             and outcomes.count("Could not read file") == 3 and outcomes.count(None) == 1,
             "tools_nested_failure_sample_outcomes",
         )
+    require(tools_schema_branch(observation["output_schema"], payload) == branch,
+            "tools_nested_failure_branch")
+    checked = {case_id: case}
+    if "cases" in observation:
+        keys(observation["cases"], {case_id}, "tools_nested_failure_cases")
+        require(projection_digest(observation["cases"]) == projection_digest(checked),
+                "tools_nested_failure_cases")
+    return checked
 
 
 def verify_tools_search_refusals(observation: dict, era: str) -> None:
@@ -3710,6 +3735,29 @@ def verify_tools_installed_cases(cases: dict, catalog: dict) -> None:
         and cases["tools.list_plugins.sync.ready"]["availability_rows"] > 0,
         "tools_installed_ready",
     )
+    # These are the last two calls in the installed lexical fixture's ready
+    # session. The request numbers are fixture sequence numbers, not child PIDs.
+    frame_fields = {
+        "session", "request_id", "response_id", "result_present", "rpc_error_code",
+        "structured_present", "is_error", "payload", "code", "text_matches",
+    }
+    for mode, request_id, branch in (("file", 16, 10), ("staged_full", 17, 7)):
+        case_id = f"tools.reindex.sync.{mode}"
+        case = cases[case_id]
+        verify_tools_case_envelope(case_id, case)
+        payload = case["payload"]
+        require(
+            verify_tools_request(case["request_id"], case["response_id"]) == request_id
+            and payload.get("mode") == mode
+            and case["code"] is None and payload.get("code") is None
+            and payload["mutation_performed"] is True
+            and tools_schema_branch(catalog["reindex"], payload) == branch,
+            "tools_installed_reindex_outcome",
+        )
+        require(
+            case["frame_sha256"] == projection_digest({field: case[field] for field in frame_fields}),
+            "tools_installed_reindex_frame",
+        )
     staged = cases["tools.reindex.sync.staged_full"]
     verify_tools_generation(staged)
     before = {
@@ -4603,18 +4651,18 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
             )
             verify(observation, era)
             retain(observation, observation["cases"], catalog)
-        for slug, tool, verify, args in (
-            ("search-refusals", "search_code", verify_tools_search_refusals, ()),
-            ("reindex-file", "reindex", verify_tools_reindex_file_outcomes, ()),
-            ("search-timeout", "search_code", verify_tools_nested_failure, ("sdk_stdio_search_timeout",)),
-            ("sample-mixed", "summarize_sample", verify_tools_nested_failure, ("sdk_stdio_sample_mixed",)),
+        for slug, tool, verify in (
+            ("search-refusals", "search_code", verify_tools_search_refusals),
+            ("reindex-file", "reindex", verify_tools_reindex_file_outcomes),
         ):
             observation = load(root / f"tools-{slug}-{era}.json")
             require(observation["output_schema"] == catalog[tool], "tools_listed_schema_identity")
-            verify(observation, era, *args)
-            cases = observation.get("cases")
-            if cases is None:
-                cases = {f"tools.{tool}.sync.{slug.replace('-', '_')}": observation["case"]}
+            verify(observation, era)
+            retain(observation, observation["cases"], catalog)
+        for slug, tool in (("search-timeout", "search_code"), ("sample-mixed", "summarize_sample")):
+            observation = load(root / f"tools-{slug}-{era}.json")
+            require(observation["output_schema"] == catalog[tool], "tools_listed_schema_identity")
+            cases = verify_tools_nested_failure(observation, era, slug)
             retain(observation, cases, catalog)
         for name, variant in TOOLS_INJECTED_CASES.values():
             observation = load(root / f"tools-injected-{era}-{name}-{variant}.json")
@@ -4660,6 +4708,9 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
         candidate = after["sessions"][session]
         for case in baseline["cases"]:
             require(baseline["cases"][case] == candidate["cases"][case], "tools_checkpoint_drift")
+    identity_fields = ("case_id", "protocol", "fixture", "evidence_kind")
+    identities = [tuple(row[field] for field in identity_fields) for row in case_index]
+    require(len(set(identities)) == len(case_index), "tools_duplicate_parity_row")
     audit_outputs(
         root, frozenset({manifest_path}),
         (root, Path(__file__).resolve().parents[1], Path(run["before_receipt"]).parent),
@@ -4673,9 +4724,7 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
         "pmcp_after_sha256": digest(root / "pmcp-after-tools.json"),
         "pytest_sha256": digest(root / "tools-pytest.json"),
         "witness_sha256": witnesses,
-        "case_index": sorted(case_index, key=lambda row: (
-            row["case_id"], row["protocol"], row["fixture"], row["evidence_kind"],
-        )),
+        "case_index": sorted(case_index, key=lambda row: tuple(row[field] for field in identity_fields)),
     }
 
 

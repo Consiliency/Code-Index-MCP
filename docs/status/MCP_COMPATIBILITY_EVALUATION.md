@@ -757,6 +757,22 @@ reconciling the accepted dispatcher and gateway evidence with the landed
 bytes. IF-0-TOOLS-1, phase exit, and combined landing remain with
 independent review.
 
+## TOOLS parity witness repair after the ruling on `8aa8c8d8`
+
+- Search timeout and mixed sample each require one checked frame per modern
+  era. The verifier reduces that frame directly. An alternate map, when
+  supplied, must contain exactly the same case ID and frame.
+- The installed lexical fixture binds ready-session request 16 to file
+  reindex and request 17 to staged full reindex. The verifier checks
+  correlation, frame digest, mode, schema branch and the staged publication
+  evidence before retaining the rows.
+- Hosted requalification runs WIRE, the ordinary and retrospective PMCP
+  comparisons, and full TOOLS against this repaired verifier. The hosted
+  controls submit resealed substitutions and omitted and empty projections in
+  both modern eras, then restore the witnesses and compare the parity rows.
+  Run, revision and wheel attribution are recorded in the draft pull request.
+  [Consiliency/Code-Index-MCP#172](https://github.com/Consiliency/Code-Index-MCP/pull/172)
+
 ## Scope
 
 - MCP spec target: `2025-11-25`
