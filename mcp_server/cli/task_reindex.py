@@ -11,12 +11,18 @@ from typing import TYPE_CHECKING, Any, cast
 import anyio
 import mcp.types as types
 
-from mcp_server.cli.task_runtime import TaskContext
-from mcp_server.core.repo_resolver import RepositoryMutationCancelled, run_repository_mutation
+from mcp_server.cli.task_runtime import SafeTaskProtocolError, TaskContext
+from mcp_server.core.repo_resolver import (
+    RepositoryMutationCancelled,
+    RepositoryMutationNeedsRebuild,
+    RepositoryMutationOwnerChanged,
+    run_repository_mutation,
+)
 from mcp_server.dispatcher.dispatcher_enhanced import IndexResult, IndexResultStatus
 from mcp_server.indexing.checkpoint import ReindexCheckpoint
 from mcp_server.indexing.checkpoint import clear as clear_checkpoint
 from mcp_server.indexing.checkpoint import save
+from mcp_server.indexing.lock_registry import lock_registry
 from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
 
 if TYPE_CHECKING:
@@ -182,18 +188,11 @@ async def run_reindex_task(
             "path": str(target_path),
             "mutation_performed": False,
         }
-        result = _call_tool_result(payload, is_error=True)
-        await registry.store_result(task.task_id, result)
-        await registry.update_task(
-            task.task_id,
-            status="failed",
-            status_message="Reindex path is outside the selected repository.",
-        )
-        return result
+        return _call_tool_result(payload, is_error=True)
 
+    file_scope = bool(requested_path and target_path.is_file())
     pending_paths = _candidate_checkpoint_paths(target_path, ctx.workspace_root)
     last_completed_path = ""
-    _save_checkpoint(ctx=ctx, pending_paths=pending_paths, last_completed_path=last_completed_path)
 
     loop = asyncio.get_running_loop()
 
@@ -204,23 +203,24 @@ async def run_reindex_task(
                 return
             await anyio.sleep(0.1)
 
-    def publish_progress(progress: dict[str, Any]) -> None:
-        nonlocal last_completed_path, pending_paths
+    def publish_progress(progress: dict[str, Any], source_root: Path) -> None:
+        nonlocal last_completed_path
 
         progress_path = progress.get("last_progress_path")
         if progress_path:
             progress_file = Path(progress_path)
-            try:
-                last_completed_path = progress_file.relative_to(ctx.workspace_root).as_posix()
-            except ValueError:
-                last_completed_path = progress_file.name
-            if last_completed_path in pending_paths:
-                pending_paths = pending_paths[pending_paths.index(last_completed_path) + 1 :]
-            _save_checkpoint(
-                ctx=ctx,
-                pending_paths=pending_paths,
-                last_completed_path=last_completed_path,
-            )
+            if progress_file.is_relative_to(source_root):
+                relative = progress_file.relative_to(source_root)
+                last_completed_path = relative.as_posix()
+                progress_path = str(workspace_root / relative)
+                progress = {**progress, "last_progress_path": progress_path}
+                if last_completed_path in pending_paths:
+                    pending_paths.remove(last_completed_path)
+                _save_checkpoint(
+                    ctx=ctx,
+                    pending_paths=pending_paths,
+                    last_completed_path=last_completed_path,
+                )
 
         status_message = f"Reindex {progress.get('stage', 'working')}" + (
             f": {progress_path}" if progress_path else ""
@@ -237,7 +237,7 @@ async def run_reindex_task(
     def do_work(current) -> dict[str, Any]:
         if task.is_cancelled:
             return {"cancelled": True, "indexed_files": 0, "mutation_performed": False}
-        if requested_path and target_path.is_file():
+        if file_scope:
             mutation = dispatcher.index_file(current, target_path)
             indexed_files = _file_mutation_count(mutation)
             durable_files = _record_reindexed_files(
@@ -260,7 +260,7 @@ async def run_reindex_task(
             current,
             target_path,
             recursive=True,
-            progress_callback=publish_progress,
+            progress_callback=lambda progress: publish_progress(progress, current.workspace_root),
             cancel_check=lambda: task.is_cancelled,
         )
         if not outcome.get("cancelled") and not task.is_cancelled:
@@ -272,27 +272,78 @@ async def run_reindex_task(
         outcome["mutation_performed"] = not getattr(current, "staging", False)
         return outcome
 
-    staged_effect: dict[str, Any] = {}
-    try:
-        async with anyio.create_task_group() as tg:
-            tg.start_soon(cancel_observer)
-            # Do not abandon a mutating worker when its request scope is cancelled.
+    mutation_returned = False
+
+    def mutate_with_checkpoint() -> tuple[dict[str, Any], dict[str, Any]] | types.CallToolResult:
+        nonlocal mutation_returned
+        with lock_registry.acquire(ctx.repo_id, repo_path=ctx.workspace_root):
+            effect: dict[str, Any] = {}
+
+            def start(current) -> dict[str, Any]:
+                if not task.is_cancelled:
+                    _save_checkpoint(
+                        ctx=ctx, pending_paths=pending_paths,
+                        last_completed_path=last_completed_path,
+                    )
+                return do_work(current)
+
             try:
-                outcome = await anyio.to_thread.run_sync(
-                    run_repository_mutation, repo_resolver, ctx, do_work, abandon_on_cancel=False
-                )
+                outcome = run_repository_mutation(repo_resolver, ctx, start)
             except RepositoryMutationCancelled as exc:
                 outcome = exc.outcome
-                staged_effect = staged_reindex_failure_effect(exc.sync)
-            tg.cancel_scope.cancel()
-    except Exception:
-        if ctx is not None:
-            _save_checkpoint(
-                ctx=ctx,
-                pending_paths=pending_paths,
-                last_completed_path=last_completed_path,
+                effect = staged_reindex_failure_effect(exc.sync)
+            except (RepositoryMutationNeedsRebuild, RepositoryMutationOwnerChanged) as exc:
+                # The ordinary dispatcher owns the public refusal envelopes.
+                from mcp_server.cli.stdio_runner import _to_call_tool_result
+                from mcp_server.cli.tool_handlers import _scoped_rebuild_required, _staged_rebuild_failure
+
+                refusal = (
+                    _staged_rebuild_failure(exc.sync)
+                    if isinstance(exc, RepositoryMutationOwnerChanged)
+                    else _scoped_rebuild_required()
+                )
+                return _to_call_tool_result(refusal)
+            else:
+                mutation_returned = True
+                if not outcome.get("cancelled") or outcome.get("mutation_performed"):
+                    clear_checkpoint(ctx.workspace_root)
+            return outcome, effect
+
+    def mutate() -> (
+        tuple[dict[str, Any], dict[str, Any]] | types.CallToolResult | SafeTaskProtocolError
+    ):
+        try:
+            return mutate_with_checkpoint()
+        except SafeTaskProtocolError as exc:
+            return exc
+        except Exception:
+            # Only exceptions inside the ordinary mutation boundary get tool
+            # results. Runtime and settlement faults retain their own handling.
+            from mcp_server.cli.stdio_runner import _to_call_tool_result
+            from mcp_server.cli.tool_handlers import (
+                _file_reindex_failure,
+                _tool_execution_failure,
             )
-        raise
+
+            response = (
+                _file_reindex_failure(target_path, requested_path)
+                if file_scope and not mutation_returned
+                else _tool_execution_failure("reindex")
+            )
+            return _to_call_tool_result(response)
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(cancel_observer)
+        with anyio.CancelScope(shield=True):
+            result = await anyio.to_thread.run_sync(
+                mutate, abandon_on_cancel=False
+            )
+        tg.cancel_scope.cancel()
+    if isinstance(result, SafeTaskProtocolError):
+        raise result
+    if isinstance(result, types.CallToolResult):
+        return result
+    outcome, staged_effect = result
 
     if outcome.get("cancelled") or task.is_cancelled:
         mutation_performed = bool(
@@ -301,15 +352,16 @@ async def run_reindex_task(
         failed_stage = staged_effect.get("generation_published") is False
         status_message = REINDEX_CANCELLED_UNPUBLISHED
         if mutation_performed and not failed_stage:
-            clear_checkpoint(ctx.workspace_root)
             status_message = REINDEX_CANCELLED_PUBLISHED
         merge_note = status_message
         if staged_effect.get("cause") == "partial_index_failure":
             merge_note = REINDEX_CANCELLED_NEEDS_REBUILD
         payload = {
+            **staged_effect,
             "path": str(target_path),
-            "mode": "file" if requested_path and target_path.is_file() else "merge",
+            "mode": "file" if file_scope else "merge",
             "mutation_performed": mutation_performed,
+            **({"error": outcome.get("error")} if outcome.get("mode") == "file" else {}),
             "indexed_files": outcome.get("indexed_files"),
             "ignored_files": outcome.get("ignored_files"),
             "failed_files": outcome.get("failed_files"),
@@ -335,19 +387,10 @@ async def run_reindex_task(
             "semantic_indexer_present": outcome.get("semantic_indexer_present"),
             "merge_note": merge_note,
             "cancelled": True,
-            **staged_effect,
         }
-        result = _call_tool_result(payload)
-        await registry.store_result(task.task_id, result)
-        await registry.update_task(
-            task.task_id,
-            status="cancelled",
-            status_message=status_message,
-        )
-        return result
+        return _call_tool_result(payload)
 
-    clear_checkpoint(ctx.workspace_root)
-    if requested_path and target_path.is_file():
+    if file_scope:
         if outcome.get("mutation_performed") and not outcome.get("indexed_files"):
             outcome["message"] = "File unchanged; index generation refreshed"
         return _call_tool_result(outcome)

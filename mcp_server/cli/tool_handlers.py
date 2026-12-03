@@ -28,6 +28,7 @@ from mcp_server.cli.task_reindex import (
 )
 from mcp_server.cli.task_write_summaries import (
     REBUILD_IN_PROGRESS,
+    SUMMARY_PASS_LIMIT,
     WRITER_BUSY,
     run_write_summaries_task,
     summary_write_refusal,
@@ -1224,6 +1225,29 @@ def _staged_rebuild_failure(sync_result: IndexSyncResult) -> list[types.TextCont
     )
 
 
+def _file_reindex_failure(target: Path, requested_path: str | None) -> list[types.TextContent]:
+    return _json_text_response(
+        {
+            "error": "Reindex failed",
+            "code": "reindex_failed",
+            "path": str(target),
+            "message": f"Error reindexing {requested_path}",
+            "details": "The index could not be updated for this file.",
+            "mutation_performed": False,
+        }
+    )
+
+
+def _tool_execution_failure(name: str) -> list[types.TextContent]:
+    return _json_text_response(
+        {
+            "error": f"Tool execution failed: {name}",
+            "details": "The server could not complete the tool call.",
+            "tool": name,
+        }
+    )
+
+
 async def handle_reindex(
     *,
     arguments: dict,
@@ -1488,16 +1512,7 @@ async def handle_reindex(
         except RepositoryMutationOwnerChanged as exc:
             return _staged_rebuild_failure(exc.sync)
         except Exception:
-            return _json_text_response(
-                {
-                    "error": "Reindex failed",
-                    "code": "reindex_failed",
-                    "path": str(target_path),
-                    "message": f"Error reindexing {path}",
-                    "details": "The index could not be updated for this file.",
-                    "mutation_performed": False,
-                }
-            )
+            return _file_reindex_failure(target_path, path)
     else:
         if request_experimental is not None and request_experimental.is_task:
             return await request_experimental.run_task(
@@ -1663,6 +1678,10 @@ async def handle_write_summaries(
     # rebuild's snapshot because the fence holds the writer lock (#145).
     write_fence = _write_fence(repo_resolver, ctx)
 
+    def classify_summary_readiness() -> dict[str, Any] | None:
+        current = _classify_ctx(repo_resolver, repository)
+        return current.to_dict() if current is not None else None
+
     if request_experimental is not None and request_experimental.is_task:
         return await request_experimental.run_task(
             lambda task: run_write_summaries_task(
@@ -1675,6 +1694,7 @@ async def handle_write_summaries(
                 model_used=model_used,
                 write_blocked=write_blocked,
                 write_fence=write_fence,
+                classify_readiness=classify_summary_readiness,
             ),
             model_immediate_response=(
                 "Summary task created; use tasks/get and tasks/result to observe bounded progress."
@@ -1694,21 +1714,37 @@ async def handle_write_summaries(
         },
         write_fence=write_fence,
     )
-    summary_result = await writer.process_scope(limit=limit_arg, cancel_check=write_blocked)
-    committed = int(getattr(summary_result, "summaries_committed", 0) or 0)
+    written = committed = attempted = missing = 0
+    fenced = busy = False
+    while written < limit_arg:
+        summary_result = await writer.process_scope(
+            limit=min(SUMMARY_PASS_LIMIT, limit_arg - written),
+            max_batches=1,
+            cancel_check=write_blocked,
+        )
+        written += summary_result.summaries_written
+        committed += int(getattr(summary_result, "summaries_committed", 0) or 0)
+        attempted += summary_result.chunks_attempted
+        missing += len(summary_result.missing_chunk_ids)
+        fenced = bool(getattr(summary_result, "write_fenced", False))
+        busy = bool(getattr(summary_result, "write_busy", False))
+        if fenced or busy or getattr(summary_result, "cancelled", False):
+            break
+        if summary_result.summaries_written == 0 or summary_result.remaining_chunks == 0:
+            break
     partial = dict(
         committed=committed,
         chunks_summarized=committed,
         limit=limit_arg,
         model_used=model_used,
-        summary_chunks_attempted=summary_result.chunks_attempted,
-        summary_missing_chunks=len(summary_result.missing_chunk_ids),
+        summary_chunks_attempted=attempted,
+        summary_missing_chunks=missing,
     )
-    if getattr(summary_result, "write_fenced", False) or write_blocked():
+    if fenced or write_blocked():
         return _rebuild_in_progress_response(
             "write_summaries", _classify_ctx(repo_resolver, repository), **partial
         )
-    if getattr(summary_result, "write_busy", False):
+    if busy:
         return _writer_busy_response(
             "write_summaries", _classify_ctx(repo_resolver, repository), **partial
         )
@@ -1718,13 +1754,13 @@ async def handle_write_summaries(
             type="text",
             text=_ensure_response(
                 {
-                    "chunks_summarized": summary_result.summaries_written,
+                    "chunks_summarized": written,
                     "limit": limit_arg,
                     "model_used": model_used,
                     "persisted": True,
                     "semantic_vectors_written": False,
-                    "summary_chunks_attempted": summary_result.chunks_attempted,
-                    "summary_missing_chunks": len(summary_result.missing_chunk_ids),
+                    "summary_chunks_attempted": attempted,
+                    "summary_missing_chunks": missing,
                 }
             ),
         )

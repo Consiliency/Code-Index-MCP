@@ -24,9 +24,9 @@ import tempfile
 import time
 import tomllib
 import zipfile
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 PHASE = "WIRE"
 JULY = "2026-07-28"
@@ -249,6 +249,8 @@ PYTEST_OPTIONS = (
 
 
 def invocation_selectors(name: str) -> tuple[str, ...]:
+    if name in TASKS_SELECTORS:
+        return TASKS_SELECTORS[name]
     if name in MEASURE_SELECTORS:
         return MEASURE_SELECTORS[name]
     return tuple(
@@ -346,7 +348,9 @@ def verify_checkout(root: Path, revision: str, phase: str = PHASE) -> None:
         require(not path.exists() and not path.is_symlink(), "verifier_import_shadow")
     conftest_dirs = {root}
     tests = root / "tests"
-    invocations = PYTEST_INVOCATIONS if phase == PHASE else MEASURE_SELECTORS
+    invocations = {
+        PHASE: PYTEST_INVOCATIONS, "MEASURE": MEASURE_SELECTORS, "TASKS": TASKS_SELECTORS
+    }[phase]
     for invocation in invocations:
         for selector in invocation_selectors(invocation):
             directory = (root / selector.split("::", 1)[0]).parent
@@ -439,6 +443,7 @@ DIAGNOSTIC_MARKERS = (
     b"WIRE_SDK_CHILD_DIAGNOSTIC_SENTINEL",
     b"WIRE_VALUE_SENTINEL",
     b"WIRE_KEY_SENTINEL",
+    b"TASKS_PRIVATE_WORKER_SENTINEL",
     b"Traceback (most recent call last)",
 )
 
@@ -560,7 +565,7 @@ def preflight(manifest_path: Path, root: Path, phase: str = PHASE) -> dict[str, 
             "caps",
             "scenarios",
             "verifier_python",
-        } | ({"measure"} if phase == "MEASURE" else set()),
+        } | {"MEASURE": {"measure"}, "TASKS": {"tasks"}}.get(phase, set()),
     )
     require(
         manifest["schema"] == "mcp_protocol_run.v1" and manifest["phase"] == phase,
@@ -585,7 +590,8 @@ def preflight(manifest_path: Path, root: Path, phase: str = PHASE) -> dict[str, 
     require(
         manifest["scenarios"] == (
             {kind: list(ids) for kind, ids in SCENARIOS.items()} if phase == PHASE
-            else {"measure_storage": list(MEASURE_CASES)}
+            else {"measure_storage": list(MEASURE_CASES)} if phase == "MEASURE"
+            else {name: list(selectors) for name, selectors in TASKS_SELECTORS.items()}
         ),
         "manifest_scenarios",
     )
@@ -2440,6 +2446,53 @@ TOOLS_SELECTORS = (
     "tests/docs/test_mcpeval_evidence_contract.py",
     "tests/docs/test_mcpeval_prompt_pack.py",
 )
+TASKS_SELECTORS = {
+    "installed-tools-matrix": TOOLS_SELECTORS[:2],
+    "task-races": (
+        "tests/test_mcp_task_registry_settlement.py",
+        "tests/test_mcp_task_result_contract.py",
+        "tests/test_mcp2_stdio_wire.py",
+        "tests/test_mcpauth_stdio_contract.py",
+    ),
+    "legacy-storage": (
+        "tests/test_mcptasks_reindex.py",
+        "tests/test_mcptasks_write_summaries.py",
+        "tests/test_issue_145_serve_during_rebuild.py",
+    ),
+    "pmcp-after-tasks": (
+        "tests/smoke/test_mcp_pmcp_consumer.py::test_pmcp_after_tasks_checkpoint",
+    ),
+    "task-controls": ("tests/test_mcp_protocol_receipts.py",),
+    "task-docs": (
+        "tests/docs/test_mcptasks_protocol_contract.py",
+        "tests/docs/test_mcpeval_surface_matrix.py",
+        "tests/docs/test_mcpeval_evidence_contract.py",
+    ),
+}
+TASKS_UPSTREAM_INPUTS = {
+    "before": TOOLS_ORIGINAL_BEFORE_SHA256,
+    "after_tools": "94016e550fae267ef82bddd1594cbc3fc3585cfd1f4773ba7eb1947579f0424e",
+    "tool_outcomes": "23126e5ebdf06535ec4369a80694f178a873b865b081306f7672234afc7416bf",
+    "retrospective": "ab5210f52b17f540b68c703d0a751398c77f0401f3bc02d275a9dafbf07c655e",
+}
+TASKS_LANDED_TOOLS = "cedd0325c839784b10edde05399e11a408ddf787"
+TASKS_QUALIFIED_TOOLS = "9e19389420522720bf0a1a9c342637da6773e601"
+TASKS_TOOLS_TREE = "76f720080c234efd02aa7f725f741195a6bf90cd"
+TASKS_TOOLS_CASES = "c45e3a0d7ba2c9d6c763b195a983a643458c3f988e8360e4577d1be3a426e9ee"
+
+
+def tools_matrix_invocation() -> bool:
+    """Select the existing TOOLS matrix or the independently bound TASKS replay."""
+    phase = os.getenv("MCP_PROTOCOL_PHASE")
+    return phase == "TOOLS" or (
+        phase == "TASKS"
+        and os.getenv("MCP_PROTOCOL_CHECKPOINT") == "after-tasks"
+        and os.getenv("MCP_PROTOCOL_PYTEST_INVOCATION") == "installed-tools-matrix"
+        and bool(os.getenv("MCP_PROTOCOL_RUN_MANIFEST"))
+        and not os.getenv("MCP_TOOLS_RUN_MANIFEST")
+    )
+
+
 TOOLS_ANNOTATIONS = {
     "symbol_lookup": (True, False, True, False),
     "search_code": (False, False, False, True),
@@ -2950,6 +3003,10 @@ _TOOLS_RPC_FAULTS = {
     "tools.unknown_method.sync.unknown": -32601,
     "tools.tasks_list.task.unexposed": -32601,
 }
+TASKS_FORBIDDEN_ROWS = frozenset(
+    f"tools.{tool}.sync.forbidden_task"
+    for tool in ("symbol_lookup", "search_code", "get_status", "list_plugins", "summarize_sample")
+)
 _TOOLS_RPC_RESULT = "tools.reindex.task.file_admission"
 _TOOLS_DENIAL = "tools.unknown_name.sync.handshake_required"
 _TOOLS_ENVELOPE_FIELDS = {"result_present", "structured_present", "rpc_error_code"}
@@ -2966,6 +3023,8 @@ def verify_mixed_sample_payload(payload: dict, arguments: dict) -> None:
 def verify_tools_case_envelope(case_id: str, case: dict, *, shape_only: bool = False) -> None:
     """Check the envelope before projecting a wire or direct-worker outcome."""
     fault = _TOOLS_RPC_FAULTS.get(case_id)
+    if case_id in TASKS_FORBIDDEN_ROWS and case.get("result_present") is False:
+        fault = -32601
     payload_fields = {field for field in ("payload", "denial_payload", "text") if field in case}
     require(
         (case.get("available_tools") == list(CATALOG)
@@ -3136,7 +3195,9 @@ def verify_tools_writer_refusal_witness(
 def verify_tools_shared_dispatch_witness(observation: dict, era: str) -> None:
     verify_tools_projection(observation)
     require(
-        observation["schema"] == "mcp_protocol_tools_shared_dispatch.v2"
+        observation["schema"] in {
+            "mcp_protocol_tools_shared_dispatch.v2", "mcp_protocol_tools_shared_dispatch.v3",
+        }
         and observation["fixture"] == "sdk_stdio_common_producers"
         and observation["evidence_kind"] == "injected_handler"
         and observation["protocol"] == era and observation["tools"] == list(CATALOG),
@@ -3196,7 +3257,20 @@ def verify_tools_shared_dispatch_witness(observation: dict, era: str) -> None:
         )
         seen.add((session, request_id))
     for (tool, variant), message in text_cases.items():
-        case = cases[f"tools.{tool}.sync.{variant}"]
+        case_id = f"tools.{tool}.sync.{variant}"
+        case = cases[case_id]
+        if variant == "forbidden_task" and observation["schema"].endswith(".v3"):
+            keys(case, {"session", "request_id", "response_id", "frame_sha256", "is_error",
+                        "structured_present", "result_present", "rpc_error_code"})
+            verify_tools_case_envelope(case_id, case)
+            request_id = verify_tools_request(case["request_id"], case["response_id"])
+            require(
+                case["session"] == "source" and ("source", request_id) not in seen
+                and is_digest(case["frame_sha256"]) and case["rpc_error_code"] == -32601,
+                "tasks_forbidden_wire",
+            )
+            seen.add(("source", request_id))
+            continue
         keys(case, {"session", "request_id", "response_id", "frame_sha256", "is_error",
                     "structured_present", "text", "result_present", "rpc_error_code"},
              "tools_shared_dispatch_text_fields")
@@ -3399,7 +3473,10 @@ def verify_tools_cancelled_owner_replacement(
         and observation["evidence_kind"] == "injected_handler"
         and observation["scope"] == scope and scope in ("file", "directory")
         and observation["status"] == "cancelled"
-        and observation["status_message"] == "Reindex cancelled without publishing a generation."
+        and observation["status_message"] in {
+            "Reindex cancelled without publishing a generation.",
+            "Cancellation requested; waiting for a safe stop point.",
+        }
         and observation["replacement_preserved"] is True
         and type(observation["databases_added"]) is int and observation["databases_added"] == 1
         and type(observation["retained_file_rows"]) is int and observation["retained_file_rows"] > 0
@@ -3422,7 +3499,7 @@ def verify_tools_cancelled_owner_replacement(
             case["is_error"] is False and case["text_matches"] is True
             and case["session"] == "source" and is_digest(case["frame_sha256"])
             and payload["mode"] == ("file" if scope == "file" else "merge")
-            and payload["merge_note"] == observation["status_message"]
+            and payload["merge_note"] == "Reindex cancelled without publishing a generation."
             and payload["cancelled"] is True and payload["mutation_performed"] is True
             and payload["cause"] == "repository_owner_changed"
             and payload["generation_published"] is False
@@ -4081,7 +4158,7 @@ def verify_pmcp_task_shape(shape: Any) -> None:
     )
 
 
-def verify_pmcp_correlation(record: dict) -> None:
+def verify_pmcp_correlation(record: dict, *, tasks_phase: bool = False) -> None:
     cases = record["cases"]
     require(record["installed_startup_verified"] is True, "pmcp_backend_startup")
     keys(record["correlation"], set(cases), "pmcp_correlation_cases")
@@ -4089,6 +4166,10 @@ def verify_pmcp_correlation(record: dict) -> None:
     backend_requests = set()
     for case_id, proof in record["correlation"].items():
         fields = {"gateway_request", "disposition", "gateway", "usable_result", "events"}
+        if tasks_phase:
+            fields.update({"client_task_sha256", "client_reindex_failed"})
+        if tasks_phase and case_id == "safe_fault_result":
+            fields.add("gateway_safe_message")
         keys(
             proof, fields | ({"worker_checkpoint_witnessed"} if case_id == "race_cancel" else set()),
             "pmcp_correlation_case",
@@ -4100,6 +4181,10 @@ def verify_pmcp_correlation(record: dict) -> None:
         )
         gateway_requests.add(gateway_id)
         verify_pmcp_task_shape(proof["gateway"])
+        if tasks_phase:
+            task = proof["client_task_sha256"]
+            require((task is None or is_digest(task))
+                    and type(proof["client_reindex_failed"]) is bool, "tasks_pmcp_client_identity")
         require(type(proof["usable_result"]) is bool, "pmcp_gateway_outcome")
         if case_id in {"ordinary", "later"}:
             require(proof["usable_result"] is True, "pmcp_gateway_outcome")
@@ -4126,12 +4211,27 @@ def verify_pmcp_correlation(record: dict) -> None:
         ingress = [event for event in events if event["event"] == "ingress"]
         egress = [event for event in events if event["event"] == "egress"]
         for sent, received, frame in zip(ingress, egress, backend, strict=True):
-            keys(sent, {
-                "event", "request", "method", "tool", "task_mode", "task_origin", "barrier",
-            }, "pmcp_ingress")
-            keys(received, {
-                "event", "request", "task_status",
-            } | PMCP_ENVELOPE_FIELDS | PMCP_TASK_FLAGS, "pmcp_egress")
+            ingress_fields = {"event", "request", "method", "tool", "task_mode", "task_origin", "barrier"}
+            egress_fields = {"event", "request", "task_status"} | PMCP_ENVELOPE_FIELDS | PMCP_TASK_FLAGS
+            if tasks_phase:
+                ingress_fields.add("task_sha256")
+                egress_fields.update({"task_sha256", "related_task_sha256",
+                                      "text_only_result", "result_present", "reindex_failed"})
+            keys(sent, ingress_fields, "pmcp_ingress")
+            if tasks_phase and case_id == "safe_fault_result" and received["rpc_code"] is not None:
+                egress_fields.add("safe_fault_sha256")
+            keys(received, egress_fields, "pmcp_egress")
+            if tasks_phase:
+                require(all(value is None or is_digest(value) for value in (
+                    sent["task_sha256"], received["task_sha256"], received["related_task_sha256"],
+                )) and type(received["text_only_result"]) is bool
+                    and type(received["reindex_failed"]) is bool
+                    and (not received["reindex_failed"] or received["tool_error"] is True)
+                    and received["result_present"] is (received["rpc_code"] is None)
+                    and (received["result_present"] or (
+                        received["task_sha256"] is None and received["related_task_sha256"] is None
+                        and not received["text_only_result"]
+                    )), "tasks_pmcp_backend_identity")
             request = sent["request"]
             require(
                 type(request) is int and request > 0 and request not in backend_requests
@@ -4541,43 +4641,12 @@ def installed_tools_catalog(installation: dict, root: Path) -> dict:
     return catalog
 
 
-def verify_tools_run(manifest_path: Path, root: Path) -> dict:
-    run, before, expected = admit_tools_run(manifest_path, root)
-    suite = load(root / "tools-pytest.json")
-    keys(suite, {
-        "schema", "manifest_sha256", "binding", "exit_status", "collected", "cases", "witness_sha256",
-    }, "tools_suite")
-    require(
-        suite["schema"] == "mcp_protocol_tools_pytest.v2"
-        and suite["manifest_sha256"] == digest(manifest_path)
-        and suite["binding"] == tools_verifier_binding()
-        and type(suite["exit_status"]) is int and suite["exit_status"] == 0,
-        "tools_suite",
-    )
-    keys(suite["cases"], TOOLS_REQUIRED_NODES, "tools_suite_cases")
-    collected = suite["collected"]
-    require(
-        isinstance(collected, list)
-        and all(isinstance(node, str) and node.split("::", 1)[0] in TOOLS_SELECTORS for node in collected)
-        and collected == sorted(set(collected))
-        and {node.split("::", 1)[0] for node in collected} == set(TOOLS_SELECTORS)
-        and TOOLS_REQUIRED_NODES.issubset(collected),
-        "tools_suite_collection",
-    )
-    require(all(
-        phases == {"setup": "passed", "call": "passed", "teardown": "passed"}
-        for phases in suite["cases"].values()
-    ), "tools_suite_outcome")
-    candidate = load(Path(run["candidate_wire_manifest"]))
+def verify_tools_matrix(root: Path, candidate: dict, expected: dict) -> list[dict]:
+    """Verify the common TOOLS matrix independently of the PMCP checkpoint."""
     installation = load(Path(candidate["install_root"]) / "install.json")
     wheel_catalog = installed_tools_catalog(installation, root)
     version = wheel_version(Path(candidate["wheel"]))
     entrypoint_sha256 = digest(Path(installation["entrypoint"]))
-    witnesses = {
-        filename: digest(private(root / filename))
-        for filename in TOOLS_NODE_WITNESSES.values()
-    }
-    require(suite["witness_sha256"] == witnesses, "tools_suite_witnesses")
     installed = {}
     catalogs = {}
     case_index = []
@@ -4710,6 +4779,46 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
         installed[PMCP_PROTOCOL], injected[PMCP_PROTOCOL, "write_summaries", "overwrite"],
         version=version, entrypoint_sha256=entrypoint_sha256,
     )
+    identity_fields = ("case_id", "protocol", "fixture", "evidence_kind")
+    identities = [tuple(row[field] for field in identity_fields) for row in case_index]
+    require(len(set(identities)) == len(case_index), "tools_duplicate_parity_row")
+    return sorted(case_index, key=lambda row: tuple(row[field] for field in identity_fields))
+
+
+def verify_tools_run(manifest_path: Path, root: Path) -> dict:
+    run, before, expected = admit_tools_run(manifest_path, root)
+    suite = load(root / "tools-pytest.json")
+    keys(suite, {
+        "schema", "manifest_sha256", "binding", "exit_status", "collected", "cases", "witness_sha256",
+    }, "tools_suite")
+    require(
+        suite["schema"] == "mcp_protocol_tools_pytest.v2"
+        and suite["manifest_sha256"] == digest(manifest_path)
+        and suite["binding"] == tools_verifier_binding()
+        and type(suite["exit_status"]) is int and suite["exit_status"] == 0,
+        "tools_suite",
+    )
+    keys(suite["cases"], TOOLS_REQUIRED_NODES, "tools_suite_cases")
+    collected = suite["collected"]
+    require(
+        isinstance(collected, list)
+        and all(isinstance(node, str) and node.split("::", 1)[0] in TOOLS_SELECTORS for node in collected)
+        and collected == sorted(set(collected))
+        and {node.split("::", 1)[0] for node in collected} == set(TOOLS_SELECTORS)
+        and TOOLS_REQUIRED_NODES.issubset(collected),
+        "tools_suite_collection",
+    )
+    require(all(
+        phases == {"setup": "passed", "call": "passed", "teardown": "passed"}
+        for phases in suite["cases"].values()
+    ), "tools_suite_outcome")
+    witnesses = {
+        filename: digest(private(root / filename))
+        for filename in TOOLS_NODE_WITNESSES.values()
+    }
+    require(suite["witness_sha256"] == witnesses, "tools_suite_witnesses")
+    candidate = load(Path(run["candidate_wire_manifest"]))
+    case_index = verify_tools_matrix(root, candidate, expected)
     after = verify_pmcp_checkpoint(
         root / "pmcp-after-tools.json", expected, "after-tools", require_ingress=True,
     )
@@ -4718,9 +4827,6 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
         candidate = after["sessions"][session]
         for case in baseline["cases"]:
             require(baseline["cases"][case] == candidate["cases"][case], "tools_checkpoint_drift")
-    identity_fields = ("case_id", "protocol", "fixture", "evidence_kind")
-    identities = [tuple(row[field] for field in identity_fields) for row in case_index]
-    require(len(set(identities)) == len(case_index), "tools_duplicate_parity_row")
     audit_outputs(
         root, frozenset({manifest_path}),
         (root, Path(__file__).resolve().parents[1], Path(run["before_receipt"]).parent),
@@ -4734,7 +4840,7 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
         "pmcp_after_sha256": digest(root / "pmcp-after-tools.json"),
         "pytest_sha256": digest(root / "tools-pytest.json"),
         "witness_sha256": witnesses,
-        "case_index": sorted(case_index, key=lambda row: tuple(row[field] for field in identity_fields)),
+        "case_index": case_index,
     }
 
 
@@ -4801,6 +4907,1459 @@ def verify_tools_full(
     }
 
 
+def tasks_matrix_nodes() -> frozenset[str]:
+    return frozenset(
+        node for node in TOOLS_REQUIRED_NODES
+        if node.split("::", 1)[0] in TASKS_SELECTORS["installed-tools-matrix"]
+    )
+
+
+_TASK_RACE_PREFIX = "tests/test_mcp_task_registry_settlement.py::"
+_TASK_WRITER_PREFIX = "tests/test_mcptasks_reindex.py::test_checkpoint_ownership_across_real_reindex_writers"
+TASKS_OBSERVATIONS = {
+    "task-races": {
+        **{
+            _TASK_RACE_PREFIX + f"test_ttl_crossing_drain_without_parked_readers[{arm}]": {
+                "readers_during_drain": 0, "drained_past_wire_ttl": True,
+                "retrieved_after_settlement": arm == "polling-only", "slot_reused": True,
+            }
+            for arm in ("polling-only", "no-readers")
+        },
+        _TASK_RACE_PREFIX + "test_both_reader_orders_hold_pins_until_copy": {
+            "pins_before_copy": [2, 1], "pins_after_copy": 0,
+            "identical_results": True, "slot_reused": True,
+        },
+    },
+    "legacy-storage": {
+        _TASK_WRITER_PREFIX + "[waiting-writer]": {
+            "checkpoint_unchanged": True, "generation_unchanged": True,
+            "unpublished_marker_absent": True, "fence_reacquired": True,
+            "contender_disposition": "refused",
+        },
+        _TASK_WRITER_PREFIX + "[late-finalizer]": {
+            "checkpoint_unchanged": True, "owner_clear_preceded_next_lock": True,
+            "generation_published": True, "fence_reacquired": True,
+        },
+    },
+}
+
+
+_TASK_SUMMARY_PREFIX = (
+    "tests/test_mcptasks_write_summaries.py::test_real_summary_batch_fence_and_visibility"
+)
+for _summary_case, _commits, _target_owner, _contender, _refusal in (
+    ("commit-during-drain", 3, "request", "busy", None),
+    ("rollback-during-drain", 1, None, "busy", None),
+    ("identical-keys", 1, "competitor", None, None),
+    ("writer-busy", 1, None, "busy", "writer_busy"),
+    ("rebuild-fenced", 1, None, "busy", "rebuild_in_progress"),
+):
+    TASKS_OBSERVATIONS["legacy-storage"][f"{_TASK_SUMMARY_PREFIX}[{_summary_case}]"] = {
+        "request_ids": [2, 3, 4],
+        "related_task": True,
+        "terminal": "cancelled",
+        "is_error": bool(_refusal),
+        "domain_code": _refusal,
+        "committed": _commits,
+        "persisted": None if _refusal else True,
+        "provider_contender": "acquired",
+        "transaction_contender": _contender,
+        "final_contender": "acquired",
+        "before_rows": {"preexisting": "fixture:prior", "earlier": "request:earlier"},
+        "after_rows": {
+            "preexisting": "fixture:prior", "earlier": "request:earlier",
+            **({f"target-{index}": f"{_target_owner}:target-{index}" for index in (1, 2)}
+               if _target_owner else {}),
+        },
+    }
+
+
+TASKS_OBSERVATIONS["legacy-storage"][f"{_TASK_SUMMARY_PREFIX}[zero-work]"] = {
+    "request_ids": [2, 3, 4],
+    "related_task": True,
+    "terminal": "completed",
+    "is_error": False,
+    "domain_code": None,
+    "committed": 0,
+    "persisted": False,
+    "provider_contender": None,
+    "transaction_contender": None,
+    "final_contender": "acquired",
+    "before_rows": {"preexisting": "fixture:prior"},
+    "after_rows": {"preexisting": "fixture:prior"},
+}
+
+
+_TASK_CLEANUP_NODE = (
+    "tests/test_mcptasks_reindex.py::test_checkpoint_cleanup_failure_after_file_publication"
+)
+_TASK_SUMMARY_PAIR_PREFIX = (
+    "tests/test_mcptasks_write_summaries.py::test_ordinary_and_task_summary_failure_match"
+)
+TASKS_OBSERVATIONS["legacy-storage"][_TASK_CLEANUP_NODE] = {
+    "request_ids": [2, 3, 4], "related_task": True, "terminal": "failed", "generic_error": True,
+}
+for _case, _writer_outcome, _code in (
+    ("sqlite-locked", "sqlite_busy", None),
+    ("writer-busy", "writer-busy", "writer_busy"),
+    ("rebuild-fenced", "rebuild-fenced", "rebuild_in_progress"),
+):
+    TASKS_OBSERVATIONS["legacy-storage"][f"{_TASK_SUMMARY_PAIR_PREFIX}[{_case}]"] = {
+        "request_ids": [2, 3, 4, 5], "writer_outcomes": [_writer_outcome] * 2,
+        "same_result": True, "related_task": True, "terminal": "failed",
+        "code": _code, "readiness": "ready" if _code else None,
+        "committed": 0 if _code else None,
+    }
+
+
+_TASK_SUMMARY_COUNTER_NODE = (
+    "tests/test_mcptasks_write_summaries.py::test_ordinary_and_task_attempted_missing_count_matches"
+)
+_TASK_SUMMARY_COUNTER_PAYLOAD = {
+    "chunks_summarized": 0, "limit": 1, "model_used": "fixture-model",
+    "semantic_vectors_written": False, "summary_chunks_attempted": 1,
+    "summary_missing_chunks": 1,
+}
+TASKS_OBSERVATIONS["legacy-storage"][_TASK_SUMMARY_COUNTER_NODE] = {
+    "request_ids": [2, 3, 4, 5],
+    "attempted_work": [["first"], ["first"]],
+    "row_counts": [[2, 0], [2, 0], [2, 0]],
+    "ordinary": {**_TASK_SUMMARY_COUNTER_PAYLOAD, "persisted": True},
+    "retrieved": {**_TASK_SUMMARY_COUNTER_PAYLOAD, "persisted": False},
+    "related_task": True,
+    "terminal": "completed",
+}
+
+
+_TASK_SUMMARY_BUDGET_NODE = (
+    "tests/test_mcptasks_write_summaries.py::test_ordinary_and_task_summary_budget_match"
+)
+_TASK_SUMMARY_BUDGET_CASES = set()
+for _case, _limit, _attempts, _committed in (
+    ("binding", 1, ["first"], ["first"]),
+    ("nonbinding", 2, ["first", "second"], ["first", "second"]),
+    ("mixed", 2, ["first", "second", "second"], ["first"]),
+):
+    for _order in ("ordinary", "task"):
+        _node = f"{_TASK_SUMMARY_BUDGET_NODE}[{_case}-{_order}-first]"
+        _other = "task" if _order == "ordinary" else "ordinary"
+        _pair = {
+            "before": {}, "after": {key: f"fixture:{key}" for key in _committed},
+            "attempts": _attempts,
+            "payload": {
+                "chunks_summarized": len(_committed), "limit": _limit,
+                "model_used": "fixture-model", "persisted": True,
+                "semantic_vectors_written": False,
+                "summary_chunks_attempted": len(_attempts),
+                "summary_missing_chunks": len(_attempts) - len(_committed),
+            },
+        }
+        TASKS_OBSERVATIONS["legacy-storage"][_node] = {
+            "order": [_order, _other], "related_task": True, "terminal": "completed",
+            "routes": {
+                "ordinary": {**_pair, "request_ids": [2]},
+                "task": {**_pair, "request_ids": [2, 3, 4]},
+            },
+        }
+        _TASK_SUMMARY_BUDGET_CASES.add(_node)
+
+
+def tasks_observation_roles(node: str) -> set[str]:
+    if node.startswith((_TASK_WRITER_PREFIX, _TASK_SUMMARY_PREFIX)):
+        return {"writer", "reader", "contender", "retrieval"}
+    if node in {_TASK_CLEANUP_NODE, _TASK_SUMMARY_COUNTER_NODE}:
+        return {"writer", "reader", "retrieval"}
+    if node.startswith(_TASK_SUMMARY_PAIR_PREFIX):
+        return {"writer", "retrieval"}
+    return set()
+
+
+def verify_tasks_observation(node: str, observation: dict) -> None:
+    expected = next((rows[node] for rows in TASKS_OBSERVATIONS.values() if node in rows), None)
+    roles = tasks_observation_roles(node)
+    if roles:
+        ids = observation.get("observation_ids")
+        keys(ids, roles, "tasks_observation_roles")
+        require(
+            all(type(value) is str and re.fullmatch(r"[a-z0-9-]+:[a-z0-9-]+", value)
+                for value in ids.values()) and len(set(ids.values())) == len(roles),
+            "tasks_observation_ids",
+        )
+        observation = {key: value for key, value in observation.items() if key != "observation_ids"}
+    if node == _TASK_CLEANUP_NODE:
+        keys(observation, set(expected) | {"before", "at_cleanup", "after"},
+             "tasks_cleanup_fields")
+        before, after = observation["before"], observation["after"]
+        require(
+            all(type(pair) is list and len(pair) == 2 and is_digest(pair[0], 32)
+                for pair in (before, after))
+            and before[0] != after[0] and before[1] is False and after[1] is True
+            and observation["at_cleanup"] == after,
+            "tasks_cleanup_publication",
+        )
+        observation = {key: observation[key] for key in expected}
+    if node.startswith(_TASK_WRITER_PREFIX):
+        keys(observation, set(expected) | {"checkpoints", "generations"}, "tasks_checkpoint_fields")
+        checkpoints = observation["checkpoints"]
+        generations = observation["generations"]
+        waiting = node.endswith("[waiting-writer]")
+        require(type(checkpoints) is list and len(checkpoints) == 3
+                and checkpoints[0] == checkpoints[1]
+                and type(generations) is list and len(generations) == (2 if waiting else 3),
+                "tasks_checkpoint_order")
+        for checkpoint in checkpoints:
+            keys(checkpoint, {"state_sha256", "temporary_sha256", "last_completed_path",
+                              "remaining_paths"}, "tasks_checkpoint_snapshot")
+            require(checkpoint["temporary_sha256"] is None
+                    and (checkpoint["state_sha256"] is None or is_digest(checkpoint["state_sha256"]))
+                    and (checkpoint["state_sha256"] is None)
+                    == (checkpoint["last_completed_path"] is None),
+                    "tasks_checkpoint_digest")
+        scope = "first" if waiting else "second"
+        paths = {f"{scope}/left/marker.py", f"{scope}/right/marker.py"}
+        path = checkpoints[0]["last_completed_path"]
+        require(is_digest(checkpoints[0]["state_sha256"]) and path in paths
+                and checkpoints[0]["remaining_paths"] == sorted(paths - {path}),
+                "tasks_checkpoint_progress")
+        require(all(value is None or is_digest(value, 32) for value in generations),
+                "tasks_checkpoint_generation")
+        if waiting:
+            require(is_digest(generations[0], 32) and generations[0] == generations[1],
+                    "tasks_checkpoint_generation")
+            require(checkpoints[-1] == checkpoints[0], "tasks_checkpoint_retention")
+        else:
+            require(len(set(generations)) == 3 and all(is_digest(g, 32) for g in generations[1:])
+                    and checkpoints[-1] == {"state_sha256": None, "temporary_sha256": None,
+                                            "last_completed_path": None, "remaining_paths": []},
+                    "tasks_checkpoint_publication")
+        observation = {key: observation[key] for key in expected}
+    require(
+        expected is not None and projection_digest(observation) == projection_digest(expected),
+        "tasks_observation",
+    )
+
+
+def admit_tasks_run(manifest_path: Path, root: Path) -> tuple[dict, dict]:
+    manifest = preflight(manifest_path, root, "TASKS")
+    verify_measure_resources()
+    require(manifest["source_revision"] == manifest["verifier_revision"], "tasks_exact_head")
+    checkout = Path(__file__).resolve().parents[1]
+    for revision in (TASKS_LANDED_TOOLS, TASKS_QUALIFIED_TOOLS):
+        tree = subprocess.check_output(
+            ["git", "rev-parse", f"{revision}^{{tree}}"], cwd=checkout,
+            stderr=subprocess.DEVNULL, text=True, timeout=10,
+        ).strip()
+        require(tree == TASKS_TOOLS_TREE, "tasks_tools_tree")
+    require(subprocess.run(
+        ["git", "merge-base", "--is-ancestor", TASKS_LANDED_TOOLS, manifest["source_revision"]],
+        cwd=checkout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+    ).returncode == 0, "tasks_landed_ancestry")
+    inputs = manifest["tasks"]
+    keys(inputs, set(TASKS_UPSTREAM_INPUTS) | {"gateway_executable", "gateway_wheel"})
+    receipts = {}
+    for key, expected in TASKS_UPSTREAM_INPUTS.items():
+        path = private(Path(inputs[key]))
+        require(not path.is_relative_to(root), "tasks_upstream_is_replay")
+        require(digest(path) == expected, "tasks_upstream_digest")
+        receipts[key] = load(path)
+    outcomes = receipts["tool_outcomes"]
+    require(
+        outcomes["scope"] == "full_suite" and len(outcomes["case_index"]) == 373
+        and outcomes["source_revision"] == TASKS_QUALIFIED_TOOLS
+        and outcomes["pmcp_before_sha256"] == TASKS_UPSTREAM_INPUTS["before"]
+        and outcomes["pmcp_after_sha256"] == TASKS_UPSTREAM_INPUTS["after_tools"]
+        and outcomes["pmcp_retrospective_baseline_sha256"] == TASKS_UPSTREAM_INPUTS["retrospective"]
+        and projection_digest(outcomes["case_index"]) == TASKS_TOOLS_CASES,
+        "tasks_tools_matrix",
+    )
+    after = receipts["after_tools"]
+    gateway_wheel = private(Path(inputs["gateway_wheel"]))
+    gateway = Path(inputs["gateway_executable"])
+    require(
+        gateway.is_absolute() and gateway.resolve() == gateway and os.access(gateway, os.X_OK)
+        and digest(gateway_wheel) == after["gateway_wheel_sha256"]
+        and manifest["wheel_sha256"] != outcomes["wheel_sha256"]
+        and pmcp_configuration_digest() == after["config_sha256"]
+        and pmcp_dependency_digest(gateway, gateway_wheel) == after["gateway_dependencies_sha256"],
+        "tasks_gateway_identity",
+    )
+    require(
+        manifest["fixture_sha256"] == projection_digest({
+            path: digest(checkout / path)
+            for path in (
+                "tests/test_mcp_task_registry_settlement.py", "tests/test_mcp_task_result_contract.py",
+                "tests/test_mcptasks_reindex.py", "tests/test_mcptasks_write_summaries.py",
+                "tests/smoke/test_mcp_pmcp_consumer.py", "tests/fixtures/mcp/2025-11-25.schema.json",
+            )
+        })
+        and manifest["config_sha256"] == digest(checkout / "scripts/check_mcp_protocol_phase.sh"),
+        "tasks_fixture_binding",
+    )
+    return manifest, outcomes
+
+
+# SHA-256 of each sorted node-ID inventory. These are qualification inputs,
+# independent of pytest's collection and phase reports.
+TASKS_COLLECTION_SHA256 = {
+    "task-races": "0432e56708b5992b61f7b80dbe8337d46769f34f36fcc106800ac0ec0274f2c7",
+    "legacy-storage": "6fbde87035494d87d2794d5a07c740a74581859d925ab4235e966118f37b0d2e",
+    "installed-tools-matrix": "bf27b0d229105c81a1700c51cf2f4aba78edc7f7c62e4ddf8493c456545aba93",
+    "pmcp-after-tasks": "d0e623a8ba5a61b6f9421bde5a50850fdd2c6a051603d8f501bfe43c270265fe",
+    "task-controls": "3b53ef3bf086c14195aac1bf5acf6cfd20c51287132756126c324fdbde804b20",
+    "task-docs": "894068e39ae908fcff19c62d8bed22f057bd575f8eebec4d1c5c7478c2e114e6",
+}
+
+
+def verify_tasks_collection(root: Path, manifest_path: Path, manifest: dict, name: str) -> dict:
+    suite = load(root / f"{name}-pytest.json")
+    keys(suite, {
+        "schema", "manifest_sha256", "binding", "invocation", "exit_status",
+        "collected", "cases", "witness_sha256", "observations",
+    }, "tasks_pytest_fields")
+    selectors = TASKS_SELECTORS[name]
+    require(
+        suite["schema"] == "mcp_protocol_tasks_pytest.v1"
+        and suite["manifest_sha256"] == digest(manifest_path)
+        and suite["binding"] == binding(manifest) and suite["invocation"] == name
+        and type(suite["exit_status"]) is int and suite["exit_status"] == 0,
+        "tasks_pytest_binding",
+    )
+    collected = suite["collected"]
+    require(
+        type(collected) is list and bool(collected)
+        and collected == sorted(set(collected))
+        and projection_digest(collected) == TASKS_COLLECTION_SHA256[name]
+        and all(any(node == selector or node.startswith(selector + "::") for selector in selectors)
+                for node in collected)
+        and all(any(node == selector or node.startswith(selector + "::") for node in collected)
+                for selector in selectors),
+        "tasks_pytest_collection",
+    )
+    required = tasks_matrix_nodes() if name == "installed-tools-matrix" else set(collected)
+    keys(suite["cases"], set(required), "tasks_pytest_cases")
+    require(required.issubset(collected) and all(
+        phases == {"setup": "passed", "call": "passed", "teardown": "passed"}
+        for phases in suite["cases"].values()
+    ), "tasks_pytest_outcome")
+    witnesses = {
+        TOOLS_NODE_WITNESSES[node] for node in required if node in TOOLS_NODE_WITNESSES
+    }
+    if name == "pmcp-after-tasks":
+        witnesses.add("pmcp-after-tasks.json")
+    require(suite["witness_sha256"] == {
+        filename: digest(private(root / filename)) for filename in witnesses
+    }, "tasks_pytest_witnesses")
+    keys(suite["observations"], set(TASKS_OBSERVATIONS.get(name, {})), "tasks_observation_coverage")
+    ids = [
+        observation_id
+        for observation in suite["observations"].values()
+        for observation_id in observation.get("observation_ids", {}).values()
+    ]
+    require(len(ids) == len(set(ids)), "tasks_observation_ids")
+    for node, observation in suite["observations"].items():
+        require(node in required, "tasks_observation_collection")
+        verify_tasks_observation(node, observation)
+    return suite
+
+
+_TASKS_LOCAL_WRAPPERS = {
+    "catalog": "catalog_search", "describe": "describe",
+    "unknown_tool": "invoke", "invalid_args": "invoke",
+    "unknown_cancel": "tasks_cancel",
+    **{f"forbidden_{tool}": "invoke" for tool in (
+        "task", "get_status", "handshake", "search_code", "summarize_sample", "symbol_lookup",
+    )},
+}
+_TASKS_BASE_BACKEND = {
+    **{key: PMCP_BACKEND_OUTCOMES[key] for key in ("ordinary", "later", "unknown_get", "unknown_result")},
+    "invalid_cursor": ("tasks/list", None, -32602, None),
+}
+_TASKS_GATED_BACKEND = {
+    **{key: PMCP_BACKEND_OUTCOMES[key] for key in ("wrong_secret", "authorized")},
+    "locked": ("tasks/list", None, -32600, None),
+    "still_locked": ("tasks/list", None, -32600, None),
+    "locked_unknown_get": ("tasks/get", None, -32600, None),
+    "locked_unknown_result": ("tasks/result", None, -32600, None),
+}
+
+
+_TASKS_SAFE_FAULT_SHA256 = projection_digest({
+    "code": -32602,
+    "message": "TASKS fixture settled safe fault",
+    "data": {"retryable": False, "fixture": "injected-reindex-worker"},
+})
+
+
+def verify_tasks_pmcp_client(label: str, session: dict) -> None:
+    keys(session, {
+        "backend_protocol", "gateway_protocol", "cases", "correlation", "direct_task_controls",
+        "direct_unknown_method", "direct_unknown_tool", "installed_startup_verified", "startup",
+    } | ({"paired_file_failure", "safe_fault_fixture"} if label == "gated" else set()), "tasks_pmcp_session")
+    if label == "gated":
+        fixture = session["safe_fault_fixture"]
+        consumer = Path(__file__).resolve().parents[1] / "tests/smoke/test_mcp_pmcp_consumer.py"
+        require(fixture == {
+            "kind": "test_side_injected_installed_worker",
+            "source_sha256": digest(consumer),
+            "error_sha256": _TASKS_SAFE_FAULT_SHA256,
+        }, "tasks_pmcp_safe_fixture")
+        paired = session["paired_file_failure"]
+        keys(paired, {"requests", "error_code", "mutation_performed", "related_task",
+                      "terminal", "paths_match"}, "tasks_pmcp_paired_fields")
+        requests = paired["requests"]
+        require(type(requests) is list and len(requests) == 4
+                and all(type(request) is int and request > 1 for request in requests)
+                and requests == list(range(requests[0], requests[0] + 4))
+                and paired["error_code"] == "reindex_failed"
+                and paired["mutation_performed"] is False and paired["related_task"] is True
+                and paired["terminal"] == "failed" and paired["paths_match"] is True,
+                "tasks_pmcp_paired_file_failure")
+    require(session["gateway_protocol"] == PMCP_PROTOCOL, "tasks_pmcp_protocol")
+    for name, code in (("direct_unknown_method", -32601), ("direct_unknown_tool", -32602)):
+        require(session[name] == {"rpc_code": code, "tool_error": None, "protocol": None},
+                "tasks_pmcp_direct_unknown")
+    wrappers = dict(_TASKS_LOCAL_WRAPPERS)
+    backend = dict(_TASKS_BASE_BACKEND)
+    successes = {"ordinary", "later"}
+    if label == "gated":
+        wrappers["locked_unknown_cancel"] = "tasks_cancel"
+        backend.update(_TASKS_GATED_BACKEND)
+        successes.update(("wrong_secret", "authorized"))
+    for case, (method, _, _, _) in backend.items():
+        wrappers[case] = "invoke" if method == "tools/call" else method.replace("/", "_")
+    if label == "capacity":
+        wrappers.update({f"fill_{index:03}_start": "invoke" for index in range(256)})
+        wrappers.update(capacity="invoke", summary_at_capacity="invoke",
+                        capacity_first_working="tasks_get", capacity_last_working="tasks_get")
+        successes.update(set(wrappers) - set(_TASKS_LOCAL_WRAPPERS) - set(backend))
+    else:
+        lifecycle = {
+            "active_start": "invoke", "active_cancel": "tasks_cancel",
+            "active_before_release": "tasks_get", "active_result": "tasks_result",
+            "active_terminal": "tasks_get", "readmitted_start": "invoke",
+            "readmitted_result": "tasks_result", "readmitted_terminal": "tasks_get",
+            "terminal_cancel": "tasks_cancel",
+        }
+        if label == "gated":
+            lifecycle.update(failed_start="invoke", failed_result="tasks_result",
+                             failed_terminal="tasks_get", race_start="invoke",
+                             race_result="tasks_result", race_terminal="tasks_get")
+            lifecycle.update(safe_fault_start="invoke", safe_fault_settled="tasks_get")
+            wrappers.update(race_cancel="tasks_cancel", safe_fault_result="tasks_result")
+        wrappers.update(lifecycle)
+        successes.update(lifecycle)
+    keys(session["cases"], set(wrappers), "tasks_pmcp_client_inventory")
+    storage = {"readmission_storage"} if label != "capacity" else set()
+    keys(session["correlation"], set(wrappers) | storage, "tasks_pmcp_correlation_inventory")
+    proofs = {case: session["correlation"][case] for case in wrappers}
+    verify_pmcp_correlation({**session, "correlation": proofs}, tasks_phase=True)
+    for case, record in session["cases"].items():
+        keys(record, {"wrapper", "ok", "envelope", "backend"}, "tasks_pmcp_client_fields")
+        require(record["wrapper"] == f"gateway.{wrappers[case]}"
+                and record["ok"] is (case in successes)
+                and record["envelope"] == {"rpc_code": None, "tool_error": False, "protocol": None},
+                "tasks_pmcp_client_outcome")
+        for frame in record["backend"]:
+            keys(frame, PMCP_ENVELOPE_FIELDS | {"method", "tool"}, "tasks_pmcp_backend_fields")
+            verify_pmcp_envelope({key: frame[key] for key in PMCP_ENVELOPE_FIELDS})
+        if case in backend:
+            require([tuple(frame[key] for key in ("method", "tool", "rpc_code", "tool_error"))
+                     for frame in record["backend"]] == [backend[case]], "tasks_pmcp_backend_outcome")
+            proof = proofs[case]
+            require(proof["usable_result"] is (case in successes), "tasks_pmcp_result_presence")
+            if case.startswith("locked") or case == "still_locked":
+                require(proof["events"][-1]["handshake_required"] is True, "tasks_pmcp_denial")
+        if case in _TASKS_LOCAL_WRAPPERS or case in {"locked_unknown_cancel", "terminal_cancel"}:
+            require(not record["backend"] and proofs[case]["usable_result"] is False,
+                    "tasks_pmcp_local_outcome")
+
+
+def verify_tasks_pmcp(root: Path, manifest_path: Path, manifest: dict) -> dict:
+    receipt = load(root / "pmcp-after-tasks.json")
+    keys(receipt, {
+        "schema", "checkpoint", "source_revision", "wheel_sha256", "manifest_sha256",
+        "gateway_wheel_sha256", "gateway_entrypoint_sha256", "gateway_dependencies_sha256",
+        "elapsed_ns", "sessions", "projection_sha256",
+    }, "tasks_pmcp_fields")
+    verify_tools_projection(receipt)
+    require(
+        receipt["schema"] == "mcp_protocol_pmcp_after_tasks.v2"
+        and receipt["checkpoint"] == "after-tasks"
+        and receipt["source_revision"] == manifest["source_revision"]
+        and receipt["wheel_sha256"] == manifest["wheel_sha256"]
+        and receipt["manifest_sha256"] == digest(manifest_path)
+        and receipt["gateway_wheel_sha256"] == digest(Path(manifest["tasks"]["gateway_wheel"]))
+        and receipt["gateway_entrypoint_sha256"] == digest(Path(manifest["tasks"]["gateway_executable"]))
+        and receipt["gateway_dependencies_sha256"] == TOOLS_ORIGINAL_GATEWAY_DEPENDENCIES_SHA256
+        and type(receipt["elapsed_ns"]) is int and 0 < receipt["elapsed_ns"] <= 30 * 60 * 10**9,
+        "tasks_pmcp_binding",
+    )
+    sessions = receipt["sessions"]
+    keys(sessions, {"open", "gated", "capacity"}, "tasks_pmcp_sessions")
+
+    def forwarded(cases: dict, label: str, method: str, *, origin: int | None = None) -> dict:
+        case = cases[label]
+        events = case["events"]
+        require(case["disposition"] == "forwarded" and (
+            len(events) == 2 or (method == "tasks/result" and len(events) == 4)
+        ),
+                "tasks_pmcp_forwarding")
+        ingress, egress = events[:2]
+        require(
+            ingress["event"] == "ingress" and ingress["method"] == method
+            and egress["event"] == "egress"
+            and ingress["request"] == egress["request"]
+            and (origin is None or ingress["task_origin"] == origin),
+            "tasks_pmcp_correlation",
+        )
+        if len(events) == 4:
+            followup, reply = events[2:]
+            require(
+                followup["event"] == "ingress" and followup["method"] == "tasks/get"
+                and followup["task_origin"] == origin and reply["event"] == "egress"
+                and reply["request"] == followup["request"] > egress["request"],
+                "tasks_pmcp_result_followup",
+            )
+        return egress
+
+    for label, session in sessions.items():
+        verify_tasks_pmcp_client(label, session)
+        require(session["installed_startup_verified"] is True and session["backend_protocol"] == PMCP_PROTOCOL,
+                "tasks_pmcp_installed")
+        startup = session["startup"]
+        keys(startup, {"event", "workers", "memory_bytes", "python", "mcp", "mcp_types"})
+        require(
+            startup["event"] == "installed_startup_verified"
+            and all(type(startup[field]) is int and startup[field] == value for field, value in CAPS.items())
+            and startup["mcp"] == startup["mcp_types"] == "2.3.0"
+            and len(startup["python"]) == 3 and startup["python"] >= [3, 14, 0],
+            "tasks_pmcp_child_caps",
+        )
+        cases = session["correlation"]
+        direct_expected = {f"invalid_{method}": -32602 for method in ("get", "result", "cancel", "list")}
+        direct_expected.update({
+            f"forbidden_{tool}": -32601
+            for tool in ("symbol_lookup", "search_code", "get_status", "list_plugins", "summarize_sample")
+        })
+        if label == "gated":
+            direct_expected["forbidden_handshake"] = -32601
+            direct_expected["completion_first_cancel"] = -32602
+            direct_expected.update({f"july_{method}": -32601 for method in ("get", "result", "list", "cancel")})
+            direct_expected.update({
+                f"locked_{method}": -32600 for method in ("get", "result", "cancel", "list")
+            })
+        require(session["direct_task_controls"] == {
+            case: {"rpc_code": code, "tool_error": None, "protocol": None}
+            for case, code in direct_expected.items()
+        }, "tasks_pmcp_direct_controls")
+        require(forwarded(cases, "ordinary", "tools/call")["tool_error"] is False,
+                "tasks_pmcp_control")
+        if label == "gated":
+            auth_cases = ("locked", "wrong_secret", "still_locked",
+                          "locked_unknown_get", "locked_unknown_result", "authorized")
+            gateway_order = [cases[case]["gateway_request"] for case in auth_cases]
+            backend_order = [cases[case]["events"][0]["request"] for case in auth_cases]
+            require(gateway_order == sorted(gateway_order)
+                    and backend_order == sorted(backend_order), "tasks_pmcp_auth_order")
+        admission_ids: dict[int, str] = {}
+
+        def admission(case: str) -> int:
+            reply = forwarded(cases, case, "tools/call")
+            proof = cases[case]
+            request = proof["events"][0]
+            task = reply["task_sha256"]
+            require(is_digest(task) and task == proof["client_task_sha256"]
+                    and task not in admission_ids.values()
+                    and request["tool"] == "reindex" and request["task_mode"] is True
+                    and request["task_origin"] is None
+                    and reply["rpc_code"] is None and reply["tool_error"] is None
+                    and reply["task_status"] == proof["gateway"]["task_status"] == "working"
+                    and proof["usable_result"] is False, "tasks_pmcp_admission")
+            admission_ids[reply["request"]] = task
+            return reply["request"]
+
+        def result(case: str, origin: int, status: str, *, error: bool = False) -> int:
+            reply = forwarded(cases, case, "tasks/result", origin=origin)
+            proof = cases[case]
+            task = admission_ids[origin]
+            require(reply["rpc_code"] is None and reply["tool_error"] is error
+                    and reply["reindex_failed"] is proof["client_reindex_failed"] is error
+                    and proof["usable_result"] is True
+                    and proof["gateway"]["task_status"] == status
+                    and len(proof["events"]) == 4
+                    and proof["events"][0]["task_sha256"] == reply["related_task_sha256"] == task
+                    and proof["events"][2]["task_sha256"] == proof["events"][-1]["task_sha256"]
+                    == proof["client_task_sha256"] == task
+                    and proof["events"][-1]["task_status"] == status
+                    and proof["events"][-1]["rpc_code"] is None, "tasks_pmcp_result")
+            return reply["request"]
+
+        def status(case: str, origin: int, expected: str, method: str = "tasks/get") -> int:
+            reply = forwarded(cases, case, method, origin=origin)
+            proof = cases[case]
+            require(reply["rpc_code"] is None and reply["tool_error"] is None
+                    and reply["task_status"] == proof["gateway"]["task_status"] == expected
+                    and proof["events"][0]["task_sha256"] == reply["task_sha256"]
+                    == proof["client_task_sha256"] == admission_ids[origin],
+                    "tasks_pmcp_status")
+            return reply["request"]
+
+        if label == "capacity":
+            origins = [admission(f"fill_{index:03}_start") for index in range(256)]
+            refused = forwarded(cases, "capacity", "tools/call")
+            summary = forwarded(cases, "summary_at_capacity", "tools/call")
+            require(all(
+                cases[case]["events"][0]["tool"] == tool
+                and cases[case]["events"][0]["task_mode"] is True
+                for case, tool in (("capacity", "reindex"), ("summary_at_capacity", "write_summaries"))
+            ), "tasks_pmcp_refusal_mode")
+            require(origins == sorted(set(origins)) and origins[-1] < refused["request"]
+                    < status("capacity_first_working", origins[0], "working")
+                    < status("capacity_last_working", origins[-1], "working") < summary["request"]
+                    and refused["rpc_code"] is None and refused["capacity"] is True
+                    and refused["retry"] is True and refused["tool_error"] is True
+                    and refused["task_status"] is refused["task_sha256"] is None
+                    and refused["text_only_result"] is True
+                    and cases["capacity"]["client_task_sha256"] is None
+                    and cases["capacity"]["gateway"]["capacity"] is True
+                    and cases["capacity"]["gateway"]["retry"] is True
+                    and cases["capacity"]["usable_result"] is True
+                    and summary["rpc_code"] is None and summary["tool_error"] is True
+                    and summary["summary_unavailable"] is True and summary["capacity"] is False
+                    and summary["task_status"] is summary["task_sha256"] is None
+                    and cases["summary_at_capacity"]["client_task_sha256"] is None
+                    and cases["summary_at_capacity"]["gateway"]["summary_unavailable"] is True,
+                    "tasks_pmcp_capacity")
+            continue
+        active = admission("active_start")
+        cancel = status("active_cancel", active, "cancelled", "tasks/cancel")
+        before = status("active_before_release", active, "cancelled")
+        drained = result("active_result", active, "cancelled")
+        active_terminal = status("active_terminal", active, "cancelled")
+        next_task = admission("readmitted_start")
+        second = result("readmitted_result", next_task, "completed")
+        last = status("readmitted_terminal", next_task, "completed")
+        require(active < cancel < before < drained < active_terminal < next_task < second < last,
+                "tasks_pmcp_readmission")
+        terminal_cancel = cases["terminal_cancel"]
+        require(terminal_cancel["disposition"] == "local"
+                and terminal_cancel["client_task_sha256"] == admission_ids[next_task]
+                and terminal_cancel["gateway"]["task_status"] == "completed",
+                "tasks_pmcp_terminal_cancel_identity")
+        if label == "gated":
+            failed = admission("failed_start")
+            fault = result("failed_result", failed, "failed", error=True)
+            terminal = status("failed_terminal", failed, "failed")
+            safe_origin = admission("safe_fault_start")
+            settled = status("safe_fault_settled", safe_origin, "failed")
+            safe_reply = forwarded(cases, "safe_fault_result", "tasks/result", origin=safe_origin)
+            safe_proof = cases["safe_fault_result"]
+            require(
+                terminal < safe_origin < settled < safe_reply["request"]
+                and safe_proof["events"][0]["task_sha256"] == admission_ids[safe_origin]
+                and len(safe_proof["events"]) == 2
+                and safe_reply["rpc_code"] == -32602 and safe_reply["result_present"] is False
+                and safe_reply["safe_fault_sha256"] == _TASKS_SAFE_FAULT_SHA256
+                and safe_proof["gateway_safe_message"] is True and safe_proof["usable_result"] is False,
+                "tasks_pmcp_settled_safe_fault",
+            )
+            raced = admission("race_start")
+            race_request, race_completion, denied = cases["race_cancel"]["events"]
+            recovered = result("race_result", raced, "completed")
+            final = status("race_terminal", raced, "completed")
+            require(last < failed < fault < terminal < safe_reply["request"] < raced < denied["request"] < recovered < final
+                    and race_request["task_origin"] == race_completion["task_origin"] == raced
+                    and race_request["task_sha256"] == admission_ids[raced]
+                    and denied["rpc_code"] == -32602 and denied["terminal_cancel_refused"] is True
+                    and cases["race_cancel"]["usable_result"] is False, "tasks_pmcp_race")
+        require(cases["readmission_storage"] == dict.fromkeys({
+            "writer_held_after_cancel", "fence_reacquired", "ready_before_readmission",
+            "generation_changed", "distinct_scoped_result",
+        }, True), "tasks_pmcp_storage")
+    return receipt
+
+
+def tasks_observation_receipt(manifest_path: Path, report: dict, suite_path: Path) -> dict:
+    """Project validated input observations with their exact run and suite identity."""
+    return {
+        "schema": "mcp_protocol_tasks_observations.v2",
+        "binding": report["binding"],
+        "manifest_sha256": digest(manifest_path),
+        "suite_sha256": digest(suite_path),
+        "observations": report["observations"],
+    }
+
+
+# The selectors are fixture variants. Several variants can witness the same
+# WIRE outcome without needing to extend the frozen outcome vocabulary.
+_TASK_WIRE = "tests/test_mcp2_stdio_wire.py::"
+_TASK_RESULTS = "tests/test_mcp_task_result_contract.py::"
+_TASK_SUMMARY = "write_summaries"
+_TASKS_OBSERVATION_CROSSWALK = {
+    _TASK_RACE_PREFIX + "test_ttl_crossing_drain_without_parked_readers[no-readers]":
+        ("registry", "task", "draining", ("registry_clock",)),
+    _TASK_RACE_PREFIX + "test_ttl_crossing_drain_without_parked_readers[polling-only]":
+        ("tasks/get", "task", "poll_after_settlement", ("registry_clock",)),
+    _TASK_RACE_PREFIX + "test_both_reader_orders_hold_pins_until_copy":
+        ("tasks/result", "task", "waiter_retrieval", ("registry_clock",)),
+    _TASK_WRITER_PREFIX + "[waiting-writer]": ("reindex", "task", "checkpoint_owner", ()),
+    _TASK_WRITER_PREFIX + "[late-finalizer]": ("reindex", "task", "checkpoint_owner", ()),
+    _TASK_CLEANUP_NODE: ("reindex", "task_result", "worker_error", ("Path.unlink",)),
+    _TASK_SUMMARY_COUNTER_NODE:
+        (_TASK_SUMMARY, "task_result", "zero_work", ("ComprehensiveChunkWriter.summarize_file_chunks",)),
+    **{
+        f"{_TASK_SUMMARY_PREFIX}[{variant}]": (
+            _TASK_SUMMARY, "task_result", outcome,
+            ("stdio_runner.tool_handlers.handle_write_summaries", "FileBatchSummarizer._call_batch_api",
+             "FileBatchSummarizer._persist_summary"),
+        )
+        for variant, outcome in {
+            "commit-during-drain": "cancelled",
+            "rollback-during-drain": "cancelled",
+            "identical-keys": "cancelled",
+            "writer-busy": "writer_busy",
+            "rebuild-fenced": "rebuild_in_progress",
+            "zero-work": "zero_work",
+        }.items()
+    },
+    **{
+        f"{_TASK_SUMMARY_PAIR_PREFIX}[{variant}]": (_TASK_SUMMARY, "task_result", outcome, (seam,))
+        for variant, outcome, seam in (
+            ("sqlite-locked", "worker_error", "ComprehensiveChunkWriter.can_summarize"),
+            ("writer-busy", "writer_busy", "ComprehensiveChunkWriter.process_scope"),
+            ("rebuild-fenced", "rebuild_in_progress", "ComprehensiveChunkWriter.process_scope"),
+        )
+    },
+}
+
+_TASKS_PMCP_CROSSWALK = {
+    "open": {
+        "active_cancel": ("tasks/cancel", "task", "cancel_accepted"),
+        "active_result": ("reindex", "task_result", "cancelled"),
+        "readmitted_result": ("reindex", "task", "readmitted"),
+    },
+    "gated": {
+        "locked": ("tasks/list", "task", "handshake_required"),
+        "still_locked": ("tasks/list", "task", "handshake_required"),
+        "locked_unknown_get": ("tasks/get", "task", "handshake_required"),
+        "locked_unknown_result": ("tasks/result", "task", "handshake_required"),
+        "active_result": ("reindex", "task_result", "cancelled"),
+        "readmitted_result": ("reindex", "task", "readmitted"),
+        "terminal_cancel": ("tasks/cancel", "task", "cancel_late"),
+        "failed_result": ("reindex", "task_result", "worker_error"),
+        "safe_fault_settled": ("tasks/get", "task", "poll_after_settlement"),
+        "safe_fault_result": ("tasks/result", "task", "safe_error"),
+        "invalid_cursor": ("tasks/list", "task", "invalid_cursor"),
+        "unknown_get": ("tasks/get", "task", "invalid_id"),
+        "unknown_result": ("tasks/result", "task", "invalid_id"),
+        "unknown_cancel": ("tasks/cancel", "task", "invalid_id"),
+        **{
+            f"forbidden_{tool}": (tool, "task", "forbidden_mode")
+            for tool in ("get_status", "handshake", "search_code", "summarize_sample", "symbol_lookup")
+        },
+    },
+    "capacity": {
+        "capacity": ("reindex", "task", "capacity"),
+    },
+}
+
+_TASKS_RAW_CROSSWALK = {
+    _TASK_WIRE + "test_task_lifecycle_matches_the_v1_sdk_runtime": (
+        ("tasks/list", "task", "success", "2025-11-25", "stdio_runner.call_tool"),
+        ("tasks/cancel", "task", "cancel_repeat", "2025-11-25", "stdio_runner.call_tool"),
+    ),
+    _TASK_WIRE + "test_concurrent_task_results_for_one_task_are_all_answered": (
+        ("tasks/result", "task", "waiter_retrieval", "2025-11-25", "stdio_runner.call_tool"),
+    ),
+    **{
+        _TASK_WIRE + f"test_reindex_mutation_failure_matches_ordinary_wire_result[{variant}]": (
+            ("reindex", "task_result", "worker_error", "2025-11-25", component),
+        )
+        for variant, component in (
+            ("busy", "lock_registry.acquire"),
+            ("file", "dispatcher.index_file"),
+            ("directory", "dispatcher.index_directory"),
+        )
+    },
+    _TASK_RESULTS + "test_task_rpc_gate_precedes_registry_and_forbidden_mode_precedes_setup": (
+        ("tasks/cancel", "task", "handshake_required", "2025-11-25", "MCPTaskRegistry.request_cancellation"),
+        ("tasks/cancel", "task", "invalid_id", "2025-11-25", "MCPTaskRegistry.request_cancellation"),
+        ("list_plugins", "task", "forbidden_mode", "2025-11-25", "HandshakeGate.verify"),
+    ),
+}
+
+
+def tasks_case_index(manifest: dict, reports: dict, pmcp: dict, root: Path, frozen: list) -> list[dict]:
+    """Join each scenario to its admitted outcome and verified witnesses."""
+    rows = []
+
+    def add(outcome_key: tuple, fixture: str, protocol: str | None, kind: str,
+            receipt: str, witnesses: dict, components: tuple = (),
+            observation: dict | None = None, committed: int | None = None) -> None:
+        operation, mode, outcome = outcome_key
+        contract = outcome_contract("TASKS", operation, mode, outcome)
+        require(kind in EVIDENCE_KINDS, "tasks_index_kind")
+        parity = []
+        if mode == "task_result" and fixture != _TASK_SUMMARY_COUNTER_NODE:
+            if outcome_contract("TOOLS", operation, "sync", outcome)["criterion"]:
+                target = outcome_id("TOOLS", operation, "sync", outcome)
+                targets = {target}
+                if operation == "write_summaries":
+                    lock_case = {"writer_busy": "busy_lock", "rebuild_in_progress": "rebuild_lock"}
+                    if outcome in lock_case:
+                        require(committed in {0, 1}, "tasks_index_parity")
+                        targets = {f"tools.write_summaries.sync.{lock_case[outcome]}_{committed}"}
+                parity = [
+                    {field: row[field] for field in ("case_id", "fixture", "protocol")}
+                    for row in frozen if row["case_id"] in targets
+                ]
+        if mode == "task_result" and not parity:
+            if operation == "write_summaries" and fixture.startswith(_TASK_SUMMARY_PREFIX):
+                observation = {"scope": "task_storage", "ordinary_witness": None}
+            if observation is None:
+                observation = {"scope": "retrieval", "ordinary_witness": None}
+            observation["frozen_parity"] = (
+                "paired_ordinary_only" if observation.get("ordinary_witness") else "no_matching_frozen_case"
+            )
+        rows.append({
+            "case_id": outcome_id("TASKS", operation, mode, outcome) if contract["criterion"] else None,
+            "criterion": contract["criterion"] or observation["criterion"],
+            "source_revision": manifest["source_revision"],
+            "fixture_variant": fixture,
+            "protocol": protocol,
+            "evidence_kind": kind,
+            "injected_components": list(components),
+            "receipt": receipt,
+            "receipt_sha256": digest(root / receipt),
+            "witness_ids": witnesses,
+            "tools_parity": parity,
+            "observation": observation,
+        })
+
+    for name in TASKS_OBSERVATIONS:
+        for node, observed in sorted(reports[name]["observations"].items()):
+            if node in _TASK_SUMMARY_BUDGET_CASES:
+                payload = observed["routes"]["task"]["payload"]
+                outcome = "partial_commit" if payload["summary_missing_chunks"] else "success"
+                add(("write_summaries", "task_result", outcome),
+                    node, "2025-11-25", "independent_storage", f"{name}.json",
+                    {role: f"{node}:{role}" for role in ("ordinary", "retrieval", "reader", "writer")},
+                    ("FileBatchSummarizer._call_batch_api",
+                     "FileBatchSummarizer._recover_with_profile_or_topological",
+                     "Settings.get_profile_summarization_config"),
+                    {"scope": "paired_routes", "ordinary_witness": node})
+                continue
+            operation, mode, outcome, components = _TASKS_OBSERVATION_CROSSWALK[node]
+            protocol = None if name == "task-races" else "2025-11-25"
+            observation = None
+            if node.endswith("[no-readers]"):
+                observation = {"scope": "registry", "outcome": "draining", "criterion": "EC-TASKS-2"}
+            if outcome == "checkpoint_owner":
+                protocol = None
+                components = ("run_reindex_task",)
+            if node == _TASK_SUMMARY_COUNTER_NODE or node.startswith(_TASK_SUMMARY_PAIR_PREFIX):
+                observation = {"scope": "paired_routes", "ordinary_witness": node}
+            add((operation, mode, outcome), node, protocol,
+                "injected_handler" if components and outcome != "checkpoint_owner" else "independent_storage",
+                f"{name}.json", observed.get("observation_ids", {"schedule": node}),
+                components, observation, committed=observed.get("committed"))
+
+    def pmcp_witnesses(session: str, case: str) -> dict:
+        proof = pmcp["sessions"][session]["correlation"][case]
+        witnesses = {"gateway": f"{session}/gateway/{proof['gateway_request']}"}
+        for ordinal, event in enumerate(event for event in proof["events"] if event["event"] == "ingress"):
+            witnesses[f"backend_{ordinal}"] = f"{session}/backend/{event['request']}"
+        return witnesses
+
+    local_controls = {
+        "terminal_cancel": ("tasks/cancel", "completion_first_cancel"),
+        "unknown_cancel": ("tasks/cancel", "invalid_cancel"),
+        "locked_unknown_cancel": ("tasks/cancel", "locked_cancel"),
+        **{f"forbidden_{tool}": ("tools/call", f"forbidden_{tool}")
+           for tool in ("get_status", "handshake", "search_code", "summarize_sample", "symbol_lookup")},
+    }
+    for session, cases in _TASKS_PMCP_CROSSWALK.items():
+        for case, outcome_key in cases.items():
+            components = ("reindex_worker",) if case.startswith("safe_fault_") else ()
+            witnesses = pmcp_witnesses(session, case)
+            if case == "readmitted_result":
+                witnesses.update({
+                    f"admission_{role}": value
+                    for role, value in pmcp_witnesses(session, "readmitted_start").items()
+                })
+            proof = pmcp["sessions"][session]["correlation"][case]
+            if proof["disposition"] == "local":
+                method, control = local_controls[case]
+                selector = f"{session}/direct_task_controls/{control}"
+                require(control in pmcp["sessions"][session]["direct_task_controls"], "tasks_index_scope")
+                witnesses["linked_direct_control"] = selector
+                add(("pmcp", "task", "local"), f"{session}/{case}", None, "pmcp_consumer",
+                    "pmcp-after-tasks.json", witnesses, observation={
+                        "scope": "pmcp_local", "method": method, "disposition": "local",
+                        "criterion": outcome_contract("TASKS", *outcome_key)["criterion"],
+                        **({"tool": case.removeprefix("forbidden_")} if method == "tools/call" else {}),
+                    })
+                continue
+            add(outcome_key, f"{session}/{case}", "2025-11-25", "pmcp_consumer",
+                "pmcp-after-tasks.json", witnesses, components)
+            if case == "readmitted_result":
+                add(("reindex", "task_result", "success"), f"{session}/{case}", "2025-11-25",
+                    "pmcp_consumer", "pmcp-after-tasks.json", witnesses)
+
+    for case, denied_case in {"wrong_secret": "still_locked", "authorized": "locked"}.items():
+        proof = pmcp["sessions"]["gated"]["correlation"][case]
+        ingress, egress = proof["events"]
+        require(ingress["tool"] == "handshake", "tasks_index_scope")
+        add(("handshake", "sync", "success"), f"gated/{case}", "2025-11-25", "pmcp_consumer",
+            "pmcp-after-tasks.json", {
+                **pmcp_witnesses("gated", case),
+                "linked_gate_witness": pmcp_witnesses("gated", denied_case)["backend_0"],
+            }, observation={
+                "scope": "backend", "method": ingress["method"], "tool": ingress["tool"],
+                "disposition": proof["disposition"], "is_error": egress["tool_error"],
+                "criterion": "EC-TASKS-5",
+            })
+    add(("pmcp", "task", "local"), "gated/locked_unknown_cancel", None, "pmcp_consumer",
+        "pmcp-after-tasks.json", {
+            **pmcp_witnesses("gated", "locked_unknown_cancel"),
+            "linked_direct_control": "gated/direct_task_controls/locked_cancel",
+            "linked_gate_witness": pmcp_witnesses("gated", "locked")["backend_0"],
+        }, observation={
+            "scope": "pmcp_local", "method": "tasks/cancel", "disposition": "local",
+            "criterion": "EC-TASKS-5",
+        })
+    gated = pmcp["sessions"]["gated"]["correlation"]
+    late = any(event.get("terminal_cancel_refused") for event in gated["race_cancel"]["events"])
+    add(("tasks/cancel", "task", "cancel_late" if late else "cancel_accepted"),
+        "gated/race_cancel", "2025-11-25", "pmcp_consumer", "pmcp-after-tasks.json",
+        pmcp_witnesses("gated", "race_cancel"))
+    settled = gated["race_result"]["gateway"]["task_status"]
+    require(settled in {"completed", "cancelled"}, "tasks_index_race")
+    add(("reindex", "task_result", "success" if settled == "completed" else "cancelled"),
+        "gated/race_result", "2025-11-25", "pmcp_consumer", "pmcp-after-tasks.json",
+        pmcp_witnesses("gated", "race_result"))
+    ingress, egress = pmcp["sessions"]["capacity"]["correlation"]["summary_at_capacity"]["events"]
+    require(ingress["method"] == "tools/call" and ingress["task_mode"] is True
+            and egress["summary_unavailable"] is True and egress["tool_error"] is True
+            and egress["task_sha256"] is None and egress["related_task_sha256"] is None
+            and egress["task_status"] is None, "tasks_index_admission")
+    add(("write_summaries", "task", "backend_unavailable"), "capacity/summary_at_capacity",
+        "2025-11-25", "pmcp_consumer", "pmcp-after-tasks.json",
+        pmcp_witnesses("capacity", "summary_at_capacity"), observation={
+            "scope": "admission", "method": ingress["method"], "tool": ingress["tool"],
+            "mode": "task", "outcome": "backend_unavailable", "envelope": "tool_result",
+            "is_error": True, "task_identity": None, "criterion": "EC-TASKS-4",
+        })
+
+    for session, record in pmcp["sessions"].items():
+        for case in record["direct_task_controls"]:
+            category, _, operation = case.partition("_")
+            if category == "forbidden":
+                outcome_key = (operation, "task", "forbidden_mode")
+            elif case == "completion_first_cancel":
+                outcome_key = ("tasks/cancel", "task", "cancel_late")
+            else:
+                outcome = {
+                    "invalid": "invalid_cursor" if operation == "list" else "invalid_id",
+                    "july": "unknown_method",
+                    "locked": "handshake_required",
+                }[category]
+                outcome_key = (f"tasks/{operation}", "task", outcome)
+            selector = f"{session}/direct_task_controls/{case}"
+            add(outcome_key, selector, "2026-07-28" if category == "july" else "2025-11-25",
+                "packaged_stdio", "pmcp-after-tasks.json", {"direct_backend": selector})
+
+    raw_cases = reports["task-races"]["cases"]
+    for node, outcomes in _TASKS_RAW_CROSSWALK.items():
+        require(node in raw_cases, "tasks_index_raw_witness")
+        for operation, mode, outcome, protocol, component in outcomes:
+            add((operation, mode, outcome), node, protocol, "injected_handler",
+                "task-races-pytest.json", {"wire": node}, (component,))
+    for node in sorted(raw_cases):
+        if "::test_safe_error_retrieval_preserves_ordinary_wire_data[" in node:
+            add(("tasks/result", "task", "safe_error"), node, "2025-11-25",
+                "injected_handler", "task-races-pytest.json", {"wire": node},
+                ("ErrorData", "reindex_worker"))
+    expiry = _TASK_RACE_PREFIX + "test_advertised_deadline_and_settlement_expiry[expiry]"
+    require(expiry in raw_cases, "tasks_index_raw_witness")
+    add(("registry", "task", "expired"), expiry, None, "injected_handler",
+        "task-races-pytest.json", {"schedule": expiry}, ("registry_clock",),
+        {"scope": "registry", "outcome": "expired", "criterion": "EC-TASKS-2"})
+    return sorted(rows, key=lambda row: (row["case_id"] or "", row["fixture_variant"]))
+
+
+@dataclass(frozen=True)
+class TaskIndexRequirement:
+    criterion: str
+    case_id: str | None
+    scope: str
+    outcome: str | None = None
+    reason: str | None = None
+
+
+# EC-TASKS-2/3/4 and the WIRE result inventory, independent of the producer.
+# A registry observation and an applicability gap never stand in for an RPC.
+TASK_INDEX_REQUIREMENTS = (
+    TaskIndexRequirement("EC-TASKS-2", "TASKS.tasks/list.task.success", "wire"),
+    TaskIndexRequirement("EC-TASKS-2", None, "registry", "draining"),
+    TaskIndexRequirement("EC-TASKS-2", None, "registry", "expired"),
+    TaskIndexRequirement("EC-TASKS-3", "TASKS.reindex.task_result.success", "wire"),
+    TaskIndexRequirement("EC-TASKS-3", "TASKS.write_summaries.task_result.success", "wire"),
+    TaskIndexRequirement("EC-TASKS-3", "TASKS.write_summaries.task_result.partial_commit", "wire"),
+    TaskIndexRequirement("EC-TASKS-4", None, "admission", "backend_unavailable"),
+    TaskIndexRequirement("EC-TASKS-3", "TASKS.reindex.task_result.zero_work", "gap",
+                         reason="The qualified reindex retrievals do not observe a zero-work reply."),
+    TaskIndexRequirement("EC-TASKS-3", "TASKS.reindex.task_result.writer_busy", "gap",
+                         reason="The pinned competing-writer fixture reports a generic reindex failure."),
+    TaskIndexRequirement("EC-TASKS-3", "TASKS.reindex.task_result.rebuild_in_progress", "gap",
+                         reason="The pinned checkpoint owner fixtures exercise waiting and cancellation, "
+                                "with no retrieved rebuild-in-progress reply."),
+    TaskIndexRequirement("EC-TASKS-2", "TASKS.tasks/result.task.expired", "gap",
+                         reason="The controlled expiry fixture verifies registry deletion directly."),
+)
+
+
+def verify_tasks_index_semantics(rows: list[dict], pmcp: dict, frozen: list[dict]) -> None:
+    """Check the applicable inventory and high-risk attributions against receipts."""
+    def unique(variant: str) -> dict:
+        matches = [row for row in rows if row.get("fixture_variant") == variant]
+        require(len(matches) == 1, "tasks_index_applicable")
+        return matches[0]
+
+    require(type(rows) is list and all(type(row) is dict for row in rows), "tasks_index_inventory")
+    admission = unique("capacity/summary_at_capacity")
+    request, reply = pmcp["sessions"]["capacity"]["correlation"]["summary_at_capacity"]["events"]
+    require(
+        admission.get("case_id") is None and not admission.get("tools_parity")
+        and admission.get("observation") == {
+            "scope": "admission", "method": "tools/call", "tool": "write_summaries",
+            "mode": "task", "outcome": "backend_unavailable", "envelope": "tool_result",
+            "is_error": True, "task_identity": None, "criterion": "EC-TASKS-4",
+        }
+        and request["method"] == "tools/call" and request["tool"] == "write_summaries"
+        and request["task_mode"] is True and reply["rpc_code"] is None
+        and reply["result_present"] is True and reply["summary_unavailable"] is True
+        and reply["tool_error"] is True and reply["task_sha256"] is None
+        and reply["related_task_sha256"] is None and reply["task_status"] is None,
+        "tasks_index_admission",
+    )
+
+    cancel = unique("gated/race_cancel")
+    result = unique("gated/race_result")
+    trace = pmcp["sessions"]["gated"]["correlation"]
+    cancel_reply = next(event for event in trace["race_cancel"]["events"] if event["event"] == "egress")
+    result_events = [event for event in trace["race_result"]["events"] if event["event"] == "egress"]
+    late = cancel_reply["rpc_code"] == -32602 and cancel_reply["terminal_cancel_refused"] is True
+    accepted = cancel_reply["rpc_code"] is None and cancel_reply["task_status"] == "cancelled"
+    terminal = result_events[-1]["task_status"]
+    require(
+        (late and terminal == "completed"
+         and cancel.get("case_id") == "TASKS.tasks/cancel.task.cancel_late"
+         and result.get("case_id") == "TASKS.reindex.task_result.success")
+        or (accepted and terminal == "cancelled"
+            and cancel.get("case_id") == "TASKS.tasks/cancel.task.cancel_accepted"
+            and result.get("case_id") == "TASKS.reindex.task_result.cancelled"),
+        "tasks_index_race",
+    )
+    require(result_events[0]["result_present"] is True and result_events[0]["rpc_code"] is None,
+            "tasks_index_race")
+
+    for requirement in TASK_INDEX_REQUIREMENTS:
+        matches = []
+        for row in rows:
+            observation = row.get("observation") or {}
+            if row.get("case_id") != requirement.case_id:
+                continue
+            if row.get("criterion") != requirement.criterion:
+                continue
+            if requirement.scope == "wire" and row.get("protocol") is not None:
+                matches.append(row)
+            if (observation.get("scope"), observation.get("outcome")) == (
+                requirement.scope, requirement.outcome
+            ):
+                matches.append(row)
+        if requirement.scope != "gap":
+            require(matches, "tasks_index_applicable")
+
+    frozen_keys = {(row["case_id"], row["fixture"], row["protocol"]) for row in frozen}
+    for row in rows:
+        links = row.get("tools_parity")
+        require(type(links) is list and all(
+            type(link) is dict and set(link) == {"case_id", "fixture", "protocol"}
+            and (link["case_id"], link["fixture"], link["protocol"]) in frozen_keys
+            for link in links
+        ), "tasks_index_parity")
+        observation = row.get("observation") or {}
+        if observation.get("scope") == "pmcp_local":
+            session, case = row["fixture_variant"].split("/", 1)
+            session_receipt = pmcp["sessions"][session]
+            local = session_receipt["correlation"][case]
+            control = row["witness_ids"]["linked_direct_control"]
+            require(row.get("case_id") is None and row.get("protocol") is None
+                    and local["disposition"] == "local" and not local["events"]
+                    and control in {f"{session}/direct_task_controls/{name}"
+                                    for name in session_receipt["direct_task_controls"]},
+                    "tasks_index_scope")
+        if row.get("case_id") == "TASKS.reindex.task.checkpoint_owner":
+            require(row.get("protocol") is None
+                    and row.get("injected_components") == ["run_reindex_task"],
+                    "tasks_index_protocol")
+
+
+def verify_tasks_index_rows(rows: list, expected: list, root: Path) -> None:
+    """Check submitted WIRE rows and bind the role map to admitted receipts."""
+    def key(row: dict) -> tuple:
+        return row["case_id"] or "", row["fixture_variant"]
+
+    require(type(rows) is list and all(type(row) is dict for row in rows),
+            "tasks_index_inventory")
+    require(all({"case_id", "fixture_variant"} <= row.keys() for row in rows),
+            "tasks_index_inventory")
+    for row in rows:
+        case_id, variant = key(row)
+        if not case_id:
+            require(row["case_id"] is None and type(row.get("observation")) is dict,
+                    "tasks_index_outcome")
+            continue
+        require(type(case_id) is str and case_id.count(".") == 3
+                and type(variant) is str and bool(variant), "tasks_index_outcome")
+        prefix, operation, mode, outcome = case_id.split(".")
+        contract = outcome_contract("TASKS", operation, mode, outcome)
+        require(prefix == "TASKS" and contract["criterion"], "tasks_index_outcome")
+        require(row.get("criterion") == contract["criterion"], "tasks_index_criterion")
+        require(row.get("evidence_kind") in EVIDENCE_KINDS, "tasks_index_kind")
+
+    references = {key(row): row for row in expected}
+    require(len(references) == len(expected) and [key(row) for row in rows] == sorted(references),
+            "tasks_index_inventory")
+    storage_ids = []
+    for row in rows:
+        reference = references[key(row)]
+        keys(row, set(reference), "tasks_index_fields")
+        require(row.get("protocol") == reference["protocol"], "tasks_index_protocol")
+        require(row.get("evidence_kind") == reference["evidence_kind"]
+                and row.get("injected_components") == reference["injected_components"],
+                "tasks_index_kind")
+        require(row.get("tools_parity") == reference["tools_parity"], "tasks_index_parity")
+        require(row.get("observation") == reference["observation"], "tasks_index_scope")
+        require(row.get("receipt") == reference["receipt"]
+                and row.get("receipt_sha256") == digest(root / reference["receipt"])
+                and row.get("source_revision") == reference["source_revision"],
+                "tasks_index_receipt")
+        witnesses = row.get("witness_ids")
+        require(witnesses == reference["witness_ids"], "tasks_index_witness")
+        if row["receipt"] == "legacy-storage.json":
+            storage_ids.extend(witnesses.values())
+    require(len(storage_ids) == len(set(storage_ids)), "tasks_index_witness")
+
+
+def verify_tasks_run(manifest_path: Path, root: Path, *, project: bool = False) -> dict:
+    manifest, upstream = admit_tasks_run(manifest_path, root)
+    return verify_tasks_evidence(manifest_path, root, manifest, upstream, project=project)
+
+
+def verify_tasks_evidence(
+    manifest_path: Path, root: Path, manifest: dict, upstream: dict, *, project: bool = False
+) -> dict:
+    reports = {
+        name: verify_tasks_collection(root, manifest_path, manifest, name)
+        for name in TASKS_SELECTORS
+    }
+    rows = verify_tools_matrix(root, manifest, manifest)
+    frozen = upstream["case_index"]
+    require(len(rows) == len(frozen), "tasks_matrix_coverage")
+    for old, new in zip(frozen, rows, strict=True):
+        expected = old
+        if old["case_id"] in TASKS_FORBIDDEN_ROWS:
+            expected = {**old, "is_error": None, "result_present": False, "rpc_error_code": -32601}
+        require(new == expected, "tasks_matrix_parity")
+    pmcp = verify_tasks_pmcp(root, manifest_path, manifest)
+    observations = {}
+    for name in TASKS_OBSERVATIONS:
+        path = root / f"{name}.json"
+        if not project:
+            require(path.is_file(), "tasks_observation_projection_missing")
+        expected = tasks_observation_receipt(
+            manifest_path, reports[name], root / f"{name}-pytest.json"
+        )
+        if project:
+            publish(path, expected)
+        require(projection_digest(load(path)) == projection_digest(expected),
+                "tasks_observation_projection")
+        observations[name] = digest(path)
+    index_path = root / "task-case-index.json"
+    index = {
+        "schema": "mcp_protocol_tasks_case_index.v3",
+        "binding": binding(manifest),
+        "manifest_sha256": digest(manifest_path),
+        "cases": tasks_case_index(manifest, reports, pmcp, root, frozen),
+        "applicability": [asdict(requirement) for requirement in TASK_INDEX_REQUIREMENTS],
+    }
+    if project:
+        publish(index_path, index)
+    require(index_path.is_file(), "tasks_case_index")
+    submitted = load(index_path)
+    keys(submitted, set(index), "tasks_case_index")
+    require(all(submitted[field] == index[field] for field in index if field != "cases"),
+            "tasks_case_index")
+    verify_tasks_index_semantics(submitted["cases"], pmcp, frozen)
+    verify_tasks_index_rows(submitted["cases"], index["cases"], root)
+    return {
+        "schema": "mcp_protocol_tasks_outcomes.v1",
+        "binding": binding(manifest),
+        "manifest_sha256": digest(manifest_path),
+        "upstream": TASKS_UPSTREAM_INPUTS,
+        "matrix_sha256": projection_digest(rows),
+        "case_index_sha256": digest(index_path),
+        "observations_sha256": observations,
+        "pmcp_sha256": digest(root / "pmcp-after-tasks.json"),
+        "suites": {
+            name: {"sha256": digest(root / f"{name}-pytest.json"), "required": len(report["cases"])}
+            for name, report in reports.items()
+        },
+    }
+
+
+TASKS_CONTROL_REJECTIONS = {
+    "missing_safe_variants": "tasks_pytest_collection",
+    "missing_client_controls": "tasks_pmcp_client_inventory",
+    "capacity_errors": "tasks_pmcp_admission",
+    "active_result_absent": "tasks_pmcp_result",
+    "failed_wrapper_contradiction": "tasks_pmcp_client_outcome",
+    "reused_origin": "pmcp_correlated_backend",
+    "extraneous_field": "tasks_pmcp_session",
+    "missing_task-races": "tasks_observation_projection_missing",
+    "missing_legacy-storage": "tasks_observation_projection_missing",
+    "empty_task-races": "tasks_observation_projection",
+    "empty_legacy-storage": "tasks_observation_projection",
+    "summary_storage_disagrees": "tasks_observation",
+    "auth_reversed": "tasks_pmcp_auth_order",
+    "wrong_writer_refusal": "tasks_pmcp_refusal_mode",
+    "wrong_waiting_writer_final_checkpoint": "tasks_checkpoint_retention",
+    "wrong_terminal_cancel_identity": "tasks_pmcp_terminal_cancel_identity",
+    "missing_task_case_index": "tasks_case_index",
+    "noncanonical_index_outcome": "tasks_index_outcome",
+    "wrong_index_criterion": "tasks_index_criterion",
+    "wrong_index_kind": "tasks_index_kind",
+    "wrong_index_protocol": "tasks_index_protocol",
+    "wrong_index_parity": "tasks_index_parity",
+    "wrong_index_receipt": "tasks_index_receipt",
+    "swapped_index_witness_roles": "tasks_index_witness",
+    "omitted_index_outcome": "tasks_index_inventory",
+    "omitted_applicable_outcome": "tasks_index_applicable",
+    "reversed_index_race": "tasks_index_race",
+    "admission_as_retrieval": "tasks_index_admission",
+    "attempted_missing_uses_backlog": "tasks_observation",
+}
+
+
+def tasks_controls_receipt(manifest_path: Path, root: Path, rejections: dict) -> dict:
+    require(rejections == TASKS_CONTROL_REJECTIONS, "tasks_control_rejections")
+    return {
+        "schema": "mcp_protocol_tasks_rejecting_controls.v1",
+        "manifest_sha256": digest(manifest_path),
+        "task_outcomes_sha256": digest(root / "task-outcomes.json"),
+        "rejections": rejections,
+    }
+
+
+def verify_tasks_rejecting_controls(manifest_path: Path, root: Path) -> dict:
+    """Run the board's falsifiers against the final verifier, restoring each original."""
+    manifest, upstream = admit_tasks_run(manifest_path, root)
+    original = verify_tasks_evidence(manifest_path, root, manifest, upstream)
+    pmcp = root / "pmcp-after-tasks.json"
+    pmcp_suite = root / "pmcp-after-tasks-pytest.json"
+    race_suite = root / "task-races-pytest.json"
+    rejects = {}
+
+    def challenge(label: str, path: Path, change: Callable[[dict], None] | None) -> None:
+        modified = load(path)
+        if change is not None:
+            change(modified)
+        paths = [path, pmcp_suite] if path == pmcp else [path]
+        with tempfile.TemporaryDirectory(prefix=".tasks-control-", dir=root) as saved:
+            moved = []
+            try:
+                for current in paths:
+                    backup = Path(saved) / current.name
+                    current.rename(backup)
+                    moved.append((current, backup))
+                if change is not None:
+                    if path == pmcp:
+                        modified.pop("projection_sha256")
+                        modified["projection_sha256"] = projection_digest(modified)
+                    publish(path, modified)
+                if path == pmcp:
+                    report = load(moved[1][1])
+                    report["witness_sha256"][pmcp.name] = digest(pmcp)
+                    publish(pmcp_suite, report)
+                try:
+                    verify_tasks_evidence(manifest_path, root, manifest, upstream)
+                except ReceiptError as exc:
+                    rejects[label] = str(exc)
+                else:
+                    raise ReceiptError("tasks_negative_control_accepted")
+            finally:
+                for current, backup in reversed(moved):
+                    current.unlink(missing_ok=True)
+                    backup.rename(current)
+
+    def drop_safe_variants(report: dict) -> None:
+        nodes = [node for node in report["cases"]
+                 if "::test_safe_error_retrieval_preserves_ordinary_wire_data[" in node]
+        require(len(nodes) == 7, "tasks_negative_control_input")
+        for node in nodes:
+            report["collected"].remove(node)
+            del report["cases"][node]
+
+    def omit_client(report: dict) -> None:
+        for session in report["sessions"].values():
+            session["cases"].clear()
+            for case in (*_TASKS_GATED_BACKEND, "terminal_cancel", "invalid_cursor",
+                         "forbidden_task", "forbidden_search_code", "catalog", "describe"):
+                session["correlation"].pop(case, None)
+
+    def failed_capacity(report: dict) -> None:
+        session = report["sessions"]["capacity"]
+        for index in range(256):
+            case = f"fill_{index:03}_start"
+            session["correlation"][case]["events"][1].update(
+                task_status=None, rpc_code=-32602, task_sha256=None, result_present=False,
+            )
+            session["cases"][case]["backend"][0]["rpc_code"] = -32602
+
+    def absent_active_result(report: dict) -> None:
+        for label in ("open", "gated"):
+            session = report["sessions"][label]
+            bad = {"rpc_code": -32603, "tool_error": None}
+            session["correlation"]["active_result"]["events"][1].update(
+                bad, result_present=False, related_task_sha256=None,
+            )
+            session["cases"]["active_result"]["backend"][0].update(bad)
+
+    def wrong_failed_wrapper(report: dict) -> None:
+        case = report["sessions"]["gated"]["cases"]["failed_result"]
+        case["ok"] = not case["ok"]
+
+    def reused_origin(report: dict) -> None:
+        cases = report["sessions"]["gated"]["correlation"]
+        duplicate = cases["readmitted_start"]["events"][0]["request"]
+        for event in cases["failed_start"]["events"]:
+            event["request"] = duplicate
+        for case in ("failed_result", "failed_terminal"):
+            for event in cases[case]["events"]:
+                if event["event"] == "ingress":
+                    event["task_origin"] = duplicate
+
+    def reverse_auth_order(report: dict) -> None:
+        cases = report["sessions"]["gated"]["correlation"]
+        locked, authorized = cases["locked"], cases["authorized"]
+        locked["gateway_request"], authorized["gateway_request"] = (
+            authorized["gateway_request"], locked["gateway_request"],
+        )
+        locked_id, authorized_id = (proof["events"][0]["request"] for proof in (locked, authorized))
+        for proof, request in ((locked, authorized_id), (authorized, locked_id)):
+            for event in proof["events"]:
+                event["request"] = request
+
+    def swap_refusals(report: dict) -> None:
+        session = report["sessions"]["capacity"]
+        for case, tool in (("capacity", "write_summaries"), ("summary_at_capacity", "reindex")):
+            session["correlation"][case]["events"][0].update(tool=tool, task_mode=False)
+            session["cases"][case]["backend"][0]["tool"] = tool
+
+    def replace_terminal_cancel(report: dict) -> None:
+        cases = report["sessions"]["gated"]["correlation"]
+        proof = cases["terminal_cancel"]
+        proof["client_task_sha256"] = cases["active_start"]["client_task_sha256"]
+        proof["gateway"]["task_status"] = "cancelled"
+
+    def remove_retained_checkpoint(report: dict) -> None:
+        observation = report["observations"][_TASK_WRITER_PREFIX + "[waiting-writer]"]
+        observation["checkpoints"][-1] = {
+            "state_sha256": None, "temporary_sha256": None,
+            "last_completed_path": None, "remaining_paths": [],
+        }
+
+    index = root / "task-case-index.json"
+    challenge("missing_task_case_index", index, None)
+
+    def change_summary_row(report: dict, **fields) -> None:
+        row = next(row for row in report["cases"]
+                   if row["fixture_variant"] == _TASK_SUMMARY_COUNTER_NODE)
+        row.update(fields)
+
+    for label, changes in {
+        "noncanonical_index_outcome": {"case_id": "TASKS.write_summaries.task_result.backlog"},
+        "wrong_index_criterion": {"criterion": "EC-TASKS-7"},
+        "wrong_index_kind": {"evidence_kind": "packaged_stdio"},
+        "wrong_index_protocol": {"protocol": "2026-07-28"},
+        "wrong_index_parity": {"tools_parity": [{
+            "case_id": "tools.write_summaries.sync.success", "fixture": "missing", "protocol": "2025-11-25",
+        }]},
+        "wrong_index_receipt": {"receipt_sha256": "0" * 64},
+    }.items():
+        challenge(label, index, lambda report: change_summary_row(report, **changes))
+
+    def swap_roles(report: dict) -> None:
+        row = next(row for row in report["cases"]
+                   if row["fixture_variant"] == _TASK_SUMMARY_COUNTER_NODE)
+        ids = row["witness_ids"]
+        ids["writer"], ids["reader"] = ids["reader"], ids["writer"]
+
+    def use_backlog(report: dict) -> None:
+        report["observations"][_TASK_SUMMARY_COUNTER_NODE]["retrieved"]["summary_missing_chunks"] = 2
+
+    challenge("swapped_index_witness_roles", index, swap_roles)
+    challenge("omitted_index_outcome", index, lambda report: report["cases"].pop())
+
+    def remove_applicable_outcome(report: dict) -> None:
+        report["cases"] = [row for row in report["cases"]
+                           if row["case_id"] != "TASKS.write_summaries.task_result.success"]
+
+    def reverse_index_race(report: dict) -> None:
+        for row in report["cases"]:
+            if row["fixture_variant"] == "gated/race_cancel":
+                row["case_id"] = "TASKS.tasks/cancel.task.cancel_accepted"
+            if row["fixture_variant"] == "gated/race_result":
+                row["case_id"] = "TASKS.reindex.task_result.cancelled"
+
+    def substitute_retrieval(report: dict) -> None:
+        row = next(row for row in report["cases"]
+                   if row["fixture_variant"] == "capacity/summary_at_capacity")
+        row["case_id"] = "TASKS.write_summaries.task_result.backend_unavailable"
+
+    challenge("omitted_applicable_outcome", index, remove_applicable_outcome)
+    challenge("reversed_index_race", index, reverse_index_race)
+    challenge("admission_as_retrieval", index, substitute_retrieval)
+    challenge("attempted_missing_uses_backlog", root / "legacy-storage-pytest.json", use_backlog)
+    challenge("auth_reversed", pmcp, reverse_auth_order)
+    challenge("wrong_writer_refusal", pmcp, swap_refusals)
+    challenge("wrong_terminal_cancel_identity", pmcp, replace_terminal_cancel)
+    challenge("wrong_waiting_writer_final_checkpoint", root / "legacy-storage-pytest.json",
+              remove_retained_checkpoint)
+    challenge("missing_safe_variants", race_suite, drop_safe_variants)
+    challenge("missing_client_controls", pmcp, omit_client)
+    challenge("capacity_errors", pmcp, failed_capacity)
+    challenge("active_result_absent", pmcp, absent_active_result)
+    challenge("failed_wrapper_contradiction", pmcp, wrong_failed_wrapper)
+    challenge("reused_origin", pmcp, reused_origin)
+    challenge("extraneous_field", pmcp,
+              lambda report: report["sessions"]["gated"].update(free_text="unexpected fixture field"))
+    for name in TASKS_OBSERVATIONS:
+        path = root / f"{name}.json"
+        challenge(f"missing_{name}", path, None)
+        challenge(f"empty_{name}", path, lambda report: report["observations"].clear())
+    def wrong_summary_rows(report: dict) -> None:
+        observation = report["observations"][f"{_TASK_SUMMARY_PREFIX}[commit-during-drain]"]
+        observation["after_rows"]["target-1"] = "competitor:target-1"
+
+    challenge("summary_storage_disagrees", root / "legacy-storage-pytest.json", wrong_summary_rows)
+    require(verify_tasks_evidence(manifest_path, root, manifest, upstream) == original,
+            "tasks_positive_not_restored")
+    return tasks_controls_receipt(manifest_path, root, rejects)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -4820,10 +6379,11 @@ def main() -> int:
             "require-observation",
             "decision",
             "start-measure",
+            "verify-task-controls",
         ),
     )
     parser.add_argument("observation", nargs="?", choices=("client-progress.json",))
-    parser.add_argument("--phase", choices=(PHASE, "TOOLS", "MEASURE"), required=True)
+    parser.add_argument("--phase", choices=(PHASE, "TOOLS", "TASKS", "MEASURE"), required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--scratch", type=Path)
@@ -4891,6 +6451,30 @@ def main() -> int:
                     require(load(projection) == observed, "tools_full_outcome_projection")
             else:
                 raise ReceiptError("unsupported_tools_command")
+        elif args.phase == "TASKS":
+            if args.command == "preflight":
+                admit_tasks_run(args.manifest, args.root)
+            elif args.command == "verify":
+                require(load(args.root / "task-outcomes.json") == verify_tasks_run(
+                    args.manifest, args.root,
+                ), "tasks_projected_outcomes")
+                require(load(args.root / "task-rejecting-controls.json") == tasks_controls_receipt(
+                    args.manifest, args.root, TASKS_CONTROL_REJECTIONS,
+                ), "tasks_projected_controls")
+            elif args.command == "verify-task-controls":
+                publish(args.root / "task-rejecting-controls.json",
+                        verify_tasks_rejecting_controls(args.manifest, args.root))
+            elif args.command == "project":
+                observed = verify_tasks_run(args.manifest, args.root, project=True)
+                publish(args.root / "task-outcomes.json", observed)
+            elif args.command == "clean-pytest":
+                clean_pytest_scratch(args.root, args.scratch, allow_discard_sink=True)
+            elif args.command == "audit":
+                audit_outputs(args.root, frozenset({args.manifest}), (
+                    args.root, Path(__file__).resolve().parents[1],
+                ))
+            else:
+                raise ReceiptError("unsupported_tasks_command")
         elif args.command == "clean-pytest":
             clean_pytest_scratch(args.root, args.scratch)
         elif args.command == "audit":

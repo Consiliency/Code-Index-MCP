@@ -200,3 +200,22 @@ Receipt paths are relative to the private root. Malformed evidence blocks closeo
 - [ ] EC-TASKS-5 — proven by `bash scripts/check_mcp_protocol_phase.sh TASKS`, falsified by denied registry access or auth preceding July method exclusion.
 - [ ] EC-TASKS-6 — proven by `bash scripts/check_mcp_protocol_phase.sh TASKS`, falsified by metadata-only retrieval, wrong RPC correlation or reshaped error data.
 - [ ] EC-TASKS-7 — proven by `bash scripts/check_mcp_protocol_phase.sh TASKS`, falsified by a waiting writer replacing the owner's checkpoint or a stale finalizer clearing a newer checkpoint.
+
+### 2026-12-03 ruling follow-up and shared-file ownership
+
+The first December 3 TASKS ruling authorizes a repair within the existing lane ownership.
+SL-1 records the dispatcher integration and writer boundary in
+`mcp_server/cli/tool_handlers.py`, `mcp_server/cli/task_write_summaries.py`
+and `mcp_server/cli/task_reindex.py`, with the TASKS reindex and summary regression
+fixtures. SL-2 owns the TASKS-only receipt predicates and PMCP fixture in the
+shared `scripts/protocol_receipts.py`, `tests/test_mcp_protocol_receipts.py`
+and `tests/smoke/test_mcp_pmcp_consumer.py`. This records the shared-file
+responsibilities for the repair and preserves the prior phases' ownership,
+admission, evidence, and support boundaries.
+
+The December 3 TASKS recheck ruling preserves the upstream November JSON
+Schema pin in SL-1 as an exception to the plan linter's
+`mutable_tracked_blob_pin` finding. The vendored bytes match the upstream
+release asset and the digest already required by the reviewed plan. The
+exception applies to that fixture only. The raw linter still reports the
+finding and the plan's word-budget warning.

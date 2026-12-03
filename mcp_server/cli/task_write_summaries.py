@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Callable
 
 import anyio
 import mcp.types as types
 
-from mcp_server.cli.task_runtime import TaskContext
+from mcp_server.cli.task_runtime import SafeTaskProtocolError, TaskContext
 from mcp_server.config.settings import Settings
 from mcp_server.indexing.summarization import ComprehensiveChunkWriter
 from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
 
+logger = logging.getLogger(__name__)
+
 REBUILD_IN_PROGRESS = "rebuild_in_progress"
 WRITER_BUSY = "writer_busy"
+SUMMARY_PASS_LIMIT = 64
 
 _REFUSALS: dict[str, tuple[str, str, str]] = {
     REBUILD_IN_PROGRESS: (
@@ -81,6 +85,14 @@ def _call_tool_result(payload: dict[str, Any], *, is_error: bool = False) -> typ
     )
 
 
+def _summary_execution_failure(exc: Exception) -> types.CallToolResult:
+    from mcp_server.cli.stdio_runner import _to_call_tool_result
+    from mcp_server.cli.tool_handlers import _tool_execution_failure
+
+    logger.error("Summary writer failed (%s)", type(exc).__name__)
+    return _to_call_tool_result(_tool_execution_failure("write_summaries"))
+
+
 async def run_write_summaries_task(
     *,
     task: TaskContext,
@@ -92,6 +104,7 @@ async def run_write_summaries_task(
     model_used: str | None,
     write_blocked: Callable[[], bool] | None = None,
     write_fence: Callable[[], Any] | None = None,
+    classify_readiness: Callable[[], dict[str, Any] | None] | None = None,
 ) -> types.CallToolResult:
     if active_store is None:
         raise RuntimeError("Task-backed write_summaries requires an initialized sqlite store")
@@ -102,29 +115,36 @@ async def run_write_summaries_task(
         repository=str(getattr(active_store, "db_path", "unknown")),
     )
 
-    settings = Settings.from_environment()
-    profile_id = settings.get_semantic_default_profile()
-    writer = ComprehensiveChunkWriter(
-        db_path=active_store.db_path,
-        qdrant_client=None,
-        session=current_session,
-        client_name=client_name,
-        summarization_config={
-            **settings.get_profile_summarization_config(profile_id),
-            "profile_id": profile_id,
-        },
-        write_fence=write_fence,
-    )
+    try:
+        settings = Settings.from_environment()
+        profile_id = settings.get_semantic_default_profile()
+        writer = ComprehensiveChunkWriter(
+            db_path=active_store.db_path,
+            qdrant_client=None,
+            session=current_session,
+            client_name=client_name,
+            summarization_config={
+                **settings.get_profile_summarization_config(profile_id),
+                "profile_id": profile_id,
+            },
+            write_fence=write_fence,
+        )
+    except SafeTaskProtocolError:
+        raise
+    except Exception as exc:
+        return _summary_execution_failure(exc)
+
 
     total_written = 0
     total_committed = 0
     total_attempted = 0
     total_missing = 0
+    missing_from_attempts = 0
     remaining_budget = limit_arg
     persisted_any = False
     write_fenced = False
     write_busy = False
-    per_pass_limit = min(64, limit_arg)
+    per_pass_limit = min(SUMMARY_PASS_LIMIT, limit_arg)
 
     async def cancel_observer() -> None:
         while not task.is_cancelled:
@@ -133,25 +153,34 @@ async def run_write_summaries_task(
                 return
             await anyio.sleep(0.1)
 
+    safe_error: SafeTaskProtocolError | None = None
     async with anyio.create_task_group() as tg:
         tg.start_soon(cancel_observer)
         while remaining_budget > 0 and not task.is_cancelled:
             await task.update_status(
                 f"Summarizing chunks in bounded passes ({total_written}/{limit_arg} complete)..."
             )
-            result = await writer.process_scope(
-                limit=min(per_pass_limit, remaining_budget),
-                max_batches=1,
-                # A staged rebuild that starts mid-task stops it too (#145).
-                cancel_check=lambda: task.is_cancelled
-                or (write_blocked is not None and write_blocked()),
-            )
+            try:
+                result = await writer.process_scope(
+                    limit=min(per_pass_limit, remaining_budget),
+                    max_batches=1,
+                    # A staged rebuild that starts mid-task stops it too (#145).
+                    cancel_check=lambda: task.is_cancelled
+                    or (write_blocked is not None and write_blocked()),
+                )
+            except SafeTaskProtocolError as exc:
+                safe_error = exc
+                break
+            except Exception as exc:
+                tg.cancel_scope.cancel()
+                return _summary_execution_failure(exc)
             write_fenced = write_fenced or bool(getattr(result, "write_fenced", False))
             write_busy = write_busy or bool(getattr(result, "write_busy", False))
             total_written += result.summaries_written
             total_committed += int(getattr(result, "summaries_committed", 0) or 0)
             total_attempted += result.chunks_attempted
             total_missing = result.remaining_chunks
+            missing_from_attempts += len(getattr(result, "missing_chunk_ids", ()))
             persisted_any = persisted_any or result.summaries_written > 0
             remaining_budget = max(0, remaining_budget - result.summaries_written)
             await registry.record_progress(
@@ -174,6 +203,9 @@ async def run_write_summaries_task(
                 break
         tg.cancel_scope.cancel()
 
+    if safe_error is not None:
+        raise safe_error
+
     payload = {
         "chunks_summarized": total_written,
         "limit": limit_arg,
@@ -181,28 +213,33 @@ async def run_write_summaries_task(
         "persisted": persisted_any,
         "semantic_vectors_written": False,
         "summary_chunks_attempted": total_attempted,
-        "summary_missing_chunks": total_missing,
+        # Routed terminal replies count missing chunks among the attempted work.
+        "summary_missing_chunks": missing_from_attempts if classify_readiness is not None else total_missing,
     }
     refusal = (
         REBUILD_IN_PROGRESS
         if write_fenced or (write_blocked is not None and write_blocked())
         else WRITER_BUSY if write_busy else None
     )
-    if refusal is not None and not task.is_cancelled:
+    if refusal is not None:
         # Same envelope as the synchronous tool, with the task's counters (#145).
-        counters = {key: value for key, value in payload.items() if key != "persisted"}
+        counters = {
+            key: value for key, value in payload.items()
+            if key not in {"persisted", "semantic_vectors_written"}
+        }
         counters["chunks_summarized"] = total_committed
         return _call_tool_result(
-            summary_write_refusal(refusal, "write_summaries", committed=total_committed, **counters)
+            summary_write_refusal(
+                refusal,
+                "write_summaries",
+                readiness=classify_readiness() if classify_readiness is not None else None,
+                committed=total_committed,
+                **counters,
+            ),
+            is_error=True,
         )
     if task.is_cancelled:
         payload["cancelled"] = True
-        result = _call_tool_result(payload)
-        await registry.store_result(task.task_id, result)
-        await registry.update_task(
-            task.task_id,
-            status="cancelled",
-            status_message="Cancelled before the next bounded summarization pass.",
-        )
-        return result
+        payload["chunks_summarized"] = total_committed
+        payload["persisted"] = total_committed > 0
     return _call_tool_result(payload)

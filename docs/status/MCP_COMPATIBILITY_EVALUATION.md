@@ -73,6 +73,139 @@ accepts the source checkout, revision and install root. Replay uses
 `--protocol-only --wheel --wheel-path`, `--wheel-sha256`,
 `--install-root` and `--wire-receipt`.
 
+## TASKS implementation
+
+The TASKS base is landed TOOLS commit
+`cedd0325c839784b10edde05399e11a408ddf787`. Its Git tree
+`76f720080c234efd02aa7f725f741195a6bf90cd` is identical to the independently
+qualified `9e19389420522720bf0a1a9c342637da6773e601`. The qualification was
+run 47046076257, job 144046053349, artifact 15692060659. The full 373-row
+matrix hashes to `c45e3a0d7ba2c9d6c763b195a983a643458c3f988e8360e4577d1be3a426e9ee`
+and the complete outcomes receipt hashes to
+`23126e5ebdf06535ec4369a80694f178a873b865b081306f7672234afc7416bf`.
+The upstream wheel, four-revision SDK conversion, ordinary dispatch catch
+behavior, TOOLS manifest and selectors, reporter, and PMCP 3.0.3 launcher
+configuration are the TASKS baseline. The after-tasks verifier reads the
+admitted before and after-tools checkpoints in place and checks the same
+matrix for parity. It expects the five ordinary forbidden task-mode rows to
+change from text tool errors to correlated JSON-RPC `-32601` errors.
+[Exact TOOLS qualification job](https://github.com/Consiliency/Code-Index-MCP/actions/runs/47046076257/job/144046053349)
+
+The four handshake revisions use the pinned SDK's November 2025 methods
+model. Earlier Tasks exposure is a project compatibility surface. With a
+secret configured, the process handshake gates task get, result, list and
+cancel before registry access. A pre-auth augmented handshake is rejected
+before secret verification. July has no Tasks capability or extension and
+retains synchronous behavior for calls carrying obsolete task metadata.
+
+The registry publishes sticky cancellation and waits for the worker to exit
+before exposing its settled result. An eligible record can be evicted after
+both the creation-based advertised deadline and the local settlement-based
+retrieval floor. Automatic expiry starts at settlement and pinned readers
+retain the record through result copying. A retrieval response carries the
+negotiated ordinary tool result or a correlated safe JSON-RPC error. A
+failed unpublished reindex can record durable recovery state without
+publishing a generation. Summary cancellation reports this request's own
+commits, including commits that finish while the worker drains.
+
+When a scoped reindex reaches a failure that the ordinary tool projects as
+`isError: true`, task retrieval returns that same tool result with related-task
+metadata and leaves the task failed. Unexpected task-runtime faults retain their
+sanitized JSON-RPC error. Checkpoint progress records repository-relative paths
+from the staged source tree. The TASKS gate requires independent case inventories,
+correlates PMCP client and backend observations, and verifies the race and storage
+receipts against the recorded inputs before sealing the run.
+
+The December 3 board withheld the TASKS exit and interface freeze at `82e303b5`.
+The EOF and SIGTERM evidence on that wheel is a local supplement covering orderly
+exit within grace with an active writer. Forced exit remains outside that scope.
+
+The exact-baseline supplemental capture remains retrospective. Run
+46974028483 recorded a failed post-cancel admission without enough evidence
+to diagnose its cause. The December 2 owner timing exception applies to
+dispatch `9071a7cc` only. WIRE, TOOLS and offline MEASURE retain their
+separate dispositions. Installed PMCP TASKS qualification requires its own
+after-tasks receipt, including a same-session readmission and a separate
+capacity run. The packaged stateless summary refusal and the injected
+real-store summary writer have separate fixture coverage.
+
+### December 3 TASKS repair and consumer evidence
+
+Hosted run [47062989601](https://github.com/Consiliency/Code-Index-MCP/actions/runs/47062989601)
+recorded 268 required setup/call/teardown passes and 12 restored-input
+rejection controls on `f7154515ec00d09cec484a7b4a41768e649ac506`. Of the
+373 TOOLS parity rows, 368 matched and five November task-augmented
+read-only calls returned the expected correlated `-32601`. The independent
+recheck held that head for landing and TASKS exit after finding summary
+failure divergence, inaccurate post-publication reindex attribution, and
+four gaps in the final verifier.
+
+The repair requires matched ordinary and task summary failure results with
+classified refusal readiness, and a fresh registry and SQLite read after an
+injected checkpoint cleanup failure following real publication. The
+after-tasks gate records case IDs, distinct storage witnesses, and the
+coupled client and backend TASKS observations. A declared test-side worker
+fixture exercises PMCP 3.0.3 retrieval of a settled safe RPC error from the
+installed backend. This fixture exercises the negotiated November path
+without a live provider. The dated consumer verdict and exact revision,
+wheel and receipt digests belong to the corresponding hosted evidence
+ledger. The prior shutdown observations remain scoped to `82e303b5`.
+
+### December 3 TASKS counter repair and freeze evidence
+
+[Hosted run 47076043793](https://github.com/Consiliency/Code-Index-MCP/actions/runs/47076043793)
+recorded 272 passing cases and 17 restored-input controls on
+`91b22c3edcb6658964da3a95f7da204acf71e3c2`. It verified all 373 TOOLS
+comparison rows, with exactly the five expected November augmentation
+changes. The board held this head when an independent SQLite-backed wire
+pair measured one attempted missing summary on the ordinary path and two
+on retrieval. Both routes selected the same one of two outstanding chunks,
+and all independent reads found zero saved summaries. The repair aligns the
+routed result with the ordinary attempt count and preserves the distinct
+zero-work `persisted` flags and the direct worker contract.
+
+A December 3 supplementary local diagnostic used the retained wheel from
+run 47076043793, Python 3.14.10, MCP 2.3.0 and PMCP 3.0.3 with a disposable
+gated repository and a test-side worker fault. Backend requests 13, 14 and
+15 paired with gateway requests 25, 26 and 27. The task settled failed.
+Retrieval produced sanitized `-32603` with no data or result. The full PMCP
+wrapper reported failure and omitted the sentinel. The filtered response
+digest was `4b47c3a9f2ff7a65aff66ad630042c35a6638dfa0ce53911099a2f19ac0de94b`.
+The first local attempt required Python grammar provisioning. The neutral
+path readmission diagnostic passed locally. The failure in hosted run
+46974028483 remains undiagnosed. Shutdown coverage remains the historical
+EOF and SIGTERM supplement on `82e303b5`, with current-wheel shutdown and
+forced exit unverified.
+
+The new TASKS index uses frozen WIRE outcome IDs, records fixture variants
+and protocols independently, and links role-keyed storage and gateway
+observations to their receipts. The same canonical outcome can have several
+fixture variants. The [draft qualification record](https://github.com/Consiliency/Code-Index-MCP/pull/175#december-3-tasks-exact-head-evidence)
+links the dated evidence ledger entry to its hosted job and artifact.
+Run [47088165415](https://github.com/Consiliency/Code-Index-MCP/actions/runs/47088165415)
+stopped before tests because its shallow checkout lacked the required
+landed TOOLS ancestor.
+
+### December 3 TASKS write budget and attribution repair
+
+Run [47088433039](https://github.com/Consiliency/Code-Index-MCP/actions/runs/47088433039)
+qualified the earlier `acec496c` receipt set at that revision. The board
+subsequently held that head after reproducing a binding-limit and mixed-progress
+difference between the ordinary summary route and task retrieval. The repaired
+ordinary route uses the same per-pass selection, remaining success budget and
+no-progress stop rule. Fresh paired SQLite fixtures exercise both route orders
+with a binding limit, a nonbinding limit and a persistent failure between two
+writable keys.
+
+The repaired index records the pre-admission summary refusal at the admission
+boundary, grounds race outcomes in correlated terminal observations and records
+PMCP-local wrapper dispositions with separate links to direct server controls.
+Direct checkpoint workers and registry clock observations have no negotiated
+protocol. The [December 3 TASKS budget and index qualification ledger](https://github.com/Consiliency/Code-Index-MCP/pull/175#december-3-tasks-budget-and-index-qualification)
+is the evidence pointer for the repaired head and its independent-review status.
+Historical qualification scopes and the prior-wheel shutdown and unexpected-fault
+observations retain their original attribution.
+
 ## TOOLS qualification, 2026-12-02
 
 The hosted WIRE replay used the exact landed source and verifier

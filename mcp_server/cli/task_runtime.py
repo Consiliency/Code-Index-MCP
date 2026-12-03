@@ -8,7 +8,7 @@ mcp 2.x removed that runtime when Tasks left the specification; only the
 
 ``reindex`` and ``write_summaries`` advertise ``execution.taskSupport =
 "optional"`` and the README documents the task-augmented path, so this module
-keeps the same wire behaviour on every connection negotiated through the
+provides legacy task methods on every connection negotiated through the
 ``initialize`` handshake (protocol revisions 2024-11-05 through 2025-11-25),
 as the v1 SDK did (Consiliency/Code-Index-MCP#124). The specification defines
 Tasks only from 2025-11-25; the v1 SDK never gated them on the negotiated
@@ -17,8 +17,8 @@ version, and neither does this runtime:
 - the ``tasks`` server capability is advertised in the ``initialize`` result;
 - a task-augmented ``tools/call`` returns ``CreateTaskResult`` and runs the work
   in a background task group that lives as long as the server loop;
-- ``tasks/get``, ``tasks/result``, ``tasks/list`` and ``tasks/cancel`` behave as
-  the v1 SDK defaults did, including error codes.
+- the process handshake gates task status, result, listing and cancellation;
+- public cancellation is terminal while result retrieval waits for worker exit.
 
 Connections negotiated at 2026-07-28 or later have no Tasks in their schema:
 the SDK strips ``execution`` from ``tools/list`` there, task metadata on a
@@ -34,6 +34,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _distribution_version
+from threading import Event
 from typing import Any
 
 import anyio
@@ -67,6 +68,11 @@ MODEL_IMMEDIATE_RESPONSE_KEY = "io.modelcontextprotocol/model-immediate-response
 RELATED_TASK_METADATA_KEY = "io.modelcontextprotocol/related-task"
 
 TaskWork = Callable[["TaskContext"], Awaitable[types.Result]]
+SAFE_TASK_FAILURE = "The server could not complete the tool call."
+
+
+class SafeTaskProtocolError(MCPError):
+    """Explicitly public protocol error shared by dispatch and task settlement."""
 
 
 def supports_tasks(protocol_version: str | None) -> bool:
@@ -132,21 +138,22 @@ def _tool_result_payload(result: types.Result, protocol_version: str) -> dict[st
     ``resultType`` would leak onto a handshake-era wire.
     """
     dumped = result.model_dump(by_alias=True, mode="json", exclude_none=True)
-    try:
-        return serialize_server_result("tools/call", protocol_version, dumped)
-    except Exception:
-        dumped.pop("resultType", None)
-        return dumped
+    return serialize_server_result("tools/call", protocol_version, dumped)
 
 
 class TaskContext:
     """What task work sees; the subset of the v1 ``ServerTaskContext`` it used."""
 
-    def __init__(self, task: types.Task, registry: MCPTaskRegistry, session: Any = None) -> None:
+    def __init__(
+        self, task: types.Task, registry: MCPTaskRegistry, session: Any = None, *,
+        owner: Event | None = None,
+    ) -> None:
         self._task = task
         self._registry = registry
         self._session = session
         self._cancelled = False
+        self._owner = owner
+        self._outcome: types.Result | types.ErrorData | None = None
 
     @property
     def task_id(self) -> str:
@@ -158,26 +165,28 @@ class TaskContext:
 
     @property
     def is_cancelled(self) -> bool:
-        return self._cancelled
+        return self._cancelled or (self._owner is not None and self._owner.is_set())
 
     def request_cancellation(self) -> None:
         self._cancelled = True
 
     async def update_status(self, message: str, *, notify: bool = True) -> None:
-        self._task = await self._registry.update_task(self.task_id, status_message=message)
-        if notify:
+        await self.record_progress(message, {})
+        if notify and not is_terminal(self._task.status):
             await self._send_notification()
 
+    async def record_progress(self, message: str, progress: dict[str, Any]) -> None:
+        self._task = await self._registry.record_progress(
+            self.task_id, status_message=message, progress=progress, owner=self._owner
+        )
+
     async def complete(self, result: types.Result) -> None:
-        await self._registry.store_result(self.task_id, result)
-        self._task = await self._registry.update_task(self.task_id, status="completed")
-        await self._send_notification()
+        if self._outcome is None:
+            self._outcome = result.model_copy(deep=True)
 
     async def fail(self, error: str) -> None:
-        self._task = await self._registry.update_task(
-            self.task_id, status="failed", status_message=error
-        )
-        await self._send_notification()
+        if self._outcome is None:
+            self._outcome = types.ErrorData(code=types.INTERNAL_ERROR, message=SAFE_TASK_FAILURE)
 
     async def refresh(self) -> types.Task:
         """Re-read the task, which work may have finalized through the registry."""
@@ -242,9 +251,11 @@ class TaskRequest:
         """Reject a call whose task mode the tool does not allow (-32601)."""
         mode = (tool.execution.task_support if tool.execution else None) or "forbidden"
         if mode == "required" and not self.is_task:
-            raise MCPError(types.METHOD_NOT_FOUND, "This tool requires task-augmented invocation")
+            raise SafeTaskProtocolError(
+                types.METHOD_NOT_FOUND, "This tool requires task-augmented invocation"
+            )
         if mode == "forbidden" and self.is_task:
-            raise MCPError(
+            raise SafeTaskProtocolError(
                 types.METHOD_NOT_FOUND, "This tool does not support task-augmented invocation"
             )
 
@@ -271,8 +282,11 @@ class TaskRequest:
 class TaskRuntime:
     """Background task group plus the ``tasks/*`` handlers for one server."""
 
-    def __init__(self, registry: MCPTaskRegistry) -> None:
+    def __init__(
+        self, registry: MCPTaskRegistry, *, authorize: Callable[[str], bool] | None = None
+    ) -> None:
         self.registry = registry
+        self.authorize = authorize
         self._task_group: anyio.abc.TaskGroup | None = None
 
     @asynccontextmanager
@@ -307,25 +321,32 @@ class TaskRuntime:
     ) -> types.CreateTaskResult:
         if self._task_group is None:
             raise RuntimeError("Task runtime is not running.")
+        owner = Event()
         try:
-            task = await self.registry.create_task(metadata, task_id)
+            task = await self.registry.create_task(metadata, task_id, owner=owner)
         except TaskCapacityError as exc:
             # MCPError passes through call_tool, so the client sees this
             # actionable message instead of "details": "ValueError" (#132 re-check R4).
             raise MCPError(types.INVALID_REQUEST, str(exc)) from exc
-        task_ctx = TaskContext(task, self.registry, session)
+        task_ctx = TaskContext(task, self.registry, session, owner=owner)
 
         async def execute() -> None:
+            outcome: types.Result | types.ErrorData = types.ErrorData(
+                code=types.INTERNAL_ERROR, message=SAFE_TASK_FAILURE
+            )
             try:
                 result = await work(task_ctx)
-                if not is_terminal((await task_ctx.refresh()).status):
-                    await task_ctx.complete(result)
+                outcome = task_ctx._outcome or result
+            except SafeTaskProtocolError as exc:
+                outcome = exc.error
             except Exception as exc:
-                try:
-                    if not is_terminal((await task_ctx.refresh()).status):
-                        await task_ctx.fail(str(exc))
-                except Exception:
-                    logger.exception("could not record failure for task %s", task_ctx.task_id)
+                logger.warning("Task worker failed (%s)", type(exc).__name__)
+            finally:
+                with anyio.CancelScope(shield=True):
+                    settled = await self.registry.settle(task.task_id, owner, outcome)
+                if settled is not None and settled.status != "cancelled":
+                    task_ctx._task = settled
+                    await task_ctx._send_notification()
 
         self._task_group.start_soon(execute)
         meta = (
@@ -354,10 +375,13 @@ class TaskRuntime:
         except TaskCreated as created:
             return created.result.model_dump(by_alias=True, mode="json", exclude_none=True)
 
-    @staticmethod
-    def _require_tasks(ctx: ServerRequestContext[Any]) -> None:
+    def _require_tasks(self, ctx: ServerRequestContext[Any]) -> None:
         if not supports_tasks(ctx.protocol_version):
             raise MCPError(types.METHOD_NOT_FOUND, "Method not found", ctx.method)
+        if self.authorize is not None and not self.authorize(ctx.method):
+            raise MCPError(
+                types.INVALID_REQUEST, "Handshake required", {"code": "handshake_required"}
+            )
 
     async def _require_task(self, task_id: str) -> types.Task:
         task = await self.registry.get_task(task_id)
@@ -387,22 +411,31 @@ class TaskRuntime:
                 by_alias=True, mode="json", exclude_none=True
             )
         }
-        while True:
-            task = await self._require_task(task_id)
-            if is_terminal(task.status):
+        try:
+            async with self.registry.pin_result(task_id) as record:
+                while record.finished_at is None:
+                    await self.registry.wait_for_update(task_id)
                 result = await self.registry.get_result(task_id)
-                if result is None:
-                    return {"_meta": related}
-                payload = _tool_result_payload(result, ctx.protocol_version)
-                payload["_meta"] = {**(payload.get("_meta") or {}), **related}
-                return payload
-            await self.registry.wait_for_update(task_id)
+        except ValueError as exc:
+            raise MCPError(types.INVALID_PARAMS, "Task not found") from exc
+        if isinstance(result, types.ErrorData):
+            error = MCPError.from_error_data(result)
+            error.error = result
+            raise error
+        if result is None:
+            raise MCPError(types.INTERNAL_ERROR, SAFE_TASK_FAILURE)
+        payload = _tool_result_payload(result, ctx.protocol_version)
+        payload["_meta"] = {**(payload.get("_meta") or {}), **related}
+        return payload
 
     async def _list_tasks(
         self, ctx: ServerRequestContext[Any], params: types.PaginatedRequestParams
     ) -> types.ListTasksResult:
         self._require_tasks(ctx)
-        tasks, next_cursor = await self.registry.list_tasks(params.cursor)
+        try:
+            tasks, next_cursor = await self.registry.list_tasks(params.cursor)
+        except ValueError as exc:
+            raise MCPError(types.INVALID_PARAMS, "Invalid cursor") from exc
         return types.ListTasksResult(tasks=tasks, next_cursor=next_cursor)
 
     async def _cancel_task(
@@ -410,8 +443,15 @@ class TaskRuntime:
     ) -> types.CancelTaskResult:
         """Request cooperative cancellation; work stops at its next safe point."""
         self._require_tasks(ctx)
-        task = await self.registry.request_cancellation(
-            params.task_id,
-            status_message="Cancellation requested; waiting for a safe stop point.",
-        )
+        try:
+            task = await self.registry.request_cancellation(params.task_id)
+        except ValueError as exc:
+            task = await self.registry.get_task(params.task_id)
+            message = (
+                f"Cannot cancel task in terminal state '{task.status}'"
+                if task is not None and is_terminal(task.status)
+                else "Task not found"
+            )
+            raise MCPError(types.INVALID_PARAMS, message) from exc
+        await TaskContext(task, self.registry, getattr(ctx, "session", None))._send_notification()
         return types.CancelTaskResult(**task.model_dump())

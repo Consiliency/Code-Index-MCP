@@ -17,7 +17,7 @@ from jsonschema import Draft202012Validator
 from mcp.shared.exceptions import MCPError
 from mcp.types import TaskMetadata
 
-from mcp_server.cli import stdio_runner, task_runtime
+from mcp_server.cli import stdio_runner
 from mcp_server.cli.task_reindex import run_reindex_task
 from mcp_server.cli.task_write_summaries import run_write_summaries_task
 from mcp_server.config.settings import Settings
@@ -40,6 +40,7 @@ from mcp_server.utils import grammar_cache, semantic_indexer
 from mcp_server.utils.semantic_indexer_registry import SemanticIndexerRegistry
 from scripts.installed_runtime_smoke import SOURCE, TOKEN, environment, prepare
 from scripts.protocol_receipts import (
+    tools_matrix_invocation,
     ReceiptError,
     TOOLS_OWNER_REPLACEMENT_BOUNDARIES,
     verify_tools_cancelled_owner_replacement,
@@ -203,7 +204,7 @@ async def test_search_serializes_degraded_and_served_stale_metadata(tmp_path, mo
                 synced = await rebuild
             assert synced.action in {"incremental_update", "full_index"}
             assert resolver.classify(repo).last_indexed_commit == target
-    if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
+    if tools_matrix_invocation():
         evidence = {
             "schema": "mcp_protocol_tools_readiness.v1",
             "fixture": "seeded_sqlite_live_rebuild",
@@ -320,7 +321,7 @@ async def test_tool_scope_and_sqlite_refusals(tmp_path, monkeypatch, era):
             monkeypatch.setattr(stdio_runner, "_lazy_summarizer", None)
             for name in ("write_summaries", "summarize_sample"):
                 assert (await refusal(name, {}, "backend_unavailable"))["error"] == "Summarization not available"
-    if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
+    if tools_matrix_invocation():
         evidence = {
             "schema": "mcp_protocol_tools_scope_refusals.v1",
             "protocol": era,
@@ -462,7 +463,7 @@ async def test_reindex_serializes_file_failure_safely(tmp_path, monkeypatch, era
     }
     evidence["projection_sha256"] = projection_digest(evidence)
     verify_tools_reindex_file_outcomes(evidence, era)
-    if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
+    if tools_matrix_invocation():
         root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
         publish(root / f"tools-reindex-file-{era}.json", evidence)
 
@@ -618,7 +619,7 @@ async def test_reindex_reports_owner_replacement(tmp_path, monkeypatch, era, bou
         }
         observation["projection_sha256"] = projection_digest(observation)
         verify_tools_reindex_owner_replacement(observation, era, boundary)
-        if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
+        if tools_matrix_invocation():
             root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
             publish(root / f"tools-reindex-owner-{era}-{boundary}.json", observation)
 
@@ -645,14 +646,14 @@ async def test_cancelled_reindex_reports_owner_replacement(tmp_path, monkeypatch
         monkeypatch.setattr(stdio_runner, "_repo_resolver", backend.repo_resolver)
         monkeypatch.setattr(stdio_runner, "_git_index_manager", backend.repo_resolver._index_manager)
         monkeypatch.setattr(stdio_runner, "_task_registry", registry)
-        request_cancellation = task_runtime.TaskContext.request_cancellation
+        request_cancellation = registry.request_cancellation
 
-        def mark_cancelled(task):
-            result = request_cancellation(task)
+        async def mark_cancelled(*args, **kwargs):
+            result = await request_cancellation(*args, **kwargs)
             cancellation_accepted.set()
             return result
 
-        monkeypatch.setattr(task_runtime.TaskContext, "request_cancellation", mark_cancelled)
+        monkeypatch.setattr(registry, "request_cancellation", mark_cancelled)
 
         def read_registry():
             return RepositoryRegistry(backend.registry.registry_path).get(repo_id)
@@ -699,7 +700,7 @@ async def test_cancelled_reindex_reports_owner_replacement(tmp_path, monkeypatch
             params = {"taskId": admission["task"]["taskId"]}
             acknowledgement = await wire.result("tasks/cancel", params)
             assert acknowledgement["taskId"] == params["taskId"]
-            assert acknowledgement["status"] == "working"
+            assert acknowledgement["status"] == "cancelled"
             assert acknowledgement["statusMessage"] == "Cancellation requested; waiting for a safe stop point."
             reply = await wire.request("tasks/result", params)
             request_id = wire.responses[-1][1]
@@ -707,13 +708,13 @@ async def test_cancelled_reindex_reports_owner_replacement(tmp_path, monkeypatch
             terminal = await wire.result("tasks/get", params)
 
         assert terminal["status"] == "cancelled"
-        assert terminal["statusMessage"] == "Reindex cancelled without publishing a generation."
+        assert terminal == acknowledgement
         assert result["isError"] is False
         payload = result["structuredContent"]
         assert json.loads(result["content"][0]["text"]) == payload
         assert payload["path"] == str(target)
         assert payload["mode"] == ("file" if scope == "file" else "merge")
-        assert payload["merge_note"] == terminal["statusMessage"]
+        assert payload["merge_note"] == "Reindex cancelled without publishing a generation."
         assert payload["cancelled"] is True
         assert payload["mutation_performed"] is True
         assert payload["generation_published"] is False
@@ -788,7 +789,7 @@ async def test_cancelled_reindex_reports_owner_replacement(tmp_path, monkeypatch
             altered["projection_sha256"] = projection_digest(altered)
             with pytest.raises(ReceiptError, match="tools_cancelled_owner_storage"):
                 verify_tools_cancelled_owner_replacement(altered, scope, catalogs)
-        if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
+        if tools_matrix_invocation():
             root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
             publish(root / f"tools-reindex-cancelled-owner-{scope}.json", observation)
 
@@ -799,7 +800,8 @@ async def test_known_reindex_task_payload_shapes(tmp_path, monkeypatch, variant)
     repo, repo_id = build_temp_repo(tmp_path, "reindex-task-shape")
     source = repo / "placeholder.py"
     registry = MCPTaskRegistry()
-    state = await registry.create_task(TaskMetadata())
+    owner = threading.Event()
+    state = await registry.create_task(TaskMetadata(), owner=owner)
     task = _FakeTask(state.task_id)
     cancelled = variant.startswith("cancelled_")
     target = repo if variant == "cancelled_directory" else source
@@ -829,6 +831,11 @@ async def test_known_reindex_task_payload_shapes(tmp_path, monkeypatch, variant)
             active_store=context.sqlite_store, target_path=target, requested_path=str(target),
             repo_resolver=resolver,
         )
+        if cancelled:
+            await registry.request_cancellation(
+                state.task_id, status_message="Cancellation requested; waiting for a safe stop point."
+            )
+        await registry.settle(state.task_id, owner, result)
         payload = result.structured_content
         after = reindex_generation_state(backend.registry.registry_path, repo_id)
         assert result.is_error is False
@@ -864,7 +871,7 @@ async def test_known_reindex_task_payload_shapes(tmp_path, monkeypatch, variant)
                         params = {"taskId": state.task_id}
                         visible = await wire.result("tasks/get", params)
                         assert visible["status"] == "cancelled"
-                        assert visible["statusMessage"] == "Reindex cancelled without publishing a generation."
+                        assert visible["statusMessage"] == "Cancellation requested; waiting for a safe stop point."
                         wire_result = await wire.result("tasks/result", params)
                         assert wire_result["isError"] is False
                         assert json.loads(wire_result["content"][0]["text"]) == payload
@@ -891,7 +898,7 @@ async def test_known_reindex_task_payload_shapes(tmp_path, monkeypatch, variant)
         verify_tools_worker_shapes(
             observation, variant, {era: {"reindex": case["output_schema"]} for era, case in shapes.items()},
         )
-        if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
+        if tools_matrix_invocation():
             publish(
                 Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"]) / f"tools-reindex-worker-{variant}.json",
                 observation,
@@ -976,7 +983,7 @@ async def test_summary_refusal_counts_request_commits(tmp_path, monkeypatch, era
         assert payload["summaries_committed"] == committed
         assert sorted(offered) == paths
         assert stored_keys() == [(key, "Request fixture summary.") for key in offered[:committed]]
-        if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
+        if tools_matrix_invocation():
             witness = {
                 "schema": "mcp_protocol_tools_writer_refusal.v1",
                 "fixture": "sqlite_with_competing_writer",
@@ -1139,7 +1146,7 @@ async def test_scoped_reindex_serializes_a_structured_semantic_blocker(tmp_path,
             **blocker.to_dict(), "can_write_semantic_vectors": True,
         }):
             assert not Draft202012Validator(schema).is_valid({**body, "semantic_blocker": invalid})
-        if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
+        if tools_matrix_invocation():
             outcome = {
                 "schema": "mcp_protocol_tools_injected_blocker.v1",
                 "case_id": "tools.reindex.sync.scoped_semantic_blocker",
@@ -1209,7 +1216,7 @@ async def test_source_unknown_name_escape(monkeypatch, era):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("era", ["2024-11-05", "2025-03-26", "2025-11-25", "2026-07-28"])
 async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
-    if os.environ.get("MCP_PROTOCOL_PHASE") != "TOOLS":
+    if not tools_matrix_invocation():
         pytest.skip("requires the admitted TOOLS qualification environment")
     install = load(Path(os.environ["MCP_PROTOCOL_INSTALL_ROOT"]) / "install.json")
     entrypoint = install["entrypoint"]
@@ -1668,7 +1675,7 @@ async def test_source_catalog_and_sanitization(monkeypatch, era):
     }
     evidence["projection_sha256"] = projection_digest(evidence)
     verify_tools_search_refusals(evidence, era)
-    if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
+    if tools_matrix_invocation():
         root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
         publish(root / f"tools-search-refusals-{era}.json", evidence)
 
@@ -1795,8 +1802,17 @@ async def test_shared_dispatch_outcomes_match_listed_schemas(monkeypatch, era):
                            "invalid_source_type", "Input validation error: source_type failed the enum rule")
         if not discovery:
             for name in ("symbol_lookup", "search_code", "get_status", "list_plugins", "summarize_sample"):
-                await observe_text(wire, name, arguments.get(name, {}), "forbidden_task",
-                                   "This tool does not support task-augmented invocation", task=True)
+                frame = await wire.request("tools/call", {
+                    "name": name, "arguments": arguments.get(name, {}), "task": {"ttl": 5000},
+                })
+                assert frame["error"] == {
+                    "code": -32601, "message": "This tool does not support task-augmented invocation",
+                }
+                cases[f"tools.{name}.sync.forbidden_task"] = {
+                    **frame_link("source", wire.responses[-1][1], frame),
+                    "is_error": None,
+                    "structured_present": False,
+                }
         monkeypatch.setattr(stdio_runner, "initialization_error", "private-init-error")
         for tool in protected:
             await observe(
@@ -1850,7 +1866,7 @@ async def test_shared_dispatch_outcomes_match_listed_schemas(monkeypatch, era):
             "code": "handshake_required",
         }
     evidence = {
-        "schema": "mcp_protocol_tools_shared_dispatch.v2",
+        "schema": "mcp_protocol_tools_shared_dispatch.v3",
         "fixture": "sdk_stdio_common_producers",
         "protocol": era,
         "evidence_kind": "injected_handler",
@@ -1860,7 +1876,7 @@ async def test_shared_dispatch_outcomes_match_listed_schemas(monkeypatch, era):
     }
     evidence["projection_sha256"] = projection_digest(evidence)
     verify_tools_shared_dispatch_witness(evidence, era)
-    if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
+    if tools_matrix_invocation():
         root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
         publish(root / f"tools-shared-dispatch-{era}.json", evidence)
 
@@ -1918,7 +1934,7 @@ async def test_search_timeout_sanitizes_after_service_entry(monkeypatch, era):
         if entered.is_set():
             assert await asyncio.to_thread(finished.wait, 2)
     assert entered.is_set() and finished.is_set()
-    if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
+    if tools_matrix_invocation():
         evidence = {
             "schema": "mcp_protocol_tools_nested_failure.v1",
             "protocol": era,
@@ -2037,7 +2053,7 @@ async def test_sample_sanitizes_an_individual_failure_in_a_mixed_result(tmp_path
             case = tool_frame("source", request_id, frame, schema, mixed_sample_arguments=arguments)
     finally:
         store.close()
-    if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
+    if tools_matrix_invocation():
         evidence = {
             "schema": "mcp_protocol_tools_nested_failure.v1",
             "protocol": era,
@@ -2333,7 +2349,7 @@ async def test_injected_summary_overwrite_witness(
     wrong_schema["projection_sha256"] = projection_digest(wrong_schema)
     with pytest.raises(ReceiptError, match="^tools_listed_schema_identity$"):
         verify_tools_injected_effect(wrong_schema, name, variant, era, schema)
-    if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
+    if tools_matrix_invocation():
         publish(
             Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"]) / f"tools-injected-{era}-{name}-{variant}.json",
             outcome,

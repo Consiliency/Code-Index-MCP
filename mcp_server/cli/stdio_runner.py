@@ -37,6 +37,7 @@ from mcp_server.cli.task_reindex import (
     REINDEX_RECOVERY_HINT,
 )
 from mcp_server.cli.task_runtime import (
+    SafeTaskProtocolError,
     TaskCreated,
     TaskRequest,
     TaskRuntime,
@@ -996,6 +997,7 @@ def _build_tool_list() -> list[types.Tool]:
                                 "semantic_indexer_present": {"type": ["boolean", "null"]},
                                 "merge_note": {"type": "string"},
                                 "cancelled": {"type": "boolean"},
+                                "error": {"type": "null"},
                                 "cause": {"enum": ["partial_index_failure", "repository_owner_changed"]},
                                 "hint": {"type": "string"},
                                 "generation_published": {"const": False},
@@ -1853,6 +1855,10 @@ async def call_tool(
     if name not in _PUBLIC_TOOL_NAMES:
         raise _UnknownToolError()
 
+    tool_def = next(tool for tool in _build_tool_list() if tool.name == name)
+    if task_request is not None:
+        task_request.validate_for_tool(tool_def)
+
     if name == "handshake":
         logger.info("=== MCP Tool Call: handshake args=%s ===", {"secret": "[REDACTED]"})
         start_time = time.time()
@@ -1931,8 +1937,7 @@ async def call_tool(
     elif _lazy_summarizer is not None and _current_session is not None:
         _lazy_summarizer.update_session(_current_session)
 
-    tool_def = next((tool for tool in _build_tool_list() if tool.name == name), None)
-    log_name = name if tool_def is not None else "unknown"
+    log_name = name
     logger.info("MCP tool call: %s", log_name)
     start_time = time.time()
 
@@ -1947,11 +1952,6 @@ async def call_tool(
         repo_resolver=_effective_resolver,
     )
 
-    if _request_experimental is not None and tool_def is not None:
-        try:
-            _request_experimental.validate_for_tool(tool_def)
-        except MCPError as exc:
-            return _tool_error_result(exc.error.message)
     _tool_status = "success"
     try:
         if name == "symbol_lookup":
@@ -2011,7 +2011,7 @@ async def call_tool(
                 current_session=_current_session,
                 client_name=_client_name,
             )
-    except _UnknownToolError:
+    except (_UnknownToolError, SafeTaskProtocolError):
         raise
     except Exception as e:
         _tool_status = "error"
@@ -2019,18 +2019,7 @@ async def call_tool(
             record_tool_call(log_name, _tool_status)
             return _tool_error_result(str(e.__cause__))
         logger.error("MCP tool execution failed (%s)", type(e).__name__)
-        response = [
-            types.TextContent(
-                type="text",
-                text=tool_handlers._ensure_response(
-                    {
-                        "error": f"Tool execution failed: {name}",
-                        "details": "The server could not complete the tool call.",
-                        "tool": name,
-                    }
-                ),
-            )
-        ]
+        response = tool_handlers._tool_execution_failure(name)
 
     record_tool_call(log_name, _tool_status)
 
@@ -2119,7 +2108,7 @@ def _make_call_tool_handler(task_runtime: TaskRuntime | None):
             result = await call_tool(
                 name, arguments, session=ctx.session, task_request=task_request
             )
-        except _UnknownToolError:
+        except (_UnknownToolError, SafeTaskProtocolError):
             raise
         except Exception as exc:
             logger.error("MCP tool request failed (%s)", type(exc).__name__)
@@ -2150,6 +2139,7 @@ def _build_server(task_runtime: TaskRuntime | None = None) -> Server[Any]:
         on_call_tool=_make_call_tool_handler(task_runtime),
     )
     if task_runtime is not None:
+        task_runtime.authorize = lambda method: _check_tool_authentication(method, {}) is None
         task_runtime.install(server)
     return server
 
