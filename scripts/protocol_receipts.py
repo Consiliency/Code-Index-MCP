@@ -4956,6 +4956,7 @@ for _summary_case, _commits, _target_owner, _contender, _refusal in (
         "is_error": bool(_refusal),
         "domain_code": _refusal,
         "committed": _commits,
+        "persisted": None if _refusal else True,
         "provider_contender": "acquired",
         "transaction_contender": _contender,
         "final_contender": "acquired",
@@ -4966,6 +4967,22 @@ for _summary_case, _commits, _target_owner, _contender, _refusal in (
                if _target_owner else {}),
         },
     }
+
+
+TASKS_OBSERVATIONS["legacy-storage"][f"{_TASK_SUMMARY_PREFIX}[zero-work]"] = {
+    "request_ids": [2, 3, 4],
+    "related_task": True,
+    "terminal": "completed",
+    "is_error": False,
+    "domain_code": None,
+    "committed": 0,
+    "persisted": False,
+    "provider_contender": None,
+    "transaction_contender": None,
+    "final_contender": "acquired",
+    "before_rows": {"preexisting": "fixture:prior"},
+    "after_rows": {"preexisting": "fixture:prior"},
+}
 
 
 def verify_tasks_observation(node: str, observation: dict) -> None:
@@ -5070,7 +5087,7 @@ def admit_tasks_run(manifest_path: Path, root: Path) -> tuple[dict, dict]:
 # independent of pytest's collection and phase reports.
 TASKS_COLLECTION_SHA256 = {
     "task-races": "0432e56708b5992b61f7b80dbe8337d46769f34f36fcc106800ac0ec0274f2c7",
-    "legacy-storage": "b8b426c530e1618e3c5391c805e4509c64f969c7626139afbd19cc0eaf269050",
+    "legacy-storage": "092c2ffc2a6bea52866b8e6a07133c39d62a653ca303dd1da6a8b627aa9c835f",
     "installed-tools-matrix": "bf27b0d229105c81a1700c51cf2f4aba78edc7f7c62e4ddf8493c456545aba93",
     "pmcp-after-tasks": "d0e623a8ba5a61b6f9421bde5a50850fdd2c6a051603d8f501bfe43c270265fe",
     "task-controls": "3b53ef3bf086c14195aac1bf5acf6cfd20c51287132756126c324fdbde804b20",

@@ -117,13 +117,15 @@ class _FakeTask:
 @pytest.mark.timeout(35)
 @pytest.mark.parametrize(
     "outcome", ["commit-during-drain", "rollback-during-drain", "identical-keys",
-                "writer-busy", "rebuild-fenced"]
+                "writer-busy", "rebuild-fenced", "zero-work"]
 )
 async def test_real_summary_batch_fence_and_visibility(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str, record_property
 ) -> None:
+    zero_work = outcome == "zero-work"
     files = {name: f"def {name[:-3]}():\n    return 1\n" for name in ("a.py", "z.py")}
     repo, repo_id = build_temp_repo(tmp_path, "summary-fence", seed_files=files)
+    provider_called = threading.Event()
     provider_parked = threading.Event()
     release_provider = threading.Event()
     first_insert = threading.Event()
@@ -132,6 +134,8 @@ async def test_real_summary_batch_fence_and_visibility(
     real_persist = FileBatchSummarizer._persist_summary
 
     async def provider(self, file_id, file_path, file_content, chunks, symbol_map):
+        provider_called.set()
+        assert not zero_work, "zero-work fixture called the provider"
         if Path(file_path).name == "z.py":
             assert {chunk["chunk_id"] for chunk in chunks} == {"target-1", "target-2"}
             provider_parked.set()
@@ -173,9 +177,14 @@ async def test_real_summary_batch_fence_and_visibility(
         entry = server.registry.get(repo_id)
         published = Path(entry.index_path)
         store = server.store_registry.get(repo_id)
-        file_id, _ = _seed_chunk(published, "a.py", "earlier")
-        target_file_id, _ = _seed_chunk(published, "z.py", "target-1")
-        _seed_chunk(published, "z.py", "target-2")
+        target_file_id = None
+        if zero_work:
+            with closing(sqlite3.connect(published.as_uri() + "?mode=ro", uri=True)) as reader:
+                (file_id,) = reader.execute("SELECT id FROM files WHERE relative_path = 'a.py'").fetchone()
+        else:
+            file_id, _ = _seed_chunk(published, "a.py", "earlier")
+            target_file_id, _ = _seed_chunk(published, "z.py", "target-1")
+            _seed_chunk(published, "z.py", "target-2")
         store.store_chunk_summary(
             "preexisting",
             file_id,
@@ -257,53 +266,58 @@ async def test_real_summary_batch_fence_and_visibility(
             "writer-busy": "writer_busy", "rebuild-fenced": "rebuild_in_progress",
         }.get(outcome)
         competing_writer = ExitStack()
+        parked_contender = transaction_contender = None
+        if zero_work:
+            before = await asyncio.to_thread(read_rows)
+            assert before == {"preexisting": ("fixture:prior", "prior-profile", "prior-prompt")}
         job = asyncio.create_task(asyncio.to_thread(execute))
         try:
             assert await asyncio.to_thread(admitted.wait, 7), "task was not admitted"
-            assert await asyncio.to_thread(provider_parked.wait, 7), "provider did not park"
-            before = await asyncio.to_thread(read_rows)
-            assert set(before) == {"preexisting", "earlier"}
-            assert before["preexisting"] == ("fixture:prior", "prior-profile", "prior-prompt")
-            assert before["earlier"][:2] == ("request:earlier", "fixture-profile")
-            assert before["earlier"][2]
-            parked_contender = await asyncio.to_thread(_probe_writer_lock, repo)
-            assert parked_contender == "acquired"
-            transaction_contender = None
-            if outcome == "identical-keys":
-                await asyncio.to_thread(fill_identical_keys, before["earlier"][2])
-                competitor_rows = await asyncio.to_thread(read_rows)
-                assert competitor_rows == {
-                    **before,
-                    **{
-                        chunk: (f"competitor:{chunk}", "fixture-profile", before["earlier"][2])
-                        for chunk in ("target-1", "target-2")
-                    },
-                }
-                await registry.request_cancellation(task_id)
-            if refusal:
-                competing_writer.enter_context(lock_registry.acquire(repo_id, repo_path=repo))
-                if outcome == "rebuild-fenced":
-                    owner = record_rebuild_owner(
-                        repo, registration_id=entry.registration_id,
-                        published_generation=entry.index_generation,
-                        target_commit=entry.current_commit,
-                    )
-                    assert owner is not None
-                    competing_writer.callback(clear_rebuild_owner, repo, owner["token"])
-                transaction_contender = await asyncio.to_thread(_probe_writer_lock, repo)
-                assert transaction_contender == "busy"
-                await registry.request_cancellation(task_id)
-            release_provider.set()
-            if outcome != "identical-keys" and not refusal:
-                assert await asyncio.to_thread(
-                    first_insert.wait, 7
-                ), "transaction did not reach insert"
-                transaction_contender = await asyncio.to_thread(_probe_writer_lock, repo)
-                assert transaction_contender == "busy"
-                await registry.request_cancellation(task_id)
-                assert (
-                    await asyncio.to_thread(read_rows) == before
-                ), "part of the target batch leaked"
+            if not zero_work:
+                assert await asyncio.to_thread(provider_parked.wait, 7), "provider did not park"
+                before = await asyncio.to_thread(read_rows)
+                assert set(before) == {"preexisting", "earlier"}
+                assert before["preexisting"] == ("fixture:prior", "prior-profile", "prior-prompt")
+                assert before["earlier"][:2] == ("request:earlier", "fixture-profile")
+                assert before["earlier"][2]
+                parked_contender = await asyncio.to_thread(_probe_writer_lock, repo)
+                assert parked_contender == "acquired"
+                transaction_contender = None
+                if outcome == "identical-keys":
+                    await asyncio.to_thread(fill_identical_keys, before["earlier"][2])
+                    competitor_rows = await asyncio.to_thread(read_rows)
+                    assert competitor_rows == {
+                        **before,
+                        **{
+                            chunk: (f"competitor:{chunk}", "fixture-profile", before["earlier"][2])
+                            for chunk in ("target-1", "target-2")
+                        },
+                    }
+                    await registry.request_cancellation(task_id)
+                if refusal:
+                    competing_writer.enter_context(lock_registry.acquire(repo_id, repo_path=repo))
+                    if outcome == "rebuild-fenced":
+                        owner = record_rebuild_owner(
+                            repo, registration_id=entry.registration_id,
+                            published_generation=entry.index_generation,
+                            target_commit=entry.current_commit,
+                        )
+                        assert owner is not None
+                        competing_writer.callback(clear_rebuild_owner, repo, owner["token"])
+                    transaction_contender = await asyncio.to_thread(_probe_writer_lock, repo)
+                    assert transaction_contender == "busy"
+                    await registry.request_cancellation(task_id)
+                release_provider.set()
+                if outcome != "identical-keys" and not refusal:
+                    assert await asyncio.to_thread(
+                        first_insert.wait, 7
+                    ), "transaction did not reach insert"
+                    transaction_contender = await asyncio.to_thread(_probe_writer_lock, repo)
+                    assert transaction_contender == "busy"
+                    await registry.request_cancellation(task_id)
+                    assert (
+                        await asyncio.to_thread(read_rows) == before
+                    ), "part of the target batch leaked"
         finally:
             release_provider.set()
             release_transaction.set()
@@ -319,13 +333,17 @@ async def test_real_summary_batch_fence_and_visibility(
         after = await asyncio.to_thread(read_rows)
         final_contender = await asyncio.to_thread(_probe_writer_lock, repo)
         assert final_contender == "acquired"
-        assert terminal["result"]["status"] == "cancelled"
+        assert terminal["result"]["status"] == ("completed" if zero_work else "cancelled")
         result = retrieval["result"]
         assert result["_meta"]["io.modelcontextprotocol/related-task"] == {"taskId": task_id}
         assert terminal["result"]["taskId"] == task_id
         assert result["isError"] is bool(refusal)
         assert result["structuredContent"].get("code") == refusal
-        if refusal:
+        if zero_work:
+            assert after == before and not provider_called.is_set() and not first_insert.is_set()
+            assert result["structuredContent"]["chunks_summarized"] == 0
+            assert result["structuredContent"]["persisted"] is False
+        elif refusal:
             assert not first_insert.is_set()
             assert after == before
             assert result["structuredContent"]["chunks_summarized"] == 1
@@ -348,7 +366,7 @@ async def test_real_summary_batch_fence_and_visibility(
                 },
             }
             assert result["structuredContent"]["chunks_summarized"] == 3
-        if not refusal:
+        if not refusal and not zero_work:
             assert result["structuredContent"]["cancelled"] is True
 
         record_property("tasks_observation", {
@@ -358,6 +376,7 @@ async def test_real_summary_batch_fence_and_visibility(
             "is_error": result["isError"],
             "domain_code": result["structuredContent"].get("code"),
             "committed": result["structuredContent"]["chunks_summarized"],
+            "persisted": result["structuredContent"].get("persisted"),
             "before_rows": {key: value[0] for key, value in before.items()},
             "after_rows": {key: value[0] for key, value in after.items()},
             "provider_contender": parked_contender,
