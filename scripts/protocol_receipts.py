@@ -3418,18 +3418,22 @@ def verify_tools_readiness_witness(observation: dict, era: str) -> None:
 
 
 TOOLS_INSTALLED_SUMMARY_REFUSALS = {
-    "tools.write_summaries.sync.refused": 6,
-    "tools.summarize_sample.sync.read_refused": 7,
-    "tools.summarize_sample.sync.write_refused": 7,
+    "tools.write_summaries.sync.refused",
+    "tools.summarize_sample.sync.read_refused",
+    "tools.summarize_sample.sync.write_refused",
 }
 
 
 def verify_tools_installed_summary_refusal(case_id: str, case: dict, schema: dict) -> None:
+    tool = case_id.split(".")[1]
+    expected_branch = {"write_summaries": 6, "summarize_sample": 7}[tool]
     require(
         case["payload"].get("error") == "Summarization not available"
         and case["code"] is None and "code" not in case["payload"]
         and case["is_error"] is True
-        and tools_schema_branch(schema, case["payload"]) == TOOLS_INSTALLED_SUMMARY_REFUSALS[case_id],
+        and case["result_present"] is True and case["structured_present"] is True
+        and case["rpc_error_code"] is None and case["text_matches"] is True
+        and tools_schema_branch(schema, case["payload"]) == expected_branch,
         "tools_installed_summary_refusal",
     )
 
@@ -3639,6 +3643,11 @@ def verify_tools_configured_cases(observation: dict, era: str) -> None:
             and all(type(count) is int and count > 0 for count in storage.values())
             and case["storage_after"] == storage,
             "tools_configured_storage",
+        )
+    for case_id in isolated:
+        name = case_id.split(".")[1]
+        verify_tools_installed_summary_refusal(
+            case_id, cases[case_id], observation["sessions"]["ready"]["catalog"][name],
         )
     schema = observation["sessions"]["ready"]["catalog"]["search_code"]
     validator = Draft202012Validator(schema)

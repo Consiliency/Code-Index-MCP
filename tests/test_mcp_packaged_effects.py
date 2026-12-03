@@ -15,7 +15,13 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from scripts import semantic_canary as canary
-from scripts.protocol_receipts import digest, load, projection_digest, publish
+from scripts.protocol_receipts import (
+    digest,
+    load,
+    projection_digest,
+    publish,
+    verify_tools_installed_summary_refusal,
+)
 from tests.integration.test_qdrant_auth_container import authenticated_qdrant  # noqa: F401
 from tests.integration.test_semantic_canary_container import DIMENSION, MODEL, loopback_provider
 from tests.mcp_tool_effect_evidence import frame_link, open_effect_wire, tool_frame
@@ -427,16 +433,18 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
             ("summarize_sample", "configured_read_refusal", {"paths": [str(source)], "persist": False}),
             ("summarize_sample", "configured_write_refusal", {"paths": [str(source)], "persist": True}),
         ):
-            refused, record = await observe(ready, name, outcome, args, error=True)
-            assert refused["error"] == "Summarization not available"
+            _, record = await observe(ready, name, outcome, args, error=True)
+            verify_tools_installed_summary_refusal(f"tools.{name}.sync.{outcome}", record, schemas[name])
             assert record["provider_and_qdrant_requests"] == {}
             record_unchanged(record)
             record["refusal"] = "summarization_unavailable"
         if not modern:
-            refused, record = await observe(
+            _, record = await observe(
                 ready, "write_summaries", "configured_writer_refusal", scoped, error=True, task=True,
             )
-            assert refused["error"] == "Summarization not available"
+            verify_tools_installed_summary_refusal(
+                "tools.write_summaries.task.configured_writer_refusal", record, schemas["write_summaries"],
+            )
             assert record["provider_and_qdrant_requests"] == {}
             record_unchanged(record)
             record["refusal"] = "summarization_unavailable"
