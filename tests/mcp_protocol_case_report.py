@@ -105,7 +105,8 @@ class ClaimsCaseReport:
         self.name = os.environ["MCP_PROTOCOL_PYTEST_INVOCATION"]
         self.root = Path(os.environ["MCP_CLAIMS_REPORT_ROOT"])
         path = Path(os.environ["MCP_CLAIMS_REPORT_MANIFEST"])
-        manifest = protocol_receipts.admit_claims(path, self.root, "interim")
+        mode = os.environ.get("MCP_CLAIMS_MODE", "interim")
+        manifest = protocol_receipts.admit_claims(path, self.root, mode)
         protocol_receipts.require(
             self.name in protocol_receipts.CLAIMS_SELECTORS
             and config.invocation_params.args
@@ -119,7 +120,7 @@ class ClaimsCaseReport:
         )
         marker = load(self.root / "driver.started")
         protocol_receipts.require(
-            marker == {"manifest_sha256": digest(path), "mode": "interim"},
+            marker == {"manifest_sha256": digest(path), "mode": mode},
             "claims_report_marker",
         )
         run_manifest, evidence_root = path, self.root

@@ -1869,6 +1869,7 @@ def test_claims_reconcile_controls(tmp_path, monkeypatch):
     # Synthetic reports only test the consumer, in roots distinct from any
     # driver run. The driver requires its full predeclared collection.
     monkeypatch.setattr(receipts, "verify_pytest_plugins", lambda _: None)
+    monkeypatch.setattr(receipts, "verify_checkout", lambda *_: None)
     real_git = receipts.claims_git
     monkeypatch.setattr(receipts, "claims_git", lambda *args: b"" if args[0] == "diff" else real_git(*args))
     report = {
@@ -1897,10 +1898,22 @@ def test_claims_reconcile_controls(tmp_path, monkeypatch):
     with pytest.raises(receipts.ReceiptError, match="claims_mode"):
         receipts.reconcile_claims(path, final, "final")
     final_path = manifests / "final.json"
-    receipts.publish(final_path, {**manifest, "mode": "final", "nonce": "4" * 32})
-    with pytest.raises(receipts.ReceiptError, match="claims_measure_original_missing"):
-        receipts.reconcile_claims(final_path, final, "final")
+    receipts.publish(final_path, {**manifest, "mode": "final", "nonce": "4" * 32, "replay": None})
+    assert receipts.reconcile_claims(final_path, final, "final", preflight_only=True) == {
+        "measure_docs": False,
+    }
     assert not list(final.iterdir())
+    receipts.publish(final / "driver.started", {
+        "manifest_sha256": receipts.digest(final_path), "mode": "final",
+    })
+    receipts.publish(final / report_path.name, {
+        **report, "binding": receipts.claims_report_binding(
+            final_path, {**manifest, "mode": "final", "nonce": "4" * 32, "replay": None}, "claims-docs",
+        ),
+    })
+    final_inventory = receipts.reconcile_claims(final_path, final, "final")
+    assert final_inventory["final_disposition"] == "open"
+    assert any(gap["input"] == "final-replay" for gap in final_inventory["gaps"])
     for field, substitute in (
         ("nonce", "4" * 32), ("mode", "final"), ("group", "claims-docs-measure-original"),
         ("argv_sha256", "f" * 64), ("original_manifest_sha256", "a" * 64),
@@ -1953,3 +1966,179 @@ def test_claims_dated_scope_controls(tmp_path, mutation):
 def test_claims_history_unavailable_is_typed() -> None:
     with pytest.raises(receipts.ReceiptError, match="^claims_history_unavailable$"):
         receipts.claims_git("show", "-s", "0" * 40)
+
+
+def test_claims_installed_declaration_controls() -> None:
+    manifest = {
+        key: "fixture" for key in (
+            "phase", "nonce", "owner", "verifier_revision", "source_revision", "lock_sha256",
+            "fixture_sha256", "config_sha256", "wheel_sha256", "platform",
+        )
+    }
+    manifest["phase"] = "CLAIMS"
+    observations = []
+    frames = []
+    for index, (case, caps, task, variant) in enumerate((
+        ("july_tasks_undeclared", {}, None, "ordinary"),
+        ("july_tasks_unsupported_declaration",
+         {"extensions": {"io.modelcontextprotocol/tasks": {}}}, None, "unsupported_declaration"),
+        ("july_tasks_obsolete_param", {}, {"ttl": 60000}, "obsolete_task"),
+    ), 1):
+        frame = {
+            "method": "tools/call", "operation": "search_code", "mode": "sync",
+            "variant": variant, "sent": index, "received": index, "pid": 41,
+            "elapsed_ns": 1, "commit_count": 0, "envelope": "tool_result",
+            "outcome": "hit", "shape": {"isError": False, "text": "json", "structured": True},
+            "outcome_id": "CLAIMS.search_code.sync.hit",
+        }
+        frame["sha256"] = receipts.projection_digest(frame["shape"])
+        frames.append(frame)
+        observations.append({
+            "case_id": case, "evidence_kind": "packaged_stdio", "session": "july_declarations",
+            "request": {
+                "offer": "2026-07-28", "client": {"name": "wire-probe", "version": "0"},
+                "capabilities": caps, "task_present": task is not None, "task": task,
+            },
+            "response": {
+                "resultType": "complete",
+                "server": {"name": "code-index-mcp-fast-search", "version": "1.6.0"},
+                "text_matches": True, "fixture_hit": True, "task_free": True,
+            },
+        })
+
+    def check() -> None:
+        for index, (observation, frame) in enumerate(zip(observations, frames), 1):
+            observation.pop("observation_id", None)
+            observation["frame_sha256"] = receipts.projection_digest(frame)
+            observation["observation_id"] = receipts.projection_digest([
+                receipts.binding(manifest), observation,
+            ])
+            receipts._verify_frame(frame, "tools/call", index, "july_declarations", 41)
+        receipts.verify_claims_declarations({
+            "sessions": {"july_declarations": {"frames": frames}}, "declarations": observations,
+        }, manifest, "1.6.0")
+
+    check()
+    declared = observations[1]["request"]
+    for substitute in (observations[0]["request"], observations[2]["request"]):
+        observations[1]["request"] = substitute
+        with pytest.raises(receipts.ReceiptError, match="^claims_declaration_observation$"):
+            check()
+    observations[1]["request"] = declared
+    removed = observations.pop(1)
+    with pytest.raises(receipts.ReceiptError, match="^claims_declaration_cases$"):
+        receipts.verify_claims_declarations({
+            "sessions": {"july_declarations": {"frames": frames}}, "declarations": observations,
+        }, manifest, "1.6.0")
+    observations.insert(1, removed)
+    frames[1]["received"] = 3
+    with pytest.raises(receipts.ReceiptError, match="^frame_correlation$"):
+        check()
+    frames[1]["received"] = 2
+    observations[1]["response"]["resultType"] = "task"
+    with pytest.raises(receipts.ReceiptError, match="^claims_declaration_observation$"):
+        check()
+    observations[1]["response"]["resultType"] = "complete"
+    check()
+
+
+def test_claims_ordinary_pmcp_withholding(tmp_path, monkeypatch) -> None:
+    export = tmp_path / "export"
+    export.mkdir(mode=0o700)
+    source = "a" * 40
+    monkeypatch.setattr(receipts, "claims_landing", lambda _: {
+        "reviewed_revision": source, "landed_revision": "b" * 40,
+    })
+    before = tmp_path / "before.json"
+    after = export / "pmcp-after-tools.json"
+    identity = {
+        key: "a" * 64 for key in (
+            "lock_sha256", "wheel_sha256", "config_sha256",
+            "gateway_wheel_sha256", "gateway_entrypoint_sha256",
+        )
+    }
+    for path, checkpoint in ((before, "before"), (after, "after-tools")):
+        receipts.publish(path, {
+            **identity, "source_revision": source, "schema": "mcp_protocol_pmcp.v1",
+            "checkpoint": checkpoint,
+        })
+    before_digest, after_digest = receipts.digest(before), receipts.digest(after)
+    monkeypatch.setattr(receipts, "TOOLS_ORIGINAL_BEFORE_SHA256", before_digest)
+    index = list(range(373))
+    real_projection = receipts.projection_digest
+
+    def project(value):
+        if value == index:
+            return "c45e3a0d7ba2c9d6c763b195a983a643458c3f988e8360e4577d1be3a426e9ee"
+        return real_projection(value)
+
+    monkeypatch.setattr(receipts, "projection_digest", project)
+
+    # The separate PMCP checker tests exercise its full schema. This control
+    # exercises custody and restoration independently of the private originals.
+    def verify(path, expected, checkpoint, *, require_ingress):
+        assert not require_ingress
+        receipt = receipts.load(path)
+        assert receipt["checkpoint"] == checkpoint
+        assert expected == {**identity, "source_revision": source}
+        return {"projection_sha256": real_projection(receipt)}
+
+    monkeypatch.setattr(receipts, "verify_pmcp_checkpoint", verify)
+    outcomes = {
+        "source_revision": source, "scope": "full_suite", "case_index": index,
+        "witness_sha256": {}, "pmcp_before_sha256": before_digest,
+        "pmcp_after_sha256": after_digest,
+    }
+    for name, field in {
+        "tools-pytest.json": "pytest_sha256",
+        "pmcp-supplement-before.json": "pmcp_retrospective_baseline_sha256",
+        "pmcp-supplement-after-tools.json": "pmcp_supplement_candidate_sha256",
+        "pmcp-supplement-comparison.json": "pmcp_supplement_comparison_sha256",
+        "index_it_mcp-1.6.0-py3-none-any.whl": "wheel_sha256",
+    }.items():
+        path = export / name
+        receipts.publish(path, {"fixture": name})
+        outcomes[field] = receipts.digest(path)
+    receipts.publish(export / "tool-outcomes.json", outcomes)
+    intact, missing = receipts.claims_tools(tmp_path, str(before))
+    assert missing == []
+    assert intact["ordinary_pmcp_intake"] == "retained_evidence_checked"
+    for withheld in ((before,), (after,), (before, after)):
+        saved = {path: path.read_bytes() for path in withheld}
+        for path in withheld:
+            path.unlink()
+        result, missing = receipts.claims_tools(tmp_path, str(before))
+        assert missing == [
+            name for path, name in ((after, after.name), (before, "original pmcp-before.json"))
+            if path in withheld
+        ]
+        assert result["witness_count"] == intact["witness_count"] - len(withheld)
+        assert result["ordinary_pmcp_intake"] == "retained_evidence_partial"
+        for path, checkpoint in ((before, "before"), (after, "after-tools")):
+            witness = result["ordinary_pmcp"][checkpoint]
+            assert witness["bytes_verified"] is (path not in withheld)
+            assert witness["projection_verified"] is (path not in withheld)
+        for path, body in saved.items():
+            path.write_bytes(body)
+            path.chmod(0o600)
+        assert receipts.claims_tools(tmp_path, str(before)) == (intact, [])
+    after.write_bytes(b"{}")
+    with pytest.raises(receipts.ReceiptError, match="^claims_tools_witness_digest$"):
+        receipts.claims_tools(tmp_path, str(before))
+
+
+def test_claims_nonancestor_is_distinct_from_missing_history(monkeypatch) -> None:
+    history = b"false"
+
+    def git(command, **kwargs):
+        if command[2] == "merge-base":
+            raise subprocess.CalledProcessError(1, command)
+        assert command[2:] == ["rev-parse", "--is-shallow-repository"]
+        return history + b"\n"
+
+    monkeypatch.setattr(receipts.subprocess, "check_output", git)
+    with pytest.raises(receipts.ReceiptError, match="^claims_landing_not_ancestor$"):
+        receipts.claims_git("merge-base", "--is-ancestor", "a" * 40, "b" * 40)
+    history = b"true"
+    with pytest.raises(receipts.ReceiptError, match="^claims_history_unavailable$"):
+        receipts.claims_git("merge-base", "--is-ancestor", "a" * 40, "b" * 40)

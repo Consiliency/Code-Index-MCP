@@ -117,6 +117,7 @@ if [[ $phase == CLAIMS ]]; then
     claims_args=(--phase CLAIMS --mode "$claims_mode" --manifest "$manifest" --root "$root")
     available=$("${receipt[@]}" start-claims "${claims_args[@]}")
     export MCP_CLAIMS_REPORT_MANIFEST="$manifest" MCP_CLAIMS_REPORT_ROOT="$root"
+    export MCP_CLAIMS_MODE="$claims_mode"
     claims_pytest() {
         local group=$1 read_manifest=$2 read_root=$3 scratch status=0
         shift 3
@@ -133,6 +134,32 @@ if [[ $phase == CLAIMS ]]; then
         --no-cov --tb=no --show-capture=no -p no:xdist -p no:cacheprovider
         -p pytest_cov.plugin -p pytest_asyncio.plugin -p pytest_timeout
         -p tests.mcp_protocol_case_report -q)
+    if [[ $claims_mode == final ]]; then
+        "$python" - "$manifest" <<'PYTHON'
+import json
+import os
+from pathlib import Path
+import sys
+
+manifest = json.loads(Path(sys.argv[1]).read_bytes())
+if manifest["replay"] is not None:
+    path = Path(manifest["replay"]["manifest"])
+    replay = json.loads(path.read_bytes())
+    os.environ.update(
+        MCP_PROTOCOL_RUN_MANIFEST=str(path),
+        MCP_PROTOCOL_EVIDENCE_ROOT=str(path.parent),
+        MCP_PROTOCOL_WHEEL=replay["wheel"],
+        MCP_PROTOCOL_WHEEL_SHA256=replay["wheel_sha256"],
+        MCP_PROTOCOL_INSTALL_ROOT=replay["install_root"],
+    )
+    os.execv(sys.executable, [
+        sys.executable, "scripts/release_smoke.py", "--wheel", "--protocol-only",
+        "--protocol-phase", "CLAIMS", "--wheel-path", replay["wheel"],
+        "--wheel-sha256", replay["wheel_sha256"], "--install-root", replay["install_root"],
+        "--wire-receipt", str(path.parent / "wire.json"),
+    ])
+PYTHON
+    fi
     claims_pytest claims-docs "$manifest" "$root" \
         tests/docs/test_mcpbase_baseline_audit.py tests/docs/test_mcpeval_surface_matrix.py \
         tests/docs/test_mcpeval_evidence_contract.py tests/docs/test_mcpeval_prompt_pack.py \
@@ -151,9 +178,15 @@ from scripts import protocol_receipts as receipts
 root = Path(os.environ["MCP_CLAIMS_REPORT_ROOT"])
 manifest = Path(os.environ["MCP_CLAIMS_REPORT_MANIFEST"])
 try:
-    inventory = receipts.reconcile_claims(manifest, root, "interim")
+    mode = os.environ["MCP_CLAIMS_MODE"]
+    inventory = receipts.reconcile_claims(manifest, root, mode)
     receipts.publish(root / "compatibility.json", inventory)
     receipts.audit_outputs(root, private_paths=(root, Path.cwd(), manifest))
+    if mode == "final":
+        measure = inventory["verified_originals"].get("measure")
+        receipts.require(measure is not None, "claims_measure_original_missing")
+        receipts.require(measure["disposition"] != "open", "measure_client_open")
+        receipts.require(inventory["final_disposition"] != "open", "claims_final_open")
 except receipts.ReceiptError as exc:
     raise SystemExit(f"CLAIMS receipt rejected ({exc})") from None
 PYTHON

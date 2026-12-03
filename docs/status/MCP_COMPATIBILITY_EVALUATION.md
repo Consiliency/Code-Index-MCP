@@ -38,8 +38,11 @@ Windows combination inherits a verdict from these rows.
 ### Operator guidance
 
 Direct authenticated backend dispatch returns JSON-RPC `-32602` for unknown
-tool names. PMCP handles unknown names locally. November Tasks returns
-`-32602` for unknown task IDs and invalid list cursors. Unknown methods and
+tool names. PMCP handles unknown names locally. Direct November Tasks dispatch
+returns `-32602` for unknown task IDs and invalid list cursors. PMCP forwards
+unknown get/result and invalid-cursor requests with that RPC error. It handles
+unknown and already-terminal cancels locally with `ok: false` and no RPC code.
+Unknown methods and
 forbidden legacy task augmentation return `-32601`. Capacity and validation
 failures can be text-only tool errors. Ordinary tool and domain results retain
 their own envelope and status. Callers that parse `isError` or expect code 0
