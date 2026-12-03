@@ -346,6 +346,7 @@ async def test_task_lifecycle_matches_the_v1_sdk_runtime(monkeypatch):
 
     monkeypatch.setattr(stdio_runner, "call_tool", fake_call_tool)
     async with _connected() as (wire, _):
+        assert await wire.result("tasks/list", {}) == {"tasks": []}
         created = await wire.result(
             "tools/call", {"name": "reindex", "arguments": {}, "task": {"ttl": 60_000}}
         )

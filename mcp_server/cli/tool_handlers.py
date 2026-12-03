@@ -28,6 +28,7 @@ from mcp_server.cli.task_reindex import (
 )
 from mcp_server.cli.task_write_summaries import (
     REBUILD_IN_PROGRESS,
+    SUMMARY_PASS_LIMIT,
     WRITER_BUSY,
     run_write_summaries_task,
     summary_write_refusal,
@@ -1713,21 +1714,37 @@ async def handle_write_summaries(
         },
         write_fence=write_fence,
     )
-    summary_result = await writer.process_scope(limit=limit_arg, cancel_check=write_blocked)
-    committed = int(getattr(summary_result, "summaries_committed", 0) or 0)
+    written = committed = attempted = missing = 0
+    fenced = busy = False
+    while written < limit_arg:
+        summary_result = await writer.process_scope(
+            limit=min(SUMMARY_PASS_LIMIT, limit_arg - written),
+            max_batches=1,
+            cancel_check=write_blocked,
+        )
+        written += summary_result.summaries_written
+        committed += summary_result.summaries_committed
+        attempted += summary_result.chunks_attempted
+        missing += len(summary_result.missing_chunk_ids)
+        fenced = summary_result.write_fenced
+        busy = summary_result.write_busy
+        if fenced or busy or summary_result.cancelled:
+            break
+        if summary_result.summaries_written == 0 or summary_result.remaining_chunks == 0:
+            break
     partial = dict(
         committed=committed,
         chunks_summarized=committed,
         limit=limit_arg,
         model_used=model_used,
-        summary_chunks_attempted=summary_result.chunks_attempted,
-        summary_missing_chunks=len(summary_result.missing_chunk_ids),
+        summary_chunks_attempted=attempted,
+        summary_missing_chunks=missing,
     )
-    if getattr(summary_result, "write_fenced", False) or write_blocked():
+    if fenced or write_blocked():
         return _rebuild_in_progress_response(
             "write_summaries", _classify_ctx(repo_resolver, repository), **partial
         )
-    if getattr(summary_result, "write_busy", False):
+    if busy:
         return _writer_busy_response(
             "write_summaries", _classify_ctx(repo_resolver, repository), **partial
         )
@@ -1737,13 +1754,13 @@ async def handle_write_summaries(
             type="text",
             text=_ensure_response(
                 {
-                    "chunks_summarized": summary_result.summaries_written,
+                    "chunks_summarized": written,
                     "limit": limit_arg,
                     "model_used": model_used,
                     "persisted": True,
                     "semantic_vectors_written": False,
-                    "summary_chunks_attempted": summary_result.chunks_attempted,
-                    "summary_missing_chunks": len(summary_result.missing_chunk_ids),
+                    "summary_chunks_attempted": attempted,
+                    "summary_missing_chunks": missing,
                 }
             ),
         )

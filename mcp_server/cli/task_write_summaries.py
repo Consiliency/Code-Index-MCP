@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 
 REBUILD_IN_PROGRESS = "rebuild_in_progress"
 WRITER_BUSY = "writer_busy"
+SUMMARY_PASS_LIMIT = 64
 
 _REFUSALS: dict[str, tuple[str, str, str]] = {
     REBUILD_IN_PROGRESS: (
@@ -143,7 +144,7 @@ async def run_write_summaries_task(
     persisted_any = False
     write_fenced = False
     write_busy = False
-    per_pass_limit = min(64, limit_arg)
+    per_pass_limit = min(SUMMARY_PASS_LIMIT, limit_arg)
 
     async def cancel_observer() -> None:
         while not task.is_cancelled:
