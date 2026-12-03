@@ -32,7 +32,11 @@ from mcp_server.cli.task_write_summaries import (
 )
 from mcp_server.client import ClientValidationError, build_search_options, execute_search_service
 from mcp_server.core.repo_context import RepoContext
-from mcp_server.core.repo_resolver import RepoResolver, run_repository_mutation
+from mcp_server.core.repo_resolver import (
+    RepoResolver,
+    RepositoryMutationNeedsRebuild,
+    run_repository_mutation,
+)
 from mcp_server.dispatcher.dispatcher_enhanced import SemanticSearchFailure
 from mcp_server.dispatcher.protocol import DispatcherProtocol
 from mcp_server.health.repository_readiness import (
@@ -1194,6 +1198,20 @@ async def handle_list_plugins(
     return [types.TextContent(type="text", text=_ensure_response(response_data))]
 
 
+def _scoped_rebuild_required() -> list[types.TextContent]:
+    return _json_text_response(
+        {
+            "error": "Reindex failed",
+            "code": "reindex_failed",
+            "cause": "partial_index_failure",
+            "details": "The scoped update failed and the index requires a full rebuild.",
+            "hint": "Reindex the registered repository without a file or nested path scope.",
+            "mutation_performed": True,
+            "generation_published": False,
+        }
+    )
+
+
 async def handle_reindex(
     *,
     arguments: dict,
@@ -1310,7 +1328,7 @@ async def handle_reindex(
                 {
                     "error": "Reindex failed",
                     "code": sync_result.code or "reindex_failed",
-                    "details": sync_result.error,
+                    "details": "The staged repository rebuild did not publish an index.",
                     "readiness": sync_result.readiness,
                     "mutation_performed": False,
                 }
@@ -1398,7 +1416,7 @@ async def handle_reindex(
                 {
                     "error": "Reindex failed",
                     "code": sync_result.code or "reindex_failed",
-                    "details": sync_result.error,
+                    "details": "The staged repository rebuild did not publish an index.",
                     "readiness": sync_result.readiness,
                     "mutation_performed": False,
                 }
@@ -1469,6 +1487,8 @@ async def handle_reindex(
                     ),
                 }
             )
+        except RepositoryMutationNeedsRebuild:
+            return _scoped_rebuild_required()
         except Exception:
             return _json_text_response(
                 {
@@ -1511,9 +1531,12 @@ async def handle_reindex(
             stats["lexical_rows"] = store.rebuild_fts_code() if store else 0
             return stats
 
-        stats = await anyio.to_thread.run_sync(
-            run_repository_mutation, repo_resolver, ctx, index_directory, abandon_on_cancel=False
-        )
+        try:
+            stats = await anyio.to_thread.run_sync(
+                run_repository_mutation, repo_resolver, ctx, index_directory, abandon_on_cancel=False
+            )
+        except RepositoryMutationNeedsRebuild:
+            return _scoped_rebuild_required()
         durable_files = stats["durable_files"]
         lexical_rows = stats["lexical_rows"]
 
@@ -1537,7 +1560,7 @@ async def handle_reindex(
             "summary_chunks_attempted": stats.get("summary_chunks_attempted"),
             "summary_missing_chunks": stats.get("summary_missing_chunks"),
             "total_embedding_units": stats.get("total_embedding_units"),
-            "semantic_error": stats.get("semantic_error"),
+            "semantic_error": "Semantic indexing failed." if stats.get("semantic_error") else None,
             "semantic_blocker": stats.get("semantic_blocker"),
             "semantic_paths_queued": stats.get("semantic_paths_queued"),
             "semantic_indexer_present": stats.get("semantic_indexer_present"),

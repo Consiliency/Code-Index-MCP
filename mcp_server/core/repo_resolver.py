@@ -32,6 +32,10 @@ class RepositoryMutationCancelled(RuntimeError):
         self.outcome = {**outcome, "mutation_performed": False}
 
 
+class RepositoryMutationNeedsRebuild(RuntimeError):
+    """A failed scoped mutation recorded persistent failure on the active generation."""
+
+
 def run_repository_mutation(resolver, ctx, operation: Callable):
     """Share writer admission across synchronous and task-backed entrypoints."""
     if ctx is None:
@@ -243,6 +247,15 @@ class RepoResolver:
             if sync.action != "full_index":
                 if outcome and isinstance(outcome[0], dict) and outcome[0].get("cancelled"):
                     raise RepositoryMutationCancelled(outcome[0])
+                recorded = self._registry.get(ctx.repo_id)
+                if (
+                    recorded is not None
+                    and recorded.registration_id == current.registry_entry.registration_id
+                    and recorded.index_generation == current.registry_entry.index_generation
+                    and recorded.staleness_reason == "partial_index_failure"
+                    and current.registry_entry.staleness_reason != "partial_index_failure"
+                ):
+                    raise RepositoryMutationNeedsRebuild("Scoped index update requires a full rebuild")
                 raise RuntimeError("Staged mutation did not publish; rebuild required")
             if isinstance(outcome[0], dict):
                 outcome[0]["mutation_performed"] = True

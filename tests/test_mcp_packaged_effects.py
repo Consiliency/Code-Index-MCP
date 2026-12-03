@@ -200,7 +200,7 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
             **tool_frame(session, wire.sequence, reply, schemas[name]),
             "provider_and_qdrant_requests": dict(counters() - before),
         }
-        case_id = f"tools.{name}.{'legacy_task' if task else 'sync'}.{outcome}"
+        case_id = f"tools.{name}.{'task' if task else 'sync'}.{outcome}"
         assert case_id not in observations
         observations[case_id] = record
         return payload, record
@@ -275,7 +275,7 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
         if modern:
             task_list = await ready.call("tasks/list", metadata)
             assert task_list["error"]["code"] == -32601 and "result" not in task_list
-            observations["tools.tasks_list.legacy_task.unexposed"] = {
+            observations["tools.tasks_list.task.unexposed"] = {
                 **frame_link(session, ready.sequence, task_list),
                 "rpc_error_code": -32601,
             }
@@ -311,6 +311,19 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
                                          {**scoped, "query": query, "semantic": True})
         collection = canary.check_search(semantic, expected_file, profile_id)
         assert semantic["query"] == query and semantic["semantic_fallback_status"] == "not_attempted"
+        for code, status in (
+            ("semantic_not_ready", "refused_not_ready"),
+            ("semantic_search_failed", "failed_runtime"),
+        ):
+            validator = Draft202012Validator(schemas["search_code"])
+            assert not validator.is_valid({
+                "error": "Missing parameter", "details": "Query required",
+                "code": code, "results": semantic["results"],
+            })
+            assert not validator.is_valid({**semantic, "semantic_fallback_status": status})
+        success_without_code = {key: value for key, value in semantic.items() if key != "code"}
+        assert validator.is_valid(success_without_code)
+        assert validator.is_valid({**success_without_code, "code": "ok"})
         record["query_matches"] = True
         record["semantic_fallback_status"] = semantic["semantic_fallback_status"]
         record["fixture_file_hits"] = sum(
@@ -555,7 +568,7 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
                 "code": reply["result"].get("structuredContent", {}).get("code"),
             }
             assert reply["result"]["task"]["status"] == "working"
-            observations["tools.reindex.legacy_task.file_admission"] = {
+            observations["tools.reindex.task.file_admission"] = {
                 **frame_link(session, ready.sequence, reply),
                 "admitted": True,
             }
@@ -563,7 +576,7 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
     if not modern:
         # The installed runner waits for active work when the client closes stdin.
         # Attribute final effects across that shutdown, independently of admission.
-        task_record = observations["tools.reindex.legacy_task.file_admission"]
+        task_record = observations["tools.reindex.task.file_admission"]
         task_record["provider_and_qdrant_requests_after_admission"] = dict(
             counters() - before_task_requests
         )
@@ -580,7 +593,7 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
         task_record["active_point_values_sha256"] = projection_digest(settled_points)
 
     evidence = {
-        "schema": "mcp_protocol_tools_packaged_effects.v2",
+        "schema": "mcp_protocol_tools_packaged_effects.v3",
         "source_revision": install["source_revision"],
         "wheel_sha256": install["wheel_sha256"],
         "protocol": era,

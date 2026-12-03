@@ -22,6 +22,7 @@ from mcp_server.cli.task_reindex import run_reindex_task
 from mcp_server.cli.task_write_summaries import run_write_summaries_task
 from mcp_server.config.settings import Settings
 from mcp_server.dispatcher.dispatcher_enhanced import IndexResult, IndexResultStatus
+from mcp_server.health.repository_readiness import ReadinessClassifier
 from mcp_server.setup.semantic_preflight import SemanticWriteBlocker
 from mcp_server.indexing.summarization import (
     ChunkWriter,
@@ -31,6 +32,7 @@ from mcp_server.indexing.summarization import (
 )
 from mcp_server.plugins.plugin_factory import PluginFactory
 from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
+from mcp_server.storage.repository_registry import RepositoryRegistry
 from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.utils import grammar_cache, semantic_indexer
 from mcp_server.utils.semantic_indexer_registry import SemanticIndexerRegistry
@@ -41,6 +43,7 @@ from scripts.protocol_receipts import (
     load,
     projection_digest,
     publish,
+    verify_tools_injected_effect,
     verify_tools_output_schema,
     verify_tools_reindex_file_outcomes,
     verify_tools_scope_refusals,
@@ -139,7 +142,9 @@ async def test_search_serializes_degraded_and_served_stale_metadata(tmp_path, mo
             assert degraded["query"] == query and degraded["coverage"]["state"] == "degraded"
             assert degraded["coverage"]["unavailable_languages"] == ["rust"]
             assert degraded["coverage"]["deferred_files"] == 3 and degraded["coverage"]["remediation"]
-            assert any(Path(hit["file"]).name == "alpha.py" for hit in degraded["results"])
+            matching = sum(Path(hit["file"]).name == "alpha.py" for hit in degraded["results"])
+            assert matching > 0
+            cases["tools.search_code.sync.degraded"]["fixture_file_hits"] = matching
             definition = await call("symbol_lookup", "definition", {"symbol": query})
             assert definition["symbol"] == query
             assert Path(definition["defined_in"]).name == "alpha.py" and definition["line"] == 1
@@ -350,7 +355,19 @@ async def test_reindex_serializes_file_failure_safely(tmp_path, monkeypatch, era
         def staged_failure(repository_id):
             assert repository_id == repo_id
             entered.append("staged_failed")
-            return SimpleNamespace(action="failed", code=None, error="Fixture rebuild failure", readiness=None)
+            return SimpleNamespace(action="failed", code=None, error="private-stage-diagnostic", readiness=None)
+
+        def generation_state():
+            record = RepositoryRegistry(backend.registry.registry_path).get(repo_id)
+            readiness = ReadinessClassifier.classify_registered(record)
+            files = Path(record.index_location, "generations").glob("*.db")
+            return {
+                "reason": record.staleness_reason,
+                "readiness": readiness.state.value,
+                "queryable": readiness.queryable,
+                "selected_generation_sha256": projection_digest(record.index_generation),
+                "generation_files": sum(1 for _ in files),
+            }
 
         monkeypatch.setattr(stdio_runner, "_git_index_manager", SimpleNamespace(
             rebuild_repository_index=staged_failure
@@ -374,6 +391,14 @@ async def test_reindex_serializes_file_failure_safely(tmp_path, monkeypatch, era
             assert payload["mode"] == "file" and payload["indexed_files"] == 0
             assert payload["mutation_performed"] is True
             cases["tools.reindex.sync.file_unchanged"] = tool_frame("source", request_id, frame, schema)
+            ready_full = await wire.request(
+                "tools/call", {**metadata, "name": "reindex", "arguments": {"repository": str(repo)}}
+            )
+            assert "private-stage-diagnostic" not in json.dumps(ready_full)
+            cases["tools.reindex.sync.staged_ready_failed"] = tool_frame(
+                "source", wire.responses[-1][1], ready_full, schema,
+            )
+            before = generation_state()
             monkeypatch.setattr(backend.dispatcher, "index_file", fail)
             frame = await wire.request(
                 "tools/call", {**metadata, "name": "reindex", "arguments": {"path": str(source)}}
@@ -382,10 +407,18 @@ async def test_reindex_serializes_file_failure_safely(tmp_path, monkeypatch, era
             assert frame == response
             reply = frame["result"]
             payload = reply["structuredContent"]
-            assert entered == ["unchanged", "failed"]
+            assert entered == ["unchanged", "staged_failed", "failed"]
             assert reply["isError"] is True and json.loads(reply["content"][0]["text"]) == payload
             assert_single_match(schema, payload)
-            assert payload["code"] == "reindex_failed" and payload["mutation_performed"] is False
+            assert payload["code"] == "reindex_failed" and payload["mutation_performed"] is True
+            assert payload["generation_published"] is False
+            assert payload["cause"] == "partial_index_failure"
+            assert payload["hint"] == "Reindex the registered repository without a file or nested path scope."
+            after = generation_state()
+            assert before["queryable"] and not after["queryable"]
+            assert before["selected_generation_sha256"] == after["selected_generation_sha256"]
+            assert after["reason"] == "partial_index_failure"
+            assert after["generation_files"] == before["generation_files"] + 1
             assert "private-index-provider-error" not in json.dumps(reply)
             cases["tools.reindex.sync.file_failed"] = tool_frame("source", request_id, frame, schema)
             frame = await wire.request(
@@ -395,19 +428,22 @@ async def test_reindex_serializes_file_failure_safely(tmp_path, monkeypatch, era
             assert frame == response
             reply = frame["result"]
             payload = reply["structuredContent"]
-            assert entered == ["unchanged", "failed", "staged_failed"]
+            assert entered == ["unchanged", "staged_failed", "failed", "staged_failed"]
             assert reply["isError"] is True and payload["mutation_performed"] is False
             assert payload["code"] == "reindex_failed" and payload["error"] == "Reindex failed"
+            assert "private-stage-diagnostic" not in json.dumps(reply)
             cases["tools.reindex.sync.staged_failed"] = tool_frame("source", request_id, frame, schema)
     if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
         evidence = {
-            "schema": "mcp_protocol_tools_reindex_file.v1",
+            "schema": "mcp_protocol_tools_reindex_file.v2",
             "protocol": era,
             "fixture": "sdk_stdio_file_mutation",
             "evidence_kind": "injected_handler",
             "output_schema": schema,
             "cases": cases,
             "entered": entered,
+            "storage_before": before,
+            "storage_after": after,
         }
         evidence["projection_sha256"] = projection_digest(evidence)
         root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
@@ -465,6 +501,7 @@ async def test_known_reindex_task_payload_shapes(tmp_path, monkeypatch, variant)
         else:
             assert payload["error"] is None
             assert payload["indexed_files"] == (1 if variant == "file" else 0)
+        shapes = {}
         for era in ("2025-11-25", "2026-07-28"):
             discovery = era == "2026-07-28"
             metadata = {"_meta": MODERN_META} if discovery else {}
@@ -476,6 +513,26 @@ async def test_known_reindex_task_payload_shapes(tmp_path, monkeypatch, variant)
                 listed = (await wire.result("tools/list", metadata))["tools"]
                 schema = next(tool["outputSchema"] for tool in listed if tool["name"] == "reindex")
                 assert_single_match(schema, payload)
+                shapes[era] = {
+                    "output_schema": schema,
+                    "payload": project_payload(schema, payload),
+                    "is_error": result.is_error,
+                    "text_matches": True,
+                }
+        if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
+            observation = {
+                "schema": "mcp_protocol_tools_worker_shape.v1",
+                "case_id": f"tools.reindex.task_result.{variant}",
+                "evidence_kind": "injected_handler",
+                "fixture": "direct_reindex_worker",
+                "exclusion": "shape_only_no_task_retrieval",
+                "shapes": shapes,
+            }
+            observation["projection_sha256"] = projection_digest(observation)
+            publish(
+                Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"]) / f"tools-reindex-worker-{variant}.json",
+                observation,
+            )
 
 
 @pytest.mark.asyncio
@@ -691,6 +748,24 @@ async def test_scoped_reindex_serializes_a_structured_semantic_blocker(tmp_path,
                 "name": "reindex", "arguments": {"path": str(repo)},
             })
             reply = frame["result"]
+            request_id = wire.responses[-1][1]
+            with monkeypatch.context() as patch:
+                failures = []
+
+                def semantic_failure(*args, **kwargs):
+                    failures.append(True)
+                    return {"semantic_error": "private-directory-diagnostic", "semantic_failed": 1}
+
+                patch.setattr(backend.dispatcher, "index_directory", semantic_failure)
+                directory = await wire.request("tools/call", {
+                    "name": "reindex", "arguments": {"path": str(repo)},
+                })
+                directory_result = directory["result"]
+                directory_case = tool_frame("source", wire.responses[-1][1], directory, schema)
+                assert failures == [True]
+                assert directory_result["isError"] is False
+                assert directory_result["structuredContent"]["semantic_error"] == "Semantic indexing failed."
+                assert "private-directory-diagnostic" not in json.dumps(directory_result)
         body = reply["structuredContent"]
         assert reply["isError"] is False and json.loads(reply["content"][0]["text"]) == body
         assert preflight_calls == [True]
@@ -714,11 +789,12 @@ async def test_scoped_reindex_serializes_a_structured_semantic_blocker(tmp_path,
                 "semantic_blocked": body["semantic_blocked"],
                 "blocker_code": body["semantic_blocker"]["code"],
                 "is_error": reply["isError"],
-                "request_id": wire.responses[-1][1],
+                "request_id": request_id,
                 "response_id": frame["id"],
-                "frame_sha256": projection_digest(frame),
+                "frame_sha256": tool_frame("source", request_id, frame, schema)["frame_sha256"],
                 "payload": project_payload(schema, body),
                 "output_schema": schema,
+                "directory_failure": directory_case,
             }
             outcome["projection_sha256"] = projection_digest(outcome)
             publish(
@@ -1007,7 +1083,7 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
         })
         tool_flags["reindex"] = False
     outcome = {
-        "schema": "mcp_protocol_tools_installed.v2",
+        "schema": "mcp_protocol_tools_installed.v3",
         "source_revision": install["source_revision"],
         "wheel_sha256": install["wheel_sha256"],
         "protocol": era,
@@ -1206,6 +1282,13 @@ async def test_source_catalog_and_sanitization(monkeypatch, era):
                 assert not Draft202012Validator(schema).is_valid(malformed)
         assert_single_match(schema, {"results": [{"file": "fixture.py"}]})
         assert_single_match(schema, {"results": [{"file": "fixture.py"}], "code": "ok"})
+        for status in ("refused_not_ready", "failed_runtime"):
+            assert not Draft202012Validator(schema).is_valid({
+                "results": [{"file": "fixture.py"}],
+                "semantic_requested": True,
+                "semantic_source": "semantic",
+                "semantic_fallback_status": status,
+            })
     evidence = {
         "schema": "mcp_protocol_tools_search_refusals.v1",
         "protocol": era,
@@ -1584,11 +1667,13 @@ async def test_sample_sanitizes_an_individual_failure_in_a_mixed_result(tmp_path
         "queued-search-unchanged",
     ],
 )
+@pytest.mark.parametrize("era", ["2025-11-25", "2026-07-28"])
 async def test_injected_summary_overwrite_witness(
-    tmp_path, monkeypatch, caplog, name, persist, batch_fails, overwrites,
+    tmp_path, monkeypatch, caplog, name, persist, batch_fails, overwrites, era,
 ):
     """Exercise real fallback and persistence with deterministic provider responses."""
-    monkeypatch.delenv("MCP_CLIENT_SECRET", raising=False)
+    secret = "fixture-writer-secret"
+    monkeypatch.setenv("MCP_CLIENT_SECRET", secret)
     monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "standalone_local")
     monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(tmp_path))
     monkeypatch.setenv("MCP_INDEX_STORAGE_PATH", str(tmp_path / "indexes"))
@@ -1701,14 +1786,28 @@ async def test_injected_summary_overwrite_witness(
             monkeypatch.setattr(writer, "enqueue", record_enqueue)
             writer.start()
         try:
-            async with _connected(raw_stdio=True) as (wire, _):
-                listed = (await wire.result("tools/list"))["tools"]
-                reply = await wire.request("tools/call", {"name": name, "arguments": arguments})
+            discovery = era == "2026-07-28"
+            metadata = {"_meta": MODERN_META} if discovery else {}
+            async with _connected(None if discovery else era, raw_stdio=True) as (wire, init):
+                if discovery:
+                    assert era in (await wire.result("server/discover", metadata))["supportedVersions"]
+                else:
+                    assert init["protocolVersion"] == era
+                listed = (await wire.result("tools/list", metadata))["tools"]
+                params = {**metadata, "name": name, "arguments": arguments}
+                denial = await wire.result("tools/call", params)
+                assert denial["isError"] is True
+                assert denial["structuredContent"]["code"] == "handshake_required"
+                authorized = await wire.result("tools/call", {
+                    **metadata, "name": "handshake", "arguments": {"secret": secret},
+                })
+                assert authorized["structuredContent"] == {"authenticated": True}
+                reply = await wire.request("tools/call", params)
                 request_id = wire.responses[-1][1]
                 result = reply["result"]
                 if name == "write_summaries":
                     unchanged = snapshot()
-                    empty = await wire.result("tools/call", {"name": name, "arguments": arguments})
+                    empty = await wire.result("tools/call", params)
                     empty_body = empty["structuredContent"]
                     assert empty["isError"] is False and empty_body["chunks_summarized"] == 0
                     assert empty_body["persisted"] is True and snapshot() == unchanged
@@ -1763,52 +1862,73 @@ async def test_injected_summary_overwrite_witness(
         else:
             assert after == before and mapping_after == mapping_before
 
+    variant = {
+        ("summarize_sample", False, False): "batch_read_only",
+        ("summarize_sample", True, False): "overwrite",
+        ("summarize_sample", False, True): "fallback_overwrite",
+        ("write_summaries", True, False): "overwrite",
+        ("search_code", False, False): "queued_unchanged",
+    }[(name, persist, batch_fails)]
+    outcome = {
+        "schema": "mcp_protocol_tools_injected_effect.v1",
+        "case_id": f"tools.{name}.sync.{variant}",
+        "protocol": era,
+        "fixture": "resolved_sqlite_writer",
+        "evidence_kind": "injected_handler",
+        "injections": ["provider", "runner_dependencies"],
+        "provider_requests": dict(Counter(provider_calls)),
+        "enqueued": len(enqueued) if writer is not None else 0,
+        "queue_drained": writer is not None and writer.queue.empty(),
+        "summary_overwritten": before != after,
+        "semantic_mapping_removed": mapping_before is not None and mapping_after is None,
+        "persist_argument": persist,
+        "is_error": result["isError"],
+        "request_id": request_id,
+        "response_id": reply["id"],
+        "frame_sha256": tool_frame("source", request_id, reply, tool["outputSchema"])["frame_sha256"],
+        "payload": project_payload(tool["outputSchema"], body),
+        "output_schema": tool["outputSchema"],
+        "storage_before": {
+            "obsolete_summary": before[0] == "Synthetic obsolete summary.",
+            "updated_summary": before[0] == summary,
+            "old_fingerprint": before[1] == "old-fingerprint",
+            "mapping_present": mapping_before is not None,
+        },
+        "storage_after": {
+            "obsolete_summary": after[0] == "Synthetic obsolete summary.",
+            "updated_summary": after[0] == summary,
+            "old_fingerprint": after[1] == "old-fingerprint",
+            "mapping_present": mapping_after is not None,
+        },
+    }
+    if name == "write_summaries":
+        outcome["zero_work_sync_persisted"] = empty_body["persisted"]
+        outcome["zero_work_task_persisted"] = task_body["persisted"]
+        outcome["cancelled_task_observed"] = task_body["cancelled"]
+    outcome["projection_sha256"] = projection_digest(outcome)
+    schema = tool["outputSchema"]
+    verify_tools_injected_effect(outcome, name, variant, era, schema)
+    wrong_branch = {
+        **outcome,
+        "payload": project_payload(schema, denial["structuredContent"]),
+    }
+    del wrong_branch["projection_sha256"]
+    wrong_branch["projection_sha256"] = projection_digest(wrong_branch)
+    with pytest.raises(ReceiptError, match="^tools_injected_success$"):
+        verify_tools_injected_effect(wrong_branch, name, variant, era, schema)
+    if name == "summarize_sample":
+        wrong_persist = {**outcome, "payload": {**outcome["payload"], "persisted": not persist}}
+        del wrong_persist["projection_sha256"]
+        wrong_persist["projection_sha256"] = projection_digest(wrong_persist)
+        with pytest.raises(ReceiptError, match="^tools_injected_success$"):
+            verify_tools_injected_effect(wrong_persist, name, variant, era, schema)
+    wrong_schema = {**outcome, "output_schema": {"oneOf": [{"type": "object"}]}}
+    del wrong_schema["projection_sha256"]
+    wrong_schema["projection_sha256"] = projection_digest(wrong_schema)
+    with pytest.raises(ReceiptError, match="^tools_listed_schema_identity$"):
+        verify_tools_injected_effect(wrong_schema, name, variant, era, schema)
     if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
-        variant = {
-            ("summarize_sample", False, False): "batch_read_only",
-            ("summarize_sample", True, False): "overwrite",
-            ("summarize_sample", False, True): "fallback_overwrite",
-            ("write_summaries", True, False): "overwrite",
-            ("search_code", False, False): "queued_unchanged",
-        }[(name, persist, batch_fails)]
-        outcome = {
-            "schema": "mcp_protocol_tools_injected_effect.v1",
-            "case_id": f"tools.{name}.sync.{variant}",
-            "protocol": "2025-11-25",
-            "fixture": "resolved_sqlite_writer",
-            "evidence_kind": "injected_handler",
-            "injections": ["provider", "runner_dependencies"],
-            "provider_requests": dict(Counter(provider_calls)),
-            "enqueued": len(enqueued) if writer is not None else 0,
-            "queue_drained": writer is not None and writer.queue.empty(),
-            "summary_overwritten": before != after,
-            "semantic_mapping_removed": mapping_before is not None and mapping_after is None,
-            "persist_argument": persist,
-            "is_error": result["isError"],
-            "request_id": request_id,
-            "response_id": reply["id"],
-            "frame_sha256": projection_digest(reply),
-            "payload": project_payload(tool["outputSchema"], body),
-            "output_schema": tool["outputSchema"],
-            "storage_before": {
-                "obsolete_summary": before[0] == "Synthetic obsolete summary.",
-                "updated_summary": before[0] == summary,
-                "old_fingerprint": before[1] == "old-fingerprint",
-                "mapping_present": mapping_before is not None,
-            },
-            "storage_after": {
-                "obsolete_summary": after[0] == "Synthetic obsolete summary.",
-                "updated_summary": after[0] == summary,
-                "old_fingerprint": after[1] == "old-fingerprint",
-                "mapping_present": mapping_after is not None,
-            },
-        }
-        if name == "write_summaries":
-            outcome["zero_work_sync_persisted"] = empty_body["persisted"]
-            outcome["zero_work_task_persisted"] = task_body["persisted"]
-            outcome["cancelled_task_observed"] = task_body["cancelled"]
-        outcome["projection_sha256"] = projection_digest(outcome)
         publish(
-            Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"]) / f"tools-injected-{name}-{variant}.json",
+            Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"]) / f"tools-injected-{era}-{name}-{variant}.json",
             outcome,
         )

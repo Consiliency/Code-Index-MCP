@@ -7,7 +7,7 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
-from scripts.protocol_receipts import CAPS, projection_digest, verify_tools_output_schema, wheel_version
+from scripts.protocol_receipts import CAPS, CATALOG, projection_digest, verify_tools_output_schema, wheel_version
 from tests.smoke.test_mcp_pmcp_consumer import Wire
 
 
@@ -29,14 +29,20 @@ def project_payload(schema: dict, payload: dict) -> dict:
     verify_tools_output_schema(schema, payload)
     literals = _schema_strings(schema)
 
-    def sanitize(value):
+    public_values = {
+        "semantic_fallback_status": {"not_attempted", "refused_not_ready", "failed_runtime"},
+        "state": {"degraded", "ready", "missing_index", "missing_provenance", "stale_commit"},
+        "semantic_error": {"Semantic indexing failed."},
+    }
+
+    def sanitize(value, field=None):
         if isinstance(value, str):
-            return value if value in literals else "fixture"
+            return value if value in literals or value in public_values.get(field, ()) else "fixture"
         if isinstance(value, list):
             return [sanitize(item) for item in value]
         if isinstance(value, dict):
             assert all("/" not in key and "\\" not in key for key in value)
-            return {key: sanitize(item) for key, item in value.items()}
+            return {key: sanitize(item, key) for key, item in value.items()}
         return value
 
     projected = sanitize(payload)
@@ -47,12 +53,22 @@ def project_payload(schema: dict, payload: dict) -> dict:
 def frame_link(session: str, request_id: int, reply: dict) -> dict:
     assert type(request_id) is int and type(reply["id"]) is int
     assert request_id == reply["id"] and reply["jsonrpc"] == "2.0"
-    return {
+    result = reply.get("result", {})
+    projection = {
         "session": session,
         "request_id": request_id,
         "response_id": reply["id"],
-        "frame_sha256": projection_digest(reply),
+        "result_present": "result" in reply,
+        "rpc_error_code": reply.get("error", {}).get("code"),
+        "structured_present": "structuredContent" in result,
+        "is_error": result.get("isError"),
     }
+    data = reply.get("error", {}).get("data")
+    if isinstance(data, dict) and "available_tools" in data:
+        names = data["available_tools"]
+        assert names == list(CATALOG)
+        projection["available_tools"] = names
+    return {**projection, "frame_sha256": projection_digest(projection)}
 
 
 def tool_frame(session: str, request_id: int, reply: dict, schema: dict) -> dict:
@@ -62,13 +78,17 @@ def tool_frame(session: str, request_id: int, reply: dict, schema: dict) -> dict
     data = result["structuredContent"]
     decoded = json.loads(result["content"][0]["text"])
     assert decoded == data or (isinstance(decoded, list) and data == {"results": decoded})
-    return {
+    observation = {
         **record,
         "payload": project_payload(schema, data),
         "is_error": result["isError"],
         "code": data.get("code"),
         "text_matches": True,
     }
+    observation["frame_sha256"] = projection_digest({
+        key: value for key, value in observation.items() if key != "frame_sha256"
+    })
+    return observation
 
 
 class EffectWire(Wire):
@@ -85,14 +105,14 @@ class EffectWire(Wire):
         assert len(schemas) == len(listed)
         for schema in schemas.values():
             Draft202012Validator.check_schema(schema)
-        self.session.update({
+        catalog = {
             "catalog": schemas,
             "catalog_order": [tool["name"] for tool in listed],
             "annotations": {tool["name"]: tool["annotations"] for tool in listed},
             "catalog_request_id": self.sequence,
             "catalog_response_id": reply["id"],
-            "catalog_frame_sha256": projection_digest(reply),
-        })
+        }
+        self.session.update(catalog, catalog_frame_sha256=projection_digest(catalog))
         return listed
 
 

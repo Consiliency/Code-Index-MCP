@@ -167,6 +167,14 @@ Discover the intake commands below and resolve the suite argv from frontmatter. 
 
 ## Execution Notes
 
+The PR #172 board repair extends SL-2 ownership to
+`mcp_server/core/repo_resolver.py` for typed scoped-rebuild failure
+reporting and to the existing TOOLS evidence helpers
+`tests/mcp_tool_effect_evidence.py` and `tests/test_mcp_packaged_effects.py`
+for normalized observations. Runtime changes require a new wheel and
+gateway comparison. The original checkpoints and dated sequencing
+decision retain their existing identities.
+
 Use the landed WIRE provisioning flags after revalidation. Use a private retained install per digest, clean source and lock, external cwd, and WIRE boot-origin preflight before first frame. Use isolated local backend homes, registries and allowlisted roots. Keep verifier identity separate from each runtime identity. Freeze before and candidate scenario manifests independently, keyed by phase/case/era/fixture and evidence kind. Receipt fields include nonce, owner, source/lock/wheel identity, fixture/config digest, protocol/client, effective caps, timing, counters and sanitized digest. Link checkpoints across run identities by independently expected digests. Use fresh 0700 directories and exclusive 0600 publications, reject symlinks/traversal/overwrite, and assert raw equality and sentinel absence in memory. Publish only metadata, and keep raw subprocess streams, failure diagnostics, source, args/results, credentials, paths and provider payloads out of logs and receipts.
 
 Focused commands use the admitted absolute locked verifier interpreter, after locked development provisioning. The driver runs the roadmap TOOLS selectors plus receipt controls, auth/task/rebuild regressions as focused companions, and independent read-only receipt validation. No required case may skip. Keep the existing normal discovery coverage floor.

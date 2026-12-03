@@ -401,6 +401,28 @@ as originally captured. This qualifies the named wheel and verifier
 scenarios under the owner sequencing exception. Independent review
 remains pending.
 
+### TOOLS board repairs
+
+A failed scoped reindex can persist a registry failure and leave a staged
+database while the selected generation remains unchanged. When the staged
+resolver records that outcome, the ordinary tool returns
+`reindex_failed` with `cause: partial_index_failure`,
+`mutation_performed: true` and `generation_published: false`. The index
+stops serving queries once readiness changes to `missing_provenance`.
+Reindex the registered repository synchronously without a file or nested
+path scope to recover. Ordinary staged and directory responses use safe
+details, while the index manager retains its diagnostics.
+
+The repaired verifier compares each injected schema with the corresponding
+catalog observed over STDIO and with the catalog producer in the admitted
+wheel. It checks successful writer outcomes against the caller-visible
+persistence flag and fresh SQLite reads. In the fallback sample case the
+caller still observes `persisted: false` and the fixture observes an
+overwrite. The worker-shape rows identify schema parity in November and
+July. TASKS owns actual retrieval and settlement. The qualification
+above applies to its recorded wheel and verifier. This repair requires
+its own wheel and PMCP comparison.
+
 ## Scope
 
 - MCP spec target: `2025-11-25`

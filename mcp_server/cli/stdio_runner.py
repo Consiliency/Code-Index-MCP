@@ -586,6 +586,11 @@ def _build_tool_list() -> list[types.Tool]:
                 open_world=True,
             ),
             output_schema={
+                "if": {
+                    "required": ["code"],
+                    "properties": {"code": {"enum": ["semantic_not_ready", "semantic_search_failed"]}},
+                },
+                "then": _SEMANTIC_REFUSAL_SCHEMA,
                 "oneOf": [
                     _MISSING_PARAMETER_SCHEMA,
                     _HANDSHAKE_REQUIRED_SCHEMA,
@@ -649,7 +654,10 @@ def _build_tool_list() -> list[types.Tool]:
                             "semantic_source": {"type": "string"},
                             "semantic_profile_id": {"type": ["string", "null"]},
                             "semantic_collection_name": {"type": ["string", "null"]},
-                            "semantic_fallback_status": {"type": "string"},
+                            "semantic_fallback_status": {
+                                "type": "string",
+                                "not": {"enum": ["refused_not_ready", "failed_runtime"]},
+                            },
                             "source_type": {"type": "string"},
                             "friction_categories": {"type": "array"},
                             "history_labels": {"type": "array"},
@@ -846,6 +854,18 @@ def _build_tool_list() -> list[types.Tool]:
                             "mutation_performed",
                             "message",
                         ),
+                    ),
+                    _object_schema(
+                        {
+                            "error": {"const": "Reindex failed"},
+                            "code": {"const": "reindex_failed"},
+                            "cause": {"const": "partial_index_failure"},
+                            "details": {"const": "The scoped update failed and the index requires a full rebuild."},
+                            "hint": {"const": "Reindex the registered repository without a file or nested path scope."},
+                            "mutation_performed": {"const": True},
+                            "generation_published": {"const": False},
+                        },
+                        required=("error", "code", "cause", "details", "hint", "mutation_performed", "generation_published"),
                     ),
                     _object_schema(
                         {
