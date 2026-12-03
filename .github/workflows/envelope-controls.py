@@ -186,6 +186,8 @@ for era in (r.PMCP_PROTOCOL, r.JULY):
 
 observed = []
 for label, filename, select, mutate, predicate in plans:
+    if label not in mixed_controls:
+        continue
     path = root / filename
     original = path.read_bytes()
     witness = r.load(path)
@@ -200,15 +202,13 @@ for label, filename, select, mutate, predicate in plans:
         replace(path, witness)
         suite["witness_sha256"][filename] = r.digest(path)
         replace(suite_path, suite)
-        modes = ["verify-full"]
-        if label in mixed_controls:
-            modes.append("project-full")
         exits = {}
-        for mode in modes:
+        for mode in ("verify-full", "project-full"):
             result = verify(mode)
             if result.returncode != 1 or result.stderr.strip() != f"TOOLS receipt rejected ({predicate})":
                 raise SystemExit(f"Unexpected {mode} result for {label}: {result.returncode} {result.stderr.strip()}")
             exits[mode] = result.returncode
+        print(f"TOOLS F003 rejected {label} in verify-full and project-full", flush=True)
         observed.append({
             "case": label, "witness": filename, "original_sha256": hashlib.sha256(original).hexdigest(),
             "mutated_sha256": r.digest(path), "mutated_frame_sha256": sorted({

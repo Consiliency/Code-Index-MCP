@@ -37,7 +37,7 @@ trap 'printf "TOOLS candidate %s failed (line %s)\n" "$stage" "$LINENO" >&3' ERR
     awk -v cores="$(nproc)" '{exit !($1 <= cores)}' /proc/loadavg
 } > "$private/admission.log" 2>&1
 stage=checkout
-revision="$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD^)"
+revision=9e19389420522720bf0a1a9c342637da6773e601
 test "$(git -C "$GITHUB_WORKSPACE" rev-parse "$revision^")" = 03c235758460be3666f9d14c690efa0e5978f276
 printf '%s  %s\n' 46e8feb3e09994dbeb91fe430f660b9104281df896084d60b5d5e71d3ec54c9e \
     "$RUNNER_TEMP/tools-previous/tool-outcomes.json" | sha256sum -c --status
