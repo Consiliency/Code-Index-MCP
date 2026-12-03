@@ -771,7 +771,8 @@ async def test_cancelled_reindex_reports_owner_replacement(tmp_path, monkeypatch
         catalogs = {era: {"reindex": row["output_schema"]} for era, row in shapes.items()}
         verify_tools_cancelled_owner_replacement(observation, scope, catalogs)
         for field, value in (("replacement_preserved", False), ("failed_entries_added", 0)):
-            altered = {**observation, field: value}
+            altered = {key: value for key, value in observation.items() if key != "projection_sha256"}
+            altered[field] = value
             altered["projection_sha256"] = projection_digest(altered)
             with pytest.raises(ReceiptError, match="tools_cancelled_owner_storage"):
                 verify_tools_cancelled_owner_replacement(altered, scope, catalogs)
