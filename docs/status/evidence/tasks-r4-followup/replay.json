@@ -1,5 +1,5 @@
 {
-  "case_index_rows": 119,
+  "case_index_rows": 121,
   "changed": [
     {
       "after": {
@@ -153,7 +153,11 @@
     "wrong_waiting_writer_final_checkpoint": "tasks_checkpoint_retention",
     "wrong_writer_refusal": "tasks_pmcp_refusal_mode"
   },
+  "final_expiry_omission": "tasks_expiry_missing",
+  "historic_without_expiry": true,
   "matched": 368,
+  "matched_runtime_files": 432,
+  "original_zip_members": 82,
   "preflight_scope": "offline replay with substitutions for unavailable runner-private manifest, gateway and entrypoint locators; catalog loaded from the authenticated wheel; authentic hosted admission and driver independently checked",
   "projection_digest": "7d80e5153be79301675358436ce2f860e0155d69b4280dab1f93778e579a4cbb",
   "required": {
@@ -165,6 +169,7 @@
     "task-races": 84
   },
   "restored_byte_identical": true,
+  "restored_supplemental_inputs_byte_identical": true,
   "row_count": 373,
   "total": 279
 }
