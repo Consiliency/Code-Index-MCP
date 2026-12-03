@@ -1883,6 +1883,16 @@ def test_claims_reconcile_controls(tmp_path, monkeypatch):
     receipts.publish(report_path, report)
     original = receipts.reconcile_claims(path, interim, "interim")
     assert original["final_disposition"] == "open"
+    declaration = next(gap for gap in original["gaps"] if gap["input"] == "july-declaration")
+    assert declaration == {
+        "input": "july-declaration",
+        "locator": "CLAIMS integrated wire.json",
+        "reason": "integrated_packaged_declaration_replay_pending",
+        "owner": "CLAIMS implementation lead",
+        "next_condition": (
+            "authorized_integrated_wheel_replay_undeclared_unsupported_declaration_and_obsolete_task_parameter"
+        ),
+    }
     assert any("evidence/july-storage.json" in gap.get("missing", []) for gap in original["gaps"])
     with pytest.raises(receipts.ReceiptError, match="claims_mode"):
         receipts.reconcile_claims(path, final, "final")
@@ -1907,7 +1917,9 @@ def test_claims_reconcile_controls(tmp_path, monkeypatch):
         receipts.reconcile_claims(path, interim, "interim")
 
 
-@pytest.mark.parametrize("mutation", ["promoted-claim", "changed-history", "forged-owner", "changed-case"])
+@pytest.mark.parametrize("mutation", [
+    "promoted-claim", "promoted-parity", "changed-history", "forged-owner", "changed-case",
+])
 def test_claims_dated_scope_controls(tmp_path, mutation):
     checkout = Path(receipts.__file__).resolve().parents[1]
     names = list(receipts.CLAIMS_DOCS)
@@ -1919,12 +1931,13 @@ def test_claims_dated_scope_controls(tmp_path, mutation):
         target.write_bytes((checkout / name).read_bytes())
     receipts.claims_docs(tmp_path)
     receipts.claims_tasks(tmp_path)
-    if mutation in {"promoted-claim", "changed-history"}:
+    if mutation in {"promoted-claim", "promoted-parity", "changed-history"}:
         path = tmp_path / receipts.CLAIMS_EVALUATION
-        before, after = (
-            ("Open packaged declaration replay", "Verified in production")
-            if mutation == "promoted-claim" else ("2026-05-04", "2026-05-05")
-        )
+        before, after = {
+            "promoted-claim": ("Open packaged declaration replay", "Verified in production"),
+            "promoted-parity": ("| injected_handler |", "| packaged_stdio |"),
+            "changed-history": ("2026-05-04", "2026-05-05"),
+        }[mutation]
         path.write_text(path.read_text().replace(before, after, 1))
         with pytest.raises(receipts.ReceiptError, match="claims_docs_(projection|history)"):
             receipts.claims_docs(tmp_path)
@@ -1935,3 +1948,8 @@ def test_claims_dated_scope_controls(tmp_path, mutation):
         path.write_bytes(path.read_bytes() + b"\n")
         with pytest.raises(receipts.ReceiptError, match="claims_tasks_(owner|sealed_receipt)"):
             receipts.claims_tasks(tmp_path)
+
+
+def test_claims_history_unavailable_is_typed() -> None:
+    with pytest.raises(receipts.ReceiptError, match="^claims_history_unavailable$"):
+        receipts.claims_git("show", "-s", "0" * 40)
