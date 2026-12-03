@@ -1,0 +1,57 @@
+name: TOOLS owner replacement qualification
+on:
+  push:
+    branches: ['t3/tools-172-cross-path-qualification']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: code-index-mcp-tools-qualification
+  cancel-in-progress: false
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.14'
+      - name: Retrieve pinned WIRE artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: tools-baseline
+          path: ${{ runner.temp }}/tools-retained
+          repository: ${{ github.repository }}
+          run-id: 46962093594
+          github-token: ${{ github.token }}
+      - name: Retrieve retrospective baseline
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: tools-pmcp-supplement
+          path: ${{ runner.temp }}/tools-retrospective
+          repository: ${{ github.repository }}
+          run-id: 46974606330
+          github-token: ${{ github.token }}
+      - name: Prepare pinned Qdrant fixture
+        run: docker pull qdrant/qdrant:v1.17.0@sha256:f1c7272cdac52b38c1a0e89313922d940ba50afd90d593a1605dbbc214e66ffb
+      - name: Verify exact candidate under resource caps
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo systemd-run --scope --quiet -p CPUQuota=200% -p MemoryMax=4G -p MemorySwapMax=0 \
+              runuser -u "$(id -un)" -- env BASE_PYTHON="$(command -v python)" \
+              RUNNER_TEMP="$RUNNER_TEMP" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+              bash "$GITHUB_WORKSPACE/.github/workflows/tools-candidate.sh"
+      - name: Retain candidate wheel and validated metadata
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: tools-candidate
+          path: ${{ runner.temp }}/tools-export/
+          if-no-files-found: warn
+          retention-days: 7
