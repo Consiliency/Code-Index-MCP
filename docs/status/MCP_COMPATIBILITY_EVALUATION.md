@@ -397,9 +397,10 @@ checkpoint collected in this run together with the PMCP 3.0.3 archived
 task comparison for the same wheel. The retained retrospective baseline
 was observed at 21:31:22.628254 UTC and the retained candidate supplement
 at 23:09:13.251602 UTC. Their source identities and timestamps remain
-as originally captured. This qualifies the named wheel and verifier
-scenarios under the owner sequencing exception. Independent review
-remains pending.
+as originally captured. The owner sequencing exception applies to the
+enumerated dispatch controls. Independent review credited the named
+observations and held full TOOLS exit on the submitted verifier, schema
+and scoped failure reporting.
 
 ### TOOLS board repairs
 
@@ -419,9 +420,40 @@ wheel. It checks successful writer outcomes against the caller-visible
 persistence flag and fresh SQLite reads. In the fallback sample case the
 caller still observes `persisted: false` and the fixture observes an
 overwrite. The worker-shape rows identify schema parity in November and
-July. TASKS owns actual retrieval and settlement. The qualification
-above applies to its recorded wheel and verifier. This repair requires
-its own wheel and PMCP comparison.
+July. TASKS owns actual retrieval and settlement.
+
+The Linux x86-64 hosted requalification ran WIRE and the unqualified
+`bash scripts/check_mcp_protocol_phase.sh TOOLS` on wheel source
+`e08610f0fc13372c7a738510b181b8e1a092d859` with verifier and PMCP
+collector `9f7283fad7f4c3cdad8d9b74b7caad5b5ff9559a`. The WIRE-verified
+wheel was retained and reinstalled by SHA-256
+`264c0c23689419d679a971f27075ec2f471a342c5b92322c35e22d4585b7f44b`.
+The runner recorded `TOOLS verify-full passed` under a two-CPU, 4 GiB
+cap with a 2,153,820,160-byte peak. The suite collected 233 tests and
+bound individual passes for 70 required cases, 52 witness files and
+337 parity rows.
+[Hosted qualification](https://github.com/Consiliency/Code-Index-MCP/actions/runs/47003292527)
+
+| Receipt | SHA-256 |
+|---|---|
+| Full TOOLS outcomes | `86f888880ac6a5051bc9fcf9c0ee1ece89264845e5d2163b0a3c173538725ada` |
+| WIRE replay | `9f0a8a28babc25f7e4b9fbe2d250a4df74720a5687baff53692d725de4775d80` |
+| TOOLS pytest binding | `5f2e710f6f59b63b5a5079cfd18bb4c48d3c1016fae48d3b8f69c00b2f63aaa5` |
+| Ordinary PMCP after-tools | `8cf7825a53cf6265ed0e5ccfc2cf81dc570705f8254564612ebed6dd0452fbb5` |
+| Exact-wheel PMCP supplement | `50e87538ebe6c2365d4ccab986a1b016a6438ed188caf25f9900ae8b219514e5` |
+| PMCP supplement comparison | `e613c86c57cae899b9319e9174ed9f10c82e96e31d5b7813f75e799b9b9347d7` |
+| Runner verification artifact | `09531080c4fe0f137c6dd14c0f66b7d8507c3156ec1b16a8c6292e87b1c225f2` |
+| Sealed runner verification log | `db2b514313fa743cf24336d9f478741e53f1fa6c1c4c1afdc37ee1fe617e75b1` |
+
+The PMCP 3.0.3 candidate supplement was observed at
+2026-12-03 00:30:34.817352 UTC and compared against the retained
+retrospective baseline. The original before and dated owner amendment
+retain their recorded scope and timestamps. Qualification covers the
+listed direct protocol eras, the November PMCP gateway, the configured
+loopback provider and Qdrant fixtures, and the declared injected writers.
+The packaged summary writer still refuses. Other client, platform and
+provider combinations remain untested by this run. Independent review of
+the repair is pending.
 
 ## Scope
 
