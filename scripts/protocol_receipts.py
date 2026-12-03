@@ -7085,7 +7085,46 @@ def claims_tools(base: Path, before_path: str | None) -> tuple[dict, list[str]]:
     }, missing
 
 
-def claims_tools_archive(base: Path, ordinary: dict) -> dict:
+def claims_earlier_installed_tools(export: Path, outcomes: dict) -> dict:
+    """Keep installed earlier-revision outcomes separate from WIRE handshake fixtures."""
+    wheel = Path(export / "index_it_mcp-1.6.0-py3-none-any.whl")
+    version = wheel_version(wheel)
+    result = {}
+    for protocol in ("2024-11-05", "2025-03-26"):
+        path = export / f"tools-installed-{protocol}.json"
+        digest_verified = outcomes["witness_sha256"][path.name]
+        require(digest(private(path)) == digest_verified, "claims_tools_witness_digest")
+        observed = load(path)
+        require(
+            observed["source_revision"] == outcomes["source_revision"]
+            and observed["wheel_sha256"] == outcomes["wheel_sha256"]
+            and observed["protocol"] == protocol,
+            "claims_earlier_runtime_binding",
+        )
+        ready = observed["sessions"]["ready"]
+        launcher = ready["entrypoint_sha256"]
+        require(is_digest(launcher), "claims_earlier_launcher")
+        verify_tools_packaged_observation(
+            observed, sessions={"cold", "ready"}, version=version, entrypoint_sha256=launcher,
+        )
+        verify_tools_installed_cases(observed["cases"], ready["catalog"])
+        rows = [
+            tools_case_projection(case_id, observed, case, ready["catalog"].get(case_id.split(".")[1]))
+            for case_id, case in sorted(observed["cases"].items())
+        ]
+        require(rows == [
+            row for row in outcomes["case_index"]
+            if row["protocol"] == protocol and row["fixture"] == "installed_lexical"
+        ], "claims_earlier_case_projection")
+        result[protocol] = {
+            "receipt": path.name, "receipt_sha256": digest_verified, "wheel_version": version,
+            "source_revision": observed["source_revision"], "wheel_sha256": observed["wheel_sha256"],
+            "runtime": ready["identity"]["versions"], "cases": rows,
+        }
+    return result
+
+
+def claims_tools_archive(base: Path, original: dict, ordinary: dict) -> dict:
     """Check the archived full verifier run and retrospective checkpoint chronology."""
     export = base / "export"
     runner_path = export / "verification.json"
@@ -7094,9 +7133,25 @@ def claims_tools_archive(base: Path, ordinary: dict) -> dict:
             "claims_tools_runner_digest")
     claims_runner(base, "TOOLS", "export", 0)
     runner = load(runner_path)
+    wire_path = export / "wire.json"
+    require(digest(private(wire_path)) ==
+            "1118b3c8332729fa77edd9a43242ae11e8d2b835b56577d82213fe4b72614726",
+            "claims_tools_archive_wire")
+    wire = load(wire_path)
+    require(wire["binding"]["phase"] == PHASE and all(
+        wire["binding"][key] == ordinary[key] for key in ("source_revision", "lock_sha256", "wheel_sha256")
+    ), "claims_tools_archive_wire")
+    verify_wire(export, {
+        **wire["binding"], "wheel": str(export / "index_it_mcp-1.6.0-py3-none-any.whl"),
+    })
     before_path = export / "pmcp-supplement-before.json"
     after_path = export / "pmcp-supplement-after-tools.json"
     before, after = load(before_path), load(after_path)
+    for key in ("source_revision", "lock_sha256", "wheel_sha256", "gateway_wheel_sha256"):
+        require(before[key] == original[key], "claims_tools_retrospective_origin")
+    require(original["config_sha256"] == ordinary["config_sha256"]
+            and original["gateway_wheel_sha256"] == ordinary["gateway_wheel_sha256"]
+            and original["nonce"] != ordinary["nonce"], "claims_tools_ordinary_origin")
     expected = {key: ordinary[key] for key in (
         "source_revision", "lock_sha256", "wheel_sha256", "gateway_wheel_sha256",
         "gateway_entrypoint_sha256", "gateway_dependencies_sha256",
@@ -7112,6 +7167,7 @@ def claims_tools_archive(base: Path, ordinary: dict) -> dict:
             < datetime.fromisoformat(runner["finished_at"]), "claims_tools_archive_chronology")
     return {
         "runner_sha256": digest(runner_path), "runner_log_sha256": runner["log_sha256"],
+        "wire_sha256": digest(wire_path),
         "started_at": runner["started_at"], "finished_at": runner["finished_at"],
         "retrospective_baseline_observed_at": before["observed_at"],
         "candidate_supplement_observed_at": after["observed_at"],
@@ -7275,6 +7331,65 @@ def claims_docs(checkout: Path) -> tuple[dict, list]:
     return docs, rows
 
 
+def claims_wire_row_reference(case: str, source: dict) -> dict:
+    """Resolve a dated WIRE claim to the admitted historical probe or reporter."""
+    if case in {"wire-july", "wire-november"}:
+        filename = "wire.json"
+        ids = ([case_id for case_id in PACKAGED if case_id.startswith("july_")]
+               if case == "wire-july" else ["november_fresh"])
+    else:
+        filename = "pytest-development.json"
+        if case == "wire-fallback":
+            ids = list(TESTS["synthetic_peer"])
+        elif case == "sdk-november":
+            ids = ["development_child_identity"]
+        elif case == "wire-july-dev":
+            ids = ["discover_missing_caps", "discover_missing_version", "modern_call_missing_metadata"]
+        else:
+            ids = [case.replace("wire-model-", "legacy_", 1)]
+        require(set(ids) <= TESTS["development_wire"].keys() | TESTS["synthetic_peer"].keys(),
+                "claims_wire_row_cases")
+    return {
+        "receipt": filename,
+        "receipt_sha256": source["receipts"][f"integrated-final/{filename}"],
+        "cases": ids, "binding": source["binding"],
+    }
+
+
+def claims_tasks_row_references(checkout: Path) -> dict:
+    """Bind TASKS claims to the sealed case IDs and their original receipt references."""
+    index_path = checkout / CLAIMS_TASKS / "task-case-index.json"
+    index = json.loads(index_path.read_bytes())
+    cases = index["cases"]
+    scopes = {
+        "tasks-pmcp": [row for row in cases if row["receipt"] == "pmcp-after-tasks.json"],
+        "tasks-wire": [row for row in cases if row["receipt"] in {
+            "task-races.json", "task-races-pytest.json", "legacy-storage.json", "legacy-storage-pytest.json",
+        }],
+        "tasks-directory-parity": [cases[31]],
+        "tasks-locked-summary-parity": [cases[107]],
+        "tasks-packaged-comparator": [row for row in cases if row["fixture_variant"] == "gated/paired_file_failure"
+                                      and row["case_id"] == "TASKS.reindex.task_result.worker_error"],
+        "tasks-expiry": [row for row in cases if row["receipt"] == "task-expiry-wire.json"],
+    }
+    for name, operation in (("tasks-directory-parity", "reindex"),
+                            ("tasks-locked-summary-parity", "write_summaries")):
+        row, = scopes[name]
+        require(row["case_id"] == f"TASKS.{operation}.task_result.dispatch_error"
+                and row["protocol"] == PMCP_PROTOCOL and row["evidence_kind"] == "injected_handler",
+                "claims_tasks_row_scope")
+    references = {}
+    for name, rows in scopes.items():
+        require(rows, "claims_tasks_row_scope")
+        references[name] = {
+            "index_sha256": digest(index_path),
+            "case_ids": sorted({row["case_id"] for row in rows if row["case_id"] is not None}),
+            "receipt_sha256": {row["receipt"]: row["receipt_sha256"] for row in rows},
+            "witness_sha256": projection_digest([row["witness_ids"] for row in rows]),
+        }
+    return references
+
+
 def verify_claims_installed_replay(manifest: dict) -> tuple[Path, dict]:
     require(manifest["replay"] is not None, "claims_installed_replay")
     replay_path = Path(manifest["replay"]["manifest"])
@@ -7324,8 +7439,13 @@ def reconcile_claims(manifest_path: Path, root: Path, mode: str, *, preflight_on
             gaps.append(claims_gap("tools", missing))
         else:
             base = originals["tools"]
+            export = base / "export"
             verified["tools"]["archived_full_verifier"] = claims_tools_archive(
-                base, load(base / "export" / "pmcp-after-tools.json"),
+                base, load(Path(manifest["originals"]["tools_before"])),
+                load(export / "pmcp-after-tools.json"),
+            )
+            verified["tools"]["earlier_installed"] = claims_earlier_installed_tools(
+                export, load(export / "tool-outcomes.json"),
             )
     gaps.append({
         "input": "tools", "locator": CLAIMS_LOCATORS["tools"][0],
@@ -7334,6 +7454,23 @@ def reconcile_claims(manifest_path: Path, root: Path, mode: str, *, preflight_on
         "next_condition": "validate_original_checkpoint_chronology_and_full_projection_against_approved_manifests",
     })
     tasks = claims_tasks(checkout)
+    pmcp_applicability = None
+    if mode == "final":
+        runtime = tasks["landings"]["runtime"]["landed_revision"]
+        paths = ("mcp_server", "baml_sdk", "pyproject.toml", "uv.lock",
+                 "tests/smoke/test_mcp_pmcp_consumer.py")
+        changed = claims_git("diff", "--name-only", runtime, manifest["verifier_revision"], "--", *paths)
+        pmcp_applicability = {
+            "baseline_revision": runtime, "candidate_revision": manifest["verifier_revision"],
+            "comparison_paths": list(paths), "original_kind_replay_required": bool(changed),
+        }
+        if changed:
+            gaps.append({
+                "input": "pmcp", "locator": "TASKS after-tasks checkpoint",
+                "reason": "candidate_pmcp_boundary_changed",
+                "owner": "CLAIMS implementation lead",
+                "next_condition": "verify_original_kind_after_tasks_on_changed_candidate",
+            })
     gaps.append({
         "input": "native_measure", "locator": "#173 client-progress.json",
         "reason": "client_version_probe_skipped", "owner": "MEASURE implementation lead",
@@ -7344,16 +7481,17 @@ def reconcile_claims(manifest_path: Path, root: Path, mode: str, *, preflight_on
 
     installed = None
     if mode == "final" and manifest["replay"] is not None:
-        replay_path, candidate = verify_claims_installed_replay(manifest)
-        path = replay_path.parent / "wire.json"
-        wire = load(path)
-        installed = {
-            "binding": wire["binding"], "sha256": digest(path),
-            "manifest_sha256": digest(replay_path),
-            "observations": {
-                entry["case_id"]: entry["observation_id"] for entry in wire["declarations"]
-            },
-        }
+        path = Path(manifest["replay"]["manifest"]).parent / "wire.json"
+        if path.exists() or path.is_symlink():
+            replay_path, candidate = verify_claims_installed_replay(manifest)
+            wire = load(path)
+            installed = {
+                "binding": wire["binding"], "sha256": digest(path),
+                "manifest_sha256": digest(replay_path),
+                "observations": {
+                    entry["case_id"]: entry["observation_id"] for entry in wire["declarations"]
+                },
+            }
     if installed is None:
         gaps.append({
             "input": "july-declaration", "locator": "CLAIMS integrated wire.json",
@@ -7363,6 +7501,7 @@ def reconcile_claims(manifest_path: Path, root: Path, mode: str, *, preflight_on
         })
 
     docs, rows = claims_docs(checkout)
+    task_references = claims_tasks_row_references(checkout)
     for row in rows:
         row["date"] = "2026-12-03"
         row["document"] = CLAIMS_EVALUATION + "#interim-compatibility-evaluation-2026-12-03"
@@ -7371,10 +7510,19 @@ def reconcile_claims(manifest_path: Path, root: Path, mode: str, *, preflight_on
             row["upstream"] = "wire"
         source = verified.get(row["upstream"])
         row["intake"] = "retained_evidence_checked" if source else "dated_record"
+        if source and row["upstream"] == "wire":
+            row["verified_reference"] = claims_wire_row_reference(row["case"], source)
         if row["case"] == "tools-pmcp" and source:
             row["intake"] = source["ordinary_pmcp_intake"]
+            row["verified_reference"] = source["ordinary_pmcp"]
         if row["upstream"] == "tasks":
             row["intake"] = "landed_owner_and_seal_checked"
+            row["verified_reference"] = task_references[row["case"]]
+        if row["case"] == "measure-storage" and source:
+            row["verified_reference"] = {
+                "receipt_sha256": source["receipts"]["evidence/july-storage.json"],
+                "cases": sorted(MEASURE_CASES), "binding": source["binding"],
+            }
         if row["case"] in {"measure-native", "july-declaration"}:
             row["intake"] = "open"
         if row["case"] == "july-declaration" and installed is not None:
@@ -7445,6 +7593,8 @@ def reconcile_claims(manifest_path: Path, root: Path, mode: str, *, preflight_on
         projection["integrated_wire"] = installed
     if matrix is not None:
         projection["integrated_matrix"] = matrix
+    if pmcp_applicability is not None:
+        projection["pmcp_applicability"] = pmcp_applicability
     published = root / "compatibility.json"
     if published.exists() or published.is_symlink():
         require(load(published) == projection, "claims_published_inventory")

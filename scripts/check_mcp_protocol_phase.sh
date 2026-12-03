@@ -135,7 +135,7 @@ if [[ $phase == CLAIMS ]]; then
         -p pytest_cov.plugin -p pytest_asyncio.plugin -p pytest_timeout
         -p tests.mcp_protocol_case_report -q)
     if [[ $claims_mode == final ]]; then
-        timeout --signal=TERM --kill-after=15s 5m "$python" - "$manifest" <<'PYTHON'
+        if timeout --signal=TERM --kill-after=15s 5m "$python" - "$manifest" <<'PYTHON'
 import json
 import os
 from pathlib import Path
@@ -159,6 +159,11 @@ if manifest["replay"] is not None:
         "--wire-receipt", str(path.parent / "wire.json"),
     ])
 PYTHON
+        then
+            printf '%s\n' 'CLAIMS installed stage finished'
+        else
+            printf '%s\n' 'CLAIMS installed replay failed' >&2
+        fi
         replay_env=$("$python" - "$manifest" <<'PYTHON'
 from pathlib import Path
 import sys

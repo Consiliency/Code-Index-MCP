@@ -1752,7 +1752,8 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
         "    assert os.environ['WIRE_TEST_POLARITY'] == 'pass', 'WIRE_PYTEST_ASSERT_SENTINEL'\n"
     )
     env = {
-        **os.environ,
+        **{key: value for key, value in os.environ.items() if not key.startswith("MCP_CLAIMS_")},
+        "MCP_PROTOCOL_PHASE": "WIRE",
         "PYTHONPATH": str(Path(receipts.__file__).resolve().parents[1]),
         "PYTEST_ADDOPTS": "",
         "PYTEST_PLUGINS": "",

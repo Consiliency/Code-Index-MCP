@@ -135,7 +135,16 @@ class ClaimsCaseReport:
             "claims_report_read_binding",
         )
         if self.name in {"claims-tools", "claims-measure-storage"}:
-            protocol_receipts.verify_claims_installed_replay(manifest)
+            _, candidate = protocol_receipts.verify_claims_installed_replay(manifest)
+            protocol_receipts.require(all(
+                os.environ.get(f"MCP_PROTOCOL_{key.upper()}") == candidate[key]
+                for key in ("wheel", "wheel_sha256", "install_root")
+            ), "claims_pytest_install_binding")
+        if self.name == "claims-tools":
+            protocol_receipts.require(all(
+                not ((self.root / name).exists() or (self.root / name).is_symlink())
+                for name in protocol_receipts.CLAIMS_MATRIX_WITNESSES
+            ), "claims_matrix_root_used")
         self.binding = protocol_receipts.claims_report_binding(path, manifest, self.name)
         self.property, self.observation_cases, self.verify_observation = (
             protocol_receipts.claims_observation_contract(self.name)
@@ -143,6 +152,7 @@ class ClaimsCaseReport:
         self.observations = {}
         self.nodes = manifest["nodes"][self.name]
         self.cases = {}
+        self.failures = {}
 
     def pytest_collection_finish(self, session):
         protocol_receipts.require(sorted(item.nodeid for item in session.items) == self.nodes,
@@ -157,7 +167,14 @@ class ClaimsCaseReport:
             len(phases) < 3 and report.when == ("setup", "call", "teardown")[len(phases)],
             "claims_pytest_phases",
         )
-        phases.append("xpass" if hasattr(report, "wasxfail") else report.outcome)
+        outcome = "xpass" if hasattr(report, "wasxfail") else report.outcome
+        phases.append(outcome)
+        if outcome != "passed":
+            crash = getattr(report.longrepr, "reprcrash", None)
+            line = getattr(crash, "lineno", None)
+            self.failures.setdefault(protocol_receipts.projection_digest(report.nodeid), {})[report.when] = {
+                "line": line if type(line) is int and line > 0 else None, "outcome": outcome,
+            }
         if report.when == "call" and report.nodeid in self.observation_cases:
             values = [value for key, value in report.user_properties if key == self.property]
             protocol_receipts.require(len(values) <= 1, "claims_duplicate_observation")
@@ -166,6 +183,11 @@ class ClaimsCaseReport:
             self.observations[report.nodeid] = value
 
     def pytest_sessionfinish(self, session, exitstatus):
+        if self.failures:
+            publish(self.root / f"failure-{self.name}.json", {
+                "schema": "mcp_claims_failure_index.v1", "binding": self.binding,
+                "exit_status": int(exitstatus), "failures": self.failures,
+            })
         if exitstatus != 0:
             return
         protocol_receipts.require(self.cases == dict.fromkeys(self.nodes, ["passed"] * 3),
