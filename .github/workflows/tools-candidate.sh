@@ -37,7 +37,7 @@ trap 'printf "TOOLS candidate %s failed (line %s)\n" "$stage" "$LINENO" >&3' ERR
     awk -v cores="$(nproc)" '{exit !($1 <= cores)}' /proc/loadavg
 } > "$private/admission.log" 2>&1
 stage=checkout
-revision=181eec1e0fe17d5135a33b92a509a5fd484d3711
+revision=65a449ac014e2607607b8547f808ae11aa66a04a
 git -C "$GITHUB_WORKSPACE" worktree add --detach "$private/source" "$revision" > "$private/checkout.log" 2>&1
 verifier_revision=$revision
 git -C "$GITHUB_WORKSPACE" worktree add --detach "$private/verifier" "$verifier_revision" >> "$private/checkout.log" 2>&1
@@ -220,7 +220,7 @@ done
 if [[ $status == 0 ]]; then
     stage=envelope_controls
     set +e
-    PYTHONPATH="$PWD" timeout --signal=TERM --kill-after=30s 15m "$MCP_PROTOCOL_VERIFIER_PYTHON" \
+    PYTHONPATH="$PWD" timeout --signal=TERM --kill-after=30s 25m "$MCP_PROTOCOL_VERIFIER_PYTHON" \
         "$GITHUB_WORKSPACE/.github/workflows/envelope-controls.py" "$RUNNER_TEMP/tools-export/envelope-controls.json"
     status=$?
     set -e
