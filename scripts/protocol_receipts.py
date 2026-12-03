@@ -2883,6 +2883,8 @@ def tools_case_projection(case_id: str, observation: dict, case: dict, schema: d
         "schema_branch": branch,
         "is_error": case.get("is_error"),
         "exclusion": observation.get("exclusion"),
+        **{field: case[field] for field in ("result_present", "rpc_error_code", "available_tools")
+           if field in case},
     }
 
 
