@@ -226,7 +226,11 @@ async def run_write_summaries_task(
             if key not in {"persisted", "semantic_vectors_written"}
         }
         counters["chunks_summarized"] = total_committed
-        counters["summary_missing_chunks"] = missing_from_attempts
+        # The routed tool matches the ordinary writer's attempted-chunk
+        # counter. Direct workers without a classifier keep their prior
+        # remaining-work counter.
+        if classify_readiness is not None:
+            counters["summary_missing_chunks"] = missing_from_attempts
         return _call_tool_result(
             summary_write_refusal(
                 refusal,
