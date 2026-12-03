@@ -218,11 +218,13 @@ r.publish(Path(os.environ["RUNNER_TEMP"]) / "tools-export" / "pmcp-supplement-co
 PYTHON
 for receipt in pmcp-supplement-before.json pmcp-supplement-after-tools.json; do
     install -m 600 "$private/supplement/$receipt" "$MCP_TOOLS_EVIDENCE_ROOT/"
+    install -m 600 "$private/supplement/$receipt" "$RUNNER_TEMP/tools-export/"
 done
 install -m 600 "$RUNNER_TEMP/tools-export/pmcp-supplement-comparison.json" "$MCP_TOOLS_EVIDENCE_ROOT/"
+(cd "$RUNNER_TEMP/tools-export" && sha256sum -- *.whl *.json pmcp-dependencies.txt > SHA256SUMS)
 printf '%s\n' 'TOOLS exact-wheel PMCP supplement comparison passed'
 stage=tools_full
-verification="$private/runner-verification"
+verification="$PWD/.venv/runner-verification"
 mkdir -m 700 "$verification"
 uv venv --python "$BASE_PYTHON" "$private/harness" > "$private/harness.log" 2>&1
 uv pip install --python "$private/harness/bin/python" 'phase-loop-runtime==0.7.27' >> "$private/harness.log" 2>&1
@@ -243,7 +245,11 @@ raise SystemExit(0 if check.ok and result.suite and result.suite.exit_code == 0 
 PYTHON
 status=$?
 set -e
-sed -nE '/^TOOLS (pytest failed|preflight passed|project passed|verify-full passed|receipt rejected \([a-z_]+\)|runner verification valid=[A-Za-z]+ code=[a-z_]+)$/p' "$private/tools.log" "$verification/verification.log"
+for log in "$private/tools.log" "$verification/verification.log"; do
+    if [[ -f "$log" ]]; then
+        sed -nE '/^TOOLS (pytest failed|preflight passed|project passed|verify-full passed|receipt rejected \([a-z_]+\)|runner verification valid=[A-Za-z]+ code=[A-Za-z_0-9]+)$/p' "$log"
+    fi
+done
 for artifact in verification.json verification.log; do
     if [[ -f "$verification/$artifact" ]]; then
         cp "$verification/$artifact" "$RUNNER_TEMP/tools-export/"
@@ -256,5 +262,9 @@ for receipt in "$MCP_TOOLS_EVIDENCE_ROOT"/*.json; do
 done
 printf '{"cpu_quota":2,"memory_limit_bytes":4294967296,"peak_cgroup_bytes":%s,"run_id":%s,"full_gate_exit":%s}\n' \
     "$(cat "$cg/memory.peak")" "$GITHUB_RUN_ID" "$status" > "$RUNNER_TEMP/tools-export/caps.json"
-(cd "$RUNNER_TEMP/tools-export" && sha256sum -- *.whl *.json *.log pmcp-dependencies.txt > SHA256SUMS)
+(
+    cd "$RUNNER_TEMP/tools-export"
+    shopt -s nullglob
+    sha256sum -- *.whl *.json *.log pmcp-dependencies.txt > SHA256SUMS
+)
 test "$status" = 0
