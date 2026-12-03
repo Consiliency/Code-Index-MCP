@@ -36,6 +36,7 @@ from mcp_server.core.repo_context import RepoContext
 from mcp_server.core.repo_resolver import (
     RepoResolver,
     RepositoryMutationNeedsRebuild,
+    RepositoryMutationOwnerChanged,
     run_repository_mutation,
 )
 from mcp_server.dispatcher.dispatcher_enhanced import SemanticSearchFailure
@@ -1211,15 +1212,26 @@ def _scoped_rebuild_required() -> list[types.TextContent]:
 
 
 def _staged_rebuild_failure(sync_result: IndexSyncResult) -> list[types.TextContent]:
+    effect = {"mutation_performed": False}
+    if sync_result.failure_recorded:
+        effect = reindex_failure_effect()
+    elif sync_result.failed_database_retained or sync_result.failed_history_recorded:
+        effect = {
+            "cause": "repository_owner_changed",
+            "hint": "Check the current repository status before retrying.",
+            "mutation_performed": True,
+            "generation_published": False,
+            "registry_failure_recorded": False,
+            "failed_database_retained": sync_result.failed_database_retained,
+            "failed_history_recorded": sync_result.failed_history_recorded,
+        }
     return _json_text_response(
         {
             "error": "Reindex failed",
             "code": sync_result.code or "reindex_failed",
             "details": "The staged repository rebuild did not publish an index.",
             "readiness": sync_result.readiness,
-            **(reindex_failure_effect() if sync_result.failure_recorded else {
-                "mutation_performed": False,
-            }),
+            **effect,
         }
     )
 
@@ -1485,6 +1497,8 @@ async def handle_reindex(
             )
         except RepositoryMutationNeedsRebuild:
             return _scoped_rebuild_required()
+        except RepositoryMutationOwnerChanged as exc:
+            return _staged_rebuild_failure(exc.sync)
         except Exception:
             return _json_text_response(
                 {
@@ -1533,6 +1547,8 @@ async def handle_reindex(
             )
         except RepositoryMutationNeedsRebuild:
             return _scoped_rebuild_required()
+        except RepositoryMutationOwnerChanged as exc:
+            return _staged_rebuild_failure(exc.sync)
         durable_files = stats["durable_files"]
         lexical_rows = stats["lexical_rows"]
 

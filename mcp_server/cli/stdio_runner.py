@@ -326,6 +326,15 @@ _REINDEX_FAILURE_EFFECT = {
     "mutation_performed": {"const": True},
     "generation_published": {"const": False},
 }
+_REINDEX_OWNER_CHANGED_EFFECT = {
+    "cause": {"const": "repository_owner_changed"},
+    "hint": {"const": "Check the current repository status before retrying."},
+    "mutation_performed": {"const": True},
+    "generation_published": {"const": False},
+    "registry_failure_recorded": {"const": False},
+    "failed_database_retained": {"type": "boolean"},
+    "failed_history_recorded": {"type": "boolean"},
+}
 _REINDEX_FAILURE_DISCRIMINATOR = {
     "anyOf": [
         {"properties": {"cause": {"const": "partial_index_failure"}}, "required": ["cause"]},
@@ -985,6 +994,22 @@ def _build_tool_list() -> list[types.Tool]:
                                     "required": ["cancelled", *_REINDEX_FAILURE_EFFECT],
                                 },
                             },
+                        ],
+                    },
+                    {
+                        **_object_schema(
+                            {
+                                "error": {"const": "Reindex failed"},
+                                "code": {"type": "string"},
+                                "details": {"const": "The staged repository rebuild did not publish an index."},
+                                "readiness": {"type": ["object", "null"]},
+                                **_REINDEX_OWNER_CHANGED_EFFECT,
+                            },
+                            required=("error", "code", "details", *_REINDEX_OWNER_CHANGED_EFFECT),
+                        ),
+                        "anyOf": [
+                            {"properties": {"failed_database_retained": {"const": True}}},
+                            {"properties": {"failed_history_recorded": {"const": True}}},
                         ],
                     },
                 ],

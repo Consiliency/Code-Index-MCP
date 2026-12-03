@@ -32,6 +32,7 @@ from mcp_server.indexing.summarization import (
 )
 from mcp_server.plugins.plugin_factory import PluginFactory
 from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
+from mcp_server.storage.git_index_manager import _GENERATION_HISTORY_FILE
 from mcp_server.storage.repository_registry import RepositoryRegistry
 from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.utils import grammar_cache, semantic_indexer
@@ -463,6 +464,129 @@ async def test_reindex_serializes_file_failure_safely(tmp_path, monkeypatch, era
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("era", ["2025-11-25", "2026-07-28"])
+@pytest.mark.parametrize("boundary", ["admission", "publication"])
+async def test_reindex_reports_owner_replacement(tmp_path, monkeypatch, era, boundary):
+    repo, repo_id = build_temp_repo(
+        tmp_path, "owner-replacement", seed_files={"placeholder.py": "def fixture(): return 42\n"}
+    )
+    discovery = era == "2026-07-28"
+    metadata = {"_meta": MODERN_META} if discovery else {}
+    monkeypatch.setattr(stdio_runner, "_gate", None)
+    with boot_test_server(tmp_path, [repo]) as backend:
+        manager = backend.repo_resolver._index_manager
+        monkeypatch.setattr(stdio_runner, "dispatcher", backend.dispatcher)
+        monkeypatch.setattr(stdio_runner, "_repo_resolver", backend.repo_resolver)
+        monkeypatch.setattr(stdio_runner, "_git_index_manager", manager)
+
+        def read_registry():
+            return RepositoryRegistry(backend.registry.registry_path).get(repo_id)
+
+        original = read_registry()
+        generations = Path(original.index_location, "generations")
+        history_path = generations / _GENERATION_HISTORY_FILE
+
+        def read_disk():
+            return (
+                {p.stem for p in generations.glob("*.db")},
+                json.loads(history_path.read_text())["generations"] if history_path.exists() else {},
+            )
+
+        before_databases, before_history = read_disk()
+        replacements = []
+
+        def replace_owner():
+            assert backend.registry.unregister_repository(repo_id)
+            assert backend.registry.register_repository(str(repo)) == repo_id
+            replacements.append(read_registry())
+
+        begin = manager.registry.begin_generation_mutation
+        checkpoint = manager._rebuild_checkpoint
+
+        def replace_before_admission(*args, **kwargs):
+            replace_owner()
+            return begin(*args, **kwargs)
+
+        def replace_before_publication(stage):
+            checkpoint(stage)
+            if stage == "before_publish":
+                replace_owner()
+
+        if boundary == "admission":
+            monkeypatch.setattr(manager.registry, "begin_generation_mutation", replace_before_admission)
+        else:
+            monkeypatch.setattr(manager, "_rebuild_checkpoint", replace_before_publication)
+
+        async with _connected(None if discovery else era, raw_stdio=True) as (wire, init):
+            if discovery:
+                assert era in (await wire.result("server/discover", metadata))["supportedVersions"]
+            else:
+                assert init["protocolVersion"] == era
+            listed = (await wire.result("tools/list", metadata))["tools"]
+            schema = next(tool["outputSchema"] for tool in listed if tool["name"] == "reindex")
+            reply = await wire.request(
+                "tools/call", {**metadata, "name": "reindex", "arguments": {"repository": str(repo)}}
+            )
+            case = tool_frame("source", wire.responses[-1][1], reply, schema)
+
+        assert len(replacements) == 1
+        current = read_registry()
+        assert current.registration_id != original.registration_id
+        assert current == replacements[0]
+        databases, history = read_disk()
+        payload = case["payload"]
+        assert case["is_error"] is True
+        assert_single_match(schema, payload)
+        assert payload["code"] == "reindex_failed"
+        if boundary == "admission":
+            assert (databases, history) == (before_databases, before_history)
+            assert payload["mutation_performed"] is False
+            assert "failed_database_retained" not in payload
+        else:
+            (failed_generation,) = databases - before_databases
+            assert set(history) - set(before_history) == {failed_generation}
+            assert history[failed_generation]["state"] == "failed"
+            with closing(sqlite3.connect(
+                (generations / f"{failed_generation}.db").as_uri() + "?mode=ro", uri=True
+            )) as connection:
+                assert connection.execute("SELECT count(*) FROM files").fetchone()[0] > 0
+            assert payload["cause"] == "repository_owner_changed"
+            assert payload["mutation_performed"] is True
+            assert payload["generation_published"] is False
+            assert payload["registry_failure_recorded"] is False
+            assert payload["failed_database_retained"] is True
+            assert payload["failed_history_recorded"] is True
+            verify_tools_output_schema(
+                schema, payload, malformed=(
+                    {**payload, "mutation_performed": False},
+                    {**payload, "generation_published": True},
+                    {**payload, "registry_failure_recorded": True},
+                    {**payload, "failed_database_retained": False, "failed_history_recorded": False},
+                    {**payload, "hint": "Run a full rebuild."},
+                ),
+            )
+
+        observation = {
+            "schema": "mcp_protocol_tools_reindex_owner_replacement.v1",
+            "protocol": era,
+            "fixture": "sdk_stdio_owner_replacement",
+            "evidence_kind": "injected_handler",
+            "boundary": boundary,
+            "output_schema": schema,
+            "case": case,
+            "replacement_preserved": current == replacements[0],
+            "databases_added": len(databases - before_databases),
+            "failed_entries_added": sum(
+                history[key]["state"] == "failed" for key in set(history) - set(before_history)
+            ),
+        }
+        observation["projection_sha256"] = projection_digest(observation)
+        if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
+            root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
+            publish(root / f"tools-reindex-owner-{era}-{boundary}.json", observation)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("variant", ["file", "unchanged", "cancelled_file", "cancelled_directory"])
 async def test_known_reindex_task_payload_shapes(tmp_path, monkeypatch, variant):
     repo, repo_id = build_temp_repo(tmp_path, "reindex-task-shape")
@@ -518,7 +642,7 @@ async def test_known_reindex_task_payload_shapes(tmp_path, monkeypatch, variant)
         for era in ("2025-11-25", "2026-07-28"):
             discovery = era == "2026-07-28"
             metadata = {"_meta": MODERN_META} if discovery else {}
-            async with _connected(None if discovery else era, raw_stdio=True) as (wire, init):
+            async with _connected(None if discovery else era, registry=registry, raw_stdio=True) as (wire, init):
                 if discovery:
                     assert era in (await wire.result("server/discover", metadata))["supportedVersions"]
                 else:
@@ -529,6 +653,15 @@ async def test_known_reindex_task_payload_shapes(tmp_path, monkeypatch, variant)
                     verify_tools_output_schema(
                         schema, payload, malformed=({}, {**payload, "mutation_performed": False}),
                     )
+                    if not discovery:
+                        params = {"taskId": state.task_id}
+                        visible = await wire.result("tasks/get", params)
+                        assert visible["status"] == "cancelled"
+                        assert visible["statusMessage"] == "Reindex cancelled without publishing a generation."
+                        wire_result = await wire.result("tasks/result", params)
+                        assert wire_result["isError"] is False
+                        assert json.loads(wire_result["content"][0]["text"]) == payload
+                        assert wire_result["structuredContent"] == payload
                 else:
                     assert_single_match(schema, payload)
                 shapes[era] = {

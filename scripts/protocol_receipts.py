@@ -2463,6 +2463,11 @@ TOOLS_SUMMARY_REFUSAL_CASES = {
 TOOLS_REQUIRED_NODES = frozenset({
     *TOOLS_SUMMARY_REFUSAL_CASES,
     *(
+        f"tests/test_mcp_tool_output_matrix.py::test_reindex_reports_owner_replacement[{boundary}-{era}]"
+        for boundary in ("admission", "publication")
+        for era in (PMCP_PROTOCOL, JULY)
+    ),
+    *(
         f"tests/test_mcp_tool_output_matrix.py::test_known_reindex_task_payload_shapes[{variant}]"
         for variant in ("file", "unchanged", "cancelled_file", "cancelled_directory")
     ),
@@ -2529,6 +2534,12 @@ TOOLS_NODE_WITNESSES = {
     "tests/smoke/test_mcp_pmcp_consumer.py::test_pmcp_checkpoint": "pmcp-after-tools.json",
     "tests/test_mcp_tool_output_matrix.py::test_scoped_reindex_serializes_a_structured_semantic_blocker":
         "tools-injected-reindex-blocker.json",
+    **{
+        f"tests/test_mcp_tool_output_matrix.py::test_reindex_reports_owner_replacement[{boundary}-{era}]":
+            f"tools-reindex-owner-{era}-{boundary}.json"
+        for boundary in ("admission", "publication")
+        for era in (PMCP_PROTOCOL, JULY)
+    },
     **{
         f"tests/test_mcp_tool_output_matrix.py::test_known_reindex_task_payload_shapes[{variant}]":
             f"tools-reindex-worker-{variant}.json"
@@ -3221,6 +3232,40 @@ def verify_tools_reindex_file_outcomes(observation: dict, era: str) -> None:
             verify_tools_reindex_publication(before, after)
             if variant == "file_unchanged":
                 require(payload["indexed_files"] == 0, "tools_reindex_unchanged_files")
+
+
+def verify_tools_reindex_owner_replacement(observation: dict, era: str, boundary: str) -> None:
+    verify_tools_projection(observation)
+    retained = boundary == "publication"
+    case = observation["case"]
+    case_id = f"tools.reindex.sync.owner_replaced_before_{boundary}"
+    payload = case["payload"]
+    verify_tools_request(case["request_id"], case["response_id"])
+    require(
+        observation["schema"] == "mcp_protocol_tools_reindex_owner_replacement.v1"
+        and observation["fixture"] == "sdk_stdio_owner_replacement"
+        and observation["evidence_kind"] == "injected_handler"
+        and observation["protocol"] == era and observation["boundary"] == boundary
+        and observation["replacement_preserved"] is True
+        and all(type(observation[k]) is int and observation[k] == int(retained)
+                for k in ("databases_added", "failed_entries_added"))
+        and case["session"] == "source" and is_digest(case["frame_sha256"])
+        and case["text_matches"] is True and case["is_error"] is True
+        and case["code"] == payload["code"] == "reindex_failed"
+        and payload["mutation_performed"] is retained
+        and tools_case_projection(case_id, observation, case, observation["output_schema"])
+        ["schema_branch"] == (14 if retained else 12),
+        "tools_reindex_owner_replacement",
+    )
+    if retained:
+        require(
+            payload["cause"] == "repository_owner_changed"
+            and payload["generation_published"] is False
+            and payload["registry_failure_recorded"] is False
+            and payload["failed_database_retained"] is True
+            and payload["failed_history_recorded"] is True,
+            "tools_reindex_owner_retained_effects",
+        )
 
 
 def verify_tools_nested_failure(observation: dict, era: str, fixture: str) -> None:
@@ -4354,6 +4399,13 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
         retain(observation, {f"tools.{tool}.sync.{how}_{committed}": observation}, catalogs[era])
     for era in (PMCP_PROTOCOL, JULY):
         catalog = catalogs[era]
+        for boundary in ("admission", "publication"):
+            observation = load(root / f"tools-reindex-owner-{era}-{boundary}.json")
+            require(observation["output_schema"] == catalog["reindex"], "tools_listed_schema_identity")
+            verify_tools_reindex_owner_replacement(observation, era, boundary)
+            retain(observation, {
+                f"tools.reindex.sync.owner_replaced_before_{boundary}": observation["case"],
+            }, catalog)
         for slug, verify in (
             ("readiness", verify_tools_readiness_witness),
             ("shared-dispatch", verify_tools_shared_dispatch_witness),

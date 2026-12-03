@@ -141,8 +141,11 @@ class IndexSyncResult:
     #: Languages the published generation left out because their grammars
     #: were unavailable, as stored in the marker (#117); None when complete.
     degraded_languages: Optional[Dict[str, Any]] = None
-    #: The admitted owner durably recorded a failed, unpublished generation.
+    #: The registry recorded failure against the admitted owner.
     failure_recorded: bool = False
+    #: Durable effects of this writer's unpublished generation.
+    failed_database_retained: bool = False
+    failed_history_recorded: bool = False
 
 
 @dataclass
@@ -1830,6 +1833,8 @@ class GitAwareIndexManager:
                 ],
             )
             failure_recorded = False
+            failed_database_retained = False
+            failed_history_recorded = False
             if mutation_admitted:
                 failure_recorded = self.registry.fail_generation_mutation(
                     repo_id,
@@ -1841,6 +1846,11 @@ class GitAwareIndexManager:
                     # Keep the newest failed generation as evidence; older
                     # recorded failures are removed (#114 review N6).
                     self._prune_superseded_generations(generation_dir, failed_generation=generation)
+                    failed_database_retained = generation_path.is_file()
+                    failed_history_recorded = (
+                        _read_generation_history(generation_dir / _GENERATION_HISTORY_FILE)
+                        .get(generation, {}).get("state") == "failed"
+                    )
             if force_full and full_call_started and not full_call_completed:
                 raise
             if force_full:
@@ -1866,6 +1876,8 @@ class GitAwareIndexManager:
                 duration_seconds=(datetime.now() - start_time).total_seconds(),
                 code=exc.code if isinstance(exc, StagedRebuildError) else None,
                 failure_recorded=failure_recorded,
+                failed_database_retained=failed_database_retained,
+                failed_history_recorded=failed_history_recorded,
             )
         finally:
             if force_full:

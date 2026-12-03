@@ -315,7 +315,10 @@ async def run_reindex_task(
         await registry.update_task(
             task.task_id,
             status="cancelled",
-            status_message=payload["merge_note"],
+            status_message=(
+                "Reindex cancelled without publishing a generation."
+                if failed_stage else payload["merge_note"]
+            ),
         )
         return result
 
