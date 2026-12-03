@@ -572,6 +572,69 @@ The original before capture, retrospective baseline and December 2 owner
 timing decision keep their recorded identities and scope. This note was
 added after verification. The repaired draft awaits independent review.
 
+### 2026-12-03 TOOLS retained effects across cancellation and history faults
+
+Each admitted rebuild allocates its own staged generation ID before opening
+SQLite. Failed-stage cleanup attributes the retained database and history entry
+to that ID. Registration failure remains guarded by the original registration
+and selected generation. Ordinary whole-repository, file, and directory
+reindex calls use the same retained-effect projection as the scoped task
+worker. A recoverable history inspection error preserves the observed database
+effect. In that case, `failed_history_recorded: false` means the history entry
+could not be verified.
+
+Real November task-augmented file and nested-directory calls accepted
+cancellation while indexing after the registration was replaced. Both
+`tasks/get` calls returned `cancelled` with “Reindex cancelled without publishing
+a generation.” Both `tasks/result` calls returned a non-error result with
+`mutation_performed: true`, `generation_published: false`,
+`registry_failure_recorded: false`, and both retention flags true. The
+`repository_owner_changed` result directs clients to check current repository
+status before retrying. Fresh reads matched the full replacement registration
+and found the staged database and its failed history entry. The November and
+July catalogs accepted the result and rejected contradictory effects. The
+July observation validates the November payload against the July catalog.
+Current-owner cancellation retains the existing whole-repository recovery hint.
+
+Both modern eras exercised ordinary whole-repository and file calls with an
+injected history read error. Both reported a retained database and an
+unverified history entry. A separate file case used malformed on-disk history
+and reported the database alone. Readable history cases reported both durable
+effects. Replacement before writer admission returned zero mutation and
+preserved the generation files and history. The fixtures used real SQLite and
+registration with controlled timing and no product model calls.
+
+Hosted WIRE, the exact-wheel PMCP 3.0.3 comparisons, and the full TOOLS
+gate passed on Linux x86-64 with a two-CPU, 4 GiB cap. The source, verifier,
+and PMCP collector were all `f7e004291323b3d4ce94540f5990c1aa66132291`.
+Full TOOLS completed in 338.997 seconds. The job recorded a peak cgroup
+usage of 2,188,140,544 bytes. The suite collected 247 tests, bound 84 required
+setup, call, and teardown passes, and verified 66 witness digests. The 369
+distinct parity rows include all 357 prior rows. The remaining collected nodes
+have no individual disposition in the export. A narrow source replay and a
+replay importing the repaired modules from the unpacked hosted wheel each
+passed 18 cases.
+The original before checkpoint, immutable retrospective baseline, dated
+timing decision, and offline MEASURE record retain their scope. This
+qualification is limited to the recorded fixtures and named gateway.
+[Hosted qualification](https://github.com/Consiliency/Code-Index-MCP/actions/runs/47017906784/job/143951961243) ·
+[Sealed evidence archive](https://github.com/Consiliency/Code-Index-MCP/actions/runs/47017906784/artifacts/15678414035)
+
+| Artifact | SHA-256 |
+|---|---|
+| Candidate wheel | `0434c9167ca92348c4af2b1b45385056068886b18e15a2032b6a568bed93f4dd` |
+| Full TOOLS outcomes | `ed6cf23c3a89311ba751dc1ca3711e5221900ef1bbeb864f5aab1c63545083bc` |
+| TOOLS pytest binding | `c9bbfa6719e17d1bb0844eb2bafffdc9fbd103bc06541941f0e8c32bbfbf109b` |
+| WIRE replay | `f9026b35b296db5150f5181d84683e7acaa50c57d391cda0f887989ad859505a` |
+| Ordinary PMCP after-tools | `1de84ddd195c465c7e2db184d990880127e2edc7d89c8975568e64fc1aafda38` |
+| Exact-wheel PMCP supplement | `68314b37f64e0ddf3b9dd40229f823042f04cc22e1561565fcc6be0fe11be9ed` |
+| PMCP supplement comparison | `f3d66b02412baaa0ce894a684fdd2e02d77a642188863e02ea4e1b86e64ebb3f` |
+| Runner verification | `d3266178a8450f001c75f91514a8efc65f211e1c368b2546fc9a2bc4ee1b64b9` |
+| Sealed verification log | `d9bb7bad6e373a9f208801d72d5ef2c7c5d4e68b4db02c6a25d6a2d6d53f2a2c` |
+| GitHub evidence archive | `c12cf31368d5d6f0cfb3035e600349c32fb9146ce60a138f1ceddcd4a977d715` |
+
+The PMCP candidate supplement was observed at `2026-12-03T02:18:45.900382+00:00`.
+
 ## Scope
 
 - MCP spec target: `2025-11-25`
