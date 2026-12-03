@@ -61,7 +61,9 @@ async def test_safe_error_retrieval_preserves_ordinary_wire_data(monkeypatch, da
     monkeypatch.setattr(stdio_runner, "initialization_error", None)
     registry = MCPTaskRegistry()
     error = {"code": -32601, "message": "Safe fixture error"}
-    if data is not None and data is not EXPLICIT_NULL:
+    if data is EXPLICIT_NULL:
+        error["data"] = None
+    elif data is not None:
         error["data"] = data
 
     def safe_fault():
@@ -103,7 +105,7 @@ async def test_safe_error_retrieval_preserves_ordinary_wire_data(monkeypatch, da
     write_error = JSONRPCDispatcher._write_error
 
     async def observe_write(self, request_id, error_data):
-        writes[request_id] = error_data.model_dump(exclude_none=True)
+        writes[request_id] = error_data.model_dump(exclude_unset=True)
         await write_error(self, request_id, error_data)
 
     monkeypatch.setattr(JSONRPCDispatcher, "_write_error", observe_write)
