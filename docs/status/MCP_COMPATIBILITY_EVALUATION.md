@@ -514,6 +514,64 @@ writers. It made no product model calls. WIRE was replayed and the merged
 MEASURE evidence and TASKS plan were preserved. The new candidate awaits
 the independent four-seat recheck.
 
+### 2026-12-02 TOOLS ownership replacement and cancellation status
+
+The November and July STDIO regressions exercised two schedules using a
+real registry and SQLite index with injected timing. Before admission, the
+losing reindex returned an ordinary `reindex_failed` error with
+`mutation_performed: false`. Fresh reads found the same generation files
+and history. After staging, replacement immediately before publication
+returned `repository_owner_changed` with `mutation_performed: true`,
+`generation_published: false`, `registry_failure_recorded: false`,
+`failed_database_retained: true`, and `failed_history_recorded: true`.
+Fresh reads opened the added database read-only and matched its generation
+ID to the new failed history entry. Both schedules preserved the replacement
+registration, including its selected generation, provenance and diagnostics.
+The caller is directed to check current repository status after the late
+failure. Both listed schemas admitted the observed results and rejected
+contradictory retained-effect fields.
+
+A separate local wire control used a malformed history file. Both modern
+eras reported the retained database and `failed_history_recorded: false`.
+The malformed history and replacement registration were preserved.
+
+For the cancelled file and directory worker fixtures, November
+`tasks/get` again returned “Reindex cancelled without publishing a
+generation.” The same fixture registries returned the corrected worker
+payload through November `tasks/result`, including the durable failure
+cause, recovery hint, mutation and publication flags, and recovery wording
+in the result. These wire controls start with a directly created worker
+fixture. TASKS retains ownership of admission, cancellation settlement
+and readmission.
+
+Hosted WIRE, the exact-wheel PMCP 3.0.3 comparison, and the full TOOLS
+gate passed on Linux x86-64. The wheel source, verifier, and PMCP collector
+were all `24d8a531f6f563a3760fb650cfb559e77cca1758`. The suite collected 237 tests,
+bound 74 required passes and 56 witnesses, and produced 357 parity rows.
+The runner used a two-CPU, 4 GiB cap and recorded a
+2,175,090,688-byte peak. The ownership replacement witnesses are
+labeled injected timing fixtures and checked against the catalog listed by
+the admitted wheel. The run made no product model calls.
+[Hosted qualification](https://github.com/Consiliency/Code-Index-MCP/actions/runs/47013802904) · [Sealed evidence archive](https://github.com/Consiliency/Code-Index-MCP/actions/runs/47013802904/artifacts/15676044988)
+
+| Artifact | SHA-256 |
+|---|---|
+| Candidate wheel | `01461e07fa3a238b746f6d16f3bf51edc9d79c5b97ffc86709e5390de5bbdfd5` |
+| Full TOOLS outcomes | `5a48b70b5b20f56b5ade37c774d1d026fc221661e19781211f72f1ce86c4c138` |
+| TOOLS pytest binding | `08a79dfc25ac3e6d246f3eefab61b5cf0b9291e8468e6f41f87a3a5893acb436` |
+| WIRE replay | `33227ecf63186c360818a55af96e9417d7af7a47ee973fb61b1aba5683b1bb46` |
+| Ordinary PMCP after-tools | `4f3cbc3fedea62a80be5a014b5e6edc1454d18e26443d07887517474e93c5a58` |
+| Exact-wheel PMCP supplement | `c2452bd2472735f81ec256e4ce9d582e762faf68d60c544f515987c2add7db14` |
+| PMCP supplement comparison | `f008bd5af7366f234754873aabdbb806f0ee5ae76f903f3dd9b0aa705d6407d9` |
+| Runner verification | `751392d1c29fd07ab0527c6f7f376688d6a615baf80ffbf82153fd5b0f739391` |
+| Sealed verification log | `8a158cb95a1769ee52b92c9103acef5ae2adc38c3299d1913fc73fd230b0b2e6` |
+| GitHub evidence archive | `1e3e01890a643f311db502b6abfabaccc3ca2b77589b506c0fca3c99ddec65ef` |
+
+The candidate PMCP supplement was observed at 2026-12-03 01:48:33.726688 UTC.
+The original before capture, retrospective baseline and December 2 owner
+timing decision keep their recorded identities and scope. This note was
+added after verification. The repaired draft awaits independent review.
+
 ## Scope
 
 - MCP spec target: `2025-11-25`
