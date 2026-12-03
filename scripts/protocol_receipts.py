@@ -4059,7 +4059,7 @@ def installed_tools_catalog(installation: dict, root: Path) -> dict:
     """Read the tools/list producer directly from the admitted wheel installation."""
     loader = (
         "import json; from mcp_server.cli.stdio_runner import _build_tool_list; "
-        "print(json.dumps({tool.name: tool.outputSchema for tool in _build_tool_list()}))"
+        "print(json.dumps({tool.name: tool.output_schema for tool in _build_tool_list()}))"
     )
     catalog = json.loads(subprocess.check_output(
         [installation["python"], "-I", "-c", loader], cwd=root,
