@@ -1,0 +1,54 @@
+name: TASKS exact-head qualification
+on:
+  push:
+    branches: ['t3/v14-tasks-hosted-r4-20261203']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: code-index-mcp-v14-tasks-qualification
+  cancel-in-progress: false
+jobs:
+  qualification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          fetch-depth: 32
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.14'
+      - name: Retrieve accepted TOOLS qualification
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: '15692060659'
+          path: ${{ runner.temp }}/tasks-tools
+          repository: ${{ github.repository }}
+          run-id: 47046076257
+          github-token: ${{ github.token }}
+      - name: Retrieve the immutable original before capture
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: tools-baseline
+          path: ${{ runner.temp }}/tasks-before
+          repository: ${{ github.repository }}
+          run-id: 46962093594
+          github-token: ${{ github.token }}
+      - name: Prepare pinned Qdrant fixture
+        run: docker pull qdrant/qdrant:v1.17.0@sha256:f1c7272cdac52b38c1a0e89313922d940ba50afd90d593a1605dbbc214e66ffb
+      - name: Qualify the shipping parent commit
+        run: |
+          sudo systemd-run --scope --quiet -p CPUQuota=200% -p MemoryMax=4G -p MemorySwapMax=0 \
+              runuser -u "$(id -un)" -- env BASE_PYTHON="$(command -v python)" \
+              RUNNER_TEMP="$RUNNER_TEMP" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+              bash "$GITHUB_WORKSPACE/.github/workflows/tasks-candidate.sh"
+      - name: Retain filtered qualification receipts
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: tasks-candidate
+          path: ${{ runner.temp }}/tasks-export/
+          if-no-files-found: warn
+          retention-days: 14
