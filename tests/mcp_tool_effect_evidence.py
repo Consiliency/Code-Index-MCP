@@ -7,7 +7,7 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
-from scripts.protocol_receipts import CAPS, CATALOG, projection_digest, verify_tools_output_schema, wheel_version
+from scripts.protocol_receipts import CAPS, CATALOG, projection_digest, verify_mixed_sample_payload, verify_tools_output_schema, wheel_version
 from tests.smoke.test_mcp_pmcp_consumer import Wire
 
 
@@ -72,11 +72,14 @@ def frame_link(session: str, request_id: int, reply: dict) -> dict:
     return {**projection, "frame_sha256": projection_digest(projection)}
 
 
-def tool_frame(session: str, request_id: int, reply: dict, schema: dict) -> dict:
+def tool_frame(session: str, request_id: int, reply: dict, schema: dict, *,
+               mixed_sample_arguments: dict | None = None) -> dict:
     record = frame_link(session, request_id, reply)
     assert "error" not in reply
     result = reply["result"]
     data = result["structuredContent"]
+    if mixed_sample_arguments is not None:
+        verify_mixed_sample_payload(data, mixed_sample_arguments)
     decoded = json.loads(result["content"][0]["text"])
     assert decoded == data or (isinstance(decoded, list) and data == {"results": decoded})
     observation = {

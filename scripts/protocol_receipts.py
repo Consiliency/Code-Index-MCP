@@ -2956,6 +2956,13 @@ _TOOLS_ENVELOPE_FIELDS = {"result_present", "structured_present", "rpc_error_cod
 _TOOLS_RPC_ROW_FIELDS = ("result_present", "rpc_error_code", "available_tools")
 
 
+def verify_mixed_sample_payload(payload: dict, arguments: dict) -> None:
+    """Check the sample summary against the persistence requested by its caller."""
+    keys(payload, {"files_processed", "total_chunks", "model_used", "persisted", "files"},
+         "tools_mixed_sample_fields")
+    require(payload["persisted"] is arguments.get("persist", False), "tools_mixed_sample_persist")
+
+
 def verify_tools_case_envelope(case_id: str, case: dict, *, shape_only: bool = False) -> None:
     """Check the envelope before projecting a wire or direct-worker outcome."""
     fault = _TOOLS_RPC_FAULTS.get(case_id)
@@ -3003,6 +3010,9 @@ def verify_tools_case_envelope(case_id: str, case: dict, *, shape_only: bool = F
             and case.get("text_matches") is True,
             "tools_case_envelope",
         )
+        if case_id == "tools.summarize_sample.sync.sample_mixed":
+            # This parity fixture sends paths only, using the default persistence mode.
+            verify_mixed_sample_payload(case[field], {})
 
 
 def tools_case_projection(

@@ -1998,9 +1998,10 @@ async def test_sample_sanitizes_an_individual_failure_in_a_mixed_result(tmp_path
             else:
                 assert init["protocolVersion"] == era
             tools = (await wire.result("tools/list", metadata))["tools"]
+            arguments = {"paths": [str(path) for path in paths]}
             frame = await wire.request(
                 "tools/call",
-                {**metadata, "name": "summarize_sample", "arguments": {"paths": [str(path) for path in paths]}},
+                {**metadata, "name": "summarize_sample", "arguments": arguments},
             )
             _, request_id, response = wire.responses[-1]
             assert frame == response
@@ -2023,7 +2024,17 @@ async def test_sample_sanitizes_an_individual_failure_in_a_mixed_result(tmp_path
                 "files": [{**rows["working.py"], "error": "Could not summarize file"}],
             }
             assert not Draft202012Validator(schema).is_valid(malformed)
-            case = tool_frame("source", request_id, frame, schema)
+            for field, value in (
+                ("persisted", True), ("mutation_performed", True), ("cancelled", True),
+                ("generation_published", False), ("cause", "partial_index_failure"), ("cause", "fixture"),
+            ):
+                altered = {**payload, field: value}
+                altered_result = {**result, "structuredContent": altered,
+                                  "content": [{"type": "text", "text": json.dumps(altered)}]}
+                with pytest.raises(ReceiptError, match="tools_mixed_sample_"):
+                    tool_frame("source", request_id, {**frame, "result": altered_result},
+                               schema, mixed_sample_arguments=arguments)
+            case = tool_frame("source", request_id, frame, schema, mixed_sample_arguments=arguments)
     finally:
         store.close()
     if os.environ.get("MCP_PROTOCOL_PHASE") == "TOOLS":
