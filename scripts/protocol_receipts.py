@@ -5599,7 +5599,7 @@ _TASKS_OBSERVATION_CROSSWALK = {
     _TASK_RACE_PREFIX + "test_ttl_crossing_drain_without_parked_readers[no-readers]":
         ("registry", "task", "draining", ("registry_clock",)),
     _TASK_RACE_PREFIX + "test_ttl_crossing_drain_without_parked_readers[polling-only]":
-        ("tasks/get", "task", "poll_after_settlement", ("registry_clock",)),
+        ("registry", "task", "poll_after_settlement", ("registry_clock",)),
     _TASK_RACE_PREFIX + "test_both_reader_orders_hold_pins_until_copy":
         ("tasks/result", "task", "waiter_retrieval", ("registry_clock",)),
     _TASK_WRITER_PREFIX + "[waiting-writer]": ("reindex", "task", "checkpoint_owner", ()),
@@ -5647,6 +5647,9 @@ _TASKS_PMCP_CROSSWALK = {
         "readmitted_result": ("reindex", "task", "readmitted"),
         "terminal_cancel": ("tasks/cancel", "task", "cancel_late"),
         "failed_result": ("reindex", "task_result", "worker_error"),
+        "forbidden_task": ("list_plugins", "task", "forbidden_mode"),
+        "active_before_release": ("tasks/get", "task", "success"),
+        "readmitted_start": ("reindex", "task", "success"),
         "safe_fault_settled": ("tasks/get", "task", "poll_after_settlement"),
         "safe_fault_result": ("tasks/result", "task", "safe_error"),
         "invalid_cursor": ("tasks/list", "task", "invalid_cursor"),
@@ -5689,7 +5692,79 @@ _TASKS_RAW_CROSSWALK = {
 }
 
 
-def tasks_case_index(manifest: dict, reports: dict, pmcp: dict, root: Path, frozen: list) -> list[dict]:
+_TASKS_GATE_FIXTURE = (
+    _TASK_RESULTS + "test_task_rpc_gate_precedes_registry_and_forbidden_mode_precedes_setup"
+)
+_TASKS_BUSY_PAIR = _TASK_WIRE + "test_reindex_mutation_failure_matches_ordinary_wire_result[busy]"
+_TASKS_UNCHANGED_WORKER = (
+    "tests/test_mcptasks_reindex.py::test_file_task_preserves_failure_and_unchanged_result[unchanged]"
+)
+_TASKS_EXPIRY_RECEIPT = "task-expiry-wire.json"
+
+_TASKS_SAFE_VARIANTS = ("object", "array", "false", "zero", "string", "absent", "explicit-null")
+_TASKS_SAFE_WIRE = _TASK_RESULTS + "test_safe_error_retrieval_preserves_ordinary_wire_data"
+_TASKS_REVERSE_WIRE = _TASK_RESULTS + "test_same_tool_safe_errors_retrieve_in_reverse_order"
+_TASKS_DIRECTORY_PAIR = _TASKS_BUSY_PAIR.replace("[busy]", "[directory]")
+_TASKS_LOCKED_PAIR = _TASK_SUMMARY_PAIR_PREFIX + "[sqlite-locked]"
+_TASKS_EXPIRY_FIXTURE = "installed_r4/controlled_clock_expiry"
+_TASKS_EXPIRY_COMPONENTS = (
+    "registry_clock", "HandshakeGate(secret=\"\")", "handle_reindex (deterministic worker)",
+    "dispatcher=object()", "sqlite_store=None", "initialization_error=None",
+)
+_TASKS_EXPIRY_TIER = {
+    "source": "local implementer capture, not hosted",
+    "registry_bounds_ms": {"min": 1000, "max": 5000},
+    "shipped_min_ttl_ms": 60000,
+    "scope": "correlated retrieval at 999 ms and 1000 ms; shipped floor and clamp remain registry evidence",
+    "collector_sha256": "f298b139d45ea0117cf7cc2035038e3dfd0b76c9fe15d39acf6ef91675559330",
+    "helper_revision": "cb3436b130a93ffa17b5bc546627367582930f21",
+    "helpers": ["tests.test_mcp2_stdio_wire._connected", "tests.test_mcp_task_registry_settlement.Clock",
+                "tests.test_mcp_task_result_contract.assert_rpc_error"],
+    "unsealed_capture": "2026-12-03T13:05:32Z (task-expiry-final.json)",
+    "coordinator_reproduction": "2026-12-03T13:14:56Z (fresh-expiry.json)",
+}
+
+
+def verify_tasks_final_expiry(root: Path, manifest: dict, expected_digest: str) -> dict:
+    """Require the ledger-bound expiry receipt before final projection or verification."""
+    path = root / _TASKS_EXPIRY_RECEIPT
+    require(path.is_file(), "tasks_expiry_missing")
+    require(is_digest(expected_digest) and digest(path) == expected_digest, "tasks_expiry_digest")
+    return verify_tasks_expiry(load(path), manifest)
+
+
+def verify_tasks_expiry(proof: dict, manifest: dict) -> dict:
+    """Check the normalized wire trace from the separately dated installed fixture."""
+    keys(proof, {"schema", "fixture", "recorded_at", "wheel_sha256", "installed_runtime_files",
+                 "mcp", "mcp_types", "protocol", "ttl_ms", "trace"}, "tasks_expiry")
+    require(proof["schema"] == "mcp_protocol_tasks_expiry_wire.v1"
+            and proof["fixture"] == _TASKS_EXPIRY_FIXTURE
+            and proof["wheel_sha256"] == manifest["wheel_sha256"]
+            and proof["installed_runtime_files"] == 432
+            and proof["mcp"] == proof["mcp_types"] == "2.3.0"
+            and proof["protocol"] == "2025-11-25" and proof["ttl_ms"] == 1000
+            and type(proof["recorded_at"]) is str
+            and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00", proof["recorded_at"])
+            and type(proof["trace"]) is list and len(proof["trace"]) == 3
+            and all(type(row) is dict for row in proof["trace"]), "tasks_expiry")
+    admission, retained, expired = proof["trace"]
+    identity = admission.get("task_sha256")
+    require(is_digest(identity) and admission == {
+        "method": "tools/call", "request": 2, "response": 2,
+        "task_sha256": identity, "status": "working",
+    }, "tasks_expiry")
+    for row, request, clock, result in ((retained, 3, 999, True), (expired, 4, 1000, False)):
+        require(
+            row == {"method": "tasks/result", "request": request, "response": request,
+                    "task_sha256": identity, "clock_ms": clock,
+                    "related_task_sha256": identity if result else None,
+                    "rpc_code": None if result else -32602, "result_present": result}
+            and row["result_present"] is result, "tasks_expiry",
+        )
+    return proof
+
+
+def tasks_case_index(manifest: dict, reports: dict, pmcp: dict, root: Path, frozen: list, *, expiry: dict | None = None) -> list[dict]:
     """Join each scenario to its admitted outcome and verified witnesses."""
     rows = []
 
@@ -5712,15 +5787,21 @@ def tasks_case_index(manifest: dict, reports: dict, pmcp: dict, root: Path, froz
                 parity = [
                     {field: row[field] for field in ("case_id", "fixture", "protocol")}
                     for row in frozen if row["case_id"] in targets
+                    and (outcome != "dispatch_error" or row["protocol"] == protocol)
                 ]
         if mode == "task_result" and not parity:
-            if operation == "write_summaries" and fixture.startswith(_TASK_SUMMARY_PREFIX):
+            if operation == "write_summaries" and fixture.startswith(_TASK_SUMMARY_PREFIX) and observation is None:
                 observation = {"scope": "task_storage", "ordinary_witness": None}
             if observation is None:
                 observation = {"scope": "retrieval", "ordinary_witness": None}
             observation["frozen_parity"] = (
-                "paired_ordinary_only" if observation.get("ordinary_witness") else "no_matching_frozen_case"
+                "paired_ordinary_only"
+                if operation == "write_summaries" and observation.get("ordinary_witness")
+                else "no_matching_frozen_case"
             )
+        if outcome == "worker_error" and fixture in {_TASKS_DIRECTORY_PAIR, _TASKS_LOCKED_PAIR}:
+            observation["frozen_parity"] = {"projection_case_id": f"TASKS.{operation}.task_result.dispatch_error",
+                                            "fixture": fixture}
         rows.append({
             "case_id": outcome_id("TASKS", operation, mode, outcome) if contract["criterion"] else None,
             "criterion": contract["criterion"] or observation["criterion"],
@@ -5742,27 +5823,48 @@ def tasks_case_index(manifest: dict, reports: dict, pmcp: dict, root: Path, froz
                 payload = observed["routes"]["task"]["payload"]
                 outcome = "partial_commit" if payload["summary_missing_chunks"] else "success"
                 add(("write_summaries", "task_result", outcome),
-                    node, "2025-11-25", "independent_storage", f"{name}.json",
-                    {role: f"{node}:{role}" for role in ("ordinary", "retrieval", "reader", "writer")},
-                    ("FileBatchSummarizer._call_batch_api",
+                    node, "2025-11-25", "injected_handler", f"{name}.json",
+                    {"observation": node},
+                    ("stdio_runner._lazy_summarizer", "ComprehensiveChunkWriter.can_summarize",
+                     "FileBatchSummarizer._get_model_name", "FileBatchSummarizer._call_batch_api",
                      "FileBatchSummarizer._recover_with_profile_or_topological",
-                     "Settings.get_profile_summarization_config"),
-                    {"scope": "paired_routes", "ordinary_witness": node})
+                     "Settings.get_profile_summarization_config", "stdio_runner._gate (open HandshakeGate)"),
+                    {"scope": "paired_routes", "ordinary_witness": node, "observers": {
+                        "wire_client": ["routes.ordinary.request_ids", "routes.task.request_ids",
+                                        "routes.ordinary.payload", "routes.task.payload",
+                                        "related_task", "terminal"],
+                        "injected_handler": ["routes.*.attempts"],
+                        "independent_storage": ["routes.*.before", "routes.*.after"],
+                    }})
                 continue
             operation, mode, outcome, components = _TASKS_OBSERVATION_CROSSWALK[node]
             protocol = None if name == "task-races" else "2025-11-25"
             observation = None
             if node.endswith("[no-readers]"):
                 observation = {"scope": "registry", "outcome": "draining", "criterion": "EC-TASKS-2"}
+            if node.endswith("[polling-only]"):
+                observation = {
+                    "scope": "registry", "outcome": "poll_after_settlement", "criterion": "EC-TASKS-2",
+                    "observers": {"marker": "TaskRuntime._get_task_result", "status": "MCPTaskRegistry.get_task"},
+                }
             if outcome == "checkpoint_owner":
                 protocol = None
                 components = ("run_reindex_task",)
+            if node.startswith(_TASK_SUMMARY_PREFIX):
+                observation = {"scope": "task_storage", "ordinary_witness": None}
             if node == _TASK_SUMMARY_COUNTER_NODE or node.startswith(_TASK_SUMMARY_PAIR_PREFIX):
                 observation = {"scope": "paired_routes", "ordinary_witness": node}
             add((operation, mode, outcome), node, protocol,
                 "injected_handler" if components and outcome != "checkpoint_owner" else "independent_storage",
                 f"{name}.json", observed.get("observation_ids", {"schedule": node}),
                 components, observation, committed=observed.get("committed"))
+            if node == _TASKS_LOCKED_PAIR:
+                add((_TASK_SUMMARY, "task_result", "dispatch_error"), node, protocol,
+                    "injected_handler", f"{name}-pytest.json", {"wire": node}, components,
+                    {"scope": "paired_routes", "ordinary_witness": {
+                        "fixture": node, "method": "tools/call", "mode": "ordinary",
+                        "request": observed["request_ids"][0],
+                    }})
 
     def pmcp_witnesses(session: str, case: str) -> dict:
         proof = pmcp["sessions"][session]["correlation"][case]
@@ -5772,6 +5874,7 @@ def tasks_case_index(manifest: dict, reports: dict, pmcp: dict, root: Path, froz
         return witnesses
 
     local_controls = {
+        "forbidden_task": ("tools/call", "forbidden_list_plugins"),
         "terminal_cancel": ("tasks/cancel", "completion_first_cancel"),
         "unknown_cancel": ("tasks/cancel", "invalid_cancel"),
         "locked_unknown_cancel": ("tasks/cancel", "locked_cancel"),
@@ -5797,14 +5900,35 @@ def tasks_case_index(manifest: dict, reports: dict, pmcp: dict, root: Path, froz
                     "pmcp-after-tasks.json", witnesses, observation={
                         "scope": "pmcp_local", "method": method, "disposition": "local",
                         "criterion": outcome_contract("TASKS", *outcome_key)["criterion"],
-                        **({"tool": case.removeprefix("forbidden_")} if method == "tools/call" else {}),
+                        **({"tool": control.removeprefix("forbidden_")} if method == "tools/call" else {}),
                     })
                 continue
+            comparator = None
+            if case == "failed_result":
+                paired = pmcp["sessions"]["gated"]["paired_file_failure"]
+                comparator = {"scope": "retrieval", "ordinary_witness": {
+                    "fixture": "gated/paired_file_failure", "method": "tools/call",
+                    "mode": "ordinary", "request": paired["requests"][0],
+                }}
             add(outcome_key, f"{session}/{case}", "2025-11-25", "pmcp_consumer",
-                "pmcp-after-tasks.json", witnesses, components)
+                "pmcp-after-tasks.json", witnesses, components, comparator)
             if case == "readmitted_result":
                 add(("reindex", "task_result", "success"), f"{session}/{case}", "2025-11-25",
                     "pmcp_consumer", "pmcp-after-tasks.json", witnesses)
+
+    for session in ("open", "gated"):
+        for case in ("active_result", "readmitted_result"):
+            add(("tasks/result", "task", "success"), f"{session}/{case}", "2025-11-25",
+                "pmcp_consumer", "pmcp-after-tasks.json", pmcp_witnesses(session, case))
+
+    budget_node = sorted(_TASK_SUMMARY_BUDGET_CASES)[0]
+    add(("write_summaries", "task", "success"), budget_node, "2025-11-25",
+        "injected_handler", "legacy-storage.json", {"wire_admission": f"{budget_node}#routes.task.request_ids[0]"},
+        ("stdio_runner._lazy_summarizer", "ComprehensiveChunkWriter.can_summarize",
+         "FileBatchSummarizer._get_model_name", "FileBatchSummarizer._call_batch_api",
+         "FileBatchSummarizer._recover_with_profile_or_topological",
+         "Settings.get_profile_summarization_config", "stdio_runner._gate (open HandshakeGate)"),
+        {"scope": "admission", "request_field": "routes.task.request_ids[0]"})
 
     for case, denied_case in {"wrong_secret": "still_locked", "authorized": "locked"}.items():
         proof = pmcp["sessions"]["gated"]["correlation"][case]
@@ -5851,6 +5975,19 @@ def tasks_case_index(manifest: dict, reports: dict, pmcp: dict, root: Path, froz
             "is_error": True, "task_identity": None, "criterion": "EC-TASKS-4",
         })
 
+    paired = pmcp["sessions"]["gated"]["paired_file_failure"]
+    ordinary, admission, retrieval, terminal = paired["requests"]
+    fixture = "gated/paired_file_failure"
+    add(("reindex", "task_result", "worker_error"), fixture, "2025-11-25",
+        "packaged_stdio", "pmcp-after-tasks.json", {
+            role: f"{fixture}/{request}" for role, request in (
+                ("ordinary", ordinary), ("admission", admission),
+                ("retrieval", retrieval), ("terminal", terminal),
+            )
+        }, observation={"scope": "paired_routes", "ordinary_witness": {
+            "fixture": fixture, "method": "tools/call", "mode": "ordinary", "request": ordinary,
+        }})
+
     for session, record in pmcp["sessions"].items():
         for case in record["direct_task_controls"]:
             category, _, operation = case.partition("_")
@@ -5869,22 +6006,49 @@ def tasks_case_index(manifest: dict, reports: dict, pmcp: dict, root: Path, froz
             add(outcome_key, selector, "2026-07-28" if category == "july" else "2025-11-25",
                 "packaged_stdio", "pmcp-after-tasks.json", {"direct_backend": selector})
 
+    require(_TASKS_UNCHANGED_WORKER in reports["legacy-storage"]["cases"], "tasks_index_raw_witness")
     raw_cases = reports["task-races"]["cases"]
     for node, outcomes in _TASKS_RAW_CROSSWALK.items():
         require(node in raw_cases, "tasks_index_raw_witness")
         for operation, mode, outcome, protocol, component in outcomes:
+            paired = operation == "reindex" and outcome == "worker_error"
             add((operation, mode, outcome), node, protocol, "injected_handler",
-                "task-races-pytest.json", {"wire": node}, (component,))
+                "task-races-pytest.json", {"wire": node}, (component,),
+                {"scope": "paired_routes", "ordinary_witness": {
+                    "fixture": node, "method": "tools/call", "mode": "ordinary",
+                }} if paired else None)
+    add(("tasks/list", "task", "success"), _TASKS_GATE_FIXTURE, "2025-11-25",
+        "injected_handler", "task-races-pytest.json", {"wire": _TASKS_GATE_FIXTURE},
+        ("HandshakeGate", "MCPTaskRegistry (preseeded, page size 1)"),
+        {"valid_cursor": "known", "exhausted_cursor": "next"})
     for node in sorted(raw_cases):
         if "::test_safe_error_retrieval_preserves_ordinary_wire_data[" in node:
             add(("tasks/result", "task", "safe_error"), node, "2025-11-25",
                 "injected_handler", "task-races-pytest.json", {"wire": node},
                 ("ErrorData", "reindex_worker"))
-    expiry = _TASK_RACE_PREFIX + "test_advertised_deadline_and_settlement_expiry[expiry]"
-    require(expiry in raw_cases, "tasks_index_raw_witness")
-    add(("registry", "task", "expired"), expiry, None, "injected_handler",
-        "task-races-pytest.json", {"schedule": expiry}, ("registry_clock",),
+    # The same-tool interleave is a distinct signed arm, beyond the data variants.
+    require(_TASKS_REVERSE_WIRE in raw_cases, "tasks_index_raw_witness")
+    add(("tasks/result", "task", "safe_error"), _TASKS_REVERSE_WIRE, "2025-11-25",
+        "injected_handler", "task-races-pytest.json", {"wire": _TASKS_REVERSE_WIRE},
+        ("HandshakeGate (open)", "dispatcher=object()", "initialization_error=None", "handle_reindex"),
+        {"scope": "reverse_interleave", "tool": "reindex",
+         "retrieval_order": ["second", "first"], "identity_source": "params.taskId",
+         "presented_related_task": "other task"})
+    registry_expiry = _TASK_RACE_PREFIX + "test_advertised_deadline_and_settlement_expiry[expiry]"
+    require(registry_expiry in raw_cases, "tasks_index_raw_witness")
+    add(("registry", "task", "expired"), registry_expiry, None, "injected_handler",
+        "task-races-pytest.json", {"schedule": registry_expiry}, ("registry_clock",),
         {"scope": "registry", "outcome": "expired", "criterion": "EC-TASKS-2"})
+    add(("reindex", "task_result", "dispatch_error"), _TASKS_DIRECTORY_PAIR, "2025-11-25",
+        "injected_handler", "task-races-pytest.json", {"wire": _TASKS_DIRECTORY_PAIR},
+        ("dispatcher.index_directory",), {"scope": "paired_routes", "ordinary_witness": {
+            "fixture": _TASKS_DIRECTORY_PAIR, "method": "tools/call", "mode": "ordinary",
+            "request": 2,
+        }})
+    if expiry is not None:
+        add(("tasks/result", "task", "expired"), expiry["fixture"], "2025-11-25",
+            "injected_handler", _TASKS_EXPIRY_RECEIPT, {"wire": expiry["fixture"]},
+            _TASKS_EXPIRY_COMPONENTS, _TASKS_EXPIRY_TIER)
     return sorted(rows, key=lambda row: (row["case_id"] or "", row["fixture_variant"]))
 
 
@@ -5895,31 +6059,144 @@ class TaskIndexRequirement:
     scope: str
     outcome: str | None = None
     reason: str | None = None
+    fixture: str | None = None
+    evidence_kind: str | None = None
+    receipt: str | None = None
+    storage_roles: tuple[str, ...] = ()
+    parity: str | None = None
 
 
-# EC-TASKS-2/3/4 and the WIRE result inventory, independent of the producer.
-# A registry observation and an applicability gap never stand in for an RPC.
-TASK_INDEX_REQUIREMENTS = (
-    TaskIndexRequirement("EC-TASKS-2", "TASKS.tasks/list.task.success", "wire"),
-    TaskIndexRequirement("EC-TASKS-2", None, "registry", "draining"),
-    TaskIndexRequirement("EC-TASKS-2", None, "registry", "expired"),
-    TaskIndexRequirement("EC-TASKS-3", "TASKS.reindex.task_result.success", "wire"),
-    TaskIndexRequirement("EC-TASKS-3", "TASKS.write_summaries.task_result.success", "wire"),
-    TaskIndexRequirement("EC-TASKS-3", "TASKS.write_summaries.task_result.partial_commit", "wire"),
-    TaskIndexRequirement("EC-TASKS-4", None, "admission", "backend_unavailable"),
-    TaskIndexRequirement("EC-TASKS-3", "TASKS.reindex.task_result.zero_work", "gap",
-                         reason="The qualified reindex retrievals do not observe a zero-work reply."),
-    TaskIndexRequirement("EC-TASKS-3", "TASKS.reindex.task_result.writer_busy", "gap",
-                         reason="The pinned competing-writer fixture reports a generic reindex failure."),
-    TaskIndexRequirement("EC-TASKS-3", "TASKS.reindex.task_result.rebuild_in_progress", "gap",
-                         reason="The pinned checkpoint owner fixtures exercise waiting and cancellation, "
-                                "with no retrieved rebuild-in-progress reply."),
-    TaskIndexRequirement("EC-TASKS-2", "TASKS.tasks/result.task.expired", "gap",
-                         reason="The controlled expiry fixture verifies registry deletion directly."),
-)
+# Classifications for signed outcomes without a retrieval witness. References
+# identify evidence for the classification, never parity for the missing result.
+_TASK_INDEX_EXCLUSIONS = {
+    ("reindex", "task_result", "zero_work"): (
+        "evidence_gap", "Retrieval evidence gap. The unchanged direct worker returns zero indexed "
+        "and mutation_performed=false (shape_only_no_task_retrieval).", _TASKS_UNCHANGED_WORKER),
+    **{
+        ("reindex", "task_result", outcome): (
+            "unreachable", "The canonical lock routes file scope to reindex_failed and directory "
+            "scope to Tool execution failed: reindex (task_reindex.py:319–331).",
+            _TASKS_BUSY_PAIR)
+        for outcome in ("writer_busy", "rebuild_in_progress")
+    },
+    ("write_summaries", "task_result", "backend_unavailable"): (
+        "unreachable", "can_summarize refuses before task admission (tool_handlers.py:1637).",
+        "capacity/summary_at_capacity"),
+    ("write_summaries", "task", "capacity"): (
+        "evidence_gap", "A configured writer can reach TaskRuntime.run_task capacity "
+        "(tool_handlers.py:1686; task_runtime.py:325–330). The packaged summary availability "
+        "refusal precedes admission (gateway 277/backend 266). Reindex gateway 274/backend 263 "
+        "and the local injected-availability probe are shared-runtime comparators.",
+        "capacity/capacity"),
+    ("reindex", "task_result", "scope_refusal"): (
+        "evidence_gap", "Whole-repository task scope, path and selected-repository/readiness "
+        "guards refuse before admission. A path race can reach post-admission "
+        "path_outside_selected_repository (task_reindex.py:181–191).", None),
+    ("write_summaries", "task_result", "scope_refusal"): (
+        "unreachable", "The path guard refuses before summary task admission.", None),
+    ("write_summaries", "task_result", "index_unavailable"): (
+        "unreachable", "Repository readiness and resolution refusals precede summary task admission.", None),
+}
 
 
-def verify_tasks_index_semantics(rows: list[dict], pmcp: dict, frozen: list[dict]) -> None:
+def tasks_index_requirements(*, expiry_present: bool) -> tuple[TaskIndexRequirement, ...]:
+    """Enumerate frozen WIRE outcomes independently of index producers."""
+    inventory = [
+        (method, "task", outcome)
+        for method, outcomes in sorted(_TASK_METHOD_OUTCOMES.items())
+        for outcome in sorted(outcomes)
+    ]
+    inventory.extend(
+        (tool, "task", "forbidden_mode")
+        for tool in sorted(_TOOL_SPECIFIC_OUTCOMES.keys() - _TASK_TOOLS)
+    )
+    for tool in sorted(_TASK_TOOLS):
+        inventory.extend((tool, "task", outcome) for outcome in ("success", "capacity", "draining", "readmitted"))
+        inventory.extend(
+            (tool, "task_result", outcome)
+            for outcome in sorted((_TOOL_SPECIFIC_OUTCOMES[tool] | _SHARED_TOOL_OUTCOMES)
+                                  - {"handshake_required", "initialization_error", "invalid_input"})
+        )
+    inventory.append(("reindex", "task", "checkpoint_owner"))
+    requirements = []
+    for operation, mode, outcome in inventory:
+        key = operation, mode, outcome
+        scope, reason, witness = _TASK_INDEX_EXCLUSIONS.get(key, ("wire", None, None))
+        criterion = outcome_contract("TASKS", *key)["criterion"]
+        case_id = outcome_id("TASKS", *key)
+        if outcome == "checkpoint_owner":
+            scope = "direct_worker"
+        elif outcome == "draining":
+            scope, case_id = "registry", None
+        elif key == ("write_summaries", "task", "readmitted"):
+            scope, reason = "evidence_gap", "No qualified summary readmission witness."
+        elif outcome == "expired" and not expiry_present:
+            scope, reason = "evidence_gap", "A separately bound correlated expiry receipt is required."
+        requirement = TaskIndexRequirement(criterion, case_id, scope,
+                                           outcome if case_id is None else None, reason, witness)
+        if requirement not in requirements:
+            requirements.append(requirement)
+    requirements.extend(
+        TaskIndexRequirement("EC-TASKS-3", "TASKS.reindex.task_result.worker_error",
+                             "wire", fixture=_TASKS_BUSY_PAIR.replace("[busy]", f"[{variant}]"))
+        for variant in ("busy", "file", "directory")
+    )
+    requirements.extend((
+        TaskIndexRequirement("EC-TASKS-2", "TASKS.tasks/list.task.success", "wire",
+                             fixture=_TASK_WIRE + "test_task_lifecycle_matches_the_v1_sdk_runtime"),
+        TaskIndexRequirement("EC-TASKS-2", None, "registry", "expired"),
+        TaskIndexRequirement("EC-TASKS-2", None, "registry", "poll_after_settlement"),
+        TaskIndexRequirement("EC-TASKS-4", None, "admission", "backend_unavailable"),
+        TaskIndexRequirement("EC-TASKS-4", None, "pmcp_local", fixture="gated/forbidden_task"),
+        TaskIndexRequirement("EC-TASKS-2", "TASKS.tasks/list.task.success", "wire",
+                             fixture=_TASKS_GATE_FIXTURE),
+    ))
+    # Keep the original control taxonomy in historical mode. The final seal
+    # adds fixture-bound requirements along with the mandatory expiry witness.
+    if not expiry_present:
+        return tuple(requirements)
+    requirements.extend(
+        TaskIndexRequirement("EC-TASKS-6", "TASKS.tasks/result.task.safe_error", "wire",
+                             fixture=node, evidence_kind="injected_handler",
+                             receipt="task-races-pytest.json")
+        for node in (*[f"{_TASKS_SAFE_WIRE}[{variant}]" for variant in _TASKS_SAFE_VARIANTS],
+                     _TASKS_REVERSE_WIRE)
+    )
+    requirements.append(TaskIndexRequirement(
+        "EC-TASKS-6", "TASKS.tasks/result.task.safe_error", "wire",
+        fixture="gated/safe_fault_result", evidence_kind="pmcp_consumer",
+        receipt="pmcp-after-tasks.json",
+    ))
+    storage_roles = ("contender", "reader", "retrieval", "writer")
+    requirements.extend(
+        TaskIndexRequirement("EC-TASKS-7", "TASKS.reindex.task.checkpoint_owner",
+                             "direct_worker", fixture=f"{_TASK_WRITER_PREFIX}[{variant}]",
+                             evidence_kind="independent_storage", receipt="legacy-storage.json",
+                             storage_roles=storage_roles)
+        for variant in ("waiting-writer", "late-finalizer")
+    )
+    requirements.extend(
+        TaskIndexRequirement("EC-TASKS-3", f"TASKS.write_summaries.task_result.{outcome}",
+                             "task_storage", fixture=f"{_TASK_SUMMARY_PREFIX}[{variant}]",
+                             evidence_kind="injected_handler", receipt="legacy-storage.json",
+                             storage_roles=storage_roles, parity=f"tools.write_summaries.sync.{parity}")
+        for variant, outcome, parity in (
+            ("writer-busy", "writer_busy", "busy_lock_1"),
+            ("rebuild-fenced", "rebuild_in_progress", "rebuild_lock_1"),
+            ("zero-work", "zero_work", "zero_work"),
+        )
+    )
+    requirements.append(TaskIndexRequirement(
+        "EC-TASKS-2", "TASKS.tasks/result.task.expired", "wire",
+        fixture=_TASKS_EXPIRY_FIXTURE, evidence_kind="injected_handler",
+        receipt=_TASKS_EXPIRY_RECEIPT,
+    ))
+    return tuple(requirements)
+
+
+def verify_tasks_index_semantics(
+    rows: list[dict], pmcp: dict, frozen: list[dict], *, expiry_present: bool = False
+) -> None:
     """Check the applicable inventory and high-risk attributions against receipts."""
     def unique(variant: str) -> dict:
         matches = [row for row in rows if row.get("fixture_variant") == variant]
@@ -5964,7 +6241,7 @@ def verify_tasks_index_semantics(rows: list[dict], pmcp: dict, frozen: list[dict
     require(result_events[0]["result_present"] is True and result_events[0]["rpc_code"] is None,
             "tasks_index_race")
 
-    for requirement in TASK_INDEX_REQUIREMENTS:
+    for requirement in tasks_index_requirements(expiry_present=expiry_present):
         matches = []
         for row in rows:
             observation = row.get("observation") or {}
@@ -5972,13 +6249,35 @@ def verify_tasks_index_semantics(rows: list[dict], pmcp: dict, frozen: list[dict
                 continue
             if row.get("criterion") != requirement.criterion:
                 continue
-            if requirement.scope == "wire" and row.get("protocol") is not None:
+            if requirement.fixture and row.get("fixture_variant") != requirement.fixture:
+                continue
+            if requirement.evidence_kind and (
+                row.get("evidence_kind") != requirement.evidence_kind
+                or row.get("receipt") != requirement.receipt
+            ):
+                continue
+            witnesses = row.get("witness_ids") or {}
+            if requirement.storage_roles and set(witnesses) != set(requirement.storage_roles):
+                continue
+            if requirement.receipt == "task-races-pytest.json" and witnesses != {"wire": requirement.fixture}:
+                continue
+            if requirement.parity and not any(
+                link.get("case_id") == requirement.parity and link.get("protocol") == row.get("protocol")
+                for link in row.get("tools_parity", ())
+            ):
+                continue
+            if requirement.scope == "wire" and (
+                row.get("protocol") == "2025-11-25" if requirement.evidence_kind
+                else row.get("protocol") is not None
+            ):
+                matches.append(row)
+            if requirement.scope == "direct_worker" and row.get("protocol") is None:
                 matches.append(row)
             if (observation.get("scope"), observation.get("outcome")) == (
                 requirement.scope, requirement.outcome
             ):
                 matches.append(row)
-        if requirement.scope != "gap":
+        if requirement.scope not in {"evidence_gap", "unreachable"}:
             require(matches, "tasks_index_applicable")
 
     frozen_keys = {(row["case_id"], row["fixture"], row["protocol"]) for row in frozen}
@@ -6036,6 +6335,7 @@ def verify_tasks_index_rows(rows: list, expected: list, root: Path) -> None:
     for row in rows:
         reference = references[key(row)]
         keys(row, set(reference), "tasks_index_fields")
+        require(row.get("criterion") == reference["criterion"], "tasks_index_criterion")
         require(row.get("protocol") == reference["protocol"], "tasks_index_protocol")
         require(row.get("evidence_kind") == reference["evidence_kind"]
                 and row.get("injected_components") == reference["injected_components"],
@@ -6053,14 +6353,21 @@ def verify_tasks_index_rows(rows: list, expected: list, root: Path) -> None:
     require(len(storage_ids) == len(set(storage_ids)), "tasks_index_witness")
 
 
-def verify_tasks_run(manifest_path: Path, root: Path, *, project: bool = False) -> dict:
+def verify_tasks_run(
+    manifest_path: Path, root: Path, *, project: bool = False, expiry_digest: str | None = None
+) -> dict:
     manifest, upstream = admit_tasks_run(manifest_path, root)
-    return verify_tasks_evidence(manifest_path, root, manifest, upstream, project=project)
+    return verify_tasks_evidence(manifest_path, root, manifest, upstream, project=project,
+                                 expiry_digest=expiry_digest)
 
 
 def verify_tasks_evidence(
-    manifest_path: Path, root: Path, manifest: dict, upstream: dict, *, project: bool = False
+    manifest_path: Path, root: Path, manifest: dict, upstream: dict, *,
+    project: bool = False, expiry_digest: str | None = None,
 ) -> dict:
+    # Original hosted R4 verification has no expiry receipt. The follow-up
+    # caller supplies its ledger digest even when the receipt is missing.
+    expiry = verify_tasks_final_expiry(root, manifest, expiry_digest) if expiry_digest is not None else None
     reports = {
         name: verify_tasks_collection(root, manifest_path, manifest, name)
         for name in TASKS_SELECTORS
@@ -6092,8 +6399,11 @@ def verify_tasks_evidence(
         "schema": "mcp_protocol_tasks_case_index.v3",
         "binding": binding(manifest),
         "manifest_sha256": digest(manifest_path),
-        "cases": tasks_case_index(manifest, reports, pmcp, root, frozen),
-        "applicability": [asdict(requirement) for requirement in TASK_INDEX_REQUIREMENTS],
+        "cases": tasks_case_index(manifest, reports, pmcp, root, frozen, expiry=expiry),
+        "applicability": [
+            {**asdict(requirement), "storage_roles": list(requirement.storage_roles)}
+            for requirement in tasks_index_requirements(expiry_present=expiry is not None)
+        ],
     }
     if project:
         publish(index_path, index)
@@ -6102,7 +6412,10 @@ def verify_tasks_evidence(
     keys(submitted, set(index), "tasks_case_index")
     require(all(submitted[field] == index[field] for field in index if field != "cases"),
             "tasks_case_index")
-    verify_tasks_index_semantics(submitted["cases"], pmcp, frozen)
+    verify_tasks_index_semantics(
+        submitted["cases"], pmcp, frozen,
+        expiry_present=expiry is not None,
+    )
     verify_tasks_index_rows(submitted["cases"], index["cases"], root)
     return {
         "schema": "mcp_protocol_tasks_outcomes.v1",

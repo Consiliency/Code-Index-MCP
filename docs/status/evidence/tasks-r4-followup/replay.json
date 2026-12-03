@@ -1,0 +1,175 @@
+{
+  "case_index_rows": 121,
+  "changed": [
+    {
+      "after": {
+        "case_id": "tools.get_status.sync.forbidden_task",
+        "evidence_kind": "injected_handler",
+        "exclusion": null,
+        "fixture": "sdk_stdio_common_producers",
+        "is_error": null,
+        "protocol": "2025-11-25",
+        "result_present": false,
+        "rpc_error_code": -32601,
+        "schema_branch": null
+      },
+      "before": {
+        "case_id": "tools.get_status.sync.forbidden_task",
+        "evidence_kind": "injected_handler",
+        "exclusion": null,
+        "fixture": "sdk_stdio_common_producers",
+        "is_error": true,
+        "protocol": "2025-11-25",
+        "result_present": true,
+        "rpc_error_code": null,
+        "schema_branch": null
+      }
+    },
+    {
+      "after": {
+        "case_id": "tools.list_plugins.sync.forbidden_task",
+        "evidence_kind": "injected_handler",
+        "exclusion": null,
+        "fixture": "sdk_stdio_common_producers",
+        "is_error": null,
+        "protocol": "2025-11-25",
+        "result_present": false,
+        "rpc_error_code": -32601,
+        "schema_branch": null
+      },
+      "before": {
+        "case_id": "tools.list_plugins.sync.forbidden_task",
+        "evidence_kind": "injected_handler",
+        "exclusion": null,
+        "fixture": "sdk_stdio_common_producers",
+        "is_error": true,
+        "protocol": "2025-11-25",
+        "result_present": true,
+        "rpc_error_code": null,
+        "schema_branch": null
+      }
+    },
+    {
+      "after": {
+        "case_id": "tools.search_code.sync.forbidden_task",
+        "evidence_kind": "injected_handler",
+        "exclusion": null,
+        "fixture": "sdk_stdio_common_producers",
+        "is_error": null,
+        "protocol": "2025-11-25",
+        "result_present": false,
+        "rpc_error_code": -32601,
+        "schema_branch": null
+      },
+      "before": {
+        "case_id": "tools.search_code.sync.forbidden_task",
+        "evidence_kind": "injected_handler",
+        "exclusion": null,
+        "fixture": "sdk_stdio_common_producers",
+        "is_error": true,
+        "protocol": "2025-11-25",
+        "result_present": true,
+        "rpc_error_code": null,
+        "schema_branch": null
+      }
+    },
+    {
+      "after": {
+        "case_id": "tools.summarize_sample.sync.forbidden_task",
+        "evidence_kind": "injected_handler",
+        "exclusion": null,
+        "fixture": "sdk_stdio_common_producers",
+        "is_error": null,
+        "protocol": "2025-11-25",
+        "result_present": false,
+        "rpc_error_code": -32601,
+        "schema_branch": null
+      },
+      "before": {
+        "case_id": "tools.summarize_sample.sync.forbidden_task",
+        "evidence_kind": "injected_handler",
+        "exclusion": null,
+        "fixture": "sdk_stdio_common_producers",
+        "is_error": true,
+        "protocol": "2025-11-25",
+        "result_present": true,
+        "rpc_error_code": null,
+        "schema_branch": null
+      }
+    },
+    {
+      "after": {
+        "case_id": "tools.symbol_lookup.sync.forbidden_task",
+        "evidence_kind": "injected_handler",
+        "exclusion": null,
+        "fixture": "sdk_stdio_common_producers",
+        "is_error": null,
+        "protocol": "2025-11-25",
+        "result_present": false,
+        "rpc_error_code": -32601,
+        "schema_branch": null
+      },
+      "before": {
+        "case_id": "tools.symbol_lookup.sync.forbidden_task",
+        "evidence_kind": "injected_handler",
+        "exclusion": null,
+        "fixture": "sdk_stdio_common_producers",
+        "is_error": true,
+        "protocol": "2025-11-25",
+        "result_present": true,
+        "rpc_error_code": null,
+        "schema_branch": null
+      }
+    }
+  ],
+  "controls": {
+    "active_result_absent": "tasks_pmcp_result",
+    "admission_as_retrieval": "tasks_index_admission",
+    "attempted_missing_uses_backlog": "tasks_observation",
+    "auth_reversed": "tasks_pmcp_auth_order",
+    "capacity_errors": "tasks_pmcp_admission",
+    "empty_legacy-storage": "tasks_observation_projection",
+    "empty_task-races": "tasks_observation_projection",
+    "extraneous_field": "tasks_pmcp_session",
+    "failed_wrapper_contradiction": "tasks_pmcp_client_outcome",
+    "missing_client_controls": "tasks_pmcp_client_inventory",
+    "missing_legacy-storage": "tasks_observation_projection_missing",
+    "missing_safe_variants": "tasks_pytest_collection",
+    "missing_task-races": "tasks_observation_projection_missing",
+    "missing_task_case_index": "tasks_case_index",
+    "noncanonical_index_outcome": "tasks_index_outcome",
+    "omitted_applicable_outcome": "tasks_index_applicable",
+    "omitted_index_outcome": "tasks_index_inventory",
+    "reused_origin": "pmcp_correlated_backend",
+    "reversed_index_race": "tasks_index_race",
+    "summary_storage_disagrees": "tasks_observation",
+    "swapped_index_witness_roles": "tasks_index_witness",
+    "wrong_index_criterion": "tasks_index_criterion",
+    "wrong_index_kind": "tasks_index_kind",
+    "wrong_index_parity": "tasks_index_parity",
+    "wrong_index_protocol": "tasks_index_protocol",
+    "wrong_index_receipt": "tasks_index_receipt",
+    "wrong_terminal_cancel_identity": "tasks_pmcp_terminal_cancel_identity",
+    "wrong_waiting_writer_final_checkpoint": "tasks_checkpoint_retention",
+    "wrong_writer_refusal": "tasks_pmcp_refusal_mode"
+  },
+  "final_expiry_omission": "tasks_expiry_missing",
+  "historic_without_expiry": true,
+  "matched": 368,
+  "matched_runtime_files": 432,
+  "original_zip_members": 82,
+  "preflight_scope": "offline replay with substitutions for unavailable runner-private manifest, gateway and entrypoint locators; catalog loaded from the authenticated wheel; authentic hosted admission and driver independently checked",
+  "projection_digest": "7d80e5153be79301675358436ce2f860e0155d69b4280dab1f93778e579a4cbb",
+  "required": {
+    "installed-tools-matrix": 71,
+    "legacy-storage": 77,
+    "pmcp-after-tasks": 1,
+    "task-controls": 38,
+    "task-docs": 8,
+    "task-races": 84
+  },
+  "restored_byte_identical": true,
+  "restored_supplemental_inputs_byte_identical": true,
+  "row_count": 373,
+  "total": 279
+}

@@ -1,0 +1,40 @@
+{
+  "fixture": "installed_r4/controlled_clock_expiry",
+  "installed_runtime_files": 432,
+  "mcp": "2.3.0",
+  "mcp_types": "2.3.0",
+  "protocol": "2025-11-25",
+  "recorded_at": "2026-12-03T13:02:39+00:00",
+  "schema": "mcp_protocol_tasks_expiry_wire.v1",
+  "trace": [
+    {
+      "method": "tools/call",
+      "request": 2,
+      "response": 2,
+      "status": "working",
+      "task_sha256": "bdfe2057c3da8782771726c3e89f38fc64a4305bd276d3c9b31cf64a0648155e"
+    },
+    {
+      "clock_ms": 999,
+      "method": "tasks/result",
+      "related_task_sha256": "bdfe2057c3da8782771726c3e89f38fc64a4305bd276d3c9b31cf64a0648155e",
+      "request": 3,
+      "response": 3,
+      "result_present": true,
+      "rpc_code": null,
+      "task_sha256": "bdfe2057c3da8782771726c3e89f38fc64a4305bd276d3c9b31cf64a0648155e"
+    },
+    {
+      "clock_ms": 1000,
+      "method": "tasks/result",
+      "related_task_sha256": null,
+      "request": 4,
+      "response": 4,
+      "result_present": false,
+      "rpc_code": -32602,
+      "task_sha256": "bdfe2057c3da8782771726c3e89f38fc64a4305bd276d3c9b31cf64a0648155e"
+    }
+  ],
+  "ttl_ms": 1000,
+  "wheel_sha256": "933b04c73539a1b3f001e1276009ab5b8762848da9c12a844fa353cbf4e08ace"
+}
