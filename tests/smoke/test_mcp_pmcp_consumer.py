@@ -137,6 +137,37 @@ def task_shape(message: dict) -> dict:
     }
 
 
+def task_id_digest(value: object) -> str | None:
+    return projection_digest(value) if isinstance(value, str) and value else None
+
+
+def is_reindex_failure(result: object) -> bool:
+    return (
+        isinstance(result, dict) and result.get("isError") is True
+        and isinstance(result.get("structuredContent"), dict)
+        and result["structuredContent"].get("code") == "reindex_failed"
+        and result["structuredContent"].get("mutation_performed") is False
+    )
+
+
+def tasks_reply_identity(message: dict) -> dict:
+    result = message.get("result", {})
+    task = result.get("task") or result
+    related = result.get("_meta", {}).get("io.modelcontextprotocol/related-task", {})
+    content = result.get("content")
+    return {
+        "result_present": "result" in message,
+        "reindex_failed": is_reindex_failure(result),
+        "task_sha256": task_id_digest(task.get("taskId")),
+        "related_task_sha256": task_id_digest(related.get("taskId")),
+        "text_only_result": (
+            isinstance(content, list) and bool(content)
+            and all(set(item) == {"type", "text"} and item["type"] == "text" for item in content)
+            and "structuredContent" not in result and "task" not in result
+        ),
+    }
+
+
 def assert_installed_startup(witness: dict, pid: int, python: Path) -> None:
     assert witness["pid"] == pid
     assert witness["prefix"] == str(python.parent.parent)
@@ -151,6 +182,7 @@ def relay(entrypoint: str, trace: Path, cwd: Path) -> None:
     """Proxy bytes unchanged and record correlated metadata from the installed child."""
     audit = cwd / "correlation.jsonl"
     capture = audit.exists()
+    tasks_phase = os.environ.get("MCP_TASKS_RELAY") == "1"
     with (
         subprocess.Popen(
             [entrypoint, "stdio"],
@@ -197,6 +229,7 @@ def relay(entrypoint: str, trace: Path, cwd: Path) -> None:
                                 "tool": operation, "task_mode": "task" in params,
                                 "task_origin": task_aliases.get(task_id),
                                 "barrier": barrier,
+                                **({"task_sha256": task_id_digest(task_id)} if tasks_phase else {}),
                             })
                     if barrier and not release_cancel.wait(20):
                         child.terminate()
@@ -249,6 +282,7 @@ def relay(entrypoint: str, trace: Path, cwd: Path) -> None:
                     record({
                         "event": "egress", "request": request[2],
                         **reply_shape(message), **task_shape(message),
+                        **(tasks_reply_identity(message) if tasks_phase else {}),
                     })
                     stream.write(
                         json.dumps(
@@ -529,6 +563,12 @@ async def inspect_gateway(
                     "gateway": task_shape({"result": payload}),
                     "usable_result": bool(payload.get("result")),
                     "events": call_events,
+                    **({
+                        "client_task_sha256": task_id_digest(
+                            (payload.get("task") or {}).get("task_id")
+                        ),
+                        "client_reindex_failed": is_reindex_failure(payload.get("result")),
+                    } if after_tasks else {}),
                 }
             return payload
 
@@ -793,6 +833,7 @@ async def inspect_gateway(
                     assert failure["method"] == "tasks/result"
                     assert failure["rpc_code"] is None and failure["tool_error"] is True
                     assert correlated["failed_result"]["usable_result"]
+                    assert correlated["failed_result"]["client_reindex_failed"]
                     assert observations["failed_result"]["ok"] is True
 
                     parked.unlink()
@@ -1049,7 +1090,7 @@ async def test_pmcp_after_tasks_checkpoint() -> None:
                 for file in ("task-git-fixture/git", "writer-armed", "writer-parked", "writer-release"):
                     (session_root / file).unlink(missing_ok=True)
     payload = {
-        "schema": "mcp_protocol_pmcp_after_tasks.v1",
+        "schema": "mcp_protocol_pmcp_after_tasks.v2",
         "checkpoint": "after-tasks",
         "manifest_sha256": digest(Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"])),
         "source_revision": install["source_revision"],
