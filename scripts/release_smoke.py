@@ -206,8 +206,11 @@ def _stage_wheel(
     return wheel
 
 
-def provision_protocol(source: Path, revision: str, root: Path) -> None:
-    """Build one explicit runtime revision and retain a locked installation."""
+def provision_protocol(
+    source: Path, revision: str, root: Path,
+    wheel_path: Path | None = None, wheel_sha256: str | None = None,
+) -> None:
+    """Prepare a locked installation for an explicit runtime revision."""
     from protocol_receipts import digest, git_revision, private, publish, require
 
     require(source.is_absolute() and source.resolve() == source, "source_path")
@@ -219,9 +222,8 @@ def provision_protocol(source: Path, revision: str, root: Path) -> None:
     private(root, directory=True)
     _run(["uv", "lock", "--check"], cwd=source)
     lock_sha256 = digest(source / "uv.lock")
-    with tempfile.TemporaryDirectory(dir=root) as scratch:
-        wheel, sha256 = build_wheel(Path(scratch), source=source)
-        wheel = _stage_wheel(root / "wheel", wheel, sha256, source=source)
+    wheel = _stage_wheel(root / "wheel", wheel_path, wheel_sha256, source=source)
+    sha256 = digest(wheel)
     wheel.chmod(0o600)
     constraints = root / "constraints.txt"
     _run(
@@ -467,7 +469,7 @@ def replay_protocol(args: argparse.Namespace) -> None:
                 }
                 else "unclassified"
             )
-            raise RuntimeError(f"packaged_{stage}")
+            require(False, f"packaged_{stage}")
         verify_wire(root, manifest)
     verify_wire(root, manifest)
     print(f"{args.protocol_phase} packaged replay passed")
@@ -1042,7 +1044,10 @@ def main() -> None:
             if args.protocol_provision and not args.protocol_only:
                 if not all((args.source_checkout, args.source_revision, args.install_root)):
                     raise ReceiptError("provision_arguments")
-                provision_protocol(args.source_checkout, args.source_revision, args.install_root)
+                provision_protocol(
+                    args.source_checkout, args.source_revision, args.install_root,
+                    args.wheel_path, args.wheel_sha256,
+                )
             elif args.wheel and all(
                 (args.wheel_path, args.wheel_sha256, args.install_root, args.wire_receipt)
             ):

@@ -588,11 +588,15 @@ def preflight(manifest_path: Path, root: Path, phase: str = PHASE) -> dict[str, 
     verify_checkout(verifier, manifest["verifier_revision"], phase)
     verify_source(source, manifest)
     if phase == "CLAIMS":
+        if __package__:
+            from .installed_runtime_smoke import COMPARATOR_SOURCE, SOURCE
+        else:
+            from installed_runtime_smoke import COMPARATOR_SOURCE, SOURCE
         require(
             manifest["verifier_revision"] == manifest["source_revision"]
             and manifest["candidate_tree"] == claims_git("rev-parse", "HEAD^{tree}").decode().strip()
-            and manifest["fixture_sha256"] == digest(verifier / "scripts/installed_runtime_smoke.py")
-            and manifest["config_sha256"] == digest(verifier / "scripts/release_smoke.py"),
+            and manifest["fixture_sha256"] == projection_digest([SOURCE, COMPARATOR_SOURCE])
+            and manifest["config_sha256"] == projection_digest(CAPS),
             "claims_candidate_binding",
         )
     require(manifest["platform"] == [platform.system(), platform.machine()], "platform")
