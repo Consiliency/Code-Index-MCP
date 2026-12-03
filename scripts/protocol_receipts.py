@@ -5052,9 +5052,12 @@ def verify_tasks_pmcp(root: Path, manifest_path: Path, manifest: dict) -> dict:
 
     def forwarded(cases: dict, label: str, method: str, *, origin: int | None = None) -> dict:
         case = cases[label]
-        require(case["disposition"] == "forwarded" and len(case["events"]) == 2,
+        events = case["events"]
+        require(case["disposition"] == "forwarded" and (
+            len(events) == 2 or (method == "tasks/result" and len(events) == 4)
+        ),
                 "tasks_pmcp_forwarding")
-        ingress, egress = case["events"]
+        ingress, egress = events[:2]
         require(
             ingress["event"] == "ingress" and ingress["method"] == method
             and egress["event"] == "egress"
@@ -5062,6 +5065,14 @@ def verify_tasks_pmcp(root: Path, manifest_path: Path, manifest: dict) -> dict:
             and (origin is None or ingress["task_origin"] == origin),
             "tasks_pmcp_correlation",
         )
+        if len(events) == 4:
+            followup, reply = events[2:]
+            require(
+                followup["event"] == "ingress" and followup["method"] == "tasks/get"
+                and followup["task_origin"] == origin and reply["event"] == "egress"
+                and reply["request"] == followup["request"] > egress["request"],
+                "tasks_pmcp_result_followup",
+            )
         return egress
 
     for label, session in sessions.items():

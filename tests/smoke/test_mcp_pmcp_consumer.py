@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -483,7 +484,17 @@ async def inspect_gateway(
         async def observe(case: str, wrapper: str, args: dict) -> dict:
             offset = len(frames())
             audit_offset = len(events()) if capture else 0
-            reply = await wire.call("tools/call", {"name": wrapper, "arguments": args})
+            try:
+                reply = await wire.call("tools/call", {"name": wrapper, "arguments": args})
+            except TimeoutError:
+                if after_tasks and case == "readmitted_start":
+                    publish(root.parent.parent / f"tasks-readmission-{root.name}-timeout.json", {
+                        "checkpoint": "after-tasks",
+                        "gateway_request": wire.sequence,
+                        "events": events()[audit_offset:],
+                        "reply_deadline_elapsed": True,
+                    })
+                raise
             payload = tool_text(reply["result"]) if "result" in reply else {}
             after = frames()[offset:]
             observations[case] = {
@@ -595,6 +606,19 @@ async def inspect_gateway(
                     if supplement:
                         publish(root.parent.parent / "pmcp-admission-diagnostic.json", {
                             "case": label, "observation": observations[f"{label}_start"],
+                            "correlation": correlated[f"{label}_start"],
+                        })
+                    if after_tasks and label == "readmitted":
+                        from mcp_server.health.repository_readiness import ReadinessClassifier
+                        from mcp_server.storage.repository_registry import RepositoryRegistry
+
+                        state = ReadinessClassifier.classify_path(
+                            RepositoryRegistry(root / "registry.json"), source.parent
+                        )
+                        publish(root.parent.parent / f"tasks-readmission-{root.name}-refused.json", {
+                            "checkpoint": "after-tasks",
+                            "readiness": state.state.value,
+                            "observation": observations[f"{label}_start"],
                             "correlation": correlated[f"{label}_start"],
                         })
                     raise AssertionError("expected a new reindex task")
@@ -869,6 +893,19 @@ async def test_pmcp_after_tasks_checkpoint() -> None:
                     after_tasks=True,
                     install=install,
                 )
+            except Exception as exc:
+                trace = session_root / "correlation.jsonl"
+                events = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
+                publish(root / f"tasks-pmcp-{label}-failure.json", {
+                    "checkpoint": "after-tasks",
+                    "exception": type(exc).__name__,
+                    "fixture_lines": [
+                        frame.lineno for frame in traceback.extract_tb(exc.__traceback__)
+                        if Path(frame.filename) == Path(__file__).resolve()
+                    ],
+                    "events": events,
+                })
+                raise
             finally:
                 for file in ("task-git-fixture/git", "writer-armed", "writer-parked", "writer-release"):
                     (session_root / file).unlink(missing_ok=True)

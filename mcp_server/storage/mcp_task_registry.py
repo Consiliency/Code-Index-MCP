@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from threading import Event
 from typing import Any
@@ -69,10 +69,12 @@ def effective_ttl_ms(
 
 
 def create_task_state(
-    metadata: TaskMetadata, task_id: str | None = None, *, ttl_ms: int | None = None
+    metadata: TaskMetadata, task_id: str | None = None, *,
+    ttl_ms: int | None = None, now: datetime | None = None,
 ) -> Task:
     """Create a new task in ``working`` status, as the v1 SDK helper did."""
-    now = datetime.now(timezone.utc)
+    if now is None:
+        now = datetime.now(timezone.utc)
     return Task(
         task_id=task_id or str(uuid4()),
         status="working",
@@ -208,16 +210,17 @@ class MCPTaskRegistry:
         owner: Event | None = None,
     ) -> Task:
         self._cleanup_expired()
+        now = datetime.now(timezone.utc)
         task = create_task_state(
             metadata,
             task_id,
             ttl_ms=effective_ttl_ms(metadata.ttl, self._max_ttl_ms, self._min_ttl_ms),
+            now=now,
         )
         if task.task_id in self._tasks:
             raise ValueError(f"Task with ID {task.task_id} already exists")
         self._make_room()
 
-        now = datetime.now(timezone.utc)
         # Expiry starts when the task turns terminal (update_task), so a long
         # reindex is never purged while it runs.
         self._tasks[task.task_id] = TaskRecord(
@@ -409,24 +412,20 @@ class MCPTaskRegistry:
         await self.notify_update(task_id)
         return self._copy_task(record.task)
 
-    async def record_terminal_error(self, task_id: str, *, error: str) -> None:
-        record = self._get_record(task_id)
-        record.terminal_error = error
-        record.updated_at = datetime.now(timezone.utc)
-        await self.notify_update(task_id)
-
     async def get_record(self, task_id: str) -> TaskRecord:
         record = self._get_record(task_id)
         return TaskRecord(
             task=self._copy_task(record.task),
-            metadata=record.metadata,
+            metadata=record.metadata.model_copy(deep=True),
             tool_name=record.tool_name,
             repository=record.repository,
             created_at=record.created_at,
             updated_at=record.updated_at,
             cancellation_requested=record.cancellation_requested,
             progress=dict(record.progress),
-            terminal_result=record.terminal_result,
+            terminal_result=(
+                record.terminal_result.model_copy(deep=True) if record.terminal_result else None
+            ),
             terminal_error=record.terminal_error,
             expires_at=record.expires_at,
             finished_at=record.finished_at,

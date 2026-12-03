@@ -12,7 +12,12 @@ import anyio
 import mcp.types as types
 
 from mcp_server.cli.task_runtime import TaskContext
-from mcp_server.core.repo_resolver import RepositoryMutationCancelled, run_repository_mutation
+from mcp_server.core.repo_resolver import (
+    RepositoryMutationCancelled,
+    RepositoryMutationNeedsRebuild,
+    RepositoryMutationOwnerChanged,
+    run_repository_mutation,
+)
 from mcp_server.dispatcher.dispatcher_enhanced import IndexResult, IndexResultStatus
 from mcp_server.indexing.checkpoint import ReindexCheckpoint
 from mcp_server.indexing.checkpoint import clear as clear_checkpoint
@@ -265,7 +270,7 @@ async def run_reindex_task(
         outcome["mutation_performed"] = not getattr(current, "staging", False)
         return outcome
 
-    def mutate_with_checkpoint() -> tuple[dict[str, Any], dict[str, Any]]:
+    def mutate_with_checkpoint() -> tuple[dict[str, Any], dict[str, Any]] | types.CallToolResult:
         with lock_registry.acquire(ctx.repo_id, repo_path=ctx.workspace_root):
             effect: dict[str, Any] = {}
 
@@ -282,6 +287,17 @@ async def run_reindex_task(
             except RepositoryMutationCancelled as exc:
                 outcome = exc.outcome
                 effect = staged_reindex_failure_effect(exc.sync)
+            except (RepositoryMutationNeedsRebuild, RepositoryMutationOwnerChanged) as exc:
+                # The ordinary dispatcher owns the public refusal envelopes.
+                from mcp_server.cli.stdio_runner import _to_call_tool_result
+                from mcp_server.cli.tool_handlers import _scoped_rebuild_required, _staged_rebuild_failure
+
+                refusal = (
+                    _staged_rebuild_failure(exc.sync)
+                    if isinstance(exc, RepositoryMutationOwnerChanged)
+                    else _scoped_rebuild_required()
+                )
+                return _to_call_tool_result(refusal)
             else:
                 if not outcome.get("cancelled") or outcome.get("mutation_performed"):
                     clear_checkpoint(ctx.workspace_root)
@@ -290,10 +306,13 @@ async def run_reindex_task(
     async with anyio.create_task_group() as tg:
         tg.start_soon(cancel_observer)
         with anyio.CancelScope(shield=True):
-            outcome, staged_effect = await anyio.to_thread.run_sync(
+            result = await anyio.to_thread.run_sync(
                 mutate_with_checkpoint, abandon_on_cancel=False
             )
         tg.cancel_scope.cancel()
+    if isinstance(result, types.CallToolResult):
+        return result
+    outcome, staged_effect = result
 
     if outcome.get("cancelled") or task.is_cancelled:
         mutation_performed = bool(

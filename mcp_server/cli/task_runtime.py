@@ -8,7 +8,7 @@ mcp 2.x removed that runtime when Tasks left the specification; only the
 
 ``reindex`` and ``write_summaries`` advertise ``execution.taskSupport =
 "optional"`` and the README documents the task-augmented path, so this module
-keeps the same wire behaviour on every connection negotiated through the
+provides legacy task methods on every connection negotiated through the
 ``initialize`` handshake (protocol revisions 2024-11-05 through 2025-11-25),
 as the v1 SDK did (Consiliency/Code-Index-MCP#124). The specification defines
 Tasks only from 2025-11-25; the v1 SDK never gated them on the negotiated
@@ -17,8 +17,8 @@ version, and neither does this runtime:
 - the ``tasks`` server capability is advertised in the ``initialize`` result;
 - a task-augmented ``tools/call`` returns ``CreateTaskResult`` and runs the work
   in a background task group that lives as long as the server loop;
-- ``tasks/get``, ``tasks/result``, ``tasks/list`` and ``tasks/cancel`` behave as
-  the v1 SDK defaults did, including error codes.
+- the process handshake gates task status, result, listing and cancellation;
+- public cancellation is terminal while result retrieval waits for worker exit.
 
 Connections negotiated at 2026-07-28 or later have no Tasks in their schema:
 the SDK strips ``execution`` from ``tools/list`` there, task metadata on a

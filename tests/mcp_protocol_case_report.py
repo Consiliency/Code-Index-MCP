@@ -159,6 +159,7 @@ class TasksCaseReport:
         self.cases = {}
         self.witnesses = {}
         self.observations = {}
+        self.failures = {}
 
     def pytest_deselected(self, items):
         if items:
@@ -175,6 +176,11 @@ class TasksCaseReport:
         self.cases = {node: {} for node in required}
 
     def pytest_runtest_logreport(self, report):
+        if report.failed:
+            location = getattr(getattr(report.longrepr, "reprcrash", None), "lineno", None)
+            line = location if type(location) is int and location > 0 else None
+            node = protocol_receipts.projection_digest(report.nodeid)
+            self.failures.setdefault(node, {})[report.when] = line
         if report.nodeid not in self.cases:
             return
         phases = self.cases[report.nodeid]
@@ -198,6 +204,11 @@ class TasksCaseReport:
             self.observations[report.nodeid] = observations[0]
 
     def pytest_sessionfinish(self, session, exitstatus):
+        if self.failures:
+            publish(self.root / f"{self.name}-failures.json", {
+                "schema": "mcp_protocol_tasks_failure_index.v1",
+                "failed": self.failures,
+            })
         publish(self.root / f"{self.name}-pytest.json", {
             "schema": "mcp_protocol_tasks_pytest.v1",
             "binding": binding(self.manifest),

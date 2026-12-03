@@ -23,6 +23,67 @@ from scripts import protocol_receipts as receipts
 from tests import mcp_protocol_case_report
 
 
+@pytest.mark.parametrize("fault", ["missing-node", "skipped-node", "wrong-wheel", "missing-witness"])
+def test_tasks_installed_matrix_verifier_rejects_incomplete_replay(tmp_path, fault):
+    root = tmp_path.resolve()
+    root.chmod(0o700)
+    manifest_path = root / "manifest.json"
+    manifest = {
+        field: "a" * 64 for field in (
+            "phase", "nonce", "owner", "verifier_revision", "source_revision",
+            "lock_sha256", "fixture_sha256", "config_sha256", "wheel_sha256", "platform",
+        )
+    }
+    receipts.publish(manifest_path, manifest)
+    name = "installed-tools-matrix"
+    required = receipts.tasks_matrix_nodes()
+    witness_hashes = {}
+    for node in required:
+        if filename := receipts.TOOLS_NODE_WITNESSES.get(node):
+            evidence = root / filename
+            receipts.publish(evidence, {"fixture": True})
+            witness_hashes[filename] = receipts.digest(evidence)
+    suite = {
+        "schema": "mcp_protocol_tasks_pytest.v1",
+        "manifest_sha256": receipts.digest(manifest_path),
+        "binding": receipts.binding(manifest),
+        "invocation": name,
+        "exit_status": 0,
+        "collected": sorted(required),
+        "cases": {
+            node: {"setup": "passed", "call": "passed", "teardown": "passed"} for node in required
+        },
+        "witness_sha256": witness_hashes,
+        "observations": {},
+    }
+    report = root / f"{name}-pytest.json"
+    receipts.publish(report, suite)
+    assert receipts.verify_tasks_collection(root, manifest_path, manifest, name) == suite
+    node = suite["collected"][0]
+    if fault == "missing-node":
+        suite["cases"].pop(node)
+    elif fault == "skipped-node":
+        suite["cases"][node]["call"] = "skipped"
+    elif fault == "wrong-wheel":
+        suite["binding"]["wheel_sha256"] = "b" * 64
+    else:
+        suite["witness_sha256"].pop(next(iter(witness_hashes)))
+    report.unlink()
+    receipts.publish(report, suite)
+    with pytest.raises(receipts.ReceiptError, match="tasks_pytest"):
+        receipts.verify_tasks_collection(root, manifest_path, manifest, name)
+
+
+@pytest.mark.parametrize("name", ["task-races", "legacy-storage"])
+def test_tasks_observation_verifier_rejects_altered_schedule(name):
+    for node, original in receipts.TASKS_OBSERVATIONS[name].items():
+        receipts.verify_tasks_observation(node, original)
+        for key, value in original.items():
+            invalid = False if value is True else "wrong"
+            with pytest.raises(receipts.ReceiptError, match="tasks_observation"):
+                receipts.verify_tasks_observation(node, {**original, key: invalid})
+
+
 @pytest.mark.parametrize("case_id,result,structured,is_error,code,outcome", [
     ("tools.reindex.sync.file", True, True, False, None, {"payload": {}, "text_matches": True}),
     ("tools.reindex.sync.file_failed", True, True, True, None, {"payload": {}, "text_matches": True}),
