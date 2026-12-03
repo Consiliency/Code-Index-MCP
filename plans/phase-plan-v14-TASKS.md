@@ -208,7 +208,7 @@ SL-1 records the dispatcher integration and writer boundary in
 `mcp_server/cli/tool_handlers.py`, `mcp_server/cli/task_write_summaries.py`
 and `mcp_server/cli/task_reindex.py`, with the TASKS reindex and summary regression
 fixtures. SL-2 owns the TASKS-only receipt predicates and PMCP fixture in the
-shared `scripts/protocol_receipts.py` and
-`tests/smoke/test_mcp_pmcp_consumer.py`. This records the shared-file
+shared `scripts/protocol_receipts.py`, `tests/test_mcp_protocol_receipts.py`
+and `tests/smoke/test_mcp_pmcp_consumer.py`. This records the shared-file
 responsibilities for the repair and preserves the prior phases' ownership,
 admission, evidence, and support boundaries.

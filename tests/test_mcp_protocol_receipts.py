@@ -77,6 +77,17 @@ def test_tasks_installed_matrix_verifier_rejects_incomplete_replay(tmp_path, fau
 @pytest.mark.parametrize("name", ["task-races", "legacy-storage"])
 def test_tasks_observation_verifier_rejects_altered_schedule(name):
     for node, original in receipts.TASKS_OBSERVATIONS[name].items():
+        roles = receipts.tasks_observation_roles(node)
+        if roles:
+            original = {
+                **original, "observation_ids": {role: f"fixture:{role}" for role in roles},
+            }
+        if node == receipts._TASK_CLEANUP_NODE:
+            published = ["b" * 32, True]
+            original = {
+                **original, "before": ["a" * 32, False], "at_cleanup": published,
+                "after": published,
+            }
         if node.startswith(receipts._TASK_WRITER_PREFIX):
             waiting = node.endswith("[waiting-writer]")
             scope = "first" if waiting else "second"
@@ -87,16 +98,16 @@ def test_tasks_observation_verifier_rejects_altered_schedule(name):
             }
             original = {
                 **original,
-                "checkpoints": [progress, progress, {
+                "checkpoints": [progress, progress, progress if waiting else {
                     "state_sha256": None, "temporary_sha256": None,
                     "last_completed_path": None, "remaining_paths": [],
                 }],
-                "generations": [None, None] if waiting else [None, "a" * 32, "b" * 32],
+                "generations": ["a" * 32, "a" * 32] if waiting else [None, "a" * 32, "b" * 32],
             }
         receipts.verify_tasks_observation(node, original)
         for key, value in original.items():
             invalid = False if value is True else "wrong"
-            with pytest.raises(receipts.ReceiptError, match="tasks_(observation|checkpoint)"):
+            with pytest.raises(receipts.ReceiptError, match="tasks_(observation|checkpoint|cleanup)"):
                 receipts.verify_tasks_observation(node, {**original, key: invalid})
 
 

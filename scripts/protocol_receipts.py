@@ -5025,7 +5025,7 @@ def verify_tasks_observation(node: str, observation: dict) -> None:
     expected = next((rows[node] for rows in TASKS_OBSERVATIONS.values() if node in rows), None)
     roles = tasks_observation_roles(node)
     if roles:
-        ids = observation["observation_ids"]
+        ids = observation.get("observation_ids")
         keys(ids, roles, "tasks_observation_roles")
         require(
             all(type(value) is str and re.fullmatch(r"[a-z0-9-]+:[a-z0-9-]+", value)
