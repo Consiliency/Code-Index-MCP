@@ -773,6 +773,31 @@ independent review.
   Run, revision and wheel attribution are recorded in the draft pull request.
   [Consiliency/Code-Index-MCP#172](https://github.com/Consiliency/Code-Index-MCP/pull/172)
 
+## TOOLS mixed-sample persistence after the ruling on `65a449ac`
+
+- The mixed-sample witness in each modern era records a paths-only request.
+  Its branch-9 result must report `persisted: false` and contain exactly
+  `files_processed`, `total_chunks`, `model_used`, `persisted`, and
+  `files`. Witness capture checks the raw outcome against the request.
+  The full verifier and parity projector check the recorded outcome
+  against the paths-only fixture.
+- The explicit `persist: true` sample control checks the same response
+  contract against a genuine writer call. The SQLite witness verifies
+  replacement of the existing summary and removal of its semantic mapping.
+- Hosted qualification uses the exact candidate, including this note, for
+  WIRE, both PMCP 3.0.3 comparisons and full TOOLS. It reseals each altered
+  mixed-sample witness and checks rejection in both modern eras, restores the
+  originals and compares all 373 parity rows against run 47035747771.
+  The expected case index digest is
+  `c45e3a0d7ba2c9d6c763b195a983a643458c3f988e8360e4577d1be3a426e9ee`.
+  Run and artifact attribution are recorded in the draft pull request.
+  [Consiliency/Code-Index-MCP#172](https://github.com/Consiliency/Code-Index-MCP/pull/172)
+- Combined landing, full TOOLS exit and the IF-0-TOOLS-1 freeze remain
+  pending independent review. IF-0-TOOLS-2 candidate acceptance applies to
+  `65a449ac` under the previous ruling. Landed-byte adoption remains deferred.
+  The original baseline chronology and December 2 owner timing amendment
+  for dispatch `9071a7cc` retain their scope.
+
 ## Scope
 
 - MCP spec target: `2025-11-25`

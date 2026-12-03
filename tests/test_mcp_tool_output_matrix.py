@@ -2291,7 +2291,10 @@ async def test_injected_summary_overwrite_witness(
         "summary_overwritten": before != after,
         "semantic_mapping_removed": mapping_before is not None and mapping_after is None,
         "persist_argument": persist,
-        **tool_frame("source", request_id, reply, tool["outputSchema"]),
+        **tool_frame(
+            "source", request_id, reply, tool["outputSchema"],
+            mixed_sample_arguments=arguments if name == "summarize_sample" and persist else None,
+        ),
         "output_schema": tool["outputSchema"],
         "storage_before": {
             "obsolete_summary": before[0] == "Synthetic obsolete summary.",
