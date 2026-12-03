@@ -186,6 +186,26 @@ Run [47088165415](https://github.com/Consiliency/Code-Index-MCP/actions/runs/470
 stopped before tests because its shallow checkout lacked the required
 landed TOOLS ancestor.
 
+### December 3 TASKS write budget and attribution repair
+
+Run [47088433039](https://github.com/Consiliency/Code-Index-MCP/actions/runs/47088433039)
+qualified the earlier `acec496c` receipt set at that revision. The board
+subsequently held that head after reproducing a binding-limit and mixed-progress
+difference between the ordinary summary route and task retrieval. The repaired
+ordinary route uses the same per-pass selection, remaining success budget and
+no-progress stop rule. Fresh paired SQLite fixtures exercise both route orders
+with a binding limit, a nonbinding limit and a persistent failure between two
+writable keys.
+
+The repaired index records the pre-admission summary refusal at the admission
+boundary, grounds race outcomes in correlated terminal observations and records
+PMCP-local wrapper dispositions with separate links to direct server controls.
+Direct checkpoint workers and registry clock observations have no negotiated
+protocol. The [December 3 TASKS budget and index qualification ledger](https://github.com/Consiliency/Code-Index-MCP/pull/175#december-3-tasks-budget-and-index-qualification)
+is the evidence pointer for the repaired head and its independent-review status.
+Historical qualification scopes and the prior-wheel shutdown and unexpected-fault
+observations retain their original attribution.
+
 ## TOOLS qualification, 2026-12-02
 
 The hosted WIRE replay used the exact landed source and verifier

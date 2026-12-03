@@ -862,10 +862,12 @@ def test_write_summaries_remains_summary_only(tmp_path, monkeypatch):
         def __init__(self, *args, **kwargs):
             seen_config.update(kwargs["summarization_config"])
 
-        async def process_scope(self, limit=500, cancel_check=None):
-            del limit, cancel_check
-            return SimpleNamespace(
-                summaries_written=3, chunks_attempted=4, missing_chunk_ids=["c4"]
+        async def process_scope(self, *, limit, max_batches, cancel_check):
+            from mcp_server.indexing.summarization import SummaryGenerationResult
+
+            assert limit == 4 and max_batches == 1
+            return SummaryGenerationResult(
+                summaries_written=3, chunks_attempted=4, missing_chunk_ids=("c4",)
             )
 
     monkeypatch.setattr("mcp_server.indexing.summarization.ComprehensiveChunkWriter", FakeWriter)
