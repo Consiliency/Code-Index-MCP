@@ -635,6 +635,60 @@ qualification is limited to the recorded fixtures and named gateway.
 
 The PMCP candidate supplement was observed at `2026-12-03T02:18:45.900382+00:00`.
 
+### 2026-12-03 TOOLS catalog and receipt verification
+
+The November and July reindex catalogs require all six effect and recovery
+fields for a cancelled mutation that retained an unpublished generation.
+Both reject the result when all six fields are removed together. A
+pre-dispatch handshake refusal cannot carry a reindex writer effect. The
+catalogs retain zero-work cancellation, cancellation after publication,
+current-owner recovery guidance, and either verified retention effect on
+its own. July validates the November task result against its own list.
+
+The TOOLS verifier checks reply presence, the RPC fault, and the tool
+outcome shape together before projecting parity. The hosted replay altered
+13 genuine witnesses and recomputed their frame, witness, and suite
+bindings. The full gate rejected all 13 and passed after the original bytes
+were restored. The controls cover ordinary and cancelled owner replacement,
+structured success and denial, RPC faults, task admission, and text errors.
+
+Hosted WIRE, both PMCP 3.0.3 comparisons, and full TOOLS passed on Linux
+x86-64. The source, verifier, and PMCP collector were
+`5b21eb1831b87fe2ddeb6774fc21033c4fe6546f`. The qualification workflow was
+`e68e2432b8820b0e531edf9c22e94ec1ec1e3800`. The serial TOOLS gate ran in
+236.294 seconds with a two-CPU, 4 GiB cap and a peak cgroup usage of
+2,199,674,880 bytes. The suite collected 253 tests, bound 90 required passes
+and 66 witnesses, and reproduced all 369 prior parity rows. The other
+collected nodes have no individual disposition in the export. The 20
+focused source cases also passed with the runtime modules loaded from the
+retained wheel. Separate file and directory controls produced zero-work
+and post-publication cancellation results that both catalogs accepted.
+
+The ordinary PMCP comparison preserved all 11 open and 15 gated case
+objects. The supplemental comparison covered 271 open and 278 gated
+capacity cases and 29 open and 36 gated lifecycle cases. Its candidate
+capture was observed at `2026-12-03T02:58:51.450762+00:00`. The original
+before receipt, retrospective baseline, dated dispatch timing amendment,
+and offline MEASURE evidence retain their recorded scope. These fixtures
+made no product model calls. Full TOOLS acceptance remains with the
+independent panel.
+[Hosted qualification](https://github.com/Consiliency/Code-Index-MCP/actions/runs/47023423981/job/143970463484) ·
+[Sealed evidence archive](https://github.com/Consiliency/Code-Index-MCP/actions/runs/47023423981/artifacts/15680986135)
+
+| Artifact | SHA-256 |
+|---|---|
+| Candidate wheel | `85dbdf081d8c2ac0d10206ca919e38cfd30f7d52d1c8581aa020a49ad8448527` |
+| Full TOOLS outcomes | `4b6c408e005398e0a5f8c5e7a565d55ec7a03263808967d6ea21713f74b0428d` |
+| TOOLS pytest binding | `effd84fe426bacdfaedb44174c3b97678eed1ab70fc6379188b58e9dab42f975` |
+| Full-gate negative controls | `ee69a96815ed66979b0c2369fe363334eafb97382663c3def20919f057c5cace` |
+| WIRE replay | `b8e795c8fd1cd7424bab1902844811fba6e9f8dfb72967966f6ab7a3e946cee5` |
+| Ordinary PMCP after-tools | `7025c8fb1338acbc36ab903a7ef3cdda79cd56504c629fef231c2ee6312ea85f` |
+| Exact-wheel PMCP supplement | `320bcb5d1c5d27b7c4f1e93556f6bcf4cec456579ef894cd2310d87b3f0d4d4a` |
+| PMCP supplement comparison | `58118c20eb42d12a294e50902abdb16584b18275e3585afc4907b2c5d912e765` |
+| Runner verification | `f3921a4b81cc5ddc94d2e4210af1fcbbe186feaeaf7233091d0709d74fbcafb0` |
+| Sealed verification log | `5fa011aa144933d8cc2b6448a755cce5bf485a254378c423657f369b8886ab78` |
+| GitHub evidence archive | `a21f3d06178268cd6588b1e202e25924938d664b3ac2d4975d2bf89bcf93f0c0` |
+
 ## Scope
 
 - MCP spec target: `2025-11-25`
