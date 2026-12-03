@@ -311,16 +311,16 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
                                          {**scoped, "query": query, "semantic": True})
         collection = canary.check_search(semantic, expected_file, profile_id)
         assert semantic["query"] == query and semantic["semantic_fallback_status"] == "not_attempted"
-        for code, status in (
+        validator = Draft202012Validator(schemas["search_code"])
+        for refusal_code, refusal_status in (
             ("semantic_not_ready", "refused_not_ready"),
             ("semantic_search_failed", "failed_runtime"),
         ):
-            validator = Draft202012Validator(schemas["search_code"])
             assert not validator.is_valid({
                 "error": "Missing parameter", "details": "Query required",
-                "code": code, "results": semantic["results"],
+                "code": refusal_code, "results": semantic["results"],
             })
-            assert not validator.is_valid({**semantic, "semantic_fallback_status": status})
+            assert not validator.is_valid({**semantic, "semantic_fallback_status": refusal_status})
         success_without_code = {key: value for key, value in semantic.items() if key != "code"}
         assert validator.is_valid(success_without_code)
         assert validator.is_valid({**success_without_code, "code": "ok"})
