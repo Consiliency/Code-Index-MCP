@@ -39,7 +39,7 @@ trap 'printf "TOOLS candidate %s failed (line %s)\n" "$stage" "$LINENO" >&3' ERR
 stage=checkout
 revision=e08610f0fc13372c7a738510b181b8e1a092d859
 git -C "$GITHUB_WORKSPACE" worktree add --detach "$private/source" "$revision" > "$private/checkout.log" 2>&1
-verifier_revision="$revision"
+verifier_revision=8310ddc532a404f3130007c87dddcf20d1990552
 git -C "$GITHUB_WORKSPACE" worktree add --detach "$private/verifier" "$verifier_revision" >> "$private/checkout.log" 2>&1
 export MCP_TOOLS_VERIFIER_REVISION="$verifier_revision"
 cd "$private/verifier"
@@ -50,10 +50,43 @@ export MCP_PROTOCOL_VERIFIER_PYTHON="$PWD/.venv/bin/python"
 export TREE_SITTER_LANGUAGE_PACK_CACHE_DIR="$private/grammars"
 "$PWD/.venv/bin/mcp-index" grammars prefetch --language python --cache-dir "$TREE_SITTER_LANGUAGE_PACK_CACHE_DIR" >> "$private/setup.log" 2>&1
 export MCP_PROTOCOL_INSTALL_ROOT="$private/install"
-stage=integrated_provision
-"$MCP_PROTOCOL_VERIFIER_PYTHON" scripts/release_smoke.py --protocol-provision \
-    --source-checkout "$private/source" --source-revision "$revision" \
-    --install-root "$MCP_PROTOCOL_INSTALL_ROOT" > "$private/provision.log" 2>&1
+stage=archived_install
+export MCP_TOOLS_SOURCE="$private/source" MCP_TOOLS_BASELINE_REVISION="$revision"
+export MCP_TOOLS_BASELINE_SHA256=264c0c23689419d679a971f27075ec2f471a342c5b92322c35e22d4585b7f44b
+export MCP_TOOLS_ORIGINAL_WHEEL="$RUNNER_TEMP/tools-retained-candidate/index_it_mcp-1.6.0-py3-none-any.whl"
+mkdir -m 700 "$MCP_PROTOCOL_INSTALL_ROOT"
+"$MCP_PROTOCOL_VERIFIER_PYTHON" - <<'PY' > "$private/provision.log" 2>&1
+import os
+from pathlib import Path
+import venv
+from scripts.release_smoke import _run, _stage_wheel, _venv_bin
+from scripts.protocol_receipts import digest, publish, verify_install_files
+
+root = Path(os.environ["MCP_PROTOCOL_INSTALL_ROOT"])
+source = Path(os.environ["MCP_TOOLS_SOURCE"])
+wheel_sha256 = os.environ["MCP_TOOLS_BASELINE_SHA256"]
+wheel = _stage_wheel(root / "wheel", Path(os.environ["MCP_TOOLS_ORIGINAL_WHEEL"]),
+                     wheel_sha256, source=source)
+wheel.chmod(0o600)
+constraints = root / "constraints.txt"
+_run(["uv", "export", "--frozen", "--no-dev", "--no-emit-project", "--no-hashes",
+      "--output-file", str(constraints)], cwd=source)
+venv.EnvBuilder(with_pip=False).create(root / "venv")
+python = _venv_bin(root / "venv", "python")
+_run(["uv", "pip", "install", "--python", str(python), "-c", str(constraints),
+      str(wheel)], cwd=root, timeout=600)
+_run(["uv", "pip", "check", "--python", str(python)], cwd=root)
+entrypoint = _venv_bin(root / "venv", "index-it-mcp")
+record = {
+    "source_revision": os.environ["MCP_TOOLS_BASELINE_REVISION"],
+    "lock_sha256": digest(source / "uv.lock"),
+    "wheel_sha256": wheel_sha256, "wheel": str(wheel), "entrypoint": str(entrypoint),
+    "entrypoint_sha256": digest(entrypoint), "constraints_sha256": digest(constraints),
+    "python": str(python),
+}
+record["dependencies"] = verify_install_files(root, record)
+publish(root / "install.json", record)
+PY
 cd "$private/source"
 export MCP_PROTOCOL_EVIDENCE_ROOT="$private/wire"
 export MCP_PROTOCOL_RUN_MANIFEST="$MCP_PROTOCOL_EVIDENCE_ROOT/run.json"
@@ -143,7 +176,7 @@ stage=integrated_retrospective_candidate
 (
     unset MCP_PROTOCOL_RUN_MANIFEST MCP_TOOLS_RUN_MANIFEST
     export MCP_TOOLS_PMCP_SUPPLEMENT=1 MCP_PROTOCOL_CHECKPOINT=after-tools
-    export MCP_TOOLS_COLLECTOR_REVISION="$revision"
+    export MCP_TOOLS_COLLECTOR_REVISION="$verifier_revision"
     export MCP_TOOLS_ORIGINAL_BEFORE_SHA256=f89cdd38f446f33938108596a688298e4ecc6f388635a370ec42176c12bb4106
     export MCP_TOOLS_PMCP_DEPENDENCIES_SHA256=79e122f5678256e9c2ae9e97c6a3f3be6381bdd61d4138a264b12c24e472dcf0
     export MCP_PROTOCOL_EVIDENCE_ROOT="$private/supplement"
@@ -159,17 +192,28 @@ stage=integrated_retrospective_candidate
 stage=supplement_read_only_verification
 cp "$RUNNER_TEMP/tools-retrospective/pmcp-supplement-before.json" "$private/supplement/"
 chmod 600 "$private/supplement/pmcp-supplement-before.json"
-"$MCP_PROTOCOL_VERIFIER_PYTHON" - <<'PYTHON' > "$private/comparison.log" 2>&1
+"$MCP_PROTOCOL_VERIFIER_PYTHON" - <<'PYTHON'
 import os
 from pathlib import Path
 from scripts import protocol_receipts as r
 tools = Path(os.environ["MCP_TOOLS_EVIDENCE_ROOT"])
 root = tools.parent / "supplement"
-_, _, expected = r.admit_tools_run(Path(os.environ["MCP_TOOLS_RUN_MANIFEST"]), tools)
-comparison = r.verify_pmcp_supplement_pair(
-    root / "pmcp-supplement-before.json", root / "pmcp-supplement-after-tools.json",
-    expected, collector_revision=r.git_revision(Path.cwd()),
-)
+install = r.load(Path(os.environ["MCP_PROTOCOL_INSTALL_ROOT"]) / "install.json")
+launcher = Path(os.environ["MCP_TOOLS_PMCP"])
+gateway_wheel = Path(os.environ["MCP_TOOLS_GATEWAY_WHEEL"])
+expected = {key: install[key] for key in ("source_revision", "lock_sha256", "wheel_sha256")}
+expected.update({
+    "gateway_wheel_sha256": r.digest(gateway_wheel),
+    "gateway_entrypoint_sha256": r.digest(launcher),
+    "gateway_dependencies_sha256": r.pmcp_dependency_digest(launcher, gateway_wheel),
+})
+try:
+    comparison = r.verify_pmcp_supplement_pair(
+        root / "pmcp-supplement-before.json", root / "pmcp-supplement-after-tools.json",
+        expected, collector_revision=r.git_revision(Path.cwd()),
+    )
+except r.ReceiptError as exc:
+    raise SystemExit(f"PMCP supplement rejected ({exc})") from None
 r.publish(Path(os.environ["RUNNER_TEMP"]) / "tools-export" / "pmcp-supplement-comparison.json", comparison)
 PYTHON
 for receipt in pmcp-supplement-before.json pmcp-supplement-after-tools.json; do

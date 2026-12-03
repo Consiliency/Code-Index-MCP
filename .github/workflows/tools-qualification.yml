@@ -37,6 +37,14 @@ jobs:
           repository: ${{ github.repository }}
           run-id: 46974606330
           github-token: ${{ github.token }}
+      - name: Retrieve newly built and WIRE-verified wheel
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: tools-candidate
+          path: ${{ runner.temp }}/tools-retained-candidate
+          repository: ${{ github.repository }}
+          run-id: 46999859738
+          github-token: ${{ github.token }}
       - name: Prepare pinned Qdrant fixture
         run: docker pull qdrant/qdrant:v1.17.0@sha256:f1c7272cdac52b38c1a0e89313922d940ba50afd90d593a1605dbbc214e66ffb
       - name: Verify exact candidate under resource caps
