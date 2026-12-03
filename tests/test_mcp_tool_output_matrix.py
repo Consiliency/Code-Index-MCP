@@ -1283,12 +1283,17 @@ async def test_installed_catalog_and_lexical_outcomes(tmp_path, era):
         denial = await wire.call("tools/call", unknown)
         assert denial["result"]["structuredContent"]["code"] == "handshake_required"
         assert denial["result"]["isError"] is True
-        cases["tools.unknown_name.sync.handshake_required"] = {
-            **frame_link(session, wire.sequence, denial),
-            "is_error": denial["result"]["isError"],
-            "code": denial["result"]["structuredContent"]["code"],
-            "denial_payload": project_payload(schemas["write_summaries"], denial["result"]["structuredContent"]),
-        }
+        record = tool_frame(session, wire.sequence, denial, schemas["reindex"])
+        record["denial_payload"] = record.pop("payload")
+        record["frame_sha256"] = projection_digest({
+            key: value for key, value in record.items() if key != "frame_sha256"
+        })
+        cases["tools.unknown_name.sync.handshake_required"] = record
+        _, reindex_denial = await call(
+            wire, "reindex", {}, expected_error=True, outcome="packaged_handshake_required"
+        )
+        assert reindex_denial == denial["result"]["structuredContent"]
+        assert set(reindex_denial) == {"error", "code"}
         authorized, _ = await call(wire, "handshake", {"secret": secret}, outcome="authorized")
         assert authorized == {"authenticated": True}
         unknown_reply = await wire.call("tools/call", unknown)
@@ -1750,12 +1755,18 @@ async def test_shared_dispatch_outcomes_match_listed_schemas(monkeypatch, era):
                         ("cause", "partial_index_failure"),
                         ("hint", "Check the current repository status before retrying."),
                         ("mutation_performed", True),
+                        ("indexed_files", 1),
+                        ("durable_files", 1),
+                        ("summaries_written", 1),
                         ("generation_published", False),
                         ("registry_failure_recorded", False),
                         ("failed_database_retained", True),
                         ("failed_history_recorded", False),
                     )
                 ))
+                assert_single_match(schema, {
+                    **payload, "mutation_performed": False, "indexed_files": 0, "durable_files": 0,
+                })
         handshake = tools[-1]
         assert (await observe(wire, handshake, {"secret": wrong_secret}, "Invalid secret.", "wrong_secret")) == {
             "error": "Invalid secret.",

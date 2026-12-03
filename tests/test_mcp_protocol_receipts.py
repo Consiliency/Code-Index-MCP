@@ -29,7 +29,8 @@ from tests import mcp_protocol_case_report
     ("tools.reindex.sync.invalid_argument", True, False, True, None, {"text": "Input validation error"}),
     ("tools.reindex.task.file_admission", True, False, None, None, {}),
     ("tools.unknown_method.sync.unknown", False, False, None, -32601, {}),
-    ("tools.unknown_name.sync.handshake_required", True, True, True, None, {"denial_payload": {}}),
+    ("tools.unknown_name.sync.handshake_required", True, True, True, None,
+     {"denial_payload": {}, "text_matches": True}),
 ], ids=["success", "tool-error", "text-error", "admission", "rpc-fault", "denial"])
 def test_tools_case_envelope_rejects_contradictory_reply_fields(
     case_id, result, structured, is_error, code, outcome,

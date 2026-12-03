@@ -44,7 +44,7 @@ from mcp_server.cli.task_runtime import (
 )
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
 from mcp_server.dispatcher.simple_dispatcher import SimpleDispatcher
-from mcp_server.health.repository_readiness import ReadinessClassifier
+from mcp_server.health.repository_readiness import ReadinessClassifier, RepositoryReadinessState
 from mcp_server.metrics.prometheus_exporter import (
     PrometheusExporter,
     get_prometheus_exporter,
@@ -151,7 +151,7 @@ _HANDSHAKE_REQUIRED_SCHEMA: dict[str, Any] = {
         "code": {"const": "handshake_required"},
     },
     "required": ["error", "code"],
-    "additionalProperties": True,
+    "additionalProperties": False,
 }
 _MISSING_PARAMETER_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -349,28 +349,44 @@ _REINDEX_OWNER_OBSERVATIONS = {
     key: value for key, value in _REINDEX_OWNER_CHANGED_EFFECT.items()
     if key not in _REINDEX_FAILURE_EFFECT
 }
-_REINDEX_FAILURE_DISCRIMINATOR = {
-    "anyOf": [
-        {
-            "properties": {"cause": {"enum": ["partial_index_failure", "repository_owner_changed"]}},
-            "required": ["cause"],
-        },
-        {"properties": {"mutation_performed": {"const": True}}, "required": ["mutation_performed"]},
-        {
-            "properties": {"hint": {"enum": [REINDEX_RECOVERY_HINT, REINDEX_OWNER_CHANGED_HINT]}},
-            "required": ["hint"],
-        },
-        *(
-            {"required": [field]}
-            for field in ("generation_published", *_REINDEX_OWNER_OBSERVATIONS)
-        ),
-    ],
-}
-
-
-def _without_reindex_failure_effect(schema: dict[str, Any]) -> dict[str, Any]:
-    """Keep shared permissive responses from accepting staged failure fields."""
-    return {**schema, "not": _REINDEX_FAILURE_DISCRIMINATOR}
+_REINDEX_HANDSHAKE_DENIAL_SCHEMA = _object_schema(
+    {
+        **_HANDSHAKE_REQUIRED_SCHEMA["properties"],
+        "mutation_performed": {"const": False},
+        "indexed_files": {"type": "integer", "const": 0},
+        "durable_files": {"type": "integer", "const": 0},
+    },
+    required=_HANDSHAKE_REQUIRED_SCHEMA["required"],
+)
+_REINDEX_CONFLICT_SCHEMA = _object_schema(
+    {field: _CONFLICTING_SCOPE_SCHEMA["properties"][field]
+     for field in ("error", "code", "path", "repository", "hint")},
+    required=("error", "code", "path", "repository", "hint"),
+)
+_REINDEX_RESOLUTION_TRANSITION_SCHEMA = _object_schema(
+    {
+        **{field: _INDEX_UNAVAILABLE_SCHEMA["properties"][field]
+           for field in ("error", "code", "safe_fallback", "message", "remediation")},
+        "readiness": {"const": {"ready": False}},
+        "tool": {"const": "reindex"},
+        "mutation_performed": {"const": False},
+    },
+    required=(*_INDEX_UNAVAILABLE_SCHEMA["required"], "remediation", "mutation_performed"),
+)
+_REINDEX_READINESS_REFUSAL_SCHEMA = _object_schema(
+    {
+        **{field: _SECONDARY_READINESS_REFUSAL_SCHEMA["properties"][field]
+           for field in ("readiness", "message", "remediation")},
+        "code": {"enum": [
+            state.value for state in RepositoryReadinessState
+            if state != RepositoryReadinessState.READY
+        ]},
+        "results": {"const": []},
+        "tool": {"const": "reindex"},
+        "mutation_performed": {"const": False},
+    },
+    required=(*_SECONDARY_READINESS_REFUSAL_SCHEMA["required"], "mutation_performed", "remediation"),
+)
 
 
 def _sample_file_schema() -> dict[str, Any]:
@@ -832,11 +848,11 @@ def _build_tool_list() -> list[types.Tool]:
             ),
             output_schema={
                 "oneOf": [
-                    _without_reindex_failure_effect(_HANDSHAKE_REQUIRED_SCHEMA),
-                    _without_reindex_failure_effect(_PATH_OUTSIDE_ALLOWED_ROOTS_SCHEMA),
-                    _without_reindex_failure_effect(_INDEX_UNAVAILABLE_SCHEMA),
-                    _without_reindex_failure_effect(_SECONDARY_READINESS_REFUSAL_SCHEMA),
-                    _without_reindex_failure_effect(_CONFLICTING_SCOPE_SCHEMA),
+                    _REINDEX_HANDSHAKE_DENIAL_SCHEMA,
+                    {**_PATH_OUTSIDE_ALLOWED_ROOTS_SCHEMA, "additionalProperties": False},
+                    _REINDEX_RESOLUTION_TRANSITION_SCHEMA,
+                    _REINDEX_READINESS_REFUSAL_SCHEMA,
+                    _REINDEX_CONFLICT_SCHEMA,
                     _object_schema(
                         {
                             "error": {"const": "Path not found"},

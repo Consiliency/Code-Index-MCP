@@ -2742,6 +2742,10 @@ def verify_tools_packaged_observation(
             )
 
     for case_id, case in observation["cases"].items():
+        require(
+            not {"schema", "evidence_kind", "fixture", "exclusion"} & case.keys(),
+            "tools_packaged_case_contract",
+        )
         require(case["session"] in sessions, "tools_packaged_case_session")
         request_id = verify_tools_request(case["request_id"], case["response_id"])
         seen = request_ids[case["session"]]
@@ -2883,7 +2887,7 @@ def verify_tools_summary_zero_work(observation: dict, schema: dict) -> list[dict
                 "payload", "is_error", "text_matches", "storage_unchanged", "provider_requests",
             }, "tools_summary_zero_work_worker_fields")
             origin.update(fixture="direct_summary_worker", exclusion="shape_only_no_task_retrieval")
-        row = tools_case_projection(case_id, origin, case, schema)
+        row = tools_case_projection(case_id, origin, case, schema, shape_only=not persisted)
         require(row["schema_branch"] == 8, "tools_summary_zero_work_branch")
         rows.append(row)
     return rows
@@ -2957,7 +2961,8 @@ def verify_tools_case_envelope(case_id: str, case: dict, *, shape_only: bool = F
     fault = _TOOLS_RPC_FAULTS.get(case_id)
     payload_fields = {field for field in ("payload", "denial_payload", "text") if field in case}
     require(
-        ("available_tools" in case) == (case_id == "tools.unknown_name.sync.unknown"),
+        (case.get("available_tools") == list(CATALOG)
+         if case_id == "tools.unknown_name.sync.unknown" else "available_tools" not in case),
         "tools_case_envelope",
     )
     if case_id == _TOOLS_RPC_RESULT or fault is not None:
@@ -2995,23 +3000,26 @@ def verify_tools_case_envelope(case_id: str, case: dict, *, shape_only: bool = F
         require(
             payload_fields == {field} and type(case[field]) is dict
             and type(case.get("is_error")) is bool
-            and (case_id == _TOOLS_DENIAL or case.get("text_matches") is True),
+            and case.get("text_matches") is True,
             "tools_case_envelope",
         )
 
 
-def tools_case_projection(case_id: str, observation: dict, case: dict, schema: dict | None) -> dict:
+def tools_case_projection(
+    case_id: str, observation: dict, case: dict, schema: dict | None, *,
+    omit_legacy_injected_rpc: bool = False, shape_only: bool = False,
+) -> dict:
     """Map an admitted observation to one public case and schema branch."""
-    verify_tools_case_envelope(
-        case_id, case, shape_only=observation.get("exclusion") == "shape_only_no_task_retrieval",
+    require(
+        case is observation or not {"schema", "evidence_kind", "fixture", "exclusion"} & case.keys(),
+        "tools_case_contract",
     )
+    verify_tools_case_envelope(case_id, case, shape_only=shape_only)
     payload = case.get("payload")
     branch = tools_schema_branch(schema, payload) if schema is not None and payload is not None else None
     # These injected witnesses formerly kept only a frame hash. Keep their
     # existing parity rows stable now that the envelope is also retained.
-    rpc_fields = () if case.get("schema") in {
-        "mcp_protocol_tools_injected_effect.v1", "mcp_protocol_tools_injected_blocker.v1",
-    } else _TOOLS_RPC_ROW_FIELDS
+    rpc_fields = () if omit_legacy_injected_rpc else _TOOLS_RPC_ROW_FIELDS
     return {
         "case_id": case_id,
         "protocol": observation["protocol"],
@@ -3065,7 +3073,9 @@ def verify_tools_worker_shapes(observation: dict, variant: str, catalogs: dict) 
         )
         if cancelled:
             verify_tools_output_schema(schema, payload, malformed=({}, {**payload, "mutation_performed": False}))
-        row = tools_case_projection(case_id, {**observation, "protocol": era}, case, schema)
+        row = tools_case_projection(
+            case_id, {**observation, "protocol": era}, case, schema, shape_only=True,
+        )
         require(row["schema_branch"] == (13 if cancelled else 10), "tools_worker_shape_branch")
         rows.append(row)
     return rows
@@ -3647,7 +3657,8 @@ def verify_tools_installed_cases(cases: dict, catalog: dict) -> None:
     names = {f"tools.{tool}.sync.{variant}": error for (tool, variant), error in structured.items()}
     codes = {"tools.unknown_name.sync.unknown": -32602, "tools.unknown_method.sync.unknown": -32601}
     denial = "tools.unknown_name.sync.handshake_required"
-    keys(cases, {*names, *codes, denial}, "tools_installed_cases")
+    reindex_denial = "tools.reindex.sync.packaged_handshake_required"
+    keys(cases, {*names, *codes, denial, reindex_denial}, "tools_installed_cases")
     for case_id, expected_error in names.items():
         case = cases[case_id]
         require(
@@ -3658,6 +3669,7 @@ def verify_tools_installed_cases(cases: dict, catalog: dict) -> None:
     for case_id in TOOLS_INSTALLED_SUMMARY_REFUSALS:
         verify_tools_installed_summary_refusal(case_id, cases[case_id], catalog[case_id.split(".")[1]])
     for case_id, code in codes.items():
+        verify_tools_case_envelope(case_id, cases[case_id])
         require(
             cases[case_id]["session"] == "ready" and cases[case_id]["rpc_error_code"] == code
         and "payload" not in cases[case_id]
@@ -3673,7 +3685,24 @@ def verify_tools_installed_cases(cases: dict, catalog: dict) -> None:
         and cases[denial]["code"] == cases[denial]["denial_payload"].get("code") == "handshake_required",
         "tools_installed_auth",
     )
-    verify_tools_output_schema(catalog["write_summaries"], cases[denial]["denial_payload"])
+    verify_tools_case_envelope(denial, cases[denial])
+    require(
+        cases[denial]["frame_sha256"] == projection_digest({
+            key: value for key, value in cases[denial].items() if key != "frame_sha256"
+        }),
+        "tools_installed_auth_frame",
+    )
+    authorization_payload = cases[denial]["denial_payload"]
+    keys(authorization_payload, {"error", "code"}, "tools_installed_auth_fields")
+    verify_tools_output_schema(catalog["reindex"], authorization_payload)
+    reindex = cases[reindex_denial]
+    require(
+        reindex["session"] == "ready" and reindex["is_error"] is True
+        and reindex["code"] == "handshake_required"
+        and reindex["payload"] == authorization_payload
+        and tools_schema_branch(catalog["reindex"], reindex["payload"]) == 0,
+        "tools_installed_auth",
+    )
     require(
         cases["tools.handshake.sync.authorized"]["payload"]["authenticated"] is True
         and cases["tools.search_code.sync.ready"]["payload"]["results"]
@@ -4519,6 +4548,10 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
                 entrypoint_sha256=entrypoint_sha256,
             )
             if suite_name == "installed":
+                require(
+                    not {"fixture", "exclusion"} & observation.keys(),
+                    "tools_installed_identity",
+                )
                 verify_tools_installed_cases(observation["cases"], observation["sessions"]["ready"]["catalog"])
                 if protocol in (PMCP_PROTOCOL, JULY):
                     verify_tools_installed_refusal_controls(
@@ -4528,7 +4561,8 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
                 catalogs[protocol] = observation["sessions"]["ready"]["catalog"]
             else:
                 require(
-                    observation["fixture"] == "configured_loopback_qdrant",
+                    observation["fixture"] == "configured_loopback_qdrant"
+                    and "exclusion" not in observation,
                     "tools_configured_fixture",
                 )
                 verify_tools_configured_cases(observation, protocol)
@@ -4586,7 +4620,10 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
             observation = load(root / f"tools-injected-{era}-{name}-{variant}.json")
             verify_tools_injected_effect(observation, name, variant, era, catalog[name])
             injected[era, name, variant] = observation
-            retain(observation, {observation["case_id"]: observation}, catalog)
+            case_index.append(tools_case_projection(
+                f"tools.{name}.sync.{variant}", observation, observation, catalog[name],
+                omit_legacy_injected_rpc=True,
+            ))
             if name == "write_summaries":
                 case_index.extend(verify_tools_summary_zero_work(observation, catalog[name]))
     for variant in ("file", "unchanged", "cancelled_file", "cancelled_directory"):
@@ -4604,8 +4641,11 @@ def verify_tools_run(manifest_path: Path, root: Path) -> dict:
         "tools_listed_schema_identity",
     )
     verify_tools_reindex_blocker(observation)
+    case_index.append(tools_case_projection(
+        "tools.reindex.sync.scoped_semantic_blocker", observation, observation,
+        catalogs[PMCP_PROTOCOL]["reindex"], omit_legacy_injected_rpc=True,
+    ))
     retain(observation, {
-        observation["case_id"]: observation,
         "tools.reindex.sync.scoped_semantic_failure": observation["directory_failure"],
     }, catalogs[PMCP_PROTOCOL])
     verify_tools_packaged_controls(
