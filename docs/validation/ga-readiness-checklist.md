@@ -108,3 +108,10 @@ must be regenerated before any later artifact can conclude `ship GA`.
   frozen support-tier labels instead of implicit GA claims.
 - No document may claim `ship GA`, `stable release`, or `generally available`
   before `GAREL` records a final `ship GA` decision.
+
+<!-- V14 CLAIMS START -->
+The [2026-12-03 interim compatibility evaluation](../status/MCP_COMPATIBILITY_EVALUATION.md#interim-compatibility-evaluation-2026-12-03)
+leaves final acceptance open. Release preparation, publication, deployment,
+pilot, live inference, production configuration, fleet qualification and
+support promotion require separate authority.
+<!-- V14 CLAIMS END -->

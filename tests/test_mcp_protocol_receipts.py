@@ -1840,3 +1840,98 @@ async def _reject_contaminated_raw_catalog():
             assert "shape" not in wire.frames[0]
         assert [request["method"] for request in writer.messages] == ["server/discover"]
         assert wire.frames[0]["received"] == 1
+
+
+def test_claims_reconcile_controls(tmp_path, monkeypatch):
+    checkout = Path(receipts.__file__).resolve().parents[1]
+    tmp_path.chmod(0o700)
+    manifests, interim, final = (tmp_path / name for name in ("manifests", "interim", "final"))
+    for root in (manifests, interim, final):
+        root.mkdir(mode=0o700)
+    manifest = {
+        "schema": "mcp_claims_run.v1",
+        "phase": "CLAIMS",
+        "mode": "interim",
+        "nonce": "3" * 32,
+        "owner": os.getuid(),
+        "verifier_revision": receipts.git_revision(checkout),
+        "verifier_python": sys.executable,
+        "lock_sha256": receipts.digest(checkout / "uv.lock"),
+        "platform": [platform.system(), platform.machine()],
+        "originals": dict.fromkeys(set(receipts.CLAIMS_ORIGINALS) | {"tools_before", "measure_note"}),
+        "nodes": {
+            "claims-docs": sorted(receipts.CLAIMS_REQUIRED_DOC_NODES),
+            "claims-docs-measure-original": list(receipts.CLAIMS_SELECTORS["claims-docs-measure-original"]),
+        },
+    }
+    path = manifests / "interim.json"
+    receipts.publish(path, manifest)
+    # Synthetic reports only test the consumer, in roots distinct from any
+    # driver run. The driver requires its full predeclared collection.
+    monkeypatch.setattr(receipts, "verify_pytest_plugins", lambda _: None)
+    real_git = receipts.claims_git
+    monkeypatch.setattr(receipts, "claims_git", lambda *args: b"" if args[0] == "diff" else real_git(*args))
+    report = {
+        "schema": "mcp_claims_pytest.v1",
+        "binding": receipts.claims_report_binding(path, manifest, "claims-docs"),
+        "cases": dict.fromkeys(manifest["nodes"]["claims-docs"], ["passed"] * 3),
+        "exit_status": 0,
+    }
+    report_path = interim / "pytest-claims-docs.json"
+    marker = {"manifest_sha256": receipts.digest(path), "mode": "interim"}
+    receipts.publish(interim / "driver.started", marker)
+    receipts.publish(report_path, report)
+    original = receipts.reconcile_claims(path, interim, "interim")
+    assert original["final_disposition"] == "open"
+    assert any("evidence/july-storage.json" in gap.get("missing", []) for gap in original["gaps"])
+    with pytest.raises(receipts.ReceiptError, match="claims_mode"):
+        receipts.reconcile_claims(path, final, "final")
+    final_path = manifests / "final.json"
+    receipts.publish(final_path, {**manifest, "mode": "final", "nonce": "4" * 32})
+    with pytest.raises(receipts.ReceiptError, match="claims_measure_original_missing"):
+        receipts.reconcile_claims(final_path, final, "final")
+    assert not list(final.iterdir())
+    for field, substitute in (
+        ("nonce", "4" * 32), ("mode", "final"), ("group", "claims-docs-measure-original"),
+        ("argv_sha256", "f" * 64), ("original_manifest_sha256", "a" * 64),
+    ):
+        report_path.unlink()
+        receipts.publish(report_path, {**report, "binding": {**report["binding"], field: substitute}})
+        with pytest.raises(receipts.ReceiptError, match="claims_pytest_report"):
+            receipts.reconcile_claims(path, interim, "interim")
+    report_path.unlink()
+    receipts.publish(report_path, report)
+    assert receipts.reconcile_claims(path, interim, "interim") == original
+    receipts.publish(interim / "compatibility.json", {**original, "final_disposition": "pass"})
+    with pytest.raises(receipts.ReceiptError, match="claims_published_inventory"):
+        receipts.reconcile_claims(path, interim, "interim")
+
+
+@pytest.mark.parametrize("mutation", ["promoted-claim", "changed-history", "forged-owner", "changed-case"])
+def test_claims_dated_scope_controls(tmp_path, mutation):
+    checkout = Path(receipts.__file__).resolve().parents[1]
+    names = list(receipts.CLAIMS_DOCS)
+    seal = checkout / receipts.CLAIMS_TASKS
+    names.extend(str(path.relative_to(checkout)) for path in seal.iterdir() if path.is_file())
+    for name in names:
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((checkout / name).read_bytes())
+    receipts.claims_docs(tmp_path)
+    receipts.claims_tasks(tmp_path)
+    if mutation in {"promoted-claim", "changed-history"}:
+        path = tmp_path / receipts.CLAIMS_EVALUATION
+        before, after = (
+            ("Open packaged declaration replay", "Verified in production")
+            if mutation == "promoted-claim" else ("2026-05-04", "2026-05-05")
+        )
+        path.write_text(path.read_text().replace(before, after, 1))
+        with pytest.raises(receipts.ReceiptError, match="claims_docs_(projection|history)"):
+            receipts.claims_docs(tmp_path)
+    else:
+        path = tmp_path / receipts.CLAIMS_TASKS / (
+            "README.md" if mutation == "forged-owner" else "task-case-index.json"
+        )
+        path.write_bytes(path.read_bytes() + b"\n")
+        with pytest.raises(receipts.ReceiptError, match="claims_tasks_(owner|sealed_receipt)"):
+            receipts.claims_tasks(tmp_path)

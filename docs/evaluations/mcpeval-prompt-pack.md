@@ -147,3 +147,9 @@ What does `MCP_CLIENT_SECRET` protect, and what does it not protect?
 - Must identify it as a local STDIO handshake guard.
 - Must state that it is not remote MCP authorization.
 - Must keep the answer redacted and documentation-based.
+
+<!-- V14 CLAIMS START -->
+Use the [2026-12-03 interim compatibility evaluation](../status/MCP_COMPATIBILITY_EVALUATION.md#interim-compatibility-evaluation-2026-12-03)
+to label packaged, fixture and native-client observations. Keep untested
+client, runtime and platform combinations explicit.
+<!-- V14 CLAIMS END -->

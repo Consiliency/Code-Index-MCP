@@ -34,7 +34,8 @@ from scripts.protocol_receipts import (
     tools_verifier_binding,
 )
 
-if os.getenv("MCP_PROTOCOL_RUN_MANIFEST") or os.getenv("MCP_TOOLS_RUN_MANIFEST"):
+if (os.getenv("MCP_PROTOCOL_RUN_MANIFEST") or os.getenv("MCP_TOOLS_RUN_MANIFEST")
+        or os.getenv("MCP_CLAIMS_REPORT_MANIFEST")):
     verifier = Path(__file__).resolve().parents[1]
     if (
         Path(__file__) != verifier / "tests/mcp_protocol_case_report.py"
@@ -52,6 +53,12 @@ if os.getenv("MCP_PROTOCOL_RUN_MANIFEST") or os.getenv("MCP_TOOLS_RUN_MANIFEST")
 
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config):
+    if os.getenv("MCP_PROTOCOL_PHASE") == "CLAIMS" and os.getenv("MCP_CLAIMS_REPORT_MANIFEST"):
+        config.pluginmanager.register(ClaimsCaseReport(config), "claims-case-report")
+        terminal = config.pluginmanager.get_plugin("terminalreporter")
+        if terminal is not None:
+            config.pluginmanager.unregister(terminal)
+        return
     if (
         os.getenv("MCP_PROTOCOL_PHASE") == "TOOLS"
         and os.getenv("MCP_TOOLS_RUN_MANIFEST")
@@ -91,6 +98,69 @@ def pytest_configure(config):
         terminal = config.pluginmanager.get_plugin("terminalreporter")
         if terminal is not None:
             config.pluginmanager.unregister(terminal)
+
+
+class ClaimsCaseReport:
+    def __init__(self, config):
+        self.name = os.environ["MCP_PROTOCOL_PYTEST_INVOCATION"]
+        self.root = Path(os.environ["MCP_CLAIMS_REPORT_ROOT"])
+        path = Path(os.environ["MCP_CLAIMS_REPORT_MANIFEST"])
+        manifest = protocol_receipts.admit_claims(path, self.root, "interim")
+        protocol_receipts.require(
+            self.name in protocol_receipts.CLAIMS_SELECTORS
+            and config.invocation_params.args
+            == PYTEST_OPTIONS + protocol_receipts.CLAIMS_SELECTORS[self.name]
+            and config.inipath == verifier / "pytest.ini"
+            and config.rootpath == verifier
+            and not os.getenv("MCP_PROTOCOL_CHECKPOINT")
+            and not os.getenv("MCP_TOOLS_RUN_MANIFEST")
+            and not os.getenv("MCP_TASKS_RUN_MANIFEST"),
+            "claims_pytest_invocation",
+        )
+        marker = load(self.root / "driver.started")
+        protocol_receipts.require(
+            marker == {"manifest_sha256": digest(path), "mode": "interim"},
+            "claims_report_marker",
+        )
+        run_manifest, evidence_root = path, self.root
+        if self.name == "claims-docs-measure-original":
+            original, gap = protocol_receipts.claims_original("measure", manifest["originals"]["measure"])
+            protocol_receipts.require(original is not None and gap is None, "claims_measure_original_missing")
+            evidence_root = original / "evidence"
+            run_manifest = evidence_root / "run.json"
+        protocol_receipts.require(
+            os.environ.get("MCP_PROTOCOL_RUN_MANIFEST") == str(run_manifest)
+            and os.environ.get("MCP_PROTOCOL_EVIDENCE_ROOT") == str(evidence_root),
+            "claims_report_read_binding",
+        )
+        self.binding = protocol_receipts.claims_report_binding(path, manifest, self.name)
+        self.nodes = manifest["nodes"][self.name]
+        self.cases = {}
+
+    def pytest_collection_finish(self, session):
+        protocol_receipts.require(sorted(item.nodeid for item in session.items) == self.nodes,
+                                  "claims_collected_nodes")
+
+    def pytest_deselected(self, items):
+        protocol_receipts.require(not items, "claims_deselected_nodes")
+
+    def pytest_runtest_logreport(self, report):
+        phases = self.cases.setdefault(report.nodeid, [])
+        protocol_receipts.require(
+            len(phases) < 3 and report.when == ("setup", "call", "teardown")[len(phases)],
+            "claims_pytest_phases",
+        )
+        phases.append("xpass" if hasattr(report, "wasxfail") else report.outcome)
+
+    def pytest_sessionfinish(self, session, exitstatus):
+        if exitstatus != 0:
+            return
+        protocol_receipts.require(self.cases == dict.fromkeys(self.nodes, ["passed"] * 3),
+                                  "claims_executed_nodes")
+        publish(self.root / f"pytest-{self.name}.json", {
+            "schema": "mcp_claims_pytest.v1", "binding": self.binding,
+            "cases": self.cases, "exit_status": 0,
+        })
 
 
 class ToolsCaseReport:

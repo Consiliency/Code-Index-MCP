@@ -66,3 +66,9 @@ MCPBASE intentionally does not change:
 - task wiring
 - FastAPI endpoint surface or any claim that it already implements remote MCP
   transport
+
+<!-- V14 CLAIMS START -->
+The original audit is dated 2026-05-04. See the [2026-12-03 interim
+compatibility evaluation](MCP_COMPATIBILITY_EVALUATION.md#interim-compatibility-evaluation-2026-12-03)
+for the later tested scopes and open inputs.
+<!-- V14 CLAIMS END -->
