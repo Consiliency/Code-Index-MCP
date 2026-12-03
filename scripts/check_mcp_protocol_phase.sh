@@ -117,22 +117,48 @@ if [[ $phase == CLAIMS ]]; then
     claims_args=(--phase CLAIMS --mode "$claims_mode" --manifest "$manifest" --root "$root")
     available=$("${receipt[@]}" start-claims "${claims_args[@]}")
     export MCP_CLAIMS_REPORT_MANIFEST="$manifest" MCP_CLAIMS_REPORT_ROOT="$root"
+    export MCP_CLAIMS_MODE="$claims_mode"
     claims_pytest() {
-        local group=$1 read_manifest=$2 read_root=$3 scratch status=0
+        local group=$1 read_manifest=$2 read_root=$3 scratch pytest_status=0 cleanup_status=0
         shift 3
-        scratch=$(mktemp -d "$root/pytest-scratch.XXXXXXXX") || return
-        run "$group" env MCP_PROTOCOL_RUN_MANIFEST="$read_manifest" \
-            MCP_PROTOCOL_EVIDENCE_ROOT="$read_root" MCP_PROTOCOL_PYTEST_INVOCATION="$group" \
-            TMPDIR="$scratch" TEMP="$scratch" TMP="$scratch" PYTEST_DEBUG_TEMPROOT="$scratch" \
-            ARTIFACT_LOCAL_CACHE_DIR="$scratch/artifacts" XDG_CACHE_HOME="$scratch/cache" \
-            XDG_STATE_HOME="$scratch/state" "${pytest[@]}" "$@" || status=1
-        rm -r -- "$scratch" || status=1
-        return "$status"
+        if scratch=$(mktemp -d "$root/pytest-scratch.XXXXXXXX"); then
+            env MCP_PROTOCOL_RUN_MANIFEST="$read_manifest" \
+                MCP_PROTOCOL_EVIDENCE_ROOT="$read_root" MCP_PROTOCOL_PYTEST_INVOCATION="$group" \
+                TMPDIR="$scratch" TEMP="$scratch" TMP="$scratch" PYTEST_DEBUG_TEMPROOT="$scratch" \
+                ARTIFACT_LOCAL_CACHE_DIR="$scratch/artifacts" XDG_CACHE_HOME="$scratch/cache" \
+                XDG_STATE_HOME="$scratch/state" "${pytest[@]}" "$@" >/dev/null 2>&1 || pytest_status=$?
+            "${receipt[@]}" clean-pytest "${claims_args[@]}" --scratch "$scratch" || cleanup_status=$?
+        else
+            cleanup_status=1
+        fi
+        "${receipt[@]}" finish-claims-group "${claims_args[@]}" --group "$group" \
+            --pytest-status "$pytest_status" --cleanup-status "$cleanup_status"
     }
     pytest=("$python" -m pytest -c pytest.ini --confcutdir=tests -o addopts= -o log_cli=false
         --no-cov --tb=no --show-capture=no -p no:xdist -p no:cacheprovider
         -p pytest_cov.plugin -p pytest_asyncio.plugin -p pytest_timeout
         -p tests.mcp_protocol_case_report -q)
+    if [[ $claims_mode == final ]]; then
+        "${receipt[@]}" run-claims-replay "${claims_args[@]}"
+        replay_env=$("$python" - "$manifest" <<'PYTHON'
+from pathlib import Path
+import sys
+from scripts import protocol_receipts as receipts
+
+binding = receipts.load(Path(sys.argv[1]))["replay"]
+if binding is not None:
+    replay = receipts.load(Path(binding["manifest"]))
+    for key in ("wheel", "wheel_sha256", "install_root"):
+        print(replay[key])
+PYTHON
+        )
+        if [[ -n $replay_env ]]; then
+            mapfile -t replay_settings <<< "$replay_env"
+            export MCP_PROTOCOL_WHEEL="${replay_settings[0]}"
+            export MCP_PROTOCOL_WHEEL_SHA256="${replay_settings[1]}"
+            export MCP_PROTOCOL_INSTALL_ROOT="${replay_settings[2]}"
+        fi
+    fi
     claims_pytest claims-docs "$manifest" "$root" \
         tests/docs/test_mcpbase_baseline_audit.py tests/docs/test_mcpeval_surface_matrix.py \
         tests/docs/test_mcpeval_evidence_contract.py tests/docs/test_mcpeval_prompt_pack.py \
@@ -143,6 +169,12 @@ if [[ $phase == CLAIMS ]]; then
         claims_pytest claims-docs-measure-original "$measure_root/run.json" "$measure_root" \
             tests/docs/test_mcp_measure_note.py::test_measure_note_requires_ready_scoped_baseline
     fi
+    if [[ $claims_mode == final ]]; then
+        group_inventory=$("$python" -c 'from scripts.protocol_receipts import CLAIMS_FINAL_SELECTORS; print("\n".join(" ".join((name, *selectors)) for name, selectors in CLAIMS_FINAL_SELECTORS.items()))')
+        while read -r -a group; do
+            claims_pytest "${group[0]}" "$manifest" "$root" "${group[@]:1}"
+        done <<< "$group_inventory"
+    fi
     "$python" - <<'PYTHON'
 import os
 from pathlib import Path
@@ -151,9 +183,15 @@ from scripts import protocol_receipts as receipts
 root = Path(os.environ["MCP_CLAIMS_REPORT_ROOT"])
 manifest = Path(os.environ["MCP_CLAIMS_REPORT_MANIFEST"])
 try:
-    inventory = receipts.reconcile_claims(manifest, root, "interim")
+    mode = os.environ["MCP_CLAIMS_MODE"]
+    inventory = receipts.reconcile_claims(manifest, root, mode)
     receipts.publish(root / "compatibility.json", inventory)
     receipts.audit_outputs(root, private_paths=(root, Path.cwd(), manifest))
+    if mode == "final":
+        measure = inventory["verified_originals"].get("measure")
+        receipts.require(measure is not None, "claims_measure_original_missing")
+        receipts.require(measure["disposition"] != "open", "measure_client_open")
+        receipts.require(inventory["final_disposition"] != "open", "claims_final_open")
 except receipts.ReceiptError as exc:
     raise SystemExit(f"CLAIMS receipt rejected ({exc})") from None
 PYTHON

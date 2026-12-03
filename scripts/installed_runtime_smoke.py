@@ -381,6 +381,8 @@ class _ProtocolConnection:
         *,
         offer: str = "2026-07-28",
         expect_error: bool = False,
+        capabilities: dict | None = None,
+        observation: dict | None = None,
     ) -> tuple[dict, dict]:
         index = len(self.frames) + 1
         if self.modern:
@@ -389,12 +391,23 @@ class _ProtocolConnection:
                 "_meta": {
                     _VERSION_KEY: offer,
                     "io.modelcontextprotocol/clientInfo": {"name": "wire-probe", "version": "0"},
-                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "io.modelcontextprotocol/clientCapabilities": capabilities if capabilities is not None else {},
                 },
             }
         message = {"jsonrpc": "2.0", "id": index, "method": method, "params": params}
+        serialized = json.dumps(message).encode()
+        if observation is not None:
+            outgoing = json.loads(serialized)["params"]
+            metadata = outgoing["_meta"]
+            observation["request"] = {
+                "offer": metadata[_VERSION_KEY],
+                "client": metadata["io.modelcontextprotocol/clientInfo"],
+                "capabilities": metadata["io.modelcontextprotocol/clientCapabilities"],
+                "task_present": "task" in outgoing,
+                "task": outgoing.get("task"),
+            }
         started = time.monotonic_ns()
-        self.child.stdin.write(json.dumps(message).encode() + b"\n")
+        self.child.stdin.write(serialized + b"\n")
         await self.child.stdin.drain()
         line = await asyncio.wait_for(self.child.stdout.readline(), timeout=25)
         reply = json.loads(line)
@@ -405,7 +418,11 @@ class _ProtocolConnection:
             "method": method,
             "operation": params["name"] if method == "tools/call" else method,
             "mode": "sync",
-            "variant": "obsolete_task" if "task" in params else "ordinary",
+            "variant": (
+                "obsolete_task" if "task" in params
+                else "unsupported_declaration" if capabilities
+                else "ordinary"
+            ),
             "sent": index,
             "pid": self.child.pid,
             "received": reply["id"],
@@ -494,12 +511,15 @@ class _ProtocolConnection:
         return raw
 
     async def call(
-        self, name: str, arguments: dict, outcome: str, *, obsolete: bool = False
+        self, name: str, arguments: dict, outcome: str, *, obsolete: bool = False,
+        capabilities: dict | None = None, observation: dict | None = None,
     ) -> dict:
         params = {"name": name, "arguments": arguments}
         if obsolete:
             params["task"] = {"ttl": 60_000}
-        raw, frame = await self.request("tools/call", params)
+        raw, frame = await self.request(
+            "tools/call", params, capabilities=capabilities, observation=observation,
+        )
         keys = {"isError", "content", "structuredContent"}
         if self.modern:
             keys.update({"resultType", "_meta"})
@@ -526,12 +546,18 @@ class _ProtocolConnection:
         frame.update(
             envelope="tool_result", outcome=outcome, shape=shape, sha256=_json_digest(shape)
         )
+        if observation is not None:
+            observation["response"] = {
+                "resultType": raw["resultType"], "server": raw["_meta"][_SERVER_INFO_KEY],
+                "text_matches": True, "task_free": True,
+            }
         return data
 
 
 async def protocol_probe(root: Path, entrypoint: str) -> None:
     from protocol_receipts import (
         CAPS,
+        CLAIMS_DECLARATIONS,
         JULY,
         PACKAGED,
         ReceiptError,
@@ -559,6 +585,9 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
     install = Path(entrypoint).parent.parent.parent
     receipt = Path(os.environ["MCP_WIRE_RECEIPT"])
     manifest = load(Path(os.environ["MCP_WIRE_MANIFEST"]))
+    phase = os.environ.get("MCP_WIRE_PHASE", "WIRE")
+    assert manifest["phase"] == phase
+    declarations = []
     python = install / "venv/bin/python"
     secret = token_hex(32)
     fixture = root / "fixture"
@@ -713,7 +742,7 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
             assert sentinel_seen is (label == "first_call")
             for frame in connection.frames:
                 frame["outcome_id"] = outcome_id(
-                    "WIRE", frame["operation"], frame["mode"], frame["outcome"]
+                    phase, frame["operation"], frame["mode"], frame["outcome"]
                 )
             sessions[label] = {
                 "identity": identity,
@@ -917,12 +946,39 @@ async def protocol_probe(root: Path, entrypoint: str) -> None:
                 check_hit(await wire.call("search_code", search, "hit"))
             assert mutations[0] == mutations[1]
 
+        if phase == "CLAIMS":
+            stage = "july_declarations"
+            async with connected(stage) as wire:
+                results = []
+                for case_id, (capabilities, task) in CLAIMS_DECLARATIONS.items():
+                    observation = {
+                        "case_id": case_id, "evidence_kind": "packaged_stdio", "session": stage,
+                    }
+                    result = await wire.call(
+                        "search_code", search, "hit", obsolete=task is not None,
+                        capabilities=capabilities, observation=observation,
+                    )
+                    check_hit(result)
+                    results.append(rows(result))
+                    observation["response"]["fixture_hit"] = True
+                    declarations.append(observation)
+                assert all(result == results[0] for result in results)
+            for observation, frame in zip(declarations, sessions[stage]["frames"], strict=True):
+                observation["frame_sha256"] = _json_digest(frame)
+                observation["observation_id"] = _json_digest([binding(manifest), observation])
+
         stage = "streams"
         publish(
             receipt,
             {
-                "schema": "mcp_protocol_wire.v1",
-                "binding": binding(manifest),
+                "schema": (
+                    "mcp_protocol_claims_wire.v1" if phase == "CLAIMS" else "mcp_protocol_wire.v1"
+                ),
+                **({"declarations": declarations} if phase == "CLAIMS" else {}),
+                "binding": {
+                    **binding(manifest),
+                    **({"candidate_tree": manifest["candidate_tree"]} if phase == "CLAIMS" else {}),
+                },
                 "started_ns": started,
                 "elapsed_ns": time.time_ns() - started,
                 "probe": probe,

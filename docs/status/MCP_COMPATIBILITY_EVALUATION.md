@@ -24,8 +24,13 @@ Windows combination inherits a verdict from these rows.
 | wire-fallback | July to initialized fallback | Synthetic peer | Development version selection | Unrecognized discovery, timeout and retry | Observed in fixture | synthetic peer | WIRE synthetic_peer |
 | sdk-november | 2025-11-25 | Python ClientSession | MCP 2.3.0, development STDIO child | Official SDK contract smoke | Observed in fixture | development fixture | WIRE development_child_identity |
 | tools-pmcp | 2025-11-25 | PMCP 3.0.3 | Packaged gateway and retained backend wheels | Ordinary before and after output, catalog and gateway comparison | Historical checkpoint attribution, with per-body verification status in the inventory | PMCP packaged checkpoint | TOOLS #172 / job 144046053349 |
-| tasks-pmcp | 2025-11-25 | PMCP 3.0.3 | Packaged gateway and installed R4 backend wheel | Task polling and result, admission, capacity, wrapper and gateway-local dispositions | Scoped TASKS exit | hosted packaged checkpoint | TASKS #176 reseal / #177 |
-| tasks-wire | 2025-11-25 | Raw legacy Tasks | R4 hosted wheel and offline reconstruction | Task retrieval, cancellation and settlement | Scoped TASKS exit | hosted capture and separate offline reconstruction | TASKS #176 task-case-index.json / #177 |
+| tasks-pmcp | 2025-11-25 | PMCP 3.0.3 | Packaged gateway and installed R4 backend wheel | Forwarded task polling, result, admission, capacity and cancellation race | Scoped TASKS exit | hosted packaged checkpoint | TASKS #176 reseal / #177 |
+| tasks-pmcp-local | Gateway-local | PMCP 3.0.3 | Packaged gateway | Wrapper outcomes with no backend frame | Scoped gateway evidence | hosted packaged checkpoint | TASKS #176 reseal / #177 |
+| tasks-direct-november | 2025-11-25 | Raw initialized STDIO | Installed R4 wheel | Direct guards and task RPC controls | Observed | packaged_stdio | TASKS #176 reseal / #177 |
+| tasks-direct-july | 2026-07-28 | Raw discovered STDIO | Installed R4 wheel | Direct legacy task RPC controls | Observed | packaged_stdio | TASKS #176 reseal / #177 |
+| tasks-storage-registry | Protocol-independent | Independent storage and registry observers | R4 instrumented development fixtures | Writer ownership and registry scheduling | Scoped supporting observations | independent_storage and injected_handler | TASKS #176 task-case-index.json / #177 |
+| tasks-storage-november | 2025-11-25 | Writer and retrieval observers | R4 instrumented development fixtures | Writer fencing, parity and task admission | Scoped supporting observations | injected_handler | TASKS #176 task-case-index.json / #177 |
+| tasks-wire | 2025-11-25 | Raw legacy Tasks | R4 development STDIO fixtures | Task retrieval, gates and result envelopes | Scoped TASKS exit | injected_handler | TASKS #176 task-case-index.json / #177 |
 | tasks-directory-parity | 2025-11-25 | Raw legacy Tasks | Development STDIO fixture | Directory reindex via injected dispatcher.index_directory | Dispatch-error parity with ordinary request | injected_handler | TASKS #176 task-case-index.json cases[31], task-races-pytest.json |
 | tasks-locked-summary-parity | 2025-11-25 | Raw legacy Tasks | Development STDIO fixture | SQLite-locked summary via injected ComprehensiveChunkWriter.can_summarize | Dispatch-error parity with ordinary request | injected_handler | TASKS #176 task-case-index.json cases[107], legacy-storage-pytest.json |
 | tasks-packaged-comparator | 2025-11-25 | Raw legacy Tasks | Installed R4 wheel | Direct requests 21–24 | Failed-result comparator | packaged_stdio | TASKS #176 reseal / #177 |
@@ -38,8 +43,16 @@ Windows combination inherits a verdict from these rows.
 ### Operator guidance
 
 Direct authenticated backend dispatch returns JSON-RPC `-32602` for unknown
-tool names. PMCP handles unknown names locally. November Tasks returns
-`-32602` for unknown task IDs and invalid list cursors. Unknown methods and
+tool names. PMCP handles unknown names locally. Direct November Tasks dispatch
+returns `-32602` for unknown task IDs and invalid list cursors. PMCP forwards
+unknown get/result and invalid-cursor requests with that backend RPC error.
+The PMCP wrapper reports `ok: false` with no wrapper RPC code or usable result.
+
+- **Unknown cancel** is local, with wrapper `ok: false`, no RPC code, no backend frame and no usable result.
+- **Already-completed cancel** is a local acknowledgement with wrapper `ok: true`, task status `completed`, no RPC code, no backend frame and no usable result.
+- **Forwarded completion-race cancel** returns backend RPC `-32602`, with wrapper `ok: false`, no wrapper RPC code and no usable result.
+
+Unknown methods and
 forbidden legacy task augmentation return `-32601`. Capacity and validation
 failures can be text-only tool errors. Ordinary tool and domain results retain
 their own envelope and status. Callers that parse `isError` or expect code 0

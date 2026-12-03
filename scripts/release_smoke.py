@@ -206,8 +206,11 @@ def _stage_wheel(
     return wheel
 
 
-def provision_protocol(source: Path, revision: str, root: Path) -> None:
-    """Build one explicit runtime revision and retain a locked installation."""
+def provision_protocol(
+    source: Path, revision: str, root: Path,
+    wheel_path: Path | None = None, wheel_sha256: str | None = None,
+) -> None:
+    """Prepare a locked installation for an explicit runtime revision."""
     from protocol_receipts import digest, git_revision, private, publish, require
 
     require(source.is_absolute() and source.resolve() == source, "source_path")
@@ -219,9 +222,8 @@ def provision_protocol(source: Path, revision: str, root: Path) -> None:
     private(root, directory=True)
     _run(["uv", "lock", "--check"], cwd=source)
     lock_sha256 = digest(source / "uv.lock")
-    with tempfile.TemporaryDirectory(dir=root) as scratch:
-        wheel, sha256 = build_wheel(Path(scratch), source=source)
-        wheel = _stage_wheel(root / "wheel", wheel, sha256, source=source)
+    wheel = _stage_wheel(root / "wheel", wheel_path, wheel_sha256, source=source)
+    sha256 = digest(wheel)
     wheel.chmod(0o600)
     constraints = root / "constraints.txt"
     _run(
@@ -387,7 +389,10 @@ def replay_protocol(args: argparse.Namespace) -> None:
 
     receipt = args.wire_receipt
     root = receipt.parent
-    manifest = preflight(Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"]), root)
+    manifest_path = Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"])
+    manifest = preflight(manifest_path, root, args.protocol_phase)
+    if args.protocol_phase == "CLAIMS":
+        require(set(root.iterdir()) == {manifest_path}, "claims_replay_root_used")
     require(
         receipt == root / "wire.json" and not receipt.exists() and not receipt.is_symlink(),
         "stale_destination",
@@ -410,6 +415,7 @@ def replay_protocol(args: argparse.Namespace) -> None:
             {
                 "MCP_WIRE_MANIFEST": os.environ["MCP_PROTOCOL_RUN_MANIFEST"],
                 "MCP_WIRE_RECEIPT": str(receipt),
+                "MCP_WIRE_PHASE": args.protocol_phase,
                 "TMPDIR": str(runtime),
                 "TMP": str(runtime),
                 "TEMP": str(runtime),
@@ -459,13 +465,14 @@ def replay_protocol(args: argparse.Namespace) -> None:
                     "november",
                     "mutations",
                     "streams",
+                    "july_declarations",
                 }
                 else "unclassified"
             )
-            raise RuntimeError(f"packaged_{stage}")
+            require(False, f"packaged_{stage}")
         verify_wire(root, manifest)
     verify_wire(root, manifest)
-    print("WIRE packaged replay passed")
+    print(f"{args.protocol_phase} packaged replay passed")
 
 
 def smoke_wheel(wheel_path: Path | None = None, expected_sha256: str | None = None) -> None:
@@ -1010,6 +1017,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--wheel-sha256", help="Expected SHA256 from the package registry")
     parser.add_argument("--protocol-provision", action="store_true")
     parser.add_argument("--protocol-only", action="store_true")
+    parser.add_argument("--protocol-phase", choices=("WIRE", "CLAIMS"), default="WIRE")
     parser.add_argument("--source-checkout", type=Path)
     parser.add_argument("--source-revision")
     parser.add_argument("--install-root", type=Path)
@@ -1026,6 +1034,8 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    if args.protocol_phase != "WIRE" and not (args.protocol_only and not args.protocol_provision):
+        raise SystemExit("--protocol-phase CLAIMS requires --protocol-only replay")
     if args.protocol_provision or args.protocol_only:
         from protocol_receipts import ReceiptError
 
@@ -1034,7 +1044,10 @@ def main() -> None:
             if args.protocol_provision and not args.protocol_only:
                 if not all((args.source_checkout, args.source_revision, args.install_root)):
                     raise ReceiptError("provision_arguments")
-                provision_protocol(args.source_checkout, args.source_revision, args.install_root)
+                provision_protocol(
+                    args.source_checkout, args.source_revision, args.install_root,
+                    args.wheel_path, args.wheel_sha256,
+                )
             elif args.wheel and all(
                 (args.wheel_path, args.wheel_sha256, args.install_root, args.wire_receipt)
             ):
@@ -1042,9 +1055,9 @@ def main() -> None:
             else:
                 raise ReceiptError("replay_arguments")
         except (ReceiptError, ProtocolTreeCancelled) as exc:
-            raise SystemExit(f"WIRE failed ({exc})") from None
+            raise SystemExit(f"{args.protocol_phase} failed ({exc})") from None
         except Exception:
-            raise SystemExit("WIRE failed (runtime_error)") from None
+            raise SystemExit(f"{args.protocol_phase} failed (runtime_error)") from None
         return
     if (args.wheel_path is None) != (args.wheel_sha256 is None):
         raise SystemExit("Supply both --wheel-path and --wheel-sha256")

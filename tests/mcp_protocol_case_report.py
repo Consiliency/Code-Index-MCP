@@ -105,11 +105,12 @@ class ClaimsCaseReport:
         self.name = os.environ["MCP_PROTOCOL_PYTEST_INVOCATION"]
         self.root = Path(os.environ["MCP_CLAIMS_REPORT_ROOT"])
         path = Path(os.environ["MCP_CLAIMS_REPORT_MANIFEST"])
-        manifest = protocol_receipts.admit_claims(path, self.root, "interim")
+        mode = os.environ.get("MCP_CLAIMS_MODE", "interim")
+        manifest = protocol_receipts.admit_claims(path, self.root, mode)
+        selectors = protocol_receipts.claims_selectors(mode)
         protocol_receipts.require(
-            self.name in protocol_receipts.CLAIMS_SELECTORS
-            and config.invocation_params.args
-            == PYTEST_OPTIONS + protocol_receipts.CLAIMS_SELECTORS[self.name]
+            self.name in selectors
+            and config.invocation_params.args == PYTEST_OPTIONS + selectors[self.name]
             and config.inipath == verifier / "pytest.ini"
             and config.rootpath == verifier
             and not os.getenv("MCP_PROTOCOL_CHECKPOINT")
@@ -119,7 +120,7 @@ class ClaimsCaseReport:
         )
         marker = load(self.root / "driver.started")
         protocol_receipts.require(
-            marker == {"manifest_sha256": digest(path), "mode": "interim"},
+            marker == {"manifest_sha256": digest(path), "mode": mode},
             "claims_report_marker",
         )
         run_manifest, evidence_root = path, self.root
@@ -133,9 +134,25 @@ class ClaimsCaseReport:
             and os.environ.get("MCP_PROTOCOL_EVIDENCE_ROOT") == str(evidence_root),
             "claims_report_read_binding",
         )
+        if self.name in {"claims-tools", "claims-measure-storage"}:
+            _, candidate = protocol_receipts.verify_claims_installed_replay(manifest)
+            protocol_receipts.require(all(
+                os.environ.get(f"MCP_PROTOCOL_{key.upper()}") == candidate[key]
+                for key in ("wheel", "wheel_sha256", "install_root")
+            ), "claims_pytest_install_binding")
+        if self.name == "claims-tools":
+            protocol_receipts.require(all(
+                not ((self.root / name).exists() or (self.root / name).is_symlink())
+                for name in protocol_receipts.CLAIMS_MATRIX_WITNESSES
+            ), "claims_matrix_root_used")
         self.binding = protocol_receipts.claims_report_binding(path, manifest, self.name)
+        self.property, self.observation_cases, self.verify_observation = (
+            protocol_receipts.claims_observation_contract(self.name)
+        )
+        self.observations = {}
         self.nodes = manifest["nodes"][self.name]
         self.cases = {}
+        self.failures = {}
 
     def pytest_collection_finish(self, session):
         protocol_receipts.require(sorted(item.nodeid for item in session.items) == self.nodes,
@@ -150,9 +167,27 @@ class ClaimsCaseReport:
             len(phases) < 3 and report.when == ("setup", "call", "teardown")[len(phases)],
             "claims_pytest_phases",
         )
-        phases.append("xpass" if hasattr(report, "wasxfail") else report.outcome)
+        outcome = "xpass" if hasattr(report, "wasxfail") else report.outcome
+        phases.append(outcome)
+        if outcome != "passed":
+            crash = getattr(report.longrepr, "reprcrash", None)
+            line = getattr(crash, "lineno", None)
+            self.failures.setdefault(protocol_receipts.projection_digest(report.nodeid), {})[report.when] = {
+                "line": line if type(line) is int and line > 0 else None, "outcome": outcome,
+            }
+        if report.when == "call" and report.nodeid in self.observation_cases:
+            values = [value for key, value in report.user_properties if key == self.property]
+            protocol_receipts.require(len(values) <= 1, "claims_duplicate_observation")
+            value = values[0] if values else None
+            self.verify_observation(report.nodeid, value)
+            self.observations[report.nodeid] = value
 
     def pytest_sessionfinish(self, session, exitstatus):
+        if self.failures:
+            publish(self.root / f"failure-{self.name}.json", {
+                "schema": "mcp_claims_failure_index.v1", "binding": self.binding,
+                "exit_status": int(exitstatus), "failures": self.failures,
+            })
         if exitstatus != 0:
             return
         protocol_receipts.require(self.cases == dict.fromkeys(self.nodes, ["passed"] * 3),
@@ -160,6 +195,10 @@ class ClaimsCaseReport:
         publish(self.root / f"pytest-{self.name}.json", {
             "schema": "mcp_claims_pytest.v1", "binding": self.binding,
             "cases": self.cases, "exit_status": 0,
+            **({"witness_sha256": protocol_receipts.claims_matrix_witnesses(self.root)}
+               if self.name == "claims-tools" else {}),
+            **({"observations": self.observations}
+               if self.name in protocol_receipts.CLAIMS_FINAL_SELECTORS else {}),
         })
 
 

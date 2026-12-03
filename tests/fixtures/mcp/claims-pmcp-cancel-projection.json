@@ -1,0 +1,63 @@
+{
+  "receipt": "pmcp-after-tasks.json",
+  "receipt_sha256": "14f45bd3123b3183d775739d76cdabc28b5ff4bea7d865efab0ee4d45735fa0d",
+  "sessions": {
+    "gated": {
+      "race_cancel": {
+        "backend": [
+          {
+            "method": "tasks/cancel",
+            "protocol": null,
+            "rpc_code": -32602,
+            "tool": null,
+            "tool_error": null
+          }
+        ],
+        "disposition": "forwarded",
+        "ok": false,
+        "task_status": null,
+        "usable_result": false,
+        "wrapper": "gateway.tasks_cancel",
+        "wrapper_rpc_code": null
+      },
+      "terminal_cancel": {
+        "backend": [],
+        "disposition": "local",
+        "ok": true,
+        "task_status": "completed",
+        "usable_result": false,
+        "wrapper": "gateway.tasks_cancel",
+        "wrapper_rpc_code": null
+      },
+      "unknown_cancel": {
+        "backend": [],
+        "disposition": "local",
+        "ok": false,
+        "task_status": null,
+        "usable_result": false,
+        "wrapper": "gateway.tasks_cancel",
+        "wrapper_rpc_code": null
+      }
+    },
+    "open": {
+      "terminal_cancel": {
+        "backend": [],
+        "disposition": "local",
+        "ok": true,
+        "task_status": "completed",
+        "usable_result": false,
+        "wrapper": "gateway.tasks_cancel",
+        "wrapper_rpc_code": null
+      },
+      "unknown_cancel": {
+        "backend": [],
+        "disposition": "local",
+        "ok": false,
+        "task_status": null,
+        "usable_result": false,
+        "wrapper": "gateway.tasks_cancel",
+        "wrapper_rpc_code": null
+      }
+    }
+  }
+}
