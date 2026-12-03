@@ -34,16 +34,16 @@ EXPECTED_ANNOTATIONS = {
         "openWorldHint": False,
     },
     "search_code": {
-        "readOnlyHint": True,
+        "readOnlyHint": False,
         "destructiveHint": False,
-        "idempotentHint": True,
-        "openWorldHint": False,
+        "idempotentHint": False,
+        "openWorldHint": True,
     },
     "get_status": {
-        "readOnlyHint": True,
+        "readOnlyHint": False,
         "destructiveHint": False,
-        "idempotentHint": True,
-        "openWorldHint": False,
+        "idempotentHint": False,
+        "openWorldHint": True,
     },
     "list_plugins": {
         "readOnlyHint": True,
@@ -53,19 +53,19 @@ EXPECTED_ANNOTATIONS = {
     },
     "reindex": {
         "readOnlyHint": False,
-        "destructiveHint": False,
+        "destructiveHint": True,
         "idempotentHint": False,
-        "openWorldHint": False,
+        "openWorldHint": True,
     },
     "write_summaries": {
         "readOnlyHint": False,
-        "destructiveHint": False,
+        "destructiveHint": True,
         "idempotentHint": False,
         "openWorldHint": True,
     },
     "summarize_sample": {
         "readOnlyHint": False,
-        "destructiveHint": False,
+        "destructiveHint": True,
         "idempotentHint": False,
         "openWorldHint": True,
     },
@@ -180,6 +180,13 @@ def test_secondary_tool_descriptions_are_readiness_gated_without_native_fallback
         assert "structured readiness refusal" in description
         assert "native_search" not in description
         assert "safe_fallback" not in description
+
+
+def test_reindex_description_explains_cold_recovery():
+    description = _tools_by_name()["reindex"].description
+    assert "synchronous whole-repository reindex" in description
+    assert "build and publish an index" in description
+    assert "including a missing index" in description
 
 
 def test_list_plugins_description_mentions_machine_readable_support_facts():

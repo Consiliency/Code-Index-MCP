@@ -22,11 +22,17 @@ from scripts.protocol_receipts import (
     binding,
     invocation_selectors,
     load,
+    private,
     publish,
     verify_test_observation,
+    TOOLS_REQUIRED_NODES,
+    TOOLS_NODE_WITNESSES,
+    TOOLS_SELECTORS,
+    digest,
+    tools_verifier_binding,
 )
 
-if os.getenv("MCP_PROTOCOL_RUN_MANIFEST"):
+if os.getenv("MCP_PROTOCOL_RUN_MANIFEST") or os.getenv("MCP_TOOLS_RUN_MANIFEST"):
     verifier = Path(__file__).resolve().parents[1]
     if (
         Path(__file__) != verifier / "tests/mcp_protocol_case_report.py"
@@ -44,6 +50,22 @@ if os.getenv("MCP_PROTOCOL_RUN_MANIFEST"):
 
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config):
+    if (
+        os.getenv("MCP_PROTOCOL_PHASE") == "TOOLS"
+        and os.getenv("MCP_TOOLS_RUN_MANIFEST")
+        and not os.getenv("MCP_PROTOCOL_RUN_MANIFEST")
+    ):
+        if (
+            config.invocation_params.args != PYTEST_OPTIONS + TOOLS_SELECTORS
+            or config.inipath != verifier / "pytest.ini"
+            or config.rootpath != verifier
+        ):
+            raise ReceiptError("tools_pytest_invocation")
+        config.pluginmanager.register(ToolsCaseReport(), "tools-case-report")
+        terminal = config.pluginmanager.get_plugin("terminalreporter")
+        if terminal is not None:
+            config.pluginmanager.unregister(terminal)
+        return
     if os.getenv("MCP_PROTOCOL_RUN_MANIFEST"):
         name = os.getenv("MCP_PROTOCOL_PYTEST_INVOCATION")
         if name in (PYTEST_INVOCATIONS | MEASURE_SELECTORS) and config.invocation_params.args == (
@@ -56,6 +78,63 @@ def pytest_configure(config):
         terminal = config.pluginmanager.get_plugin("terminalreporter")
         if terminal is not None:
             config.pluginmanager.unregister(terminal)
+
+
+class ToolsCaseReport:
+    def __init__(self):
+        self.cases = {}
+        self.collected = []
+        self.binding = tools_verifier_binding()
+        self.root = Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"])
+        self.witnesses = {}
+        self.unexpected_failures = {}
+
+    def pytest_deselected(self, items):
+        if items:
+            raise ReceiptError("tools_pytest_deselection")
+
+    def pytest_collection_finish(self, session):
+        self.collected = sorted(item.nodeid for item in session.items)
+        if len(self.collected) != len(set(self.collected)):
+            raise ReceiptError("tools_pytest_duplicate")
+        self.cases = {node: {} for node in TOOLS_REQUIRED_NODES.intersection(self.collected)}
+
+    def pytest_runtest_logreport(self, report):
+        phases = self.cases.get(report.nodeid)
+        if phases is None:
+            if report.failed:
+                # Keep only identifiers already present in the collected inventory.
+                # Assertion details and captured output can contain fixture data.
+                node = protocol_receipts.projection_digest(report.nodeid)
+                location = getattr(getattr(report.longrepr, "reprcrash", None), "lineno", None)
+                line = location if type(location) is int and location > 0 else None
+                self.unexpected_failures.setdefault(node, {})[report.when] = line
+            return
+        if report.when in phases:
+            phases[report.when] = "duplicate"
+        else:
+            phases[report.when] = "xfail" if hasattr(report, "wasxfail") else report.outcome
+        filename = TOOLS_NODE_WITNESSES.get(report.nodeid)
+        if report.when == "call" and phases["call"] == "passed" and filename is not None:
+            self.witnesses[filename] = digest(private(self.root / filename))
+
+    def pytest_sessionfinish(self, session, exitstatus):
+        if self.unexpected_failures:
+            publish(self.root / "tools-unexpected-failures.json", {
+                "schema": "mcp_protocol_tools_failure_index.v1",
+                "binding": self.binding,
+                "failed": self.unexpected_failures,
+            })
+        manifest = Path(os.environ["MCP_TOOLS_RUN_MANIFEST"])
+        publish(self.root / "tools-pytest.json", {
+            "schema": "mcp_protocol_tools_pytest.v2",
+            "manifest_sha256": digest(manifest),
+            "binding": self.binding,
+            "exit_status": int(exitstatus),
+            "collected": self.collected,
+            "cases": self.cases,
+            "witness_sha256": self.witnesses,
+        })
 
 
 class CaseReport:

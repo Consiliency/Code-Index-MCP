@@ -2,20 +2,87 @@
 set -euo pipefail
 phase=${1:-}
 mode=${2:-}
-if [[ ( $phase != WIRE && $phase != MEASURE ) || $# -gt 2 ||
-    ( $# == 2 && ( $phase != MEASURE || $mode != --collect-measure-storage ) ) ]]; then
-    printf '%s\n' 'Expected WIRE or MEASURE [--collect-measure-storage]' >&2
+if [[ ( $phase != WIRE && $phase != TOOLS && $phase != MEASURE ) || $# -gt 2 ||
+      ( $# == 2 && ! ( ( $phase == TOOLS && $mode == --selected ) ||
+                      ( $phase == MEASURE && $mode == --collect-measure-storage ) ) ) ]]; then
+    printf '%s\n' 'Expected WIRE, TOOLS [--selected], or MEASURE [--collect-measure-storage]' >&2
     exit 2
 fi
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 umask 077
 python=${MCP_PROTOCOL_VERIFIER_PYTHON:?}
-root=${MCP_PROTOCOL_EVIDENCE_ROOT:?}
-manifest=${MCP_PROTOCOL_RUN_MANIFEST:?}
 if [[ $python != /* || ! -x $python ]]; then
     printf '%s\n' 'Expected an absolute verifier interpreter' >&2
     exit 2
 fi
+if [[ $1 == TOOLS ]]; then
+    tools_root=${MCP_TOOLS_EVIDENCE_ROOT:?}
+    tools_manifest=${MCP_TOOLS_RUN_MANIFEST:?}
+    export MCP_MAX_PLUGIN_WORKERS=2 MCP_MAX_MEMORY_MB=512
+    export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 RAYON_NUM_THREADS=2
+    export PYTEST_ADDOPTS= PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
+    unset PYTHONPATH PYTHONHOME
+    export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+    receipt=("$python" scripts/protocol_receipts.py)
+    "${receipt[@]}" preflight --phase TOOLS --manifest "$tools_manifest" --root "$tools_root"
+    if ! (set -o noclobber; : > "$tools_root/driver.started"); then
+        printf '%s\n' 'TOOLS evidence root has already been used' >&2
+        exit 1
+    fi
+    tools_scratch=$(mktemp -d "$tools_root/pytest-scratch.XXXXXXXX")
+    clean_tools_scratch() {
+        local status=$?
+        if [[ -d $tools_scratch ]]; then
+            "${receipt[@]}" clean-pytest --phase TOOLS --manifest "$tools_manifest" \
+                --root "$tools_root" --scratch "$tools_scratch" || status=1
+        fi
+        "${receipt[@]}" audit --phase TOOLS --manifest "$tools_manifest" --root "$tools_root" || status=1
+        exit "$status"
+    }
+    trap clean_tools_scratch EXIT
+    tools_pytest=("$python" -m pytest -c pytest.ini --confcutdir=tests -o addopts= -o log_cli=false
+        --no-cov --tb=no --show-capture=no -p no:xdist -p no:cacheprovider
+        -p pytest_cov.plugin -p pytest_asyncio.plugin -p pytest_timeout
+        -p tests.mcp_protocol_case_report -q)
+    if ! env -u MCP_PROTOCOL_RUN_MANIFEST MCP_PROTOCOL_PHASE=TOOLS MCP_PROTOCOL_CHECKPOINT=after-tools \
+        MCP_PROTOCOL_EVIDENCE_ROOT="$tools_root" MCP_TOOLS_RUN_MANIFEST="$tools_manifest" \
+        TMPDIR="$tools_scratch" TEMP="$tools_scratch" TMP="$tools_scratch" \
+        PYTEST_DEBUG_TEMPROOT="$tools_scratch" ARTIFACT_LOCAL_CACHE_DIR="$tools_scratch/artifacts" \
+        XDG_CACHE_HOME="$tools_scratch/cache" XDG_STATE_HOME="$tools_scratch/state" \
+        "${tools_pytest[@]}" tests/test_mcp_tool_output_matrix.py tests/test_mcp_packaged_effects.py \
+        tests/smoke/test_mcp_pmcp_consumer.py \
+        tests/test_mcp_protocol_receipts.py tests/test_mcp2_stdio_wire.py \
+        tests/docs/test_mcpmeta_tool_metadata_contract.py tests/docs/test_mcpstruct_call_tool_contract.py \
+        tests/test_stdio_tool_descriptions.py tests/test_tool_schema_handler_parity.py \
+        tests/test_mcpauth_stdio_contract.py tests/test_mcptasks_reindex.py \
+        tests/test_mcptasks_write_summaries.py tests/test_issue_145_serve_during_rebuild.py \
+        tests/docs/test_mcpeval_surface_matrix.py tests/docs/test_mcpeval_evidence_contract.py \
+        tests/docs/test_mcpeval_prompt_pack.py >/dev/null 2>&1; then
+        printf '%s\n' 'TOOLS pytest failed' >&2
+        exit 1
+    fi
+    "${receipt[@]}" clean-pytest --phase TOOLS --manifest "$tools_manifest" \
+        --root "$tools_root" --scratch "$tools_scratch"
+    if [[ ${2:-} == --selected ]]; then
+        "${receipt[@]}" project --phase TOOLS --manifest "$tools_manifest" --root "$tools_root"
+        "${receipt[@]}" verify --phase TOOLS --manifest "$tools_manifest" --root "$tools_root"
+        exit 0
+    fi
+    supplement_args=()
+    if [[ -n ${MCP_TOOLS_SUPPLEMENT_GATEWAY_EXECUTABLE:-} || -n ${MCP_TOOLS_SUPPLEMENT_GATEWAY_WHEEL:-} ]]; then
+        supplement_args=(
+            --supplement-gateway-executable "${MCP_TOOLS_SUPPLEMENT_GATEWAY_EXECUTABLE:?}"
+            --supplement-gateway-wheel "${MCP_TOOLS_SUPPLEMENT_GATEWAY_WHEEL:?}"
+        )
+    fi
+    "${receipt[@]}" project-full --phase TOOLS --manifest "$tools_manifest" --root "$tools_root" \
+        "${supplement_args[@]}"
+    "${receipt[@]}" verify-full --phase TOOLS --manifest "$tools_manifest" --root "$tools_root" \
+        "${supplement_args[@]}"
+    exit 0
+fi
+root=${MCP_PROTOCOL_EVIDENCE_ROOT:?}
+manifest=${MCP_PROTOCOL_RUN_MANIFEST:?}
 export MCP_MAX_PLUGIN_WORKERS=2 MCP_MAX_MEMORY_MB=512
 export MCP_PROTOCOL_PHASE="$phase"
 export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 RAYON_NUM_THREADS=2

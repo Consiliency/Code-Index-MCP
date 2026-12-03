@@ -72,7 +72,7 @@ def orthogonal_embedding(text: str, *, swap_queries: bool = False) -> list[float
     return basis(len(FILES))
 
 
-def loopback_provider(token: str, *, mode: str = "ok") -> ThreadingHTTPServer:
+def loopback_provider(token: str, *, mode: str = "ok", observe=None) -> ThreadingHTTPServer:
     """OpenAI-compatible embeddings and summaries on loopback; requires ``token``.
 
     Same protocol shape as ``scripts/v13_pmcp_pilot.py`` ``rehearsal_provider``,
@@ -102,6 +102,8 @@ def loopback_provider(token: str, *, mode: str = "ok") -> ThreadingHTTPServer:
 
         def do_GET(self):
             if self.authorized():
+                if observe:
+                    observe("models")
                 self.respond({"object": "list", "data": [{"id": MODEL}, {"id": "chat"}]})
 
         def do_POST(self):
@@ -112,7 +114,11 @@ def loopback_provider(token: str, *, mode: str = "ok") -> ThreadingHTTPServer:
                 inputs = value["input"]
                 if isinstance(inputs, str):
                     inputs = [inputs]
-                if mode == "refuse" and any(
+                if observe:
+                    is_query = any(query in text for text in inputs for query, _ in canary.QUERIES)
+                    observe("query_embedding" if is_query else "index_embedding")
+                current_mode = mode() if callable(mode) else mode
+                if current_mode == "refuse" and any(
                     query in text for text in inputs for query, _ in canary.QUERIES
                 ):
                     self.respond({"error": "synthetic query refusal"}, status=400)
@@ -126,7 +132,7 @@ def loopback_provider(token: str, *, mode: str = "ok") -> ThreadingHTTPServer:
                                 "object": "embedding",
                                 "index": i,
                                 "embedding": orthogonal_embedding(
-                                    text, swap_queries=mode == "swap"
+                                    text, swap_queries=current_mode == "swap"
                                 ),
                             }
                             for i, text in enumerate(inputs)
@@ -141,6 +147,8 @@ def loopback_provider(token: str, *, mode: str = "ok") -> ThreadingHTTPServer:
                 for line in prompt.splitlines()
                 if line.startswith("chunk_id: ")
             ]
+            if observe:
+                observe("batch_summary" if ids else "chunk_summary")
             content = (
                 json.dumps({"summaries": [{"chunk_id": key, "summary": SUMMARY} for key in ids]})
                 if ids

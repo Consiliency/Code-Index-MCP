@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import copy
 import asyncio
+import copy
 import json
 import os
 import platform
@@ -20,6 +20,348 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import protocol_receipts as receipts
+from tests import mcp_protocol_case_report
+
+
+@pytest.mark.parametrize("case_id,result,structured,is_error,code,outcome", [
+    ("tools.reindex.sync.file", True, True, False, None, {"payload": {}, "text_matches": True}),
+    ("tools.reindex.sync.file_failed", True, True, True, None, {"payload": {}, "text_matches": True}),
+    ("tools.reindex.sync.invalid_argument", True, False, True, None, {"text": "Input validation error"}),
+    ("tools.reindex.task.file_admission", True, False, None, None, {}),
+    ("tools.unknown_method.sync.unknown", False, False, None, -32601, {}),
+    ("tools.unknown_name.sync.handshake_required", True, True, True, None,
+     {"denial_payload": {}, "text_matches": True}),
+], ids=["success", "tool-error", "text-error", "admission", "rpc-fault", "denial"])
+def test_tools_case_envelope_rejects_contradictory_reply_fields(
+    case_id, result, structured, is_error, code, outcome,
+):
+    case = {
+        "result_present": result,
+        "structured_present": structured,
+        "is_error": is_error,
+        "rpc_error_code": code,
+        **outcome,
+    }
+    receipts.verify_tools_case_envelope(case_id, case)
+    for change in (
+        {"result_present": not result},
+        {"structured_present": not structured},
+        {"rpc_error_code": -32602},
+        {"payload": None},
+    ):
+        with pytest.raises(receipts.ReceiptError, match="^tools_case_envelope$"):
+            receipts.verify_tools_case_envelope(case_id, {**case, **change})
+    for field in ("result_present", "structured_present", "rpc_error_code"):
+        missing = {name: value for name, value in case.items() if name != field}
+        with pytest.raises(receipts.ReceiptError, match="^tools_case_envelope$"):
+            receipts.verify_tools_case_envelope(case_id, missing)
+
+
+def test_tools_reporter_retains_only_failed_node_digest_and_phase(tmp_path, monkeypatch):
+    tmp_path.chmod(0o700)
+    manifest = tmp_path / "manifest.json"
+    receipts.publish(manifest, {})
+    monkeypatch.setenv("MCP_PROTOCOL_EVIDENCE_ROOT", str(tmp_path))
+    monkeypatch.setenv("MCP_TOOLS_RUN_MANIFEST", str(manifest))
+    monkeypatch.setattr(mcp_protocol_case_report, "tools_verifier_binding", lambda: {"revision": "fixture"})
+    reporter = mcp_protocol_case_report.ToolsCaseReport()
+    node = "tests/test_mcp_protocol_receipts.py::test_fixture_failure"
+    reporter.pytest_runtest_logreport(SimpleNamespace(
+        nodeid=node, failed=True, when="call",
+        longrepr=SimpleNamespace(reprcrash=SimpleNamespace(
+            lineno=42, message="WIRE_PRIVATE_DIAGNOSTIC_SENTINEL",
+        )),
+    ))
+    reporter.pytest_sessionfinish(None, 1)
+    report = receipts.load(tmp_path / "tools-unexpected-failures.json")
+    assert report == {
+        "schema": "mcp_protocol_tools_failure_index.v1",
+        "binding": {"revision": "fixture"},
+        "failed": {receipts.projection_digest(node): {"call": 42}},
+    }
+
+
+def test_tools_supplement_accepts_an_independently_measured_gateway(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    root.chmod(0o700)
+    launcher = root / "pmcp"
+    launcher.write_text("independent launcher")
+    launcher.chmod(0o700)
+    wheel = root / "pmcp.whl"
+    wheel.write_bytes(b"gateway wheel fixture")
+    wheel.chmod(0o600)
+    expected = {
+        "gateway_wheel_sha256": receipts.digest(wheel),
+        "gateway_entrypoint_sha256": "a" * 64,
+        "gateway_dependencies_sha256": "b" * 64,
+        "wheel_sha256": "c" * 64,
+    }
+    manifest = root / "manifest.json"
+    comparison = {"candidate_wheel_sha256": expected["wheel_sha256"]}
+    receipts.publish(root / "pmcp-supplement-comparison.json", comparison)
+    after_path = root / "pmcp-supplement-after-tools.json"
+    receipts.publish(after_path, {"checkpoint": "after-tools"})
+    monkeypatch.setattr(receipts, "admit_tools_run", lambda *args: ({}, {}, expected))
+    monkeypatch.setattr(receipts, "tools_verifier_binding", lambda: {"revision": "fixture"})
+    monkeypatch.setattr(receipts, "pmcp_dependency_digest", lambda *args: expected["gateway_dependencies_sha256"])
+    observed = []
+
+    collector = "fixture"
+
+    def compare(before, after, admitted, *, collector_revision):
+        assert before.parent == after.parent == root and collector_revision == collector
+        observed.append(admitted)
+        return comparison
+
+    monkeypatch.setattr(receipts, "verify_pmcp_supplement_pair", compare)
+    assert receipts.verify_tools_run_supplement(manifest, root) == comparison
+    assert observed.pop() == expected
+    assert receipts.verify_tools_run_supplement(
+        manifest, root, gateway_executable=launcher, gateway_wheel=wheel
+    ) == comparison
+    assert observed.pop() == {**expected, "gateway_entrypoint_sha256": receipts.digest(launcher)}
+    monkeypatch.setattr(receipts, "TOOLS_ARCHIVED_SUPPLEMENT_SHA256", receipts.digest(after_path))
+    collector = receipts.TOOLS_ARCHIVED_SUPPLEMENT_COLLECTOR
+    assert receipts.verify_tools_run_supplement(manifest, root) == comparison
+    assert observed.pop() == {
+        **expected, "gateway_entrypoint_sha256": receipts.TOOLS_ARCHIVED_SUPPLEMENT_ENTRYPOINT_SHA256,
+    }
+    after_path.write_text('{"checkpoint":"after-tools"}\n')
+    assert receipts.digest(after_path) != receipts.TOOLS_ARCHIVED_SUPPLEMENT_SHA256
+    collector = "fixture"
+    assert receipts.verify_tools_run_supplement(manifest, root) == comparison
+    assert observed.pop() == expected
+    with pytest.raises(receipts.ReceiptError, match="^tools_supplement_gateway_inputs$"):
+        receipts.verify_tools_run_supplement(manifest, root, gateway_executable=launcher)
+    monkeypatch.setattr(receipts, "pmcp_dependency_digest", lambda *args: "d" * 64)
+    with pytest.raises(receipts.ReceiptError, match="^tools_supplement_gateway_dependencies$"):
+        receipts.verify_tools_run_supplement(manifest, root, gateway_executable=launcher, gateway_wheel=wheel)
+    wheel.write_bytes(b"different gateway wheel")
+    with pytest.raises(receipts.ReceiptError, match="^tools_supplement_gateway_wheel$"):
+        receipts.verify_tools_run_supplement(manifest, root, gateway_executable=launcher, gateway_wheel=wheel)
+    assert not observed
+
+
+def test_tools_full_projection_requires_the_same_admitted_candidate(tmp_path, monkeypatch):
+    tmp_path.chmod(0o700)
+    selected = {"scope": "selected_suite", "wheel_sha256": "a" * 64, "source_revision": "b" * 40}
+    comparison = {
+        "candidate_wheel_sha256": selected["wheel_sha256"],
+        "candidate_source_revision": selected["source_revision"],
+        "candidate_sha256": "c" * 64,
+        "baseline_sha256": "d" * 64,
+    }
+    comparison_path = tmp_path / "pmcp-supplement-comparison.json"
+    receipts.publish(comparison_path, comparison)
+    monkeypatch.setattr(receipts, "verify_tools_run", lambda *args: selected)
+    monkeypatch.setattr(receipts, "verify_tools_run_supplement", lambda *args, **kwargs: comparison)
+    manifest = tmp_path / "manifest.json"
+    assert receipts.verify_tools_full(manifest, tmp_path) == {
+        **selected,
+        "scope": "full_suite",
+        "pmcp_retrospective_baseline_sha256": comparison["baseline_sha256"],
+        "pmcp_supplement_candidate_sha256": comparison["candidate_sha256"],
+        "pmcp_supplement_comparison_sha256": receipts.digest(comparison_path),
+    }
+    comparison["candidate_wheel_sha256"] = "e" * 64
+    with pytest.raises(receipts.ReceiptError, match="^tools_full_candidate_identity$"):
+        receipts.verify_tools_full(manifest, tmp_path)
+
+
+def test_tools_catalog_rejects_blanket_schema_at_the_observation_predicate():
+    from mcp_server.cli.stdio_runner import _build_tool_list
+
+    name = "search_code"
+    tool = next(item for item in _build_tool_list() if item.name == name)
+    observation = {"results": [{"file": "fixture.py"}]}
+    malformed = ({}, {"results": "not a result list"})
+    receipts.verify_tools_output_schema(tool.output_schema, observation, malformed=malformed)
+    with pytest.raises(receipts.ReceiptError, match="^tools_blanket_schema$"):
+        receipts.verify_tools_output_schema({"type": "object"}, observation, malformed=malformed)
+
+
+def test_pmcp_checker_rejects_relabeling_and_missing_observations(tmp_path):
+    root = tmp_path / "receipts"
+    root.mkdir(mode=0o700)
+    identity = {
+        "source_revision": "a" * 40,
+        "lock_sha256": "b" * 64,
+        "wheel_sha256": "c" * 64,
+        "gateway_wheel_sha256": "d" * 64,
+        "gateway_entrypoint_sha256": "e" * 64,
+        "config_sha256": receipts.pmcp_configuration_digest(),
+    }
+    success = {"rpc_code": None, "tool_error": False, "protocol": None}
+    empty = {"rpc_code": None, "tool_error": None, "protocol": None}
+    wrappers = {
+        "catalog": "catalog_search", "describe": "describe", "ordinary": "invoke",
+        "unknown_tool": "invoke", "invalid_args": "invoke", "forbidden_task": "invoke",
+        "invalid_cursor": "tasks_list", "unknown_get": "tasks_get", "unknown_result": "tasks_result",
+        "unknown_cancel": "tasks_cancel", "later": "invoke",
+    }
+
+    def session(gated):
+        cases = {
+            key: {"wrapper": f"gateway.{wrapper}", "ok": False, "envelope": success, "backend": []}
+            for key, wrapper in wrappers.items()
+        }
+        if gated:
+            for label, wrapper in (
+                ("locked", "tasks_list"), ("still_locked", "tasks_list"),
+                ("wrong_secret", "invoke"), ("authorized", "invoke"),
+            ):
+                cases[label] = {
+                    "wrapper": f"gateway.{wrapper}", "ok": True, "envelope": success, "backend": [],
+                }
+        for label in ("ordinary", "later"):
+            cases[label].update(ok=True, backend=[
+                {"method": "tools/call", "tool": "list_plugins", **success}
+            ])
+        for label, method, code in (
+            ("invalid_cursor", "tasks/list", 0),
+            ("unknown_get", "tasks/get", -32602),
+            ("unknown_result", "tasks/result", -32602),
+        ):
+            cases[label]["backend"] = [{"method": method, "tool": None, **empty, "rpc_code": code}]
+        if gated:
+            for label in ("locked", "still_locked"):
+                cases[label]["backend"] = [{"method": "tasks/list", "tool": None, **empty}]
+            for label in ("wrong_secret", "authorized"):
+                cases[label]["backend"] = [{
+                    "method": "tools/call", "tool": "handshake", **success,
+                    "tool_error": label == "wrong_secret",
+                }]
+        return {
+            "gateway_protocol": "2025-11-25",
+            "backend_protocol": "2025-11-25",
+            "direct_unknown_tool": {**empty, "tool_error": True},
+            "direct_unknown_method": {**empty, "rpc_code": -32601},
+            "cases": cases,
+        }
+
+    good = {
+        "schema": "mcp_protocol_pmcp.v1",
+        "checkpoint": "before",
+        "gateway_version": "3.0.3",
+        "nonce": "f" * 32,
+        "owner": 1000,
+        "elapsed_ns": 1,
+        "sessions": {"open": session(False), "gated": session(True)},
+        **identity,
+    }
+
+    def run(payload, name):
+        path = root / f"{name}.json"
+        receipts.publish(path, {**payload, "projection_sha256": receipts.projection_digest(payload)})
+        return receipts.verify_pmcp_checkpoint(path, identity, "before")
+
+    assert run(good, "untouched")["checkpoint"] == "before"
+    changed = copy.deepcopy(good)
+    changed["sessions"]["open"]["cases"]["unknown_tool"]["backend"] = copy.deepcopy(
+        changed["sessions"]["open"]["cases"]["ordinary"]["backend"]
+    )
+    with pytest.raises(receipts.ReceiptError, match="^pmcp_backend_outcome$"):
+        run(changed, "forged-forwarding")
+    for label in ("authorized", "unknown_get", "unknown_result"):
+        changed = copy.deepcopy(good)
+        changed["sessions"]["gated"]["cases"][label]["backend"] = []
+        with pytest.raises(receipts.ReceiptError, match="^pmcp_backend_outcome$"):
+            run(changed, f"missing-{label}-response")
+    changed = copy.deepcopy(good)
+    changed["sessions"]["gated"]["cases"]["invalid_args"]["ok"] = True
+    with pytest.raises(receipts.ReceiptError, match="^pmcp_wrapper_outcome$"):
+        run(changed, "invalid-arguments-drift")
+    changed = copy.deepcopy(good)
+    del changed["sessions"]["gated"]["cases"]["locked"]
+    with pytest.raises(receipts.ReceiptError, match="^pmcp_cases$"):
+        run(changed, "missing-case")
+    for key in ("source_revision", "wheel_sha256", "gateway_wheel_sha256", "config_sha256"):
+        changed = {**good, key: "0" * len(identity[key])}
+        with pytest.raises(receipts.ReceiptError, match="^pmcp_identity$"):
+            run(changed, key)
+    changed = copy.deepcopy(good)
+    changed["sessions"]["open"]["cases"]["ordinary"]["backend"][0]["private_key"] = "sentinel"
+    with pytest.raises(receipts.ReceiptError, match="^pmcp_frame$"):
+        run(changed, "contaminated")
+
+
+def test_tools_witness_inventory_distinguishes_packaged_and_injected_observations():
+    catalog = receipts.outcome_contract("TOOLS", "tools_list", "sync", "catalog")
+    assert receipts.outcome_id("TOOLS", "tools_list", "sync", "catalog") == (
+        "tools.tools_list.sync.catalog"
+    )
+    assert catalog["required_kinds"] == ("packaged_stdio",)
+    assert catalog["envelope"] == "rpc_result"
+
+    operation = "write_summaries"
+    outcome = "overwrite"
+    contract = receipts.outcome_contract("TOOLS", operation, "sync", outcome)
+    context = receipts.OutcomeContext(
+        "candidate", "overwrite", 1, "request-1", "after-tools", "2025-11-25", "indexed"
+    )
+    components = ("LazyChunkWriter",)
+    writer = receipts.OutcomeWitness(
+        "injected_handler", context, "TOOLS", operation, "sync", outcome, components
+    )
+    storage = receipts.OutcomeWitness(
+        "independent_storage", context, "TOOLS", operation, "sync", outcome
+    )
+    bindings = {"injected_handler": "writer", "independent_storage": "storage"}
+
+    def verify(witness):
+        receipts.verify_outcome_links(
+            "TOOLS",
+            operation,
+            "sync",
+            outcome,
+            contract["criterion"],
+            contract["envelope"],
+            bindings,
+            {"writer": witness, "storage": storage},
+            context,
+            injected_components=components,
+        )
+
+    verify(writer)
+    with pytest.raises(receipts.ReceiptError, match="^outcome_witness_link$"):
+        verify(replace(writer, kind="packaged_stdio"))
+
+
+def test_tools_pmcp_correlation_requires_independent_ingress_and_egress():
+    task = {**dict.fromkeys(receipts.PMCP_TASK_FLAGS, False), "task_status": None}
+    envelope = {"rpc_code": None, "tool_error": False, "protocol": None}
+    sent = {
+        "event": "ingress", "request": 3, "method": "tools/call", "tool": "list_plugins",
+        "task_mode": False, "task_origin": None, "barrier": False,
+    }
+    received = {"event": "egress", "request": 3, **envelope, **task}
+    session = {
+        "installed_startup_verified": True,
+        "cases": {
+            "ordinary": {"backend": [{"method": "tools/call", "tool": "list_plugins", **envelope}]},
+            "invalid_args": {"backend": []},
+        },
+        "correlation": {
+            "ordinary": {
+                "gateway_request": 3, "disposition": "forwarded", "gateway": task,
+                "usable_result": True, "events": [sent, received],
+            },
+            "invalid_args": {
+                "gateway_request": 4, "disposition": "local", "gateway": task,
+                "usable_result": False, "events": [],
+            },
+        },
+    }
+    receipts.verify_pmcp_correlation(session)
+    for event in (sent, received):
+        changed = copy.deepcopy(session)
+        changed["correlation"]["ordinary"]["events"] = [event]
+        with pytest.raises(receipts.ReceiptError, match="^pmcp_ingress_egress$"):
+            receipts.verify_pmcp_correlation(changed)
+    changed = copy.deepcopy(session)
+    changed["correlation"]["invalid_args"]["events"] = [sent]
+    with pytest.raises(receipts.ReceiptError, match="^pmcp_ingress_egress$"):
+        receipts.verify_pmcp_correlation(changed)
 
 
 @pytest.mark.parametrize(
@@ -870,7 +1212,23 @@ def test_wire_receipt_controls(tmp_path, monkeypatch):
     root.chmod(0o700)
     _check_checkout_boundary(root, monkeypatch)
     if sys.platform == "linux":
-        _check_process_tree(root, monkeypatch)
+        # The WIRE process supervisor must own every child it can reap.
+        # TOOLS runs this control after other fixtures that can retain workers.
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys; from pathlib import Path; from pytest import MonkeyPatch; "
+                "from tests.test_mcp_protocol_receipts import _check_process_tree; "
+                "patch = MonkeyPatch(); _check_process_tree(Path(sys.argv[1]), patch); patch.undo()",
+                str(root),
+            ],
+            cwd=Path(receipts.__file__).resolve().parents[1],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+            timeout=20,
+        )
     _check_applicability()
     _check_tools_checkpoints()
     _check_tasks_capacity()

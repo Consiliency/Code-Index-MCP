@@ -18,7 +18,7 @@ from mcp_server.storage.repository_registry import RepositoryRegistry
 from mcp_server.storage.store_registry import StoreRegistry
 
 if TYPE_CHECKING:
-    from mcp_server.storage.git_index_manager import GitAwareIndexManager
+    from mcp_server.storage.git_index_manager import GitAwareIndexManager, IndexSyncResult
 
 logger = logging.getLogger(__name__)
 _MutationResult = TypeVar("_MutationResult")
@@ -27,9 +27,22 @@ _MutationResult = TypeVar("_MutationResult")
 class RepositoryMutationCancelled(RuntimeError):
     """A cancelled staged mutation that was not published."""
 
-    def __init__(self, outcome: dict):
+    def __init__(self, outcome: dict, *, sync: IndexSyncResult):
         super().__init__("Staged mutation cancelled without publication")
-        self.outcome = {**outcome, "mutation_performed": False}
+        self.outcome = outcome
+        self.sync = sync
+
+
+class RepositoryMutationNeedsRebuild(RuntimeError):
+    """A failed scoped mutation recorded persistent failure on the active generation."""
+
+
+class RepositoryMutationOwnerChanged(RuntimeError):
+    """A scoped mutation retained artifacts after losing its registry owner."""
+
+    def __init__(self, sync: IndexSyncResult):
+        super().__init__("The repository registration or generation changed during reindex.")
+        self.sync = sync
 
 
 def run_repository_mutation(resolver, ctx, operation: Callable):
@@ -242,7 +255,11 @@ class RepoResolver:
             )
             if sync.action != "full_index":
                 if outcome and isinstance(outcome[0], dict) and outcome[0].get("cancelled"):
-                    raise RepositoryMutationCancelled(outcome[0])
+                    raise RepositoryMutationCancelled(outcome[0], sync=sync)
+                if sync.failure_recorded:
+                    raise RepositoryMutationNeedsRebuild("Scoped index update requires a full rebuild")
+                if sync.failed_database_retained or sync.failed_history_recorded:
+                    raise RepositoryMutationOwnerChanged(sync)
                 raise RuntimeError("Staged mutation did not publish; rebuild required")
             if isinstance(outcome[0], dict):
                 outcome[0]["mutation_performed"] = True

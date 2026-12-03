@@ -169,8 +169,8 @@ def test_zero_argument_tools_remain_zero_argument_after_metadata_refactor():
     ("tool_name", "expected_read_only"),
     [
         ("symbol_lookup", True),
-        ("search_code", True),
-        ("get_status", True),
+        ("search_code", False),
+        ("get_status", False),
         ("list_plugins", True),
         ("reindex", False),
         ("write_summaries", False),

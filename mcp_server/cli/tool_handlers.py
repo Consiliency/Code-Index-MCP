@@ -22,6 +22,8 @@ from mcp_server.cli.bootstrap import _allowed_roots, _path_within_allowed, valid
 from mcp_server.cli.task_reindex import (
     _file_mutation_count,
     _record_reindexed_files,
+    reindex_failure_effect,
+    staged_reindex_failure_effect,
     run_reindex_task,
 )
 from mcp_server.cli.task_write_summaries import (
@@ -32,7 +34,12 @@ from mcp_server.cli.task_write_summaries import (
 )
 from mcp_server.client import ClientValidationError, build_search_options, execute_search_service
 from mcp_server.core.repo_context import RepoContext
-from mcp_server.core.repo_resolver import RepoResolver, run_repository_mutation
+from mcp_server.core.repo_resolver import (
+    RepoResolver,
+    RepositoryMutationNeedsRebuild,
+    RepositoryMutationOwnerChanged,
+    run_repository_mutation,
+)
 from mcp_server.dispatcher.dispatcher_enhanced import SemanticSearchFailure
 from mcp_server.dispatcher.protocol import DispatcherProtocol
 from mcp_server.health.repository_readiness import (
@@ -48,7 +55,7 @@ from mcp_server.health.repository_readiness import (
 from mcp_server.indexing.source_metadata import normalize_friction_category
 
 if TYPE_CHECKING:
-    from mcp_server.storage.git_index_manager import GitAwareIndexManager
+    from mcp_server.storage.git_index_manager import GitAwareIndexManager, IndexSyncResult
 
 logger = logging.getLogger(__name__)
 
@@ -637,10 +644,16 @@ async def handle_search_code(
     except ClientValidationError as exc:
         payload = {"error": exc.error, "details": exc.details}
         if exc.allowed_categories:
+            payload["details"] = "Use only the listed friction categories."
             payload["allowed_categories"] = exc.allowed_categories
         return _json_text_response(payload)
-    except ValueError as exc:
-        return _json_text_response({"error": "Invalid search source filters", "details": str(exc)})
+    except ValueError:
+        return _json_text_response(
+            {
+                "error": "Invalid search source filters",
+                "details": "Check the source type and filter arguments.",
+            }
+        )
 
     try:
         result = await asyncio.wait_for(
@@ -663,7 +676,6 @@ async def handle_search_code(
                     {
                         "error": "Search timeout",
                         "details": "Search operation exceeded 10 second timeout",
-                        "query": query,
                         "suggestion": "Try a simpler query or check index status with get_status",
                     }
                 ),
@@ -677,8 +689,7 @@ async def handle_search_code(
                 text=_ensure_response(
                     {
                         "error": "Search failed",
-                        "details": str(e),
-                        "query": query,
+                        "details": "The search service could not complete the request.",
                     }
                 ),
             )
@@ -1117,14 +1128,14 @@ def _grammar_status(repositories_degraded: Optional[list] = None) -> dict:
         from mcp_server.utils import grammar_cache
 
         return grammar_cache.grammar_status(repositories_degraded=repositories_degraded)
-    except Exception as exc:  # noqa: BLE001 - status must not fail
+    except Exception:  # noqa: BLE001 - status must not fail
         return {
             "state": "grammar_unavailable",
             "ready": False,
             "missing_grammars": [],
             "languages": [],
             "repositories_degraded": sorted(repositories_degraded or []),
-            "error": f"{type(exc).__name__}: {exc}",
+            "error": "Tree-sitter grammar availability check failed.",
             "remediation": "Run `mcp-index grammars check` for details.",
         }
 
@@ -1188,6 +1199,29 @@ async def handle_list_plugins(
             response_data["loaded_plugins"].append(loaded)
 
     return [types.TextContent(type="text", text=_ensure_response(response_data))]
+
+
+def _scoped_rebuild_required() -> list[types.TextContent]:
+    return _json_text_response(
+        {
+            "error": "Reindex failed",
+            "code": "reindex_failed",
+            "details": "The scoped update failed and the index requires a full rebuild.",
+            **reindex_failure_effect(),
+        }
+    )
+
+
+def _staged_rebuild_failure(sync_result: IndexSyncResult) -> list[types.TextContent]:
+    return _json_text_response(
+        {
+            "error": "Reindex failed",
+            "code": sync_result.code or "reindex_failed",
+            "details": "The staged repository rebuild did not publish an index.",
+            "readiness": sync_result.readiness,
+            **staged_reindex_failure_effect(sync_result),
+        }
+    )
 
 
 async def handle_reindex(
@@ -1302,15 +1336,7 @@ async def handle_reindex(
             abandon_on_cancel=False,
         )
         if sync_result.action != "full_index":
-            return _json_text_response(
-                {
-                    "error": "Reindex failed",
-                    "code": sync_result.code or "reindex_failed",
-                    "details": sync_result.error,
-                    "readiness": sync_result.readiness,
-                    "mutation_performed": False,
-                }
-            )
+            return _staged_rebuild_failure(sync_result)
         return _json_text_response(
             {
                 "path": str(recovery_target),
@@ -1390,15 +1416,7 @@ async def handle_reindex(
             git_index_manager.rebuild_repository_index, ctx.repo_id, abandon_on_cancel=False
         )
         if sync_result.action != "full_index":
-            return _json_text_response(
-                {
-                    "error": "Reindex failed",
-                    "code": sync_result.code or "reindex_failed",
-                    "details": sync_result.error,
-                    "readiness": sync_result.readiness,
-                    "mutation_performed": False,
-                }
-            )
+            return _staged_rebuild_failure(sync_result)
         return _json_text_response(
             {
                 "path": str(target_path),
@@ -1465,14 +1483,18 @@ async def handle_reindex(
                     ),
                 }
             )
-        except Exception as e:
+        except RepositoryMutationNeedsRebuild:
+            return _scoped_rebuild_required()
+        except RepositoryMutationOwnerChanged as exc:
+            return _staged_rebuild_failure(exc.sync)
+        except Exception:
             return _json_text_response(
                 {
                     "error": "Reindex failed",
                     "code": "reindex_failed",
                     "path": str(target_path),
                     "message": f"Error reindexing {path}",
-                    "details": str(e),
+                    "details": "The index could not be updated for this file.",
                     "mutation_performed": False,
                 }
             )
@@ -1507,9 +1529,14 @@ async def handle_reindex(
             stats["lexical_rows"] = store.rebuild_fts_code() if store else 0
             return stats
 
-        stats = await anyio.to_thread.run_sync(
-            run_repository_mutation, repo_resolver, ctx, index_directory, abandon_on_cancel=False
-        )
+        try:
+            stats = await anyio.to_thread.run_sync(
+                run_repository_mutation, repo_resolver, ctx, index_directory, abandon_on_cancel=False
+            )
+        except RepositoryMutationNeedsRebuild:
+            return _scoped_rebuild_required()
+        except RepositoryMutationOwnerChanged as exc:
+            return _staged_rebuild_failure(exc.sync)
         durable_files = stats["durable_files"]
         lexical_rows = stats["lexical_rows"]
 
@@ -1533,7 +1560,7 @@ async def handle_reindex(
             "summary_chunks_attempted": stats.get("summary_chunks_attempted"),
             "summary_missing_chunks": stats.get("summary_missing_chunks"),
             "total_embedding_units": stats.get("total_embedding_units"),
-            "semantic_error": stats.get("semantic_error"),
+            "semantic_error": "Semantic indexing failed." if stats.get("semantic_error") else None,
             "semantic_blocker": stats.get("semantic_blocker"),
             "semantic_paths_queued": stats.get("semantic_paths_queued"),
             "semantic_indexer_present": stats.get("semantic_indexer_present"),
@@ -1881,8 +1908,8 @@ async def handle_summarize_sample(
         try:
             with open(file_path, encoding="utf-8", errors="replace") as _fh:
                 file_content = _fh.read()
-        except Exception as _e:
-            file_results.append({"file_path": file_path, "error": str(_e)})
+        except OSError:
+            file_results.append({"file_path": file_path, "error": "Could not read file"})
             continue
 
         with _sqlite3.connect(db_path) as _conn:
@@ -1939,8 +1966,8 @@ async def handle_summarize_sample(
                 symbol_map=symbol_map,
                 persist=persist_flag,
             )
-        except Exception as _e:
-            file_results.append({"file_path": file_path, "error": str(_e)})
+        except Exception:
+            file_results.append({"file_path": file_path, "error": "Could not summarize file"})
             continue
 
         summaries = summary_result.summaries

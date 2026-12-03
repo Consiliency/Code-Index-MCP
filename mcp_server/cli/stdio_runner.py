@@ -29,6 +29,13 @@ from mcp_server import __version__
 from mcp_server.cli import tool_handlers
 from mcp_server.cli.bootstrap import initialize_stateless_services, timeout, validate_index
 from mcp_server.cli.handshake import HandshakeGate
+from mcp_server.cli.task_reindex import (
+    REINDEX_CANCELLED_NEEDS_REBUILD,
+    REINDEX_CANCELLED_PUBLISHED,
+    REINDEX_CANCELLED_UNPUBLISHED,
+    REINDEX_OWNER_CHANGED_HINT,
+    REINDEX_RECOVERY_HINT,
+)
 from mcp_server.cli.task_runtime import (
     TaskCreated,
     TaskRequest,
@@ -37,14 +44,14 @@ from mcp_server.cli.task_runtime import (
 )
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
 from mcp_server.dispatcher.simple_dispatcher import SimpleDispatcher
-from mcp_server.health.repository_readiness import ReadinessClassifier
+from mcp_server.health.repository_readiness import ReadinessClassifier, RepositoryReadinessState
 from mcp_server.metrics.prometheus_exporter import (
     PrometheusExporter,
     get_prometheus_exporter,
     record_tool_call,
 )
 from mcp_server.plugin_system import PluginManager
-from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
+from mcp_server.storage.mcp_task_registry import MCPTaskRegistry, TaskCapacityError
 from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.utils.index_discovery import IndexDiscovery
 from mcp_server.watcher import FileWatcher
@@ -55,6 +62,16 @@ logger = logging.getLogger(__name__)
 
 # Server-level constants
 _SERVER_NAME = "code-index-mcp-fast-search"
+_PUBLIC_TOOL_NAMES = (
+    "symbol_lookup",
+    "search_code",
+    "get_status",
+    "list_plugins",
+    "reindex",
+    "write_summaries",
+    "summarize_sample",
+    "handshake",
+)
 _SHUTDOWN_GRACE_SECONDS = 3.0
 _SERVER_INSTRUCTIONS = (
     "This server provides a pre-built code index (BM25 + semantic vector search). "
@@ -134,7 +151,7 @@ _HANDSHAKE_REQUIRED_SCHEMA: dict[str, Any] = {
         "code": {"const": "handshake_required"},
     },
     "required": ["error", "code"],
-    "additionalProperties": True,
+    "additionalProperties": False,
 }
 _MISSING_PARAMETER_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -143,7 +160,7 @@ _MISSING_PARAMETER_SCHEMA: dict[str, Any] = {
         "details": {"type": "string"},
     },
     "required": ["error", "details"],
-    "additionalProperties": True,
+    "additionalProperties": False,
 }
 _INDEX_UNAVAILABLE_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -179,14 +196,14 @@ _SECONDARY_READINESS_REFUSAL_SCHEMA: dict[str, Any] = {
 _SEMANTIC_REFUSAL_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "results": {"type": "array"},
+        "results": {"const": []},
         "code": {"enum": ["semantic_not_ready", "semantic_search_failed"]},
         "query": {"type": "string"},
         "semantic_requested": {"const": True},
         "semantic_source": {"const": "semantic"},
         "semantic_profile_id": {"type": ["string", "null"]},
         "semantic_collection_name": {"type": ["string", "null"]},
-        "semantic_fallback_status": {"type": "string"},
+        "semantic_fallback_status": {"enum": ["refused_not_ready", "failed_runtime"]},
         "semantic_readiness": {"type": ["object", "null"]},
         "message": {"type": "string"},
         "remediation": {"type": ["string", "array", "object", "null"]},
@@ -198,10 +215,23 @@ _SEMANTIC_REFUSAL_SCHEMA: dict[str, Any] = {
         "query",
         "semantic_requested",
         "semantic_source",
+        "semantic_profile_id",
+        "semantic_collection_name",
         "semantic_fallback_status",
+        "semantic_readiness",
         "message",
     ],
-    "additionalProperties": True,
+    "additionalProperties": False,
+    "if": {"properties": {"code": {"const": "semantic_not_ready"}}},
+    "then": {
+        "properties": {"semantic_fallback_status": {"const": "refused_not_ready"}},
+        "required": ["remediation"],
+        "not": {"required": ["details"]},
+    },
+    "else": {
+        "properties": {"semantic_fallback_status": {"const": "failed_runtime"}},
+        "not": {"required": ["remediation"]},
+    },
 }
 _CONFLICTING_SCOPE_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -296,6 +326,104 @@ def _object_schema(
     }
 
 
+_REINDEX_FAILURE_EFFECT = {
+    "cause": {"const": "partial_index_failure"},
+    "hint": {"const": REINDEX_RECOVERY_HINT},
+    "mutation_performed": {"const": True},
+    "generation_published": {"const": False},
+}
+_REINDEX_OWNER_CHANGED_EFFECT = {
+    "cause": {"const": "repository_owner_changed"},
+    "hint": {"const": REINDEX_OWNER_CHANGED_HINT},
+    "mutation_performed": {"const": True},
+    "generation_published": {"const": False},
+    "registry_failure_recorded": {"const": False},
+    "failed_database_retained": {"type": "boolean"},
+    "failed_history_recorded": {"type": "boolean"},
+}
+_REINDEX_RETAINED_GENERATION = [
+    {"properties": {"failed_database_retained": {"const": True}}},
+    {"properties": {"failed_history_recorded": {"const": True}}},
+]
+_REINDEX_OWNER_OBSERVATIONS = {
+    key: value for key, value in _REINDEX_OWNER_CHANGED_EFFECT.items()
+    if key not in _REINDEX_FAILURE_EFFECT
+}
+_REINDEX_HANDSHAKE_DENIAL_SCHEMA = _object_schema(
+    {
+        **_HANDSHAKE_REQUIRED_SCHEMA["properties"],
+        "mutation_performed": {"const": False},
+        "indexed_files": {"type": "integer", "const": 0},
+        "durable_files": {"type": "integer", "const": 0},
+    },
+    required=_HANDSHAKE_REQUIRED_SCHEMA["required"],
+)
+_REINDEX_CONFLICT_SCHEMA = _object_schema(
+    {field: _CONFLICTING_SCOPE_SCHEMA["properties"][field]
+     for field in ("error", "code", "path", "repository", "hint")},
+    required=("error", "code", "path", "repository", "hint"),
+)
+_REINDEX_RESOLUTION_TRANSITION_SCHEMA = _object_schema(
+    {
+        **{field: _INDEX_UNAVAILABLE_SCHEMA["properties"][field]
+           for field in ("error", "code", "safe_fallback", "message", "remediation")},
+        "readiness": {"const": {"ready": False}},
+        "tool": {"const": "reindex"},
+        "mutation_performed": {"const": False},
+    },
+    required=(*_INDEX_UNAVAILABLE_SCHEMA["required"], "remediation", "mutation_performed"),
+)
+_REINDEX_READINESS_REFUSAL_SCHEMA = _object_schema(
+    {
+        **{field: _SECONDARY_READINESS_REFUSAL_SCHEMA["properties"][field]
+           for field in ("readiness", "message", "remediation")},
+        "code": {"enum": [
+            state.value for state in RepositoryReadinessState
+            if state != RepositoryReadinessState.READY
+        ]},
+        "results": {"const": []},
+        "tool": {"const": "reindex"},
+        "mutation_performed": {"const": False},
+    },
+    required=(*_SECONDARY_READINESS_REFUSAL_SCHEMA["required"], "mutation_performed", "remediation"),
+)
+
+
+def _sample_file_schema() -> dict[str, Any]:
+    summary = _object_schema(
+        {
+            "symbol": {"type": "string"},
+            "lines": {"type": "string"},
+            "summary": {"type": "string"},
+        },
+        required=("symbol", "lines", "summary"),
+    )
+    completed = {
+        "file_path": {"type": "string"},
+        "chunk_count": {"type": "integer"},
+        "chunks_attempted": {"type": "integer"},
+        "summaries_written": {"type": "integer"},
+        "authoritative_chunks": {"type": "integer"},
+        "missing_chunk_ids": {"type": "array", "items": {"type": "string"}},
+        "remaining_chunks": {"type": "integer"},
+        "scope_drained": {"type": "boolean"},
+        "blocked_call_reason": {"type": ["string", "null"]},
+        "summaries": {"type": "array", "items": summary},
+    }
+    return {
+        "oneOf": [
+            _object_schema(completed, required=tuple(completed)),
+            _object_schema(
+                {
+                    "file_path": {"type": "string"},
+                    "error": {"enum": ["Could not read file", "Could not summarize file"]},
+                },
+                required=("file_path", "error"),
+            ),
+        ]
+    }
+
+
 def _tool(
     *,
     name: str,
@@ -305,6 +433,36 @@ def _tool(
     annotations: types.ToolAnnotations,
     output_schema: dict[str, Any],
 ) -> types.Tool:
+    if name != "handshake":
+        output_schema = {
+            "oneOf": [
+                *output_schema["oneOf"],
+                _object_schema(
+                    {
+                        "error": {"const": "MCP server initialization failed"},
+                        "details": {"type": "string"},
+                        "suggestion": {"type": "string"},
+                    },
+                    required=("error", "details", "suggestion"),
+                ),
+                _object_schema(
+                    {
+                        "error": {"const": f"Tool execution failed: {name}"},
+                        "details": {"type": "string"},
+                        "tool": {"const": name},
+                    },
+                    required=("error", "details", "tool"),
+                ),
+                _object_schema(
+                    {
+                        "error": {"const": "No response generated"},
+                        "tool": {"const": name},
+                        "elapsed": {"type": "number"},
+                    },
+                    required=("error", "tool", "elapsed"),
+                ),
+            ]
+        }
     return types.Tool(
         name=name,
         title=title,
@@ -335,7 +493,7 @@ def _structured_payload_from_legacy_text(payload: Any) -> dict[str, Any]:
 def _payload_is_error(payload: Any) -> bool:
     if not isinstance(payload, dict):
         return False
-    if "error" in payload:
+    if payload.get("error") is not None:
         return True
     code = payload.get("code")
     if code in {
@@ -431,7 +589,16 @@ def _build_tool_list() -> list[types.Tool]:
         _tool(
             name="search_code",
             title="Search Code",
-            description="Search indexed code by pattern, keyword, or natural language (semantic=true) when repository readiness is ready. If the tool returns index_unavailable with safe_fallback=native_search, use native search and follow the readiness remediation, such as reindex. Ready misses return results=[] with readiness metadata. Accepts optional repository param (registered repo name or filesystem path); filesystem paths must be inside MCP_ALLOWED_ROOTS or the tool returns path_outside_allowed_roots.",
+            description=(
+                "Search indexed code by pattern, keyword, or natural language (semantic=true) "
+                "when repository readiness is ready. If the tool returns index_unavailable "
+                "with safe_fallback=native_search, use native search and follow the readiness "
+                "remediation, such as reindex. Ready misses return results=[] with readiness "
+                "metadata. The optional repository selector accepts a registered name or a path "
+                "inside MCP_ALLOWED_ROOTS. Semantic search can send the query to a configured "
+                "embedding provider. With an active summary writer and store, search hits can "
+                "queue up to five chunks for summarization and persistence."
+            ),
             input_schema=_object_schema(
                 {
                     "query": {"type": "string", "description": "The search query"},
@@ -483,12 +650,17 @@ def _build_tool_list() -> list[types.Tool]:
                 required=("query",),
             ),
             annotations=_tool_annotations(
-                read_only=True,
+                read_only=False,
                 destructive=False,
-                idempotent=True,
-                open_world=False,
+                idempotent=False,
+                open_world=True,
             ),
             output_schema={
+                "if": {
+                    "required": ["code"],
+                    "properties": {"code": {"enum": ["semantic_not_ready", "semantic_search_failed"]}},
+                },
+                "then": _SEMANTIC_REFUSAL_SCHEMA,
                 "oneOf": [
                     _MISSING_PARAMETER_SCHEMA,
                     _HANDSHAKE_REQUIRED_SCHEMA,
@@ -501,18 +673,20 @@ def _build_tool_list() -> list[types.Tool]:
                                 "enum": [
                                     "Search timeout",
                                     "Search failed",
+                                    "Invalid query",
                                     "Invalid friction categories",
                                     "Invalid search source filters",
                                     "Invalid source type",
                                 ]
                             },
                             "details": {"type": "string"},
-                            "query": {"type": "string"},
-                            "allowed_categories": {"type": "array"},
+                            "allowed_categories": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                            },
                             "suggestion": {"type": "string"},
                         },
                         required=("error", "details"),
-                        additional_properties=True,
                     ),
                     _object_schema(
                         {
@@ -537,15 +711,23 @@ def _build_tool_list() -> list[types.Tool]:
                                 ),
                             },
                             "query": {"type": "string"},
+                            "code": {
+                                "type": "string",
+                                "not": {"enum": ["semantic_not_ready", "semantic_search_failed"]},
+                            },
                             "message": {"type": "string"},
                             "readiness": {"type": "object"},
+                            "coverage": {"type": "object"},
                             "indexing_in_progress": {"type": "boolean"},
                             "note": {"type": "string"},
                             "semantic_requested": {"type": "boolean"},
                             "semantic_source": {"type": "string"},
                             "semantic_profile_id": {"type": ["string", "null"]},
                             "semantic_collection_name": {"type": ["string", "null"]},
-                            "semantic_fallback_status": {"type": "string"},
+                            "semantic_fallback_status": {
+                                "type": "string",
+                                "not": {"enum": ["refused_not_ready", "failed_runtime"]},
+                            },
                             "source_type": {"type": "string"},
                             "friction_categories": {"type": "array"},
                             "history_labels": {"type": "array"},
@@ -553,7 +735,6 @@ def _build_tool_list() -> list[types.Tool]:
                             "include_source_metadata": {"type": "boolean"},
                         },
                         required=("results",),
-                        additional_properties=True,
                     ),
                 ]
             },
@@ -561,13 +742,17 @@ def _build_tool_list() -> list[types.Tool]:
         _tool(
             name="get_status",
             title="Get Status",
-            description="Get the status of the code index server. Shows index health, supported languages, and performance statistics.",
+            description=(
+                "Get index health, supported languages, and performance statistics. "
+                "A cold status check can create local generation or lease state "
+                "and contact the configured Qdrant service."
+            ),
             input_schema=_object_schema({}),
             annotations=_tool_annotations(
-                read_only=True,
+                read_only=False,
                 destructive=False,
-                idempotent=True,
-                open_world=False,
+                idempotent=False,
+                open_world=True,
             ),
             output_schema={
                 "oneOf": [
@@ -635,10 +820,13 @@ def _build_tool_list() -> list[types.Tool]:
             name="reindex",
             title="Reindex Repository",
             description=(
-                "Reindex files in the codebase only when repository readiness is ready. "
-                "Non-ready repositories return a structured readiness refusal without mutation. "
+                "Reindex files in the codebase. A synchronous whole-repository reindex can "
+                "build and publish an index when readiness indicates a recoverable state, "
+                "including a missing index. Scoped reindex requires a ready repository. Ineligible requests "
+                "can return a structured readiness refusal without mutation. "
                 "Updates the index for changed files or specific paths. The path must be inside "
-                "MCP_ALLOWED_ROOTS or the tool returns path_outside_allowed_roots."
+                "MCP_ALLOWED_ROOTS or the tool returns path_outside_allowed_roots. It can replace "
+                "existing derived index data and contact configured embedding and Qdrant services."
             ),
             input_schema=_object_schema(
                 {
@@ -654,24 +842,33 @@ def _build_tool_list() -> list[types.Tool]:
             ),
             annotations=_tool_annotations(
                 read_only=False,
-                destructive=False,
+                destructive=True,
                 idempotent=False,
-                open_world=False,
+                open_world=True,
             ),
             output_schema={
                 "oneOf": [
-                    _HANDSHAKE_REQUIRED_SCHEMA,
-                    _PATH_OUTSIDE_ALLOWED_ROOTS_SCHEMA,
-                    _INDEX_UNAVAILABLE_SCHEMA,
-                    _SECONDARY_READINESS_REFUSAL_SCHEMA,
-                    _CONFLICTING_SCOPE_SCHEMA,
+                    _REINDEX_HANDSHAKE_DENIAL_SCHEMA,
+                    {**_PATH_OUTSIDE_ALLOWED_ROOTS_SCHEMA, "additionalProperties": False},
+                    _REINDEX_RESOLUTION_TRANSITION_SCHEMA,
+                    _REINDEX_READINESS_REFUSAL_SCHEMA,
+                    _REINDEX_CONFLICT_SCHEMA,
                     _object_schema(
                         {
                             "error": {"const": "Path not found"},
                             "path": {"type": "string"},
                         },
                         required=("error", "path"),
-                        additional_properties=True,
+                    ),
+                    _object_schema(
+                        {
+                            "error": {"const": "Reindex path is outside the selected repository"},
+                            "code": {"const": "path_outside_selected_repository"},
+                            "repository_id": {"type": "string"},
+                            "path": {"type": "string"},
+                            "mutation_performed": {"const": False},
+                        },
+                        required=("error", "code", "repository_id", "path", "mutation_performed"),
                     ),
                     _object_schema(
                         {
@@ -684,7 +881,6 @@ def _build_tool_list() -> list[types.Tool]:
                             "semantic": {"type": ["object", "null"]},
                         },
                         required=("path", "mode", "indexed_files", "mutation_performed", "commit"),
-                        additional_properties=True,
                     ),
                     _object_schema(
                         {
@@ -692,9 +888,9 @@ def _build_tool_list() -> list[types.Tool]:
                             "code": {"const": "full_rebuild_required"},
                             "readiness": {"type": "object"},
                             "mutation_performed": {"const": False},
+                            "hint": {"type": "string"},
                         },
                         required=("error", "code", "readiness", "mutation_performed"),
-                        additional_properties=True,
                     ),
                     _object_schema(
                         {
@@ -706,7 +902,6 @@ def _build_tool_list() -> list[types.Tool]:
                             "hint": {"type": "string"},
                         },
                         required=("error", "code", "mutation_performed"),
-                        additional_properties=True,
                     ),
                     _object_schema(
                         {
@@ -716,6 +911,8 @@ def _build_tool_list() -> list[types.Tool]:
                             "durable_files": {"type": ["integer", "null"]},
                             "mutation_performed": {"type": "boolean"},
                             "message": {"type": "string"},
+                            "error": {"type": ["string", "null"]},
+                            "cancelled": {"const": False},
                         },
                         required=(
                             "path",
@@ -724,7 +921,19 @@ def _build_tool_list() -> list[types.Tool]:
                             "mutation_performed",
                             "message",
                         ),
-                        additional_properties=True,
+                    ),
+                    _object_schema(
+                        {
+                            "error": {"const": "Reindex failed"},
+                            "code": {"type": "string"},
+                            "details": {"enum": [
+                                "The scoped update failed and the index requires a full rebuild.",
+                                "The staged repository rebuild did not publish an index.",
+                            ]},
+                            "readiness": {"type": ["object", "null"]},
+                            **_REINDEX_FAILURE_EFFECT,
+                        },
+                        required=("error", "code", "details", *_REINDEX_FAILURE_EFFECT),
                     ),
                     _object_schema(
                         {
@@ -734,45 +943,165 @@ def _build_tool_list() -> list[types.Tool]:
                             "message": {"type": "string"},
                             "details": {"type": ["string", "null"]},
                             "mutation_performed": {"const": False},
+                            "readiness": {"type": ["object", "null"]},
                         },
                         required=(
                             "error",
                             "code",
                             "mutation_performed",
                         ),
-                        additional_properties=True,
                     ),
-                    _object_schema(
-                        {
-                            "path": {"type": "string"},
-                            "mode": {"const": "merge"},
-                            "mutation_performed": {"const": True},
-                            "indexed_files": {"type": ["integer", "null"]},
-                            "ignored_files": {"type": ["integer", "null"]},
-                            "failed_files": {"type": ["integer", "null"]},
-                            "total_files": {"type": ["integer", "null"]},
-                            "by_language": {"type": ["object", "null"]},
-                            "lexical_rows": {"type": ["integer", "null"]},
-                            "durable_files": {"type": ["integer", "null"]},
-                            "semantic_indexed": {"type": ["integer", "null"]},
-                            "semantic_failed": {"type": ["integer", "null"]},
-                            "semantic_skipped": {"type": ["integer", "null"]},
-                            "semantic_blocked": {"type": ["integer", "null"]},
-                            "semantic_stage": {"type": ["string", "null"]},
-                            "summaries_written": {"type": ["integer", "null"]},
-                            "summary_chunks_attempted": {"type": ["integer", "null"]},
-                            "summary_missing_chunks": {"type": ["integer", "null"]},
-                            "total_embedding_units": {"type": ["integer", "null"]},
-                            "semantic_error": {"type": ["string", "null"]},
-                            "semantic_blocker": {"type": ["string", "null"]},
-                            "semantic_paths_queued": {"type": ["integer", "null"]},
-                            "semantic_indexer_present": {"type": ["boolean", "null"]},
-                            "merge_note": {"type": "string"},
-                        },
-                        required=("path", "mode", "mutation_performed", "merge_note"),
-                        additional_properties=True,
-                    ),
-                ]
+                    {
+                        **_object_schema(
+                            {
+                                "path": {"type": "string"},
+                                "mode": {"enum": ["merge", "file"]},
+                                "mutation_performed": {"type": "boolean"},
+                                "indexed_files": {"type": ["integer", "null"]},
+                                "ignored_files": {"type": ["integer", "null"]},
+                                "failed_files": {"type": ["integer", "null"]},
+                                "total_files": {"type": ["integer", "null"]},
+                                "by_language": {"type": ["object", "null"]},
+                                "lexical_rows": {"type": ["integer", "null"]},
+                                "durable_files": {"type": ["integer", "null"]},
+                                "semantic_indexed": {"type": ["integer", "null"]},
+                                "semantic_failed": {"type": ["integer", "null"]},
+                                "semantic_skipped": {"type": ["integer", "null"]},
+                                "semantic_blocked": {"type": ["integer", "null"]},
+                                "semantic_stage": {"type": ["string", "null"]},
+                                "summaries_written": {"type": ["integer", "null"]},
+                                "summary_chunks_attempted": {"type": ["integer", "null"]},
+                                "summary_missing_chunks": {"type": ["integer", "null"]},
+                                "total_embedding_units": {"type": ["integer", "null"]},
+                                "semantic_error": {"type": ["string", "null"]},
+                                "semantic_blocker": {
+                                    "type": ["object", "null"],
+                                    "properties": {
+                                        "code": {"type": "string"},
+                                        "message": {"type": "string"},
+                                        "failing_checks": {
+                                            "type": "array",
+                                            "items": {"type": "object"},
+                                        },
+                                        "remediation": {
+                                            "type": "array",
+                                            "items": {"type": "string"},
+                                        },
+                                        "can_write_semantic_vectors": {"const": False},
+                                    },
+                                    "required": ["code", "message"],
+                                    "additionalProperties": False,
+                                },
+                                "semantic_paths_queued": {"type": ["integer", "null"]},
+                                "semantic_indexer_present": {"type": ["boolean", "null"]},
+                                "merge_note": {"type": "string"},
+                                "cancelled": {"type": "boolean"},
+                                "cause": {"enum": ["partial_index_failure", "repository_owner_changed"]},
+                                "hint": {"type": "string"},
+                                "generation_published": {"const": False},
+                                **_REINDEX_OWNER_OBSERVATIONS,
+                            },
+                            required=("path", "mode", "mutation_performed", "merge_note"),
+                        ),
+                        "allOf": [
+                            {
+                                "if": {
+                                    "properties": {"cancelled": {"const": True}},
+                                    "required": ["cancelled"],
+                                },
+                                "then": {
+                                    "properties": {
+                                        "merge_note": {"enum": [
+                                            REINDEX_CANCELLED_UNPUBLISHED,
+                                            REINDEX_CANCELLED_NEEDS_REBUILD,
+                                            REINDEX_CANCELLED_PUBLISHED,
+                                        ]},
+                                    }
+                                },
+                                "else": {
+                                    "properties": {
+                                        "mode": {"const": "merge"},
+                                        "mutation_performed": {"const": True},
+                                    },
+                                },
+                            },
+                            {
+                                "if": {
+                                    "anyOf": [
+                                        *(
+                                            {"required": [key]}
+                                            for key in _REINDEX_OWNER_CHANGED_EFFECT
+                                            if key != "mutation_performed"
+                                        ),
+                                        {
+                                            "properties": {"merge_note": {"const": REINDEX_CANCELLED_NEEDS_REBUILD}},
+                                            "required": ["merge_note"],
+                                        },
+                                        {
+                                            "properties": {
+                                                "merge_note": {"const": REINDEX_CANCELLED_UNPUBLISHED},
+                                                "mutation_performed": {"const": True},
+                                            },
+                                            "required": ["merge_note", "mutation_performed"],
+                                        },
+                                    ],
+                                },
+                                "then": {
+                                    "properties": {"cancelled": {"const": True}},
+                                    "required": ["cancelled"],
+                                    "oneOf": [
+                                        {
+                                            "properties": {
+                                                **_REINDEX_FAILURE_EFFECT,
+                                                "merge_note": {"const": REINDEX_CANCELLED_NEEDS_REBUILD},
+                                            },
+                                            "required": list(_REINDEX_FAILURE_EFFECT),
+                                            "not": {
+                                                "anyOf": [
+                                                    {"required": [key]}
+                                                    for key in _REINDEX_OWNER_OBSERVATIONS
+                                                ],
+                                            },
+                                        },
+                                        {
+                                            "properties": {
+                                                **_REINDEX_OWNER_CHANGED_EFFECT,
+                                                "merge_note": {"const": REINDEX_CANCELLED_UNPUBLISHED},
+                                            },
+                                            "required": list(_REINDEX_OWNER_CHANGED_EFFECT),
+                                            "anyOf": _REINDEX_RETAINED_GENERATION,
+                                        },
+                                    ],
+                                },
+                            },
+                            {
+                                "if": {
+                                    "properties": {"merge_note": {"const": REINDEX_CANCELLED_PUBLISHED}},
+                                },
+                                "then": {
+                                    "properties": {
+                                        "cancelled": {"const": True},
+                                        "mutation_performed": {"const": True},
+                                    },
+                                    "required": ["cancelled"],
+                                },
+                            },
+                        ],
+                    },
+                    {
+                        **_object_schema(
+                            {
+                                "error": {"const": "Reindex failed"},
+                                "code": {"type": "string"},
+                                "details": {"const": "The staged repository rebuild did not publish an index."},
+                                "readiness": {"type": ["object", "null"]},
+                                **_REINDEX_OWNER_CHANGED_EFFECT,
+                            },
+                            required=("error", "code", "details", *_REINDEX_OWNER_CHANGED_EFFECT),
+                        ),
+                        "anyOf": _REINDEX_RETAINED_GENERATION,
+                    },
+                ],
             },
         ),
         _tool(
@@ -781,7 +1110,9 @@ def _build_tool_list() -> list[types.Tool]:
             description=(
                 "Run the full LLM summarization pass over all un-summarized chunks in the index. "
                 "Runs only when repository readiness is ready; non-ready repositories return a "
-                "structured readiness refusal without persistence. Persists results. Use "
+                "structured readiness refusal without persistence. Sends indexed chunks to "
+                "the configured summarization provider and persists results, replacing stale "
+                "summaries and invalidating their semantic mappings. Use "
                 "summarize_sample first to validate quality."
             ),
             input_schema=_object_schema(
@@ -799,7 +1130,7 @@ def _build_tool_list() -> list[types.Tool]:
             ),
             annotations=_tool_annotations(
                 read_only=False,
-                destructive=False,
+                destructive=True,
                 idempotent=False,
                 open_world=True,
             ),
@@ -818,7 +1149,8 @@ def _build_tool_list() -> list[types.Tool]:
                             "chunks_summarized": {"type": "integer"},
                             "limit": {"type": "integer"},
                             "model_used": {"type": ["string", "null"]},
-                            "persisted": {"const": True},
+                            "persisted": {"type": "boolean"},
+                            "cancelled": {"const": True},
                             "semantic_vectors_written": {"type": "boolean"},
                             "summary_chunks_attempted": {"type": "integer"},
                             "summary_missing_chunks": {"type": "integer"},
@@ -843,7 +1175,9 @@ def _build_tool_list() -> list[types.Tool]:
                 "Summarize a sample of indexed files using the LLM and return results "
                 "for quality evaluation only when repository readiness is ready; non-ready "
                 "repositories return a structured readiness refusal without persistence. "
-                "Does not persist results by default. "
+                "Sends sample content to the configured summarization provider. "
+                "Set persist=true to request batch persistence. The per-chunk recovery path can "
+                "replace stale summaries and invalidate their semantic mappings even when persist is false. "
                 "Each entry in paths is checked against the sandbox; mismatches return path_outside_allowed_roots."
             ),
             input_schema=_object_schema(
@@ -860,7 +1194,7 @@ def _build_tool_list() -> list[types.Tool]:
                     },
                     "persist": {
                         "type": "boolean",
-                        "description": "Save summaries to index (default false for evaluation).",
+                        "description": "Save batch summaries to the index. Per-chunk recovery can write regardless.",
                         "default": False,
                     },
                     "repository": {
@@ -871,7 +1205,7 @@ def _build_tool_list() -> list[types.Tool]:
             ),
             annotations=_tool_annotations(
                 read_only=False,
-                destructive=False,
+                destructive=True,
                 idempotent=False,
                 open_world=True,
             ),
@@ -894,27 +1228,7 @@ def _build_tool_list() -> list[types.Tool]:
                             "persisted": {"type": "boolean"},
                             "files": {
                                 "type": "array",
-                                "items": _object_schema(
-                                    {
-                                        "file_path": {"type": "string"},
-                                        "error": {"type": "string"},
-                                        "chunk_count": {"type": "integer"},
-                                        "summaries": {
-                                            "type": "array",
-                                            "items": _object_schema(
-                                                {
-                                                    "symbol": {"type": "string"},
-                                                    "lines": {"type": "string"},
-                                                    "summary": {"type": "string"},
-                                                },
-                                                required=("symbol", "lines", "summary"),
-                                                additional_properties=True,
-                                            ),
-                                        },
-                                    },
-                                    required=("file_path",),
-                                    additional_properties=True,
-                                ),
+                                "items": _sample_file_schema(),
                             },
                         },
                         required=("files_processed", "total_chunks", "persisted", "files"),
@@ -1495,6 +1809,27 @@ _lazy_summarizer: Optional[Any] = None
 _init_lock: Optional[asyncio.Lock] = None
 
 
+class _UnknownToolError(MCPError):
+    """A dispatch-owned error for a name outside the static catalog."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            types.INVALID_PARAMS, "Unknown tool", {"available_tools": list(_PUBLIC_TOOL_NAMES)}
+        )
+
+
+def _check_tool_authentication(name: str, arguments: dict) -> types.CallToolResult | None:
+    global _gate
+    if _gate is None:
+        _gate = HandshakeGate()
+        if not _gate.enabled:
+            logger.warning("running unauthenticated — MCP_CLIENT_SECRET not set")
+    denial = _gate.check(name, arguments)
+    if denial is None:
+        return None
+    return _to_call_tool_result(tool_handlers._json_text_response(denial))
+
+
 async def call_tool(
     name: str,
     arguments: dict | None,
@@ -1509,25 +1844,26 @@ async def call_tool(
     The mcp 2.x SDK passes them to ``_on_call_tool`` instead of the v1
     ``request_ctx`` contextvar, which it removed.
     """
-    global _lazy_summarizer, _init_lock, _gate
+    global _lazy_summarizer, _init_lock
 
     # Authenticate before request-scoped setup or any lazy service side effects.
-    if _gate is None:
-        _gate = HandshakeGate()
-        if not _gate.enabled:
-            logger.warning("running unauthenticated \u2014 MCP_CLIENT_SECRET not set")
-    gate_error = _gate.check(name, arguments or {})
+    gate_error = _check_tool_authentication(name, arguments or {})
     if gate_error is not None:
-        return _to_call_tool_result(
-            [types.TextContent(type="text", text=tool_handlers._ensure_response(gate_error))]
-        )
+        return gate_error
+    if name not in _PUBLIC_TOOL_NAMES:
+        raise _UnknownToolError()
 
     if name == "handshake":
         logger.info("=== MCP Tool Call: handshake args=%s ===", {"secret": "[REDACTED]"})
         start_time = time.time()
         secret = (arguments or {}).get("secret", "")
         payload: dict[str, Any]
-        if _gate.verify(secret):
+        if (
+            _gate is not None
+            and isinstance(secret, str)
+            and secret.isascii()
+            and _gate.verify(secret)
+        ):
             payload = {"authenticated": True}
             tool_status = "success"
         else:
@@ -1564,7 +1900,7 @@ async def call_tool(
                     text=tool_handlers._ensure_response(
                         {
                             "error": "MCP server initialization failed",
-                            "details": initialization_error,
+                            "details": "The server could not initialize index services.",
                             "suggestion": (
                                 "No index found. Run 'mcp-index index' or "
                                 "'python scripts/reindex_current_repo.py' in your repository root."
@@ -1595,7 +1931,8 @@ async def call_tool(
     elif _lazy_summarizer is not None and _current_session is not None:
         _lazy_summarizer.update_session(_current_session)
 
-    log_name = name if name in {tool.name for tool in _build_tool_list()} else "unknown"
+    tool_def = next((tool for tool in _build_tool_list() if tool.name == name), None)
+    log_name = name if tool_def is not None else "unknown"
     logger.info("MCP tool call: %s", log_name)
     start_time = time.time()
 
@@ -1610,11 +1947,13 @@ async def call_tool(
         repo_resolver=_effective_resolver,
     )
 
+    if _request_experimental is not None and tool_def is not None:
+        try:
+            _request_experimental.validate_for_tool(tool_def)
+        except MCPError as exc:
+            return _tool_error_result(exc.error.message)
     _tool_status = "success"
     try:
-        tool_def = next((tool for tool in _build_tool_list() if tool.name == name), None)
-        if _request_experimental is not None and tool_def is not None:
-            _request_experimental.validate_for_tool(tool_def)
         if name == "symbol_lookup":
             response = await tool_handlers.handle_symbol_lookup(
                 **common_kwargs,
@@ -1672,32 +2011,13 @@ async def call_tool(
                 current_session=_current_session,
                 client_name=_client_name,
             )
-        else:
-            response = [
-                types.TextContent(
-                    type="text",
-                    text=tool_handlers._ensure_response(
-                        {
-                            "error": "Unknown tool",
-                            "tool": name,
-                            "available_tools": [
-                                "symbol_lookup",
-                                "search_code",
-                                "get_status",
-                                "list_plugins",
-                                "reindex",
-                                "write_summaries",
-                                "summarize_sample",
-                                "handshake",
-                            ],
-                        }
-                    ),
-                )
-            ]
+    except _UnknownToolError:
+        raise
     except Exception as e:
         _tool_status = "error"
-        if isinstance(e, MCPError):
-            raise
+        if isinstance(e, MCPError) and isinstance(e.__cause__, TaskCapacityError):
+            record_tool_call(log_name, _tool_status)
+            return _tool_error_result(str(e.__cause__))
         logger.error("MCP tool execution failed (%s)", type(e).__name__)
         response = [
             types.TextContent(
@@ -1705,7 +2025,7 @@ async def call_tool(
                 text=tool_handlers._ensure_response(
                     {
                         "error": f"Tool execution failed: {name}",
-                        "details": type(e).__name__,
+                        "details": "The server could not complete the tool call.",
                         "tool": name,
                     }
                 ),
@@ -1756,8 +2076,8 @@ def _make_call_tool_handler(task_runtime: TaskRuntime | None):
     The mcp 1.x ``@server.call_tool()`` decorator validated arguments against
     the tool's ``inputSchema`` and turned any handler exception into an
     ``isError`` result. The 2.x lowlevel server does neither (a raised
-    exception becomes a JSON-RPC error), so this keeps both behaviours for
-    clients (Consiliency/Code-Index-MCP#124).
+    exception becomes a JSON-RPC error), so known tools keep those behaviours
+    (Consiliency/Code-Index-MCP#124). Unknown names return an RPC error after auth.
     """
 
     async def _on_call_tool(
@@ -1767,12 +2087,30 @@ def _make_call_tool_handler(task_runtime: TaskRuntime | None):
         arguments = params.arguments or {}
         result: types.CallToolResult | types.CreateTaskResult
         try:
+            denial = _check_tool_authentication(name, arguments)
+            if denial is not None:
+                return denial
+            if name not in _PUBLIC_TOOL_NAMES:
+                raise _UnknownToolError()
             tool = next((tool for tool in _build_tool_list() if tool.name == name), None)
             if tool is not None:
                 try:
                     jsonschema.validate(instance=arguments, schema=tool.input_schema)
                 except jsonschema.ValidationError as exc:
-                    return _tool_error_result(f"Input validation error: {exc.message}")
+                    if exc.validator == "required":
+                        missing = next(
+                            key for key in exc.validator_value if key not in exc.instance
+                        )
+                        return _tool_error_result(
+                            f"Input validation error: {missing!r} is a required property"
+                        )
+                    field = next(iter(exc.absolute_path), None)
+                    target = (
+                        field if field in tool.input_schema.get("properties", {}) else "arguments"
+                    )
+                    return _tool_error_result(
+                        f"Input validation error: {target} failed the {exc.validator} rule"
+                    )
             task_request = (
                 task_runtime.request(ctx, params)
                 if task_runtime is not None
@@ -1781,8 +2119,11 @@ def _make_call_tool_handler(task_runtime: TaskRuntime | None):
             result = await call_tool(
                 name, arguments, session=ctx.session, task_request=task_request
             )
+        except _UnknownToolError:
+            raise
         except Exception as exc:
-            return _tool_error_result(str(exc))
+            logger.error("MCP tool request failed (%s)", type(exc).__name__)
+            return _tool_error_result("Tool execution failed")
         if isinstance(result, types.CreateTaskResult):
             raise TaskCreated(result)
         return result
