@@ -6968,6 +6968,32 @@ def claims_runner(base: Path, phase: str, directory: str, exit_code: int) -> Non
             "claims_historical_runner")
 
 
+def claims_measured_scope(client: dict, manifest: dict) -> dict | None:
+    """Project the exact measured pair after the native receipt verifier accepts it."""
+    disposition = client["disposition"]
+    if disposition == "open":
+        return None
+    require(disposition in {"adopt", "decline"}
+            and client["schema"] == "mcp_protocol_client_progress.v2"
+            and client["evidence_kind"] == "named_client_instrumented_backend"
+            and client["binding"] == binding(manifest), "claims_native_disposition_kind")
+    fields = ("client", "reference", "operation")
+    require(all(client[key] == manifest["measure"][key] for key in fields),
+            "claims_native_disposition_scope")
+    baseline = client["runs"]["baseline"]
+    native = baseline["native"]
+    require(baseline["july_status"] is True and native["version"] == client["version"],
+            "claims_native_disposition_scope")
+    return {
+        **{key: client[key] for key in (*fields, "version", "disposition", "reason")},
+        "protocol": JULY, "fixture_sha256": baseline["fixture"],
+        "config_sha256": manifest["config_sha256"],
+        "default_timeout_ms": native["default_timeout_ms"],
+        "effective_timeout_ms": native["effective_timeout_ms"],
+        "deadline_mode": native["deadline_mode"],
+    }
+
+
 def claims_measure(base: Path, original_note: str | None) -> dict:
     if __package__:
         from .validate_mcp_measure_note import render, validate
@@ -7006,6 +7032,7 @@ def claims_measure(base: Path, original_note: str | None) -> dict:
     claims_runner(base, "MEASURE", "verification", 1)
     return {
         "disposition": client["disposition"], "binding": binding(admitted),
+        "measured_scope": claims_measured_scope(client, admitted),
         "receipts": CLAIMS_ORIGINALS["measure"], "note_sha256": observed["note"],
         "note_custody": ("original_bytes_and_chronology_checked" if original_note
                          else "landed_original_bytes_filesystem_timestamp_unverified"),

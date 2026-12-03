@@ -832,6 +832,32 @@ def test_measure_native_original(tmp_path, monkeypatch) -> None:
     receipts.publish(path, matched)
     assert receipts.read_client_original(tmp_path, manifest)["disposition"] == "adopt"
 
+    for nonce, disposition, observation in (("1", "adopt", matched), ("2", "decline", completed)):
+        scope_root = tmp_path / f"claims-{disposition}"
+        scope_root.mkdir(mode=0o700)
+        scope_manifest = {**manifest, "nonce": nonce * 32}
+        scope_binding = receipts.binding(scope_manifest)
+        receipts.publish(scope_root / "july-storage.json", storage)
+        scope_auth = scope_root / "native-authorization.json"
+        receipts.publish(scope_auth, {**auth, "binding": scope_binding})
+        auth_digest = receipts.digest(scope_auth)
+        receipts.publish(scope_root / "native-started.json", {
+            **receipts.load(tmp_path / "native-started.json"),
+            "binding": scope_binding, "authorization_sha256": auth_digest,
+        })
+        receipts.publish(scope_root / "client-progress.json", {
+            **observation, "binding": scope_binding, "authorization_sha256": auth_digest,
+            "collected_ns": time.time_ns(),
+        })
+        admitted = receipts.read_client_original(scope_root, scope_manifest)
+        scope = receipts.claims_measured_scope(admitted, scope_manifest)
+        assert scope["disposition"] == disposition and scope["fixture_sha256"] == fixture
+        assert scope["reason"] == admitted["reason"]
+        with pytest.raises(receipts.ReceiptError, match="claims_native_disposition_scope"):
+            receipts.claims_measured_scope({**admitted, "operation": "different_scope"}, scope_manifest)
+        with pytest.raises(receipts.ReceiptError, match="claims_native_disposition_kind"):
+            receipts.claims_measured_scope({**admitted, "evidence_kind": "offline_no_version_probe"}, scope_manifest)
+
     path.unlink()
     legacy = {
         key: value[key]
