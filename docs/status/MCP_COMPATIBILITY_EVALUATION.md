@@ -201,9 +201,9 @@ The repaired index records the pre-admission summary refusal at the admission
 boundary, grounds race outcomes in correlated terminal observations and records
 PMCP-local wrapper dispositions with separate links to direct server controls.
 Direct checkpoint workers and registry clock observations have no negotiated
-protocol. The [December 3 TASKS evidence follow-up ledger](evidence/tasks-r4-followup/README.md#offline-implementation-reseal)
-records R4 acceptance, approved landing, the corrected offline seal and pending
-exit and interface freeze. The [original R4 qualification entry](https://github.com/Consiliency/Code-Index-MCP/pull/175#december-3-tasks-budget-and-index-qualification)
+protocol. The [December 3 owner X2 disposition](evidence/tasks-r4-followup/README.md#owner-x2-disposition)
+grants TASKS exit at the seven reviewed scopes and freezes the sealed IF-0-TASKS-1 case IDs.
+The three index-local scope labels retain their evidence-only meaning. The [original R4 qualification entry](https://github.com/Consiliency/Code-Index-MCP/pull/175#december-3-tasks-budget-and-index-qualification)
 retains its historical disposition. Historical qualification scopes and the
 prior-wheel shutdown and unexpected-fault observations retain their attribution.
 
