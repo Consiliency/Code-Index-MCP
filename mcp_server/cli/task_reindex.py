@@ -23,6 +23,9 @@ if TYPE_CHECKING:
     from mcp_server.storage.git_index_manager import IndexSyncResult
 
 REINDEX_CANCELLED_UNPUBLISHED = "Reindex cancelled without publishing a generation."
+REINDEX_CANCELLED_PUBLISHED = (
+    "Cancellation observed after a mutation; published changes were not rolled back."
+)
 REINDEX_RECOVERY_HINT = "Reindex the registered repository without a file or nested path scope."
 REINDEX_OWNER_CHANGED_HINT = "Check the current repository status before retrying."
 REINDEX_CANCELLED_NEEDS_REBUILD = (
@@ -299,9 +302,7 @@ async def run_reindex_task(
         status_message = REINDEX_CANCELLED_UNPUBLISHED
         if mutation_performed and not failed_stage:
             clear_checkpoint(ctx.workspace_root)
-            status_message = (
-                "Cancellation observed after a mutation; published changes were not rolled back."
-            )
+            status_message = REINDEX_CANCELLED_PUBLISHED
         merge_note = status_message
         if staged_effect.get("cause") == "partial_index_failure":
             merge_note = REINDEX_CANCELLED_NEEDS_REBUILD

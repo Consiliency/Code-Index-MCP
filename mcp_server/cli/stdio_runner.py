@@ -31,6 +31,7 @@ from mcp_server.cli.bootstrap import initialize_stateless_services, timeout, val
 from mcp_server.cli.handshake import HandshakeGate
 from mcp_server.cli.task_reindex import (
     REINDEX_CANCELLED_NEEDS_REBUILD,
+    REINDEX_CANCELLED_PUBLISHED,
     REINDEX_CANCELLED_UNPUBLISHED,
     REINDEX_OWNER_CHANGED_HINT,
     REINDEX_RECOVERY_HINT,
@@ -350,8 +351,19 @@ _REINDEX_OWNER_OBSERVATIONS = {
 }
 _REINDEX_FAILURE_DISCRIMINATOR = {
     "anyOf": [
-        {"properties": {"cause": {"const": "partial_index_failure"}}, "required": ["cause"]},
-        {"required": ["generation_published"]},
+        {
+            "properties": {"cause": {"enum": ["partial_index_failure", "repository_owner_changed"]}},
+            "required": ["cause"],
+        },
+        {"properties": {"mutation_performed": {"const": True}}, "required": ["mutation_performed"]},
+        {
+            "properties": {"hint": {"enum": [REINDEX_RECOVERY_HINT, REINDEX_OWNER_CHANGED_HINT]}},
+            "required": ["hint"],
+        },
+        *(
+            {"required": [field]}
+            for field in ("generation_published", *_REINDEX_OWNER_OBSERVATIONS)
+        ),
     ],
 }
 
@@ -884,7 +896,7 @@ def _build_tool_list() -> list[types.Tool]:
                             "mutation_performed": {"type": "boolean"},
                             "message": {"type": "string"},
                             "error": {"type": ["string", "null"]},
-                            "cancelled": {"type": "boolean"},
+                            "cancelled": {"const": False},
                         },
                         required=(
                             "path",
@@ -978,12 +990,19 @@ def _build_tool_list() -> list[types.Tool]:
                         "allOf": [
                             {
                                 "if": {
-                                    "not": {
-                                        "properties": {"cancelled": {"const": True}},
-                                        "required": ["cancelled"],
-                                    }
+                                    "properties": {"cancelled": {"const": True}},
+                                    "required": ["cancelled"],
                                 },
                                 "then": {
+                                    "properties": {
+                                        "merge_note": {"enum": [
+                                            REINDEX_CANCELLED_UNPUBLISHED,
+                                            REINDEX_CANCELLED_NEEDS_REBUILD,
+                                            REINDEX_CANCELLED_PUBLISHED,
+                                        ]},
+                                    }
+                                },
+                                "else": {
                                     "properties": {
                                         "mode": {"const": "merge"},
                                         "mutation_performed": {"const": True},
@@ -1001,6 +1020,13 @@ def _build_tool_list() -> list[types.Tool]:
                                         {
                                             "properties": {"merge_note": {"const": REINDEX_CANCELLED_NEEDS_REBUILD}},
                                             "required": ["merge_note"],
+                                        },
+                                        {
+                                            "properties": {
+                                                "merge_note": {"const": REINDEX_CANCELLED_UNPUBLISHED},
+                                                "mutation_performed": {"const": True},
+                                            },
+                                            "required": ["merge_note", "mutation_performed"],
                                         },
                                     ],
                                 },
@@ -1030,6 +1056,18 @@ def _build_tool_list() -> list[types.Tool]:
                                             "anyOf": _REINDEX_RETAINED_GENERATION,
                                         },
                                     ],
+                                },
+                            },
+                            {
+                                "if": {
+                                    "properties": {"merge_note": {"const": REINDEX_CANCELLED_PUBLISHED}},
+                                },
+                                "then": {
+                                    "properties": {
+                                        "cancelled": {"const": True},
+                                        "mutation_performed": {"const": True},
+                                    },
+                                    "required": ["cancelled"],
                                 },
                             },
                         ],

@@ -23,6 +23,39 @@ from scripts import protocol_receipts as receipts
 from tests import mcp_protocol_case_report
 
 
+@pytest.mark.parametrize("case_id,result,structured,is_error,code,outcome", [
+    ("tools.reindex.sync.file", True, True, False, None, {"payload": {}, "text_matches": True}),
+    ("tools.reindex.sync.file_failed", True, True, True, None, {"payload": {}, "text_matches": True}),
+    ("tools.reindex.sync.invalid_argument", True, False, True, None, {"text": "Input validation error"}),
+    ("tools.reindex.task.file_admission", True, False, None, None, {}),
+    ("tools.unknown_method.sync.unknown", False, False, None, -32601, {}),
+    ("tools.unknown_name.sync.handshake_required", True, True, True, None, {"denial_payload": {}}),
+], ids=["success", "tool-error", "text-error", "admission", "rpc-fault", "denial"])
+def test_tools_case_envelope_rejects_contradictory_reply_fields(
+    case_id, result, structured, is_error, code, outcome,
+):
+    case = {
+        "result_present": result,
+        "structured_present": structured,
+        "is_error": is_error,
+        "rpc_error_code": code,
+        **outcome,
+    }
+    receipts.verify_tools_case_envelope(case_id, case)
+    for change in (
+        {"result_present": not result},
+        {"structured_present": not structured},
+        {"rpc_error_code": -32602},
+        {"payload": None},
+    ):
+        with pytest.raises(receipts.ReceiptError, match="^tools_case_envelope$"):
+            receipts.verify_tools_case_envelope(case_id, {**case, **change})
+    for field in ("result_present", "structured_present", "rpc_error_code"):
+        missing = {name: value for name, value in case.items() if name != field}
+        with pytest.raises(receipts.ReceiptError, match="^tools_case_envelope$"):
+            receipts.verify_tools_case_envelope(case_id, missing)
+
+
 def test_tools_reporter_retains_only_failed_node_digest_and_phase(tmp_path, monkeypatch):
     tmp_path.chmod(0o700)
     manifest = tmp_path / "manifest.json"

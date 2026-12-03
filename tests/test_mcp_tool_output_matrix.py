@@ -740,14 +740,26 @@ async def test_cancelled_reindex_reports_owner_replacement(tmp_path, monkeypatch
         shapes = {}
         for era, catalog in ((november, listing), (july, july_listing)):
             schema = next(tool["outputSchema"] for tool in catalog["tools"] if tool["name"] == "reindex")
+            effect_fields = (
+                "cause", "hint", "generation_published", "registry_failure_recorded",
+                "failed_database_retained", "failed_history_recorded",
+            )
+            stripped = {key: value for key, value in payload.items() if key not in effect_fields}
             verify_tools_output_schema(schema, payload, malformed=(
                 {**payload, "mutation_performed": False},
                 {**payload, "generation_published": True},
                 {**payload, "registry_failure_recorded": True},
                 {**payload, "failed_database_retained": False, "failed_history_recorded": False},
                 {**payload, "hint": "Run a full rebuild."},
-                {key: value for key, value in payload.items() if key != "cause"},
+                *({key: value for key, value in payload.items() if key != field}
+                  for field in effect_fields),
+                stripped,
             ))
+            assert_single_match(schema, {**stripped, "mutation_performed": False})
+            assert_single_match(schema, {
+                **stripped,
+                "merge_note": "Cancellation observed after a mutation; published changes were not rolled back.",
+            })
             for flag in ("failed_database_retained", "failed_history_recorded"):
                 assert_single_match(schema, {**payload, flag: False})
             shapes[era] = {
@@ -1139,11 +1151,7 @@ async def test_scoped_reindex_serializes_a_structured_semantic_blocker(tmp_path,
                 "semantic_stage": body["semantic_stage"],
                 "semantic_blocked": body["semantic_blocked"],
                 "blocker_code": body["semantic_blocker"]["code"],
-                "is_error": reply["isError"],
-                "request_id": request_id,
-                "response_id": frame["id"],
-                "frame_sha256": tool_frame("source", request_id, frame, schema)["frame_sha256"],
-                "payload": project_payload(schema, body),
+                **tool_frame("source", request_id, frame, schema),
                 "output_schema": schema,
                 "directory_failure": directory_case,
             }
@@ -1733,6 +1741,21 @@ async def test_shared_dispatch_outcomes_match_listed_schemas(monkeypatch, era):
                 "handshake_required",
             )
             assert payload["code"] == "handshake_required"
+            if tool["name"] == "reindex":
+                schema = tool["outputSchema"]
+                verify_tools_output_schema(schema, payload, malformed=tuple(
+                    {**payload, field: value}
+                    for field, value in (
+                        ("cause", "repository_owner_changed"),
+                        ("cause", "partial_index_failure"),
+                        ("hint", "Check the current repository status before retrying."),
+                        ("mutation_performed", True),
+                        ("generation_published", False),
+                        ("registry_failure_recorded", False),
+                        ("failed_database_retained", True),
+                        ("failed_history_recorded", False),
+                    )
+                ))
         handshake = tools[-1]
         assert (await observe(wire, handshake, {"secret": wrong_secret}, "Invalid secret.", "wrong_secret")) == {
             "error": "Invalid secret.",
@@ -2246,11 +2269,7 @@ async def test_injected_summary_overwrite_witness(
         "summary_overwritten": before != after,
         "semantic_mapping_removed": mapping_before is not None and mapping_after is None,
         "persist_argument": persist,
-        "is_error": result["isError"],
-        "request_id": request_id,
-        "response_id": reply["id"],
-        "frame_sha256": tool_frame("source", request_id, reply, tool["outputSchema"])["frame_sha256"],
-        "payload": project_payload(tool["outputSchema"], body),
+        **tool_frame("source", request_id, reply, tool["outputSchema"]),
         "output_schema": tool["outputSchema"],
         "storage_before": {
             "obsolete_summary": before[0] == "Synthetic obsolete summary.",

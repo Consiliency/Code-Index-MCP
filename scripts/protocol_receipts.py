@@ -2497,6 +2497,11 @@ TOOLS_REQUIRED_NODES = frozenset({
     ),
     "tests/smoke/test_mcp_pmcp_consumer.py::test_pmcp_checkpoint",
     "tests/test_mcp_protocol_receipts.py::test_tools_catalog_rejects_blanket_schema_at_the_observation_predicate",
+    *(
+        "tests/test_mcp_protocol_receipts.py::test_tools_case_envelope_rejects_contradictory_reply_fields"
+        f"[{variant}]"
+        for variant in ("success", "tool-error", "text-error", "admission", "rpc-fault", "denial")
+    ),
     "tests/test_mcp_protocol_receipts.py::test_tools_full_projection_requires_the_same_admitted_candidate",
     "tests/test_mcp_protocol_receipts.py::test_pmcp_checker_rejects_relabeling_and_missing_observations",
     "tests/test_mcp_protocol_receipts.py::test_tools_pmcp_correlation_requires_independent_ingress_and_egress",
@@ -2936,10 +2941,77 @@ def tools_schema_branch(schema: dict, payload: dict) -> int:
     )
 
 
+_TOOLS_RPC_FAULTS = {
+    "tools.unknown_name.sync.unknown": -32602,
+    "tools.unknown_method.sync.unknown": -32601,
+    "tools.tasks_list.task.unexposed": -32601,
+}
+_TOOLS_RPC_RESULT = "tools.reindex.task.file_admission"
+_TOOLS_DENIAL = "tools.unknown_name.sync.handshake_required"
+_TOOLS_ENVELOPE_FIELDS = {"result_present", "structured_present", "rpc_error_code"}
+_TOOLS_RPC_ROW_FIELDS = ("result_present", "rpc_error_code", "available_tools")
+
+
+def verify_tools_case_envelope(case_id: str, case: dict, *, shape_only: bool = False) -> None:
+    """Check the envelope before projecting a wire or direct-worker outcome."""
+    fault = _TOOLS_RPC_FAULTS.get(case_id)
+    payload_fields = {field for field in ("payload", "denial_payload", "text") if field in case}
+    require(
+        ("available_tools" in case) == (case_id == "tools.unknown_name.sync.unknown"),
+        "tools_case_envelope",
+    )
+    if case_id == _TOOLS_RPC_RESULT or fault is not None:
+        require(
+            case.get("result_present") is (fault is None)
+            and case.get("structured_present") is False
+            and "is_error" in case and case["is_error"] is None
+            and "rpc_error_code" in case
+            and (case["rpc_error_code"] is None if fault is None else
+                 type(case["rpc_error_code"]) is int and case["rpc_error_code"] == fault)
+            and not payload_fields and "text_matches" not in case,
+            "tools_case_envelope",
+        )
+        return
+    if shape_only:
+        require(
+            not (_TOOLS_ENVELOPE_FIELDS | {"request_id", "response_id", "frame_sha256"}) & case.keys(),
+            "tools_case_envelope",
+        )
+    else:
+        require(
+            case.get("result_present") is True
+            and case.get("structured_present") is ("text" not in case)
+            and "rpc_error_code" in case and case["rpc_error_code"] is None,
+            "tools_case_envelope",
+        )
+    if "text" in case:
+        require(
+            not shape_only and payload_fields == {"text"} and isinstance(case["text"], str)
+            and case.get("is_error") is True and "text_matches" not in case,
+            "tools_case_envelope",
+        )
+    else:
+        field = "denial_payload" if case_id == _TOOLS_DENIAL else "payload"
+        require(
+            payload_fields == {field} and type(case[field]) is dict
+            and type(case.get("is_error")) is bool
+            and (case_id == _TOOLS_DENIAL or case.get("text_matches") is True),
+            "tools_case_envelope",
+        )
+
+
 def tools_case_projection(case_id: str, observation: dict, case: dict, schema: dict | None) -> dict:
     """Map an admitted observation to one public case and schema branch."""
+    verify_tools_case_envelope(
+        case_id, case, shape_only=observation.get("exclusion") == "shape_only_no_task_retrieval",
+    )
     payload = case.get("payload")
     branch = tools_schema_branch(schema, payload) if schema is not None and payload is not None else None
+    # These injected witnesses formerly kept only a frame hash. Keep their
+    # existing parity rows stable now that the envelope is also retained.
+    rpc_fields = () if case.get("schema") in {
+        "mcp_protocol_tools_injected_effect.v1", "mcp_protocol_tools_injected_blocker.v1",
+    } else _TOOLS_RPC_ROW_FIELDS
     return {
         "case_id": case_id,
         "protocol": observation["protocol"],
@@ -2948,8 +3020,7 @@ def tools_case_projection(case_id: str, observation: dict, case: dict, schema: d
         "schema_branch": branch,
         "is_error": case.get("is_error"),
         "exclusion": observation.get("exclusion"),
-        **{field: case[field] for field in ("result_present", "rpc_error_code", "available_tools")
-           if field in case},
+        **{field: case[field] for field in rpc_fields if field in case},
         **{field: payload[field] for field in ("persisted", "cancelled", "mutation_performed", "generation_published", "cause")
            if payload is not None and field in payload},
     }
@@ -3257,6 +3328,7 @@ def verify_tools_reindex_owner_replacement(observation: dict, era: str, boundary
     history_recorded = retained and not (history_fault or malformed_history)
     case = observation["case"]
     case_id = f"tools.reindex.sync.owner_replaced_before_{boundary}"
+    verify_tools_case_envelope(case_id, case)
     payload = case["payload"]
     verify_tools_request(case["request_id"], case["response_id"])
     require(
@@ -3316,6 +3388,8 @@ def verify_tools_cancelled_owner_replacement(
         schema = catalogs[era]["reindex"]
         require(shape["output_schema"] == schema, "tools_listed_schema_identity")
         case = shape["case"]
+        case_id = f"tools.reindex.task_result.cancelled_owner_{scope}"
+        verify_tools_case_envelope(case_id, case)
         payload = case["payload"]
         verify_tools_request(case["request_id"], case["response_id"])
         require(
@@ -3332,7 +3406,7 @@ def verify_tools_cancelled_owner_replacement(
             "tools_cancelled_owner_effect",
         )
         row = tools_case_projection(
-            f"tools.reindex.task_result.cancelled_owner_{scope}",
+            case_id,
             {**observation, "protocol": era, "exclusion": (
                 "november_task_result_shape_only" if era == JULY else None
             )},
