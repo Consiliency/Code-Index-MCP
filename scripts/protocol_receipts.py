@@ -24,7 +24,7 @@ import tempfile
 import time
 import tomllib
 import zipfile
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -5008,6 +5008,7 @@ for _case, _writer_outcome, _code in (
         "request_ids": [2, 3, 4, 5], "writer_outcomes": [_writer_outcome] * 2,
         "same_result": True, "related_task": True, "terminal": "failed",
         "code": _code, "readiness": "ready" if _code else None,
+        "committed": 0 if _code else None,
     }
 
 
@@ -5028,6 +5029,39 @@ TASKS_OBSERVATIONS["legacy-storage"][_TASK_SUMMARY_COUNTER_NODE] = {
     "related_task": True,
     "terminal": "completed",
 }
+
+
+_TASK_SUMMARY_BUDGET_NODE = (
+    "tests/test_mcptasks_write_summaries.py::test_ordinary_and_task_summary_budget_match"
+)
+_TASK_SUMMARY_BUDGET_CASES = set()
+for _case, _limit, _attempts, _committed in (
+    ("binding", 1, ["first"], ["first"]),
+    ("nonbinding", 2, ["first", "second"], ["first", "second"]),
+    ("mixed", 2, ["first", "second", "second"], ["first"]),
+):
+    for _order in ("ordinary", "task"):
+        _node = f"{_TASK_SUMMARY_BUDGET_NODE}[{_case}-{_order}-first]"
+        _other = "task" if _order == "ordinary" else "ordinary"
+        _pair = {
+            "before": {}, "after": {key: f"fixture:{key}" for key in _committed},
+            "attempts": _attempts,
+            "payload": {
+                "chunks_summarized": len(_committed), "limit": _limit,
+                "model_used": "fixture-model", "persisted": True,
+                "semantic_vectors_written": False,
+                "summary_chunks_attempted": len(_attempts),
+                "summary_missing_chunks": len(_attempts) - len(_committed),
+            },
+        }
+        TASKS_OBSERVATIONS["legacy-storage"][_node] = {
+            "order": [_order, _other], "related_task": True, "terminal": "completed",
+            "routes": {
+                "ordinary": {**_pair, "request_ids": [2]},
+                "task": {**_pair, "request_ids": [2, 3, 4]},
+            },
+        }
+        _TASK_SUMMARY_BUDGET_CASES.add(_node)
 
 
 def tasks_observation_roles(node: str) -> set[str]:
@@ -5168,7 +5202,7 @@ def admit_tasks_run(manifest_path: Path, root: Path) -> tuple[dict, dict]:
 # independent of pytest's collection and phase reports.
 TASKS_COLLECTION_SHA256 = {
     "task-races": "0432e56708b5992b61f7b80dbe8337d46769f34f36fcc106800ac0ec0274f2c7",
-    "legacy-storage": "aadfdfa52c8ef8a8ec3e44934df96dba1c9c5f053614f69837f9210a6ef173ee",
+    "legacy-storage": "6fbde87035494d87d2794d5a07c740a74581859d925ab4235e966118f37b0d2e",
     "installed-tools-matrix": "bf27b0d229105c81a1700c51cf2f4aba78edc7f7c62e4ddf8493c456545aba93",
     "pmcp-after-tasks": "d0e623a8ba5a61b6f9421bde5a50850fdd2c6a051603d8f501bfe43c270265fe",
     "task-controls": "3b53ef3bf086c14195aac1bf5acf6cfd20c51287132756126c324fdbde804b20",
@@ -5563,7 +5597,7 @@ _TASK_RESULTS = "tests/test_mcp_task_result_contract.py::"
 _TASK_SUMMARY = "write_summaries"
 _TASKS_OBSERVATION_CROSSWALK = {
     _TASK_RACE_PREFIX + "test_ttl_crossing_drain_without_parked_readers[no-readers]":
-        ("reindex", "task", "draining", ("registry_clock",)),
+        ("registry", "task", "draining", ("registry_clock",)),
     _TASK_RACE_PREFIX + "test_ttl_crossing_drain_without_parked_readers[polling-only]":
         ("tasks/get", "task", "poll_after_settlement", ("registry_clock",)),
     _TASK_RACE_PREFIX + "test_both_reader_orders_hold_pins_until_copy":
@@ -5576,7 +5610,8 @@ _TASKS_OBSERVATION_CROSSWALK = {
     **{
         f"{_TASK_SUMMARY_PREFIX}[{variant}]": (
             _TASK_SUMMARY, "task_result", outcome,
-            ("FileBatchSummarizer._call_batch_api", "FileBatchSummarizer._persist_summary"),
+            ("stdio_runner.tool_handlers.handle_write_summaries", "FileBatchSummarizer._call_batch_api",
+             "FileBatchSummarizer._persist_summary"),
         )
         for variant, outcome in {
             "commit-during-drain": "cancelled",
@@ -5611,8 +5646,6 @@ _TASKS_PMCP_CROSSWALK = {
         "active_result": ("reindex", "task_result", "cancelled"),
         "readmitted_result": ("reindex", "task", "readmitted"),
         "terminal_cancel": ("tasks/cancel", "task", "cancel_late"),
-        "race_cancel": ("tasks/cancel", "task", "cancel_accepted"),
-        "race_result": ("reindex", "task_result", "cancelled"),
         "failed_result": ("reindex", "task_result", "worker_error"),
         "safe_fault_settled": ("tasks/get", "task", "poll_after_settlement"),
         "safe_fault_result": ("tasks/result", "task", "safe_error"),
@@ -5627,13 +5660,12 @@ _TASKS_PMCP_CROSSWALK = {
     },
     "capacity": {
         "capacity": ("reindex", "task", "capacity"),
-        # The writer's packaged refusal occurs before registry capacity.
-        "summary_at_capacity": ("write_summaries", "task_result", "backend_unavailable"),
     },
 }
 
 _TASKS_RAW_CROSSWALK = {
     _TASK_WIRE + "test_task_lifecycle_matches_the_v1_sdk_runtime": (
+        ("tasks/list", "task", "success", "2025-11-25", "stdio_runner.call_tool"),
         ("tasks/cancel", "task", "cancel_repeat", "2025-11-25", "stdio_runner.call_tool"),
     ),
     _TASK_WIRE + "test_concurrent_task_results_for_one_task_are_all_answered": (
@@ -5657,19 +5689,41 @@ _TASKS_RAW_CROSSWALK = {
 }
 
 
-def tasks_case_index(manifest: dict, reports: dict, pmcp: dict, root: Path) -> list[dict]:
+def tasks_case_index(manifest: dict, reports: dict, pmcp: dict, root: Path, frozen: list) -> list[dict]:
     """Join each scenario to its admitted outcome and verified witnesses."""
     rows = []
 
     def add(outcome_key: tuple, fixture: str, protocol: str | None, kind: str,
-            receipt: str, witnesses: dict, components: tuple = ()) -> None:
+            receipt: str, witnesses: dict, components: tuple = (),
+            observation: dict | None = None, committed: int | None = None) -> None:
         operation, mode, outcome = outcome_key
         contract = outcome_contract("TASKS", operation, mode, outcome)
         require(kind in EVIDENCE_KINDS, "tasks_index_kind")
-        parity = mode == "task_result" and outcome_contract("TOOLS", operation, "sync", outcome)["criterion"]
+        parity = []
+        if mode == "task_result" and fixture != _TASK_SUMMARY_COUNTER_NODE:
+            if outcome_contract("TOOLS", operation, "sync", outcome)["criterion"]:
+                target = outcome_id("TOOLS", operation, "sync", outcome)
+                targets = {target}
+                if operation == "write_summaries":
+                    lock_case = {"writer_busy": "busy_lock", "rebuild_in_progress": "rebuild_lock"}
+                    if outcome in lock_case:
+                        require(committed in {0, 1}, "tasks_index_parity")
+                        targets = {f"tools.write_summaries.sync.{lock_case[outcome]}_{committed}"}
+                parity = [
+                    {field: row[field] for field in ("case_id", "fixture", "protocol")}
+                    for row in frozen if row["case_id"] in targets
+                ]
+        if mode == "task_result" and not parity:
+            if operation == "write_summaries" and fixture.startswith(_TASK_SUMMARY_PREFIX):
+                observation = {"scope": "task_storage", "ordinary_witness": None}
+            if observation is None:
+                observation = {"scope": "retrieval", "ordinary_witness": None}
+            observation["frozen_parity"] = (
+                "paired_ordinary_only" if observation.get("ordinary_witness") else "no_matching_frozen_case"
+            )
         rows.append({
-            "case_id": outcome_id("TASKS", operation, mode, outcome),
-            "criterion": contract["criterion"],
+            "case_id": outcome_id("TASKS", operation, mode, outcome) if contract["criterion"] else None,
+            "criterion": contract["criterion"] or observation["criterion"],
             "source_revision": manifest["source_revision"],
             "fixture_variant": fixture,
             "protocol": protocol,
@@ -5678,16 +5732,37 @@ def tasks_case_index(manifest: dict, reports: dict, pmcp: dict, root: Path) -> l
             "receipt": receipt,
             "receipt_sha256": digest(root / receipt),
             "witness_ids": witnesses,
-            "tools_sync_id": outcome_id("TOOLS", operation, "sync", outcome) if parity else None,
+            "tools_parity": parity,
+            "observation": observation,
         })
 
     for name in TASKS_OBSERVATIONS:
         for node, observed in sorted(reports[name]["observations"].items()):
+            if node in _TASK_SUMMARY_BUDGET_CASES:
+                payload = observed["routes"]["task"]["payload"]
+                outcome = "partial_commit" if payload["summary_missing_chunks"] else "success"
+                add(("write_summaries", "task_result", outcome),
+                    node, "2025-11-25", "independent_storage", f"{name}.json",
+                    {role: f"{node}:{role}" for role in ("ordinary", "retrieval", "reader", "writer")},
+                    ("FileBatchSummarizer._call_batch_api",
+                     "FileBatchSummarizer._recover_with_profile_or_topological",
+                     "Settings.get_profile_summarization_config"),
+                    {"scope": "paired_routes", "ordinary_witness": node})
+                continue
             operation, mode, outcome, components = _TASKS_OBSERVATION_CROSSWALK[node]
-            schedule = name == "task-races"
-            add((operation, mode, outcome), node, None if schedule else "2025-11-25",
-                "injected_handler" if components else "independent_storage", f"{name}.json",
-                observed.get("observation_ids", {"schedule": node}), components)
+            protocol = None if name == "task-races" else "2025-11-25"
+            observation = None
+            if node.endswith("[no-readers]"):
+                observation = {"scope": "registry", "outcome": "draining", "criterion": "EC-TASKS-2"}
+            if outcome == "checkpoint_owner":
+                protocol = None
+                components = ("run_reindex_task",)
+            if node == _TASK_SUMMARY_COUNTER_NODE or node.startswith(_TASK_SUMMARY_PAIR_PREFIX):
+                observation = {"scope": "paired_routes", "ordinary_witness": node}
+            add((operation, mode, outcome), node, protocol,
+                "injected_handler" if components and outcome != "checkpoint_owner" else "independent_storage",
+                f"{name}.json", observed.get("observation_ids", {"schedule": node}),
+                components, observation, committed=observed.get("committed"))
 
     def pmcp_witnesses(session: str, case: str) -> dict:
         proof = pmcp["sessions"][session]["correlation"][case]
@@ -5696,6 +5771,13 @@ def tasks_case_index(manifest: dict, reports: dict, pmcp: dict, root: Path) -> l
             witnesses[f"backend_{ordinal}"] = f"{session}/backend/{event['request']}"
         return witnesses
 
+    local_controls = {
+        "terminal_cancel": ("tasks/cancel", "completion_first_cancel"),
+        "unknown_cancel": ("tasks/cancel", "invalid_cancel"),
+        "locked_unknown_cancel": ("tasks/cancel", "locked_cancel"),
+        **{f"forbidden_{tool}": ("tools/call", f"forbidden_{tool}")
+           for tool in ("get_status", "handshake", "search_code", "summarize_sample", "symbol_lookup")},
+    }
     for session, cases in _TASKS_PMCP_CROSSWALK.items():
         for case, outcome_key in cases.items():
             components = ("reindex_worker",) if case.startswith("safe_fault_") else ()
@@ -5705,19 +5787,69 @@ def tasks_case_index(manifest: dict, reports: dict, pmcp: dict, root: Path) -> l
                     f"admission_{role}": value
                     for role, value in pmcp_witnesses(session, "readmitted_start").items()
                 })
+            proof = pmcp["sessions"][session]["correlation"][case]
+            if proof["disposition"] == "local":
+                method, control = local_controls[case]
+                selector = f"{session}/direct_task_controls/{control}"
+                require(control in pmcp["sessions"][session]["direct_task_controls"], "tasks_index_scope")
+                witnesses["linked_direct_control"] = selector
+                add(("pmcp", "task", "local"), f"{session}/{case}", None, "pmcp_consumer",
+                    "pmcp-after-tasks.json", witnesses, observation={
+                        "scope": "pmcp_local", "method": method, "disposition": "local",
+                        "criterion": outcome_contract("TASKS", *outcome_key)["criterion"],
+                        **({"tool": case.removeprefix("forbidden_")} if method == "tools/call" else {}),
+                    })
+                continue
             add(outcome_key, f"{session}/{case}", "2025-11-25", "pmcp_consumer",
                 "pmcp-after-tasks.json", witnesses, components)
+            if case == "readmitted_result":
+                add(("reindex", "task_result", "success"), f"{session}/{case}", "2025-11-25",
+                    "pmcp_consumer", "pmcp-after-tasks.json", witnesses)
 
-    # These PMCP observations are stages of the gate proof. Keep their role
-    # explicit and cite the denied backend request supplying the WIRE outcome.
-    for case, denied_case in {
-        "wrong_secret": "still_locked", "authorized": "locked", "locked_unknown_cancel": "locked",
-    }.items():
-        add(("tasks/list", "task", "handshake_required"), f"gated/{case}", "2025-11-25",
-            "pmcp_consumer", "pmcp-after-tasks.json", {
-                **{f"context_{role}": value for role, value in pmcp_witnesses("gated", case).items()},
-                **pmcp_witnesses("gated", denied_case),
+    for case, denied_case in {"wrong_secret": "still_locked", "authorized": "locked"}.items():
+        proof = pmcp["sessions"]["gated"]["correlation"][case]
+        ingress, egress = proof["events"]
+        require(ingress["tool"] == "handshake", "tasks_index_scope")
+        add(("handshake", "sync", "success"), f"gated/{case}", "2025-11-25", "pmcp_consumer",
+            "pmcp-after-tasks.json", {
+                **pmcp_witnesses("gated", case),
+                "linked_gate_witness": pmcp_witnesses("gated", denied_case)["backend_0"],
+            }, observation={
+                "scope": "backend", "method": ingress["method"], "tool": ingress["tool"],
+                "disposition": proof["disposition"], "is_error": egress["tool_error"],
+                "criterion": "EC-TASKS-5",
             })
+    add(("pmcp", "task", "local"), "gated/locked_unknown_cancel", None, "pmcp_consumer",
+        "pmcp-after-tasks.json", {
+            **pmcp_witnesses("gated", "locked_unknown_cancel"),
+            "linked_direct_control": "gated/direct_task_controls/locked_cancel",
+            "linked_gate_witness": pmcp_witnesses("gated", "locked")["backend_0"],
+        }, observation={
+            "scope": "pmcp_local", "method": "tasks/cancel", "disposition": "local",
+            "criterion": "EC-TASKS-5",
+        })
+    gated = pmcp["sessions"]["gated"]["correlation"]
+    late = any(event.get("terminal_cancel_refused") for event in gated["race_cancel"]["events"])
+    add(("tasks/cancel", "task", "cancel_late" if late else "cancel_accepted"),
+        "gated/race_cancel", "2025-11-25", "pmcp_consumer", "pmcp-after-tasks.json",
+        pmcp_witnesses("gated", "race_cancel"))
+    settled = gated["race_result"]["gateway"]["task_status"]
+    require(settled in {"completed", "cancelled"}, "tasks_index_race")
+    add(("reindex", "task_result", "success" if settled == "completed" else "cancelled"),
+        "gated/race_result", "2025-11-25", "pmcp_consumer", "pmcp-after-tasks.json",
+        pmcp_witnesses("gated", "race_result"))
+    ingress, egress = pmcp["sessions"]["capacity"]["correlation"]["summary_at_capacity"]["events"]
+    require(ingress["method"] == "tools/call" and ingress["task_mode"] is True
+            and egress["summary_unavailable"] is True and egress["tool_error"] is True
+            and egress["task_sha256"] is None and egress["related_task_sha256"] is None
+            and egress["task_status"] is None, "tasks_index_admission")
+    add(("write_summaries", "task", "backend_unavailable"), "capacity/summary_at_capacity",
+        "2025-11-25", "pmcp_consumer", "pmcp-after-tasks.json",
+        pmcp_witnesses("capacity", "summary_at_capacity"), observation={
+            "scope": "admission", "method": ingress["method"], "tool": ingress["tool"],
+            "mode": "task", "outcome": "backend_unavailable", "envelope": "tool_result",
+            "is_error": True, "task_identity": None, "criterion": "EC-TASKS-4",
+        })
 
     for session, record in pmcp["sessions"].items():
         for case in record["direct_task_controls"]:
@@ -5748,13 +5880,136 @@ def tasks_case_index(manifest: dict, reports: dict, pmcp: dict, root: Path) -> l
             add(("tasks/result", "task", "safe_error"), node, "2025-11-25",
                 "injected_handler", "task-races-pytest.json", {"wire": node},
                 ("ErrorData", "reindex_worker"))
-    return sorted(rows, key=lambda row: (row["case_id"], row["fixture_variant"]))
+    expiry = _TASK_RACE_PREFIX + "test_advertised_deadline_and_settlement_expiry[expiry]"
+    require(expiry in raw_cases, "tasks_index_raw_witness")
+    add(("registry", "task", "expired"), expiry, None, "injected_handler",
+        "task-races-pytest.json", {"schedule": expiry}, ("registry_clock",),
+        {"scope": "registry", "outcome": "expired", "criterion": "EC-TASKS-2"})
+    return sorted(rows, key=lambda row: (row["case_id"] or "", row["fixture_variant"]))
+
+
+@dataclass(frozen=True)
+class TaskIndexRequirement:
+    criterion: str
+    case_id: str | None
+    scope: str
+    outcome: str | None = None
+    reason: str | None = None
+
+
+# EC-TASKS-2/3/4 and the WIRE result inventory, independent of the producer.
+# A registry observation and an applicability gap never stand in for an RPC.
+TASK_INDEX_REQUIREMENTS = (
+    TaskIndexRequirement("EC-TASKS-2", "TASKS.tasks/list.task.success", "wire"),
+    TaskIndexRequirement("EC-TASKS-2", None, "registry", "draining"),
+    TaskIndexRequirement("EC-TASKS-2", None, "registry", "expired"),
+    TaskIndexRequirement("EC-TASKS-3", "TASKS.reindex.task_result.success", "wire"),
+    TaskIndexRequirement("EC-TASKS-3", "TASKS.write_summaries.task_result.success", "wire"),
+    TaskIndexRequirement("EC-TASKS-3", "TASKS.write_summaries.task_result.partial_commit", "wire"),
+    TaskIndexRequirement("EC-TASKS-4", None, "admission", "backend_unavailable"),
+    TaskIndexRequirement("EC-TASKS-3", "TASKS.reindex.task_result.zero_work", "gap",
+                         reason="The qualified reindex retrievals do not observe a zero-work reply."),
+    TaskIndexRequirement("EC-TASKS-3", "TASKS.reindex.task_result.writer_busy", "gap",
+                         reason="The pinned competing-writer fixture reports a generic reindex failure."),
+    TaskIndexRequirement("EC-TASKS-3", "TASKS.reindex.task_result.rebuild_in_progress", "gap",
+                         reason="The pinned checkpoint owner fixtures exercise waiting and cancellation, "
+                                "with no retrieved rebuild-in-progress reply."),
+    TaskIndexRequirement("EC-TASKS-2", "TASKS.tasks/result.task.expired", "gap",
+                         reason="The controlled expiry fixture verifies registry deletion directly."),
+)
+
+
+def verify_tasks_index_semantics(rows: list[dict], pmcp: dict, frozen: list[dict]) -> None:
+    """Check the applicable inventory and high-risk attributions against receipts."""
+    def unique(variant: str) -> dict:
+        matches = [row for row in rows if row.get("fixture_variant") == variant]
+        require(len(matches) == 1, "tasks_index_applicable")
+        return matches[0]
+
+    require(type(rows) is list and all(type(row) is dict for row in rows), "tasks_index_inventory")
+    admission = unique("capacity/summary_at_capacity")
+    request, reply = pmcp["sessions"]["capacity"]["correlation"]["summary_at_capacity"]["events"]
+    require(
+        admission.get("case_id") is None and not admission.get("tools_parity")
+        and admission.get("observation") == {
+            "scope": "admission", "method": "tools/call", "tool": "write_summaries",
+            "mode": "task", "outcome": "backend_unavailable", "envelope": "tool_result",
+            "is_error": True, "task_identity": None, "criterion": "EC-TASKS-4",
+        }
+        and request["method"] == "tools/call" and request["tool"] == "write_summaries"
+        and request["task_mode"] is True and reply["rpc_code"] is None
+        and reply["result_present"] is True and reply["summary_unavailable"] is True
+        and reply["tool_error"] is True and reply["task_sha256"] is None
+        and reply["related_task_sha256"] is None and reply["task_status"] is None,
+        "tasks_index_admission",
+    )
+
+    cancel = unique("gated/race_cancel")
+    result = unique("gated/race_result")
+    trace = pmcp["sessions"]["gated"]["correlation"]
+    cancel_reply = next(event for event in trace["race_cancel"]["events"] if event["event"] == "egress")
+    result_events = [event for event in trace["race_result"]["events"] if event["event"] == "egress"]
+    late = cancel_reply["rpc_code"] == -32602 and cancel_reply["terminal_cancel_refused"] is True
+    accepted = cancel_reply["rpc_code"] is None and cancel_reply["task_status"] == "cancelled"
+    terminal = result_events[-1]["task_status"]
+    require(
+        (late and terminal == "completed"
+         and cancel.get("case_id") == "TASKS.tasks/cancel.task.cancel_late"
+         and result.get("case_id") == "TASKS.reindex.task_result.success")
+        or (accepted and terminal == "cancelled"
+            and cancel.get("case_id") == "TASKS.tasks/cancel.task.cancel_accepted"
+            and result.get("case_id") == "TASKS.reindex.task_result.cancelled"),
+        "tasks_index_race",
+    )
+    require(result_events[0]["result_present"] is True and result_events[0]["rpc_code"] is None,
+            "tasks_index_race")
+
+    for requirement in TASK_INDEX_REQUIREMENTS:
+        matches = []
+        for row in rows:
+            observation = row.get("observation") or {}
+            if row.get("case_id") != requirement.case_id:
+                continue
+            if row.get("criterion") != requirement.criterion:
+                continue
+            if requirement.scope == "wire" and row.get("protocol") is not None:
+                matches.append(row)
+            if (observation.get("scope"), observation.get("outcome")) == (
+                requirement.scope, requirement.outcome
+            ):
+                matches.append(row)
+        if requirement.scope != "gap":
+            require(matches, "tasks_index_applicable")
+
+    frozen_keys = {(row["case_id"], row["fixture"], row["protocol"]) for row in frozen}
+    for row in rows:
+        links = row.get("tools_parity")
+        require(type(links) is list and all(
+            type(link) is dict and set(link) == {"case_id", "fixture", "protocol"}
+            and (link["case_id"], link["fixture"], link["protocol"]) in frozen_keys
+            for link in links
+        ), "tasks_index_parity")
+        observation = row.get("observation") or {}
+        if observation.get("scope") == "pmcp_local":
+            session, case = row["fixture_variant"].split("/", 1)
+            session_receipt = pmcp["sessions"][session]
+            local = session_receipt["correlation"][case]
+            control = row["witness_ids"]["linked_direct_control"]
+            require(row.get("case_id") is None and row.get("protocol") is None
+                    and local["disposition"] == "local" and not local["events"]
+                    and control in {f"{session}/direct_task_controls/{name}"
+                                    for name in session_receipt["direct_task_controls"]},
+                    "tasks_index_scope")
+        if row.get("case_id") == "TASKS.reindex.task.checkpoint_owner":
+            require(row.get("protocol") is None
+                    and row.get("injected_components") == ["run_reindex_task"],
+                    "tasks_index_protocol")
 
 
 def verify_tasks_index_rows(rows: list, expected: list, root: Path) -> None:
     """Check submitted WIRE rows and bind the role map to admitted receipts."""
     def key(row: dict) -> tuple:
-        return row["case_id"], row["fixture_variant"]
+        return row["case_id"] or "", row["fixture_variant"]
 
     require(type(rows) is list and all(type(row) is dict for row in rows),
             "tasks_index_inventory")
@@ -5762,6 +6017,10 @@ def verify_tasks_index_rows(rows: list, expected: list, root: Path) -> None:
             "tasks_index_inventory")
     for row in rows:
         case_id, variant = key(row)
+        if not case_id:
+            require(row["case_id"] is None and type(row.get("observation")) is dict,
+                    "tasks_index_outcome")
+            continue
         require(type(case_id) is str and case_id.count(".") == 3
                 and type(variant) is str and bool(variant), "tasks_index_outcome")
         prefix, operation, mode, outcome = case_id.split(".")
@@ -5781,7 +6040,8 @@ def verify_tasks_index_rows(rows: list, expected: list, root: Path) -> None:
         require(row.get("evidence_kind") == reference["evidence_kind"]
                 and row.get("injected_components") == reference["injected_components"],
                 "tasks_index_kind")
-        require(row.get("tools_sync_id") == reference["tools_sync_id"], "tasks_index_parity")
+        require(row.get("tools_parity") == reference["tools_parity"], "tasks_index_parity")
+        require(row.get("observation") == reference["observation"], "tasks_index_scope")
         require(row.get("receipt") == reference["receipt"]
                 and row.get("receipt_sha256") == digest(root / reference["receipt"])
                 and row.get("source_revision") == reference["source_revision"],
@@ -5829,10 +6089,11 @@ def verify_tasks_evidence(
         observations[name] = digest(path)
     index_path = root / "task-case-index.json"
     index = {
-        "schema": "mcp_protocol_tasks_case_index.v2",
+        "schema": "mcp_protocol_tasks_case_index.v3",
         "binding": binding(manifest),
         "manifest_sha256": digest(manifest_path),
-        "cases": tasks_case_index(manifest, reports, pmcp, root),
+        "cases": tasks_case_index(manifest, reports, pmcp, root, frozen),
+        "applicability": [asdict(requirement) for requirement in TASK_INDEX_REQUIREMENTS],
     }
     if project:
         publish(index_path, index)
@@ -5841,6 +6102,7 @@ def verify_tasks_evidence(
     keys(submitted, set(index), "tasks_case_index")
     require(all(submitted[field] == index[field] for field in index if field != "cases"),
             "tasks_case_index")
+    verify_tasks_index_semantics(submitted["cases"], pmcp, frozen)
     verify_tasks_index_rows(submitted["cases"], index["cases"], root)
     return {
         "schema": "mcp_protocol_tasks_outcomes.v1",
@@ -5884,6 +6146,9 @@ TASKS_CONTROL_REJECTIONS = {
     "wrong_index_receipt": "tasks_index_receipt",
     "swapped_index_witness_roles": "tasks_index_witness",
     "omitted_index_outcome": "tasks_index_inventory",
+    "omitted_applicable_outcome": "tasks_index_applicable",
+    "reversed_index_race": "tasks_index_race",
+    "admission_as_retrieval": "tasks_index_admission",
     "attempted_missing_uses_backlog": "tasks_observation",
 }
 
@@ -6029,7 +6294,9 @@ def verify_tasks_rejecting_controls(manifest_path: Path, root: Path) -> dict:
         "wrong_index_criterion": {"criterion": "EC-TASKS-7"},
         "wrong_index_kind": {"evidence_kind": "packaged_stdio"},
         "wrong_index_protocol": {"protocol": "2026-07-28"},
-        "wrong_index_parity": {"tools_sync_id": "tools.write_summaries.sync.success"},
+        "wrong_index_parity": {"tools_parity": [{
+            "case_id": "tools.write_summaries.sync.success", "fixture": "missing", "protocol": "2025-11-25",
+        }]},
         "wrong_index_receipt": {"receipt_sha256": "0" * 64},
     }.items():
         challenge(label, index, lambda report: change_summary_row(report, **changes))
@@ -6045,6 +6312,26 @@ def verify_tasks_rejecting_controls(manifest_path: Path, root: Path) -> dict:
 
     challenge("swapped_index_witness_roles", index, swap_roles)
     challenge("omitted_index_outcome", index, lambda report: report["cases"].pop())
+
+    def remove_applicable_outcome(report: dict) -> None:
+        report["cases"] = [row for row in report["cases"]
+                           if row["case_id"] != "TASKS.write_summaries.task_result.success"]
+
+    def reverse_index_race(report: dict) -> None:
+        for row in report["cases"]:
+            if row["fixture_variant"] == "gated/race_cancel":
+                row["case_id"] = "TASKS.tasks/cancel.task.cancel_accepted"
+            if row["fixture_variant"] == "gated/race_result":
+                row["case_id"] = "TASKS.reindex.task_result.cancelled"
+
+    def substitute_retrieval(report: dict) -> None:
+        row = next(row for row in report["cases"]
+                   if row["fixture_variant"] == "capacity/summary_at_capacity")
+        row["case_id"] = "TASKS.write_summaries.task_result.backend_unavailable"
+
+    challenge("omitted_applicable_outcome", index, remove_applicable_outcome)
+    challenge("reversed_index_race", index, reverse_index_race)
+    challenge("admission_as_retrieval", index, substitute_retrieval)
     challenge("attempted_missing_uses_backlog", root / "legacy-storage-pytest.json", use_backlog)
     challenge("auth_reversed", pmcp, reverse_auth_order)
     challenge("wrong_writer_refusal", pmcp, swap_refusals)

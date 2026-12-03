@@ -554,6 +554,7 @@ async def test_ordinary_and_task_summary_failure_match(
     else:
         assert payload["code"] == ("writer_busy" if case == "writer-busy" else "rebuild_in_progress")
         assert payload["readiness"]["state"] == "ready"
+        assert payload["summaries_committed"] == 0
     record_property("tasks_observation", {
         "request_ids": [frame["id"] for frame in (ordinary, admission, retrieval, terminal)],
         "observation_ids": {
@@ -562,6 +563,7 @@ async def test_ordinary_and_task_summary_failure_match(
         },
         "writer_outcomes": observed, "same_result": True, "related_task": True,
         "terminal": terminal["result"]["status"], "code": payload.get("code"),
+        "committed": payload.get("summaries_committed"),
         "readiness": (payload.get("readiness") or {}).get("state"),
     })
 
@@ -658,4 +660,124 @@ async def test_ordinary_and_task_attempted_missing_count_matches(
         "retrieved": retrieved_result["structuredContent"],
         "related_task": True,
         "terminal": status["result"]["status"],
+    })
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(35)
+@pytest.mark.parametrize("order", [("ordinary", "task"), ("task", "ordinary")],
+                         ids=["ordinary-first", "task-first"])
+@pytest.mark.parametrize(
+    ("limit", "mixed", "expected_attempts", "expected_keys"),
+    [
+        (1, False, ["first"], ["first"]),
+        (2, False, ["first", "second"], ["first", "second"]),
+        (2, True, ["first", "second", "second"], ["first"]),
+    ],
+    ids=["binding", "nonbinding", "mixed"],
+)
+async def test_ordinary_and_task_summary_budget_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record_property,
+    order: tuple[str, str], limit: int, mixed: bool,
+    expected_attempts: list[str], expected_keys: list[str],
+) -> None:
+    attempts: list[str] = []
+
+    async def provider(self, file_id, file_path, file_content, chunks, symbol_map, **kwargs):
+        attempts.extend(chunk["chunk_id"] for chunk in chunks)
+        if mixed and Path(file_path).name == "b.py":
+            raise OSError("disposable provider failure")
+        return [
+            SimpleNamespace(chunk_id=chunk["chunk_id"], summary="fixture:" + chunk["chunk_id"])
+            for chunk in chunks
+        ]
+
+    async def no_fallback(self, **kwargs):
+        return ()
+
+    monkeypatch.setattr(
+        task_write_summaries.Settings,
+        "get_profile_summarization_config",
+        lambda self, _: {},
+    )
+    monkeypatch.setattr(FileBatchSummarizer, "_recover_with_profile_or_topological", no_fallback)
+    monkeypatch.setattr(ComprehensiveChunkWriter, "can_summarize", lambda self: True)
+    monkeypatch.setattr(FileBatchSummarizer, "_call_batch_api", provider)
+    monkeypatch.setattr(FileBatchSummarizer, "_get_model_name", lambda self, **kwargs: "fixture-model")
+    lazy = SimpleNamespace(
+        can_summarize=lambda: True, _get_model_name=lambda: "fixture-model",
+        update_session=lambda _: None,
+    )
+    observed = {}
+    files = {"a.py": "first", "b.py": "second"}
+    if mixed:
+        files["c.py"] = "third"
+
+    for route in order:
+        attempts.clear()
+        base = tmp_path / route
+        base.mkdir()
+        repo, repo_id = build_temp_repo(
+            base, "summary-budget", seed_files={name: f"x = {idx}\n" for idx, name in enumerate(files)}
+        )
+        registry = MCPTaskRegistry()
+        with boot_test_server(base, [repo]) as server:
+            db = Path(server.registry.get(repo_id).index_path)
+            for name, key in files.items():
+                _seed_chunk(db, name, key)
+
+            def read_rows() -> dict[str, str]:
+                with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as reader:
+                    return dict(reader.execute("SELECT chunk_hash, summary_text FROM chunk_summaries"))
+
+            before = read_rows()
+            assert before == {}
+            for name, value in {
+                "dispatcher": server.dispatcher,
+                "_repo_resolver": server.repo_resolver,
+                "sqlite_store": None,
+                "_gate": HandshakeGate(secret=""),
+                "_task_registry": registry,
+                "_lazy_summarizer": lazy,
+            }.items():
+                monkeypatch.setattr(stdio_runner, name, value)
+
+            params = {"name": "write_summaries", "arguments": {"repository": str(repo), "limit": limit}}
+            async with _connected(registry=registry, raw_stdio=True) as (wire, _):
+                if route == "task":
+                    admission = await wire.request("tools/call", {**params, "task": {}})
+                    task_id = admission["result"]["task"]["taskId"]
+                    frame = await wire.request("tasks/result", {"taskId": task_id})
+                    assert frame["result"]["_meta"]["io.modelcontextprotocol/related-task"]["taskId"] == task_id
+                    status = await wire.request("tasks/get", {"taskId": task_id})
+                    assert status["result"]["taskId"] == task_id
+                    assert status["result"]["status"] == "completed"
+                    requests = [admission["id"], frame["id"], status["id"]]
+                else:
+                    frame = await wire.request("tools/call", params)
+                    requests = [frame["id"]]
+                result = frame["result"]
+                assert result["isError"] is False
+                payload = result["structuredContent"]
+                assert json.loads(result["content"][0]["text"]) == payload
+
+            after = read_rows()
+            assert after == {key: f"fixture:{key}" for key in expected_keys}
+            assert attempts == expected_attempts
+            assert payload == {
+                "chunks_summarized": len(after),
+                "limit": limit,
+                "model_used": "fixture-model",
+                "persisted": True,
+                "semantic_vectors_written": False,
+                "summary_chunks_attempted": len(expected_attempts),
+                "summary_missing_chunks": len(expected_attempts) - len(after),
+            }
+            observed[route] = {
+                "request_ids": requests, "before": before, "after": after,
+                "payload": payload, "attempts": attempts.copy(),
+            }
+
+    record_property("tasks_observation", {
+        "order": list(order), "routes": observed, "related_task": True, "terminal": "completed",
     })
