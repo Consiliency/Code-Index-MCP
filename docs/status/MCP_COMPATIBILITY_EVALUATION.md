@@ -129,6 +129,28 @@ after-tasks receipt, including a same-session readmission and a separate
 capacity run. The packaged stateless summary refusal and the injected
 real-store summary writer have separate fixture coverage.
 
+### December 3 TASKS repair and consumer evidence
+
+Hosted run [47062989601](https://github.com/Consiliency/Code-Index-MCP/actions/runs/47062989601)
+recorded 268 required setup/call/teardown passes and 12 restored-input
+rejection controls on `f7154515ec00d09cec484a7b4a41768e649ac506`. Of the
+373 TOOLS parity rows, 368 matched and five November task-augmented
+read-only calls returned the expected correlated `-32601`. The independent
+recheck held that head for landing and TASKS exit after finding summary
+failure divergence, inaccurate post-publication reindex attribution, and
+four gaps in the final verifier.
+
+The repair requires matched ordinary and task summary failure results with
+classified refusal readiness, and a fresh registry and SQLite read after an
+injected checkpoint cleanup failure following real publication. The
+after-tasks gate records case IDs, distinct storage witnesses, and the
+coupled client and backend TASKS observations. A declared test-side worker
+fixture exercises PMCP 3.0.3 retrieval of a settled safe RPC error from the
+installed backend. This fixture exercises the negotiated November path
+without a live provider. The dated consumer verdict and exact revision,
+wheel and receipt digests belong to the corresponding hosted evidence
+ledger. The prior shutdown observations remain scoped to `82e303b5`.
+
 ## TOOLS qualification, 2026-12-02
 
 The hosted WIRE replay used the exact landed source and verifier

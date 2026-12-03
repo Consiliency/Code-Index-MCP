@@ -1677,6 +1677,10 @@ async def handle_write_summaries(
     # rebuild's snapshot because the fence holds the writer lock (#145).
     write_fence = _write_fence(repo_resolver, ctx)
 
+    def classify_summary_readiness() -> dict[str, Any] | None:
+        current = _classify_ctx(repo_resolver, repository)
+        return current.to_dict() if current is not None else None
+
     if request_experimental is not None and request_experimental.is_task:
         return await request_experimental.run_task(
             lambda task: run_write_summaries_task(
@@ -1689,6 +1693,7 @@ async def handle_write_summaries(
                 model_used=model_used,
                 write_blocked=write_blocked,
                 write_fence=write_fence,
+                classify_readiness=classify_summary_readiness,
             ),
             model_immediate_response=(
                 "Summary task created; use tasks/get and tasks/result to observe bounded progress."

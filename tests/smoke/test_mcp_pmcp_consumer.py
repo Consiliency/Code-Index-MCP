@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 from datetime import datetime, timezone
 import json
+import inspect
 import os
 from pathlib import Path
 import secrets
@@ -40,6 +41,37 @@ MODERN_META = {
     }
 }
 TASK_LIMIT = 256
+SAFE_FAULT = {
+    "code": -32602,
+    "message": "TASKS fixture settled safe fault",
+    "data": {"retryable": False, "fixture": "injected-reindex-worker"},
+}
+
+
+def safe_fault_backend(entrypoint: str, error: dict) -> None:
+    """Run the installed entrypoint with a single fixture-owned worker fault."""
+    import runpy
+    import sys
+    from pathlib import Path
+
+    from mcp.types import ErrorData
+
+    from mcp_server.cli import tool_handlers
+    from mcp_server.cli.task_runtime import SafeTaskProtocolError
+
+    run_reindex = tool_handlers.run_reindex_task
+
+    async def fault_once(**kwargs):
+        marker = Path.cwd() / "safe-fault-armed"
+        if kwargs["target_path"].name == "outside.py" and marker.is_file():
+            marker.unlink()
+            raise SafeTaskProtocolError(ErrorData(**error))
+        return await run_reindex(**kwargs)
+
+    tool_handlers.run_reindex_task = fault_once
+    sys.argv = [entrypoint, "stdio"]
+    runpy.run_path(entrypoint, run_name="__main__")
+
 
 
 @contextlib.contextmanager
@@ -183,9 +215,14 @@ def relay(entrypoint: str, trace: Path, cwd: Path) -> None:
     audit = cwd / "correlation.jsonl"
     capture = audit.exists()
     tasks_phase = os.environ.get("MCP_TASKS_RELAY") == "1"
+    command = [entrypoint, "stdio"]
+    if os.environ.get("MCP_TASKS_SAFE_FAULT_FIXTURE") == "1":
+        bootstrap = inspect.getsource(safe_fault_backend)
+        bootstrap += f"\nsafe_fault_backend({entrypoint!r}, {SAFE_FAULT!r})\n"
+        command = [str(Path(entrypoint).with_name("python")), "-I", "-c", bootstrap]
     with (
         subprocess.Popen(
-            [entrypoint, "stdio"],
+            command,
             cwd=cwd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -283,6 +320,9 @@ def relay(entrypoint: str, trace: Path, cwd: Path) -> None:
                         "event": "egress", "request": request[2],
                         **reply_shape(message), **task_shape(message),
                         **(tasks_reply_identity(message) if tasks_phase else {}),
+                        **({"safe_fault_sha256": projection_digest(message["error"])}
+                           if tasks_phase and message.get("error", {}).get("message")
+                           == SAFE_FAULT["message"] else {}),
                     })
                     stream.write(
                         json.dumps(
@@ -460,6 +500,8 @@ async def inspect_gateway(
         backend_env["PATH"] = str(shim) + os.pathsep + backend_env["PATH"]
     if after_tasks:
         backend_env["MCP_TASKS_RELAY"] = "1"
+    if after_tasks and secret is not None:
+        backend_env["MCP_TASKS_SAFE_FAULT_FIXTURE"] = "1"
     if capture:
         backend_env["MCP_PROTOCOL_STARTUP_WITNESS"] = "1"
     if secret is not None:
@@ -836,6 +878,23 @@ async def inspect_gateway(
                     assert correlated["failed_result"]["client_reindex_failed"]
                     assert observations["failed_result"]["ok"] is True
 
+                    marker = root / "safe-fault-armed"
+                    marker.touch(mode=0o600, exist_ok=False)
+                    safe_task = await submit("safe_fault", followup)
+                    async with asyncio.timeout(8):
+                        while True:
+                            settled = await observe("safe_fault_settled", "gateway.tasks_get", safe_task)
+                            if settled["task"]["status"] == "failed":
+                                break
+                            await asyncio.sleep(0.02)
+                    assert not marker.exists()
+                    safe_reply = await observe("safe_fault_result", "gateway.tasks_result", safe_task)
+                    assert safe_reply["ok"] is False and not safe_reply.get("result")
+                    assert any(SAFE_FAULT["message"] in error for error in safe_reply["errors"])
+                    safe_events = correlated["safe_fault_result"]["events"]
+                    assert safe_events[1]["safe_fault_sha256"] == projection_digest(SAFE_FAULT)
+                    correlated["safe_fault_result"]["gateway_safe_message"] = True
+
                     parked.unlink()
                     released.unlink()
                     armed.touch(mode=0o600)
@@ -985,6 +1044,11 @@ async def inspect_gateway(
     if after_tasks:
         response["direct_task_controls"] = direct_task_controls
         if secret is not None:
+            response["safe_fault_fixture"] = {
+                "kind": "test_side_injected_installed_worker",
+                "source_sha256": digest(Path(__file__)),
+                "error_sha256": projection_digest(SAFE_FAULT),
+            }
             response["paired_file_failure"] = paired_file_failure
         [startup_observation] = [row for row in events() if row["event"] == "installed_startup_verified"]
         response["startup"] = startup_observation

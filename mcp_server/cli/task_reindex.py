@@ -272,7 +272,10 @@ async def run_reindex_task(
         outcome["mutation_performed"] = not getattr(current, "staging", False)
         return outcome
 
+    mutation_returned = False
+
     def mutate_with_checkpoint() -> tuple[dict[str, Any], dict[str, Any]] | types.CallToolResult:
+        nonlocal mutation_returned
         with lock_registry.acquire(ctx.repo_id, repo_path=ctx.workspace_root):
             effect: dict[str, Any] = {}
 
@@ -301,6 +304,7 @@ async def run_reindex_task(
                 )
                 return _to_call_tool_result(refusal)
             else:
+                mutation_returned = True
                 if not outcome.get("cancelled") or outcome.get("mutation_performed"):
                     clear_checkpoint(ctx.workspace_root)
             return outcome, effect
@@ -323,7 +327,7 @@ async def run_reindex_task(
 
             response = (
                 _file_reindex_failure(target_path, requested_path)
-                if file_scope
+                if file_scope and not mutation_returned
                 else _tool_execution_failure("reindex")
             )
             return _to_call_tool_result(response)

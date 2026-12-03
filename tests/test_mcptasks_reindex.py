@@ -282,31 +282,29 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
                 release_contender.set()
                 release["second"].set()
                 (second_result,) = await asyncio.gather(jobs[1], return_exceptions=True)
-                if state == "ready":
-                    assert second_result.structured_content["mutation_performed"] is True
-                    _, _, _, markers = await asyncio.to_thread(observe_generation)
-                    assert markers == {"second/left/marker.py", "second/right/marker.py"}
-                elif isinstance(second_result, ExceptionGroup):
-                    assert len(second_result.exceptions) == 1
-                    assert isinstance(second_result.exceptions[0], RuntimeError)
-                    assert str(second_result.exceptions[0]) in {
-                        "Repository became unavailable before mutation",
-                        "Repository generation changed before mutation",
-                    }
-                    assert reason == "partial_index_failure"
-                    assert not progress["second"].is_set()
-                else:
-                    assert second_result.is_error and not progress["second"].is_set()
+                assert state != "ready" and reason == "partial_index_failure"
+                assert second_result.is_error and not progress["second"].is_set()
+                final_generation, _, _, final_markers = await asyncio.to_thread(observe_generation)
+                assert final_generation == initial_generation
+                assert not final_markers
                 reacquired = await asyncio.to_thread(_probe_writer_lock, repo)
                 assert reacquired == "acquired"
                 assert (
                     held_checkpoint == first_checkpoint
                 ), "waiting writer changed checkpoint files"
                 settled_checkpoint = await asyncio.to_thread(_checkpoint_snapshot, repo)
+                assert settled_checkpoint == first_checkpoint
                 record_property("tasks_observation", {
+                    "observation_ids": {
+                        "writer": "waiting-writer:first-progress",
+                        "reader": "waiting-writer:final-checkpoint-and-generation",
+                        "contender": "waiting-writer:second-refusal",
+                        "retrieval": "waiting-writer:first-worker-return",
+                    },
+                    "contender_disposition": "refused",
                     "checkpoints": [_checkpoint_observation(snapshot) for snapshot in
                                     (first_checkpoint, held_checkpoint, settled_checkpoint)],
-                    "generations": [initial_generation, generation],
+                    "generations": [initial_generation, final_generation],
                     "checkpoint_unchanged": held_checkpoint == first_checkpoint,
                     "generation_unchanged": generation == initial_generation,
                     "unpublished_marker_absent": "first/left/marker.py" not in markers,
@@ -342,6 +340,12 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
                 assert after == before, "first finalizer changed second writer's checkpoint files"
                 assert events.index(("first", "clear")) < events.index(("second", "lock"))
                 record_property("tasks_observation", {
+                    "observation_ids": {
+                        "writer": "late-finalizer:second-progress",
+                        "reader": "late-finalizer:final-checkpoint-and-generation",
+                        "contender": "late-finalizer:second-lock-after-clear",
+                        "retrieval": "late-finalizer:first-worker-return",
+                    },
                     "checkpoints": [_checkpoint_observation(snapshot) for snapshot in
                                     (before, after, final_checkpoint)],
                     "generations": [initial_generation, g1, g2],
@@ -588,3 +592,78 @@ def test_record_reindexed_files_skips_foreign_symlink(tmp_path: Path) -> None:
 
     assert recorded == 0
     active_store.store_file.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(35)
+async def test_checkpoint_cleanup_failure_after_file_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record_property
+) -> None:
+    from mcp_server.cli import stdio_runner
+    from mcp_server.cli.handshake import HandshakeGate
+    from tests.test_mcp2_stdio_wire import _connected
+
+    repo, repo_id = build_temp_repo(tmp_path, "cleanup-after-publish")
+    target = repo / "added.py"
+    registry = MCPTaskRegistry()
+
+    def read_published() -> tuple[str, bool]:
+        entry = RepositoryRegistry(tmp_path / "registry.json").get(repo_id)
+        with closing(sqlite3.connect(Path(entry.index_path).as_uri() + "?mode=ro", uri=True)) as db:
+            match = db.execute("SELECT 1 FROM files WHERE relative_path = ?", (target.name,)).fetchone()
+        return entry.index_generation, bool(match)
+
+    at_cleanup = []
+    with boot_test_server(tmp_path, [repo]) as server:
+        target.write_text("added = True\n")
+        git(repo, "add", target.name)
+        git(repo, "commit", "-m", "Add marker for published generation")
+        server.registry.update_git_state(repo_id)
+        server.registry.update_indexed_commit(repo_id, git_head(repo), branch="main")
+        before = read_published()
+
+        real_unlink = Path.unlink
+
+        def unlink(path, *args, **kwargs):
+            if path == repo / ".reindex-state":
+                assert path.is_file()
+                at_cleanup.append(read_published())
+                raise PermissionError("fixture checkpoint unlink failure")
+            return real_unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", unlink)
+        for name, value in {
+            "dispatcher": server.dispatcher, "_repo_resolver": server.repo_resolver,
+            "sqlite_store": None, "_gate": HandshakeGate(secret=""), "_task_registry": registry,
+        }.items():
+            monkeypatch.setattr(stdio_runner, name, value)
+
+        async with _connected(registry=registry, raw_stdio=True) as (wire, _):
+            admission = await wire.request("tools/call", {
+                "name": "reindex", "arguments": {"path": str(target)}, "task": {},
+            })
+            task_id = admission["result"]["task"]["taskId"]
+            retrieval = await wire.request("tasks/result", {"taskId": task_id})
+            terminal = await wire.request("tasks/get", {"taskId": task_id})
+        after = read_published()
+
+    assert before[0] and after[0] and before[0] != after[0]
+    assert not before[1] and after[1] and at_cleanup == [after]
+    result = retrieval["result"]
+    assert result["isError"] is True
+    assert result["_meta"]["io.modelcontextprotocol/related-task"]["taskId"] == task_id
+    assert terminal["result"]["status"] == "failed"
+    assert result["structuredContent"] == {
+        "error": "Tool execution failed: reindex",
+        "details": "The server could not complete the tool call.",
+        "tool": "reindex",
+    }
+    record_property("tasks_observation", {
+        "request_ids": [frame["id"] for frame in (admission, retrieval, terminal)],
+        "observation_ids": {
+            "writer": "cleanup:checkpoint-unlink", "reader": "cleanup:fresh-registry-and-sqlite",
+            "retrieval": "cleanup:tasks-result",
+        },
+        "before": list(before), "at_cleanup": list(at_cleanup[0]), "after": list(after),
+        "related_task": True, "terminal": "failed", "generic_error": True,
+    })

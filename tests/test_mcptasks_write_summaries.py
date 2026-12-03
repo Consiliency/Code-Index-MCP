@@ -370,6 +370,12 @@ async def test_real_summary_batch_fence_and_visibility(
             assert result["structuredContent"]["cancelled"] is True
 
         record_property("tasks_observation", {
+            "observation_ids": {
+                "writer": f"summary-{outcome}:batch",
+                "reader": f"summary-{outcome}:fresh-sqlite",
+                "contender": f"summary-{outcome}:independent-lock",
+                "retrieval": f"summary-{outcome}:tasks-result",
+            },
             "request_ids": [admission["id"], retrieval["id"], terminal["id"]],
             "related_task": result["_meta"]["io.modelcontextprotocol/related-task"]["taskId"] == task_id,
             "terminal": terminal["result"]["status"],
@@ -471,3 +477,89 @@ async def test_run_write_summaries_task_records_cancelled_terminal_result() -> N
     assert payload["cancelled"] is True
     record = await registry.get_record(task_state.task_id)
     assert record.task.status == "cancelled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(35)
+@pytest.mark.parametrize("case", ["sqlite-locked", "writer-busy", "rebuild-fenced"])
+async def test_ordinary_and_task_summary_failure_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, record_property
+) -> None:
+    repo, repo_id = build_temp_repo(tmp_path, "summary-failure-pair")
+    registry = MCPTaskRegistry()
+    lazy = SimpleNamespace(
+        can_summarize=lambda: True, _get_model_name=lambda: "fixture-model",
+        update_session=lambda _: None,
+    )
+    observed = []
+    with boot_test_server(tmp_path, [repo]) as server, ExitStack() as stack:
+        resolver = server.repo_resolver
+        if case == "sqlite-locked":
+            # A separate rollback-journal database lets the real writer read
+            # fail after routing, independently of readiness/store resolution.
+            db = tmp_path / "locked.db"
+            connection = stack.enter_context(closing(sqlite3.connect(db)))
+            assert connection.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
+            connection.execute("CREATE TABLE marker (value INTEGER)")
+            connection.execute("BEGIN EXCLUSIVE")
+            ctx = SimpleNamespace(repo_id=repo_id, sqlite_store=SimpleNamespace(db_path=str(db)))
+            resolver = SimpleNamespace(resolve=lambda _: ctx)
+            fetch = ComprehensiveChunkWriter._fetch_unsummarized_rows
+
+            def observe_read(self, **kwargs):
+                try:
+                    return fetch(self, **kwargs)
+                except sqlite3.OperationalError as exc:
+                    assert exc.sqlite_errorcode == sqlite3.SQLITE_BUSY
+                    observed.append("sqlite_busy")
+                    raise
+
+            monkeypatch.setattr(ComprehensiveChunkWriter, "_fetch_unsummarized_rows", observe_read)
+            monkeypatch.setattr(ComprehensiveChunkWriter, "can_summarize", lambda self: True)
+        else:
+            # The existing real-store fence cases establish the refusal source.
+            # Here both public routes receive the same handled writer outcome.
+            flag = "write_busy" if case == "writer-busy" else "write_fenced"
+
+            async def refuse(self, **kwargs):
+                observed.append(case)
+                return SummaryGenerationResult(**{flag: True})
+
+            monkeypatch.setattr(ComprehensiveChunkWriter, "process_scope", refuse)
+
+        for name, value in {
+            "dispatcher": server.dispatcher, "_repo_resolver": resolver, "sqlite_store": None,
+            "_gate": HandshakeGate(secret=""), "_task_registry": registry, "_lazy_summarizer": lazy,
+        }.items():
+            monkeypatch.setattr(stdio_runner, name, value)
+        async with _connected(registry=registry, raw_stdio=True) as (wire, _):
+            params = {"name": "write_summaries", "arguments": {"repository": str(repo), "limit": 1}}
+            ordinary = await wire.request("tools/call", params)
+            admission = await wire.request("tools/call", {**params, "task": {}})
+            task_id = admission["result"]["task"]["taskId"]
+            retrieval = await wire.request("tasks/result", {"taskId": task_id})
+            terminal = await wire.request("tasks/get", {"taskId": task_id})
+
+    assert observed == ["sqlite_busy" if case == "sqlite-locked" else case] * 2
+    result = retrieval["result"]
+    related = result.pop("_meta")["io.modelcontextprotocol/related-task"]["taskId"]
+    assert related == task_id
+    assert result == ordinary["result"]
+    assert result["isError"] is True and terminal["result"]["status"] == "failed"
+    payload = result["structuredContent"]
+    if case == "sqlite-locked":
+        assert payload["error"] == "Tool execution failed: write_summaries"
+        assert "database is locked" not in str(result)
+    else:
+        assert payload["code"] == ("writer_busy" if case == "writer-busy" else "rebuild_in_progress")
+        assert payload["readiness"]["state"] == "ready"
+    record_property("tasks_observation", {
+        "request_ids": [frame["id"] for frame in (ordinary, admission, retrieval, terminal)],
+        "observation_ids": {
+            "writer": f"summary-pair-{case}:writer-outcomes",
+            "retrieval": f"summary-pair-{case}:tasks-result",
+        },
+        "writer_outcomes": observed, "same_result": True, "related_task": True,
+        "terminal": terminal["result"]["status"], "code": payload.get("code"),
+        "readiness": (payload.get("readiness") or {}).get("state"),
+    })
