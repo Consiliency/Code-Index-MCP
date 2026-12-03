@@ -193,7 +193,8 @@ async def run_write_summaries_task(
         counters = {key: value for key, value in payload.items() if key != "persisted"}
         counters["chunks_summarized"] = total_committed
         return _call_tool_result(
-            summary_write_refusal(refusal, "write_summaries", committed=total_committed, **counters)
+            summary_write_refusal(refusal, "write_summaries", committed=total_committed, **counters),
+            is_error=True,
         )
     if task.is_cancelled:
         payload["cancelled"] = True

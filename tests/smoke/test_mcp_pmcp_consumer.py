@@ -215,7 +215,16 @@ def relay(entrypoint: str, trace: Path, cwd: Path) -> None:
                             witness, child.pid, Path(entrypoint).with_name("python")
                         )
                         with guard:
-                            record({"event": "installed_startup_verified"})
+                            startup = {"event": "installed_startup_verified"}
+                            if os.environ.get("MCP_TASKS_RELAY") == "1":
+                                startup.update({
+                                    "workers": witness["workers"],
+                                    "memory_bytes": witness["memory_bytes"],
+                                    "python": witness["python"],
+                                    "mcp": witness["versions"]["mcp"],
+                                    "mcp_types": witness["versions"]["mcp-types"],
+                                })
+                            record(startup)
 
             threading.Thread(target=witness_stderr, daemon=True).start()
         reader = threading.Thread(target=ingress, daemon=True)
@@ -400,7 +409,7 @@ async def inspect_gateway(
         assert git is not None
         shim.mkdir(mode=0o700)
         # Interpose only the final source check, after the actual staged
-        # directory walk and before publication. Other Git calls are unchanged.
+        # scoped mutation and before publication. Other Git calls are unchanged.
         (shim / "git").write_text(
             "#!/bin/sh\nset -eu\n"
             f"if [ \"$*\" = 'diff --quiet --no-ext-diff HEAD --' ] "
@@ -415,6 +424,8 @@ async def inspect_gateway(
         )
         (shim / "git").chmod(0o700)
         backend_env["PATH"] = str(shim) + os.pathsep + backend_env["PATH"]
+    if after_tasks:
+        backend_env["MCP_TASKS_RELAY"] = "1"
     if capture:
         backend_env["MCP_PROTOCOL_STARTUP_WITNESS"] = "1"
     if secret is not None:
@@ -746,7 +757,7 @@ async def inspect_gateway(
 
                 initial = await asyncio.to_thread(ready_generation)
                 armed.touch(mode=0o600)
-                active = await submit("active", source.parent)
+                active = await submit("active", source)
                 try:
                     async with asyncio.timeout(8):
                         while not parked.is_file():
@@ -788,8 +799,38 @@ async def inspect_gateway(
         assert startup and set(startup) == {PROTOCOL}
     async with open_wire([str(entrypoint), "stdio"], root, backend_env, install=install) as direct:
         assert await direct.initialize() == PROTOCOL
+        direct_task_controls = {}
         if secret is not None:
+            if after_tasks:
+                for method in ("get", "result", "list", "cancel"):
+                    params = {} if method == "list" else {"taskId": "fixture-missing"}
+                    response = await direct.call(f"tasks/{method}", params)
+                    assert response["error"] == {
+                        "code": -32600, "message": "Handshake required",
+                        "data": {"code": "handshake_required"},
+                    }
+                    direct_task_controls[f"locked_{method}"] = reply_shape(response)
+                response = await direct.call("tools/call", {
+                    "name": "handshake", "arguments": {"secret": secret}, "task": {},
+                })
+                assert response["error"]["code"] == -32601
+                direct_task_controls["forbidden_handshake"] = reply_shape(response)
             await direct.call("tools/call", {"name": "handshake", "arguments": {"secret": secret}})
+        if after_tasks:
+            for tool, arguments in (
+                ("symbol_lookup", {"symbol": "fixture"}), ("search_code", {"query": "fixture"}),
+                ("get_status", {}), ("list_plugins", {}), ("summarize_sample", {}),
+            ):
+                response = await direct.call("tools/call", {
+                    "name": tool, "arguments": arguments, "task": {},
+                })
+                assert response["error"]["code"] == -32601
+                direct_task_controls[f"forbidden_{tool}"] = reply_shape(response)
+            for method in ("get", "result", "list", "cancel"):
+                params = {"cursor": "fixture-missing"} if method == "list" else {"taskId": "fixture-missing"}
+                response = await direct.call(f"tasks/{method}", params)
+                assert response["error"]["code"] == -32602
+                direct_task_controls[f"invalid_{method}"] = reply_shape(response)
         unknown_tool = await direct.call("tools/call", {"name": MISSING, "arguments": {}})
         unknown_method = await direct.call("tools/receipt_missing")
         direct_unknown = reply_shape(unknown_tool)
@@ -808,6 +849,10 @@ async def inspect_gateway(
         response["correlation"] = correlated
         assert sum(row["event"] == "installed_startup_verified" for row in events()) == 1
         response["installed_startup_verified"] = True
+    if after_tasks:
+        response["direct_task_controls"] = direct_task_controls
+        [startup_observation] = [row for row in events() if row["event"] == "installed_startup_verified"]
+        response["startup"] = startup_observation
     if supplement:
         controls = CONTROL_OUTCOMES
         if secret is not None:

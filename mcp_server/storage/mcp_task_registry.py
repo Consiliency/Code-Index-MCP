@@ -20,6 +20,7 @@ from pydantic import TypeAdapter
 # (Consiliency/Code-Index-MCP#124).
 TERMINAL_TASK_STATUSES: frozenset[str] = frozenset({"completed", "failed", "cancelled"})
 DEFAULT_POLL_INTERVAL_MS = 500
+CANCELLATION_PENDING = "Cancellation requested; waiting for a safe stop point."
 #: Longest a terminal task and its result are kept. A client's ``ttl`` is
 #: clamped to this, and a request without one gets it; the effective value is
 #: returned in the task, as the protocol allows (#132 review N1).
@@ -374,7 +375,7 @@ class MCPTaskRegistry:
         await self.notify_update(task_id)
 
     async def request_cancellation(
-        self, task_id: str, *, status_message: str | None = None
+        self, task_id: str, *, status_message: str = CANCELLATION_PENDING
     ) -> Task:
         self._cleanup_expired()
         record = self._get_record(task_id)
@@ -384,8 +385,7 @@ class MCPTaskRegistry:
         if record.owner is not None:
             record.owner.set()
         record.task.status = "cancelled"
-        if status_message is not None:
-            record.task.status_message = status_message
+        record.task.status_message = status_message
         record.updated_at = datetime.now(timezone.utc)
         record.task.last_updated_at = wire_time(record.updated_at)
         await self.notify_update(task_id)

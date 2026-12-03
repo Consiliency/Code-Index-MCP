@@ -24,7 +24,16 @@ from tests.test_mcp2_stdio_wire import HANDSHAKE_VERSIONS, _connected
 pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(20)]
 SCHEMA = Path(__file__).parent / "fixtures/mcp/2025-11-25.schema.json"
 SECRET = "disposable-task-fixture-key"
-ERROR_DATA = ({"fixture": [1, False]}, [1, False], False, 0, "fixture", None)
+EXPLICIT_NULL = object()
+ERROR_DATA = (
+    pytest.param({"fixture": [1, False]}, id="object"),
+    pytest.param([1, False], id="array"),
+    pytest.param(False, id="false"),
+    pytest.param(0, id="zero"),
+    pytest.param("fixture", id="string"),
+    pytest.param(None, id="absent"),
+    pytest.param(EXPLICIT_NULL, id="explicit-null"),
+)
 
 
 def assert_rpc_error(frame: dict, request_id: int, error: dict) -> None:
@@ -52,10 +61,14 @@ async def test_safe_error_retrieval_preserves_ordinary_wire_data(monkeypatch, da
     monkeypatch.setattr(stdio_runner, "initialization_error", None)
     registry = MCPTaskRegistry()
     error = {"code": -32601, "message": "Safe fixture error"}
-    if data is not None:
+    if data is not None and data is not EXPLICIT_NULL:
         error["data"] = data
 
     def safe_fault():
+        if data is EXPLICIT_NULL:
+            fault = SafeTaskProtocolError(-32601, error["message"])
+            fault.error = types.ErrorData(code=-32601, message=error["message"], data=None)
+            return fault
         return SafeTaskProtocolError(-32601, error["message"], data)
 
     validate_mode = stdio_runner.TaskRequest.validate_for_tool
@@ -257,3 +270,50 @@ async def test_unexpected_worker_error_is_sanitized_before_storage_and_retrieval
         task = await wire.result("tasks/get", {"taskId": task_id})
         assert task["statusMessage"] == error["message"]
         assert sentinel not in json.dumps(wire.responses)
+
+
+async def test_cancel_notification_stays_unchanged_until_and_after_worker_exit(monkeypatch):
+    monkeypatch.setattr(stdio_runner, "_gate", HandshakeGate(secret=""))
+    registry = MCPTaskRegistry(max_tasks=1)
+    entered, release, parked = anyio.Event(), anyio.Event(), anyio.Event()
+    wait_for_update = registry.wait_for_update
+
+    async def observe_wait(task_id):
+        parked.set()
+        await wait_for_update(task_id)
+
+    async def dispatch(name, arguments, *, session=None, task_request=None):
+        async def work(task):
+            await task.update_status("first fixture operation")
+            await task.update_status("second fixture operation")
+            entered.set()
+            await release.wait()
+            await task.update_status("late fixture operation")
+            return types.CallToolResult(content=[types.TextContent(type="text", text="fixture")])
+
+        return await task_request.run_task(work)
+
+    monkeypatch.setattr(registry, "wait_for_update", observe_wait)
+    monkeypatch.setattr(stdio_runner, "call_tool", dispatch)
+    async with _connected(registry=registry, raw_stdio=True) as (wire, _):
+        task_id = (await wire.result("tools/call", {"name": "reindex", "task": {}}))["task"]["taskId"]
+        await entered.wait()
+        request_id = await wire.send("tasks/result", {"taskId": task_id})
+        await parked.wait()
+        try:
+            cancelled = await wire.result("tasks/cancel", {"taskId": task_id})
+            assert cancelled["status"] == "cancelled"
+            assert await wire.result("tasks/get", {"taskId": task_id}) == cancelled
+            assert not any(reply_id == request_id for _, reply_id, _ in wire.responses)
+        finally:
+            release.set()
+        assert (await wire.receive(request_id))["result"]["content"][0]["text"] == "fixture"
+        assert await wire.result("tasks/get", {"taskId": task_id}) == cancelled
+        statuses = [
+            frame["params"] for frame in wire.notifications
+            if frame["method"] == "notifications/tasks/status"
+        ]
+        assert [row["statusMessage"] for row in statuses] == [
+            "first fixture operation", "second fixture operation", cancelled["statusMessage"],
+        ]
+        assert statuses[-1] == cancelled

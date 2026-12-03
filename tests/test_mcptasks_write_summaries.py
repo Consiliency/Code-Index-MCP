@@ -15,6 +15,7 @@ import pytest
 from mcp.types import TaskMetadata
 
 from mcp_server.cli import task_write_summaries
+from mcp_server.cli.task_runtime import TaskRuntime
 from mcp_server.cli.task_write_summaries import run_write_summaries_task
 from mcp_server.indexing.summarization import (
     ComprehensiveChunkWriter,
@@ -25,6 +26,67 @@ from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
 from tests.test_issue_145_serve_during_rebuild import _seed_chunk
 from tests.test_mcptasks_reindex import _probe_writer_lock
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("flag", "code"), [("write_busy", "writer_busy"), ("write_fenced", "rebuild_in_progress")],
+)
+async def test_cancelled_summary_retrieves_refusal_with_own_commits(monkeypatch, flag, code):
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    partial = SummaryGenerationResult(
+        chunks_attempted=1, summaries_written=1, remaining_chunks=2, summaries_committed=1,
+    )
+    refusal = SummaryGenerationResult(
+        chunks_attempted=2, summaries_written=2, remaining_chunks=2, **{flag: True},
+    )
+    calls = 0
+
+    async def process(**kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return partial
+        entered.set()
+        await release.wait()
+        return refusal
+
+    monkeypatch.setattr(
+        task_write_summaries, "ComprehensiveChunkWriter",
+        lambda **kwargs: SimpleNamespace(process_scope=process),
+    )
+    monkeypatch.setattr(
+        task_write_summaries.Settings, "from_environment",
+        lambda: SimpleNamespace(
+            get_semantic_default_profile=lambda: "fixture",
+            get_profile_summarization_config=lambda _: {},
+        ),
+    )
+    registry = MCPTaskRegistry()
+    runtime = TaskRuntime(registry)
+
+    async def work(task):
+        return await run_write_summaries_task(
+            task=task, registry=registry, active_store=SimpleNamespace(db_path="fixture.db"),
+            current_session=None, client_name=None, limit_arg=5, model_used="fixture",
+        )
+
+    async with runtime.running():
+        task_id = (await runtime.run_task(TaskMetadata(), work)).task.task_id
+        try:
+            await asyncio.wait_for(entered.wait(), 3)
+            cancelled = await registry.request_cancellation(task_id)
+        finally:
+            release.set()
+    settled = await registry.get_record(task_id)
+    assert settled.task == cancelled
+    assert settled.task.status == "cancelled"
+    assert settled.terminal_result.is_error is True
+    outcome = settled.terminal_result.structured_content
+    assert outcome["code"] == code
+    assert outcome["chunks_summarized"] == 1
+    assert outcome["summaries_committed"] == 1
 
 
 class _FakeTask:

@@ -5078,7 +5078,30 @@ def verify_tasks_pmcp(root: Path, manifest_path: Path, manifest: dict) -> dict:
     for label, session in sessions.items():
         require(session["installed_startup_verified"] is True and session["backend_protocol"] == PMCP_PROTOCOL,
                 "tasks_pmcp_installed")
+        startup = session["startup"]
+        keys(startup, {"event", "workers", "memory_bytes", "python", "mcp", "mcp_types"})
+        require(
+            startup["event"] == "installed_startup_verified"
+            and all(type(startup[field]) is int and startup[field] == value for field, value in CAPS.items())
+            and startup["mcp"] == startup["mcp_types"] == "2.3.0"
+            and len(startup["python"]) == 3 and startup["python"] >= [3, 14, 0],
+            "tasks_pmcp_child_caps",
+        )
         cases = session["correlation"]
+        direct_expected = {f"invalid_{method}": -32602 for method in ("get", "result", "cancel", "list")}
+        direct_expected.update({
+            f"forbidden_{tool}": -32601
+            for tool in ("symbol_lookup", "search_code", "get_status", "list_plugins", "summarize_sample")
+        })
+        if label == "gated":
+            direct_expected["forbidden_handshake"] = -32601
+            direct_expected.update({
+                f"locked_{method}": -32600 for method in ("get", "result", "cancel", "list")
+            })
+        require(session["direct_task_controls"] == {
+            case: {"rpc_code": code, "tool_error": None, "protocol": None}
+            for case, code in direct_expected.items()
+        }, "tasks_pmcp_direct_controls")
         require(forwarded(cases, "ordinary", "tools/call")["tool_error"] is False,
                 "tasks_pmcp_control")
         if label == "capacity":

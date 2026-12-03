@@ -444,10 +444,7 @@ class TaskRuntime:
         """Request cooperative cancellation; work stops at its next safe point."""
         self._require_tasks(ctx)
         try:
-            task = await self.registry.request_cancellation(
-                params.task_id,
-                status_message="Cancellation requested; waiting for a safe stop point.",
-            )
+            task = await self.registry.request_cancellation(params.task_id)
         except ValueError as exc:
             task = await self.registry.get_task(params.task_id)
             message = (
