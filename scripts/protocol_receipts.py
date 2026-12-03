@@ -5095,6 +5095,7 @@ def verify_tasks_pmcp(root: Path, manifest_path: Path, manifest: dict) -> dict:
         })
         if label == "gated":
             direct_expected["forbidden_handshake"] = -32601
+            direct_expected["completion_first_cancel"] = -32602
             direct_expected.update({
                 f"locked_{method}": -32600 for method in ("get", "result", "cancel", "list")
             })
@@ -5130,6 +5131,16 @@ def verify_tasks_pmcp(root: Path, manifest_path: Path, manifest: dict) -> dict:
             and last["task_status"] == "completed",
             "tasks_pmcp_readmission",
         )
+        if label == "gated":
+            failed = forwarded(cases, "failed_start", "tools/call")["request"]
+            fault = forwarded(cases, "failed_result", "tasks/result", origin=failed)
+            terminal = forwarded(cases, "failed_terminal", "tasks/get", origin=failed)
+            require(
+                fault["rpc_code"] == -32603 and terminal["task_status"] == "failed"
+                and terminal["handshake_required"] is False
+                and cases["failed_result"]["usable_result"] is False,
+                "tasks_pmcp_failed_retrieval",
+            )
         require(cases["readmission_storage"] == dict.fromkeys({
             "writer_held_after_cancel", "fence_reacquired", "ready_before_readmission",
             "generation_changed", "distinct_scoped_result",

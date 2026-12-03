@@ -784,6 +784,14 @@ async def inspect_gateway(
                 assert terminal["ok"] and terminal["task"]["status"] == "completed"
                 await observe("terminal_cancel", "gateway.tasks_cancel", next_task)
                 assert not observations["terminal_cancel"]["backend"]
+                if secret is not None:
+                    with writer_lock.open("rb") as hold:
+                        fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        failed = await submit("failed", followup)
+                        await finish("failed", failed, "failed")
+                    [failure] = observations["failed_result"]["backend"]
+                    assert failure["method"] == "tasks/result" and failure["rpc_code"] == -32603
+                    assert not observations["failed_result"]["ok"]
                 correlated["readmission_storage"] = {
                     "writer_held_after_cancel": True,
                     "fence_reacquired": True,
@@ -831,6 +839,18 @@ async def inspect_gateway(
                 response = await direct.call(f"tasks/{method}", params)
                 assert response["error"]["code"] == -32602
                 direct_task_controls[f"invalid_{method}"] = reply_shape(response)
+            if secret is not None and not capacity_only:
+                admitted = await direct.call("tools/call", {
+                    "name": "reindex", "arguments": {"path": str(source)}, "task": {},
+                })
+                params = {"taskId": admitted["result"]["task"]["taskId"]}
+                settled = await direct.call("tasks/result", params)
+                assert settled["result"]["isError"] is False
+                visible = await direct.call("tasks/get", params)
+                assert visible["result"]["status"] == "completed"
+                denied = await direct.call("tasks/cancel", params)
+                assert denied["error"]["code"] == -32602
+                direct_task_controls["completion_first_cancel"] = reply_shape(denied)
         unknown_tool = await direct.call("tools/call", {"name": MISSING, "arguments": {}})
         unknown_method = await direct.call("tools/receipt_missing")
         direct_unknown = reply_shape(unknown_tool)
