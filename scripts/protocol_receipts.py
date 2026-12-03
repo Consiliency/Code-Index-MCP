@@ -3278,7 +3278,7 @@ def verify_tools_readiness_witness(observation: dict, era: str) -> None:
         and 0 < hit <= len(cases["tools.search_code.sync.degraded"]["payload"]["results"])
         and type(degraded.get("deferred_files")) is int and degraded["deferred_files"] > 0
         and bool(degraded.get("missing_grammars")) and bool(degraded.get("unavailable_languages"))
-        and degraded.get("recoverable") is False,
+        and type(degraded.get("recoverable")) is bool and bool(degraded.get("remediation")),
         "tools_readiness_degraded_coverage",
     )
 
