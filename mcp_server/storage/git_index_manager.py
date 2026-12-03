@@ -1846,11 +1846,18 @@ class GitAwareIndexManager:
                     # Keep the newest failed generation as evidence; older
                     # recorded failures are removed (#114 review N6).
                     self._prune_superseded_generations(generation_dir, failed_generation=generation)
-                    failed_database_retained = generation_path.is_file()
-                    failed_history_recorded = (
-                        _read_generation_history(generation_dir / _GENERATION_HISTORY_FILE)
-                        .get(generation, {}).get("state") == "failed"
-                    )
+                    if not failure_recorded:
+                        failed_database_retained = generation_path.is_file()
+                        try:
+                            history = _read_generation_history(
+                                generation_dir / _GENERATION_HISTORY_FILE
+                            )
+                        except (AttributeError, TypeError, OverflowError):
+                            # Retention is best effort for malformed history.
+                            history = {}
+                        failed_history_recorded = (
+                            history.get(generation, {}).get("state") == "failed"
+                        )
             if force_full and full_call_started and not full_call_completed:
                 raise
             if force_full:
