@@ -124,6 +124,16 @@ def _get_head_commit(repo: Path) -> str:
     ).stdout.strip()
 
 
+_FIXED_PROGRESS_COMMIT = "1" * 40
+
+
+def _make_plain_repo(tmp_path: Path) -> Path:
+    """Create an empty repository directory for callback tests that do not invoke Git."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    return repo
+
+
 def _make_repo_info(repo: Path, commit: str) -> RepositoryInfo:
     index_dir = repo.parent / "index"
     index_dir.mkdir(exist_ok=True)
@@ -1820,7 +1830,19 @@ def test_full_index_preserves_semantic_ready_stats_when_force_full_rebuild_succe
     assert result.semantic["semantic_stage"] == "indexed"
 
 
-def test_full_index_carries_forward_downstream_blocker_after_changelog_repair(tmp_path):
+@pytest.mark.parametrize(
+    ("last_progress_filename", "file_count"),
+    [
+        pytest.param("CHANGELOG.md", 2, id="changelog_repair"),
+        pytest.param("ROADMAP.md", 2, id="roadmap_repair"),
+        pytest.param("FINAL_COMPREHENSIVE_MCP_ANALYSIS.md", 2, id="final_analysis_repair"),
+        pytest.param("AGENTS.md", 2, id="agents_repair"),
+        pytest.param("README.md", 3, id="readme_repair"),
+    ],
+)
+def test_full_index_carries_forward_downstream_blocker_after_repair(
+    tmp_path, last_progress_filename, file_count
+):
     repo = _make_git_repo(tmp_path)
     commit = _get_head_commit(repo)
     repo_info = _make_repo_info(repo, commit)
@@ -1831,17 +1853,17 @@ def test_full_index_carries_forward_downstream_blocker_after_changelog_repair(tm
 
     dispatcher = MagicMock()
     dispatcher.index_directory.return_value = {
-        "indexed_files": 2,
+        "indexed_files": file_count,
         "failed_files": 0,
         "errors": [],
         "lexical_stage": "completed",
-        "lexical_files_attempted": 2,
-        "lexical_files_completed": 2,
-        "last_progress_path": str(repo / "CHANGELOG.md"),
+        "lexical_files_attempted": file_count,
+        "lexical_files_completed": file_count,
+        "last_progress_path": str(repo / last_progress_filename),
         "in_flight_path": None,
         "summaries_written": 0,
-        "summary_chunks_attempted": 2,
-        "summary_missing_chunks": 2,
+        "summary_chunks_attempted": file_count,
+        "summary_missing_chunks": file_count,
         "semantic_indexed": 0,
         "semantic_failed": 0,
         "semantic_skipped": 0,
@@ -1853,171 +1875,7 @@ def test_full_index_carries_forward_downstream_blocker_after_changelog_repair(tm
     manager = GitAwareIndexManager(registry=registry, dispatcher=dispatcher)
     result = manager._full_index(repo_info.repository_id, ctx)
 
-    assert result.indexed == 2
-    assert not result.clean
-    assert result.low_level is None
-    assert result.semantic is not None
-    assert result.semantic["semantic_stage"] == "blocked_missing_summaries"
-    assert result.errors == ["Missing authoritative summaries blocked strict semantic indexing"]
-
-
-def test_full_index_carries_forward_downstream_blocker_after_roadmap_repair(tmp_path):
-    repo = _make_git_repo(tmp_path)
-    commit = _get_head_commit(repo)
-    repo_info = _make_repo_info(repo, commit)
-    ctx = _make_ctx(repo_info.repository_id, repo, repo_info.index_path)
-
-    registry = MagicMock()
-    registry.get_repository.return_value = repo_info
-
-    dispatcher = MagicMock()
-    dispatcher.index_directory.return_value = {
-        "indexed_files": 2,
-        "failed_files": 0,
-        "errors": [],
-        "lexical_stage": "completed",
-        "lexical_files_attempted": 2,
-        "lexical_files_completed": 2,
-        "last_progress_path": str(repo / "ROADMAP.md"),
-        "in_flight_path": None,
-        "summaries_written": 0,
-        "summary_chunks_attempted": 2,
-        "summary_missing_chunks": 2,
-        "semantic_indexed": 0,
-        "semantic_failed": 0,
-        "semantic_skipped": 0,
-        "semantic_blocked": 1,
-        "semantic_stage": "blocked_missing_summaries",
-        "semantic_error": "Missing authoritative summaries blocked strict semantic indexing",
-    }
-
-    manager = GitAwareIndexManager(registry=registry, dispatcher=dispatcher)
-    result = manager._full_index(repo_info.repository_id, ctx)
-
-    assert result.indexed == 2
-    assert not result.clean
-    assert result.low_level is None
-    assert result.semantic is not None
-    assert result.semantic["semantic_stage"] == "blocked_missing_summaries"
-    assert result.errors == ["Missing authoritative summaries blocked strict semantic indexing"]
-
-
-def test_full_index_carries_forward_downstream_blocker_after_final_analysis_repair(tmp_path):
-    repo = _make_git_repo(tmp_path)
-    commit = _get_head_commit(repo)
-    repo_info = _make_repo_info(repo, commit)
-    ctx = _make_ctx(repo_info.repository_id, repo, repo_info.index_path)
-
-    registry = MagicMock()
-    registry.get_repository.return_value = repo_info
-
-    dispatcher = MagicMock()
-    dispatcher.index_directory.return_value = {
-        "indexed_files": 2,
-        "failed_files": 0,
-        "errors": [],
-        "lexical_stage": "completed",
-        "lexical_files_attempted": 2,
-        "lexical_files_completed": 2,
-        "last_progress_path": str(repo / "FINAL_COMPREHENSIVE_MCP_ANALYSIS.md"),
-        "in_flight_path": None,
-        "summaries_written": 0,
-        "summary_chunks_attempted": 2,
-        "summary_missing_chunks": 2,
-        "semantic_indexed": 0,
-        "semantic_failed": 0,
-        "semantic_skipped": 0,
-        "semantic_blocked": 1,
-        "semantic_stage": "blocked_missing_summaries",
-        "semantic_error": "Missing authoritative summaries blocked strict semantic indexing",
-    }
-
-    manager = GitAwareIndexManager(registry=registry, dispatcher=dispatcher)
-    result = manager._full_index(repo_info.repository_id, ctx)
-
-    assert result.indexed == 2
-    assert not result.clean
-    assert result.low_level is None
-    assert result.semantic is not None
-    assert result.semantic["semantic_stage"] == "blocked_missing_summaries"
-    assert result.errors == ["Missing authoritative summaries blocked strict semantic indexing"]
-
-
-def test_full_index_carries_forward_downstream_blocker_after_agents_repair(tmp_path):
-    repo = _make_git_repo(tmp_path)
-    commit = _get_head_commit(repo)
-    repo_info = _make_repo_info(repo, commit)
-    ctx = _make_ctx(repo_info.repository_id, repo, repo_info.index_path)
-
-    registry = MagicMock()
-    registry.get_repository.return_value = repo_info
-
-    dispatcher = MagicMock()
-    dispatcher.index_directory.return_value = {
-        "indexed_files": 2,
-        "failed_files": 0,
-        "errors": [],
-        "lexical_stage": "completed",
-        "lexical_files_attempted": 2,
-        "lexical_files_completed": 2,
-        "last_progress_path": str(repo / "AGENTS.md"),
-        "in_flight_path": None,
-        "summaries_written": 0,
-        "summary_chunks_attempted": 2,
-        "summary_missing_chunks": 2,
-        "semantic_indexed": 0,
-        "semantic_failed": 0,
-        "semantic_skipped": 0,
-        "semantic_blocked": 1,
-        "semantic_stage": "blocked_missing_summaries",
-        "semantic_error": "Missing authoritative summaries blocked strict semantic indexing",
-    }
-
-    manager = GitAwareIndexManager(registry=registry, dispatcher=dispatcher)
-    result = manager._full_index(repo_info.repository_id, ctx)
-
-    assert result.indexed == 2
-    assert not result.clean
-    assert result.low_level is None
-    assert result.semantic is not None
-    assert result.semantic["semantic_stage"] == "blocked_missing_summaries"
-    assert result.errors == ["Missing authoritative summaries blocked strict semantic indexing"]
-
-
-def test_full_index_carries_forward_downstream_blocker_after_readme_repair(tmp_path):
-    repo = _make_git_repo(tmp_path)
-    commit = _get_head_commit(repo)
-    repo_info = _make_repo_info(repo, commit)
-    ctx = _make_ctx(repo_info.repository_id, repo, repo_info.index_path)
-
-    registry = MagicMock()
-    registry.get_repository.return_value = repo_info
-
-    dispatcher = MagicMock()
-    dispatcher.index_directory.return_value = {
-        "indexed_files": 3,
-        "failed_files": 0,
-        "errors": [],
-        "lexical_stage": "completed",
-        "lexical_files_attempted": 3,
-        "lexical_files_completed": 3,
-        "last_progress_path": str(repo / "README.md"),
-        "in_flight_path": None,
-        "summaries_written": 0,
-        "summary_chunks_attempted": 3,
-        "summary_missing_chunks": 3,
-        "semantic_indexed": 0,
-        "semantic_failed": 0,
-        "semantic_skipped": 0,
-        "semantic_blocked": 1,
-        "semantic_stage": "blocked_missing_summaries",
-        "semantic_error": "Missing authoritative summaries blocked strict semantic indexing",
-    }
-
-    manager = GitAwareIndexManager(registry=registry, dispatcher=dispatcher)
-    result = manager._full_index(repo_info.repository_id, ctx)
-
-    assert result.indexed == 3
+    assert result.indexed == file_count
     assert not result.clean
     assert result.low_level is None
     assert result.semantic is not None
@@ -2370,8 +2228,8 @@ def test_force_full_sync_marks_durable_exit_trace_completed_on_clean_closeout(tm
 
 
 def test_force_full_progress_callback_persists_fresh_in_flight_snapshot(tmp_path):
-    repo = _make_git_repo(tmp_path)
-    commit = _get_head_commit(repo)
+    repo = _make_plain_repo(tmp_path)
+    commit = _FIXED_PROGRESS_COMMIT
     repo_info = _make_repo_info(repo, commit)
     repo_info.last_indexed_commit = "older-indexed-commit"
 
@@ -2412,8 +2270,8 @@ def test_force_full_progress_callback_persists_fresh_in_flight_snapshot(tmp_path
 
 
 def test_force_full_progress_callback_persists_later_test_pair_snapshot(tmp_path):
-    repo = _make_git_repo(tmp_path)
-    commit = _get_head_commit(repo)
+    repo = _make_plain_repo(tmp_path)
+    commit = _FIXED_PROGRESS_COMMIT
     repo_info = _make_repo_info(repo, commit)
     repo_info.last_indexed_commit = "older-indexed-commit"
 
@@ -2460,8 +2318,8 @@ def test_force_full_progress_callback_persists_later_test_pair_snapshot(tmp_path
 
 
 def test_force_full_progress_callback_persists_later_script_pair_snapshot(tmp_path):
-    repo = _make_git_repo(tmp_path)
-    commit = _get_head_commit(repo)
+    repo = _make_plain_repo(tmp_path)
+    commit = _FIXED_PROGRESS_COMMIT
     repo_info = _make_repo_info(repo, commit)
     repo_info.last_indexed_commit = "older-indexed-commit"
 
@@ -2508,8 +2366,8 @@ def test_force_full_progress_callback_persists_later_script_pair_snapshot(tmp_pa
 
 
 def test_force_full_progress_callback_persists_later_root_test_pair_snapshot(tmp_path):
-    repo = _make_git_repo(tmp_path)
-    commit = _get_head_commit(repo)
+    repo = _make_plain_repo(tmp_path)
+    commit = _FIXED_PROGRESS_COMMIT
     repo_info = _make_repo_info(repo, commit)
     repo_info.last_indexed_commit = "older-indexed-commit"
 
@@ -2557,8 +2415,8 @@ def test_force_full_progress_callback_persists_later_root_test_pair_snapshot(tmp
 def test_force_full_progress_callback_persists_swift_database_efficiency_pair_snapshot(
     tmp_path,
 ):
-    repo = _make_git_repo(tmp_path)
-    commit = _get_head_commit(repo)
+    repo = _make_plain_repo(tmp_path)
+    commit = _FIXED_PROGRESS_COMMIT
     repo_info = _make_repo_info(repo, commit)
     repo_info.last_indexed_commit = "older-indexed-commit"
 
@@ -2602,8 +2460,8 @@ def test_force_full_progress_callback_persists_swift_database_efficiency_pair_sn
 
 
 def test_force_full_progress_callback_persists_route_auth_sandbox_pair_snapshot(tmp_path):
-    repo = _make_git_repo(tmp_path)
-    commit = _get_head_commit(repo)
+    repo = _make_plain_repo(tmp_path)
+    commit = _FIXED_PROGRESS_COMMIT
     repo_info = _make_repo_info(repo, commit)
     repo_info.last_indexed_commit = "older-indexed-commit"
 

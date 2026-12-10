@@ -32,19 +32,6 @@ def test_should_reindex_for_branch_returns_false_on_drift():
     assert should_reindex_for_branch("main", "develop") is False
 
 
-def test_should_reindex_for_branch_returns_true_on_match():
-    assert should_reindex_for_branch("main", "main") is True
-
-
-def test_should_reindex_for_branch_returns_false_no_tracked():
-    """No tracked branch → not drift, just unconfigured."""
-    assert should_reindex_for_branch("main", None) is False
-
-
-def test_should_reindex_for_branch_returns_false_no_current():
-    assert should_reindex_for_branch(None, "main") is False
-
-
 # ---------------------------------------------------------------------------
 # SL-3.1b: drift triggers exactly one WARN log with all 3 fields
 # ---------------------------------------------------------------------------

@@ -69,13 +69,6 @@ class TestStaleCommit:
 
 
 class TestStaleAge:
-    def test_stale_age_when_commit_is_ancestor_but_too_old(self):
-        meta = _meta(commit="abc123", days_ago=15)
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0)
-            verdict = verify_artifact_freshness(meta, "HEAD", max_age_days=14)
-        assert verdict is FreshnessVerdict.STALE_AGE
-
     def test_stale_age_exactly_one_day_over(self):
         meta = _meta(commit="abc123", days_ago=15)
         with patch("subprocess.run") as mock_run:
