@@ -160,6 +160,7 @@ def test_zero_argument_tools_remain_zero_argument_after_metadata_refactor():
 
     for tool_name in ZERO_ARGUMENT_TOOLS:
         schema = schema_map[tool_name]
+        assert schema["type"] == "object"
         assert schema["properties"] == {}
         assert schema.get("required", []) == []
         assert schema["additionalProperties"] is False

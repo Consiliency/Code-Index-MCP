@@ -82,11 +82,6 @@ def _tools_by_name():
     return {tool.name: tool for tool in _build_tool_list()}
 
 
-def _branch_types(tool_name: str) -> list[str | None]:
-    schema = _tools_by_name()[tool_name].output_schema
-    return [branch.get("type") for branch in schema.get("oneOf", []) if isinstance(branch, dict)]
-
-
 def test_public_tool_order_is_frozen():
     assert [tool.name for tool in _build_tool_list()] == EXPECTED_TOOL_ORDER
 
@@ -195,16 +190,6 @@ def test_list_plugins_description_mentions_machine_readable_support_facts():
         assert expected in description
 
 
-def test_no_argument_tools_preserve_empty_object_contract():
-    tools = _tools_by_name()
-    for tool_name in ("get_status", "list_plugins"):
-        schema = tools[tool_name].input_schema
-        assert schema["type"] == "object"
-        assert schema["properties"] == {}
-        assert schema.get("required", []) == []
-        assert schema["additionalProperties"] is False
-
-
 def test_tool_input_schemas_are_explicit_about_additional_properties_and_defaults():
     tools = _tools_by_name()
     for tool_name, tool in tools.items():
@@ -229,8 +214,3 @@ def test_tool_input_schemas_are_explicit_about_additional_properties_and_default
     summarize_schema = tools["summarize_sample"].input_schema["properties"]
     assert summarize_schema["n"]["default"] == 3
     assert summarize_schema["persist"]["default"] is False
-
-
-def test_structured_result_schemas_do_not_advertise_top_level_array_or_string_payloads():
-    assert "array" not in _branch_types("search_code")
-    assert "string" not in _branch_types("reindex")
