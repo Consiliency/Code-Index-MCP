@@ -14,12 +14,12 @@ Reproducible driver for the retrieval-rollout gate. It:
    corpus (IF-0-INFERLIVEGATE-1). Before any dense/hybrid/rerank arm's metrics
    are allowed to count, the queried Qdrant points must carry a
    ``collection-provenance.v1`` binding whose ``corpus_sha256`` /
-   ``indexed_commit`` match the frozen corpus (with profile fingerprint +
-   provider revision recorded, and — when the run declares one — the expected
-   ``point_set_id``). A missing / stale / mixed-run / tampered binding records
-   the provider arms ``not_run`` with a distinct ``provenance_mismatch`` reason.
-   Check the served model on each query and reverify the same resident binding
-   after the run before accepting any provider metrics.
+   ``indexed_commit`` match the frozen corpus. The fingerprint must match the
+   configured production embedding profile. The binding must also record a
+   ``point_set_id`` and provider revision. A missing, stale, mixed-run or tampered
+   binding records the provider arms ``not_run`` with a ``provenance_mismatch`` reason.
+   Check the served model on each query, pin reranker identity from the probe
+   through every reply and reverify the resident binding after the run.
 5. Runs only the arms that can actually run:
      * ``lexical`` — a real, reproducible BM25-lite ranker over the frozen
        corpus file *paths + names* (NOT file contents). This never sends source
@@ -45,6 +45,7 @@ Usage::
 
 Writes ``result.json`` next to this script.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -57,10 +58,11 @@ import subprocess
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List, Mapping
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping
 
 from mcp_server.benchmarks.retrieval_eval_harness import (
     PROVENANCE_MIXED_RUN,
+    PROVENANCE_PROFILE_MISMATCH,
     PROVENANCE_PROVIDER_MISMATCH,
     PROVENANCE_VERSION,
     ArmSpec,
@@ -70,6 +72,9 @@ from mcp_server.benchmarks.retrieval_eval_harness import (
     load_frozen_eval,
     verify_collection_provenance,
 )
+
+if TYPE_CHECKING:
+    from mcp_server.artifacts.semantic_profiles import SemanticProfile
 
 EVAL_DIR = Path("benchmarks/retrieval_eval")
 OUT = Path(__file__).with_name("result.json")
@@ -220,7 +225,33 @@ def probe(host: str, port: int, timeout: float = 3.0) -> bool:
         return False
 
 
-def _checked_rerank_reply(request: Dict[str, Any], body: bytes) -> Dict[str, Any]:
+class _RerankPin:
+    """One reported reranker identity for the probe and every query in a run."""
+
+    def __init__(self) -> None:
+        self.identity: Dict[str, str] | None = None
+
+    def observe(self, reply: Mapping[str, Any]) -> None:
+        """Reject missing identities or a change from the first response."""
+        identity = {}
+        for key in ("provider", "model_id", "model_revision"):
+            value = reply.get(key)
+            if not isinstance(value, str) or value.strip().casefold() in (
+                "",
+                "unknown",
+                "declared",
+            ):
+                raise InvalidRankingError(f"reranker did not report {key}")
+            identity[key] = value
+        if self.identity is None:
+            self.identity = identity
+        elif identity != self.identity:
+            raise InvalidRankingError("reranker identity changed during evaluation")
+
+
+def _checked_rerank_reply(
+    request: Dict[str, Any], body: bytes, pin: _RerankPin | None = None
+) -> Dict[str, Any]:
     """Validate the wire evidence before EndpointReranker coerces scores to floats."""
     from mcp_server.indexer.reranker import RerankOutcome
     from mcp_server.interfaces.rerank_contracts import (
@@ -246,6 +277,8 @@ def _checked_rerank_reply(request: Dict[str, Any], body: bytes) -> Dict[str, Any
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
         raise InvalidRankingError("malformed rerank response") from exc
 
+    # Check even failed candidates' replies before applying the error budget.
+    (pin or _RerankPin()).observe(raw)
     # An explicit per-candidate failure is a measured provider error. Never
     # allow the adapter's original-order, zero-score fallback into the metrics.
     if response.scored_count not in (0, len(response.results)) or any(
@@ -256,11 +289,12 @@ def _checked_rerank_reply(request: Dict[str, Any], body: bytes) -> Dict[str, Any
     return raw
 
 
-def rerank_probe(rerank_url: str, timeout: float = 5.0) -> bool:
+def rerank_probe(rerank_url: str, timeout: float = 5.0, *, pin: _RerankPin | None = None) -> bool:
     """Functional probe of the RERANK endpoint (not a bare TCP connect).
 
     POSTs a minimal, well-formed ``rerank.v1`` request (one candidate) and
-    requires a successful finite score for the echoed candidate id. A rerank
+    requires a reported provider, model, revision and a successful finite
+    score for the echoed candidate id. A rerank
     endpoint that is TCP-reachable but does not actually speak ``rerank.v1``
     (wrong shape, error status, dropped candidate) fails this probe, so
     ``hybrid_rerank`` is never scored against a reranker that cannot serve the
@@ -282,7 +316,7 @@ def rerank_probe(rerank_url: str, timeout: float = 5.0) -> bool:
         body = json.dumps(request).encode()
         req = _urlreq.Request(rerank_url, data=body, headers={"Content-Type": "application/json"})
         with _urlreq.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - operator endpoint
-            _checked_rerank_reply(request, resp.read())
+            _checked_rerank_reply(request, resp.read(), pin)
         return True
     except Exception:  # noqa: BLE001 - any failure means "not functionally up"
         return False
@@ -328,6 +362,40 @@ def rerank_not_run_reason(rerank_url: str) -> str:
 # ---------------------------------------------------------------------------
 # Collection-resident provenance read (INFERLIVEGATE, IF-0-INFERLIVEGATE-1)
 # ---------------------------------------------------------------------------
+
+
+def _production_embedding_profile() -> SemanticProfile:
+    """Recompute the producer's current fingerprint, including its input recipe."""
+    from mcp_server.artifacts.semantic_profiles import SemanticProfileRegistry
+    from mcp_server.config.settings import get_settings
+
+    settings = get_settings()
+    return SemanticProfileRegistry.from_raw(
+        settings.get_semantic_profiles_config(), settings.get_semantic_default_profile()
+    ).get()
+
+
+def _profile_conflict(
+    profile: SemanticProfile,
+    *,
+    embed_model: str,
+    served_model: str,
+    embed_dim: int,
+    operator_pin: str | None,
+) -> str | None:
+    """Check the gate's query adapter and any extra pin against the producer."""
+    if operator_pin is not None and operator_pin != profile.compatibility_fingerprint:
+        return "EXPECTED_PROFILE_FINGERPRINT conflicts with the production profile"
+    if profile.vector_dimension != embed_dim:
+        return "query vector dimension conflicts with the production profile"
+    if profile.model_name not in (embed_model, served_model):
+        return "query model conflicts with the production profile"
+    # Same aliases as create_embedding_provider for the gate's private adapter.
+    compatible = {"openai_compatible", "openai-compatible", "openai", "vllm", "qwen"}
+    if profile.provider.strip().lower() not in compatible:
+        return "the production profile requires a different embedding provider"
+    return None
+
 
 def read_live_collection_provenance(client: Any, collection: str) -> Dict[str, Any] | None:
     """Read the collection-resident provenance manifest from the live collection.
@@ -423,6 +491,7 @@ def build_provider_arms(
     corpus_commit: str,
     top_k: int,
     include_rerank: bool = True,
+    rerank_pin: _RerankPin | None = None,
     expected_provider_id: str | None = None,
     expected_provider_revision: str | None = None,
 ) -> Dict[str, ArmSpec]:
@@ -560,13 +629,15 @@ def build_provider_arms(
     }
 
     if include_rerank:
+        pin = rerank_pin or _RerankPin()
+
         def _transport(request: Dict[str, Any]) -> Dict[str, Any]:
             body = json.dumps(request).encode()
             req = _urlreq.Request(
                 rerank_url, data=body, headers={"Content-Type": "application/json"}
             )
             with _urlreq.urlopen(req, timeout=30) as resp:  # noqa: S310 - operator endpoint
-                return _checked_rerank_reply(request, resp.read())
+                return _checked_rerank_reply(request, resp.read(), pin)
 
         reranker = EndpointReranker(_transport, provider="endpoint")
 
@@ -706,7 +777,8 @@ def main() -> None:
     )
     # Functional (not TCP-only) rerank probe: the reranker must actually serve
     # the rerank.v1 wire contract for hybrid_rerank to be eligible to run.
-    rerank_up = rerank_probe(rerank_url)
+    rerank_pin = _RerankPin()
+    rerank_up = rerank_probe(rerank_url, pin=rerank_pin)
 
     # --- lexical arm (runnable offline) ---
     ranker = BM25PathRanker(corpus)
@@ -727,11 +799,12 @@ def main() -> None:
     # A request alias may have an explicit served-model id. Otherwise the
     # effective request model (including the default) is the expected id.
     embed_model = os.environ.get("SEMANTIC_EMBEDDING_MODEL") or "voyage-code-3"
+    served_model = os.environ.get("EXPECTED_PROVIDER_ID") or embed_model
+    operator_pin = os.environ.get("EXPECTED_PROFILE_FINGERPRINT") or None
     expectations = {
         "expected_collection": collection,
         "expected_point_set_id": os.environ.get("EXPECTED_POINT_SET_ID") or None,
-        "expected_profile_fingerprint": os.environ.get("EXPECTED_PROFILE_FINGERPRINT") or None,
-        "expected_provider_id": os.environ.get("EXPECTED_PROVIDER_ID") or embed_model,
+        "expected_provider_id": served_model,
         "expected_provider_revision": os.environ.get("EXPECTED_PROVIDER_REVISION") or None,
     }
 
@@ -764,9 +837,36 @@ def main() -> None:
         from qdrant_client import QdrantClient  # noqa: WPS433 - lazy; offline path never imports
 
         prov_client = QdrantClient(host="localhost", port=6333)
-        provenance = verify_collection_provenance(
-            read_live_collection_provenance(prov_client, collection), frozen, **expectations
-        )
+        manifest = read_live_collection_provenance(prov_client, collection)
+        try:
+            profile = _production_embedding_profile()
+            embed_dim = int(os.environ.get("SEMANTIC_VECTOR_DIMENSION", "1024"))
+        except Exception as exc:  # Configuration errors can contain sensitive profile values.
+            provenance = ProvenanceVerification(
+                verified=False,
+                reason_code=PROVENANCE_PROFILE_MISMATCH,
+                detail=f"cannot resolve production embedding profile ({type(exc).__name__})",
+                manifest=manifest,
+            )
+        else:
+            # An operator pin can further constrain the run, never replace the
+            # producer's current contract with a stable but obsolete fingerprint.
+            expectations["expected_profile_fingerprint"] = profile.compatibility_fingerprint
+            provenance = verify_collection_provenance(manifest, frozen, **expectations)
+            conflict = _profile_conflict(
+                profile,
+                embed_model=embed_model,
+                served_model=served_model,
+                embed_dim=embed_dim,
+                operator_pin=operator_pin,
+            )
+            if provenance.verified and conflict:
+                provenance = ProvenanceVerification(
+                    verified=False,
+                    reason_code=PROVENANCE_PROFILE_MISMATCH,
+                    detail=conflict,
+                    manifest=manifest,
+                )
         if provenance.verified:
             pinned = provenance.manifest
             assert pinned is not None
@@ -780,13 +880,14 @@ def main() -> None:
                         expected_provider_id=pinned["provider_id"],
                         expected_provider_revision=pinned["provider_revision"],
                         embed_api_key=os.environ.get("OPENAI_API_KEY", "vllm-local"),
-                        embed_dim=int(os.environ.get("SEMANTIC_VECTOR_DIMENSION", "1024")),
+                        embed_dim=embed_dim,
                         qdrant_client=prov_client,
                         collection=collection,
                         rerank_url=rerank_url,
                         corpus_commit=frozen.corpus_manifest["commit"],
                         top_k=100,
                         include_rerank=rerank_ready,
+                        rerank_pin=rerank_pin,
                     )
                 )
             except Exception as exc:  # noqa: BLE001 - honest failure record, not invented metrics
@@ -865,7 +966,10 @@ def main() -> None:
             "endpoint, then Qdrant vector search. Private-endpoint (non-commercial) "
             "egress."
         ),
-        "hybrid": "Reciprocal-rank fusion of the lexical and dense rankings.",
+        "hybrid": (
+            "Reciprocal-rank fusion with an independent dense query. Separate arm "
+            "rankings are diagnostic comparisons and do not trace this fusion call."
+        ),
         "hybrid_rerank": (
             "Hybrid candidates reranked via EndpointReranker (rerank.v1), using "
             "retrieved DOCUMENT CONTENT (from the pinned corpus commit) as the "
@@ -912,6 +1016,7 @@ def main() -> None:
         # "not_applicable" (provider unreachable, so provenance was never read).
         "provenance_verified": provenance_verified,
         "provenance_check": provenance_detail,
+        "reranker_identity": rerank_pin.identity if rerank_up else None,
         "split_evaluated": "main",
         "holdout_used_for_tuning": False,
         "holdout_ids": sorted(frozen.holdout_ids),

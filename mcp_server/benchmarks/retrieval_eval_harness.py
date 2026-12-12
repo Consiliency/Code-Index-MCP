@@ -11,7 +11,8 @@ Design constraints:
   with fakes and never needs a live index.
 - **No dispatcher instrumentation.** Per-channel diagnostics (the lexical rank
   and dense rank of every fused result) are derived purely from the independent
-  single-channel arm outputs the harness already collected.
+  single-channel arm outputs the harness already collected. They do not trace
+  the candidates or scores used inside a separate fusion call.
 - Stdlib + numpy only.
 
 The frozen dataset / manifest / thresholds live under
@@ -39,7 +40,7 @@ import numpy as np
 #: single-channel arms from which per-channel diagnostics are derived.
 ARMS: Tuple[str, ...] = ("lexical", "dense", "hybrid", "hybrid_rerank")
 
-#: Single-channel arms used for per-channel rank/score attribution.
+#: Single-channel arms used for independent rank/score comparisons.
 CHANNEL_ARMS: Tuple[str, ...] = ("lexical", "dense")
 
 #: Candidate depths at which each arm is scored.
@@ -273,13 +274,13 @@ PROVENANCE_REQUIRED_KEYS: Tuple[str, ...] = (
     "written_at",
 )
 
-#: Identity fields that must additionally be *recorded* (non-empty) for a
-#: verified binding: the indexed commit, the embedding profile fingerprint, and
-#: the provider revision. (``corpus_sha256`` is checked by value below.)
+#: Required nonblank identities even when the caller supplies no expected value.
+#: ``corpus_sha256`` is checked by value below.
 PROVENANCE_RECORDED_FIELDS: Tuple[str, ...] = (
     "indexed_commit",
     "profile_fingerprint",
     "provider_revision",
+    "point_set_id",
 )
 
 #: not_run reason codes, one per distinct failure mode. Each maps a live
@@ -356,7 +357,7 @@ def verify_collection_provenance(
     1. **missing** — no resident manifest at all -> :data:`PROVENANCE_MISSING`.
     2. **tampered** — wrong/absent ``provenance_version``, a missing required key,
        or an empty ``indexed_commit`` / ``profile_fingerprint`` /
-       ``provider_revision`` -> :data:`PROVENANCE_TAMPERED`.
+       ``provider_revision`` / ``point_set_id`` -> :data:`PROVENANCE_TAMPERED`.
     3. **stale** — ``indexed_commit`` != the frozen corpus commit, or a *recorded*
        ``corpus_sha256`` that differs from the frozen ``corpus_sha256``
        -> :data:`PROVENANCE_STALE`.
@@ -431,11 +432,12 @@ def verify_collection_provenance(
         )
 
     for field_name in PROVENANCE_RECORDED_FIELDS:
-        if not snapshot.get(field_name):
+        value = snapshot[field_name]
+        if not isinstance(value, str) or not value.strip():
             return ProvenanceVerification(
                 verified=False,
                 reason_code=PROVENANCE_TAMPERED,
-                detail=f"provenance manifest field {field_name!r} is empty/absent",
+                detail=f"provenance manifest field {field_name!r} must be a nonblank string",
                 manifest=snapshot,
             )
 
@@ -779,8 +781,7 @@ class RetrievalBenchmarkHarness:
         ]
         consumed_ids = [q["id"] for q in queries]
 
-        # Pass 1: run single-channel arms and cache per-query rankings so fused
-        # arms can attribute per-channel ranks without any instrumentation.
+        # Compare fused results with independent rankings for the same query.
         channel_cache: Dict[str, Dict[str, _ChannelRun]] = {c: {} for c in CHANNEL_ARMS}
 
         arm_results: Dict[str, Any] = {}
@@ -819,7 +820,7 @@ class RetrievalBenchmarkHarness:
                 if not ranked_ids:
                     zero_results += 1
 
-                # Cache single-channel rankings for later fused attribution.
+                # Cache single-channel rankings for later comparison.
                 if arm_name in CHANNEL_ARMS:
                     ranks = {doc_id: i + 1 for i, doc_id in enumerate(ranked_ids)}
                     channel_cache[arm_name][qid] = _ChannelRun(ranks=ranks, scores=scores)

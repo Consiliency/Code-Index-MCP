@@ -509,6 +509,10 @@ def test_provenance_mixed_run_point_set_mismatch_is_not_run(tmp_path):
         lambda m: m.update({"provenance_version": "collection-provenance.v0"}),
         lambda m: m.pop("provenance_version"),
         lambda m: m.pop("point_set_id"),  # missing required key
+        lambda m: m.update(point_set_id=None),
+        lambda m: m.update(point_set_id=""),
+        lambda m: m.update(point_set_id="   "),
+        lambda m: m.update(point_set_id=42),
         lambda m: m.update({"profile_fingerprint": ""}),  # recorded field empty
     ],
 )

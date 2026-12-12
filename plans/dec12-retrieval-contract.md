@@ -20,3 +20,27 @@ the actual declaration, content or snippet. Exercise renamed code and empty
 namesakes in separate project layouts, along with the original ordering tests.
 Record the changed embedding recipe in profile compatibility and require
 rebuilding old vectors. This change makes no claim about new provider scores.
+
+## Evaluation review on `eb2fd46d`
+
+- Before building live arms, recompute the configured default production
+  profile with the same registry as the indexer. Its fingerprint includes
+  `source-evidence-v2`. An operator's `EXPECTED_PROFILE_FINGERPRINT` must agree
+  with that fingerprint. Verify the query adapter, model or served alias, and
+  vector dimension against this profile. An unavailable or incompatible
+  profile leaves only lexical results. Offline runs skip profile resolution.
+- Require a nonblank string `point_set_id` even without an operator pin.
+  Recheck the original collection binding after the run.
+- Record the provider, model ID and revision reported by the reranker probe.
+  A missing identity disables that arm. Missing or changed identity on a
+  measured response invalidates the run before the driver writes a verdict.
+  Per-channel diagnostics compare independent arm rankings. Fused calls issue
+  their own dense queries, so these comparisons cannot reconstruct a fusion.
+- Treat a file summary's synthetic symbol as filename evidence only. Keep
+  actual declarations, including ones named after their files. Apply the
+  overlap factor by multiplication for positive scores and division for
+  negative scores, leaving zero unchanged.
+
+Use deterministic provider replies and temporary outputs to exercise these
+cases. Keep historical results, frozen thresholds, holdout and release gates
+unchanged. Live provider quality and latency remain unmeasured by these tests.

@@ -11,7 +11,9 @@ from typing import Any
 
 import pytest
 
+from mcp_server.artifacts import semantic_profiles
 from mcp_server.benchmarks.retrieval_eval_harness import ArmSpec, FrozenEval
+from mcp_server.config import settings
 from mcp_server.interfaces.inference_contracts import (
     EmbeddingItem,
     EmbeddingItemStatus,
@@ -256,6 +258,28 @@ def test_probe_requires_a_scored_candidate(
     assert gate.rerank_probe("http://fixture.invalid/rerank") is expected
 
 
+@pytest.mark.parametrize("field", ["provider", "model_id", "model_revision"])
+@pytest.mark.parametrize("value", [None, " ", "unknown", 1])
+def test_probe_requires_reported_identity(
+    gate: ModuleType, rerank_reply: dict, field: str, value: Any
+) -> None:
+    rerank_reply["results"].pop()
+    rerank_reply[field] = value
+    assert not gate.rerank_probe("http://fixture.invalid/rerank")
+
+
+@pytest.mark.parametrize("field", ["provider", "model_id", "model_revision"])
+def test_reranker_identity_stays_pinned_across_queries(
+    gate: ModuleType, provider_arms: Any, rerank_reply: dict, field: str
+) -> None:
+    arms, _ = provider_arms(include_rerank=True)
+    rank = arms["hybrid_rerank"].fn
+    rank({"query": "first"})
+    rerank_reply[field] = "changed"
+    with pytest.raises(gate.InvalidRankingError):
+        rank({"query": "second"})
+
+
 @pytest.fixture
 def offline_gate(
     gate: ModuleType, frozen: FrozenEval, monkeypatch: pytest.MonkeyPatch, rerank_reply: dict
@@ -264,12 +288,28 @@ def offline_gate(
     qdrant = pytest.importorskip("qdrant_client")
     from mcp_server.utils import embedding_providers
 
+    profile_config = {
+        "provider": "openai_compatible",
+        "model_name": "voyage-code-3",
+        "model_version": "fixture",
+        "vector_dimension": 1,
+        "distance_metric": "cosine",
+        "normalization_policy": "provider-default",
+        "chunk_schema_version": "1",
+        "chunker_version": "1",
+    }
+    config = SimpleNamespace(
+        get_semantic_profiles_config=lambda: {"fixture": profile_config},
+        get_semantic_default_profile=lambda: "fixture",
+    )
+    monkeypatch.setattr(settings, "get_settings", lambda: config)
+    profile = semantic_profiles.SemanticProfile.from_dict("fixture", profile_config)
     manifest = {
         "provenance_version": gate.PROVENANCE_VERSION,
         "collection": "frozen",
         "indexed_commit": frozen.corpus_manifest["commit"],
         "corpus_sha256": frozen.corpus_sha256,
-        "profile_fingerprint": "profile",
+        "profile_fingerprint": profile.compatibility_fingerprint,
         "provider_id": "voyage-code-3",
         "provider_revision": "unknown",
         "point_set_id": "initial",
@@ -282,7 +322,18 @@ def offline_gate(
         events=[],
         env=env,
         requested_models=[],
+        profile_config=profile_config,
+        probe_reply={**rerank_reply, "results": [rerank_reply["results"][0].copy()]},
     )
+
+    respond = urllib.request.urlopen
+
+    def probe_or_query(request: urllib.request.Request, timeout: float) -> Any:
+        assert isinstance(request.data, bytes)
+        if json.loads(request.data)["request_id"] == "probe-rerank":
+            body = {"request_id": "probe-rerank", **state.probe_reply}
+            return io.BytesIO(json.dumps(body).encode())
+        return respond(request, timeout=timeout)
 
     def read(client: Any, collection: str) -> dict | None:
         assert client is state.client and collection == "frozen"
@@ -311,7 +362,7 @@ def offline_gate(
     monkeypatch.setattr(gate, "load_frozen_eval", lambda path: frozen)
     monkeypatch.setattr(gate, "reconstruct_corpus", lambda manifest: ["A.py", "a.py"])
     monkeypatch.setattr(gate, "probe", lambda *args: True)
-    monkeypatch.setattr(gate, "rerank_probe", lambda url: True)
+    monkeypatch.setattr(urllib.request, "urlopen", probe_or_query)
     monkeypatch.setattr(gate, "read_live_collection_provenance", read)
     monkeypatch.setattr(gate, "OUT", frozen.eval_dir / "synthetic.json")
     monkeypatch.setattr(
@@ -334,6 +385,92 @@ def _assert_unverified(result: dict) -> None:
     assert set(result["arms_ran"]) == {"lexical"}
     assert set(result["arms_not_run"]) == {"dense", "hybrid", "hybrid_rerank"}
     assert all("provenance_mismatch" in msg for msg in result["arms_not_run"].values())
+
+
+@pytest.mark.parametrize("explicit_pin", [False, True])
+def test_stable_old_recipe_is_rejected_at_intake(
+    offline_gate: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, explicit_pin: bool
+) -> None:
+    with monkeypatch.context() as patch:
+        patch.setattr(semantic_profiles, "EMBEDDING_INPUT_RECIPE", "old-recipe")
+        old = semantic_profiles.SemanticProfile.from_dict("fixture", offline_gate.profile_config)
+    for manifest in offline_gate.manifests:
+        manifest["profile_fingerprint"] = old.compatibility_fingerprint
+    if explicit_pin:
+        offline_gate.env["EXPECTED_PROFILE_FINGERPRINT"] = old.compatibility_fingerprint
+    result = offline_gate.run()
+    _assert_unverified(result)
+    assert result["provenance_check"]["reason_code"] == "provenance_profile_mismatch"
+    assert offline_gate.events == ["read"]
+    assert not offline_gate.requested_models
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"EXPECTED_PROFILE_FINGERPRINT": "other"},
+        {"SEMANTIC_VECTOR_DIMENSION": "2"},
+        {"SEMANTIC_EMBEDDING_MODEL": "other", "EXPECTED_PROVIDER_ID": "other"},
+    ],
+)
+def test_incompatible_query_profile_fails_before_search(
+    offline_gate: SimpleNamespace, env: dict
+) -> None:
+    offline_gate.env.update(env)
+    if "EXPECTED_PROVIDER_ID" in env:
+        for manifest in offline_gate.manifests:
+            manifest["provider_id"] = env["EXPECTED_PROVIDER_ID"]
+    _assert_unverified(offline_gate.run())
+    assert offline_gate.events == ["read"]
+    assert not offline_gate.requested_models
+
+
+def test_unresolvable_production_profile_fails_closed(offline_gate: SimpleNamespace) -> None:
+    offline_gate.profile_config.clear()
+    _assert_unverified(offline_gate.run())
+    assert not offline_gate.requested_models
+
+
+def test_matching_fingerprint_requires_compatible_provider(offline_gate: SimpleNamespace) -> None:
+    offline_gate.profile_config["provider"] = "voyage"
+    profile = semantic_profiles.SemanticProfile.from_dict("fixture", offline_gate.profile_config)
+    for manifest in offline_gate.manifests:
+        manifest["profile_fingerprint"] = profile.compatibility_fingerprint
+    _assert_unverified(offline_gate.run())
+    assert not offline_gate.requested_models
+
+
+def test_offline_run_never_resolves_production_profile(
+    gate: ModuleType, offline_gate: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gate, "probe", lambda *args: False)
+    monkeypatch.setattr(settings, "get_settings", lambda: pytest.fail("offline profile lookup"))
+    result = offline_gate.run()
+    assert result["provenance_verified"] == "not_applicable"
+    assert set(result["arms_ran"]) == {"lexical"}
+    assert offline_gate.events == []
+
+
+@pytest.mark.parametrize("field", ["provider", "model_id", "model_revision"])
+@pytest.mark.parametrize("change", ["missing", "empty", "drift"])
+def test_invalid_identity_after_probe_never_writes_a_verdict(
+    gate: ModuleType, offline_gate: SimpleNamespace, rerank_reply: dict, field: str, change: str
+) -> None:
+    if change == "missing":
+        rerank_reply.pop(field)
+    else:
+        rerank_reply[field] = "" if change == "empty" else "different"
+    with pytest.raises(gate.InvalidRankingError):
+        offline_gate.run()
+    assert not gate.OUT.exists()
+
+
+def test_missing_probe_identity_skips_only_reranking(offline_gate: SimpleNamespace) -> None:
+    offline_gate.probe_reply["model_revision"] = None
+    result = offline_gate.run()
+    assert result["verdict"] == "dark_opt_in"
+    assert set(result["arms_not_run"]) == {"hybrid_rerank"}
+    assert result["reranker_identity"] is None
 
 
 def test_default_model_must_match_before_running(offline_gate: SimpleNamespace) -> None:
@@ -393,6 +530,14 @@ def test_stable_collection_and_served_model_allow_metrics(
     assert result["provenance_verified"] is True
     assert result["verdict"] == "ready"
     assert result["arms_not_run"] == {}
+    assert result["reranker_identity"] == {
+        "provider": "fixture",
+        "model_id": "fixture",
+        "model_revision": "1",
+    }
+    assert result["provenance_check"]["expected_profile_fingerprint"] == (
+        result["provenance_check"]["manifest"]["profile_fingerprint"]
+    )
     assert offline_gate.requested_models == [alias or "voyage-code-3"]
     assert offline_gate.events == ["read", *(["embed", "search"] * 3), "read"]
 
