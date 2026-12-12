@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List
 
 from ..client_types import SearchRequestError
+from ..indexing.source_metadata import extract_matching_source_metadata
 from .sqlite_store import SQLiteStore
 
 
@@ -19,7 +20,8 @@ def _legacy_bm25_only(store: SQLiteStore) -> bool:
         tables = {
             row[0]
             for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE name IN ('bm25_content', 'schema_version')"
+                "SELECT name FROM sqlite_master "
+                "WHERE name IN ('bm25_content', 'schema_version', 'fts_code')"
             )
         }
     return tables == {"bm25_content"}
@@ -44,37 +46,46 @@ def lexical_rows(
     """Quote each whitespace-delimited term so code punctuation is never FTS syntax."""
     terms = literal_terms(query)
     literal = " ".join(terms)
-    for table in ("bm25_content", "fts_code"):
-        try:
-            rows = store.search_bm25(literal, table=table, limit=limit)
-            if expand and len(terms) > 1 and len(rows) < limit:
-                extra = store.search_bm25(" OR ".join(terms), table=table, limit=limit)
-                seen = {row.get("filepath") or row.get("file_path") for row in rows}
-                for row in extra:
-                    path = row.get("filepath") or row.get("file_path")
-                    if path not in seen:
-                        rows.append(row)
-                        seen.add(path)
-        except sqlite3.OperationalError as exc:
-            if table == "bm25_content" and "no such table: bm25_content" in str(exc):
-                continue
-            if (
-                table == "fts_code"
-                and "no such table: fts_code" in str(exc)
-                and _legacy_bm25_only(store)
-            ):
-                return []
+    # A structured generation can also contain a stale auxiliary BM25 index.
+    # Even an empty result from the generation's own FTS table is authoritative.
+    table = "fts_code"
+    try:
+        rows = store.search_bm25(literal, table=table, limit=limit)
+    except sqlite3.OperationalError as exc:
+        if "no such table: fts_code" not in str(exc) or not _legacy_bm25_only(store):
             raise
-        if rows:
-            return rows
-    return []
+        table = "bm25_content"
+        rows = store.search_bm25(literal, table=table, limit=limit)
+    if expand and len(terms) > 1 and len(rows) < limit:
+        extra = store.search_bm25(" OR ".join(terms), table=table, limit=limit)
+        seen = {row.get("filepath") or row.get("file_path") for row in rows}
+        for row in extra:
+            path = row.get("filepath") or row.get("file_path")
+            if path not in seen:
+                rows.append(row)
+                seen.add(path)
+    if table == "bm25_content":
+        # A legacy integer identifies a BM25 document, not a code_chunks owner.
+        for row in rows:
+            row.pop("file_id", None)
+    return rows
 
 
-def lexical_candidate(store: SQLiteStore, row: Dict[str, Any], words: List[str]) -> Dict[str, Any]:
+def lexical_candidate(
+    store: SQLiteStore,
+    row: Dict[str, Any],
+    words: List[str],
+    *,
+    include_source_metadata: bool = False,
+) -> Dict[str, Any]:
     """Select a chunk once and keep the exact body private until reranking."""
     file_id = row.get("file_id")
     # Legacy string references are paths, even if they contain only digits.
-    chunk = store.find_best_chunk_for_file(file_id, words) if isinstance(file_id, int) else None
+    chunk = (
+        store.find_best_chunk_for_file(file_id, words, matched_content=row.get("content"))
+        if isinstance(file_id, int)
+        else None
+    )
     body = chunk.get("content") if chunk else None
     content = row.get("content") or ""
     snippet = chunk["snippet"] if chunk else row.get("snippet") or content[:1000]
@@ -85,12 +96,15 @@ def lexical_candidate(store: SQLiteStore, row: Dict[str, Any], words: List[str])
         excerpt = snippet.removeprefix("...").removesuffix("...")
         prefix, marker, _ = excerpt.partition("<mark>")
         if marker:
-            position = content.find(excerpt.replace("<mark>", "").replace("</mark>", ""))
+            unmarked = excerpt.replace("<mark>", "").replace("</mark>", "")
+            position = content.find(unmarked)
             if position >= 0:
+                # Rerank the bounded, original text even when the hit has no chunk.
+                body = unmarked
                 line = 1 + content.count("\n", 0, position + len(prefix))
                 # Public snippets are numbered starting at the hit line.
                 snippet = snippet.split("\n", prefix.count("\n"))[-1]
-    return {
+    candidate = {
         "file": row.get("filepath") or row.get("file_path", ""),
         "line": line,
         "line_end": chunk["line_end"] if chunk else row.get("line_end"),
@@ -100,6 +114,11 @@ def lexical_candidate(store: SQLiteStore, row: Dict[str, Any], words: List[str])
         "language": row.get("language") or "unknown",
         "_rerank_doc": body or snippet,
     }
+    if chunk and include_source_metadata:
+        metadata = extract_matching_source_metadata(chunk.get("metadata"))
+        if metadata is not None:
+            candidate["source_metadata"] = metadata
+    return candidate
 
 
 @dataclass(frozen=True)

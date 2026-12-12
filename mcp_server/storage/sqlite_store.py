@@ -3679,7 +3679,28 @@ class SQLiteStore:
         results.sort(key=lambda r: r["score"], reverse=True)
         return results[:limit]
 
-    def find_best_chunk_for_file(self, file_id: int, query_words: List[str]) -> Optional[Dict]:
+    @staticmethod
+    def _lexical_metadata(raw: Optional[str]) -> Dict[str, Any]:
+        """Decode optional evidence without substituting metadata from another hit."""
+        try:
+            value = json.loads(raw or "{}")
+        except TypeError, ValueError:
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def find_symbol_chunk_metadata(self, file_id: int, symbol_id: int) -> Optional[Dict]:
+        """Only a unique chunk linked to the selected symbol can supply its records."""
+        with self._get_connection() as conn:
+            assert_chunk_scheme_readable(conn)
+            rows = conn.execute(
+                "SELECT metadata FROM code_chunks WHERE file_id=? AND symbol_id=? LIMIT 2",
+                (file_id, symbol_id),
+            ).fetchall()
+        return self._lexical_metadata(rows[0][0]) if len(rows) == 1 else None
+
+    def find_best_chunk_for_file(
+        self, file_id: int, query_words: List[str], *, matched_content: Optional[str] = None
+    ) -> Optional[Dict]:
         """
         Find the best-matching code chunk for a file given query words.
 
@@ -3689,24 +3710,35 @@ class SQLiteStore:
         Args:
             file_id: The integer file id from the files table
             query_words: List of query words to match against chunk content
+            matched_content: Exact FTS rendering selected for this hit, when available
 
         Returns:
-            Selected span, symbol, content and highlighted snippet or None.
+            Selected span, symbol, content, metadata and highlighted snippet or None.
         """
         with self._get_connection() as conn:
             assert_chunk_scheme_readable(conn)
             cursor = conn.execute(
                 """
-                SELECT cc.line_start, cc.line_end, cc.node_type, cc.content,
-                       s.name as symbol_name
+                SELECT cc.line_start, cc.line_end, cc.node_type, cc.content, cc.metadata,
+                       cc.chunk_type = ? OR cc.chunk_id LIKE 'history:%' AS retained,
+                       s.name AS symbol_name, s.kind, s.metadata AS symbol_metadata, f.language
                 FROM code_chunks cc
-                LEFT JOIN symbols s ON cc.symbol_id = s.id
+                JOIN files f ON f.id = cc.file_id
+                LEFT JOIN symbols s ON cc.symbol_id = s.id AND cc.file_id = s.file_id
                 WHERE cc.file_id = ?
                 ORDER BY cc.line_start, cc.chunk_index, cc.id
                 """,
-                (file_id,),
+                (PRESERVED_CHUNK_TYPE, file_id),
             )
             chunks = cursor.fetchall()
+            if matched_content is not None and any(c["retained"] for c in chunks):
+                # Rebuild and incremental writers emit the two renderings in
+                # different orders. Compare the actual text, never their rowids.
+                if matched_content == self._chunk_text(conn, file_id, retained_only=True):
+                    chunks = [c for c in chunks if c["retained"]]
+                elif matched_content != self._chunk_text(conn, file_id, retained_only=False):
+                    # A legacy combined rendering can legitimately use both.
+                    chunks = [c for c in chunks if not c["retained"]]
 
         if not chunks:
             return None
@@ -3714,8 +3746,8 @@ class SQLiteStore:
         terms = ['"' + w.replace('"', '""') + '"' for w in query_words if w]
         if not terms:
             # No query words: return the chunk with the most content
-            best_chunk = max(chunks, key=lambda c: len(c[3] or ""))
-            snippet = (best_chunk[3] or "")[:1000]
+            best_chunk = max(chunks, key=lambda c: len(c["content"] or ""))
+            snippet = (best_chunk["content"] or "")[:1000]
         else:
             # Use the same tokenizer as fts_code without writing to the
             # published generation. Terms may be split across chunks.
@@ -3726,7 +3758,11 @@ class SQLiteStore:
                 ranking.executemany(
                     "INSERT INTO chunks(rowid, content, exact) VALUES (?, ?, ?)",
                     (
-                        (i, chunk[3], sum(w in chunk[3].casefold() for w in spellings))
+                        (
+                            i,
+                            chunk["content"],
+                            sum(w in chunk["content"].casefold() for w in spellings),
+                        )
                         for i, chunk in enumerate(chunks)
                     ),
                 )
@@ -3742,12 +3778,23 @@ class SQLiteStore:
                 else:
                     return None
 
+        symbol = best_chunk["symbol_name"]
+        if (
+            best_chunk["language"] == "python"
+            and best_chunk["kind"] == "method"
+            and symbol
+            and symbol.isidentifier()
+        ):
+            parent = self._lexical_metadata(best_chunk["symbol_metadata"]).get("parent_class")
+            if isinstance(parent, str) and parent.isidentifier():
+                symbol = f"{parent}.{symbol}"
         return {
-            "symbol": best_chunk[4],
-            "line_start": best_chunk[0],
-            "line_end": best_chunk[1],
-            "node_type": best_chunk[2],
-            "content": best_chunk[3],
+            "symbol": symbol,
+            "line_start": best_chunk["line_start"],
+            "line_end": best_chunk["line_end"],
+            "node_type": best_chunk["node_type"],
+            "content": best_chunk["content"],
+            "metadata": self._lexical_metadata(best_chunk["metadata"]),
             "snippet": snippet,
         }
 
@@ -4075,7 +4122,7 @@ class SQLiteStore:
 
             # Check table structure
             cursor = conn.execute(f"PRAGMA table_info({table})")
-            table_columns = {row[1] for row in cursor.fetchall()}
+            table_columns = {row[1]: row[0] for row in cursor}
 
             if table == "fts_code" and "file_id" in table_columns:
                 # Support both integer file_id references and legacy path-style file_id values.
@@ -4093,7 +4140,7 @@ class SQLiteStore:
                         f.relative_path,
                         f.language,
                         bm25(fts_code) as score,
-                        snippet(fts_code, 0, '<mark>', '</mark>', '...', 32) as snippet,
+                        snippet(fts_code, {table_columns["content"]}, '<mark>', '</mark>', '...', 32) as snippet,
                         f.last_modified
                     FROM fts_code fts
                     {_FTS_FILE_JOIN}
@@ -4121,6 +4168,11 @@ class SQLiteStore:
                 # Legacy BM25 schema with direct filepath column
                 if not columns:
                     columns = ["*", f"bm25({table}) as score"]
+                    if "content" in table_columns and "snippet" not in table_columns:
+                        columns.append(
+                            f"snippet(bm25_content, {table_columns['content']}, "
+                            "'<mark>', '</mark>', '...', 32) as snippet"
+                        )
                 else:
                     columns = columns + [f"bm25({table}) as score"]
 

@@ -610,3 +610,110 @@ async def test_stdio_read_hint_uses_the_selected_checkout(
     row = reply["results"][0]
     assert row["file"] == str(inventory)
     assert f"file_path='{inventory}'" in row["_usage_hint"]
+
+
+async def test_lexical_history_hit_keeps_its_own_records_at_shared_line(
+    client: IndexItClient, ctx: SimpleNamespace, documents: list[list[str]]
+) -> None:
+    from tests.test_history_issue_storage import _history_record
+
+    store = ctx.sqlite_store
+    repo = store.create_repository(str(ctx.workspace_root), "repo")
+    issue, reflection = (
+        _history_record(17, kind, "2026-07-05T00:00:00Z") for kind in ("issue", "reflection")
+    )
+    reflection["summary"] = "azurite"
+    store.upsert_history_issue_documents(repo, [issue, reflection])
+    (expected,) = store.search_chunks_by_source_metadata(source_type="history", query="azurite")
+
+    reply = await _call(query="azurite", include_source_metadata=True)
+    (hit,) = reply["results"]
+    assert hit["line"] == 1 and "azurite" in hit["snippet"]
+    assert hit["source_metadata"]["records"] == [reflection]
+    assert documents == [[expected["snippet"]]]
+    for private in ("chunk_id", "_rerank", "history:owner/repo", "history_dedupe_key"):
+        assert private not in json.dumps(reply)
+    (plain,) = client.dispatcher.search(ctx, "azurite")
+    assert "source_metadata" not in plain
+
+
+async def test_lexical_source_without_chunk_never_borrows_retained_note(
+    client: IndexItClient, ctx: SimpleNamespace, documents: list[list[str]]
+) -> None:
+    from mcp_server.storage.search_readers import GenerationBM25
+
+    store = ctx.sqlite_store
+    repo = store.create_repository(str(ctx.workspace_root), "repo")
+    key = store.store_file(repo, str(ctx.workspace_root / "shared.py"), "shared.py")
+    source = "# introduction\n\nred blue"
+    note = "# TODO red"
+    store.store_chunk(
+        key, note, 0, len(note), 41, 41, "private:note", "note", "shared", chunk_type="document"
+    )
+    store._refresh_fts_code_for_file(key, source=source)
+    (hit,) = (await _call(query="red blue", include_source_metadata=True))["results"]
+    (simple,) = SimpleDispatcher().search(ctx, "red blue")
+    (generation,) = GenerationBM25(store).search("red blue")
+    for row in (hit, simple, generation):
+        assert row["line"] == 3 and "blue" in row["snippet"]
+        assert row["symbol"] is None and "source_metadata" not in row
+        assert "TODO" not in json.dumps(row) and "_rerank" not in json.dumps(row)
+    assert documents == [[source]]
+
+
+async def test_lexical_shared_path_keeps_both_bodies_and_qualified_symbol(
+    client: IndexItClient, ctx: SimpleNamespace, documents: list[list[str]]
+) -> None:
+    store = ctx.sqlite_store
+    repo = store.create_repository(str(ctx.workspace_root), "repo")
+    key = store.store_file(
+        repo, str(ctx.workspace_root / "shared.py"), "shared.py", language="python"
+    )
+    note = "# TODO red"
+    source = "def paint(self): return 'red ochre'  # FIXME"
+    store.store_chunk(
+        key, note, 0, len(note), 1, 1, "private:note", "note", "shared", chunk_type="document"
+    )
+    method = store.store_symbol(key, "paint", "method", 1, 1, metadata={"parent_class": "Palette"})
+    store.store_chunk(
+        key, source, 0, len(source), 1, 1, "private:source", "src", "shared", symbol_id=method
+    )
+    store._refresh_fts_code_for_file(key, source=source)
+    reply = await _call(query="red", include_source_metadata=True)
+    assert sorted(documents[0]) == sorted([note, source])
+    hits = {row["symbol"]: row for row in reply["results"]}
+    assert set(hits) == {None, "Palette.paint"}
+    for name, category, body in ((None, "todo", note), ("Palette.paint", "fixme", source)):
+        hit = hits[name]
+        assert hit["source_metadata"]["records"][0]["category"] == category
+        assert hit["snippet"].replace("<mark>", "").replace("</mark>", "") == body
+    (symbol,) = (await _call(query="Palette.paint", include_source_metadata=True))["results"]
+    assert symbol["symbol"] == "Palette.paint"
+    assert symbol["source_metadata"]["records"][0]["category"] == "fixme"
+    assert "private:" not in json.dumps(reply)
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_lexical_symbol_without_unique_chunk_omits_metadata(
+    dispatcher: EnhancedDispatcher, ctx: SimpleNamespace, linked: bool
+) -> None:
+    store = ctx.sqlite_store
+    repo = store.create_repository(str(ctx.workspace_root), "repo")
+    key = store.store_file(repo, str(ctx.workspace_root / "overlap.py"), "overlap.py")
+    symbol = store.store_symbol(key, "Canvas.paint", "method", 1, 2)
+    for index, body in enumerate(("# TODO", "# FIXME")):
+        store.store_chunk(
+            key,
+            body,
+            0,
+            len(body),
+            1,
+            1,
+            str(index),
+            str(index),
+            "shared",
+            symbol_id=symbol if linked else None,
+        )
+    (hit,) = dispatcher.search(ctx, "Canvas.paint", include_source_metadata=True)
+    assert hit["symbol"] == "Canvas.paint"
+    assert "source_metadata" not in hit

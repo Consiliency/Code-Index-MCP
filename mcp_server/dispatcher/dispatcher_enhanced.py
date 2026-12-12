@@ -1572,6 +1572,7 @@ class EnhancedDispatcher:
         query: str,
         limit: int,
         filters: Dict[str, Any],
+        include_source_metadata: bool = False,
     ) -> List[Dict]:
         words = lexical_terms(query)
         pool = self._candidate_limit(limit, semantic=False)
@@ -1584,7 +1585,9 @@ class EnhancedDispatcher:
 
         intent, sym_name, kind_hint = classify_query_intent(query)
         if intent == QueryIntent.SYMBOL:
-            symbols = self._symbol_route(store, sym_name, kind_hint, limit)
+            symbols = self._symbol_route(
+                store, sym_name, kind_hint, limit, include_source_metadata=include_source_metadata
+            )
             if symbols:
                 return symbols
 
@@ -1602,12 +1605,24 @@ class EnhancedDispatcher:
             scored.append((score, row))
         scored.sort(key=lambda pair: pair[0])
         candidates = [
-            lexical_candidate(store, {**row, "score": score}, words) for score, row in scored[:pool]
+            lexical_candidate(
+                store,
+                {**row, "score": score},
+                words,
+                include_source_metadata=include_source_metadata,
+            )
+            for score, row in scored[:pool]
         ]
         return self._rank_matches(store, query, candidates, limit)
 
     def _symbol_route(
-        self, sqlite_store: Optional[SQLiteStore], name: str, kind: Optional[str], limit: int
+        self,
+        sqlite_store: Optional[SQLiteStore],
+        name: str,
+        kind: Optional[str],
+        limit: int,
+        *,
+        include_source_metadata: bool = False,
     ) -> List[Dict]:
         """Query the symbols table directly and return search-result-shaped dicts."""
         if not sqlite_store:
@@ -1624,12 +1639,18 @@ class EnhancedDispatcher:
             for row in rows[:limit]:
                 file_path = row.get("file_path", "")
                 snippet = row.get("signature") or row.get("documentation") or ""
+                metadata = None
+                if include_source_metadata:
+                    metadata = extract_matching_source_metadata(
+                        sqlite_store.find_symbol_chunk_metadata(row["file_id"], row["id"])
+                    )
                 results.append(
                     {
                         "file": file_path,
                         "line": row.get("line_start", 1),
                         "line_end": row.get("line_end"),
                         "symbol": self._display_symbol(row, len(rows)),
+                        **({"source_metadata": metadata} if metadata is not None else {}),
                         **({"match_count": len(rows)} if len(rows) > 1 else {}),
                         "snippet": snippet,
                         "score": 1.0,
@@ -2097,16 +2118,11 @@ class EnhancedDispatcher:
                 return
 
             if sqlite_store:
-                matches = self._lexical_matches(sqlite_store, query, limit, filters)
+                matches = self._lexical_matches(
+                    sqlite_store, query, limit, filters, include_source_metadata
+                )
                 if matches or filtered:
-                    for item in matches:
-                        if include_source_metadata and not filtered and item.get("line"):
-                            chunk = sqlite_store.find_chunk_at_line(item["file"], int(item["line"]))
-                            if chunk:
-                                metadata = extract_matching_source_metadata(chunk.get("metadata"))
-                                if metadata is not None:
-                                    item["source_metadata"] = metadata
-                        yield item
+                    yield from matches
                     self._operation_stats["searches"] += 1
                     self._operation_stats["total_time"] += time.time() - start_time
                     return

@@ -1,5 +1,8 @@
 """Read-only search adapters and deterministic hybrid selection."""
 
+import sqlite3
+from contextlib import closing
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -96,8 +99,6 @@ async def test_hybrid_keeps_strong_negative_fts_scores():
 
 
 async def test_missing_registered_fts_and_invalid_query_are_not_cached_misses(sqlite_store):
-    import sqlite3
-
     from mcp_server.client_types import SearchRequestError
     from mcp_server.storage.search_readers import GenerationBM25, lexical_rows
 
@@ -130,3 +131,52 @@ async def test_hybrid_timeout_never_populates_cache(monkeypatch):
     assert [row["filepath"] for row in await engine.search("needle")] == ["a.py"]
     assert not engine._result_cache
     assert {row["filepath"] for row in await engine.search("needle")} == {"a.py", "b.py"}
+
+
+def test_structured_lexical_hits_and_misses_ignore_stale_auxiliary(
+    sqlite_store: SQLiteStore,
+) -> None:
+    from mcp_server.storage.search_readers import lexical_rows
+
+    repo = sqlite_store.create_repository("/fixture", "repo")
+    key = sqlite_store.store_file(repo, "/fixture/current.py", "current.py")
+    with sqlite_store._get_connection() as conn:
+        conn.execute("CREATE VIRTUAL TABLE bm25_content USING fts5(filepath, content)")
+        conn.execute("INSERT INTO bm25_content VALUES ('obsolete.py', 'shared stale')")
+        conn.execute("INSERT INTO fts_code(content, file_id) VALUES ('shared current', ?)", (key,))
+    assert lexical_rows(sqlite_store, "stale", 5) == []
+    (row,) = lexical_rows(sqlite_store, "shared", 5)
+    assert row["filepath"].endswith("current.py")
+    with sqlite_store._get_connection() as conn:
+        conn.execute("DROP TABLE fts_code")
+    with pytest.raises(sqlite3.OperationalError, match="fts_code"):
+        lexical_rows(sqlite_store, "stale", 5)
+
+
+def test_legacy_integer_bm25_without_chunk_table(tmp_path: Path) -> None:
+    from mcp_server.dispatcher import SimpleDispatcher
+
+    path = tmp_path / "simple.db"
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute(
+            "CREATE VIRTUAL TABLE bm25_content USING fts5(file_id UNINDEXED, filepath, content)"
+        )
+        conn.execute("INSERT INTO bm25_content VALUES (7, 'sample.py', 'header\nneedle')")
+    with closing(SQLiteStore(str(path))) as store:
+        (hit,) = SimpleDispatcher().search(SimpleNamespace(sqlite_store=store), "needle")
+        assert hit["file"] == "sample.py"
+        assert (hit["line"], hit["snippet"]) == (2, "<mark>needle</mark>")
+        assert hit["symbol"] is None
+
+
+def test_fts_snippet_uses_content_in_reversed_layout(sqlite_store: SQLiteStore) -> None:
+    from mcp_server.storage.search_readers import GenerationBM25
+
+    repo = sqlite_store.create_repository("/fixture", "repo")
+    key = sqlite_store.store_file(repo, "/fixture/current.py", "current.py")
+    with sqlite_store._get_connection() as conn:
+        conn.execute("DROP TABLE fts_code")
+        conn.execute("CREATE VIRTUAL TABLE fts_code USING fts5(file_id UNINDEXED, content)")
+        conn.execute("INSERT INTO fts_code VALUES (?, 'header\nneedle')", (key,))
+    (hit,) = GenerationBM25(sqlite_store).search("needle")
+    assert (hit["line"], hit["snippet"]) == (2, "<mark>needle</mark>")
