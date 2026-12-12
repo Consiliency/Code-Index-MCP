@@ -2080,6 +2080,17 @@ class SemanticIndexer:
 
         return bonus
 
+    @staticmethod
+    def _result_file(result: Mapping[str, Any]) -> str:
+        """Use exact repository paths for identity, independent of scoring heuristics."""
+        return str(
+            result.get("relative_path")
+            or result.get("filepath")
+            or result.get("file")
+            or result.get("path")
+            or ""
+        ).removeprefix("./")
+
     def _prefer_unique_files(
         self, results: List[dict[str, Any]], limit: int
     ) -> List[dict[str, Any]]:
@@ -2088,15 +2099,7 @@ class SemanticIndexer:
         seen_paths: set[str] = set()
 
         for result in results:
-            path = str(
-                result.get("relative_path")
-                or result.get("filepath")
-                or result.get("file")
-                or result.get("path")
-                or ""
-            )
-            normalized_path = path.replace("\\", "/").lower().lstrip("./")
-            dedupe_key = normalized_path or path
+            dedupe_key = self._result_file(result)
             if dedupe_key in seen_paths:
                 continue
             seen_paths.add(dedupe_key)
@@ -2851,6 +2854,23 @@ class SemanticIndexer:
         if limit <= 0 or source_chunk_ids == []:
             return
 
+        depth = max(limit, min(limit * 4, 50)) if self._looks_like_code_intent(text) else limit
+        candidates = self._live_query_candidates(text, depth, source_chunk_ids, min_files=limit)
+        try:
+            yield from self._rerank_query_results(text, candidates, limit)
+        except Exception as exc:
+            logger.error("Semantic ranking failed: %s", type(exc).__name__)
+            raise RuntimeError("Semantic ranking failed") from None
+
+    def _live_query_candidates(
+        self,
+        text: str,
+        depth: int,
+        source_chunk_ids: Optional[List[str]] = None,
+        *,
+        min_files: int = 0,
+    ) -> List[dict[str, Any]]:
+        """Retrieve live chunks, preserving their source identity for the final ranking."""
         query_filter = models.Filter(
             must_not=[
                 models.FieldCondition(key=self.PROVENANCE_TAG, match=models.MatchValue(value=True)),
@@ -2880,21 +2900,19 @@ class SemanticIndexer:
             except Exception:
                 raise RuntimeError("Failed to generate query embedding") from None
 
-        query_limit = limit
-        if self._looks_like_code_intent(text):
-            query_limit = min(max(limit * 4, limit), 50)
-
-        try:
-            sqlite_store = getattr(self, "sqlite_store", None)
-            rerank_input: List[dict[str, Any]] = []
-            offset = 0
-            while len(rerank_input) < query_limit:
+        sqlite_store = getattr(self, "sqlite_store", None)
+        candidates: List[dict[str, Any]] = []
+        files: set[str] = set()
+        # Bound the extra work when one file dominates or stale points fill a page.
+        for page in range(8):
+            offset = page * depth
+            try:
                 if hasattr(self.qdrant, "search"):
                     results = self.qdrant.search(
                         collection_name=self.collection,
                         query_vector=embedding,
                         query_filter=query_filter,
-                        limit=query_limit,
+                        limit=depth,
                         offset=offset,
                     )
                 else:
@@ -2902,12 +2920,17 @@ class SemanticIndexer:
                         collection_name=self.collection,
                         query=embedding,
                         query_filter=query_filter,
-                        limit=query_limit,
+                        limit=depth,
                         offset=offset,
                         with_payload=True,
                     )
-                    results = list(getattr(response, "points", []) or [])
+                    results = response.points
+            except Exception as exc:
+                # A failed read does not invalidate the shared client for later callers.
+                logger.error("Qdrant search failed: %s", type(exc).__name__)
+                raise RuntimeError("Semantic search failed - Qdrant unavailable") from None
 
+            try:
                 live_point_ids = None
                 if sqlite_store is not None:
                     chunk_ids = {
@@ -2938,17 +2961,18 @@ class SemanticIndexer:
                         continue
                     payload["score"] = res.score
                     payload.update(self._semantic_result_metadata())
-                    rerank_input.append(payload)
+                    candidates.append(payload)
+                    files.add(self._result_file(payload))
+            except Exception as exc:
+                logger.error("Semantic result mapping failed: %s", type(exc).__name__)
+                raise RuntimeError("Semantic result mapping failed") from None
 
-                offset += len(results)
-                if len(results) < query_limit:
-                    break
+            if len(results) < depth or (len(candidates) >= depth and len(files) >= min_files):
+                return candidates
 
-            yield from self._rerank_query_results(text, rerank_input, limit)
-        except Exception as e:
-            logger.error(f"Qdrant search failed: {type(e).__name__}")
-            self._qdrant_available = False
-            raise RuntimeError("Semantic search failed - Qdrant unavailable") from None
+        if not candidates:
+            raise RuntimeError("Semantic search exhausted its live-point scan budget")
+        return candidates
 
     # ------------------------------------------------------------------
     # INFERLIVEGATE Lane A: collection-resident provenance
@@ -3651,33 +3675,11 @@ class SemanticIndexer:
         if not self._qdrant_available:
             raise RuntimeError("Qdrant is not available - cannot perform natural language query")
 
-        try:
-            # Generate query embedding
-            embedding = self._embed_texts([query], input_type="query")[0]
-        except Exception as e:
-            raise RuntimeError(f"Failed to generate query embedding: {e}")
-
-        try:
-            # Search with higher limit to allow filtering
-            results = self.qdrant.search(
-                collection_name=self.collection,
-                query_vector=embedding,
-                limit=limit * 2 if doc_types else limit,
-            )
-        except Exception as e:
-            logger.error(f"Qdrant natural language query failed: {type(e).__name__}: {e}")
-            self._qdrant_available = False
-            raise RuntimeError(f"Natural language query failed - Qdrant error: {e}")
-
+        if limit <= 0:
+            return []
+        results = self._live_query_candidates(query, limit * 2 if doc_types else limit)
         weighted_results = []
-
-        for res in results:
-            payload = res.payload or {}
-
-            # Never surface the reserved collection-provenance sentinel.
-            if payload.get(self.PROVENANCE_TAG):
-                continue
-
+        for payload in results:
             # Filter by document types if specified
             if doc_types:
                 doc_type = payload.get("doc_type", "code")
@@ -3689,11 +3691,10 @@ class SemanticIndexer:
             weight = self.DOCUMENT_TYPE_WEIGHTS.get(doc_type, 1.0)
 
             # Adjust score based on document type
-            weighted_score = res.score * weight
+            weighted_score = payload["score"] * weight
 
             result = {
                 **payload,
-                "score": res.score,
                 "weighted_score": weighted_score,
                 "weight_factor": weight,
             }
