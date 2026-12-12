@@ -45,7 +45,7 @@ from ..core.path_resolver import PathResolver
 from ..interfaces.inference_contracts import EmbeddingRole
 from ..plugins.language_registry import get_language_by_extension
 from .embedding_providers import create_embedding_provider
-from .retrieval_evidence import overlap_multiplier
+from .retrieval_evidence import apply_overlap_bonus
 
 if TYPE_CHECKING:
     from ..storage.sqlite_store import SQLiteStore
@@ -1979,8 +1979,10 @@ class SemanticIndexer:
                     "semantic_text",
                     "content",
                 )
+                # File summaries copy the stem into symbol. Count it only via path.
+                if not (key == "symbol" and result.get("kind") == "file_summary")
             )
-            score *= overlap_multiplier(query, path, evidence)
+            score = apply_overlap_bonus(score, query, path, evidence)
 
             normalized_path = path.replace("\\", "/").lower().lstrip("./")
             is_test = normalized_path.startswith("tests/") or "/tests/" in normalized_path

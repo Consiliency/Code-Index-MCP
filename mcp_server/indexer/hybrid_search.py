@@ -19,7 +19,7 @@ from typing import Any, Awaitable, Dict, List, Optional
 from ..config.settings import RerankingSettings
 from ..storage.search_readers import GenerationBM25
 from ..storage.sqlite_store import SQLiteStore
-from ..utils.retrieval_evidence import overlap_multiplier
+from ..utils.retrieval_evidence import apply_overlap_bonus
 from ..utils.semantic_indexer import SemanticIndexer
 from .bm25_indexer import BM25Indexer
 from .query_optimizer import QueryType
@@ -794,7 +794,9 @@ class HybridSearch:
                 result.score *= 0.8
 
             result.score *= self._path_score_multiplier(result.filepath, code_intent)
-            result.score *= overlap_multiplier(query, result.filepath, result.snippet or "")
+            result.score = apply_overlap_bonus(
+                result.score, query, result.filepath, result.snippet or ""
+            )
 
             normalized_path = result.filepath.replace("\\", "/").lower().lstrip("./")
             is_test = normalized_path.startswith("tests/") or "/tests/" in normalized_path

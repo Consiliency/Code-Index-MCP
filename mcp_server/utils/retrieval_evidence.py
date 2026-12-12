@@ -39,3 +39,9 @@ def overlap_multiplier(query: str, path: str, evidence: str) -> float:
         + 0.16 * min(len(named & matched), 2)
         + (0.32 if compound or (len(terms) >= 3 and matched == terms) else 0.0)
     )
+
+
+def apply_overlap_bonus(score: float, query: str, path: str, evidence: str) -> float:
+    """Reward overlap on either side of zero while preserving the score's sign."""
+    multiplier = overlap_multiplier(query, path, evidence)
+    return score * multiplier if score >= 0 else score / multiplier
