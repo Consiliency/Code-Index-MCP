@@ -3472,7 +3472,7 @@ class EnhancedDispatcher:
                     ),
                 )
 
-            conn.execute("DELETE FROM fts_code WHERE CAST(file_id AS TEXT) = ?", (str(file_id),))
+            conn.execute("DELETE FROM fts_code WHERE file_id = ?", (file_id,))
             conn.execute(
                 "INSERT INTO fts_code (content, file_id) VALUES (?, ?)", (content, file_id)
             )
@@ -3513,9 +3513,9 @@ class EnhancedDispatcher:
                     conn.execute(f"DELETE FROM {table} WHERE symbol_id IN ({placeholders})", batch)
             conn.execute(f"DELETE FROM symbols WHERE id IN ({placeholders})", batch)
         conn.execute(
-            "DELETE FROM fts_code WHERE CAST(file_id AS TEXT)=? OR file_id IN "
+            "DELETE FROM fts_code WHERE file_id=? OR typeof(file_id)='text' AND file_id IN "
             "(SELECT path FROM files WHERE id=? UNION SELECT relative_path FROM files WHERE id=?)",
-            (str(file_id), file_id, file_id),
+            (file_id, file_id, file_id),
         )
 
     def get_statistics(self, ctx: RepoContext) -> Dict[str, Any]:

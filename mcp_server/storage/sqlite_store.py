@@ -160,6 +160,16 @@ def _looks_like_symbol_precise_query(query: str) -> bool:
     return bool(re.search(r"\b[a-z]+_[a-z0-9_]+\b", normalized))
 
 
+# FTS5 file_id is untyped. SQLite would coerce the path "01" to row 1
+# when comparing against files.id, or match an integer ID to a numeric path.
+_FTS_FILE_JOIN = """
+    LEFT JOIN files f ON
+        (typeof(fts.file_id) = 'integer' AND f.id = fts.file_id)
+        OR (typeof(fts.file_id) = 'text' AND
+            (f.path = fts.file_id OR f.relative_path = fts.file_id))
+"""
+
+
 def _fts_rank_adjustment(query: str, file_path: str) -> float:
     normalized_path = file_path.replace("\\", "/").lower().lstrip("./")
     filename_stem = Path(normalized_path).stem
@@ -713,9 +723,7 @@ class SQLiteStore:
                         )
                     file_ids[row["id"]] = file_id
                     if has_code:
-                        target.execute(
-                            "DELETE FROM fts_code WHERE CAST(file_id AS TEXT)=?", (str(file_id),)
-                        )
+                        target.execute("DELETE FROM fts_code WHERE file_id=?", (file_id,))
                         target.execute(
                             "INSERT INTO fts_code (content, file_id) VALUES (?, ?)",
                             (content, file_id),
@@ -3014,7 +3022,7 @@ class SQLiteStore:
                 for row in cursor.fetchall()
                 if isinstance(row["content"], str) and row["content"].strip()
             )
-            conn.execute("DELETE FROM fts_code WHERE CAST(file_id AS TEXT) = ?", (str(file_id),))
+            conn.execute("DELETE FROM fts_code WHERE file_id = ?", (file_id,))
             conn.execute(
                 "INSERT INTO fts_code (content, file_id) VALUES (?, ?)", (content, file_id)
             )
@@ -3346,14 +3354,11 @@ class SQLiteStore:
         fetch_limit = min(max(limit * 4, limit), 100)
         with self._get_connection() as conn:
             cursor = conn.execute(
-                """SELECT
+                f"""SELECT
                        fts.*,
                        COALESCE(f.path, f.relative_path, CAST(fts.file_id AS TEXT)) as file_path
                    FROM fts_code fts
-                   LEFT JOIN files f
-                     ON fts.file_id = f.id
-                     OR CAST(fts.file_id AS TEXT) = f.path
-                     OR CAST(fts.file_id AS TEXT) = f.relative_path
+                   {_FTS_FILE_JOIN}
                    WHERE fts_code MATCH ?
                    ORDER BY rank
                    LIMIT ?""",
@@ -3645,9 +3650,7 @@ class SQLiteStore:
                         snippet(fts_code, 0, '<mark>', '</mark>', '...', 32) as snippet,
                         f.last_modified
                     FROM fts_code fts
-                    LEFT JOIN files f ON fts.file_id = f.id
-                        OR CAST(fts.file_id AS TEXT) = f.path
-                        OR CAST(fts.file_id AS TEXT) = f.relative_path
+                    {_FTS_FILE_JOIN}
                     WHERE fts_code MATCH ?
                         AND (? IS NULL OR COALESCE(f.path, CAST(fts.file_id AS TEXT)) GLOB ?
                              OR f.relative_path GLOB ?)
@@ -3993,8 +3996,8 @@ class SQLiteStore:
             # fts_code.file_id may be stored as an integer, an absolute path, or a
             # relative path depending on the indexing plugin — delete all three forms.
             conn.execute(
-                "DELETE FROM fts_code WHERE CAST(file_id AS TEXT) = ? OR file_id = ? OR file_id = ?",
-                (str(file_id), absolute_path or relative_path, relative_path),
+                "DELETE FROM fts_code WHERE file_id = ? OR file_id = ? OR file_id = ?",
+                (file_id, absolute_path or relative_path, relative_path),
             )
             conn.execute(
                 "DELETE FROM symbol_trigrams WHERE symbol_id IN "
