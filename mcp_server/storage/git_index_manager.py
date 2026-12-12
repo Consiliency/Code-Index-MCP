@@ -23,7 +23,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from ..artifacts.commit_artifacts import CommitArtifactManager
 from ..config.env_vars import (
@@ -3674,31 +3674,32 @@ class GitAwareIndexManager:
             return True
         return bool(semantic.get("storage_failure_family"))
 
-    def sync_all_repositories(self) -> Dict[str, IndexSyncResult]:
-        """Sync all repositories that need updates sequentially."""
-        results: Dict[str, IndexSyncResult] = {}
+    def iter_repository_sync(
+        self, *, force_full: bool = False
+    ) -> Iterator[Tuple[str, str, Optional[IndexSyncResult]]]:
+        """Yield snapshot ID, name and outcome. Inactive or manual entries yield None."""
+        # Cached commits can agree even though HEAD advanced while the watcher
+        # was stopped. The locked sync observes Git and rechecks the owner.
+        for repo_id, info in self.registry.get_all_repositories().items():
+            if not info.auto_sync or not info.active:
+                yield repo_id, info.name, None
+                continue
+            result = self.sync_repository_index(
+                repo_id,
+                expected_registration_id=info.registration_id,
+                require_auto_sync=True,
+                force_full=force_full,
+                reason="operator requested --force-full" if force_full else None,
+            )
+            yield repo_id, info.name, result
 
-        # Get repositories needing update
-        stale_repos = self.registry.get_repositories_needing_update()
-
-        if not stale_repos:
-            logger.info("All repositories are up to date")
-            return results
-
-        logger.info(f"Found {len(stale_repos)} repositories needing update")
-
-        for repo_id, repo_info in stale_repos:
-            if repo_info.auto_sync and repo_info.active:
-                logger.info(f"Syncing {repo_info.name}...")
-                results[repo_id] = self.sync_repository_index(
-                    repo_id,
-                    expected_registration_id=repo_info.registration_id,
-                    require_auto_sync=True,
-                )
-            else:
-                logger.info(f"Skipping {repo_info.name} (auto-sync disabled)")
-
-        return results
+    def sync_all_repositories(self, *, force_full: bool = False) -> Dict[str, IndexSyncResult]:
+        """Check each active auto-sync registration against live Git, serially."""
+        return {
+            repo_id: result
+            for repo_id, _, result in self.iter_repository_sync(force_full=force_full)
+            if result is not None
+        }
 
     def get_repository_status(self, repo_id: str) -> Dict[str, Any]:
         """Get detailed status of a repository's index.

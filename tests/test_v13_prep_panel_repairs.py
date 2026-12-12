@@ -985,12 +985,16 @@ def test_retired_handler_and_sweep_do_not_adopt_replacement(runtime, change):
 def test_sync_all_binds_snapshot_owner_and_respects_active(runtime, monkeypatch):
     _repo, registry, repo_id, _store, manager = runtime
     info = registry.get(repo_id)
-    monkeypatch.setattr(registry, "get_repositories_needing_update", lambda: [(repo_id, info)])
+    monkeypatch.setattr(registry, "get_all_repositories", lambda: {repo_id: info})
     sync = MagicMock(return_value=IndexSyncResult(action="up_to_date", commit=""))
     monkeypatch.setattr(manager, "sync_repository_index", sync)
     manager.sync_all_repositories()
     sync.assert_called_once_with(
-        repo_id, expected_registration_id=info.registration_id, require_auto_sync=True
+        repo_id,
+        expected_registration_id=info.registration_id,
+        require_auto_sync=True,
+        force_full=False,
+        reason=None,
     )
     sync.reset_mock()
     info.active = False

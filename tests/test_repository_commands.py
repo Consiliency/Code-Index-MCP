@@ -186,7 +186,10 @@ def test_sync_guidance_matches_local_first_workflow(monkeypatch, tmp_path: Path)
         def __init__(self, registry, dispatcher=None, **kwargs):
             pass
 
-        def sync_repository_index(self, repo_id, force_full=False):
+        def sync_repository_index(
+            self, repo_id, force_full=False, *, expected_registration_id, reason
+        ):
+            assert expected_registration_id == repo_info.registration_id
             return FakeResult()
 
     monkeypatch.setattr("mcp_server.cli.repository_commands.RepositoryRegistry", FakeRegistry)
