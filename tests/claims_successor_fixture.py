@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import platform
+import subprocess
 import sys
+import tempfile
 import time
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -716,10 +720,36 @@ def synthetic_replay(base: Path, manifest: dict) -> None:
     )
 
 
+def run_matrix_control(base: Path) -> None:
+    """Exercise the required control against prior groups before recording its pass."""
+    from tests.test_mcp_protocol_receipts import test_claims_matrix_wrong_group_and_missing_witness
+
+    original = subprocess.run
+
+    def guard(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        if argv[0] == "git":
+            return original(argv, **kwargs)
+        assert argv[0] == "timeout" and "scripts/release_smoke.py" in argv
+        wire = base / "replay/wire.json"
+        assert argv[-2:] == ["--wire-receipt", str(wire)]
+        r.publish(base / "synthetic-reuse.json", {"wire_sha256": r.digest(wire)})
+        return subprocess.CompletedProcess(
+            argv, 1, stderr=b"CLAIMS failed (claims_replay_root_used)\n"
+        )
+
+    with tempfile.TemporaryDirectory() as scratch, MonkeyPatch.context() as patch:
+        patch.setattr(subprocess, "run", guard)
+        with redirect_stdout(io.StringIO()) as stream:
+            capture = SimpleNamespace(readouterr=lambda: SimpleNamespace(out=stream.getvalue()))
+            test_claims_matrix_wrong_group_and_missing_witness(Path(scratch), patch, capture)
+
+
 def synthetic_group(base: Path, manifest: dict) -> None:
     root = base / "integrated"
     name = os.environ["MCP_PROTOCOL_PYTEST_INVOCATION"]
     assert tuple(sys.argv[3:]) == r.PYTEST_OPTIONS + r.claims_selectors("final", manifest)[name]
+    if name == "claims-controls":
+        run_matrix_control(base)
     report = {
         "schema": "mcp_claims_pytest.v1",
         "binding": r.claims_report_binding(base / "final.json", manifest, name),

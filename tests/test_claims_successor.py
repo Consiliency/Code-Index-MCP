@@ -72,6 +72,10 @@ def test_both_entry_points(tmp_path: Path, decision: str) -> None:
     path = tmp_path / "integrated/compatibility.json"
     projected = r.load(path)
     assert projected["final_disposition"] == decision
+    # Only the operational branch attempts a second, deliberately rejected replay.
+    assert r.load(tmp_path / "synthetic-reuse.json") == {
+        "wire_sha256": projected["integrated_wire"]["sha256"]
+    }
     assert projected["verified_originals"]["measure"]["disposition"] == "open"
     assert projected["d5"] == "deferred" and not projected["gaps"]
     assert projected["pmcp_applicability"]["original_kind_replay_required"]
