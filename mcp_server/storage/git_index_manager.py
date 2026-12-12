@@ -1603,10 +1603,11 @@ class GitAwareIndexManager:
             def stored(path: str) -> bool:
                 return path in admitted_hashes
 
+            prepared_sources = None
             if replace_derived or (changes is None and stage_operation is None):
                 contract_getter = getattr(self.dispatcher, "get_semantic_summary_contract", None)
                 contract = contract_getter(stage_ctx) if callable(contract_getter) else None
-                stage_store.prepare_generation(
+                prepared_sources = stage_store.prepare_generation(
                     admitted_hashes,
                     profile,
                     (
@@ -1755,6 +1756,7 @@ class GitAwareIndexManager:
                     grammar_availability,
                     result,
                     incremental=changes is not None,
+                    prepared_sources=prepared_sources,
                 )
             elif scoped:
                 # A scoped repair inherits the published coverage marker.
@@ -1782,7 +1784,7 @@ class GitAwareIndexManager:
                 raise StagedRebuildError("Full walk did not index every admitted source file")
             if getattr(self.dispatcher, "_semantic_enabled", False) is True:
                 self._finalize_staged_vectors(repo_id, stage_ctx)
-            stage_store.rebuild_generation_indexes()
+            stage_store.rebuild_generation_indexes(admitted_hashes=admitted_hashes)
             # Parser inputs are disposable; all published paths remain canonical.
             with stage_store._get_connection() as connection:
                 for file_id, path in connection.execute("SELECT id, path FROM files").fetchall():
@@ -2014,6 +2016,7 @@ class GitAwareIndexManager:
         result: UpdateResult,
         *,
         incremental: bool = False,
+        prepared_sources: Optional[set[int]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Leave degraded languages out of the stage whole and record them.
 
@@ -2041,7 +2044,7 @@ class GitAwareIndexManager:
                     counts[language] = int(entry["files"])
             affected = store.stored_paths_for_languages(candidates)
             sources = self._removable_source_paths(store) if affected else set()
-            store.clear_retained_sources(set(affected) - sources)
+            store.clear_retained_sources(set(affected) - sources, prepared_sources=prepared_sources)
             for relative in affected:
                 if relative not in sources:
                     continue
@@ -2765,26 +2768,28 @@ class GitAwareIndexManager:
         """Require exact active source coverage in the finished generation.
 
         Only rows owned solely by imported history or documents are exempt.
-        Mixed rows still own code, and a source can legitimately have no chunks.
+        Every source needs complete lexical text, even when its parser emits
+        no chunks or symbols. Grammar deferrals are already absent from expected.
         """
         path = Path(store.db_path)
         if not path.exists() or ReadinessClassifier._inspect_index(path) is not None:
             return False
         remaining = set(expected)
         with store._get_connection() as connection:
-            retained = store.retained_file_sources(connection)
-            rows = connection.execute(
-                "SELECT id, relative_path, content_hash FROM files WHERE COALESCE(is_deleted, 0)=0"
-            )
-            for file_id, relative, digest in rows:
-                if file_id in retained and not retained[file_id]:
+            for owner in store.source_inventory(connection).values():
+                if not owner.has_source:
                     continue
-                if relative not in expected or expected[relative] != digest:
+                relative = owner.relative_path
+                if relative not in remaining or expected[relative] != owner.digest:
                     raise StagedRebuildError(
                         "Staged source paths or content hashes differ from the committed "
                         "snapshot; run a full rebuild"
                     )
-                remaining.discard(relative)
+                if owner.source_rowid is None:
+                    raise StagedRebuildError(
+                        "Staged index lacks complete lexical source text; run a full rebuild"
+                    )
+                remaining.remove(relative)
         if remaining:
             raise StagedRebuildError(
                 f"Staged index lacks {len(remaining)} admitted source file(s); run a full rebuild"

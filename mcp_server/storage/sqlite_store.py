@@ -15,6 +15,7 @@ import threading
 import time
 import uuid
 from contextlib import closing, contextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from importlib.resources import files
 from pathlib import Path
@@ -495,6 +496,23 @@ def matches_symbol_name(name: str, kind: str, symbol: str) -> bool:
     ) or ("::" in name and name.rsplit("::", 1)[1] == symbol)
 
 
+@dataclass(slots=True)
+class _SourceOwner:
+    """File evidence for one generation, without keeping the corpus in memory."""
+
+    relative_path: str
+    digest: Optional[str]
+    retained: bool
+    derived: bool
+    source_rowid: Optional[int] = None
+    rowids: list[int] = field(default_factory=list)
+
+    @property
+    def has_source(self) -> bool:
+        """A document needs independent evidence of source ownership."""
+        return not self.retained or self.derived or self.source_rowid is not None
+
+
 class SQLiteStore:
     """SQLite-based storage implementation with FTS5 support."""
 
@@ -604,73 +622,121 @@ class SQLiteStore:
         )
 
     @staticmethod
-    def _source_text(
-        conn: sqlite3.Connection, file_id: int, digest: Optional[str]
-    ) -> Optional[str]:
-        """Find the dispatcher's complete source text, excluding the document rendering."""
-        if digest:
-            for (content,) in conn.execute(
-                "SELECT content FROM fts_code WHERE file_id=?", (file_id,)
-            ):
-                if (
-                    isinstance(content, str)
-                    and hashlib.sha256(content.encode("utf-8")).hexdigest() == digest
-                    and content != SQLiteStore._chunk_text(conn, file_id, retained_only=True)
-                ):
-                    return content
-        return None
+    def source_inventory(
+        conn: sqlite3.Connection, *, retained_only: bool = False, verify_ordinary: bool = True
+    ) -> Dict[int, _SourceOwner]:
+        """Resolve typed FTS keys and identify complete source renderings in one pass.
 
-    @staticmethod
-    def retained_file_sources(conn: sqlite3.Connection) -> Dict[int, bool]:
-        """Map each document owner to whether it also has indexed source data.
-
-        A document can share a path and even a content hash with a source.
-        Only its own chunk links protect symbols. In particular a parser can
-        emit a symbol without a corresponding code chunk.
+        Refresh only needs to know whether ordinary files have rows. Publication
+        verifies their text as well. Only retained chunk links protect symbols.
         """
         rows = conn.execute(
             """WITH retained AS (
                        SELECT DISTINCT file_id FROM code_chunks
                        WHERE chunk_type = :document OR chunk_id LIKE 'history:%'
                    )
-                   SELECT r.file_id, f.content_hash,
-                       EXISTS (SELECT 1 FROM code_chunks c WHERE c.file_id=r.file_id
-                               AND c.chunk_type != :document AND c.chunk_id NOT LIKE 'history:%')
-                       OR EXISTS (
-                           SELECT 1 FROM symbols s WHERE s.file_id=r.file_id AND NOT EXISTS (
-                               SELECT 1 FROM code_chunks c
-                               WHERE c.file_id=s.file_id AND c.symbol_id=s.id
-                               AND (c.chunk_type=:document OR c.chunk_id LIKE 'history:%')
+                   SELECT f.id, f.path, f.relative_path, repo.path, f.content_hash,
+                       r.file_id IS NOT NULL,
+                       CASE WHEN r.file_id IS NOT NULL THEN
+                           EXISTS (SELECT 1 FROM code_chunks c WHERE c.file_id=r.file_id
+                                   AND c.chunk_type != :document AND c.chunk_id NOT LIKE 'history:%')
+                           OR EXISTS (
+                               SELECT 1 FROM symbols s WHERE s.file_id=r.file_id AND NOT EXISTS (
+                                   SELECT 1 FROM code_chunks c
+                                   WHERE c.file_id=s.file_id AND c.symbol_id=s.id
+                                   AND (c.chunk_type=:document OR c.chunk_id LIKE 'history:%')
+                               )
                            )
-                       )
-                   FROM retained r JOIN files f ON f.id=r.file_id""",
-            {"document": PRESERVED_CHUNK_TYPE},
+                       END
+                   FROM files f JOIN repositories repo ON repo.id=f.repository_id
+                   LEFT JOIN retained r ON r.file_id=f.id
+                   WHERE CASE WHEN :retained_only THEN r.file_id IS NOT NULL
+                              ELSE COALESCE(f.is_deleted, 0)=0 END""",
+            {"document": PRESERVED_CHUNK_TYPE, "retained_only": retained_only},
         )
-        # A source with no symbols or chunks can still have a complete lexical row.
+        owners = {}
+        aliases = {}
+        for file_id, path, relative, root, digest, retained, derived in rows:
+            owners[file_id] = _SourceOwner(relative, digest, bool(retained), bool(derived))
+            for key in (relative, path, str(Path(root) / relative)):
+                aliases[key] = file_id
+        if not owners:
+            return owners
+
+        # FTS5 has no index on the virtual file_id column. Scan it once, keeping
+        # integer ids separate from numeric-looking legacy paths. During cleanup
+        # avoid materializing text for unrelated files.
+        reserved = set()
+        read_all = verify_ordinary and not retained_only
+        columns = "rowid, file_id, content" if read_all else "rowid, file_id"
+        for row in conn.execute(f"SELECT {columns} FROM fts_code"):
+            rowid, key = row[:2]
+            file_id = key if isinstance(key, int) else aliases.get(key)
+            owner = owners.get(file_id)
+            if owner is None:
+                continue
+            owner.rowids.append(rowid)
+            if not owner.retained and not verify_ordinary:
+                continue
+            if not owner.digest or owner.source_rowid is not None:
+                continue
+            content = (
+                row[2]
+                if read_all
+                else conn.execute(
+                    "SELECT content FROM fts_code WHERE rowid=?", (rowid,)
+                ).fetchone()[0]
+            )
+            if (
+                not isinstance(content, str)
+                or hashlib.sha256(content.encode("utf-8")).hexdigest() != owner.digest
+            ):
+                continue
+            # Reserve exactly one copy of the document. Two identical rows
+            # represent independent source and document coverage.
+            if (
+                owner.retained
+                and file_id not in reserved
+                and content == SQLiteStore._chunk_text(conn, file_id, retained_only=True)
+            ):
+                reserved.add(file_id)
+                continue
+            owner.source_rowid = rowid
+        return owners
+
+    @staticmethod
+    def retained_file_sources(conn: sqlite3.Connection) -> Dict[int, bool]:
+        """Map document owners to source evidence, including chunkless legacy rows."""
         return {
-            file_id: bool(derived) or SQLiteStore._source_text(conn, file_id, digest) is not None
-            for file_id, digest, derived in rows
+            file_id: owner.has_source
+            for file_id, owner in SQLiteStore.source_inventory(conn, retained_only=True).items()
         }
 
-    def clear_retained_sources(self, paths: set[str]) -> int:
+    def clear_retained_sources(
+        self, paths: set[str], *, prepared_sources: Optional[set[int]] = None
+    ) -> int:
         """Drop only the source side of changed shared paths in an unpublished stage."""
         if not paths:
             return 0
         self._require_writable()
         with self._get_connection() as conn:
-            retained = self.retained_file_sources(conn)
-            if not retained:
-                return 0
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            retained = self.source_inventory(conn, retained_only=True)
             removed = 0
-            for path in paths:
-                for (file_id,) in conn.execute(
-                    "SELECT id FROM files WHERE relative_path=? AND COALESCE(is_deleted, 0)=0",
-                    (path,),
-                ).fetchall():
-                    if retained.get(file_id):
-                        self.delete_chunks_for_file(file_id, preserve_imported=True)
-                        self.clear_shared_source_rows(conn, file_id, clear_metadata=True)
-                        removed += 1
+            for file_id, owner in retained.items():
+                if owner.relative_path not in paths:
+                    continue
+                if not owner.has_source and not (prepared_sources and file_id in prepared_sources):
+                    continue
+                if not conn.execute(
+                    "SELECT 1 FROM files WHERE id=? AND COALESCE(is_deleted, 0)=0", (file_id,)
+                ).fetchone():
+                    continue
+                self.delete_chunks_for_file(file_id, preserve_imported=True)
+                self.clear_shared_source_rows(conn, file_id, clear_metadata=True, refresh_fts=False)
+                self._refresh_fts_code_for_file(file_id, rowids=owner.rowids)
+                removed += 1
             return removed
 
     @staticmethod
@@ -807,8 +873,8 @@ class SQLiteStore:
         committed_hashes: Dict[str, str],
         profile_id: str,
         prompt_fingerprint: Optional[str] = None,
-    ) -> None:
-        """Regenerate code-owned rows in an unpublished copy, retaining owned data."""
+    ) -> set[int]:
+        """Reset derived rows and return shared source IDs kept for summary reuse."""
         self._require_writable()
         with self._get_connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -881,6 +947,13 @@ class SQLiteStore:
             self._stamp_scheme(conn, self._current_scheme())
             self._delete_config(conn, CHUNK_SCHEME_REBUILD_KEY)
             self.rebuild_generation_indexes()
+            # A later grammar deferral must still clear the copied metadata
+            # after preparation has removed the source evidence.
+            return {
+                file_id
+                for file_id, mixed in retained_files.items()
+                if mixed and files_by_id[file_id]["relative_path"] in committed_hashes
+            }
 
     def import_artifact_rows(self, source_db: Path, source_root: Path) -> List[Dict]:
         """Merge portable rows into a prepared stage, retaining local imported records."""
@@ -1041,24 +1114,59 @@ class SQLiteStore:
                     raise ValueError("Artifact merge has dangling storage relationships")
         return mappings
 
-    def rebuild_generation_indexes(self) -> None:
+    def _committed_source_text(self, relative: str, digest: str) -> str:
+        """Read a missing rendering only from the admitted, normalized snapshot."""
+        root = self.path_resolver.source_root
+        if root is None:
+            raise ValueError("Missing committed snapshot for lexical repair")
+        path = (root / relative).resolve()
+        if not path.is_relative_to(root):
+            raise ValueError("FTS input is outside the committed snapshot")
+        try:
+            content = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            content = path.read_text(encoding="latin-1")
+        if hashlib.sha256(content.encode("utf-8")).hexdigest() != digest:
+            raise ValueError("Lexical repair input differs from the committed snapshot")
+        return content
+
+    def rebuild_generation_indexes(
+        self, *, admitted_hashes: Optional[Dict[str, str]] = None
+    ) -> None:
         """Reconstruct symbol indexes and retained-document FTS from staged rows."""
         with self._get_connection() as conn:
             conn.execute("INSERT INTO fts_symbols(fts_symbols) VALUES('rebuild')")
             conn.execute("DELETE FROM symbol_trigrams")
             for symbol_id, name in conn.execute("SELECT id, name FROM symbols").fetchall():
                 self._store_trigrams(conn, symbol_id, name)
-            for file_id, digest in conn.execute(
-                "SELECT DISTINCT f.id, f.content_hash FROM code_chunks c JOIN files f ON f.id=c.file_id "
-                "WHERE c.chunk_type = ? OR c.chunk_id LIKE 'history:%'",
-                (PRESERVED_CHUNK_TYPE,),
-            ).fetchall():
-                # The digest check reads integer owners only. Preserve a matching
-                # legacy source before replacing the document rendering.
-                self._adopt_legacy_fts_rows(conn, file_id)
-                self._refresh_fts_code_for_file(
-                    file_id, source=self._source_text(conn, file_id, digest)
-                )
+            owners = self.source_inventory(
+                conn, retained_only=admitted_hashes is None, verify_ordinary=False
+            )
+            for file_id, owner in owners.items():
+                if not owner.retained and owner.rowids:
+                    # Ordinary writers own replacement. Leave any mismatched
+                    # rendering for the final coverage check to reject.
+                    continue
+                source = None
+                if owner.source_rowid is not None:
+                    source = conn.execute(
+                        "SELECT content FROM fts_code WHERE rowid=?", (owner.source_rowid,)
+                    ).fetchone()[0]
+                elif (
+                    owner.has_source
+                    and owner.digest
+                    and admitted_hashes is not None
+                    and admitted_hashes.get(owner.relative_path) == owner.digest
+                ):
+                    # Some writers leave only file records. Older mixed owners
+                    # may have kept only a symbol or a partial chunk rendering.
+                    source = self._committed_source_text(owner.relative_path, owner.digest)
+                if owner.retained:
+                    self._refresh_fts_code_for_file(file_id, source=source, rowids=owner.rowids)
+                elif source is not None:
+                    conn.execute(
+                        "INSERT INTO fts_code(content, file_id) VALUES (?, ?)", (source, file_id)
+                    )
             conn.execute("INSERT INTO fts_code(fts_code) VALUES('rebuild')")
             if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
                 raise RuntimeError("Staged generation has invalid row relationships")
@@ -3435,11 +3543,17 @@ class SQLiteStore:
             self._invalidate_history_evidence(conn, stale)
         return {"stored": stored, "skipped": len(records) - stored}
 
-    def _refresh_fts_code_for_file(self, file_id: int, *, source: Optional[str] = None) -> None:
+    def _refresh_fts_code_for_file(
+        self, file_id: int, *, source: Optional[str] = None, rowids: Optional[list[int]] = None
+    ) -> None:
         """Keep complete source text separate from documents, falling back to stored chunks."""
         with self._get_connection() as conn:
             content = self._chunk_text(conn, file_id, retained_only=source is not None)
-            self.clear_fts_code_rows(conn, file_id)
+            if rowids is None:
+                self.clear_fts_code_rows(conn, file_id)
+            else:
+                # The generation inventory captured these under the same writer lock.
+                conn.executemany("DELETE FROM fts_code WHERE rowid=?", ((r,) for r in rowids))
             for text in (source, content):
                 if text is not None:
                     conn.execute(

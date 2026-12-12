@@ -6,14 +6,17 @@ import hashlib
 import json
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 
+from mcp_server.core.repo_resolver import RepoResolver
 from mcp_server.health.repository_readiness import ReadinessClassifier
 from mcp_server.indexer.bm25_indexer import BM25Indexer
 from mcp_server.storage.git_index_manager import StagedRebuildError
 from mcp_server.storage.sqlite_store import SQLiteStore
 from tests.test_git_inventory_publication import _baseline, _commit, _rows
+from tests.test_history_issue_storage import _history_record
 from tests.test_v13_data_storage import runtime  # noqa: F401
 
 SOURCE = "def oldsource():\n    return 'lexicalonly'\n"
@@ -235,3 +238,206 @@ def test_lexical_only_source_survives_refresh_but_not_removal(runtime: tuple) ->
     store.rebuild_fts_code()
     assert manager._index_path_has_durable_rows(store, {})
     assert not store.search_code_fts("hello") and store.search_code_fts("retainedtext")
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_legacy_lexical_only_deletion_clears_metadata_before_refresh(
+    runtime: tuple, full: bool
+) -> None:
+    repo, _, repo_id, _, manager = runtime
+    path = repo / "hello.py"
+    path.write_text("# legacyonly\n")
+    _baseline(repo, manager, repo_id)
+    store = manager._resolve_ctx(repo_id).sqlite_store
+    file_id = store.get_file("hello.py")["id"]
+    store.delete_chunks_for_file(file_id)
+    document = _attach_document(store, file_id)
+    with store._get_connection() as conn:
+        assert [
+            r[0] for r in conn.execute("SELECT id FROM symbols WHERE file_id=?", (file_id,))
+        ] == [document]
+        conn.execute(
+            "UPDATE fts_code SET file_id=? WHERE file_id=?",
+            (str(path) if full else "hello.py", file_id),
+        )
+    path.unlink()
+    _commit(repo)
+    result = manager.sync_repository_index(repo_id, force_full=full)
+    assert result.action == ("full_index" if full else "incremental_update"), result.error
+    store = manager._resolve_ctx(repo_id).sqlite_store
+    row = store.get_file("hello.py")
+    assert all(row[key] is None for key in ("hash", "content_hash", "language", "size"))
+    assert not store.search_code_fts("legacyonly")
+    assert store.search_code_fts("retainedtext")
+    assert store.get_symbol("KeepDocument")[0]["id"] == document
+    assert store.get_semantic_point_ids("fixture", ["document:note"]) == [101]
+
+
+def test_identical_lexical_only_source_and_document_remain_independent(runtime: tuple) -> None:
+    repo, _, _, store, manager = runtime
+    path = repo / "hello.py"
+    path.write_text("retainedtext")
+    file_id = store.store_file(store.ensure_repository_row(repo), path, "hello.py")
+    _attach_document(store, file_id)
+    store.rebuild_generation_indexes()
+    with store._get_connection() as conn:
+        conn.execute(
+            "INSERT INTO fts_code(content, file_id) VALUES ('retainedtext', ?)", (file_id,)
+        )
+    for _ in range(2):
+        store.rebuild_generation_indexes()
+        assert manager._index_path_has_durable_rows(
+            store, {"hello.py": hashlib.sha256(path.read_bytes()).hexdigest()}
+        )
+        with store._get_connection() as conn:
+            assert [row[0] for row in conn.execute("SELECT content FROM fts_code")] == [
+                "retainedtext",
+                "retainedtext",
+            ]
+    assert store.clear_retained_sources({"hello.py"}) == 1
+    assert manager._index_path_has_durable_rows(store, {})
+    assert store.search_code_fts("retainedtext")
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_symbol_and_partial_text_cannot_prove_lexical_coverage(runtime: tuple, mixed: bool) -> None:
+    repo, _, _, store, manager = runtime
+    path = repo / "hello.py"
+    path.write_text(SOURCE)
+    file_id = store.store_file(store.ensure_repository_row(repo), path, "hello.py")
+    if mixed:
+        _attach_document(store, file_id)
+    store.store_symbol(file_id, "oldsource", "function", 1, 2)
+    with store._get_connection() as conn:
+        conn.execute(
+            "INSERT INTO fts_code(content, file_id) VALUES ('def oldsource():', ?)", (file_id,)
+        )
+    with pytest.raises(StagedRebuildError, match="lexical"):
+        manager._index_path_has_durable_rows(
+            store, {"hello.py": hashlib.sha256(path.read_bytes()).hexdigest()}
+        )
+
+
+@pytest.mark.parametrize("with_chunk", [False, True])
+def test_history_mutation_repairs_copied_mixed_source_from_snapshot(
+    runtime: tuple, with_chunk: bool
+) -> None:
+    repo, registry, repo_id, _, manager = runtime
+    file_id, document = _mixed_source(runtime, with_chunk)
+    resolver = RepoResolver(registry, manager.store_registry)
+    resolver._index_manager = manager
+    ctx = resolver.resolve_ready(repo)
+    assert ctx is not None
+    store = ctx.sqlite_store
+    # An older generation combined stored chunks, losing the source-only term.
+    store._refresh_fts_code_for_file(file_id)
+    assert not store.search_code_fts("lexicalonly")
+    assert store.get_symbol("oldsource") and store.search_code_fts("retainedtext")
+    record = _history_record(91, "reflection", "2026-07-05T00:00:00Z")
+    resolver.mutate(
+        ctx,
+        lambda stage: stage.sqlite_store.upsert_history_issue_documents(
+            stage.sqlite_store.ensure_repository_row(repo), [record]
+        ),
+    )
+    store = manager._resolve_ctx(repo_id).sqlite_store
+    assert store.search_chunks_by_source_metadata(source_type="history")
+    assert store.get_symbol("KeepDocument")[0]["id"] == document
+    assert store.get_symbol("oldsource") and store.search_code_fts("lexicalonly")
+    with store._get_connection() as conn:
+        assert sorted(
+            row[0]
+            for row in conn.execute("SELECT content FROM fts_code WHERE file_id=?", (file_id,))
+        ) == [SOURCE, "retainedtext"]
+
+
+def test_repair_requires_admitted_normalized_snapshot(runtime: tuple, tmp_path: Path) -> None:
+    repo, _, _, store, manager = runtime
+    root = tmp_path / "snapshot"
+    root.mkdir()
+    store.path_resolver.source_root = root
+    snapshot = root / "hello.py"
+    text = "# café\ncommittedterm = 1\n"
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    admitted = {"hello.py": digest}
+    file_id = store.store_file(
+        store.ensure_repository_row(repo), repo / "hello.py", "hello.py", content_hash=digest
+    )
+    _attach_document(store, file_id)
+    store.store_symbol(file_id, "committedterm", "variable", 2, 2)
+    snapshot.write_bytes(text.replace("\n", "\r\n").encode("latin-1"))
+    store.rebuild_generation_indexes(admitted_hashes={})
+    assert not store.search_code_fts("committedterm")
+    assert store.search_code_fts("retainedtext")
+    snapshot.write_text("uncommittedterm = 2\n")
+    with pytest.raises(ValueError, match="differs from the committed snapshot"):
+        store.rebuild_generation_indexes(admitted_hashes=admitted)
+    assert store.search_code_fts("retainedtext") and not store.search_code_fts("uncommittedterm")
+    snapshot.write_bytes(text.replace("\n", "\r\n").encode("latin-1"))
+    store.rebuild_generation_indexes(admitted_hashes=admitted)
+    assert manager._index_path_has_durable_rows(store, admitted)
+    assert store.search_code_fts("committedterm") and store.search_code_fts("retainedtext")
+
+
+def test_full_preparation_does_not_restore_deferred_mixed_source(
+    runtime: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mcp_server.utils.grammar_cache import GrammarAvailability
+
+    repo, _, repo_id, _, manager = runtime
+    (repo / "guide.md").write_text("# Available\n")
+    _, document = _mixed_source(runtime, False)
+    monkeypatch.setattr(
+        manager, "_grammar_availability", lambda: GrammarAvailability({"python": ("python",)})
+    )
+    result = manager.sync_repository_index(repo_id, force_full=True)
+    assert result.action == "full_index", result.error
+    assert result.degraded_languages["python"]["deferred_files"] == 2
+    store = manager._resolve_ctx(repo_id).sqlite_store
+    assert not store.search_code_fts("lexicalonly") and not store.get_symbol("oldsource")
+    assert store.search_code_fts("retainedtext")
+    assert store.get_symbol("KeepDocument")[0]["id"] == document
+    assert store.get_file("hello.py")["content_hash"] is None
+
+
+def test_retained_refresh_scans_fts_once_and_distinguishes_text_keys(runtime: tuple) -> None:
+    repo, _, _, store, _ = runtime
+    repository = store.ensure_repository_row(repo)
+    digest = hashlib.sha256(SOURCE.encode()).hexdigest()
+    with store._get_connection() as conn:
+        for index in range(12):
+            relative = str(index)
+            file_id = store.store_file(repository, repo / relative, relative, content_hash=digest)
+            store.store_chunk(
+                file_id=file_id,
+                content="note",
+                content_start=0,
+                content_end=4,
+                line_start=1,
+                line_end=1,
+                chunk_id=f"history:{index}",
+                node_id=f"history:{index}",
+                treesitter_file_id=relative,
+                chunk_type="document",
+            )
+            # The text path '1' is owned by the second file, not integer id 1.
+            if index:
+                conn.execute(
+                    "INSERT INTO fts_code(content, file_id) VALUES (?, ?)", (SOURCE, relative)
+                )
+        statements = []
+        conn.set_trace_callback(statements.append)
+        try:
+            store.rebuild_generation_indexes()
+        finally:
+            conn.set_trace_callback(None)
+        scans = [
+            sql
+            for sql in statements
+            if sql.startswith("SELECT ") and " FROM fts_code" in sql and "WHERE rowid" not in sql
+        ]
+        assert len(scans) <= 1, scans
+        assert sorted(
+            row[0]
+            for row in conn.execute("SELECT file_id FROM fts_code WHERE content=?", (SOURCE,))
+        ) == list(range(2, 13))
