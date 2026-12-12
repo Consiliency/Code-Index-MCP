@@ -14,6 +14,7 @@ except Exception:
     chunk_text = None  # type: ignore[assignment]
     _CHUNKER_AVAILABLE = False
 
+from ...indexing.admission import uses_project_bounded_paths
 from ...plugin_base import (
     IndexShard,
     IPlugin,
@@ -123,7 +124,13 @@ class Plugin(IPlugin):
         return path.as_posix()
 
     def _uses_bounded_chunk_path(self, path: Path) -> bool:
-        return self._normalized_relative_path(path) in self._BOUNDED_CHUNK_PATHS
+        if self._normalized_relative_path(path) not in self._BOUNDED_CHUNK_PATHS:
+            return False
+        root = self._workspace_root
+        if self._sqlite_store is not None:
+            resolver = self._sqlite_store.path_resolver
+            root = resolver.source_root or resolver.repository_root
+        return uses_project_bounded_paths(root or Path.cwd())
 
     # ------------------------------------------------------------------
     def indexFile(self, path: str | Path, content: str) -> IndexShard:

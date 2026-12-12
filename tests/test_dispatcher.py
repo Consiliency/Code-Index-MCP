@@ -24,7 +24,6 @@ from mcp_server.dispatcher import EnhancedDispatcher as Dispatcher
 # SL-1.1 imports (new Protocol-conformance tests)
 # ---------------------------------------------------------------------------
 from mcp_server.dispatcher.dispatcher_enhanced import (
-    _EXACT_BOUNDED_PYTHON_PATHS,
     IndexResult,
     IndexResultStatus,
     SemanticSearchFailure,
@@ -32,6 +31,7 @@ from mcp_server.dispatcher.dispatcher_enhanced import (
 from mcp_server.dispatcher.protocol import DispatcherProtocol
 from mcp_server.dispatcher.query_intent import QueryIntent, classify
 from mcp_server.dispatcher.simple_dispatcher import SimpleDispatcher
+from mcp_server.indexing.admission import EXACT_BOUNDED_PYTHON_PATHS as _EXACT_BOUNDED_PYTHON_PATHS
 from mcp_server.plugin_base import IPlugin, SearchResult, SymbolDef
 from mcp_server.storage.sqlite_store import SQLiteStore
 from tests.conftest import measure_time
@@ -1353,7 +1353,9 @@ class TestEnhancedDispatcherProtocolConformance:
 
         monkeypatch.setattr(
             "mcp_server.dispatcher.dispatcher_enhanced.os.walk",
-            lambda _root, followlinks=False: [(str(tmp_path), [], [first.name, second.name])],
+            lambda _root, followlinks=False, onerror=None: [
+                (str(tmp_path), [], [first.name, second.name])
+            ],
         )
 
         def _index_file(self, _ctx, path, do_semantic=False):
@@ -3337,6 +3339,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "def setup_style():\n    return 'ok'\n\n\ndef main():\n    return setup_style()\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -3396,6 +3399,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "def compare_results():\n    return 'ok'\n\n\ndef main():\n    return compare_results()\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -3464,6 +3468,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "    return ValidationSuite().run()\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -3532,6 +3537,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "        return 'ok'\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -3598,6 +3604,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "        return 'ok'\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -3679,6 +3686,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "def test_control():\n" "    assert True\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -3797,6 +3805,7 @@ class TestEnhancedDispatcherProtocolConformance:
             encoding="utf-8",
         )
         control.write_text("def test_control():\n    assert True\n", encoding="utf-8")
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -3933,6 +3942,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "def test_control_boundary():\n" "    assert True\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -4026,6 +4036,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "    return LargeIndexMigrator()\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -4095,6 +4106,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "    print(table)\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -4166,6 +4178,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "    asyncio.run(test_mcp_protocol())\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -4252,6 +4265,7 @@ class TestEnhancedDispatcherProtocolConformance:
         )
         unrelated_shell.write_text("#!/usr/bin/env bash\necho helper\n", encoding="utf-8")
         unrelated_python.write_text("def helper():\n    return 'ok'\n", encoding="utf-8")
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -4280,7 +4294,7 @@ class TestEnhancedDispatcherProtocolConformance:
         result = Dispatcher([]).index_directory(ctx, repo)
 
         assert result["indexed_files"] == 2
-        assert result["ignored_files"] == 1
+        assert result["ignored_files"] == 2  # project marker and unrelated shell script
         with store._get_connection() as conn:
             exact_metadata = conn.execute(
                 "SELECT metadata FROM files WHERE relative_path = 'scripts/preflight_upgrade.sh'"
@@ -4320,6 +4334,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "def helper():\n" "    return 'helper'\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -4646,6 +4661,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "def helper():\n" "    return 'helper'\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -4763,6 +4779,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "def helper():\n" "    return 'helper'\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -4881,6 +4898,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "def helper():\n" "    return 'helper'\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -5009,6 +5027,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "def helper():\n" "    return 'helper'\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -5142,6 +5161,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "def helper():\n" "    return 'helper'\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -5281,6 +5301,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "def helper():\n" "    return 'helper'\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -5433,6 +5454,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "def helper():\n" "    return 'helper'\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -5578,6 +5600,7 @@ class TestEnhancedDispatcherProtocolConformance:
             encoding="utf-8",
         )
         helper_script.write_text("def helper():\n    return True\n", encoding="utf-8")
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -5726,6 +5749,7 @@ class TestEnhancedDispatcherProtocolConformance:
             encoding="utf-8",
         )
         helper_script.write_text("def helper():\n    return True\n", encoding="utf-8")
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -5857,6 +5881,7 @@ class TestEnhancedDispatcherProtocolConformance:
             encoding="utf-8",
         )
         helper_script.write_text("def helper():\n    return True\n", encoding="utf-8")
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -5968,6 +5993,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "    return QuickCharts()\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -6041,6 +6067,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "        assert True\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -6452,7 +6479,8 @@ class TestEnhancedDispatcherProtocolConformance:
 
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: object())
 
-        def _fake_walk(_directory, followlinks=False):
+        def _fake_walk(_directory, followlinks=False, onerror=None):
+            assert callable(onerror)
             assert followlinks is False
             yield str(tests_dir), [], [prior_file.name, blocked_file.name]
 
@@ -6531,7 +6559,8 @@ class TestEnhancedDispatcherProtocolConformance:
 
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: object())
 
-        def _fake_walk(_directory, followlinks=False):
+        def _fake_walk(_directory, followlinks=False, onerror=None):
+            assert callable(onerror)
             assert followlinks is False
             yield str(scripts_dir), [], [prior_file.name, blocked_file.name]
 
@@ -6610,7 +6639,8 @@ class TestEnhancedDispatcherProtocolConformance:
 
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: object())
 
-        def _fake_walk(_directory, followlinks=False):
+        def _fake_walk(_directory, followlinks=False, onerror=None):
+            assert callable(onerror)
             assert followlinks is False
             yield str(tests_dir), [], [prior_file.name, blocked_file.name]
 
@@ -6688,6 +6718,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "    print(table)\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -6705,7 +6736,8 @@ class TestEnhancedDispatcherProtocolConformance:
 
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: object())
 
-        def _fake_walk(_directory, followlinks=False):
+        def _fake_walk(_directory, followlinks=False, onerror=None):
+            assert callable(onerror)
             assert followlinks is False
             yield str(scripts_dir), [], [prior_file.name, blocked_file.name]
 
@@ -6805,6 +6837,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "def test_gagov_contract():\n    assert True\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -6822,7 +6855,8 @@ class TestEnhancedDispatcherProtocolConformance:
 
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: object())
 
-        def _fake_walk(_directory, followlinks=False):
+        def _fake_walk(_directory, followlinks=False, onerror=None):
+            assert callable(onerror)
             assert followlinks is False
             yield str(docs_dir), [], [prior_file.name, blocked_file.name]
 
@@ -6898,6 +6932,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "    assert True\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -6915,7 +6950,8 @@ class TestEnhancedDispatcherProtocolConformance:
 
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: object())
 
-        def _fake_walk(_directory, followlinks=False):
+        def _fake_walk(_directory, followlinks=False, onerror=None):
+            assert callable(onerror)
             assert followlinks is False
             yield str(docs_dir), [], [prior_file.name, blocked_file.name]
 
@@ -7034,6 +7070,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "    assert True\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -7051,7 +7088,8 @@ class TestEnhancedDispatcherProtocolConformance:
 
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: object())
 
-        def _fake_walk(_directory, followlinks=False):
+        def _fake_walk(_directory, followlinks=False, onerror=None):
+            assert callable(onerror)
             assert followlinks is False
             yield str(docs_dir), [], [prior_file.name, blocked_file.name]
 
@@ -7165,6 +7203,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "    assert True\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -7182,7 +7221,8 @@ class TestEnhancedDispatcherProtocolConformance:
 
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: object())
 
-        def _fake_walk(_directory, followlinks=False):
+        def _fake_walk(_directory, followlinks=False, onerror=None):
+            assert callable(onerror)
             assert followlinks is False
             yield str(docs_dir), [], [prior_file.name, blocked_file.name]
 
@@ -7309,6 +7349,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "    assert True\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -7326,7 +7367,8 @@ class TestEnhancedDispatcherProtocolConformance:
 
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: object())
 
-        def _fake_walk(_directory, followlinks=False):
+        def _fake_walk(_directory, followlinks=False, onerror=None):
+            assert callable(onerror)
             assert followlinks is False
             yield str(tests_dir), [], [prior_file.name, blocked_file.name]
 
@@ -7444,6 +7486,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "    return index_repository({})\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -7461,7 +7504,8 @@ class TestEnhancedDispatcherProtocolConformance:
 
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: object())
 
-        def _fake_walk(_directory, followlinks=False):
+        def _fake_walk(_directory, followlinks=False, onerror=None):
+            assert callable(onerror)
             assert followlinks is False
             yield str(scripts_dir), [], [prior_file.name, blocked_file.name]
 
@@ -7580,6 +7624,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "    return find_test_repos()\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -7597,7 +7642,8 @@ class TestEnhancedDispatcherProtocolConformance:
 
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: object())
 
-        def _fake_walk(_directory, followlinks=False):
+        def _fake_walk(_directory, followlinks=False, onerror=None):
+            assert callable(onerror)
             assert followlinks is False
             yield str(scripts_dir), [], [prior_file.name, blocked_file.name]
 
@@ -7725,6 +7771,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "    return 'mock-session-log'\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -7742,7 +7789,8 @@ class TestEnhancedDispatcherProtocolConformance:
 
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: object())
 
-        def _fake_walk(_directory, followlinks=False):
+        def _fake_walk(_directory, followlinks=False, onerror=None):
+            assert callable(onerror)
             assert followlinks is False
             yield str(utility_dir), [], [prior_file.name, blocked_file.name]
 
@@ -7856,6 +7904,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "    return create_comprehensive_report()\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -7873,7 +7922,8 @@ class TestEnhancedDispatcherProtocolConformance:
 
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: object())
 
-        def _fake_walk(_directory, followlinks=False):
+        def _fake_walk(_directory, followlinks=False, onerror=None):
+            assert callable(onerror)
             assert followlinks is False
             yield str(scripts_dir), [], [prior_file.name, blocked_file.name]
 
@@ -8008,6 +8058,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "    return CompatibilityAwareUploader().create_metadata()\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -8025,7 +8076,8 @@ class TestEnhancedDispatcherProtocolConformance:
 
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: object())
 
-        def _fake_walk(_directory, followlinks=False):
+        def _fake_walk(_directory, followlinks=False, onerror=None):
+            assert callable(onerror)
             assert followlinks is False
             yield str(scripts_dir), [], [prior_file.name, blocked_file.name]
 
@@ -8194,6 +8246,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "    return verify_hybrid_search()\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -8211,7 +8264,8 @@ class TestEnhancedDispatcherProtocolConformance:
 
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: object())
 
-        def _fake_walk(_directory, followlinks=False):
+        def _fake_walk(_directory, followlinks=False, onerror=None):
+            assert callable(onerror)
             assert followlinks is False
             yield str(scripts_dir), [], [prior_file.name, blocked_file.name]
 
@@ -8347,6 +8401,7 @@ class TestEnhancedDispatcherProtocolConformance:
             "    assert True\n",
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -8364,7 +8419,8 @@ class TestEnhancedDispatcherProtocolConformance:
 
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: object())
 
-        def _fake_walk(_directory, followlinks=False):
+        def _fake_walk(_directory, followlinks=False, onerror=None):
+            assert callable(onerror)
             assert followlinks is False
             yield str(docs_dir), [], [prior_file.name, blocked_file.name]
 
@@ -8506,6 +8562,7 @@ class TestEnhancedDispatcherProtocolConformance:
             'from .plugin import Plugin\n\n__all__ = ["Plugin"]\n',
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -8523,7 +8580,8 @@ class TestEnhancedDispatcherProtocolConformance:
 
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: object())
 
-        def _fake_walk(_directory, followlinks=False):
+        def _fake_walk(_directory, followlinks=False, onerror=None):
+            assert callable(onerror)
             assert followlinks is False
             yield str(fixture_dir), [], [plugin_file.name, init_file.name]
 
@@ -8623,6 +8681,7 @@ class TestEnhancedDispatcherProtocolConformance:
             '        self.transcript_dir = Path("Path.home() / ".claude"/projects")\n',
             encoding="utf-8",
         )
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         ctx = RepoContext(
             repo_id="test-repo-id-0001",
@@ -9718,7 +9777,8 @@ class TestEnhancedDispatcherProtocolConformance:
 
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: object())
 
-        def _fake_walk(_directory, followlinks=False):
+        def _fake_walk(_directory, followlinks=False, onerror=None):
+            assert callable(onerror)
             assert followlinks is False
             yield str(prior_file.parent), [], [prior_file.name]
             yield str(archive_json.parent), [], [archive_json.name]
@@ -10526,7 +10586,7 @@ class TestEnhancedDispatcherProtocolConformance:
 
         monkeypatch.setattr(
             "mcp_server.dispatcher.dispatcher_enhanced.os.walk",
-            lambda _root, followlinks=False: [
+            lambda _root, followlinks=False, onerror=None: [
                 (str(tmp_path), ["src", "fast_test_results"], []),
                 (str(sample.parent), [], [sample.name]),
                 (str(fast_report.parent), [], [fast_report.name]),
@@ -10575,7 +10635,8 @@ class TestEnhancedDispatcherProtocolConformance:
         later_file.parent.mkdir()
         later_file.write_text("value = 1\n", encoding="utf-8")
 
-        def _fake_walk(_root, followlinks=False):
+        def _fake_walk(_root, followlinks=False, onerror=None):
+            assert callable(onerror)
             root_dirnames = [".devcontainer", "fast_test_results", "test_workspace", "src"]
             yield str(tmp_path), root_dirnames, []
             if ".devcontainer" in root_dirnames:

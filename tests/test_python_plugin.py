@@ -142,6 +142,7 @@ class TestPluginInitialization:
             encoding="utf-8",
         )
 
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         store.path_resolver = PathResolver(repo)
         plugin = PythonPlugin(sqlite_store=store, preindex=False)
@@ -200,6 +201,7 @@ class TestPluginInitialization:
             encoding="utf-8",
         )
 
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         store.path_resolver = PathResolver(repo)
         plugin = PythonPlugin(sqlite_store=store, preindex=False)

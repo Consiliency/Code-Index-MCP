@@ -16,6 +16,7 @@ from typing import BinaryIO, Callable, Iterator, List, Optional, Set
 from ..config.env_vars import get_index_git_timeout_seconds
 from ..plugins.language_registry import get_all_extensions
 from ..utils.subprocess_env import get_full_env
+from .admission import BOUNDED_PATH_POLICY
 
 logger = logging.getLogger(__name__)
 
@@ -187,7 +188,7 @@ class ChangeDetector:
 
     def _is_supported_file(self, path: str) -> bool:
         file_path = Path(path)
-        return file_path.name in {".gitignore", ".mcp-index-ignore"} or (
+        return file_path.name in {".gitignore", ".mcp-index-ignore", BOUNDED_PATH_POLICY} or (
             file_path.suffix in self.supported_extensions
         )
 

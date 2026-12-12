@@ -51,6 +51,7 @@ from ..health.repository_readiness import (
     coverage_from_marker,
     published_grammar_degradation,
 )
+from ..indexing.admission import BOUNDED_PATH_POLICY
 from ..indexing.change_detector import ChangeDetector, nul_fields, read_git_inventory
 from ..indexing.lock_registry import clear_rebuild_owner, lock_registry, record_rebuild_owner
 from ..plugins.language_registry import get_language_by_extension
@@ -1100,7 +1101,8 @@ class GitAwareIndexManager:
                 policy_paths = candidate.added + candidate.modified + candidate.deleted
                 policy_paths += [path for pair in candidate.renamed for path in pair]
                 if any(
-                    Path(path).name in {".gitignore", ".mcp-index-ignore"} for path in policy_paths
+                    Path(path).name in {".gitignore", ".mcp-index-ignore", BOUNDED_PATH_POLICY}
+                    for path in policy_paths
                 ):
                     full_reason = "ignore policy changed"
                 elif self._should_full_reindex(repo_path, candidate):
@@ -2561,7 +2563,10 @@ class GitAwareIndexManager:
             relative = Path(os.fsdecode(encoded_path))
             if relative.is_absolute() or ".." in relative.parts:
                 raise RuntimeError("Invalid committed source path")
-            policy = relative.name == ".gitignore" or relative == Path(".mcp-index-ignore")
+            policy = relative.name == ".gitignore" or relative in {
+                Path(".mcp-index-ignore"),
+                Path(BOUNDED_PATH_POLICY),
+            }
             if policy and mode not in {b"100644", b"100755"}:
                 raise ValueError("Committed ignore policy must be a regular file")
             if kind != b"blob" or mode not in {b"100644", b"100755"}:

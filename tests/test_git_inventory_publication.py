@@ -395,3 +395,17 @@ def test_disposable_stage_paths_never_enter_warm_cache(runtime, monkeypatch) -> 
     monkeypatch.setattr(manager, "_rebuild_checkpoint", abort)
     assert manager.sync_repository_index(repo_id, force_full=True).action == "failed"
     assert dispatcher._file_cache == unrelated
+
+
+def test_project_bounded_policy_recomputes_on_enable_and_removal(runtime: tuple) -> None:
+    repo, _, repo_id, _, manager = runtime
+    _baseline(repo, manager, repo_id)
+    policy = repo / ".mcp-index-bounded"
+    policy.write_text("code-index-mcp-v1\n")
+    for enabled in (True, False):
+        if not enabled:
+            policy.unlink()
+        _commit(repo)
+        result = manager.sync_repository_index(repo_id)
+        assert result.action == "full_index", result.error
+        assert manager._resolve_ctx(repo_id).sqlite_store.get_symbol("oldtoken")

@@ -34,8 +34,7 @@ from ..graph import (
     GraphNode,
     XRefAdapter,
 )
-from ..indexing.admission import EXACT_BOUNDED_PYTHON_PATHS as _EXACT_BOUNDED_PYTHON_PATHS
-from ..indexing.admission import EXACT_BOUNDED_SHELL_PATHS as _EXACT_BOUNDED_SHELL_PATHS
+from ..indexing.admission import exact_bounded_reason
 from ..indexing.admission import index_admission_reason as _index_admission_reason
 from ..indexing.admission import is_plugin_admission_reason
 from ..indexing.admission import plugin_admission_reason as _plugin_admission_reason
@@ -138,6 +137,7 @@ class IndexResult:
     semantic: Optional[Dict[str, Any]] = None
     #: Registry language of a ``grammar_unavailable`` failure (#117).
     language: str | None = None
+    bounded_path_reason: str | None = None
 
 
 #: Prefix of the mutation error the indexer reports for a file no plugin stores.
@@ -2494,6 +2494,7 @@ class EnhancedDispatcher:
                 observed_hash=None,
                 actual_hash=None,
                 semantic=semantic_stats,
+                bounded_path_reason=(shard.get("metadata") or {}).get("bounded_path_reason"),
             )
 
         except RuntimeError as e:
@@ -2596,11 +2597,7 @@ class EnhancedDispatcher:
     ) -> Optional[Dict[str, Any]]:
         if path.suffix.lower() != ".py":
             return None
-        try:
-            relative_path = path.resolve().relative_to(workspace_root.resolve()).as_posix()
-        except ValueError:
-            return None
-        bounded_path_reason = _EXACT_BOUNDED_PYTHON_PATHS.get(relative_path)
+        bounded_path_reason = exact_bounded_reason(path, workspace_root)
         if bounded_path_reason is None:
             return None
 
@@ -2664,11 +2661,7 @@ class EnhancedDispatcher:
     ) -> Optional[Dict[str, Any]]:
         if path.suffix.lower() not in {".sh", ".bash", ".zsh"}:
             return None
-        try:
-            relative_path = path.resolve().relative_to(workspace_root.resolve()).as_posix()
-        except ValueError:
-            return None
-        bounded_path_reason = _EXACT_BOUNDED_SHELL_PATHS.get(relative_path)
+        bounded_path_reason = exact_bounded_reason(path, workspace_root)
         if bounded_path_reason is None:
             return None
 
@@ -3716,7 +3709,10 @@ class EnhancedDispatcher:
                 }
             )
 
-        is_excluded = build_walker_filter(directory)
+        policy_root = (
+            ctx.workspace_root if directory.is_relative_to(ctx.workspace_root) else directory
+        )
+        is_excluded = build_walker_filter(policy_root)
 
         # Walk directory while pruning excluded directories early.
         if recursive:
@@ -3762,7 +3758,7 @@ class EnhancedDispatcher:
 
             stats["total_files"] += 1
 
-            admission = self.index_admission_reason(ctx.repo_id, path, directory, is_excluded)
+            admission = self.index_admission_reason(ctx.repo_id, path, policy_root, is_excluded)
             if admission == "unreadable":
                 continue
             if admission:
