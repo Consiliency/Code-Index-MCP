@@ -476,3 +476,50 @@ async def test_escaped_vector_and_false_provenance_are_refused(
     assert (await _call(query="mint", semantic=True, error=True))[
         "code"
     ] == "semantic_search_failed"
+
+
+def test_search_schema_preserves_frozen_tools_branches() -> None:
+    """New refusals must not shift the branch numbers in the sealed parity matrix."""
+    from scripts.protocol_receipts import (
+        projection_digest,
+        tools_schema_branch,
+        verify_tools_nested_failure,
+    )
+    from tests.mcp_tool_effect_evidence import tool_frame
+
+    schema = next(
+        t.output_schema for t in stdio_runner._build_tool_list() if t.name == "search_code"
+    )
+    timeout = {"error": "Search timeout", "details": "Timed out"}
+    failure = {
+        "error": "Tool execution failed: search_code",
+        "tool": "search_code",
+        "details": "Failed",
+    }
+    assert tools_schema_branch(schema, timeout) == 5
+    assert tools_schema_branch(schema, {"results": []}) == 6
+    assert tools_schema_branch(schema, failure) == 8
+    frame = {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "result": {
+            "isError": True,
+            "structuredContent": timeout,
+            "content": [{"type": "text", "text": json.dumps(timeout)}],
+        },
+    }
+    case = tool_frame("source", 3, frame, schema)
+    for era in ("2025-11-25", "2026-07-28"):
+        evidence = {
+            "schema": "mcp_protocol_tools_nested_failure.v1",
+            "protocol": era,
+            "fixture": "sdk_stdio_search_timeout",
+            "evidence_kind": "injected_handler",
+            "output_schema": schema,
+            "case": case,
+            "entry_counts": {"service": 1, "settled": 1},
+        }
+        evidence["projection_sha256"] = projection_digest(evidence)
+        assert verify_tools_nested_failure(evidence, era, "search-timeout") == {
+            "tools.search_code.sync.search_timeout": case
+        }

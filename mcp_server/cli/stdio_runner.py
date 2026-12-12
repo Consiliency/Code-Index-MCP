@@ -426,6 +426,46 @@ def _sample_file_schema() -> dict[str, Any]:
     }
 
 
+def _search_error_schema() -> dict[str, Any]:
+    """Keep all search-specific errors at the established TOOLS branch 5."""
+    return {
+        "oneOf": [
+            _object_schema(
+                {
+                    "error": {
+                        "enum": [
+                            "Search timeout",
+                            "Search failed",
+                            "Invalid query",
+                            "Invalid friction categories",
+                            "Invalid search source filters",
+                            "Invalid source type",
+                        ]
+                    },
+                    "details": {"type": "string"},
+                    "allowed_categories": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                    "suggestion": {"type": "string"},
+                },
+                required=("error", "details"),
+            ),
+            *(
+                _object_schema(
+                    {
+                        "code": {"const": code},
+                        "error": {"const": label},
+                        "message": {"type": "string"},
+                    },
+                    required=("error", "code", "message"),
+                )
+                for code, label in SEARCH_ERROR_LABELS.items()
+            ),
+        ]
+    }
+
+
 def _tool(
     *,
     name: str,
@@ -672,40 +712,7 @@ def _build_tool_list() -> list[types.Tool]:
                     _PATH_OUTSIDE_ALLOWED_ROOTS_SCHEMA,
                     _INDEX_UNAVAILABLE_SCHEMA,
                     _SEMANTIC_REFUSAL_SCHEMA,
-                    {
-                        "oneOf": [
-                            _object_schema(
-                                {
-                                    "code": {"const": code},
-                                    "error": {"const": label},
-                                    "message": {"type": "string"},
-                                },
-                                required=("error", "code", "message"),
-                            )
-                            for code, label in SEARCH_ERROR_LABELS.items()
-                        ]
-                    },
-                    _object_schema(
-                        {
-                            "error": {
-                                "enum": [
-                                    "Search timeout",
-                                    "Search failed",
-                                    "Invalid query",
-                                    "Invalid friction categories",
-                                    "Invalid search source filters",
-                                    "Invalid source type",
-                                ]
-                            },
-                            "details": {"type": "string"},
-                            "allowed_categories": {
-                                "type": "array",
-                                "items": {"type": "string"},
-                            },
-                            "suggestion": {"type": "string"},
-                        },
-                        required=("error", "details"),
-                    ),
+                    _search_error_schema(),
                     _object_schema(
                         {
                             "results": {
