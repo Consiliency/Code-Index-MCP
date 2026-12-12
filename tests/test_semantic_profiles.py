@@ -95,3 +95,14 @@ def test_collection_and_endpoint_identity_are_normalized_for_fingerprint_stabili
         registry_a.get("commercial-high").compatibility_fingerprint
         == registry_b.get("commercial-high").compatibility_fingerprint
     )
+
+
+def test_embedding_recipe_changes_the_vector_contract(monkeypatch):
+    from mcp_server.artifacts import semantic_profiles
+
+    current = SemanticProfileRegistry.from_raw(_sample_profiles(), "oss-high").get()
+    contract = current.build_metadata["compatibility_contract"]
+    assert contract["embedding_input_recipe"] == "source-evidence-v2"
+    monkeypatch.setattr(semantic_profiles, "EMBEDDING_INPUT_RECIPE", "different-input")
+    other = SemanticProfileRegistry.from_raw(_sample_profiles(), "oss-high").get()
+    assert current.compatibility_fingerprint != other.compatibility_fingerprint

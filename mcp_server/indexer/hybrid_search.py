@@ -19,6 +19,7 @@ from typing import Any, Awaitable, Dict, List, Optional
 from ..config.settings import RerankingSettings
 from ..storage.search_readers import GenerationBM25
 from ..storage.sqlite_store import SQLiteStore
+from ..utils.retrieval_evidence import overlap_multiplier
 from ..utils.semantic_indexer import SemanticIndexer
 from .bm25_indexer import BM25Indexer
 from .query_optimizer import QueryType
@@ -278,10 +279,7 @@ class HybridSearch:
 
         def run_search():
             kwargs = filters or {}
-            branch_query = self._expand_query_for_branch(query, "bm25")
-            results = self.bm25_indexer.search(
-                branch_query, limit=self.config.individual_limit, **kwargs
-            )
+            results = self.bm25_indexer.search(query, limit=self.config.individual_limit, **kwargs)
 
             search_results = []
             for r in results:
@@ -334,10 +332,9 @@ class HybridSearch:
 
         def run_search():
             try:
-                branch_query = self._expand_query_for_branch(query, "semantic")
                 # Semantic search with filters
                 results = self.semantic_indexer.search(
-                    branch_query,
+                    query,
                     limit=self.config.individual_limit,
                 )
 
@@ -737,130 +734,6 @@ class HybridSearch:
             return True
         return bool(re.search(r"\b[a-z]+_[a-z0-9_]+\b", normalized))
 
-    def _expand_query_for_branch(self, query: str, branch: str) -> str:
-        """Expand a narrow set of queries with implementation-specific terms."""
-        terms = {token for token in re.findall(r"[a-z0-9_]+", query.lower()) if len(token) >= 3}
-        if {
-            "artifact",
-            "push",
-            "pull",
-            "delta",
-            "resolution",
-        }.issubset(
-            terms
-        ) and branch in {"bm25", "semantic"}:
-            return (
-                f"{query} resolve resolver delta chain base_commit " "target_commit full artifact"
-            )
-        return query
-
-    def _query_overlap_multiplier(self, query: str, filepath: str, snippet: str) -> float:
-        """Apply a small lexical bonus from file path and snippets."""
-        terms = {token for token in re.findall(r"[a-z0-9_]+", query.lower()) if len(token) >= 3}
-        if not terms:
-            return 1.0
-
-        normalized_path = filepath.lower()
-        path_haystack = " ".join(re.split(r"[^a-z0-9]+", normalized_path)).strip()
-        content_haystack = snippet.lower()
-        content_matches = sum(1 for term in terms if term in content_haystack)
-        path_matches = sum(1 for term in terms if term in path_haystack)
-        multiplier = 1.0 + min(content_matches, 5) * 0.03 + min(path_matches, 4) * 0.08
-
-        if {
-            "artifact",
-            "push",
-            "pull",
-            "delta",
-            "resolution",
-        }.issubset(terms):
-            resolver_markers = {
-                "resolve",
-                "resolver",
-                "chain",
-                "base_commit",
-                "target_commit",
-            }
-            artifact_markers = {
-                "manifest",
-                "archive",
-                "apply",
-                "checksum",
-                "operations",
-            }
-            resolver_hits = sum(1 for term in resolver_markers if term in content_haystack)
-            artifact_hits = sum(1 for term in artifact_markers if term in content_haystack)
-            if resolver_hits:
-                multiplier *= 1.0 + min(resolver_hits, 3) * 0.08
-            if "delta_artifacts.py" in normalized_path and artifact_hits:
-                multiplier *= 0.92
-
-        return multiplier
-
-    def _responsibility_multiplier(self, query: str, filepath: str, snippet: str) -> float:
-        """Boost implementation files whose role matches the query."""
-        terms = {token for token in re.findall(r"[a-z0-9_]+", query.lower()) if len(token) >= 3}
-        if not terms:
-            return 1.0
-
-        normalized_path = filepath.replace("\\", "/").lower()
-        normalized_snippet = snippet.lower()
-        bonus = 1.0
-
-        if {"semantic", "setup", "validate"}.issubset(terms):
-            if "setup_commands.py" in normalized_path:
-                bonus *= 1.18
-            elif "semantic_preflight.py" in normalized_path:
-                bonus *= 0.96
-
-        if {"artifact", "delta", "resolution"}.issubset(terms):
-            if "delta_resolver.py" in normalized_path:
-                bonus *= 1.55
-            elif "delta_artifacts.py" in normalized_path:
-                bonus *= 0.72
-
-        if {"artifact", "push", "pull", "delta", "resolution"}.issubset(terms):
-            if "delta_resolver.py" in normalized_path:
-                bonus *= 1.32
-                if any(
-                    marker in normalized_snippet
-                    for marker in (
-                        "resolve",
-                        "resolver",
-                        "chain",
-                        "base_commit",
-                        "target_commit",
-                    )
-                ):
-                    bonus *= 1.18
-            elif "artifact_commands.py" in normalized_path:
-                bonus *= 0.48
-                if "cli" in normalized_snippet or "command" in normalized_snippet:
-                    bonus *= 0.7
-            elif "delta_artifacts.py" in normalized_path:
-                bonus *= 0.65
-
-        if {"extract", "symbols", "treesitter"}.issubset(terms):
-            if "semantic_indexer.py" in normalized_path:
-                bonus *= 1.28
-            elif "generic_treesitter_plugin.py" in normalized_path:
-                bonus *= 0.82
-
-        if {"extract", "symbols", "python", "treesitter"}.issubset(terms):
-            if "semantic_indexer.py" in normalized_path:
-                bonus *= 1.08
-            elif "generic_treesitter_plugin.py" in normalized_path:
-                bonus *= 0.88
-
-        if "validate" in terms and "command" in normalized_snippet:
-            bonus *= 1.03
-        if "delta" in terms and "resolve" in normalized_snippet:
-            bonus *= 1.04
-        if "extract" in terms and "index" in normalized_snippet:
-            bonus *= 1.03
-
-        return bonus
-
     def _post_process_results(
         self, results: List[SearchResult], limit: int, query: str = ""
     ) -> List[SearchResult]:
@@ -921,16 +794,7 @@ class HybridSearch:
                 result.score *= 0.8
 
             result.score *= self._path_score_multiplier(result.filepath, code_intent)
-            result.score *= self._query_overlap_multiplier(
-                query,
-                result.filepath,
-                result.snippet,
-            )
-            result.score *= self._responsibility_multiplier(
-                query,
-                result.filepath,
-                result.snippet,
-            )
+            result.score *= overlap_multiplier(query, result.filepath, result.snippet or "")
 
             normalized_path = result.filepath.replace("\\", "/").lower().lstrip("./")
             is_test = normalized_path.startswith("tests/") or "/tests/" in normalized_path

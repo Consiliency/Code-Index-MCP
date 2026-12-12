@@ -10,3 +10,13 @@
 - Conflicting flags are rejected before engine selection. The lightweight dispatcher reports `unsupported_search_mode` or `unsupported_search_filters`. Trigram search also refuses source filters. A tokenless lexical query returns `unsupported_query`. A failed lexical reader returns `search_failed`. Existing index and semantic readiness refusals still apply.
 - With reranking active, request up to two extra candidates per displayed result, capped at 50 extra. Keep the complete selected body private. Semantic excerpts show at most five lines and 1,000 characters. Language is additive on Python matches and semantic STDIO rows.
 - Storage continues to receive FTS5 expressions and metadata filters. Semantic filtering requires the vector reader to honor source chunk IDs before its limit and propagate failures. HTTP-specific routing and status translation remain separate.
+
+## Follow-up on answer-specific ranking
+
+Hold the archived evaluation and threshold decisions fixed. Remove named
+implementation bonuses, canned descriptions and benchmark-specific query
+expansion. Keep path overlap as a lexical signal. Prefer corroboration from
+the actual declaration, content or snippet. Exercise renamed code and empty
+namesakes in separate project layouts, along with the original ordering tests.
+Record the changed embedding recipe in profile compatibility and require
+rebuilding old vectors. This change makes no claim about new provider scores.

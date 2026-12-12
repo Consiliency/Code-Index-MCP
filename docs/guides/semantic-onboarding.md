@@ -19,6 +19,26 @@ state such as `summaries_missing`, `vectors_missing`,
 `vector_dimension_mismatch`, `profile_mismatch`, or `semantic_stale`. Lexical
 readiness does not imply semantic readiness.
 
+### Updating an index built with older embedding text
+
+The `source-evidence-v2` recipe uses the file path, declarations, chunk
+metadata and source. It drops descriptions inferred solely from a specific
+module name. The recipe participates in the semantic profile fingerprint.
+An old vector generation can therefore report `semantic_stale` even with
+the same model and dimensions. Keep serving ready lexical queries and
+schedule a full semantic rebuild with the configured profile before
+relying on semantic results. Check semantic readiness again after publication.
+Preserve old generations and any imported document vectors until their
+owners and retention requirements have been checked. If retained vectors
+have an incompatible profile, the build may refuse to copy them. Recreate
+them from the original inputs under the current profile before retrying.
+Do not relabel old vectors by editing their metadata.
+
+The installed STDIO summary tools report whether the runtime has a writer
+or whether a configured writer lacks an available sampling or provider path.
+A runtime without a writer cannot start one by changing provider settings.
+Use the supported summary workflow below for the registered generation.
+
 This guide shows how to set up semantic search for Code-Index-MCP with:
 
 - local Qdrant (auto-started via Docker)

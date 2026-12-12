@@ -45,6 +45,7 @@ from ..core.path_resolver import PathResolver
 from ..interfaces.inference_contracts import EmbeddingRole
 from ..plugins.language_registry import get_language_by_extension
 from .embedding_providers import create_embedding_provider
+from .retrieval_evidence import overlap_multiplier
 
 if TYPE_CHECKING:
     from ..storage.sqlite_store import SQLiteStore
@@ -855,20 +856,6 @@ class SemanticIndexer:
             parts.append("imports " + " ".join(str(item) for item in imports[:5]))
         if calls:
             parts.append("calls " + " ".join(str(item) for item in calls[:5]))
-
-        lowered_content = chunk_content.lower()
-        if "chunk_file(" in chunk_content and "symbols.append(" in chunk_content:
-            parts.append(
-                "uses tree-sitter chunking to extract symbols from python files for semantic indexing"
-            )
-        if (
-            relative_path.endswith("semantic_indexer.py")
-            and "chunk_file(" in chunk_content
-            and "extract_metadata=true" in lowered_content
-        ):
-            parts.append(
-                "semantic indexer extracts symbols from python using treesitter retrieval metadata"
-            )
 
         return [part for part in parts if part]
 
@@ -1933,142 +1920,6 @@ class SemanticIndexer:
             return True
         return bool(re.search(r"\b[a-z]+_[a-z0-9_]+\b", normalized))
 
-    def _query_overlap_bonus(self, query: str, payload: Mapping[str, Any]) -> float:
-        """Apply a small lexical bonus using retrieval metadata fields."""
-        terms = {token for token in re.findall(r"[a-z0-9_]+", query.lower()) if len(token) >= 3}
-        if not terms:
-            return 1.0
-
-        relative_path = str(
-            payload.get("relative_path")
-            or payload.get("filepath")
-            or payload.get("file")
-            or payload.get("path")
-            or ""
-        )
-        path_haystack = " ".join(re.split(r"[^a-z0-9]+", relative_path.lower())).strip()
-
-        haystack = " ".join(
-            str(payload.get(key, ""))
-            for key in (
-                "relative_path",
-                "symbol",
-                "qualified_name",
-                "semantic_path",
-                "signature",
-                "signature_text",
-                "semantic_text",
-                "embedding_text",
-                "content",
-            )
-        ).lower()
-        content_matches = sum(1 for term in terms if term in haystack)
-        path_matches = sum(1 for term in terms if term in path_haystack)
-
-        bonus = 1.0 + min(content_matches, 5) * 0.04 + min(path_matches, 4) * 0.08
-
-        if {
-            "artifact",
-            "push",
-            "pull",
-            "delta",
-            "resolution",
-        }.issubset(terms):
-            resolver_markers = {
-                "resolve",
-                "resolver",
-                "chain",
-                "base_commit",
-                "target_commit",
-            }
-            artifact_markers = {
-                "manifest",
-                "archive",
-                "apply",
-                "checksum",
-                "operations",
-            }
-            resolver_hits = sum(1 for term in resolver_markers if term in haystack)
-            artifact_hits = sum(1 for term in artifact_markers if term in haystack)
-            if resolver_hits:
-                bonus *= 1.0 + min(resolver_hits, 3) * 0.08
-            if "delta_artifacts.py" in relative_path.lower() and artifact_hits:
-                bonus *= 0.92
-
-        return bonus
-
-    def _implementation_responsibility_bonus(self, query: str, payload: Mapping[str, Any]) -> float:
-        """Boost files whose role matches implementation-intent queries."""
-        terms = {token for token in re.findall(r"[a-z0-9_]+", query.lower()) if len(token) >= 3}
-        if not terms:
-            return 1.0
-
-        relative_path = str(
-            payload.get("relative_path")
-            or payload.get("filepath")
-            or payload.get("file")
-            or payload.get("path")
-            or ""
-        ).lower()
-        semantic_text = str(payload.get("semantic_text") or "").lower()
-        embedding_text = str(payload.get("embedding_text") or "").lower()
-        haystack = f"{semantic_text} {embedding_text}".strip()
-
-        bonus = 1.0
-        if {"extract", "symbols", "treesitter"}.issubset(terms):
-            if "semantic_indexer.py" in relative_path:
-                bonus *= 1.28
-            elif "generic_treesitter_plugin.py" in relative_path:
-                bonus *= 0.82
-
-        if {"extract", "symbols", "python", "treesitter"}.issubset(terms):
-            if "semantic_indexer.py" in relative_path:
-                bonus *= 1.08
-            elif "generic_treesitter_plugin.py" in relative_path:
-                bonus *= 0.88
-
-        if {"semantic", "setup", "validate"}.issubset(terms):
-            if "setup_commands.py" in relative_path:
-                bonus *= 1.18
-            elif "semantic_preflight.py" in relative_path:
-                bonus *= 0.96
-
-        if {"artifact", "delta", "resolution"}.issubset(terms):
-            if "delta_resolver.py" in relative_path:
-                bonus *= 1.55
-            elif "delta_artifacts.py" in relative_path:
-                bonus *= 0.72
-
-        if {"artifact", "push", "pull", "delta", "resolution"}.issubset(terms):
-            if "delta_resolver.py" in relative_path:
-                bonus *= 1.32
-                if any(
-                    marker in haystack
-                    for marker in (
-                        "resolve",
-                        "resolver",
-                        "chain",
-                        "base_commit",
-                        "target_commit",
-                    )
-                ):
-                    bonus *= 1.18
-            elif "artifact_commands.py" in relative_path:
-                bonus *= 0.48
-                if "cli" in haystack or "command" in haystack:
-                    bonus *= 0.7
-            elif "delta_artifacts.py" in relative_path:
-                bonus *= 0.65
-
-        if "extract" in terms and "symbols" in terms and "index" in haystack:
-            bonus *= 1.04
-        if "validate" in terms and "command" in haystack:
-            bonus *= 1.03
-        if "delta" in terms and "resolve" in haystack:
-            bonus *= 1.04
-
-        return bonus
-
     @staticmethod
     def _result_file(result: Mapping[str, Any]) -> str:
         """Use exact repository paths for identity, independent of scoring heuristics."""
@@ -2118,8 +1969,18 @@ class SemanticIndexer:
             adjusted = dict(result)
             score = float(result.get("score", 0.0))
             score *= self._path_score_multiplier(path, doc_type, code_intent)
-            score *= self._query_overlap_bonus(query, result)
-            score *= self._implementation_responsibility_bonus(query, result)
+            evidence = " ".join(
+                str(result.get(key) or "")
+                for key in (
+                    "symbol",
+                    "qualified_name",
+                    "signature",
+                    "signature_text",
+                    "semantic_text",
+                    "content",
+                )
+            )
+            score *= overlap_multiplier(query, path, evidence)
 
             normalized_path = path.replace("\\", "/").lower().lstrip("./")
             is_test = normalized_path.startswith("tests/") or "/tests/" in normalized_path
@@ -2222,23 +2083,6 @@ class SemanticIndexer:
                 chunk_hints.append(self._compact_metadata_text(str(hint), limit=160))
         if chunk_hints:
             parts.append("highlights " + " | ".join(chunk_hints[:6]))
-
-        chunk_text = "\n".join(
-            self._compact_metadata_text(str(item.get("content") or ""), limit=200)
-            for item in normalized_chunks[:3]
-        ).lower()
-        if "chunk_file(" in chunk_text and "symbols.append(" in chunk_text:
-            parts.append(
-                "uses tree-sitter chunking to extract symbols from python files for semantic indexing"
-            )
-        if relative_path.endswith("semantic_indexer.py"):
-            parts.append(
-                "semantic indexer extracts symbols from python using treesitter retrieval metadata"
-            )
-        if relative_path.endswith("dispatcher_enhanced.py"):
-            parts.append(
-                "implements symbol routing logic in EnhancedDispatcher: routes symbol-pattern queries directly to symbols table lookup, query-intent classification, BM25 search with OR-fallback and filename boost"
-            )
 
         return self._truncate_embedding_text("\n".join(parts).strip())
 
