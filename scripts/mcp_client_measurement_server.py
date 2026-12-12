@@ -59,6 +59,23 @@ def call_digest(arm_key: str, request_id: tuple[type, str | int]) -> str:
     return hmac.digest(bytes.fromhex(arm_key), encoded, "sha256").hex()
 
 
+def token_projection(
+    arm_key: str, request_id: tuple[type, str | int], token: tuple[type, str | int] | None
+) -> dict:
+    """Bind a typed token to this arm and request without retaining the token."""
+    digest = None
+    if token is not None:
+        encoded = json.dumps(
+            ["progressToken", call_digest(arm_key, request_id), token[0].__name__, token[1]]
+        ).encode()
+        digest = hmac.digest(bytes.fromhex(arm_key), encoded, "sha256").hex()
+    return {
+        "token_type": token[0].__name__ if token is not None else None,
+        "token_zero": token == (int, 0),
+        "token_sha256": digest,
+    }
+
+
 class Wire:
     """Keep only outstanding correlations and bounded, normalized observations."""
 
@@ -152,6 +169,7 @@ class Wire:
             raw_tools = result.get("tools")
             if type(raw_tools) is not list:
                 return self.error(key[1], -32603)
+            self.legacy |= not july
             public["tools"] = [
                 TOOLS[name]
                 for name in TOOLS
@@ -169,6 +187,7 @@ class Wire:
                 and type(raw_data) is dict
                 and (method != "reindex" or raw_data.get("mutation_performed") is True)
             )
+            self.legacy |= success and not july
             self.status |= (
                 method == "get_status"
                 and july
@@ -199,7 +218,7 @@ class Request:
     settled_ns: int | None = None
     writer_success: bool = False
     cancelled: bool = False
-    sent: int = 0
+    updates: list[dict] = field(default_factory=list)
     last_count: int = 0
     next_send: float = 0
     pending: threading.Event = field(default_factory=threading.Event)
@@ -226,6 +245,7 @@ class Adapter:
         self, arm: str, repository: str, *, require_status: bool = False,
         status_only: bool = False, mutation_limit: int = 1,
         mutation_claim: Path | None = None,
+        arm_key: str | None = None,
     ) -> None:
         self.arm = arm
         self.repository = repository
@@ -233,6 +253,7 @@ class Adapter:
         self.status_only = status_only
         self.mutation_limit = 0 if status_only else mutation_limit
         self.mutation_claim = mutation_claim
+        self.arm_key = arm_key
         self.active: dict[tuple[type, str | int], Request] = {}
         self.current: ContextVar[Request | None] = ContextVar("measurement_request", default=None)
         self.loop = asyncio.get_running_loop()
@@ -299,12 +320,24 @@ class Adapter:
             params=types.ProgressNotificationParams(progress_token=request.token[1], progress=count)
         )
         frame = note.model_dump(mode="json", by_alias=True, exclude_none=True)
+        sent_token = typed_id(frame["params"]["progressToken"])
+        if sent_token != request.token:
+            raise ValueError("measurement_token_changed")
         try:
+            sent_ns = time.monotonic_ns()
             writer.write((json.dumps({"jsonrpc": "2.0", **frame}) + "\n").encode())
         except OSError:
             self.disconnect()
             return
-        request.sent += 1
+        if self.arm_key is not None:
+            request.updates.append(
+                {
+                    "sent_ns": sent_ns,
+                    "value": count,
+                    "call_sha256": call_digest(self.arm_key, request.request_id),
+                    **token_projection(self.arm_key, request.request_id, sent_token),
+                }
+            )
         request.last_count = count
         request.next_send = self.loop.time() + TICK_SECONDS
 
@@ -469,8 +502,12 @@ async def serve(args: argparse.Namespace, publish: Callable) -> None:
         raise ValueError("installed_runtime_required")
     mutation_claim = args.report.with_name("mutation-claimed")
     adapter = Adapter(
-        args.arm, args.repository, require_status=args.require_status, status_only=args.status_only,
+        args.arm,
+        args.repository,
+        require_status=args.require_status,
+        status_only=args.status_only,
         mutation_claim=mutation_claim,
+        arm_key=args.arm_key,
     )
     with adapter.install(stdio_runner):
         await stdio_runner._serve(registry_path=args.registry)
@@ -485,8 +522,7 @@ async def serve(args: argparse.Namespace, publish: Callable) -> None:
             {
                 "ordinal": request.ordinal,
                 "call_sha256": call_digest(args.arm_key, request.request_id),
-                "token_type": request.token[0].__name__ if request.token is not None else None,
-                "token_zero": request.token == (int, 0),
+                **token_projection(args.arm_key, request.request_id, request.token),
                 "staged_files": len(request.files),
                 "stage_sha256": (
                     hashlib.sha256(request.stage.encode()).hexdigest() if request.stage else None
@@ -500,7 +536,8 @@ async def serve(args: argparse.Namespace, publish: Callable) -> None:
                 "writer_settled_ns": request.settled_ns,
                 "writer_success": request.writer_success,
                 "cancelled": request.cancelled,
-                "synthetic_updates": request.sent,
+                "synthetic_updates": len(request.updates),
+                "updates": request.updates,
                 "fresh_generation_sha256": (
                     hashlib.sha256(generation.encode()).hexdigest() if generation else None
                 ),
@@ -511,7 +548,7 @@ async def serve(args: argparse.Namespace, publish: Callable) -> None:
     publish(
         args.report,
         {
-            "schema": "mcp_measurement_backend.v3",
+            "schema": "mcp_measurement_backend.v4",
             "client_projection": PROJECTION,
             "arm": args.arm,
             "arm_id": hashlib.sha256(bytes.fromhex(args.arm_key)).hexdigest(),

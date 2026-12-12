@@ -611,19 +611,17 @@ def measure_original(base: Path, candidate: dict, approval: str) -> tuple[dict, 
     auth = r.load(root / "native-authorization.json")
     r.require(
         auth["client_sha256"] != auth["observer_sha256"]
-        and all(run["july_status"] and not run["legacy"] for run in client["runs"].values())
+        and all(
+            run["july_discovery"] and run["july_status"] and not run["legacy"]
+            for run in client["runs"].values()
+        )
         and native["deadline_mode"] == "normal",
         "claims_native_july",
     )
-    for label, run in client["runs"].items():
+    tokens = set()
+    for run in client["runs"].values():
         observed = run["native"]
-        limit = 300_000 if label == "feasibility" else 1_200_000
-        r.require(
-            type(observed["elapsed_ms"]) is int
-            and 0 < observed["elapsed_ms"] <= limit
-            and (not run["work"] or collector.writer_duration_ms(run["work"]) <= limit),
-            "claims_native_budget",
-        )
+        collector.verify_progress(run)
         if run["work"]:
             r.require(
                 (
@@ -635,13 +633,19 @@ def measure_original(base: Path, candidate: dict, approval: str) -> tuple[dict, 
                 ),
                 "claims_token_path",
             )
+            token = observed["token_sha256"]
+            if token is not None:
+                r.require(token not in tokens, "native_token_reused")
+                tokens.add(token)
     elapsed = sum(run["native"]["elapsed_ms"] for run in client["runs"].values())
     r.require(
         started_ns + elapsed * 1_000_000
         <= client["collected_ns"] + 1_000_000 * len(client["runs"]),
         "claims_native_chronology",
     )
+    usage = collector.capture_usage(client["runs"], client["collected_ns"] - started_ns)
     return {
+        "d4_usage": usage,
         "approval": auth["approval"],
         "scope": scope,
         "binding": r.binding(manifest),

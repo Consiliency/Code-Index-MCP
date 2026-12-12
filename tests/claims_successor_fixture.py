@@ -170,8 +170,15 @@ def stamp(
 def arm(label: str, token: bool) -> dict:
     arm_id = r.projection_digest(label)
     call = None if label == "cheap" else r.projection_digest([label])
-    # Simulate one monotonic clock, leaving room for the longer timeout controls.
-    writer_start = {"cheap": 0, "baseline": 2, "probe": 10, "delivered": 50}[label] * 10**9
+    started = {"cheap": 1, "baseline": 4, "probe": 11, "delivered": 20}[label] * collector.SECOND
+    issued = {
+        "call_sha256": call,
+        "token_type": "int" if token and call else None,
+        "token_zero": bool(token and call),
+        "token_sha256": r.projection_digest([label, "int", 0]) if token and call else None,
+    }
+    emitting = label in {"probe", "delivered"}
+    sent = started + 200 * collector.MS
     return {
         "arm": "emitting" if label == "probe" else "suppressed",
         "arm_id": arm_id,
@@ -181,17 +188,35 @@ def arm(label: str, token: bool) -> dict:
         "legacy": False,
         "client_projection": collector.CLIENT_PROJECTION,
         "native": {
-            "schema": "mcp_measure_native_observer.v2",
+            "schema": collector.TIMED_OBSERVER,
             "version": "1.2.3",
             "arm_id": arm_id,
-            "call_sha256": call,
+            **issued,
+            "started_ns": started,
+            "capture": {
+                "setup_started_ns": started - 250 * collector.MS,
+                "drained_ns": started + (2000 if label == "cheap" else 6500) * collector.MS,
+            },
+            "events": (
+                [
+                    {
+                        **issued,
+                        "kind": "advance",
+                        "observed_ns": sent + collector.MS,
+                        "value": 1,
+                        "deadline_ns": None,
+                    }
+                ]
+                if emitting
+                else []
+            ),
             "call_ordinal": 1,
             "default_timeout_ms": 5000,
             "effective_timeout_ms": 5000,
             "deadline_mode": "normal",
             "elapsed_ms": 1450 if label == "delivered" else 1200,
             "outcome": "completed",
-            "visible": "advance" if label in {"probe", "delivered"} else "none",
+            "visible": "advance" if emitting else "none",
             "reset": "unchanged",
             "token_path": "available" if token else "unavailable",
             "client_usd": 0,
@@ -201,15 +226,14 @@ def arm(label: str, token: bool) -> dict:
             if not call
             else {
                 "ordinal": 1,
-                "call_sha256": call,
-                "token_type": "int" if token else None,
-                "token_zero": token,
+                **issued,
+                "updates": [{**issued, "sent_ns": sent, "value": 1}] if emitting else [],
                 "synthetic_updates": int(label == "probe"),
                 "writer_success": True,
                 "cancelled": False,
-                "writer_started_ns": writer_start,
-                "writer_settled_ns": writer_start
-                + (1_300_000_000 if label == "delivered" else 1_100_000_000),
+                "writer_started_ns": started + 10 * collector.MS,
+                "writer_settled_ns": started
+                + (1310 if label == "delivered" else 1110) * collector.MS,
                 "stage_sha256": "a" * 64,
                 "stage_published": True,
                 "published_generation_sha256": "a" * 64,
@@ -438,6 +462,9 @@ def delivery(base: Path, candidate: dict, measured: dict, client: dict) -> dict:
     run["authorization_sha256"] = r.digest(base / "native-authorization.json")
     r.publish(base / "run.json", run)
     delivered = arm("delivered", True)
+    updates = delivered["work"].pop("updates")
+    for update in updates:
+        update["ms"] = (update["sent_ns"] - delivered["native"]["started_ns"]) // collector.MS
     r.publish(base / "native.json", delivered["native"])
     r.publish(
         base / "backend.json",
@@ -446,12 +473,15 @@ def delivery(base: Path, candidate: dict, measured: dict, client: dict) -> dict:
             "launcher_sha256": LAUNCHER,
             "adapter": False,
             "protocol": r.JULY,
+            "july_discovery": delivered["july_discovery"],
+            "july_status": delivered["july_status"],
+            "legacy": delivered["legacy"],
             "entrypoint": "index-it-mcp stdio",
             "work": delivered["work"],
             "workload_sha256": progress.workload_sha256(),
             "binding": binding,
             "result": "synchronous_complete",
-            "updates": [{"ms": 200, "value": 1, "call_sha256": delivered["work"]["call_sha256"]}],
+            "updates": updates,
         },
     )
     r.publish(
@@ -466,7 +496,8 @@ def delivery(base: Path, candidate: dict, measured: dict, client: dict) -> dict:
     r.publish(
         base / "client-progress-delivered.json",
         {
-            "schema": "mcp_delivered_client.v1",
+            "schema": "mcp_delivered_client.v2",
+            "started_ns": grant["issued_ns"] + collector.SECOND,
             "collected_ns": time.time_ns(),
             "manifest_sha256": r.digest(base / "run.json"),
             **{

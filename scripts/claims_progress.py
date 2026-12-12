@@ -258,12 +258,13 @@ def verify_delivery(
             "native_sha256",
             "backend_sha256",
             "races_sha256",
+            "started_ns",
             "collected_ns",
         },
         "claims_delivery",
     )
     r.require(
-        receipt["schema"] == "mcp_delivered_client.v1"
+        receipt["schema"] == "mcp_delivered_client.v2"
         and all(
             receipt[f"{key}_sha256"] == r.digest(base / name)
             for key, name in (
@@ -277,7 +278,9 @@ def verify_delivery(
     )
     start, end = evidence.runner(base, "PROGRESS")
     r.require(
-        type(receipt["collected_ns"]) is int and issued < receipt["collected_ns"] <= start < end,
+        type(receipt["started_ns"]) is int
+        and type(receipt["collected_ns"]) is int
+        and issued <= receipt["started_ns"] < receipt["collected_ns"] <= start < end,
         "claims_delivery_chronology",
     )
     report = r.load(base / "races.json")
@@ -297,6 +300,9 @@ def verify_delivery(
             "launcher_sha256",
             "adapter",
             "protocol",
+            "july_discovery",
+            "july_status",
+            "legacy",
             "entrypoint",
             "work",
             "updates",
@@ -309,7 +315,7 @@ def verify_delivery(
     native = collector.native_observation(base / "native.json")
     work = backend["work"]
     collector.verify_backend_work(work, "delivered")
-    delivered = {"arm_id": backend["arm_id"], "native": native, "work": work, "july_status": True}
+    delivered = {**backend, "native": native}
     collector.verify_call_binding(delivered, "delivered")
     baseline = client["runs"]["baseline"]
     r.require(
@@ -317,9 +323,14 @@ def verify_delivery(
         and backend["entrypoint"] == "index-it-mcp stdio"
         and backend["launcher_sha256"] == launcher
         and backend["protocol"] == r.JULY
+        and backend["july_discovery"] is True
+        and backend["july_status"] is True
+        and backend["legacy"] is False
         and backend["binding"] == binding
         and backend["workload_sha256"] == workload_sha256()
         and backend["result"] == "synchronous_complete"
+        and not work["cancelled"]
+        and native["schema"] == collector.TIMED_OBSERVER
         and all(backend["arm_id"] != arm["arm_id"] for arm in client["runs"].values())
         and all(
             native[key] == baseline["native"][key]
@@ -334,6 +345,7 @@ def verify_delivery(
         and work["synthetic_updates"] == 0
         and all(
             work["call_sha256"] != arm["work"]["call_sha256"]
+            and work["token_sha256"] != arm["work"]["token_sha256"]
             for arm in client["runs"].values()
             if arm["work"] is not None
         )
@@ -342,53 +354,38 @@ def verify_delivery(
             for key in ("token_type", "staged_files", "fresh_rows")
         )
         and native["token_path"] == "available"
-        and native["outcome"] == "completed"
-        and 0 < native["elapsed_ms"] <= 1_200_000
+        and native["reset"] != "unobserved"
+        and native["visible"] != "unobserved"
+        and native["outcome"] in ("completed", "timeout")
+        and native["elapsed_ms"] is not None
         and collector.consistent_completion(delivered)
         and collector.settled(delivered),
         "claims_delivery_pair",
     )
     updates = backend["updates"]
     r.require(
-        issued + native["elapsed_ms"] * 1_000_000 <= receipt["collected_ns"],
-        "claims_delivery_chronology",
-    )
-    r.require(
         type(updates) is list and 0 < len(updates) <= work["staged_files"],
         "claims_delivery_updates",
     )
-    last_ms, last_value = -1000, -1
-    for update in updates:
-        r.keys(update, {"ms", "value", "call_sha256"}, "claims_delivery_update")
-        ms, value = update["ms"], update["value"]
-        r.require(
-            type(ms) is int
-            and type(value) is int
-            and last_value < value
-            and last_ms + 1000 <= ms <= native["elapsed_ms"]
-            and update["call_sha256"] == native["call_sha256"],
-            "claims_delivery_update",
-        )
-        last_ms, last_value = ms, value
     benefit = measured["scope"]["reason"]
-    if benefit == "native_deadline_mitigation":
-        # A late notification cannot retroactively reset an expired deadline.
-        timeout = native["effective_timeout_ms"]
-        previous = 0
-        for update in updates:
-            r.require(update["ms"] - previous < timeout, "claims_progress_deadline")
-            previous = update["ms"]
-        r.require(native["elapsed_ms"] - previous < timeout, "claims_progress_deadline")
     r.require(
         (benefit == "native_visible_advance" and native["visible"] == "advance")
         or (
             benefit == "native_deadline_mitigation"
+            and native["outcome"] == "completed"
             and native["reset"] == "observed"
             and native["elapsed_ms"] >= native["effective_timeout_ms"]
         ),
         "claims_delivered_benefit",
     )
+    collector.verify_progress(delivered, updates)
+    usage = collector.capture_usage(
+        {"delivered": delivered},
+        receipt["collected_ns"] - receipt["started_ns"],
+        measured["d4_usage"],
+    )
     return {
+        "d4_usage": usage,
         "binding": binding,
         "receipt_sha256": r.digest(base / "client-progress-delivered.json"),
         "benefit": benefit,

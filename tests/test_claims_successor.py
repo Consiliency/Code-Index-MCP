@@ -890,14 +890,18 @@ def test_deadline_resets_must_cover_the_entire_call(tmp_path, monkeypatch, updat
         if label == "baseline":
             obs["native"].update(outcome="timeout", elapsed_ms=5000)
         elif label in {"probe", "delivered"}:
-            obs["native"].update(elapsed_ms=6000, reset="observed", visible="none")
+            native = obs["native"]
+            native.update(elapsed_ms=6000, reset="observed", visible="none")
+            sent = native["started_ns"] + (2000 if label == "probe" else update_ms) * 10**6
+            obs["work"]["writer_settled_ns"] = native["started_ns"] + 5950 * 10**6
+            obs["work"]["updates"][0]["sent_ns"] = sent
+            native["events"][0].update(
+                kind="reset", observed_ns=sent, deadline_ns=sent + 5000 * 10**6
+            )
         return obs
 
     monkeypatch.setattr(fx, "arm", timed)
     manifest = fx.prepare(tmp_path, True)
-    backend = r.load(tmp_path / "progress/backend.json")
-    backend["updates"][0]["ms"] = update_ms
-    reseal(tmp_path, "progress", "backend.json", backend)
     if update_ms == 2000:
         inputs, gaps = read(tmp_path, manifest, monkeypatch)
         assert not gaps and inputs["progress"]["benefit"] == "native_deadline_mitigation"
