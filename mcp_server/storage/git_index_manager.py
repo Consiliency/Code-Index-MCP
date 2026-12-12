@@ -1669,6 +1669,10 @@ class GitAwareIndexManager:
                 indexed = self._removable_source_paths(stage_store)
                 admitted = ChangeSet(added=[], modified=[], deleted=[], renamed=[])
                 not_admitted = 0
+                # A shared row stays at its imported path. Remove the old source
+                # separately, including the old side of a rename, then let the
+                # normal walk index an admitted destination as an addition.
+                drop_shared = set(changes.deleted) - indexed
                 admitted.deleted = [path for path in changes.deleted if path in indexed]
                 for path in changes.added + changes.modified:
                     if stored(path) and deferred(path):
@@ -1676,19 +1680,31 @@ class GitAwareIndexManager:
                         # dropped before publish, as a full walk would (#117).
                         if path in indexed:
                             admitted.deleted.append(path)
+                        else:
+                            drop_shared.add(path)
                     elif stored(path):
                         (admitted.modified if path in indexed else admitted.added).append(path)
                     elif path in indexed:
                         admitted.deleted.append(path)
-                    elif path in hashes:
-                        not_admitted += 1
+                    else:
+                        drop_shared.add(path)
+                        not_admitted += int(path in hashes)
                 for old_path, new_path in changes.renamed:
+                    if old_path not in indexed:
+                        drop_shared.add(old_path)
                     new_stored = stored(new_path)
                     if new_stored and deferred(new_path):
                         if old_path in indexed:
                             admitted.deleted.append(old_path)
                     elif old_path in indexed and new_stored:
-                        admitted.renamed.append((old_path, new_path))
+                        if new_path not in indexed and stage_store.get_file_by_path(
+                            source_root / new_path
+                        ):
+                            # A retained destination already owns its file id.
+                            admitted.deleted.append(old_path)
+                            admitted.added.append(new_path)
+                        else:
+                            admitted.renamed.append((old_path, new_path))
                     elif old_path in indexed:
                         # Renamed to a path no plugin stores: drop the old row.
                         admitted.deleted.append(old_path)
@@ -1710,8 +1726,10 @@ class GitAwareIndexManager:
                             and stored(path)
                         ):
                             (admitted.modified if path in indexed else admitted.added).append(path)
+                removed_shared = stage_store.clear_retained_sources(drop_shared)
                 with self._staged_grammar_scope(grammar_availability):
                     result = self._incremental_index_update(repo_id, stage_ctx, admitted)
+                result.deleted += removed_shared
                 result.ignored += not_admitted
             if not result.clean:
                 if self._shutdown.is_set():
@@ -2021,6 +2039,7 @@ class GitAwareIndexManager:
                     counts[language] = int(entry["files"])
             affected = store.stored_paths_for_languages(candidates)
             sources = self._removable_source_paths(store) if affected else set()
+            store.clear_retained_sources(set(affected) - sources)
             for relative in affected:
                 if relative not in sources:
                     continue
@@ -2748,18 +2767,13 @@ class GitAwareIndexManager:
             return False
         remaining = set(expected)
         with store._get_connection() as connection:
+            retained = store.retained_file_sources(connection)
             rows = connection.execute(
-                """SELECT relative_path, content_hash FROM files
-                   WHERE COALESCE(is_deleted, 0) = 0 AND id NOT IN (
-                       SELECT file_id FROM code_chunks WHERE file_id IS NOT NULL
-                       GROUP BY file_id
-                       HAVING COUNT(*) = COUNT(*) FILTER (
-                           WHERE chunk_type = ? OR chunk_id LIKE 'history:%'
-                       )
-                   )""",
-                (PRESERVED_CHUNK_TYPE,),
+                "SELECT id, relative_path, content_hash FROM files WHERE COALESCE(is_deleted, 0)=0"
             )
-            for relative, digest in rows:
+            for file_id, relative, digest in rows:
+                if file_id in retained and not retained[file_id]:
+                    continue
                 if relative not in expected or expected[relative] != digest:
                     raise StagedRebuildError(
                         "Staged source paths or content hashes differ from the committed "

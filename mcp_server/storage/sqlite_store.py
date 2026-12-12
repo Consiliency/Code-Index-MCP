@@ -569,6 +569,132 @@ class SQLiteStore:
             with closing(sqlite3.connect(destination)) as writer:
                 reader.backup(writer, pages=SQLiteStore.SNAPSHOT_BACKUP_PAGES, progress=progress)
 
+    @staticmethod
+    def _chunk_text(conn: sqlite3.Connection, file_id: int, *, retained_only: bool) -> str:
+        return "\n\n".join(
+            row[0]
+            for row in conn.execute(
+                "SELECT content FROM code_chunks WHERE file_id=? "
+                "AND (NOT ? OR chunk_type=? OR chunk_id LIKE 'history:%') "
+                "ORDER BY line_start, chunk_index, id",
+                (file_id, retained_only, PRESERVED_CHUNK_TYPE),
+            )
+            if isinstance(row[0], str) and row[0].strip()
+        )
+
+    @staticmethod
+    def _source_text(
+        conn: sqlite3.Connection, file_id: int, digest: Optional[str]
+    ) -> Optional[str]:
+        """Find the dispatcher's complete source text, excluding the document rendering."""
+        if digest:
+            for (content,) in conn.execute(
+                "SELECT content FROM fts_code WHERE file_id=?", (file_id,)
+            ):
+                if (
+                    isinstance(content, str)
+                    and hashlib.sha256(content.encode("utf-8")).hexdigest() == digest
+                    and content != SQLiteStore._chunk_text(conn, file_id, retained_only=True)
+                ):
+                    return content
+        return None
+
+    @staticmethod
+    def retained_file_sources(conn: sqlite3.Connection) -> Dict[int, bool]:
+        """Map each document owner to whether it also has indexed source data.
+
+        A document can share a path and even a content hash with a source.
+        Only its own chunk links protect symbols. In particular a parser can
+        emit a symbol without a corresponding code chunk.
+        """
+        rows = conn.execute(
+            """WITH retained AS (
+                       SELECT DISTINCT file_id FROM code_chunks
+                       WHERE chunk_type = :document OR chunk_id LIKE 'history:%'
+                   )
+                   SELECT r.file_id, f.content_hash,
+                       EXISTS (SELECT 1 FROM code_chunks c WHERE c.file_id=r.file_id
+                               AND c.chunk_type != :document AND c.chunk_id NOT LIKE 'history:%')
+                       OR EXISTS (
+                           SELECT 1 FROM symbols s WHERE s.file_id=r.file_id AND NOT EXISTS (
+                               SELECT 1 FROM code_chunks c
+                               WHERE c.file_id=s.file_id AND c.symbol_id=s.id
+                               AND (c.chunk_type=:document OR c.chunk_id LIKE 'history:%')
+                           )
+                       )
+                   FROM retained r JOIN files f ON f.id=r.file_id""",
+            {"document": PRESERVED_CHUNK_TYPE},
+        )
+        # A source with no symbols or chunks can still have a complete lexical row.
+        return {
+            file_id: bool(derived) or SQLiteStore._source_text(conn, file_id, digest) is not None
+            for file_id, digest, derived in rows
+        }
+
+    def clear_retained_sources(self, paths: set[str]) -> int:
+        """Drop only the source side of changed shared paths in an unpublished stage."""
+        if not paths:
+            return 0
+        self._require_writable()
+        with self._get_connection() as conn:
+            retained = self.retained_file_sources(conn)
+            if not retained:
+                return 0
+            removed = 0
+            for path in paths:
+                for (file_id,) in conn.execute(
+                    "SELECT id FROM files WHERE relative_path=? AND COALESCE(is_deleted, 0)=0",
+                    (path,),
+                ).fetchall():
+                    if retained.get(file_id):
+                        self.delete_chunks_for_file(file_id, preserve_imported=True)
+                        self.clear_shared_source_rows(conn, file_id, clear_metadata=True)
+                        removed += 1
+            return removed
+
+    def clear_shared_source_rows(
+        self, conn: sqlite3.Connection, file_id: int, *, clear_metadata: bool
+    ) -> None:
+        """Clear source dependents after only retained chunks remain for this file."""
+        tables = {
+            row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        for table in ("bm25_content", "bm25_documents", "bm25_index_status"):
+            if table in tables:
+                conn.execute(f"DELETE FROM {table} WHERE file_id=?", (file_id,))
+        conn.execute("DELETE FROM imports WHERE file_id=?", (file_id,))
+        protected = (
+            "SELECT symbol_id FROM code_chunks WHERE file_id=:file AND symbol_id IS NOT NULL"
+        )
+        derived = f"SELECT id FROM symbols WHERE file_id=:file AND id NOT IN ({protected})"
+        params = {"file": file_id}
+        for table in ("symbol_references", "embeddings"):
+            conn.execute(
+                f"DELETE FROM {table} WHERE symbol_id IN ({derived}) OR "
+                f"(file_id=:file AND (symbol_id IS NULL OR symbol_id NOT IN ({protected})))",
+                params,
+            )
+        for table in ("symbol_trigrams", "bm25_symbols"):
+            if table in tables:
+                conn.execute(f"DELETE FROM {table} WHERE symbol_id IN ({derived})", params)
+        conn.execute(f"DELETE FROM symbols WHERE id IN ({derived})", params)
+        # A replacement shard may already have changed files.path to the
+        # disposable snapshot path. Also remove legacy canonical-path entries.
+        path, relative = conn.execute(
+            "SELECT path, relative_path FROM files WHERE id=?", (file_id,)
+        ).fetchone()
+        conn.execute(
+            "DELETE FROM fts_code WHERE file_id=? OR "
+            "(typeof(file_id)='text' AND file_id IN (?, ?, ?))",
+            (file_id, path, relative, str(self.path_resolver.repository_root / relative)),
+        )
+        if clear_metadata:
+            conn.execute(
+                "UPDATE files SET hash=NULL, content_hash=NULL, language=NULL, size=NULL, "
+                "last_modified=NULL, indexed_at=NULL, metadata='{}' WHERE id=?",
+                (file_id,),
+            )
+
     def prepare_generation(
         self,
         committed_hashes: Dict[str, str],
@@ -579,14 +705,7 @@ class SQLiteStore:
         self._require_writable()
         with self._get_connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            retained_files = {
-                row[0]
-                for row in conn.execute(
-                    "SELECT DISTINCT file_id FROM code_chunks "
-                    "WHERE chunk_type = ? OR chunk_id LIKE 'history:%'",
-                    (PRESERVED_CHUNK_TYPE,),
-                )
-            }
+            retained_files = self.retained_file_sources(conn)
             files_by_id = {row["id"]: dict(row) for row in conn.execute("SELECT * FROM files")}
             readable_scheme = evaluate_chunk_scheme(conn, self._current_scheme())[0] in {
                 "compatible",
@@ -595,7 +714,7 @@ class SQLiteStore:
             valid_summaries = {
                 row["chunk_hash"]
                 for row in conn.execute("SELECT * FROM chunk_summaries")
-                if row["file_id"] in retained_files
+                if retained_files.get(row["file_id"]) is False
                 or (
                     readable_scheme
                     and prompt_fingerprint is not None
@@ -617,6 +736,12 @@ class SQLiteStore:
             }
             for file_id, file in files_by_id.items():
                 if file_id in retained_files:
+                    if retained_files[file_id]:
+                        self.clear_shared_source_rows(
+                            conn,
+                            file_id,
+                            clear_metadata=file["relative_path"] not in committed_hashes,
+                        )
                     continue
                 for table in ("bm25_content", "bm25_documents", "bm25_index_status"):
                     if table in auxiliary_tables:
@@ -815,12 +940,14 @@ class SQLiteStore:
             conn.execute("DELETE FROM symbol_trigrams")
             for symbol_id, name in conn.execute("SELECT id, name FROM symbols").fetchall():
                 self._store_trigrams(conn, symbol_id, name)
-            for row in conn.execute(
-                "SELECT DISTINCT file_id FROM code_chunks WHERE chunk_type = ? "
-                "OR chunk_id LIKE 'history:%'",
+            for file_id, digest in conn.execute(
+                "SELECT DISTINCT f.id, f.content_hash FROM code_chunks c JOIN files f ON f.id=c.file_id "
+                "WHERE c.chunk_type = ? OR c.chunk_id LIKE 'history:%'",
                 (PRESERVED_CHUNK_TYPE,),
             ).fetchall():
-                self._refresh_fts_code_for_file(row[0])
+                self._refresh_fts_code_for_file(
+                    file_id, source=self._source_text(conn, file_id, digest)
+                )
             conn.execute("INSERT INTO fts_code(fts_code) VALUES('rebuild')")
             if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
                 raise RuntimeError("Staged generation has invalid row relationships")
@@ -3091,24 +3218,16 @@ class SQLiteStore:
             self._invalidate_history_evidence(conn, stale)
         return {"stored": stored, "skipped": len(records) - stored}
 
-    def _refresh_fts_code_for_file(self, file_id: int) -> None:
+    def _refresh_fts_code_for_file(self, file_id: int, *, source: Optional[str] = None) -> None:
+        """Keep complete source text separate from documents, falling back to stored chunks."""
         with self._get_connection() as conn:
-            cursor = conn.execute(
-                """SELECT content
-                   FROM code_chunks
-                   WHERE file_id = ?
-                   ORDER BY line_start, chunk_index, id""",
-                (file_id,),
-            )
-            content = "\n\n".join(
-                row["content"]
-                for row in cursor.fetchall()
-                if isinstance(row["content"], str) and row["content"].strip()
-            )
+            content = self._chunk_text(conn, file_id, retained_only=source is not None)
             conn.execute("DELETE FROM fts_code WHERE file_id = ?", (file_id,))
-            conn.execute(
-                "INSERT INTO fts_code (content, file_id) VALUES (?, ?)", (content, file_id)
-            )
+            for text in (source, content):
+                if text is not None:
+                    conn.execute(
+                        "INSERT INTO fts_code(content, file_id) VALUES (?, ?)", (text, file_id)
+                    )
 
     # Reference operations
     def store_reference(
@@ -3906,6 +4025,7 @@ class SQLiteStore:
     def rebuild_fts_code(self) -> int:
         """Rebuild the fts_code table from current file records."""
         with self._get_connection() as conn:
+            retained = self.retained_file_sources(conn)
             conn.execute("DELETE FROM fts_code")
             cursor = conn.execute(
                 "SELECT id, path, relative_path FROM files WHERE is_deleted = FALSE"
@@ -3915,14 +4035,14 @@ class SQLiteStore:
 
             for row in rows:
                 file_id = row[0]
-                if conn.execute(
-                    "SELECT 1 FROM code_chunks WHERE file_id=? "
-                    "AND (chunk_type=? OR chunk_id LIKE 'history:%') LIMIT 1",
-                    (file_id, PRESERVED_CHUNK_TYPE),
-                ).fetchone():
-                    self._refresh_fts_code_for_file(file_id)
+                if file_id in retained:
+                    conn.execute(
+                        "INSERT INTO fts_code(content, file_id) VALUES (?, ?)",
+                        (self._chunk_text(conn, file_id, retained_only=True), file_id),
+                    )
                     inserted += 1
-                    continue
+                    if not retained[file_id]:
+                        continue
                 path_value = row[1] or row[2]
                 if not path_value:
                     continue
@@ -3950,7 +4070,8 @@ class SQLiteStore:
                     "INSERT INTO fts_code (content, file_id) VALUES (?, ?)",
                     (content, file_id),
                 )
-                inserted += 1
+                if file_id not in retained:
+                    inserted += 1
 
             return inserted
 

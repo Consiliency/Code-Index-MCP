@@ -3526,12 +3526,15 @@ class EnhancedDispatcher:
         sqlite_store.delete_chunks_for_file(
             file_id, preserve_imported=True, preserve_summaries=preserve_summaries
         )
+        if conn.execute("SELECT 1 FROM code_chunks WHERE file_id=? LIMIT 1", (file_id,)).fetchone():
+            # Only imported chunks remain. Use the same ownership rules as a
+            # deletion, keeping the file metadata just written for this shard.
+            sqlite_store.clear_shared_source_rows(conn, file_id, clear_metadata=False)
+            return
         derived = [
             row[0]
             for row in conn.execute(
-                "SELECT id FROM symbols s WHERE file_id=? AND NOT EXISTS "
-                "(SELECT 1 FROM code_chunks c WHERE c.symbol_id=s.id AND "
-                "(c.chunk_type='document' OR c.chunk_id LIKE 'history:%'))",
+                "SELECT id FROM symbols WHERE file_id=?",
                 (file_id,),
             ).fetchall()
         ]
