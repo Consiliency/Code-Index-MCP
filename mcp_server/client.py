@@ -8,6 +8,7 @@ from typing import Any, Sequence
 
 from mcp_server.cli.bootstrap import initialize_stateless_services
 from mcp_server.config.env_vars import get_index_git_timeout_seconds
+from mcp_server.core.ignore_patterns import build_walker_filter
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.core.repo_resolver import RepoResolver, run_repository_mutation
 from mcp_server.dispatcher.protocol import DispatcherProtocol
@@ -453,7 +454,12 @@ def _committed_target(ctx: RepoContext, requested: Path) -> Path | None:
     """Resolve a scoped Python request against the admitted repository and commit."""
     try:
         root = ctx.workspace_root.resolve(strict=True)
-        target = (root / requested).resolve(strict=True)
+        lexical = root / requested
+        target = lexical.resolve(strict=True)
+        # A scoped request names a committed path, not an alias to a different
+        # scope (possibly the whole repository).
+        if target != lexical:
+            return None
         relative = target.relative_to(root)
         if target == root:
             return target
@@ -696,6 +702,17 @@ class IndexItClient:
                 message="Choose an existing file or directory committed in the selected repository.",
             )
         if target_path.is_file():
+            admission = getattr(self.dispatcher, "index_admission_reason", None)
+            if callable(admission):
+                root = ctx.workspace_root
+                reason = admission(ctx.repo_id, target_path, root, build_walker_filter(root))
+                if isinstance(reason, str) and reason:
+                    return ClientReindexResult(
+                        path=str(target_path),
+                        mode=None,
+                        mutation_performed=False,
+                        message="The selected file is excluded by repository policy or plugin support.",
+                    )
             result = run_repository_mutation(
                 self.repo_resolver,
                 ctx,

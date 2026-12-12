@@ -62,3 +62,33 @@ def test_relative_target_restores_absent_row_from_outside_repository(tmp_path, m
                 conn.execute("SELECT COUNT(*) FROM files WHERE relative_path='a.py'").fetchone()[0]
                 == 1
             )
+
+
+def test_uncommitted_alias_and_unsupported_file_never_enter_writer(tmp_path, monkeypatch):
+    path, repo_id = build_temp_repo(
+        tmp_path,
+        "scope",
+        seed_files={
+            "a.py": "def present(): pass\n",
+            "other.unknownsuffix": "no registered owner",
+            ".gitignore": "aliasdir\n",
+        },
+    )
+    (path / "aliasdir").symlink_to(".", target_is_directory=True)
+    with (
+        boot_test_server(tmp_path, [path]),
+        open_client(workspace_root=path, registry_path=tmp_path / "registry.json") as client,
+    ):
+        resolver = client.repo_resolver
+        before = resolver._registry.get(repo_id)
+        assert resolver.classify(repo_id).ready
+
+        def never_stage(*args, **kwargs):
+            raise AssertionError("unadmitted file entered mutation")
+
+        monkeypatch.setattr(resolver, "mutate", never_stage)
+        for target in ["aliasdir", "aliasdir/a.py", "other.unknownsuffix"]:
+            reply = client.reindex(repository=repo_id, path=target)
+            assert not reply.mutation_performed and reply.mode is None
+            assert resolver.classify(repo_id).ready
+            assert resolver._registry.get(repo_id).index_generation == before.index_generation

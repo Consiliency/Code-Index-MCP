@@ -103,3 +103,21 @@ def test_bulk_sync_success_with_only_intentional_skips(sync_cli):
     assert result.stdout.count("Already up to date") == 2
     assert result.stdout.count("Skipped") == 2
     assert all(not item.kwargs["force_full"] for item in sync_cli.call_args_list)
+
+
+def test_detached_repository_without_tracked_branch_cannot_succeed(tmp_path):
+    import subprocess
+
+    from mcp_server.storage.repository_registry import RepositoryRegistry
+    from tests.test_git_index_manager import _make_git_repo
+
+    repo = _make_git_repo(tmp_path)
+    subprocess.run(["git", "branch", "-m", "topic"], cwd=repo, check=True)
+    subprocess.run(["git", "switch", "--detach"], cwd=repo, check=True)
+    registry = RepositoryRegistry(tmp_path / "registry.json")
+    key = registry.register_repository(str(repo))
+    assert registry.get(key).tracked_branch is None
+    manager = GitAwareIndexManager(registry, dispatcher=None)
+    result = manager.sync_all_repositories(force_full=True)[key]
+    assert result.action == "refused" and result.error
+    assert not registry.get(key).last_indexed_commit

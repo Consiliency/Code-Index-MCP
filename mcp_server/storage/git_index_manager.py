@@ -974,8 +974,7 @@ class GitAwareIndexManager:
             return IndexSyncResult(action="failed", commit="", error="Failed to get current commit")
 
         repo_info.current_commit = current_commit
-        if git_state and git_state.get("branch"):
-            repo_info.current_branch = git_state["branch"]
+        repo_info.current_branch = git_state.get("branch") or None
         last_indexed_commit = repo_info.last_indexed_commit
         current_branch = getattr(repo_info, "current_branch", None)
 
@@ -1020,16 +1019,11 @@ class GitAwareIndexManager:
                     code=RepositoryReadinessState.WRONG_BRANCH.value,
                     readiness=readiness.to_dict(),
                 )
-            else:
-                logger.info(
-                    "Skipping reindex for %s: current branch %r != tracked branch %r",
-                    repo_id,
-                    current_branch,
-                    repo_info.tracked_branch,
-                )
             return IndexSyncResult(
-                action="up_to_date",
+                action="refused",
                 commit=current_commit,
+                code="branch_unavailable",
+                error="Check out the tracked branch and verify the repository registration.",
                 duration_seconds=(datetime.now() - start_time).total_seconds(),
             )
 
