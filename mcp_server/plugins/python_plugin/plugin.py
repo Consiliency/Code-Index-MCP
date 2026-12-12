@@ -223,6 +223,10 @@ class Plugin(IPlugin):
                         method_start = method_node.start_point[0] + 1
                         method_end = method_node.end_point[0] + 1
                         method_sig = f"def {method_name}(...):"
+                        method_metadata = {
+                            "parent_class": name,
+                            "qualified_name": f"{name}.{method_name}",
+                        }
                         if self._sqlite_store and file_id:
                             method_id = self._sqlite_store.store_symbol(
                                 file_id,
@@ -231,7 +235,7 @@ class Plugin(IPlugin):
                                 method_start,
                                 method_end,
                                 signature=method_sig,
-                                metadata={"parent_class": name},
+                                metadata=method_metadata,
                             )
                             self._indexer.add_symbol(
                                 method_name,
@@ -243,6 +247,7 @@ class Plugin(IPlugin):
                             {
                                 "symbol": method_name,
                                 "kind": "method",
+                                "metadata": method_metadata,
                                 "signature": method_sig,
                                 "line": method_start,
                                 "span": (method_start, method_end),
@@ -286,7 +291,15 @@ class Plugin(IPlugin):
     def getDefinition(self, symbol: str) -> SymbolDef | None:
         # First try SQLite if available
         if self._sqlite_store:
-            results = self._sqlite_store.search_symbols_fuzzy(symbol, limit=1)
+            if "." in symbol:
+                results = [
+                    row
+                    for row in self._sqlite_store.get_symbol(symbol, kind="method")
+                    if row["language"] == self.lang
+                ]
+                results.sort(key=lambda row: (row["relative_path"], row["line_start"]))
+            else:
+                results = self._sqlite_store.search_symbols_fuzzy(symbol, limit=1)
             if results and results[0]["name"] == symbol:
                 result = results[0]
                 line = result.get("line_start") or result.get("line", 0)

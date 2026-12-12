@@ -475,6 +475,26 @@ def assert_chunk_scheme_readable(
         )
 
 
+# SQLite rtrim treats its second argument as a character set. Removing the
+# separators from that set trims only the leaf ("A::B.f" -> "A::B.").
+# Keep this expression identical in the partial index and the read probe.
+_HAS_SYMBOL_SEPARATOR = "instr(name, '.') + instr(name, '::') > 0"
+_SYMBOL_LEAF = "substr(name, length(rtrim(name, replace(replace(name, '.', ''), ':', ''))) + 1)"
+
+
+def matches_symbol_name(name: str, kind: str, symbol: str) -> bool:
+    """Match literal stored names and supported final-component aliases."""
+    if name == symbol:
+        return True
+    if "." in symbol or "::" in symbol:
+        return False
+    return (
+        kind in {"method", "getter", "setter", "property", "build_method", "lifecycle_method"}
+        and "." in name
+        and name.rsplit(".", 1)[1] == symbol
+    ) or ("::" in name and name.rsplit("::", 1)[1] == symbol)
+
+
 class SQLiteStore:
     """SQLite-based storage implementation with FTS5 support."""
 
@@ -516,6 +536,7 @@ class SQLiteStore:
         self._ensure_semantic_points_table()
         self._ensure_pending_vector_deletions_table()
         self._ensure_chunk_summary_audit_columns()
+        self._ensure_symbol_leaf_index()
 
     def _require_writable(self) -> None:
         if self._readonly:
@@ -2055,6 +2076,22 @@ class SQLiteStore:
         return record
 
     # Symbol operations
+    def _ensure_symbol_leaf_index(self) -> None:
+        """Index qualified spellings, including legacy rows, without changing their shape."""
+        with self._get_connection() as conn:
+            if not self._check_column_exists(conn, "symbols", "name"):
+                return  # BM25-only legacy store
+            try:
+                conn.execute(
+                    f"CREATE INDEX IF NOT EXISTS idx_symbols_leaf ON symbols({_SYMBOL_LEAF}) "
+                    f"WHERE {_HAS_SYMBOL_SEPARATOR}"
+                )
+            except sqlite3.OperationalError as exc:
+                if getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_READONLY:
+                    raise
+                # The same predicate still works on read-only pre-index generations.
+                logger.debug("Read-only generation lacks the optional symbol leaf index")
+
     def store_symbol(
         self,
         file_id: int,
@@ -2115,26 +2152,49 @@ class SQLiteStore:
                 (symbol_id, trigram),
             )
 
-    def get_symbol(self, name: str, kind: Optional[str] = None) -> List[Dict]:
-        """Get symbols by name and optionally kind."""
+    def get_symbol(
+        self, name: str, kind: Optional[str] = None, *, include_aliases: bool = False
+    ) -> List[Dict]:
+        """Probe literal names and owner-verified Python methods in one snapshot.
+
+        Python stores the indexed leaf and the class in metadata. Other workers
+        store qualified names, whose leaf aliases are opt-in for the dispatcher.
+        """
+        select = """SELECT s.*, f.path AS file_path, f.relative_path, f.language
+                    FROM symbols s JOIN files f ON s.file_id = f.id WHERE """
+        sql = select + "s.name = ? COLLATE BINARY"
+        params = [name]
+        owner, _, leaf = name.rpartition(".")
+        if owner.isidentifier() and leaf.isidentifier():
+            sql += " UNION ALL " + select + "s.name = ? COLLATE BINARY"
+            params.append(leaf)
+        elif include_aliases and "." not in name and "::" not in name:
+            sql += " UNION ALL " + select + f"{_HAS_SYMBOL_SEPARATOR} AND {_SYMBOL_LEAF} = ?"
+            # A single colon can occur literally. Recheck the complete spelling below.
+            params.append(name.rsplit(":", 1)[-1])
+
+        results = []
         with self._get_connection() as conn:
-            if kind:
-                cursor = conn.execute(
-                    """SELECT s.*, f.path as file_path
-                       FROM symbols s
-                       JOIN files f ON s.file_id = f.id
-                       WHERE s.name = ? AND s.kind = ?""",
-                    (name, kind),
-                )
-            else:
-                cursor = conn.execute(
-                    """SELECT s.*, f.path as file_path
-                       FROM symbols s
-                       JOIN files f ON s.file_id = f.id
-                       WHERE s.name = ?""",
-                    (name,),
-                )
-            return [dict(row) for row in cursor.fetchall()]
+            for row in conn.execute(sql, params):
+                if kind and row["kind"] != kind:
+                    continue
+                result = dict(row)
+                if (
+                    row["language"] == "python"
+                    and row["kind"] == "method"
+                    and row["name"].isidentifier()
+                ):
+                    # Older direct-plugin rows stored just parent_class. Never
+                    # infer an owner from proximity or the current worktree.
+                    parent = json.loads(row["metadata"] or "{}").get("parent_class")
+                    if isinstance(parent, str) and parent.isidentifier():
+                        qualified = f"{parent}.{row['name']}"
+                        result["qualified_name"] = qualified
+                        if name == qualified:
+                            result["name"] = qualified
+                if matches_symbol_name(result["name"], row["kind"], name):
+                    results.append(result)
+        return results
 
     def count_symbols_for_file(self, file_id: int) -> int:
         """Return the number of symbols stored for a given file."""

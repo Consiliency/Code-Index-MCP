@@ -181,6 +181,10 @@ class PythonPluginSemantic(PluginWithSemanticSearch):
                         method_end = method_node.end_point[0] + 1
                         method_sig = self._extract_function_signature(method_node, content)
                         method_doc = self._extract_docstring(method_node, content)
+                        method_metadata = {
+                            "parent_class": name,
+                            "qualified_name": f"{name}.{method_name}",
+                        }
                         if self._sqlite_store and file_id:
                             method_id = self._sqlite_store.store_symbol(
                                 file_id,
@@ -189,7 +193,7 @@ class PythonPluginSemantic(PluginWithSemanticSearch):
                                 method_start,
                                 method_end,
                                 signature=method_sig,
-                                metadata={"parent_class": name},
+                                metadata=method_metadata,
                             )
                             self._indexer.add_symbol(
                                 method_name,
@@ -201,6 +205,7 @@ class PythonPluginSemantic(PluginWithSemanticSearch):
                             {
                                 "symbol": method_name,
                                 "kind": "method",
+                                "metadata": method_metadata,
                                 "signature": method_sig,
                                 "line": method_start,
                                 "end_line": method_end,

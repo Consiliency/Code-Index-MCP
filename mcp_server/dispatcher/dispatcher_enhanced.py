@@ -61,6 +61,7 @@ from ..storage.sqlite_store import (
     _merge_chunk_source_metadata,
     assert_chunk_scheme_readable,
     classify_sqlite_storage_failure,
+    matches_symbol_name,
 )
 from ..storage.two_phase import TwoPhaseCommitError, two_phase_commit
 from ..utils.semantic_indexer import SemanticIndexer
@@ -1137,39 +1138,40 @@ class EnhancedDispatcher:
                     return [(compatibility_plugin, 1.0)]
         return []
 
-    @staticmethod
-    def _matches_symbol_name(name: str, kind: str, symbol: str) -> bool:
-        """Match literal stored names and supported final-component aliases."""
-        if name == symbol:
-            return True
-        if "." in symbol or "::" in symbol:
-            return False
+    def _is_document_symbol(self, row: Dict) -> bool:
+        language = row.get("language")
         return (
-            kind in {"method", "getter", "setter", "property", "build_method", "lifecycle_method"}
-            and "." in name
-            and name.rsplit(".", 1)[1] == symbol
-        ) or ("::" in name and name.rsplit("::", 1)[1] == symbol)
-
-    def _symbol_definition_rank(self, row: sqlite3.Row, symbol: str) -> tuple:
-        """Rank source definitions before documents, then exact names and stable locations."""
-        metadata = json.loads(row["metadata"] or "{}")
-        language = row["language"]
-        document = (
             language in {"markdown", "plaintext", "rst", "latex"}
             or row["kind"] in {"document", "heading", "section", "chunk"}
-            or bool(metadata.get("in_code_block"))
+            or bool(json.loads(row.get("metadata") or "{}").get("in_code_block"))
+            or (
+                language not in LANGUAGE_CONFIGS
+                and self._is_documentation_file(row.get("file_path") or "")
+            )
         )
-        if not document and language not in LANGUAGE_CONFIGS:
-            document = self._is_documentation_file(row["path"])
+
+    def _symbol_definition_rank(
+        self, row: Dict, symbol: str, *, prefer_non_init: bool = False
+    ) -> tuple:
+        """Rank source definitions before documents, then exact names and stable locations."""
+        path = row.get("relative_path") or row.get("file_path") or ""
         return (
-            document,
+            self._is_document_symbol(row),
             row["name"] != symbol,
-            row["relative_path"],
+            prefer_non_init and path.replace("\\", "/").rsplit("/", 1)[-1] == "__init__.py",
+            path,
             row["line_start"],
-            row["line_end"],
+            row.get("line_end") or row["line_start"],
             row["kind"],
-            row["name"],
+            row.get("qualified_name") or row["name"],
         )
+
+    @staticmethod
+    def _display_symbol(row: Dict, count: int) -> str:
+        """Disambiguate repeated leaves while preserving unique bare names."""
+        if count > 1 and row.get("qualified_name"):
+            return row["qualified_name"]
+        return row["name"]
 
     @staticmethod
     def _fallback_extension(store: Optional[SQLiteStore], symbol: str) -> Optional[str]:
@@ -1190,38 +1192,14 @@ class EnhancedDispatcher:
             # Definitions come from parsed symbol records; BM25 only supplies a fallback hint.
             if ctx.sqlite_store:
                 try:
-                    with ctx.sqlite_store._get_connection() as conn:
-                        rows = conn.execute(
-                            """
-                            SELECT s.name, s.kind, s.line_start, s.line_end,
-                                   s.signature, s.documentation, s.metadata,
-                                   f.path, f.relative_path, f.language
-                            FROM symbols s
-                            JOIN files f ON s.file_id = f.id
-                            WHERE s.name = ? COLLATE BINARY
-                               OR (? AND (
-                                   (s.kind IN ('method', 'getter', 'setter', 'property',
-                                               'build_method', 'lifecycle_method')
-                                    AND substr(s.name, -length(?)) = ? COLLATE BINARY)
-                                   OR substr(s.name, -length(?)) = ? COLLATE BINARY
-                               ))
-                            """,
-                            (
-                                symbol,
-                                "." not in symbol and "::" not in symbol,
-                                "." + symbol,
-                                "." + symbol,
-                                "::" + symbol,
-                                "::" + symbol,
-                            ),
-                        ).fetchall()
+                    rows = ctx.sqlite_store.get_symbol(symbol, include_aliases=True)
                     row = min(
                         rows,
                         key=lambda candidate: self._symbol_definition_rank(candidate, symbol),
                         default=None,
                     )
                     if row:
-                        name, kind = row["name"], row["kind"]
+                        name, kind = self._display_symbol(row, len(rows)), row["kind"]
                         line, end_line = row["line_start"], row["line_end"]
                         return {
                             "symbol": name,
@@ -1229,7 +1207,8 @@ class EnhancedDispatcher:
                             "language": row["language"] or "unknown",
                             "signature": row["signature"] or f"{kind} {name}",
                             "doc": row["documentation"],
-                            "defined_in": row["path"],
+                            "defined_in": row["file_path"],
+                            **({"match_count": len(rows)} if len(rows) > 1 else {}),
                             "line": line or 1,
                             "start_line": line or 1,
                             "end_line": end_line or line or 1,
@@ -1252,7 +1231,7 @@ class EnhancedDispatcher:
 
             self._operation_stats["lookups"] += 1
             self._operation_stats["total_time"] += time.time() - start_time
-            if result and not self._matches_symbol_name(result["symbol"], result["kind"], symbol):
+            if result and not matches_symbol_name(result["symbol"], result["kind"], symbol):
                 return None
             return result
 
@@ -1624,20 +1603,13 @@ class EnhancedDispatcher:
         if not sqlite_store:
             return []
         try:
-            rows = sqlite_store.get_symbol(name, kind=kind)
-            if not rows and kind:
-                # Relax kind constraint and retry
-                rows = sqlite_store.get_symbol(name, kind=None)
-            if not rows:
-                return []
-
-            # Sort: non-__init__ files first, then by line number ascending
-            def _rank(row: Dict) -> tuple:
-                fp = (row.get("file_path") or "").replace("\\", "/")
-                is_init = 1 if (fp.endswith("/__init__.py") or fp == "__init__.py") else 0
-                return (is_init, row.get("line_start", 0))
-
-            rows.sort(key=_rank)
+            rows = sqlite_store.get_symbol(name, kind=kind, include_aliases=True)
+            if kind and all(self._is_document_symbol(row) for row in rows):
+                # A document matching the kind hint must not hide a source method.
+                rows = sqlite_store.get_symbol(name, include_aliases=True)
+            # Keep the existing re-export penalty for unqualified search only.
+            bare = "." not in name and "::" not in name
+            rows.sort(key=lambda row: self._symbol_definition_rank(row, name, prefer_non_init=bare))
             results = []
             for row in rows[:limit]:
                 file_path = row.get("file_path", "")
@@ -1647,10 +1619,11 @@ class EnhancedDispatcher:
                         "file": file_path,
                         "line": row.get("line_start", 1),
                         "line_end": row.get("line_end"),
-                        "symbol": row.get("name"),
+                        "symbol": self._display_symbol(row, len(rows)),
+                        **({"match_count": len(rows)} if len(rows) > 1 else {}),
                         "snippet": snippet,
                         "score": 1.0,
-                        "language": "unknown",
+                        "language": row.get("language") or "unknown",
                     }
                 )
             return results
@@ -2667,6 +2640,10 @@ class EnhancedDispatcher:
                         {
                             "symbol": child.name,
                             "kind": "method",
+                            "metadata": {
+                                "parent_class": node.name,
+                                "qualified_name": f"{node.name}.{child.name}",
+                            },
                             "signature": f"def {child.name}(...):",
                             "line": child.lineno,
                             "span": (child.lineno, getattr(child, "end_lineno", child.lineno)),

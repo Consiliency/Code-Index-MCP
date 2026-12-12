@@ -1009,7 +1009,7 @@ class TestQueryIntent:
     def test_dotted_name(self):
         intent, name, kind = classify("SQLiteStore.get_symbol")
         assert intent == QueryIntent.SYMBOL
-        assert name == "get_symbol"
+        assert name == "SQLiteStore.get_symbol"
 
     def test_multiword_is_lexical(self):
         intent, name, kind = classify("semantic preflight")
@@ -3508,6 +3508,7 @@ class TestEnhancedDispatcherProtocolConformance:
             fts_rows = conn.execute(
                 "SELECT content FROM fts_code WHERE file_id IN (SELECT id FROM files WHERE relative_path = 'scripts/validate_mcp_comprehensive.py')"
             ).fetchall()
+        assert store.get_symbol("ValidationSuite.run")[0]["line_start"] == 2
         store.close()
         assert "ValidationSuite" in symbol_names
         assert "run" in symbol_names
