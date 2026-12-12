@@ -475,27 +475,16 @@ class SemanticIndexer:
         * A **commercial** provider (voyage/cohere) under an explicitly-set,
           non-commercial or un-opted-in profile -> refuse the source-code egress.
 
-        The settings helpers are owned by the settings lane and may not have
-        landed yet; if they cannot be imported we fail open (TRANSITIONAL — the
-        default posture is non-commercial and commercial providers are never
-        configured implicitly).
+        Use the same environment-specific profile as the startup policy.
         """
+        from mcp_server.config.environment import deployment_profile_name
+        from mcp_server.config.settings import commercial_egress_allowed, learned_models_allowed
+
         normalized = (provider_name or "").strip().lower()
-        try:
-            from mcp_server.config.settings import (
-                ACTIVE_PROFILE_ENV,
-                commercial_egress_allowed,
-                deployment_profile_is_explicitly_set,
-                learned_models_allowed,
-            )
-        except ImportError:
-            return  # Settings lane not present yet: transitional guard.
-
         # LEGACY: no explicit profile -> preserve pre-existing behavior (allow).
-        if not deployment_profile_is_explicitly_set():
+        profile_label = deployment_profile_name()
+        if profile_label is None:
             return
-
-        profile_label = os.environ.get(ACTIVE_PROFILE_ENV)
 
         # Explicit lexical_only forbids ALL learned embedding providers.
         if not learned_models_allowed():

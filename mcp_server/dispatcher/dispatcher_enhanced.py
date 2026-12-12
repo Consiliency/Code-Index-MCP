@@ -21,7 +21,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 from ..client_types import SearchRequestError, validate_search_mode
 from ..config.env_vars import get_semantic_summary_pass_budget
-from ..config.settings import reload_settings
+from ..config.settings import reload_settings, resolve_inference_policy
 from ..core.errors import IndexingError, TransientArtifactError, record_handled_error
 from ..core.ignore_patterns import EXCLUDED_DIR_PARTS as _INDEX_EXCLUDED_DIRS
 from ..core.ignore_patterns import build_walker_filter
@@ -544,7 +544,7 @@ class EnhancedDispatcher:
         enable_advanced_features: bool = True,
         use_plugin_factory: bool = True,
         lazy_load: bool = True,
-        semantic_search_enabled: bool = True,
+        semantic_search_enabled: Optional[bool] = None,
         memory_aware: bool = True,
         multi_repo_enabled: Optional[bool] = None,
         reranker_type: str = "none",
@@ -561,12 +561,22 @@ class EnhancedDispatcher:
             use_plugin_factory: Whether to use PluginFactory for dynamic loading
             lazy_load: Whether to lazy-load plugins on demand
             semantic_search_enabled: Whether to enable the dispatcher's generation-scoped
-                semantic search. Plugins are always built with plugin-level semantic
-                search disabled.
+                semantic search. Defaults to enabled except under explicit lexical-only
+                deployment. Plugins always have plugin-level semantic search disabled.
             memory_aware: Whether to use memory-aware plugin management
             multi_repo_enabled: Whether to enable multi-repository support (None = auto from env)
             reranker_type: Reranker to use — "voyage", "flashrank", "cross-encoder", or "none"
         """
+        policy = resolve_inference_policy()
+        if policy.lexical_only:
+            if semantic_search_enabled or semantic_indexer_registry is not None:
+                raise ValueError("lexical_only conflicts with explicit semantic initialization")
+            if reranker_type and reranker_type != "none":
+                raise ValueError("lexical_only conflicts with an explicit reranker_type")
+        if semantic_search_enabled is None:
+            # Preserve the Python constructor's legacy default independently of CLI flags.
+            semantic_search_enabled = not policy.lexical_only
+
         self._memory_aware = memory_aware
         self._multi_repo_enabled = multi_repo_enabled
 

@@ -509,7 +509,11 @@ class GitAwareIndexManager:
         if isinstance(repo_resolver, RepoResolver):
             repo_resolver._index_manager = self
         self.store_registry = store_registry
-        if isinstance(dispatcher, EnhancedDispatcher) and dispatcher._semantic_registry is None:
+        if (
+            isinstance(dispatcher, EnhancedDispatcher)
+            and dispatcher._semantic_enabled
+            and dispatcher._semantic_registry is None
+        ):
             from ..utils.semantic_indexer_registry import SemanticIndexerRegistry
 
             dispatcher._semantic_registry = SemanticIndexerRegistry(registry)

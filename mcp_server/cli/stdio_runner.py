@@ -1526,8 +1526,10 @@ async def initialize_services() -> None:
     _log_grammar_availability()
 
     try:
+        from mcp_server.config.settings import resolve_inference_policy
         from mcp_server.core.ignore_patterns import build_walker_filter
 
+        policy = resolve_inference_policy()
         current_dir = Path.cwd()
         enable_multi_path = os.getenv("MCP_ENABLE_MULTI_PATH", "true").lower() == "true"
 
@@ -1625,11 +1627,9 @@ async def initialize_services() -> None:
             logger.info(f"Loaded {len(plugin_instances)} active plugins from plugin manager")
 
             logger.info("Creating enhanced dispatcher with timeout protection...")
-            _explicit = os.getenv("RERANKER_TYPE", "").strip().lower()
-            reranker_type = _explicit if _explicit else "none"
             semantic_registry = None
             try:
-                if _repo_resolver is not None and getattr(_repo_resolver, "_registry", None):
+                if policy.semantic_search_enabled and getattr(_repo_resolver, "_registry", None):
                     from mcp_server.utils.semantic_indexer_registry import SemanticIndexerRegistry
 
                     semantic_registry = SemanticIndexerRegistry(_repo_resolver._registry)
@@ -1640,10 +1640,10 @@ async def initialize_services() -> None:
                 enable_advanced_features=True,
                 use_plugin_factory=True,
                 lazy_load=True,
-                semantic_search_enabled=True,
+                semantic_search_enabled=policy.semantic_search_enabled,
                 memory_aware=True,
                 multi_repo_enabled=None,
-                reranker_type=reranker_type,
+                reranker_type=policy.reranker_type or "none",
                 semantic_indexer_registry=semantic_registry,
             )
 
@@ -1700,9 +1700,13 @@ async def initialize_services() -> None:
                     f"Could not build local RepoContext (non-fatal): {type(_ctx_err).__name__}"
                 )
 
-        if isinstance(dispatcher, EnhancedDispatcher) and not (
-            getattr(dispatcher, "_semantic_registry", None)
-            or getattr(dispatcher, "_semantic_indexer_fallback", None)
+        if (
+            policy.semantic_search_enabled
+            and isinstance(dispatcher, EnhancedDispatcher)
+            and not (
+                getattr(dispatcher, "_semantic_registry", None)
+                or getattr(dispatcher, "_semantic_indexer_fallback", None)
+            )
         ):
             logger.warning(
                 "Semantic search not available — running in BM25-only mode. "
@@ -1941,8 +1945,9 @@ async def call_tool(
             ]
         )
 
-    if _lazy_summarizer is None and sqlite_store is not None:
-        from mcp_server.config.settings import Settings
+    from mcp_server.config.settings import Settings, learned_models_allowed
+
+    if _lazy_summarizer is None and sqlite_store is not None and learned_models_allowed():
         from mcp_server.indexing.summarization import LazyChunkWriter
 
         _settings = Settings.from_environment()
