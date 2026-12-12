@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, cast
 
 from mcp_server.plugin_system.plugin_discovery import PluginDiscovery
+from mcp_server.plugins.language_registry import EXTENSION_OWNERS
 from mcp_server.plugins.memory_aware_manager import get_memory_aware_manager
 from mcp_server.plugins.plugin_factory import PluginFactory
 from mcp_server.utils.index_discovery import IndexDiscovery
@@ -98,48 +99,11 @@ class RepositoryPluginLoader:
 
     def _build_language_map(self) -> Dict[str, str]:
         """Build mapping of file extensions to language names."""
-        # Common mappings
-        extension_map = {
-            ".py": "python",
-            ".js": "javascript",
-            ".jsx": "javascript",
-            ".ts": "typescript",
-            ".tsx": "typescript",
-            ".java": "java",
-            ".go": "go",
-            ".rs": "rust",
-            ".c": "c",
-            ".cpp": "cpp",
-            ".cc": "cpp",
-            ".cxx": "cpp",
-            ".h": "c",
-            ".hpp": "cpp",
-            ".cs": "csharp",
-            ".swift": "swift",
-            ".kt": "kotlin",
-            ".rb": "ruby",
-            ".php": "php",
-            ".r": "r",
-            ".scala": "scala",
-            ".dart": "dart",
-            ".lua": "lua",
-            ".jl": "julia",
-            ".ml": "ocaml",
+        # Keep legacy detection hints for extensions outside the registry.
+        return {
             ".clj": "clojure",
-            ".ex": "elixir",
-            ".exs": "elixir",
-            ".erl": "erlang",
-            ".hrl": "erlang",
-            ".hs": "haskell",
-            ".elm": "elm",
             ".fs": "fsharp",
             ".fsx": "fsharp",
-            ".pl": "perl",
-            ".pm": "perl",
-            ".sh": "bash",
-            ".bash": "bash",
-            ".zsh": "bash",
-            ".fish": "bash",
             ".ps1": "powershell",
             ".psm1": "powershell",
             ".zig": "zig",
@@ -148,25 +112,10 @@ class RepositoryPluginLoader:
             ".sv": "systemverilog",
             ".vhd": "vhdl",
             ".vhdl": "vhdl",
-            ".html": "html",
-            ".htm": "html",
-            ".css": "css",
-            ".scss": "css",
             ".sass": "css",
             ".less": "css",
-            ".xml": "xml",
-            ".json": "json",
-            ".yaml": "yaml",
-            ".yml": "yaml",
-            ".toml": "toml",
-            ".md": "markdown",
-            ".markdown": "markdown",
-            ".rst": "restructuredtext",
-            ".tex": "latex",
             ".bib": "bibtex",
-        }
-
-        return extension_map
+        } | EXTENSION_OWNERS
 
     async def analyze_repository(
         self, repository_path: Path, force_refresh: bool = False

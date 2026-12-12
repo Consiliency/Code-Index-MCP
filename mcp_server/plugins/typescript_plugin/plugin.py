@@ -22,6 +22,7 @@ from ...plugin_base_enhanced import plugin_level_semantic_opted_in
 from ...storage.sqlite_store import SQLiteStore
 from ...utils.fuzzy_indexer import FuzzyIndexer
 from ...utils.semantic_indexer import SemanticIndexer
+from ..language_registry import get_language_by_extension
 from .declaration_handler import DeclarationHandler
 from .tsconfig_parser import TSConfigParser
 from .type_system import TypeAnnotationExtractor, TypeInferenceEngine
@@ -58,14 +59,9 @@ class Plugin(IPlugin):
         self._ts_language = _get_ts_language("typescript")
         self._ts_parser.language = self._ts_language
 
-        # Configure TSX
-        try:
-            self._tsx_language = _get_ts_language("tsx")
-            self._tsx_parser.language = self._tsx_language
-        except Exception:
-            # Fallback to TypeScript parser for TSX
-            self._tsx_parser.language = self._ts_language
-            logger.warning("TSX parser not available, using TypeScript parser")
+        # Missing TSX must follow the dispatcher's unavailable grammar path.
+        self._tsx_language = _get_ts_language("tsx")
+        self._tsx_parser.language = self._tsx_language
 
         # Initialize indexers and storage
         self._indexer = FuzzyIndexer(sqlite_store=sqlite_store)
@@ -162,11 +158,10 @@ class Plugin(IPlugin):
 
     def supports(self, path: str | Path) -> bool:
         """Check if this plugin supports the given file."""
-        suffixes = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".d.ts"}
         path_obj = Path(path)
 
         # Check extension
-        if path_obj.suffix.lower() not in suffixes:
+        if get_language_by_extension(path_obj.suffix.lower()) not in {"typescript", "javascript"}:
             return False
 
         # Check if included by tsconfig
@@ -174,9 +169,10 @@ class Plugin(IPlugin):
 
     def _get_parser(self, path: Path) -> Parser:
         """Get the appropriate parser for the file type."""
-        if path.suffix in {".tsx"}:
+        suffix = path.suffix.lower()
+        if suffix == ".tsx":
             return self._tsx_parser
-        elif path.suffix in {".ts", ".d.ts"}:
+        if suffix == ".ts":
             return self._ts_parser
         return self._js_parser
 

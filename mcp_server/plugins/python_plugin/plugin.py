@@ -25,6 +25,7 @@ from ...plugin_base import (
 from ...storage.sqlite_store import SQLiteStore
 from ...utils.fuzzy_indexer import FuzzyIndexer
 from ...utils.treesitter_wrapper import TreeSitterWrapper
+from ..language_registry import get_language_by_extension
 
 
 class Plugin(IPlugin):
@@ -83,7 +84,9 @@ class Plugin(IPlugin):
     }
 
     def _preindex(self) -> None:
-        for path in Path(".").rglob("*.py"):
+        for path in Path(".").rglob("*.py*"):
+            if not self.supports(path):
+                continue
             if any(part in self._EXCLUDED_DIRS for part in path.parts):
                 continue
             try:
@@ -95,7 +98,7 @@ class Plugin(IPlugin):
     # ------------------------------------------------------------------
     def supports(self, path: str | Path) -> bool:
         """Return True if file extension matches plugin."""
-        return Path(path).suffix == ".py"
+        return get_language_by_extension(Path(path).suffix) == "python"
 
     def bind(self, ctx) -> None:
         workspace_root = getattr(ctx, "workspace_root", None)
@@ -301,7 +304,9 @@ class Plugin(IPlugin):
             # SQLite is authoritative when available — no filesystem fallback
             return None
 
-        for path in Path(".").rglob("*.py"):
+        for path in Path(".").rglob("*.py*"):
+            if not self.supports(path):
+                continue
             try:
                 source = path.read_text()
                 script = jedi.Script(code=source, path=str(path))
@@ -329,7 +334,9 @@ class Plugin(IPlugin):
     def findReferences(self, symbol: str) -> list[Reference]:
         refs: list[Reference] = []
         seen: set[tuple[str, int]] = set()
-        for path in Path(".").rglob("*.py"):
+        for path in Path(".").rglob("*.py*"):
+            if not self.supports(path):
+                continue
             try:
                 source = path.read_text()
                 script = jedi.Script(code=source, path=str(path))

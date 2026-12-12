@@ -32,6 +32,7 @@ from ...plugin_base import (
 )
 from ...storage.sqlite_store import SQLiteStore
 from ...utils.fuzzy_indexer import FuzzyIndexer
+from ..language_registry import LANGUAGE_CONFIGS
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,8 @@ class Plugin(IPlugin, IHtmlCssPlugin, ILanguageAnalyzer):
     """HTML/CSS plugin for code intelligence."""
 
     lang = "html_css"
+    _HTML_EXTENSIONS = tuple(LANGUAGE_CONFIGS["html"]["extensions"])
+    _CSS_EXTENSIONS = (*LANGUAGE_CONFIGS["css"]["extensions"], ".scss", ".sass", ".less")
 
     def __init__(self, sqlite_store: Optional[SQLiteStore] = None) -> None:
         """Initialize the HTML/CSS plugin.
@@ -95,7 +98,7 @@ class Plugin(IPlugin, IHtmlCssPlugin, ILanguageAnalyzer):
     @property
     def supported_extensions(self) -> List[str]:
         """Get list of file extensions this plugin supports."""
-        return [".html", ".htm", ".css", ".scss", ".sass", ".less"]
+        return [*self._HTML_EXTENSIONS, *self._CSS_EXTENSIONS]
 
     @property
     def supported_languages(self) -> List[str]:
@@ -472,7 +475,7 @@ class Plugin(IPlugin, IHtmlCssPlugin, ILanguageAnalyzer):
                 # CSS selector - find HTML elements it targets
                 refs = self.findReferences(symbol)
                 for ref in refs:
-                    if ref.file.endswith((".html", ".htm")):
+                    if ref.file.endswith(self._HTML_EXTENSIONS):
                         hierarchy["callees"].append(ref.file)
             else:
                 # HTML element - find CSS selectors that target it
@@ -481,7 +484,7 @@ class Plugin(IPlugin, IHtmlCssPlugin, ILanguageAnalyzer):
                 for selector in potential_selectors:
                     refs = self.findReferences(selector)
                     for ref in refs:
-                        if ref.file.endswith((".css", ".scss", ".sass", ".less")):
+                        if ref.file.endswith(self._CSS_EXTENSIONS):
                             hierarchy["callers"].append(selector)
 
             return Result.success_result(hierarchy)
@@ -575,8 +578,8 @@ class Plugin(IPlugin, IHtmlCssPlugin, ILanguageAnalyzer):
 
     def _preindex(self) -> None:
         """Pre-index all supported files in the current directory."""
-        for pattern in ["*.html", "*.htm", "*.css", "*.scss", "*.sass", "*.less"]:
-            for path in Path(".").rglob(pattern):
+        for extension in self.supported_extensions:
+            for path in Path(".").rglob(f"*{extension}"):
                 try:
                     # Skip common build directories
                     if any(
@@ -597,16 +600,15 @@ class Plugin(IPlugin, IHtmlCssPlugin, ILanguageAnalyzer):
 
     def supports(self, path: str | Path) -> bool:
         """Check if this plugin supports the given file."""
-        suffixes = {".html", ".htm", ".css", ".scss", ".sass", ".less"}
-        return Path(path).suffix.lower() in suffixes
+        return Path(path).suffix.lower() in self.supported_extensions
 
     def _is_css_file(self, path: Path) -> bool:
         """Check if the file is a CSS file."""
-        return path.suffix.lower() in {".css", ".scss", ".sass", ".less"}
+        return path.suffix.lower() in self._CSS_EXTENSIONS
 
     def _is_html_file(self, path: Path) -> bool:
         """Check if the file is an HTML file."""
-        return path.suffix.lower() in {".html", ".htm"}
+        return path.suffix.lower() in self._HTML_EXTENSIONS
 
     def indexFile(self, path: str | Path, content: str) -> IndexShard:
         """Parse and index an HTML or CSS file."""
@@ -1134,8 +1136,8 @@ class Plugin(IPlugin, IHtmlCssPlugin, ILanguageAnalyzer):
                     return sym_def
 
         # Search in all supported files
-        for pattern in ["*.html", "*.htm", "*.css", "*.scss", "*.sass", "*.less"]:
-            for path in Path(".").rglob(pattern):
+        for extension in self.supported_extensions:
+            for path in Path(".").rglob(f"*{extension}"):
                 try:
                     # Skip common build directories
                     if any(
@@ -1173,8 +1175,8 @@ class Plugin(IPlugin, IHtmlCssPlugin, ILanguageAnalyzer):
             symbol_value = symbol
 
         # Search in HTML files
-        for pattern in ["*.html", "*.htm"]:
-            for path in Path(".").rglob(pattern):
+        for extension in self._HTML_EXTENSIONS:
+            for path in Path(".").rglob(f"*{extension}"):
                 try:
                     if any(
                         part in path.parts
@@ -1217,8 +1219,8 @@ class Plugin(IPlugin, IHtmlCssPlugin, ILanguageAnalyzer):
                     continue
 
         # Search in CSS files
-        for pattern in ["*.css", "*.scss", "*.sass", "*.less"]:
-            for path in Path(".").rglob(pattern):
+        for extension in self._CSS_EXTENSIONS:
+            for path in Path(".").rglob(f"*{extension}"):
                 try:
                     if any(
                         part in path.parts
@@ -1301,12 +1303,14 @@ class Plugin(IPlugin, IHtmlCssPlugin, ILanguageAnalyzer):
         # If it's a CSS selector, find HTML usage
         if symbol.startswith("#") or symbol.startswith("."):
             refs["html_usage"] = [
-                ref for ref in self.findReferences(symbol) if ref.file.endswith((".html", ".htm"))
+                ref
+                for ref in self.findReferences(symbol)
+                if ref.file.endswith(self._HTML_EXTENSIONS)
             ]
             refs["css_definitions"] = [
                 ref
                 for ref in self.findReferences(symbol)
-                if ref.file.endswith((".css", ".scss", ".sass", ".less"))
+                if ref.file.endswith(self._CSS_EXTENSIONS)
             ]
 
         return refs

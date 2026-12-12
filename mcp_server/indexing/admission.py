@@ -130,21 +130,19 @@ def plugin_admission_reason(
     ``plugin_supports`` supplies that last check; callers without loaded
     plugins (the default sweep wiring) omit it.
     """
-    from ..plugins.language_registry import get_all_extensions, get_language_by_extension
+    from ..plugins.language_registry import get_language_by_extension
     from ..plugins.plugin_factory import PluginFactory
 
     if exact_bounded_reason(path, root) is not None:
         return None
-    if path.suffix not in get_all_extensions():
+    language = get_language_by_extension(path.suffix)
+    if language is None:
         if plugin_supports is not None and plugin_supports(path):
             return None
         return UNSUPPORTED_EXTENSION
-    language = get_language_by_extension(path.suffix.lower())
-    state = "unsupported"
-    if language is not None:
-        state = PluginFactory.get_plugin_availability(language)["state"]
-        if state == "enabled":
-            return None
+    state = PluginFactory.get_plugin_availability(language)["state"]
+    if state == "enabled":
+        return None
     if plugin_supports is not None and plugin_supports(path):
         return None
     return f"{PLUGIN_REASON_PREFIX}{state}"

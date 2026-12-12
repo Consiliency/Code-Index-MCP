@@ -197,6 +197,14 @@ class _GraphState:
 # ``code-embeddings-<lang>`` collections with the legacy profile (#121).
 _PLUGIN_LEVEL_SEMANTIC = False
 
+# Directly injected workers can expose a shorter name or a shared implementation.
+_LEGACY_PLUGIN_NAMES = {
+    "javascript": "js",
+    "c_sharp": "csharp",
+    "html": "html_css",
+    "css": "html_css",
+}
+
 
 def _get_profile_collection_name(profile: Any, fallback: str) -> str:
     """Return the configured collection name for a semantic profile."""
@@ -771,6 +779,13 @@ class EnhancedDispatcher:
             self._legacy_plugins = []
             self._loaded_languages = set()
 
+    def _cached_plugin_for_language(self, language: str) -> Optional[IPlugin]:
+        """Resolve factory keys and directly injected worker names."""
+        owner = self._lang_cache.get(language)
+        if owner is None and language in _LEGACY_PLUGIN_NAMES:
+            owner = self._lang_cache.get(_LEGACY_PLUGIN_NAMES[language])
+        return owner
+
     def _ensure_plugin_loaded(self, language: str) -> Optional[IPlugin]:
         """Ensure a plugin for the given language is loaded.
 
@@ -784,8 +799,8 @@ class EnhancedDispatcher:
         language = language.lower().replace("-", "_")
 
         # Check if already loaded
-        if language in self._lang_cache:
-            return self._lang_cache[language]
+        if (owner := self._cached_plugin_for_language(language)) is not None:
+            return owner
 
         # The sweep thread and indexing threads can both reach this; serialize
         # the load so plugin collections are never mutated concurrently.
@@ -799,8 +814,8 @@ class EnhancedDispatcher:
         return lock
 
     def _ensure_plugin_loaded_locked(self, language: str) -> Optional[IPlugin]:
-        if language in self._lang_cache:
-            return self._lang_cache[language]
+        if (owner := self._cached_plugin_for_language(language)) is not None:
+            return owner
 
         # If not using factory or already tried to load, return None
         if (
@@ -1048,43 +1063,57 @@ class EnhancedDispatcher:
             repo_ctx = ctx  # type: ignore[assignment]
             target_path = path
 
-        # Check explicitly-registered legacy plugins first
-        for p in self._legacy_plugins:
-            if p.supports(target_path):
-                return p
-
-        if repo_ctx is not None:
-            managed = self._plugin_set_registry.plugins_for_file(repo_ctx, target_path)
-            if managed:
-                return managed[0][0]
-            language = get_language_by_extension(target_path.suffix.lower())
-            if language:
-                availability = PluginFactory.get_plugin_availability(language)
-                if availability.get("state") != "enabled":
-                    compatibility_plugin = self._ensure_plugin_loaded(language)
-                    if compatibility_plugin:
-                        return compatibility_plugin
-
-        # Use advanced routing if available
-        if self._enable_advanced and self._router:
-            route_result = self._router.get_best_plugin(target_path)
-            if route_result:
-                return route_result.plugin
-
+        language = get_language_by_extension(target_path.suffix.lower())
+        if language is None:
+            # Keep registration order for explicit custom extensions.
+            for plugin in self._legacy_plugins:
+                if plugin.supports(target_path):
+                    return plugin
+        else:
+            matches = self._registered_file_candidates(repo_ctx, target_path, language)
+            if matches:
+                return matches[0][0]
         raise RuntimeError(f"{NO_PLUGIN_ERROR_PREFIX}{target_path}")
 
     def get_plugins_for_file(self, ctx: RepoContext, path: Path) -> List[Tuple[IPlugin, float]]:
-        """Get all plugins that can handle a file with confidence scores."""
+        """Get plugins eligible to index the file, with confidence scores."""
+        language = get_language_by_extension(path.suffix.lower())
+        if language is not None:
+            return self._registered_file_candidates(ctx, path, language)
         if self._legacy_plugins and self._enable_advanced and self._router:
-            route_results = self._router.route_file(path)
-            return [(result.plugin, result.confidence) for result in route_results]
+            return [(r.plugin, r.confidence) for r in self._router.route_file(path)]
+        return [(p, 1.0) for p in self._legacy_plugins if p.supports(path)]
+
+    def _registered_file_candidates(
+        self, ctx: Optional[RepoContext], path: Path, language: str
+    ) -> List[Tuple[IPlugin, float]]:
+        """Keep injected, eager and lazy workers on the same extension owner."""
         if self._legacy_plugins:
-            matching_plugins: List[Tuple[IPlugin, float]] = []
+            owner = self._cached_plugin_for_language(language)
+            if owner is not None:
+                return [(owner, 1.0)] if owner.supports(path) else []
+
+            # Preserve explicit custom handlers and the disabled-language
+            # compatibility path. Never substitute a different built-in worker
+            # for an enabled owner (e.g. JS for a tsconfig-excluded TSX file).
+            enabled = PluginFactory.get_plugin_availability(language)["state"] == "enabled"
             for plugin in self._legacy_plugins:
+                if enabled and (
+                    plugin.lang in LANGUAGE_CONFIGS or plugin.lang in _LEGACY_PLUGIN_NAMES.values()
+                ):
+                    continue
                 if plugin.supports(path):
-                    matching_plugins.append((plugin, 1.0))
-            return matching_plugins
-        return self._plugin_set_registry.plugins_for_file(ctx, path)
+                    return [(plugin, 1.0)]
+
+        if ctx is not None:
+            managed = self._plugin_set_registry.plugins_for_file(ctx, path)
+            if managed:
+                return managed
+            if PluginFactory.get_plugin_availability(language)["state"] != "enabled":
+                compatibility_plugin = self._ensure_plugin_loaded(language)
+                if compatibility_plugin:
+                    return [(compatibility_plugin, 1.0)]
+        return []
 
     @staticmethod
     def _matches_symbol_name(name: str, kind: str, symbol: str) -> bool:
@@ -4016,7 +4045,7 @@ class EnhancedDispatcher:
                         return True
                 except Exception as exc:
                     logger.debug("Plugin supports() failed for %s: %s", path, type(exc).__name__)
-            language = get_language_by_extension(path.suffix.lower())
+            language = get_language_by_extension(path.suffix)
             return bool(language) and self._ensure_plugin_loaded(language) is not None
 
         return supports
