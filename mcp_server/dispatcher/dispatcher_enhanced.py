@@ -3522,31 +3522,20 @@ class EnhancedDispatcher:
         sqlite_store.delete_chunks_for_file(
             file_id, preserve_imported=True, preserve_summaries=preserve_summaries
         )
-        if conn.execute("SELECT 1 FROM code_chunks WHERE file_id=? LIMIT 1", (file_id,)).fetchone():
-            # Only imported chunks remain. Use the same ownership rules as a
-            # deletion, keeping the file metadata just written for this shard.
-            sqlite_store.clear_shared_source_rows(
-                conn, file_id, clear_metadata=False, previous_path=previous_path
-            )
-            return
-        derived = [
-            row[0]
-            for row in conn.execute(
-                "SELECT id FROM symbols WHERE file_id=?",
-                (file_id,),
-            ).fetchall()
-        ]
-        tables = {
-            row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
-        }
-        for start in range(0, len(derived), 500):
-            batch = derived[start : start + 500]
-            placeholders = ",".join("?" for _ in batch)
-            for table in ("symbol_trigrams", "symbol_references", "bm25_symbols"):
-                if table in tables:
-                    conn.execute(f"DELETE FROM {table} WHERE symbol_id IN ({placeholders})", batch)
-            conn.execute(f"DELETE FROM symbols WHERE id IN ({placeholders})", batch)
-        sqlite_store.clear_fts_code_rows(conn, file_id, previous_path=previous_path)
+        # Clear dependent rows before deleting symbols, even if no document
+        # survives. Legacy BM25 tables and embeddings may still own references.
+        retained = conn.execute(
+            "SELECT 1 FROM code_chunks WHERE file_id=? LIMIT 1", (file_id,)
+        ).fetchone()
+        sqlite_store.clear_shared_source_rows(
+            conn,
+            file_id,
+            clear_metadata=False,
+            previous_path=previous_path,
+            refresh_fts=bool(retained),
+        )
+        if not retained:
+            sqlite_store.clear_fts_code_rows(conn, file_id, previous_path=previous_path)
 
     def get_statistics(self, ctx: RepoContext) -> Dict[str, Any]:
         """Get statistics about indexed files and languages."""
@@ -3629,7 +3618,9 @@ class EnhancedDispatcher:
             raise RuntimeError("Required semantic deletion did not complete")
         owner = _deletion_collection(ctx, sem)
         outcome = store.drain_pending_vector_deletions(
-            lambda collection, point_ids: sem.delete_remote_points(point_ids, collection=collection),
+            lambda collection, point_ids: sem.delete_remote_points(
+                point_ids, collection=collection
+            ),
             only_collection=owner,
         )
         if outcome["groups_failed"] or store.has_pending_vector_deletions(owner):

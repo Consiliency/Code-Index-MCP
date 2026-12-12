@@ -199,7 +199,10 @@ def test_legacy_key_migration_covers_unfetched_issues_and_rolls_back(
     original = _history_ids(sqlite_store)
     old_key = "history:reflection"
     with sqlite_store._get_connection() as conn:
-        conn.execute("UPDATE code_chunks SET chunk_id=?, node_id=?", (old_key, old_key))
+        conn.execute(
+            "UPDATE code_chunks SET chunk_id=?, node_id=?, content_end=6, line_end=11, chunk_index=99",
+            (old_key, old_key),
+        )
     sqlite_store.store_chunk_summary(old_key, next(iter(original.values())), 0, 1, "old", "fixture")
     sqlite_store.upsert_semantic_point("fixture", old_key, 10, "main")
     sqlite_store.upsert_semantic_point("other", old_key + ":part:1", 11, "extra")
@@ -222,6 +225,13 @@ def test_legacy_key_migration_covers_unfetched_issues_and_rolls_back(
 
     sqlite_store.upsert_history_issue_documents(repo_id, [updated])
     assert _history_ids(sqlite_store) == original
+    from mcp_server.indexing.source_metadata import HISTORY_ISSUE_TYPES
+
+    for _, migrated in original:
+        doc = sqlite_store.get_chunk_by_chunk_id(migrated)
+        assert doc["content_end"] == len(doc["content"])
+        assert doc["line_end"] == len(doc["content"].splitlines())
+        assert doc["chunk_index"] == HISTORY_ISSUE_TYPES.index("reflection")
     assert not sqlite_store.get_chunk_summary(old_key)
     assert {p["point_id"] for p in sqlite_store.get_pending_vector_deletions()} == {10, 11}
     assert sqlite_store.get_semantic_point_ids("other", ["document:unrelated"]) == [12]

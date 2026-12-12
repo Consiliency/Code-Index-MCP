@@ -211,3 +211,80 @@ def test_replacement_keeps_separate_retained_rendering(
     assert store.clear_retained_sources({"shared.py"}) == 1
     assert not store.search_code_fts("complete")
     assert [r["file_id"] for r in store.search_code_fts("retained")] == [file_id]
+
+
+@pytest.mark.parametrize("embedding", [True, False])
+def test_ordinary_replacement_clears_dependent_rows(stage: RepoContext, embedding: bool) -> None:
+    from mcp_server.indexer.bm25_indexer import BM25Indexer
+
+    store = stage.sqlite_store
+    _write(stage, "item.py", "obsolete", symbols=[{"name": "obsolete"}])
+    symbol = store.get_symbol("obsolete")[0]
+    file_id = symbol["file_id"]
+    BM25Indexer(store).add_document(symbol["file_path"], "obsolete", {"symbol_list": [symbol]})
+    with store._get_connection() as conn:
+        assert conn.execute("SELECT file_id FROM bm25_content").fetchone()[0] == file_id
+        conn.execute("INSERT INTO imports(file_id, imported_path) VALUES (?, 'old')", (file_id,))
+        if embedding:
+            conn.execute(
+                "INSERT INTO embeddings(file_id,symbol_id,embedding,model_version) "
+                "VALUES (?,?,X'00','fixture')",
+                (file_id, symbol["id"]),
+            )
+    _write(stage, "item.py", "live")
+    with closing(SQLiteStore(store.db_path)) as reader:
+        assert not reader.get_symbol("obsolete")
+        assert not reader.search_bm25("obsolete", table="bm25_content")
+        assert reader.search_bm25("live")[0]["file_id"] == file_id
+        with reader._get_connection() as conn:
+            for table in ("embeddings", "imports", "bm25_index_status", "bm25_symbols"):
+                assert not conn.execute(f"SELECT 1 FROM {table}").fetchone()
+            assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_deleted_owners_are_excluded_before_limiting(stage: RepoContext) -> None:
+    store = stage.sqlite_store
+    for name in ("old.py", "live.py"):
+        _write(stage, name, "needle", symbols=[{"name": "needle"}])
+    with store._get_connection() as conn:
+        conn.execute("UPDATE files SET is_deleted=1 WHERE relative_path='old.py'")
+        conn.execute("INSERT INTO fts_code(content, file_id) VALUES ('legacyword','old.py')")
+    assert not store.search_code_fts("legacyword")
+    for read in (
+        store.search_bm25,
+        store.search_code_fts,
+        store.search_symbols,
+        store.search_symbols_fts,
+        store.search_symbols_fuzzy,
+    ):
+        hits = read("needle", limit=1)
+        assert len(hits) == 1
+        assert Path(hits[0].get("file_path") or hits[0]["filepath"]).name == "live.py"
+    assert [row["relative_path"] for row in store.get_symbol("needle")] == ["live.py"]
+
+
+def test_common_term_uses_indexed_file_probes(stage: RepoContext) -> None:
+    store = stage.sqlite_store
+    with store._get_connection() as conn:
+
+        def lookup_cost(count: int) -> int:
+            steps = 0
+
+            def tick() -> int:
+                nonlocal steps
+                steps += 1
+                return 0
+
+            conn.set_progress_handler(tick, 1)
+            try:
+                assert len(store.search_bm25("needle", limit=count)) == count
+            finally:
+                conn.set_progress_handler(None, 0)
+            return steps
+
+        for i in range(65):
+            _write(stage, f"{i}.py", "needle")
+            if i == 4:
+                small = lookup_cost(5)
+        large = lookup_cost(65)
+        assert large < small * 24, (small, large)

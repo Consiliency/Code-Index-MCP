@@ -182,8 +182,8 @@ def _looks_like_symbol_precise_query(query: str) -> bool:
 _FTS_FILE_JOIN = """
     LEFT JOIN files f ON
         (typeof(fts.file_id) = 'integer' AND f.id = fts.file_id)
-        OR (typeof(fts.file_id) = 'text' AND
-            (f.path = fts.file_id OR f.relative_path = fts.file_id))
+        OR (typeof(fts.file_id) = 'text' AND f.path = fts.file_id)
+        OR (typeof(fts.file_id) = 'text' AND f.relative_path = fts.file_id)
 """
 
 
@@ -536,7 +536,7 @@ class SQLiteStore:
         self._ensure_semantic_points_table()
         self._ensure_pending_vector_deletions_table()
         self._ensure_chunk_summary_audit_columns()
-        self._ensure_symbol_leaf_index()
+        self._ensure_reader_indexes()
 
     def _require_writable(self) -> None:
         if self._readonly:
@@ -2197,12 +2197,19 @@ class SQLiteStore:
         return record
 
     # Symbol operations
-    def _ensure_symbol_leaf_index(self) -> None:
-        """Index qualified spellings, including legacy rows, without changing their shape."""
+    def _ensure_reader_indexes(self) -> None:
+        """Keep typed path and symbol lookups indexed on older generations."""
         with self._get_connection() as conn:
-            if not self._check_column_exists(conn, "symbols", "name"):
-                return  # BM25-only legacy store
+            self._active_owner = (
+                "COALESCE(f.is_deleted, 0) = 0"
+                if self._check_column_exists(conn, "files", "is_deleted")
+                else "1"
+            )
             try:
+                if self._check_column_exists(conn, "files", "path"):
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_path ON files(path)")
+                if not self._check_column_exists(conn, "symbols", "name"):
+                    return  # BM25-only legacy store
                 conn.execute(
                     f"CREATE INDEX IF NOT EXISTS idx_symbols_leaf ON symbols({_SYMBOL_LEAF}) "
                     f"WHERE {_HAS_SYMBOL_SEPARATOR}"
@@ -2211,7 +2218,7 @@ class SQLiteStore:
                 if getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_READONLY:
                     raise
                 # The same predicate still works on read-only pre-index generations.
-                logger.debug("Read-only generation lacks the optional symbol leaf index")
+                logger.debug("Read-only generation lacks an optional lookup index")
 
     def store_symbol(
         self,
@@ -2281,8 +2288,8 @@ class SQLiteStore:
         Python stores the indexed leaf and the class in metadata. Other workers
         store qualified names, whose leaf aliases are opt-in for the dispatcher.
         """
-        select = """SELECT s.*, f.path AS file_path, f.relative_path, f.language
-                    FROM symbols s JOIN files f ON s.file_id = f.id WHERE """
+        select = f"""SELECT s.*, f.path AS file_path, f.relative_path, f.language
+                    FROM symbols s JOIN files f ON s.file_id = f.id WHERE {self._active_owner} AND """
         sql = select + "s.name = ? COLLATE BINARY"
         params = [name]
         owner, _, leaf = name.rpartition(".")
@@ -3289,7 +3296,7 @@ class SQLiteStore:
         """Rekey all legacy issues, including those outside this fetch's filters."""
         legacy = tuple(f"history:{kind}" for kind in HISTORY_ISSUE_TYPES)
         rows = conn.execute(
-            f"""SELECT c.id, c.file_id, c.chunk_id, f.relative_path FROM code_chunks c
+            f"""SELECT c.id, c.file_id, c.chunk_id, c.content, f.relative_path FROM code_chunks c
                 JOIN files f ON f.id=c.file_id
                 WHERE f.repository_id=? AND f.relative_path GLOB '.mcp-index/history/*'
                   AND c.chunk_type='document' AND c.chunk_id IN ({','.join('?' for _ in legacy)})""",
@@ -3305,7 +3312,16 @@ class SQLiteStore:
             stale.update((old, key, f"{path}:file-summary"))
             conn.execute("DELETE FROM embeddings WHERE file_id=?", (row["file_id"],))
             conn.execute(
-                "UPDATE code_chunks SET chunk_id=?, node_id=? WHERE id=?", (key, key, row["id"])
+                "UPDATE code_chunks SET chunk_id=?, node_id=?, content_start=0, content_end=?, "
+                "line_start=1, line_end=?, chunk_index=? WHERE id=?",
+                (
+                    key,
+                    key,
+                    len(row["content"]),
+                    len(row["content"].splitlines()),
+                    legacy.index(old),
+                    row["id"],
+                ),
             )
         return stale
 
@@ -3511,7 +3527,7 @@ class SQLiteStore:
                 s.documentation
             FROM symbols s
             JOIN files f ON s.file_id = f.id
-            WHERE {where_clause}
+            WHERE {self._active_owner} AND ({where_clause})
             ORDER BY s.name
             LIMIT ?
         """
@@ -3582,6 +3598,7 @@ class SQLiteStore:
                 JOIN sym_totals t ON t.symbol_id = m.symbol_id
                 JOIN symbols s ON s.id = m.symbol_id
                 JOIN files f ON f.id = s.file_id
+                WHERE {self._active_owner}
                 ORDER BY score DESC, s.name
                 LIMIT ?
                 """,
@@ -3747,11 +3764,11 @@ class SQLiteStore:
         """
         with self._get_connection() as conn:
             cursor = conn.execute(
-                """SELECT s.*, f.path as file_path
+                f"""SELECT s.*, f.path as file_path
                    FROM symbols s
                    JOIN files f ON s.file_id = f.id
                    JOIN fts_symbols ON s.id = fts_symbols.rowid
-                   WHERE fts_symbols MATCH ?
+                   WHERE fts_symbols MATCH ? AND {self._active_owner}
                    ORDER BY rank
                    LIMIT ?""",
                 (query, limit),
@@ -3777,7 +3794,7 @@ class SQLiteStore:
                        COALESCE(f.path, f.relative_path, CAST(fts.file_id AS TEXT)) as file_path
                    FROM fts_code fts
                    {_FTS_FILE_JOIN}
-                   WHERE fts_code MATCH ?
+                   WHERE fts_code MATCH ? AND {self._active_owner}
                    ORDER BY rank
                    LIMIT ?""",
                 (query, fetch_limit),
@@ -4080,7 +4097,7 @@ class SQLiteStore:
                         f.last_modified
                     FROM fts_code fts
                     {_FTS_FILE_JOIN}
-                    WHERE fts_code MATCH ?
+                    WHERE fts_code MATCH ? AND {self._active_owner}
                         AND (? IS NULL OR COALESCE(f.path, CAST(fts.file_id AS TEXT)) GLOB ?
                              OR f.relative_path GLOB ?)
                         AND (? IS NULL OR COALESCE(f.path, f.relative_path, CAST(fts.file_id AS TEXT)) LIKE ?)
