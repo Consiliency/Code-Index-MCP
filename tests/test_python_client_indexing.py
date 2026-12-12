@@ -8,15 +8,21 @@ from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
 def test_direct_client_reindex_and_status_work_for_registered_repo(tmp_path: Path):
     token = "pyclient_reindex_token"
     symbol = "pyclient_reindexed_symbol"
-    repo_path, _ = build_temp_repo(
+    repo_path, repo_id = build_temp_repo(
         tmp_path,
         "pyclient_index_repo",
-        seed_files={"seed.py": "def seed():\n    return 'seed'\n"},
+        seed_files={
+            "seed.py": "def seed():\n    return 'seed'\n",
+            "fresh.py": f"def {symbol}():\n    return '{token}'\n",
+        },
     )
-    new_file = repo_path / "fresh.py"
-    new_file.write_text(f"def {symbol}():\n    return '{token}'\n", encoding="utf-8")
-
-    with boot_test_server(tmp_path, [repo_path]):
+    with boot_test_server(tmp_path, [repo_path]) as server:
+        # The fixture seeds all Python files. Require the operation to restore
+        # an absent committed file instead of observing that seed.
+        store = server.store_registry.get(repo_id)
+        row = store.get_file(str(repo_path / "fresh.py"))
+        assert store.remove_file("fresh.py", row["repository_id"])
+        assert not store.get_symbol(symbol)
         with open_client(
             workspace_root=repo_path, registry_path=tmp_path / "registry.json"
         ) as client:

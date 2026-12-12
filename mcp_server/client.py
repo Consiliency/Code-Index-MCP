@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from typing import Any, Sequence
 
 from mcp_server.cli.bootstrap import initialize_stateless_services
+from mcp_server.config.env_vars import get_index_git_timeout_seconds
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.core.repo_resolver import RepoResolver, run_repository_mutation
 from mcp_server.dispatcher.protocol import DispatcherProtocol
@@ -447,6 +449,42 @@ def search_result_for_gateway(result: ClientSearchResult) -> list[dict[str, Any]
     ]
 
 
+def _committed_target(ctx: RepoContext, requested: Path) -> Path | None:
+    """Resolve a scoped Python request against the admitted repository and commit."""
+    try:
+        root = ctx.workspace_root.resolve(strict=True)
+        target = (root / requested).resolve(strict=True)
+        relative = target.relative_to(root)
+        if target == root:
+            return target
+        if not (target.is_file() or target.is_dir()):
+            return None
+        # The manager checks this same commit again under its writer lock.
+        # Exact literal paths keep wildcard characters in filenames inert.
+        entry = subprocess.run(
+            [
+                "git",
+                "--literal-pathspecs",
+                "ls-tree",
+                "-z",
+                ctx.registry_entry.last_indexed_commit,
+                "--",
+                relative.as_posix(),
+            ],
+            cwd=root,
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=get_index_git_timeout_seconds(),
+        ).stdout
+    except OSError, ValueError, RuntimeError, subprocess.SubprocessError:
+        return None
+    mode = entry.partition(b" ")[0]
+    if mode not in ({b"100644", b"100755"} if target.is_file() else {b"040000"}):
+        return None
+    return target
+
+
 class IndexItClient:
     def __init__(
         self,
@@ -623,10 +661,14 @@ class IndexItClient:
         path: str | Path | None = None,
         repository: str | Path | None = None,
     ) -> ClientReindexResult:
-        scope = str(repository) if repository is not None else (str(path) if path else None)
-        readiness = _resolve_readiness(
-            self.repo_resolver, scope, workspace_root=self.workspace_root
-        )
+        requested = Path(path).expanduser() if path is not None else None
+        if repository is not None:
+            scope = str(repository)
+        elif requested is not None and requested.is_absolute():
+            scope = str(requested)
+        else:
+            scope = str(self.workspace_root or Path.cwd())
+        readiness = self.repo_resolver.classify(scope)
         if readiness is not None and not readiness.ready:
             return ClientReindexResult(
                 path=str(path) if path is not None else scope,
@@ -643,7 +685,16 @@ class IndexItClient:
                 mutation_performed=False,
                 message="Repository context could not be resolved",
             )
-        target_path = Path(path).expanduser() if path is not None else ctx.workspace_root
+        target_path = (
+            _committed_target(ctx, requested) if requested is not None else ctx.workspace_root
+        )
+        if target_path is None:
+            return ClientReindexResult(
+                path=str(path),
+                mode=None,
+                mutation_performed=False,
+                message="Choose an existing file or directory committed in the selected repository.",
+            )
         if target_path.is_file():
             result = run_repository_mutation(
                 self.repo_resolver,

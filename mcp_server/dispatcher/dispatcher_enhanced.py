@@ -3689,9 +3689,13 @@ class EnhancedDispatcher:
         # Walk directory while pruning excluded directories early.
         if recursive:
 
+            def walk_error(error: OSError) -> None:
+                # A partial traversal cannot certify that a staged refresh succeeded.
+                raise error
+
             def iter_files() -> Iterable[Path]:
                 # followlinks=False (default, made explicit) keeps us cycle-safe.
-                for current_root, dirnames, filenames in os.walk(directory, followlinks=False):
+                for current_root, dirnames, filenames in os.walk(directory, followlinks=False, onerror=walk_error):
                     root_path = Path(current_root)
                     dirnames[:] = [
                         dirname
