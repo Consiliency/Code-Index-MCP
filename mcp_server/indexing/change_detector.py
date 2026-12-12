@@ -5,15 +5,31 @@ and determining what needs to be reindexed.
 """
 
 import logging
+import os
+import re
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Set
+from typing import BinaryIO, Callable, Iterator, List, Optional, Set
 
+from ..config.env_vars import get_index_git_timeout_seconds
 from ..plugins.language_registry import get_all_extensions
 from ..utils.subprocess_env import get_full_env
 
 logger = logging.getLogger(__name__)
+
+# Bound the raw status buffer independently of Git's execution deadline.
+# Oversized changes are handled by the same committed-tree fallback as failures.
+_MAX_INVENTORY_BYTES = 32 * 1024 * 1024
+_GitRunner = Callable[..., subprocess.CompletedProcess[bytes]]
+_SINGLE_PATH_KINDS = {
+    "A": "added",
+    "M": "modified",
+    "T": "modified",
+    "U": "modified",
+    "D": "deleted",
+}
 
 
 class ChangeInventoryError(subprocess.SubprocessError):
@@ -40,173 +56,140 @@ class FileChange:
     old_path: Optional[str] = None  # For renames
 
 
+def nul_fields(data: bytes) -> Iterator[bytes]:
+    """Read nonempty fields, refusing a truncated or malformed Git inventory."""
+    start = 0
+    while start < len(data):
+        end = data.find(b"\0", start)
+        if end <= start:
+            raise ChangeInventoryError("Empty or unterminated Git inventory field")
+        yield data[start:end]
+        start = end + 1
+
+
+def read_git_inventory(args: list[str], cwd: Path, run_git: _GitRunner) -> bytes:
+    """Spool Git output so an oversized inventory cannot fill the Python heap."""
+    with tempfile.TemporaryFile() as output:
+        result = run_git(args, cwd, stdout=output)
+        result.check_returncode()
+        size = output.seek(0, os.SEEK_END)
+        if size > _MAX_INVENTORY_BYTES:
+            raise ChangeInventoryError("Git change inventory exceeds the input limit")
+        output.seek(0)
+        return output.read(size)
+
+
+def _git_path(field: bytes) -> str:
+    path = os.fsdecode(field)
+    relative = Path(path)
+    if (
+        relative.anchor
+        or ".." in relative.parts
+        or any(part in {"", "."} for part in path.split("/"))
+    ):
+        raise ChangeInventoryError("Invalid repository-relative Git path")
+    return path
+
+
 class ChangeDetector:
     """Detects file changes between commits for incremental indexing."""
 
-    def __init__(self, repo_path: Path):
+    def __init__(self, repo_path: Path) -> None:
         self.repo_path = repo_path
         self.supported_extensions = get_all_extensions()
 
+    @staticmethod
+    def _run_git(
+        args: list[str], cwd: Path, *, stdout: BinaryIO
+    ) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            stdout=stdout,
+            stderr=subprocess.PIPE,
+            check=True,
+            timeout=get_index_git_timeout_seconds(),
+            env=get_full_env(),
+        )
+
     def get_changes_since_commit(
-        self, from_commit: str, to_commit: str = "HEAD"
+        self,
+        from_commit: str,
+        to_commit: str = "HEAD",
+        *,
+        run_git: _GitRunner | None = None,
     ) -> List[FileChange]:
-        """Get all file changes between two commits.
-
-        Args:
-            from_commit: Starting commit SHA
-            to_commit: Ending commit SHA (default: HEAD)
-
-        Returns:
-            List of FileChange objects
-        """
-        changes = []
-
-        try:
-            cmd = ["git", "diff", "--name-status", "--find-renames", from_commit, to_commit]
-            result = subprocess.run(
-                cmd,
-                cwd=self.repo_path,
-                capture_output=True,
-                text=True,
-                check=True,
-                env=get_full_env(),
-            )
-
-            for line in result.stdout.strip().splitlines():
-                change = self._parse_status_line(line)
-                if change:
-                    changes.append(change)
-
-        except subprocess.CalledProcessError as e:
-            logger.error(f"Failed to get git diff: {e}")
-
-        return changes
+        """Return a complete inventory or raise so the caller can rebuild safely."""
+        # Staged sync supplies its shutdown-aware process-group runner.
+        run = run_git or self._run_git
+        args = [
+            "diff",
+            "--name-status",
+            "-z",
+            "--find-renames",
+            "--find-copies",
+            "--no-ext-diff",
+            "--end-of-options",
+            from_commit,
+            to_commit,
+            "--",
+        ]
+        return self._parse_status(read_git_inventory(args, self.repo_path, run))
 
     def get_uncommitted_changes(self) -> List[FileChange]:
-        """Get uncommitted changes in the working directory.
-
-        Returns:
-            List of FileChange objects
-        """
+        """Read staged, unstaged and untracked names without Git path quoting."""
         changes = []
-
-        try:
-            # Get staged changes
-            cmd = ["git", "diff", "--cached", "--name-status", "--find-renames"]
-            result = subprocess.run(
-                cmd,
-                cwd=self.repo_path,
-                capture_output=True,
-                text=True,
-                check=True,
-                env=get_full_env(),
+        for options in (["--cached"], []):
+            args = ["diff", *options, "--name-status", "-z", "--find-renames", "--no-ext-diff"]
+            changes.extend(
+                self._parse_status(read_git_inventory(args, self.repo_path, self._run_git))
             )
 
-            for line in result.stdout.strip().splitlines():
-                change = self._parse_status_line(line)
-                if change:
-                    changes.append(change)
-
-            # Get unstaged changes
-            cmd = ["git", "diff", "--name-status", "--find-renames"]
-            result = subprocess.run(
-                cmd,
-                cwd=self.repo_path,
-                capture_output=True,
-                text=True,
-                check=True,
-                env=get_full_env(),
-            )
-
-            for line in result.stdout.strip().splitlines():
-                change = self._parse_status_line(line)
-                if change:
-                    changes.append(change)
-
-            # Get untracked files
-            cmd = ["git", "ls-files", "--others", "--exclude-standard"]
-            result = subprocess.run(
-                cmd,
-                cwd=self.repo_path,
-                capture_output=True,
-                text=True,
-                check=True,
-                env=get_full_env(),
-            )
-
-            for path in result.stdout.strip().splitlines():
-                if path and self._is_supported_file(path):
-                    changes.append(FileChange(path, "added"))
-
-        except subprocess.CalledProcessError as e:
-            logger.error(f"Failed to get uncommitted changes: {e}")
-
+        args = ["ls-files", "--others", "--exclude-standard", "-z"]
+        for field in nul_fields(read_git_inventory(args, self.repo_path, self._run_git)):
+            path = _git_path(field)
+            if self._is_supported_file(path):
+                changes.append(FileChange(path, "added"))
         return changes
 
-    def _parse_status_line(self, line: str) -> Optional[FileChange]:
-        """Parse a git status line into a FileChange.
+    def _parse_status(self, data: bytes) -> list[FileChange]:
+        fields = nul_fields(data)
+        changes = []
+        for raw in fields:
+            try:
+                status = raw.decode("ascii")
+                paths = [_git_path(next(fields))]
+                if status.startswith(("R", "C")):
+                    paths.append(_git_path(next(fields)))
+            except (StopIteration, UnicodeDecodeError) as exc:
+                raise ChangeInventoryError("Malformed Git name-status record") from exc
+            change = self._parse_status_line((status, *paths))
+            if change:
+                changes.append(change)
+        return changes
 
-        Args:
-            line: Git status line
-
-        Returns:
-            FileChange or None
-        """
-        if not line:
+    def _parse_status_line(self, line: tuple[str, ...] | str) -> Optional[FileChange]:
+        """Classify one record. Only legacy callers supply a tab-separated string."""
+        status, *paths = line.split("\t") if isinstance(line, str) else line
+        if status in _SINGLE_PATH_KINDS and len(paths) == 1 and paths[0]:
+            if self._is_supported_file(paths[0]):
+                return FileChange(paths[0], _SINGLE_PATH_KINDS[status])
             return None
-
-        parts = line.split("\t")
-        if len(parts) < 2:
+        if re.fullmatch(r"[RC](?:0[0-9]{2}|100)", status) and len(paths) == 2 and all(paths):
+            old, new = paths
+            if status.startswith("C"):
+                # Copying does not change the source.
+                return FileChange(new, "added") if self._is_supported_file(new) else None
+            if self._is_supported_file(old) or self._is_supported_file(new):
+                return FileChange(new, "renamed", old)
             return None
-
-        status = parts[0]
-        code = status[:1]
-        if code == "A":
-            path = parts[1]
-            if self._is_supported_file(path):
-                return FileChange(path, "added")
-        elif code in {"M", "T", "U"}:
-            # T: the entry changed type (file/symlink/gitlink). U: unmerged.
-            # Both mean the path's indexed content must be re-derived.
-            path = parts[1]
-            if self._is_supported_file(path):
-                return FileChange(path, "modified")
-        elif code == "D":
-            path = parts[1]
-            if self._is_supported_file(path):
-                return FileChange(path, "deleted")
-        elif code in {"R", "C"} and len(parts) < 3:
-            # Malformed rename/copy record; ignored as before.
-            return None
-        elif code == "R":
-            old_path = parts[1]
-            new_path = parts[2]
-            if self._is_supported_file(old_path) or self._is_supported_file(new_path):
-                return FileChange(new_path, "renamed", old_path)
-        elif code == "C":
-            # A copy leaves the source untouched; only the destination is new.
-            new_path = parts[2]
-            if self._is_supported_file(new_path):
-                return FileChange(new_path, "added")
-        else:
-            # X ("unknown", a Git bug) or any status this parser does not know:
-            # dropping it would let a sync publish rows for content that is no
-            # longer in the tree, so the inventory is refused instead.
-            raise ChangeInventoryError(f"Unclassifiable git change status {status!r}")
-
-        return None
+        raise ChangeInventoryError("Unclassifiable Git name-status record")
 
     def _is_supported_file(self, path: str) -> bool:
-        """Check if a file path has a supported extension.
-
-        Args:
-            path: File path
-
-        Returns:
-            True if supported
-        """
         file_path = Path(path)
-        return file_path.suffix in self.supported_extensions
+        return file_path.name in {".gitignore", ".mcp-index-ignore"} or (
+            file_path.suffix in self.supported_extensions
+        )
 
     def get_affected_directories(self, changes: List[FileChange]) -> Set[str]:
         """Get set of directories affected by changes.

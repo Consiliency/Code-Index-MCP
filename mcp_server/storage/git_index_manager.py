@@ -51,13 +51,18 @@ from ..health.repository_readiness import (
     coverage_from_marker,
     published_grammar_degradation,
 )
-from ..indexing.change_detector import ChangeDetector
+from ..indexing.change_detector import ChangeDetector, nul_fields, read_git_inventory
 from ..indexing.lock_registry import clear_rebuild_owner, lock_registry, record_rebuild_owner
 from ..plugins.language_registry import get_language_by_extension
 from ..utils import grammar_cache
 from ..utils.memory_release import release_rebuild_memory
 from .repository_registry import RepositoryRegistry
-from .sqlite_store import SnapshotStalledError, SQLiteStore, read_grammar_degradation
+from .sqlite_store import (
+    PRESERVED_CHUNK_TYPE,
+    SnapshotStalledError,
+    SQLiteStore,
+    read_grammar_degradation,
+)
 from .store_registry import StoreRegistry
 
 
@@ -1092,6 +1097,7 @@ class GitAwareIndexManager:
             full_reason = "grammar-degradation marker unreadable"
         else:
             try:
+                self._rebuild_checkpoint("change_inventory")
                 candidate = self._get_changed_files(repo_path, last_indexed_commit, current_commit)
                 policy_paths = candidate.added + candidate.modified + candidate.deleted
                 policy_paths += [path for pair in candidate.renamed for path in pair]
@@ -1106,6 +1112,13 @@ class GitAwareIndexManager:
                     )
                 else:
                     changes = candidate
+                self._rebuild_checkpoint("change_inventory_complete")
+            except RebuildShutdownRequested:
+                return IndexSyncResult(
+                    action="failed",
+                    commit=current_commit,
+                    error="Service shutdown requested during change inventory",
+                )
             except OSError, subprocess.SubprocessError:
                 full_reason = "change inventory unavailable"
         return self._rebuild_repository_index_locked(
@@ -1373,6 +1386,26 @@ class GitAwareIndexManager:
         current_branch = git_state.get("branch") if git_state else None
         if not current_commit:
             return IndexSyncResult(action="failed", commit="", error="Failed to get current commit")
+        # A scoped callback cannot update unrelated files. Pin it to the
+        # published provenance seen by the resolver, before fencing readers.
+        # A verified artifact replaces all derived rows and has its own pin.
+        scoped = stage_operation is not None and not replace_derived
+        if scoped and (
+            expected_owner is None
+            or current_commit != expected_owner.last_indexed_commit
+            or current_commit != repo_info.last_indexed_commit
+            or not current_branch
+            or current_branch != expected_owner.tracked_branch
+            or current_branch != repo_info.tracked_branch
+            or current_branch != expected_owner.last_indexed_branch
+            or current_branch != repo_info.last_indexed_branch
+        ):
+            return IndexSyncResult(
+                action="refused",
+                commit=current_commit,
+                code=_COMMIT_MOVED,
+                error="Scoped update no longer matches the published branch and commit; sync first",
+            )
         if changes is not None and changes_commit is not None and current_commit != changes_commit:
             # The change set brings the index to ``changes_commit`` only.
             # Publishing it under another HEAD would label stale rows as
@@ -1554,11 +1587,27 @@ class GitAwareIndexManager:
                 registry_entry=stage_info,
                 staging=True,
             )
+            # The snapshot also contains policy files and unsupported languages.
+            # Only keep rows the full walk would still admit on this host.
+            is_excluded = build_walker_filter(source_root)
+            admitted_hashes = {}
+            for path, digest in hashes.items():
+                if self._shutdown.is_set():
+                    raise RebuildShutdownRequested("service shutdown requested during admission")
+                reason = self._stage_admission_reason(repo_id, source_root, path, is_excluded)
+                if reason == "unreadable":
+                    raise StagedRebuildError("Committed input unreadable during admission")
+                if reason is None:
+                    admitted_hashes[path] = digest
+
+            def stored(path: str) -> bool:
+                return path in admitted_hashes
+
             if replace_derived or (changes is None and stage_operation is None):
                 contract_getter = getattr(self.dispatcher, "get_semantic_summary_contract", None)
                 contract = contract_getter(stage_ctx) if callable(contract_getter) else None
                 stage_store.prepare_generation(
-                    hashes,
+                    admitted_hashes,
                     profile,
                     (
                         contract.get("prompt_fingerprint")
@@ -1579,17 +1628,6 @@ class GitAwareIndexManager:
             # builds only; gateway and subdirectory stage operations stay fail-
             # closed. Availability is decided once, here (#117).
             grammar_availability = self._grammar_availability() if stage_operation is None else None
-            # The shared admission predicate decides which committed paths
-            # are stored, exactly as the full walk does: a path it rejects
-            # (no plugin for the language, disabled language) is ignored,
-            # and an indexed path that is no longer admitted is deleted
-            # (Consiliency/Code-Index-MCP#111).
-            is_excluded = build_walker_filter(source_root)
-
-            def stored(path: str) -> bool:
-                return path in hashes and (
-                    self._stage_admission_reason(repo_id, source_root, path, is_excluded) is None
-                )
 
             def deferred(path: str) -> bool:
                 return grammar_availability is not None and grammar_availability.defers(
@@ -1630,10 +1668,7 @@ class GitAwareIndexManager:
                 full_call_completed = True
             else:
                 # Project Git changes onto the admitted snapshot and previously indexed rows.
-                with stage_store._get_connection() as connection:
-                    indexed = {
-                        row[0] for row in connection.execute("SELECT relative_path FROM files")
-                    }
+                indexed = self._removable_source_paths(stage_store)
                 admitted = ChangeSet(added=[], modified=[], deleted=[], renamed=[])
                 not_admitted = 0
                 admitted.deleted = [path for path in changes.deleted if path in indexed]
@@ -1698,15 +1733,23 @@ class GitAwareIndexManager:
                 degradation = self._apply_grammar_degradation(
                     stage_ctx,
                     stage_store,
-                    hashes,
-                    stored,
+                    admitted_hashes,
                     grammar_availability,
                     result,
                     incremental=changes is not None,
                 )
-            if degradation and not self._has_indexable_source(
-                hashes, stored, set(degradation.get("languages") or ())
-            ):
+            elif scoped:
+                # A scoped repair inherits the published coverage marker.
+                degradation = stage_store.get_grammar_degradation()
+            deferred_languages = set((degradation or {}).get("languages") or ())
+            if deferred_languages:
+                admitted_hashes = {
+                    path: digest
+                    for path, digest in admitted_hashes.items()
+                    if get_language_by_extension(Path(path).suffix.lower())
+                    not in deferred_languages
+                }
+            if degradation and not admitted_hashes:
                 # Decided from the admitted committed inputs, not from leftover
                 # rows: retained history/document rows must not let a generation
                 # with every source file deferred publish (#117 review).
@@ -1714,6 +1757,11 @@ class GitAwareIndexManager:
                     "Every admitted file needs a tree-sitter grammar that is "
                     "unavailable; run `mcp-index grammars prefetch`, then reindex"
                 )
+            # prepare_generation keeps matching file hashes for summary reuse,
+            # but clears derived rows. An incomplete walk cannot rely on those
+            # copied hashes as evidence that it regenerated the source.
+            if full_call_completed and result.indexed < len(admitted_hashes):
+                raise StagedRebuildError("Full walk did not index every admitted source file")
             if getattr(self.dispatcher, "_semantic_enabled", False) is True:
                 self._finalize_staged_vectors(repo_id, stage_ctx)
             stage_store.rebuild_generation_indexes()
@@ -1729,7 +1777,7 @@ class GitAwareIndexManager:
                 stage_store._set_config(
                     connection, "index_generation", generation, "Durable generation"
                 )
-            if not self._index_path_has_durable_rows(generation_path):
+            if not self._index_path_has_durable_rows(stage_store, admitted_hashes):
                 if degradation:
                     raise GrammarUnavailableRebuildError(
                         "Every admitted file needs a tree-sitter grammar that is "
@@ -1911,6 +1959,22 @@ class GitAwareIndexManager:
             if mutation_admitted:
                 release_rebuild_memory(repo_id)
 
+    @staticmethod
+    def _removable_source_paths(store: SQLiteStore) -> set[str]:
+        """Never hard-delete or move a file owning imported history or documents."""
+        with store._get_connection() as connection:
+            return {
+                row[0]
+                for row in connection.execute(
+                    """SELECT relative_path FROM files
+                       WHERE COALESCE(is_deleted, 0) = 0 AND id NOT IN (
+                           SELECT file_id FROM code_chunks WHERE file_id IS NOT NULL
+                           AND (chunk_type = ? OR chunk_id LIKE 'history:%')
+                       )""",
+                    (PRESERVED_CHUNK_TYPE,),
+                )
+            }
+
     def _grammar_availability(self) -> Optional[grammar_cache.GrammarAvailability]:
         """Snapshot which languages cannot load their grammars, once per build.
 
@@ -1927,8 +1991,7 @@ class GitAwareIndexManager:
         self,
         ctx: RepoContext,
         store: SQLiteStore,
-        hashes: Dict[str, str],
-        stored: Any,
+        admitted_hashes: Dict[str, str],
         availability: grammar_cache.GrammarAvailability,
         result: UpdateResult,
         *,
@@ -1951,14 +2014,18 @@ class GitAwareIndexManager:
             return None  # complete coverage, nothing to clear
         counts: Dict[str, int] = {}
         if candidates:
-            for path in hashes:
+            for path in admitted_hashes:
                 language = get_language_by_extension(Path(path).suffix.lower())
-                if language in candidates and stored(path):
+                if language in candidates:
                     counts[language] = counts.get(language, 0) + 1
             for language, entry in result.degraded_languages.items():
                 if not counts.get(language) and entry.get("files"):
                     counts[language] = int(entry["files"])
-            for relative in store.stored_paths_for_languages(candidates):
+            affected = store.stored_paths_for_languages(candidates)
+            sources = self._removable_source_paths(store) if affected else set()
+            for relative in affected:
+                if relative not in sources:
+                    continue
                 if self.dispatcher is None:
                     raise StagedRebuildError("No dispatcher available to drop degraded rows")
                 full_path = ctx.workspace_root / relative
@@ -1994,16 +2061,6 @@ class GitAwareIndexManager:
                 ", ".join(sorted({g for entry in languages.values() for g in entry["grammars"]})),
             )
         return marker
-
-    @staticmethod
-    def _has_indexable_source(hashes: Dict[str, str], stored: Any, degraded: set) -> bool:
-        """Whether any committed file outside ``degraded`` would be stored."""
-        for path in hashes:
-            if get_language_by_extension(Path(path).suffix.lower()) in degraded:
-                continue
-            if stored(path):
-                return True
-        return False
 
     @staticmethod
     def _repairable_languages(
@@ -2472,9 +2529,7 @@ class GitAwareIndexManager:
         self._rebuild_checkpoint("snapshot_inputs")
         listing = self._run_git(["ls-tree", "-r", "-l", "-z", commit], repo_path).stdout
         entries = []
-        for record in listing.split(b"\0"):
-            if not record:
-                continue
+        for record in nul_fields(listing):
             metadata, encoded_path = record.split(b"\t", 1)
             mode, kind, oid, size = metadata.split()
             relative = Path(os.fsdecode(encoded_path))
@@ -2675,8 +2730,40 @@ class GitAwareIndexManager:
                 shutil.copy2(sidecar, Path(f"{quarantine_path}{suffix}"))
         return quarantine_path
 
-    def _index_path_has_durable_rows(self, path: Path) -> bool:
-        return path.exists() and ReadinessClassifier._inspect_index(path) is None
+    def _index_path_has_durable_rows(self, store: SQLiteStore, expected: Dict[str, str]) -> bool:
+        """Require exact active source coverage in the finished generation.
+
+        Only rows owned solely by imported history or documents are exempt.
+        Mixed rows still own code, and a source can legitimately have no chunks.
+        """
+        path = Path(store.db_path)
+        if not path.exists() or ReadinessClassifier._inspect_index(path) is not None:
+            return False
+        remaining = set(expected)
+        with store._get_connection() as connection:
+            rows = connection.execute(
+                """SELECT relative_path, content_hash FROM files
+                   WHERE COALESCE(is_deleted, 0) = 0 AND id NOT IN (
+                       SELECT file_id FROM code_chunks WHERE file_id IS NOT NULL
+                       GROUP BY file_id
+                       HAVING COUNT(*) = COUNT(*) FILTER (
+                           WHERE chunk_type = ? OR chunk_id LIKE 'history:%'
+                       )
+                   )""",
+                (PRESERVED_CHUNK_TYPE,),
+            )
+            for relative, digest in rows:
+                if relative not in expected or expected[relative] != digest:
+                    raise StagedRebuildError(
+                        "Staged source paths or content hashes differ from the committed "
+                        "snapshot; run a full rebuild"
+                    )
+                remaining.discard(relative)
+        if remaining:
+            raise StagedRebuildError(
+                f"Staged index lacks {len(remaining)} admitted source file(s); run a full rebuild"
+            )
+        return True
 
     def _resolve_ctx(self, repo_id: str) -> Optional[RepoContext]:
         """Resolve a RepoContext for the registered repository before mutation."""
@@ -2766,7 +2853,9 @@ class GitAwareIndexManager:
             ChangeSet
         """
         changes = ChangeSet(added=[], modified=[], deleted=[], renamed=[])
-        for change in ChangeDetector(repo_path).get_changes_since_commit(from_commit, to_commit):
+        for change in ChangeDetector(repo_path).get_changes_since_commit(
+            from_commit, to_commit, run_git=self._run_git
+        ):
             path_excluded = any(part in EXCLUDED_DIR_PARTS for part in Path(change.path).parts)
             if change.change_type == "added":
                 if not path_excluded:
@@ -3063,23 +3152,9 @@ class GitAwareIndexManager:
 
     def _should_full_reindex(self, repo_path: Path, changes: ChangeSet) -> bool:
         """Decide whether change volume warrants a full reindex."""
-        try:
-            result = subprocess.run(
-                ["git", "ls-files"],
-                cwd=repo_path,
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            tracked_files = [line for line in result.stdout.splitlines() if line.strip()]
-            total = len(tracked_files)
-            if total == 0:
-                return False
-
-            ratio = changes.total_changes() / total
-            return ratio >= 0.5
-        except subprocess.CalledProcessError:
-            return False
+        listing = read_git_inventory(["ls-files", "-z"], repo_path, self._run_git)
+        total = sum(1 for _ in nul_fields(listing))
+        return total > 0 and changes.total_changes() / total >= 0.5
 
     def _semantic_stage_error(self, semantic: Optional[Dict[str, Any]]) -> Optional[str]:
         """Return an exact force-full blocker when the semantic stage did not finish cleanly."""
