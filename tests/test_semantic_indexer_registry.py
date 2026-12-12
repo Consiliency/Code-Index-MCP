@@ -592,3 +592,24 @@ def test_real_generation_clients_coexist_until_lease_drain(tmp_path, monkeypatch
         assert second.qdrant.get_collections().collections
     finally:
         registry.shutdown()
+
+
+def test_namespace_binds_whole_profile_configuration(tmp_path: Path) -> None:
+    """Until profile-local migration, even adding an unused profile changes the root."""
+    from mcp_server.utils.semantic_indexer_registry import SemanticIndexerRegistry
+
+    repo_reg = _make_registry_with_repos(tmp_path)
+    alpha, beta = repo_reg.get("repo-a"), repo_reg.get("repo-b")
+    locate = SemanticIndexerRegistry.generation_root
+    with patch("mcp_server.utils.semantic_indexer_registry.get_settings") as settings:
+        profiles = {"primary": {"embedding_dimension": 1024}}
+        settings.return_value.get_semantic_profiles_config.return_value = profiles
+        settings.return_value.get_semantic_default_profile.return_value = "primary"
+        original = locate(alpha)
+        assert original != locate(beta)
+        profiles["unused"] = {"embedding_dimension": 768}
+        expanded = locate(alpha)
+        assert expanded != original and expanded != locate(beta)
+        del profiles["unused"]
+        assert locate(alpha) == original
+        assert not original.exists() and not expanded.exists()
