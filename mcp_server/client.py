@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sqlite3
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -15,9 +17,12 @@ from mcp_server.dispatcher.protocol import DispatcherProtocol
 from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadiness,
+    SemanticReadiness,
+    SemanticReadinessState,
     readiness_queryable,
     readiness_snapshot,
 )
+from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.storage.store_registry import StoreRegistry
 
 from .client_types import (
@@ -320,8 +325,53 @@ def _execute_search_service(
     readiness, unavailable = _check_query_generation(repo_resolver, ctx, readiness, fresh=False)
     if unavailable is not None:
         return _unavailable_search(options, unavailable)
-    semantic_readiness = None
-    if options.semantic and ctx is not None:
+    if ctx is None:
+        raise RuntimeError("Repository context could not be resolved")
+
+    def dispatch() -> ClientSearchResult:
+        return _search_in_generation(dispatcher, repo_resolver, options, ctx, readiness)
+
+    if not options.semantic or not isinstance(ctx.sqlite_store, SQLiteStore):
+        return dispatch()
+
+    # In-place summary replacement can exchange points without changing the
+    # generation, collection, or any of the readiness counts. Guard misses too.
+    store = ctx.sqlite_store
+    try:
+        with store.observe_query_commits() as changed:
+            result = dispatch()
+            if result.code or result.index_unavailable or not changed():
+                return result
+    except sqlite3.Error:
+        return _search_error(
+            options, "semantic_search_failed", "Could not verify the semantic index.", readiness
+        )
+    current = ReadinessClassifier.classify_semantic_registered(ctx.registry_entry, store)
+    if current.ready:
+        current = replace(
+            current,
+            state=SemanticReadinessState.SEMANTIC_STALE,
+            remediation="Retry the query against the updated semantic index.",
+        )
+    return replace(
+        result,
+        results=(),
+        code="semantic_not_ready",
+        semantic_readiness=current.to_dict(),
+        message="Index changed during semantic search. Retry the query.",
+        semantic_fallback_status="refused_not_ready",
+    )
+
+
+def _search_in_generation(
+    dispatcher: DispatcherProtocol,
+    repo_resolver: RepoResolver | None,
+    options: ClientSearchOptions,
+    ctx: RepoContext,
+    readiness: RepositoryReadiness | None,
+) -> ClientSearchResult:
+    semantic_readiness: SemanticReadiness | None = None
+    if options.semantic:
         semantic_readiness = ReadinessClassifier.classify_semantic_registered(
             ctx.registry_entry,
             ctx.sqlite_store,
@@ -344,9 +394,6 @@ def _execute_search_service(
                 history_repos=options.history_repos,
                 include_source_metadata=options.include_source_metadata,
             )
-
-    if ctx is None:
-        raise RuntimeError("Repository context could not be resolved")
 
     try:
         matches = tuple(

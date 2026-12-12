@@ -158,7 +158,9 @@ def search_cache(monkeypatch):
     return backend
 
 
-@pytest.mark.parametrize("change", ["before_retry", "during_hit", "during_miss"])
+@pytest.mark.parametrize(
+    "change", ["before_retry", "during_hit", "during_miss", "replace_hit", "replace_miss"]
+)
 async def test_http_semantic_rechecks_mapping(route, search_cache, monkeypatch, change):
     from mcp_server.health import repository_readiness
     from tests.test_repository_readiness import (
@@ -184,9 +186,12 @@ async def test_http_semantic_rechecks_mapping(route, search_cache, monkeypatch, 
             conn.execute("DELETE FROM semantic_points")
 
     def dispatch(*args, **kwargs):
-        if change != "before_retry":
+        if change.startswith("replace"):
+            with store._get_connection() as conn:
+                assert conn.execute("UPDATE semantic_points SET point_id=2").rowcount == 1
+        elif change != "before_retry":
             remove_mapping()
-        if change == "during_miss":
+        if change.endswith("_miss"):
             return []
         return [{"file": "README.md", "semantic_source": "semantic"}]
 
@@ -199,6 +204,13 @@ async def test_http_semantic_rechecks_mapping(route, search_cache, monkeypatch, 
             await search(mode="semantic")
         assert refusal.value.status_code == 503
         assert refusal.value.detail["code"] == "semantic_not_ready"
+        if change.startswith("replace"):
+            assert refusal.value.detail["semantic_readiness"]["state"] == "semantic_stale"
+            gateway.dispatcher.search.side_effect = None
+            gateway.dispatcher.search.return_value = [
+                {"file": "README.md", "semantic_source": "semantic"}
+            ]
+            assert await search(mode="semantic")
         search_cache.get.assert_not_awaited()
         search_cache.set.assert_not_awaited()
     finally:

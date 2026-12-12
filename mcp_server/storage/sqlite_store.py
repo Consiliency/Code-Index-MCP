@@ -18,7 +18,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from importlib.resources import files
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, Union
 
 from ..config.env_vars import get_index_snapshot_stall_seconds
 from ..core.errors import TransientArtifactError
@@ -4787,6 +4787,22 @@ class SQLiteStore:
                 }
                 for row in cursor.fetchall()
             ]
+
+    @contextmanager
+    def observe_query_commits(self) -> Iterator[Callable[[], bool]]:
+        """Detect an in-place commit without holding a transaction across a provider call.
+
+        SQLite data_version must be compared on the same connection. An independent
+        observer also detects writes made through a pooled dispatch connection.
+        """
+        uri = self._memory_uri or (Path(self.db_path).resolve().as_uri() + "?mode=ro")
+        with closing(sqlite3.connect(uri, uri=True)) as observer:
+
+            def revision() -> int:
+                return observer.execute("PRAGMA data_version").fetchone()[0]
+
+            initial = revision()
+            yield lambda: revision() != initial
 
     def get_semantic_readiness_evidence(
         self,
