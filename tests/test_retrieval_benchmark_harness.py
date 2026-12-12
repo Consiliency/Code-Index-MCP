@@ -607,3 +607,30 @@ def test_provenance_unsupplied_expectations_do_not_over_tighten(tmp_path):
     manifest["provider_id"] = "a-totally-different-model"
     # No expected_provider_id passed -> recorded-non-empty check only -> verified.
     assert verify_collection_provenance(manifest, frozen).verified is True
+
+
+@pytest.mark.parametrize("ranking", [["d1", "d1"], ["other", "other", "d1"]])
+def test_file_metrics_refuse_repeated_ids(ranking):
+    for metric in (ndcg_at_k, recall_at_k, reciprocal_rank):
+        args = (ranking, RELEVANCE) if metric is reciprocal_rank else (ranking, RELEVANCE, 3)
+        with pytest.raises(ValueError, match="duplicate"):
+            metric(*args)
+
+
+@pytest.mark.parametrize(
+    "ranking",
+    [
+        ["docA", ("docA", 0.5)],
+        [{"doc_id": "docA", "score": float("nan")}],
+        [("docA", float("inf"))],
+        [""],
+        ["   "],
+        [None],
+        "docA",
+    ],
+)
+def test_gate_rejects_malformed_rankings_instead_of_scoring_them(tmp_path, ranking):
+    frozen = load_frozen_eval(_write_eval_dir(tmp_path))
+    harness = RetrievalBenchmarkHarness(frozen, {"dense": ArmSpec(lambda query: ranking)})
+    with pytest.raises(ValueError):
+        harness.run()

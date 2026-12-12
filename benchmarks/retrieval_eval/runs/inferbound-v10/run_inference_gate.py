@@ -60,6 +60,7 @@ from typing import Any, Dict, List, Mapping
 from mcp_server.benchmarks.retrieval_eval_harness import (
     PROVENANCE_VERSION,
     ArmSpec,
+    InvalidRankingError,
     ProvenanceVerification,
     RetrievalBenchmarkHarness,
     load_frozen_eval,
@@ -363,6 +364,15 @@ def _read_provenance_fallback(client: Any, collection: str) -> Dict[str, Any] | 
     return None
 
 
+def fuse_file_rankings(rankings: List[List[str]], k: int = 60) -> List[str]:
+    """Compact chunk duplicates before assigning one rank per file per channel."""
+    scores: Dict[str, float] = {}
+    for ranking in rankings:
+        for rank, doc in enumerate(dict.fromkeys(ranking), start=1):
+            scores[doc] = scores.get(doc, 0.0) + 1.0 / (k + rank)
+    return sorted(scores, key=lambda doc: (-scores[doc], doc))
+
+
 def build_provider_arms(
     corpus: List[str],
     ranker: "BM25PathRanker",
@@ -401,7 +411,7 @@ def build_provider_arms(
     import json as _json
     import urllib.request as _urlreq
 
-    from qdrant_client import QdrantClient
+    from qdrant_client import QdrantClient, models
 
     from mcp_server.indexer.reranker import (
         EndpointReranker,
@@ -418,35 +428,54 @@ def build_provider_arms(
         base_url=embed_base_url,
     )
     client = QdrantClient(host=qdrant_host, port=qdrant_port)
+    corpus_ids = frozenset(corpus)
+    live_filter = models.Filter(
+        must_not=[
+            models.FieldCondition(key=key, match=models.MatchValue(value=True))
+            for key in ("__provenance__", "is_deleted")
+        ]
+    )
 
     def _embed_query(text: str) -> List[float]:
         return provider.embed([text], input_type="query")[0]
 
-    def _dense_hits(text: str, limit: int) -> List[tuple]:
+    def _dense_hits(text: str, limit: int) -> List[tuple[str, float]]:
         vector = _embed_query(text)
-        hits = client.search(collection_name=collection, query_vector=vector, limit=limit)
-        out: List[tuple] = []
-        for hit in hits:
-            payload = dict(getattr(hit, "payload", None) or {})
-            doc = payload.get("relative_path") or payload.get("file")
-            if doc:
-                out.append((doc, float(getattr(hit, "score", 0.0))))
-        return out
+        files: dict[str, float] = {}
+        # Read at most eight pages per query. A file with many chunks should
+        # neither multiply its votes nor trigger a scan of the whole collection.
+        for page in range(8):
+            hits = client.query_points(
+                collection_name=collection,
+                query=vector,
+                query_filter=live_filter,
+                with_payload=True,
+                limit=limit,
+                offset=page * limit,
+            ).points
+            for hit in hits:
+                payload = hit.payload or {}
+                if payload.get("__provenance__") or payload.get("is_deleted"):
+                    continue
+                doc = payload.get("relative_path") or payload.get("file")
+                if not isinstance(doc, str) or doc not in corpus_ids:
+                    raise InvalidRankingError("vector hit outside the frozen corpus")
+                if not math.isfinite(hit.score):
+                    raise InvalidRankingError("nonfinite vector score")
+                files.setdefault(doc, float(hit.score))
+                if len(files) == limit:
+                    return list(files.items())
+            if len(hits) < limit:
+                break
+        return list(files.items())
 
     def dense_arm(query: Mapping[str, Any]) -> List[tuple]:
         return _dense_hits(query["query"], top_k)
 
-    def _rrf(rankings: List[List[str]], k: int = 60) -> List[str]:
-        scores: Dict[str, float] = {}
-        for ranking in rankings:
-            for rank, doc in enumerate(ranking):
-                scores[doc] = scores.get(doc, 0.0) + 1.0 / (k + rank + 1)
-        return [d for d, _ in sorted(scores.items(), key=lambda x: (-x[1], x[0]))]
-
     def hybrid_arm(query: Mapping[str, Any]) -> List[str]:
         lex = ranker.rank(query["query"])[:top_k]
         dense = [doc for doc, _ in _dense_hits(query["query"], top_k)]
-        return _rrf([lex, dense])
+        return fuse_file_rankings([lex, dense])
 
     arms: Dict[str, ArmSpec] = {
         "dense": ArmSpec(fn=dense_arm, inference_cost=0.0, egress=False),
