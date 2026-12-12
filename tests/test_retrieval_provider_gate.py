@@ -602,3 +602,37 @@ def test_pinned_client_filters_and_pages_in_memory(provider_arms):
         assert arms["dense"].fn({"query": "q"}) == [("A.py", 3.0), ("a.py", 1.0)]
     finally:
         client.close()
+
+
+@pytest.mark.parametrize("collection", [None, " ", "code-embeddings"])
+def test_no_provider_probe_without_dedicated_collection(
+    gate: ModuleType,
+    offline_gate: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    collection: str | None,
+) -> None:
+    offline_gate.env.pop("SEMANTIC_COLLECTION_NAME")
+    if collection is not None:
+        offline_gate.env["SEMANTIC_COLLECTION_NAME"] = collection
+    monkeypatch.setattr(gate, "probe", lambda *args: pytest.fail("unexpected provider probe"))
+    monkeypatch.setattr(gate, "rerank_probe", lambda *a, **kw: pytest.fail("unexpected rerank"))
+    if collection == "code-embeddings":
+        with pytest.raises(SystemExit, match="dedicated evaluation"):
+            offline_gate.run()
+        assert not gate.OUT.exists()
+    else:
+        result = offline_gate.run()
+        assert result["verdict"] == "dark_opt_in"
+        assert result["arms_ran"].keys() == {"lexical"}
+        assert all(v is None for v in result["live_services"].values())
+        assert "Offline" in result["provenance_check"]["reason"]
+
+
+def test_preserve_previous_output_before_probing(
+    gate: ModuleType, offline_gate: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate.OUT.write_bytes(b"original")
+    monkeypatch.setattr(gate, "probe", lambda *args: pytest.fail("unexpected provider probe"))
+    with pytest.raises(SystemExit, match="unused INFERENCE_GATE_OUTPUT"):
+        offline_gate.run()
+    assert gate.OUT.read_bytes() == b"original"

@@ -22,3 +22,31 @@ results, thresholds and production code unchanged.
    environment. Exercise repeatability, frozen source and identity, holdout
    exclusion, real limits, error accounting and missing corpus objects.
    Leave the full comparison to the coordinating agent.
+
+## Observed results
+
+Run `python -m mcp_server.benchmarks.lexical_comparison` from the checkout
+with the pinned Git objects available. The command writes JSON to standard
+output. Both the path control and provider gate use the same path ranker.
+
+On Linux with Python 3.14.10 and SQLite 3.53.1, the 872 eligible files at
+`f7c060b4f145516a4629338e078d3b8b9c0c406a` produced the table below.
+Each budget used an independent query. All 40 main queries returned results
+in each condition with no errors. Ten holdouts were excluded. The archived
+unbounded path control matched to within 1e-12 on all three measures.
+
+| Input | nDCG at 10 | Recall at 20 | Recall at 50 | Recall at 100 |
+|---|---:|---:|---:|---:|
+| Paths and names | 0.3699 | 61.25% | 68.75% | 70.00% |
+| Source body | 0.2950 | 70.00% | 80.00% | 92.50% |
+| Fields and source body | 0.3300 | 68.75% | 87.50% | 95.00% |
+
+At budget 50, 31 path searches exhausted their matches before 50 hits.
+Fielded retrieval found more relevant files deeper in the list, while paths
+ranked relevant files higher near the top. Keep existing defaults. The next
+comparison needs the installed dispatcher and unseen projects before any
+decision on fusion or reranking. No vector quality conclusion follows.
+
+Two local executions produced identical JSON with SHA-256
+`75538ebbeb9c9cda45ed90c6e561eb7fe7ac6384513278f4efd31eb2601b7622`.
+This is a reproducibility check on a single environment.

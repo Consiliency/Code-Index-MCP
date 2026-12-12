@@ -6,7 +6,7 @@ Reproducible driver for the retrieval-rollout gate. It:
 1. Loads and *verifies* the BENCHFREEZE-frozen eval set (the freeze gate).
 2. Reconstructs the frozen corpus path list from the pinned commit and asserts
    its ``corpus_sha256`` matches ``corpus_manifest.json`` / ``MANIFEST.json``.
-3. Probes for live inference services: Qdrant :6333 (TCP), the embedding
+3. Only with an explicit evaluation collection, probes live inference services: Qdrant :6333 (TCP), the embedding
    endpoint (TCP), and — crucially — a *functional* rerank probe that POSTs a
    minimal ``rerank.v1`` request and requires a contract-valid response. TCP
    reachability alone is not enough for the reranker.
@@ -43,12 +43,13 @@ Usage::
 
     uv run --no-sync python benchmarks/retrieval_eval/runs/inferbound-v10/run_inference_gate.py
 
-Writes ``result.json`` next to this script.
+With no SEMANTIC_COLLECTION_NAME, runs the path arm offline without probes.
+Set INFERENCE_GATE_OUTPUT to a fresh file to retain multiple runs.
+The default is ``inference-gate-candidate.json`` in the current directory.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import os
@@ -60,6 +61,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping
 
+from mcp_server.benchmarks.lexical_baseline import BM25PathRanker, corpus_path_digest
 from mcp_server.benchmarks.retrieval_eval_harness import (
     PROVENANCE_MIXED_RUN,
     PROVENANCE_PROFILE_MISMATCH,
@@ -77,7 +79,7 @@ if TYPE_CHECKING:
     from mcp_server.artifacts.semantic_profiles import SemanticProfile
 
 EVAL_DIR = Path("benchmarks/retrieval_eval")
-OUT = Path(__file__).with_name("result.json")
+OUT = Path("inference-gate-candidate.json")
 
 # Arms that require a live embedding provider (and, for the fused arms, Qdrant).
 PROVIDER_ARMS = ("dense", "hybrid", "hybrid_rerank")
@@ -121,10 +123,6 @@ def reconstruct_corpus(manifest: Mapping[str, Any]) -> List[str]:
     return sorted({p for p in files if any(r.match(p) for r in regexes)})
 
 
-def corpus_path_digest(paths: List[str]) -> str:
-    return hashlib.sha256("\n".join(paths).encode()).hexdigest()
-
-
 @lru_cache(maxsize=None)
 def load_doc_content(commit: str, path: str, max_chars: int = 4000) -> str:
     """Read a corpus document's *content* from the pinned corpus commit.
@@ -143,74 +141,6 @@ def load_doc_content(commit: str, path: str, max_chars: int = 4000) -> str:
     except subprocess.CalledProcessError:
         return ""
     return out[:max_chars]
-
-
-# ---------------------------------------------------------------------------
-# Lexical arm: BM25-lite over file paths + names (NOT contents)
-# ---------------------------------------------------------------------------
-
-_SPLIT = re.compile(r"[^A-Za-z0-9]+")
-_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
-
-
-def tokenize(text: str) -> List[str]:
-    """Lowercased tokens from a string, splitting on non-alphanumerics and
-    camelCase boundaries. Used identically for corpus paths and queries."""
-    out: List[str] = []
-    for part in _SPLIT.split(text):
-        if not part:
-            continue
-        for sub in _CAMEL.split(part):
-            if sub:
-                out.append(sub.lower())
-    return out
-
-
-class BM25PathRanker:
-    """A deterministic BM25 ranker over corpus file paths + names.
-
-    Documents are the frozen corpus paths; each document's "text" is the token
-    set of its path (directory names, file stem, extension). This is a genuine
-    lexical arm but weaker than full-text BM25 — it ranks on identifiers present
-    in the path, not file bodies — and by construction sends no source text
-    off-host (zero egress).
-    """
-
-    k1 = 1.5
-    b = 0.75
-
-    def __init__(self, doc_ids: List[str]):
-        self.doc_ids = doc_ids
-        self.doc_tokens = [tokenize(d) for d in doc_ids]
-        self.doc_len = [len(t) for t in self.doc_tokens]
-        self.avgdl = (sum(self.doc_len) / len(self.doc_len)) if self.doc_len else 0.0
-        self.tf = [Counter(t) for t in self.doc_tokens]
-        df: Counter = Counter()
-        for toks in self.doc_tokens:
-            for term in set(toks):
-                df[term] += 1
-        n = len(doc_ids)
-        self.idf = {
-            term: math.log(1 + (n - d + 0.5) / (d + 0.5)) for term, d in df.items()
-        }
-
-    def rank(self, query: str) -> List[str]:
-        q_terms = tokenize(query)
-        scores: List[tuple[float, int]] = []
-        for i, (tf, dl) in enumerate(zip(self.tf, self.doc_len)):
-            s = 0.0
-            for term in q_terms:
-                if term not in tf:
-                    continue
-                idf = self.idf.get(term, 0.0)
-                freq = tf[term]
-                denom = freq + self.k1 * (1 - self.b + self.b * (dl / self.avgdl if self.avgdl else 0.0))
-                s += idf * (freq * (self.k1 + 1)) / denom
-            if s > 0.0:
-                scores.append((s, i))
-        # Deterministic: score desc, then doc-id asc for ties.
-        scores.sort(key=lambda x: (-x[0], self.doc_ids[x[1]]))
-        return [self.doc_ids[i] for _, i in scores]
 
 
 # ---------------------------------------------------------------------------
@@ -758,6 +688,12 @@ def compute_verdict(thr: Mapping[str, Any], ran: Mapping[str, Any], not_run: Map
 # ---------------------------------------------------------------------------
 
 def main() -> None:
+    output = Path(os.environ.get("INFERENCE_GATE_OUTPUT", OUT))
+    if output.exists() or output.is_symlink():
+        raise SystemExit("Choose an unused INFERENCE_GATE_OUTPUT before evaluation")
+    collection = os.environ.get("SEMANTIC_COLLECTION_NAME", "").strip()
+    if collection == "code-embeddings":
+        raise SystemExit("Use a dedicated evaluation collection, never code-embeddings")
     frozen = load_frozen_eval(EVAL_DIR)  # freeze gate
 
     corpus = reconstruct_corpus(frozen.corpus_manifest)
@@ -768,17 +704,17 @@ def main() -> None:
             f"corpus reconstruction mismatch: {digest} != {frozen.corpus_sha256}"
         )
 
-    qdrant_up = probe("localhost", 6333)
+    qdrant_up = probe("localhost", 6333) if collection else None
     embed_host = os.environ.get("SEMANTIC_EMBEDDING_HOST", "ai")
     embed_port = int(os.environ.get("SEMANTIC_EMBEDDING_PORT", "8001"))
-    embed_up = probe(embed_host, embed_port)
+    embed_up = probe(embed_host, embed_port) if collection else None
     rerank_url = os.environ.get(
         "RERANK_ENDPOINT_URL", f"http://{embed_host}:{embed_port}/rerank"
     )
     # Functional (not TCP-only) rerank probe: the reranker must actually serve
     # the rerank.v1 wire contract for hybrid_rerank to be eligible to run.
     rerank_pin = _RerankPin()
-    rerank_up = rerank_probe(rerank_url, pin=rerank_pin)
+    rerank_up = rerank_probe(rerank_url, pin=rerank_pin) if collection else None
 
     # --- lexical arm (runnable offline) ---
     ranker = BM25PathRanker(corpus)
@@ -795,7 +731,6 @@ def main() -> None:
     # A missing/stale/mixed-run/tampered binding records the provider arms
     # not_run with a distinct provenance_mismatch reason. Any arm that cannot run
     # gets a truthful reason; arms are never unconditionally marked not_run.
-    collection = os.environ.get("SEMANTIC_COLLECTION_NAME", "code-embeddings")
     # A request alias may have an explicit served-model id. Otherwise the
     # effective request model (including the default) is the expected id.
     embed_model = os.environ.get("SEMANTIC_EMBEDDING_MODEL") or "voyage-code-3"
@@ -904,7 +839,11 @@ def main() -> None:
                 if not rerank_ready:
                     not_run["hybrid_rerank"] = rerank_not_run_reason(rerank_url)
     else:
-        reason = not_run_reason(embed_up, qdrant_up, embed_host, embed_port)
+        if not collection:
+            reason = "Offline run. No dedicated SEMANTIC_COLLECTION_NAME supplied."
+            provenance_detail["reason"] = reason
+        else:
+            reason = not_run_reason(embed_up, qdrant_up, embed_host, embed_port)
         for a in PROVIDER_ARMS:
             not_run[a] = reason
 
@@ -1030,7 +969,9 @@ def main() -> None:
         "review": frozen.manifest.get("review", {}),
     }
 
-    OUT.write_text(json.dumps(artifact, indent=2) + "\n")
+    serialized = json.dumps(artifact, indent=2, allow_nan=False)
+    with output.open("x", encoding="utf-8") as stream:
+        stream.write(serialized + "\n")
     print(json.dumps({
         "verdict": artifact["verdict"],
         "arms_ran": list(artifact["arms_ran"].keys()),
