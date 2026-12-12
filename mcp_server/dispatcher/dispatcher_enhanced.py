@@ -1032,6 +1032,18 @@ class EnhancedDispatcher:
         """Compute SHA-256 hash of raw file bytes (used for TOCTOU guard)."""
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
+    def _remember_indexed_path(self, ctx: RepoContext, path: Path, content: str) -> None:
+        """Only reusable worktree paths belong in the dispatcher cache."""
+        if ctx.staging:
+            return
+        try:
+            stat = path.stat()
+        except OSError:
+            return
+        digest = self._get_file_hash(content)
+        with self._file_cache_lock:
+            self._file_cache[str(path)] = (stat.st_mtime, stat.st_size, digest)
+
     def _should_reindex(
         self, path: Path, content: str, store: Optional[SQLiteStore] = None
     ) -> bool:
@@ -2363,7 +2375,7 @@ class EnhancedDispatcher:
                     )
 
             # Skip if file hasn't changed since last index
-            if not self._should_reindex(path, content, ctx.sqlite_store):
+            if not ctx.staging and not self._should_reindex(path, content, ctx.sqlite_store):
                 logger.debug(f"Skipping {path} (unchanged)")
                 return IndexResult(
                     status=IndexResultStatus.SKIPPED_UNCHANGED,
@@ -2491,16 +2503,7 @@ class EnhancedDispatcher:
                     semantic=semantic_stats,
                 )
             self._require_pending_vector_deletions_drained(ctx, _sem)
-            try:
-                stat = path.stat()
-                with self._file_cache_lock:
-                    self._file_cache[str(path)] = (
-                        stat.st_mtime,
-                        stat.st_size,
-                        self._get_file_hash(content),
-                    )
-            except OSError:
-                pass
+            self._remember_indexed_path(ctx, path, content)
 
             return IndexResult(
                 status=IndexResultStatus.INDEXED,
@@ -2771,7 +2774,7 @@ class EnhancedDispatcher:
                     error=str(e),
                 )
 
-        if not self._should_reindex(path, content, ctx.sqlite_store):
+        if not ctx.staging and not self._should_reindex(path, content, ctx.sqlite_store):
             return IndexResult(
                 status=IndexResultStatus.SKIPPED_UNCHANGED,
                 path=path,
@@ -2845,16 +2848,7 @@ class EnhancedDispatcher:
                     semantic=semantic_stats,
                 )
             self._require_pending_vector_deletions_drained(ctx, _sem)
-            try:
-                stat = path.stat()
-                with self._file_cache_lock:
-                    self._file_cache[str(path)] = (
-                        stat.st_mtime,
-                        stat.st_size,
-                        self._get_file_hash(content),
-                    )
-            except OSError:
-                pass
+            self._remember_indexed_path(ctx, path, content)
 
             return IndexResult(
                 status=IndexResultStatus.INDEXED,
@@ -3550,6 +3544,11 @@ class EnhancedDispatcher:
     def get_statistics(self, ctx: RepoContext) -> Dict[str, Any]:
         """Get statistics about indexed files and languages."""
         try:
+            if isinstance(ctx.sqlite_store, SQLiteStore):
+                counts = ctx.sqlite_store.indexed_file_counts()
+                return {"total": sum(counts.values()), "by_language": counts}
+
+            # Legacy plugins can operate without a persisted generation.
             by_language: Dict[str, int] = {}
             with self._file_cache_lock:
                 cached_paths = list(self._file_cache.keys())
@@ -3724,7 +3723,9 @@ class EnhancedDispatcher:
 
             def iter_files() -> Iterable[Path]:
                 # followlinks=False (default, made explicit) keeps us cycle-safe.
-                for current_root, dirnames, filenames in os.walk(directory, followlinks=False, onerror=walk_error):
+                for current_root, dirnames, filenames in os.walk(
+                    directory, followlinks=False, onerror=walk_error
+                ):
                     root_path = Path(current_root)
                     dirnames[:] = [
                         dirname

@@ -9,6 +9,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
@@ -17,6 +18,7 @@ import pytest
 from mcp_server.core.repo_resolver import RepoResolver
 from mcp_server.health.repository_readiness import ReadinessClassifier
 from mcp_server.storage.git_index_manager import GitAwareIndexManager, RebuildShutdownRequested
+from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.storage.store_registry import StoreRegistry
 from tests.test_v13_data_storage import _seed_retained, runtime  # noqa: F401
 
@@ -364,3 +366,32 @@ def test_imported_chunks_cannot_hide_unexpected_source_rows(runtime: tuple) -> N
     assert "imported-note.md" not in manager._removable_source_paths(store)
     with pytest.raises(StagedRebuildError, match="content hashes"):
         manager._index_path_has_durable_rows(store, {})
+
+
+def test_disposable_stage_paths_never_enter_warm_cache(runtime, monkeypatch) -> None:
+    repo, registry, repo_id, _, manager = runtime
+    dispatcher = manager.dispatcher
+    unrelated = {str(repo.parent / "other.py"): (1, 2, "other")}
+    dispatcher._file_cache.update(unrelated)
+    _baseline(repo, manager, repo_id)
+    assert dispatcher._file_cache == unrelated
+    assert manager.sync_repository_index(repo_id, force_full=True).action == "full_index"
+    assert dispatcher._file_cache == unrelated
+    with closing(SQLiteStore(str(registry.get(repo_id).index_path))) as store:
+        ctx = SimpleNamespace(sqlite_store=store)
+        with store._get_connection() as conn:
+            rows = dict(
+                conn.execute(
+                    "SELECT language, COUNT(*) FROM files WHERE is_deleted=0 GROUP BY language"
+                )
+            )
+        assert rows.get("python", 0) >= 1
+        assert dispatcher.get_statistics(ctx) == {"total": sum(rows.values()), "by_language": rows}
+
+    def abort(stage):
+        if stage == "before_publish":
+            raise RuntimeError("stop publishing")
+
+    monkeypatch.setattr(manager, "_rebuild_checkpoint", abort)
+    assert manager.sync_repository_index(repo_id, force_full=True).action == "failed"
+    assert dispatcher._file_cache == unrelated

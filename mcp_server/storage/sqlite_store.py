@@ -3433,6 +3433,16 @@ class SQLiteStore:
         with self._get_connection() as conn:
             conn.execute("DELETE FROM query_cache WHERE expires_at < CURRENT_TIMESTAMP")
 
+    def indexed_file_counts(self) -> Dict[str, int]:
+        """Count active files only in this generation, including cold reads."""
+        with self._get_connection() as conn:
+            return dict(
+                conn.execute(
+                    "SELECT COALESCE(NULLIF(language, ''), 'unknown'), COUNT(*) FROM files "
+                    "WHERE COALESCE(is_deleted, 0) = 0 GROUP BY 1"
+                )
+            )
+
     def get_statistics(self) -> Dict[str, int]:
         """Get database statistics."""
         stats = {}
