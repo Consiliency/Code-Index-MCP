@@ -673,8 +673,98 @@ class SQLiteStore:
                         removed += 1
             return removed
 
+    @staticmethod
+    def _ensure_fts_owner_index(conn: sqlite3.Connection) -> bool:
+        """Index the standard FTS5 content layout on first mutation, including old DBs."""
+        # FTS5's internal-content table already maps each rowid to its untyped
+        # owner (the second column, c1). SQLite maintains this covering index
+        # even for old writers and rollbacks. Never write shadow rows directly.
+        shadow = conn.execute("PRAGMA main.table_list('fts_code_content')").fetchone()
+        if not shadow or shadow[2] != "shadow":
+            return False
+        columns = [r[1] for r in conn.execute("PRAGMA main.table_info(fts_code)")]
+        backing = [(r[1], r[2]) for r in conn.execute("PRAGMA main.table_info(fts_code_content)")]
+        if columns != ["content", "file_id"] or backing != [
+            ("id", "INTEGER"),
+            ("c0", ""),
+            ("c1", ""),
+        ]:
+            return False
+        if not any(
+            row[1] == "idx_fts_code_owner"
+            for row in conn.execute("PRAGMA main.index_list(fts_code_content)")
+        ):
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_fts_code_owner ON fts_code_content(c1)")
+        return True
+
+    def _fts_code_rowids(
+        self,
+        conn: sqlite3.Connection,
+        file_id: int,
+        *,
+        previous_path: Optional[str] = None,
+        paths_only: bool = False,
+    ) -> list[int]:
+        """Find rows to mutate, including legacy paths without a live file record."""
+        # A rowid may be reused between transactions. Keep the lookup and
+        # subsequent mutation under the same writer lock.
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        keys: list[int | str] = [] if paths_only else [file_id]
+        owner = conn.execute(
+            "SELECT f.path, f.relative_path, r.path FROM files f "
+            "JOIN repositories r ON r.id=f.repository_id WHERE f.id=?",
+            (file_id,),
+        ).fetchone()
+        if owner:
+            path, relative, root = owner
+            keys.extend((path, relative))
+            if relative:
+                keys.append(str(Path(root) / relative))
+        if previous_path is not None:
+            keys.append(previous_path)
+        if not keys:
+            return []
+
+        if self._ensure_fts_owner_index(conn):
+            table, key = "fts_code_content", "c1"
+        else:
+            table, key = "fts_code", "file_id"
+        # Bind the actual integer and text keys. Casting or comparing to a
+        # files column with affinity would conflate 1, '1' and '01'.
+        placeholders = ",".join("?" for _ in keys)
+        return [
+            row[0]
+            for row in conn.execute(
+                f"SELECT rowid FROM {table} WHERE {key} IN ({placeholders}) "
+                f"AND typeof({key}) IN ('integer', 'text')",
+                keys,
+            )
+        ]
+
+    def clear_fts_code_rows(
+        self, conn: sqlite3.Connection, file_id: int, *, previous_path: Optional[str] = None
+    ) -> None:
+        """Delete just this owner's FTS rows, skipping fresh shards entirely."""
+        rowids = self._fts_code_rowids(conn, file_id, previous_path=previous_path)
+        for start in range(0, len(rowids), 500):
+            batch = rowids[start : start + 500]
+            placeholders = ",".join("?" for _ in batch)
+            conn.execute(f"DELETE FROM fts_code WHERE rowid IN ({placeholders})", batch)
+
+    def _adopt_legacy_fts_rows(self, conn: sqlite3.Connection, file_id: int) -> None:
+        """Give path-keyed text its stable owner before a move or a document refresh."""
+        for rowid in self._fts_code_rowids(conn, file_id, paths_only=True):
+            conn.execute("UPDATE fts_code SET file_id=? WHERE rowid=?", (file_id, rowid))
+
     def clear_shared_source_rows(
-        self, conn: sqlite3.Connection, file_id: int, *, clear_metadata: bool
+        self,
+        conn: sqlite3.Connection,
+        file_id: int,
+        *,
+        clear_metadata: bool,
+        previous_path: Optional[str] = None,
+        refresh_fts: bool = True,
     ) -> None:
         """Clear source dependents after only retained chunks remain for this file."""
         tables = {
@@ -699,16 +789,12 @@ class SQLiteStore:
             if table in tables:
                 conn.execute(f"DELETE FROM {table} WHERE symbol_id IN ({derived})", params)
         conn.execute(f"DELETE FROM symbols WHERE id IN ({derived})", params)
-        # A replacement shard may already have changed files.path to the
-        # disposable snapshot path. Also remove legacy canonical-path entries.
-        path, relative = conn.execute(
-            "SELECT path, relative_path FROM files WHERE id=?", (file_id,)
-        ).fetchone()
-        conn.execute(
-            "DELETE FROM fts_code WHERE file_id=? OR "
-            "(typeof(file_id)='text' AND file_id IN (?, ?, ?))",
-            (file_id, path, relative, str(self.path_resolver.repository_root / relative)),
-        )
+        if refresh_fts:
+            self.clear_fts_code_rows(conn, file_id, previous_path=previous_path)
+            conn.execute(
+                "INSERT INTO fts_code(content, file_id) VALUES (?, ?)",
+                (self._chunk_text(conn, file_id, retained_only=True), file_id),
+            )
         if clear_metadata:
             conn.execute(
                 "UPDATE files SET hash=NULL, content_hash=NULL, language=NULL, size=NULL, "
@@ -762,6 +848,7 @@ class SQLiteStore:
                             conn,
                             file_id,
                             clear_metadata=file["relative_path"] not in committed_hashes,
+                            refresh_fts=False,  # The entire corpus is reset below.
                         )
                     continue
                 for table in ("bm25_content", "bm25_documents", "bm25_index_status"):
@@ -886,7 +973,7 @@ class SQLiteStore:
                         )
                     file_ids[row["id"]] = file_id
                     if has_code:
-                        target.execute("DELETE FROM fts_code WHERE file_id=?", (file_id,))
+                        self.clear_fts_code_rows(target, file_id)
                         target.execute(
                             "INSERT INTO fts_code (content, file_id) VALUES (?, ?)",
                             (content, file_id),
@@ -966,6 +1053,9 @@ class SQLiteStore:
                 "WHERE c.chunk_type = ? OR c.chunk_id LIKE 'history:%'",
                 (PRESERVED_CHUNK_TYPE,),
             ).fetchall():
+                # The digest check reads integer owners only. Preserve a matching
+                # legacy source before replacing the document rendering.
+                self._adopt_legacy_fts_rows(conn, file_id)
                 self._refresh_fts_code_for_file(
                     file_id, source=self._source_text(conn, file_id, digest)
                 )
@@ -3302,7 +3392,7 @@ class SQLiteStore:
         """Keep complete source text separate from documents, falling back to stored chunks."""
         with self._get_connection() as conn:
             content = self._chunk_text(conn, file_id, retained_only=source is not None)
-            conn.execute("DELETE FROM fts_code WHERE file_id = ?", (file_id,))
+            self.clear_fts_code_rows(conn, file_id)
             for text in (source, content):
                 if text is not None:
                     conn.execute(
@@ -4278,11 +4368,6 @@ class SQLiteStore:
 
             file_id = row[0]
 
-            # Look up absolute path before deletion — fts_code may store path strings
-            # rather than integer file IDs depending on how the plugin indexed the file.
-            path_row = conn.execute("SELECT path FROM files WHERE id = ?", (file_id,)).fetchone()
-            absolute_path = path_row[0] if path_row else None
-
             # Delete all associated data (cascade should handle most)
             self.delete_chunks_for_file(file_id)
             conn.execute(
@@ -4303,12 +4388,7 @@ class SQLiteStore:
                 )
             conn.execute("DELETE FROM imports WHERE file_id = ?", (file_id,))
             conn.execute("DELETE FROM embeddings WHERE file_id = ?", (file_id,))
-            # fts_code.file_id may be stored as an integer, an absolute path, or a
-            # relative path depending on the indexing plugin — delete all three forms.
-            conn.execute(
-                "DELETE FROM fts_code WHERE file_id = ? OR file_id = ? OR file_id = ?",
-                (file_id, absolute_path or relative_path, relative_path),
-            )
+            self.clear_fts_code_rows(conn, file_id)
             conn.execute(
                 "DELETE FROM symbol_trigrams WHERE symbol_id IN "
                 "(SELECT id FROM symbols WHERE file_id = ?)",
@@ -4335,6 +4415,16 @@ class SQLiteStore:
         file can drop exactly that record (:meth:`delete_file_move`, #117).
         """
         with self._get_connection() as conn:
+            # An integer owner follows the rename automatically. Convert legacy
+            # text keys before the old stored path is lost.
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            owner = conn.execute(
+                "SELECT id FROM files WHERE relative_path=? AND repository_id=?",
+                (old_path, repository_id),
+            ).fetchone()
+            if owner:
+                self._adopt_legacy_fts_rows(conn, owner[0])
             # Update the file path
             cursor = conn.execute(
                 """UPDATE files 

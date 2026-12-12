@@ -3291,33 +3291,45 @@ class EnhancedDispatcher:
             getattr(ctx.registry_entry, "path", ctx.workspace_root) or ctx.workspace_root
         )
         repo_name = getattr(ctx.registry_entry, "name", None) or repo_path.name
-        repository_row = sqlite_store.ensure_repository_row(repo_path, name=repo_name)
         try:
             relative_path = str(path.relative_to(Path(ctx.workspace_root))).replace("\\", "/")
         except ValueError:
             relative_path = sqlite_store.path_resolver.normalize_path(path)
         content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
-        previous = sqlite_store.get_file_by_path(path, repository_row)
-        preserve_summaries = bool(previous and previous.get("content_hash") == content_hash)
-
-        file_id = sqlite_store.store_file(
-            repository_id=repository_row,
-            path=path,
-            relative_path=relative_path,
-            language=language,
-            size=len(content.encode("utf-8")),
-            hash=content_hash,
-            content_hash=content_hash,
-            metadata=shard.get("metadata") if isinstance(shard, dict) else None,
-        )
         with sqlite_store._get_connection() as conn:
+            # Take the writer lock before reading the old owner. A failed shard
+            # must roll back its file metadata along with the derived rows.
+            repository_row = sqlite_store.ensure_repository_row(repo_path, name=repo_name)
+            previous = conn.execute(
+                "SELECT path, content_hash, hash, is_deleted FROM files "
+                "WHERE repository_id=? AND relative_path=?",
+                (repository_row, relative_path),
+            ).fetchone()
+            file_id = sqlite_store.store_file(
+                repository_id=repository_row,
+                path=path,
+                relative_path=relative_path,
+                language=language,
+                size=len(content.encode("utf-8")),
+                hash=content_hash,
+                content_hash=content_hash,
+                metadata=shard.get("metadata") if isinstance(shard, dict) else None,
+            )
             # Central chunk-scheme guard (CHUNKERSAFE Lane A): the dispatcher raw
             # upsert bypasses SQLiteStore.store_chunk, so route it through the same
             # check before any delete/insert. Stamps an empty index; raises
             # ChunkSchemeMismatchError (refusing the write) on a scheme mismatch.
             sqlite_store._assert_chunk_scheme_writable(conn, chunk_type="code")
             self._clear_file_index_rows(
-                sqlite_store, file_id, conn=conn, preserve_summaries=preserve_summaries
+                sqlite_store,
+                file_id,
+                conn=conn,
+                preserve_summaries=bool(
+                    previous
+                    and not previous["is_deleted"]
+                    and (previous["content_hash"] or previous["hash"]) == content_hash
+                ),
+                previous_path=previous["path"] if previous else None,
             )
 
             # Only exact, unique file-local spans establish a symbol link.
@@ -3482,7 +3494,6 @@ class EnhancedDispatcher:
                     ),
                 )
 
-            conn.execute("DELETE FROM fts_code WHERE file_id = ?", (file_id,))
             conn.execute(
                 "INSERT INTO fts_code (content, file_id) VALUES (?, ?)", (content, file_id)
             )
@@ -3493,11 +3504,16 @@ class EnhancedDispatcher:
         file_id: int,
         conn: Optional[sqlite3.Connection] = None,
         preserve_summaries: bool = False,
+        previous_path: Optional[str] = None,
     ) -> None:
         if conn is None:
             with sqlite_store._get_connection() as owned_conn:
                 self._clear_file_index_rows(
-                    sqlite_store, file_id, conn=owned_conn, preserve_summaries=preserve_summaries
+                    sqlite_store,
+                    file_id,
+                    conn=owned_conn,
+                    preserve_summaries=preserve_summaries,
+                    previous_path=previous_path,
                 )
                 return
         sqlite_store.delete_chunks_for_file(
@@ -3506,7 +3522,9 @@ class EnhancedDispatcher:
         if conn.execute("SELECT 1 FROM code_chunks WHERE file_id=? LIMIT 1", (file_id,)).fetchone():
             # Only imported chunks remain. Use the same ownership rules as a
             # deletion, keeping the file metadata just written for this shard.
-            sqlite_store.clear_shared_source_rows(conn, file_id, clear_metadata=False)
+            sqlite_store.clear_shared_source_rows(
+                conn, file_id, clear_metadata=False, previous_path=previous_path
+            )
             return
         derived = [
             row[0]
@@ -3525,11 +3543,7 @@ class EnhancedDispatcher:
                 if table in tables:
                     conn.execute(f"DELETE FROM {table} WHERE symbol_id IN ({placeholders})", batch)
             conn.execute(f"DELETE FROM symbols WHERE id IN ({placeholders})", batch)
-        conn.execute(
-            "DELETE FROM fts_code WHERE file_id=? OR typeof(file_id)='text' AND file_id IN "
-            "(SELECT path FROM files WHERE id=? UNION SELECT relative_path FROM files WHERE id=?)",
-            (file_id, file_id, file_id),
-        )
+        sqlite_store.clear_fts_code_rows(conn, file_id, previous_path=previous_path)
 
     def get_statistics(self, ctx: RepoContext) -> Dict[str, Any]:
         """Get statistics about indexed files and languages."""
