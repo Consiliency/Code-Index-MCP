@@ -28,6 +28,7 @@ from .client import (
     execute_search_service,
     search_result_for_gateway,
 )
+from .client_types import ClientSearchResult
 from .config.environment import is_production as _is_production
 from .config.settings import get_settings
 from .config.validation import (
@@ -242,7 +243,9 @@ def _get_path_guard() -> Optional[PathTraversalGuard]:
     return PathTraversalGuard(roots)
 
 
-def _normalize_search_result(raw_result: Any) -> Optional[dict[str, Any]]:
+def _normalize_search_result(
+    raw_result: Any, *, from_cache: bool = False
+) -> Optional[dict[str, Any]]:
     """Normalize internal search payloads to the public SearchResult schema.
 
     Returns None if the result's file path fails the path traversal guard.
@@ -304,11 +307,12 @@ def _normalize_search_result(raw_result: Any) -> Optional[dict[str, Any]]:
             or ""
         )
 
-        # Prepend line numbers to snippet if start_line is known
-        snippet_lines = str(snippet_value).split("\n")
-        numbered_snippet = "\n".join(
-            f"{start_line + i}: {line}" for i, line in enumerate(snippet_lines)
-        )
+        # Cached public rows already carry line numbers. Still check their paths.
+        numbered_snippet = str(snippet_value)
+        if not from_cache:
+            numbered_snippet = "\n".join(
+                f"{start_line + i}: {line}" for i, line in enumerate(numbered_snippet.split("\n"))
+            )
 
         normalized: dict[str, Any] = {
             "file": str(file_value),
@@ -1593,6 +1597,21 @@ async def symbol(
         raise HTTPException(500, "Internal error during symbol lookup")
 
 
+def _gateway_search_rows(result: ClientSearchResult) -> list[dict[str, Any]]:
+    """Keep a rejected request or backend failure distinct from an empty search."""
+    if result.code:
+        if result.code in {
+            "unsupported_search_mode",
+            "unsupported_search_filters",
+            "unsupported_query",
+        }:
+            raise HTTPException(400, detail={"code": result.code})
+        raise HTTPException(
+            500, detail={"code": "search_failed", "error": "Internal error during search"}
+        )
+    return search_result_for_gateway(result)
+
+
 @app.get("/search", response_model=list[dict[str, Any]])
 async def search(
     request: Request,
@@ -1621,6 +1640,10 @@ async def search(
         file_filter: Filter by file path pattern
         current_user: Authenticated user
     """
+    if mode not in _LEXICAL_SEARCH_MODES | {"auto", "classic", "semantic"}:
+        raise HTTPException(400, detail={"code": "unsupported_search_mode"})
+    if {"file_path", "symbol_type", "offset"} & request.query_params.keys():
+        raise HTTPException(400, detail={"code": "unsupported_search_filters"})
     if semantic and mode in _LEXICAL_SEARCH_MODES:
         raise HTTPException(
             400,
@@ -1674,29 +1697,33 @@ async def search(
         service_repo_resolver = None
     start_time = time.time()
     try:
-        if mode in {"hybrid", "bm25", "fuzzy"} or ctx.repo_id == _FALLBACK_REPO_ID:
-            repo_bm25, repo_fuzzy, repo_hybrid = _search_backends_for_repo(ctx)
-        # Determine effective search mode
-        effective_mode = mode
-        filtered_search_requested = bool(
+        source_filters = bool(
             options.source_type
             or options.friction_categories
             or options.history_labels
             or options.history_repos
             or options.include_source_metadata
         )
+        # Only the BM25 reader can apply these constraints *before* its limit.
+        path_filters = bool(language or file_filter)
+        effective_mode = mode
         if mode == "auto":
-            if filtered_search_requested and dispatcher and hasattr(dispatcher, "search"):
-                effective_mode = "semantic" if semantic else "classic"
-            elif semantic and dispatcher and hasattr(dispatcher, "search"):
+            if semantic:
                 effective_mode = "semantic"
-            elif ctx.repo_id != _FALLBACK_REPO_ID:
+            elif path_filters:
+                effective_mode = "bm25"
+            elif source_filters or ctx.repo_id != _FALLBACK_REPO_ID:
                 effective_mode = "classic"
-            # Non-semantic requests use hybrid if available, otherwise fall back.
-            elif repo_hybrid is not None:
-                effective_mode = "hybrid"
-            else:
-                effective_mode = "bm25" if repo_bm25 else "classic"
+
+        if (path_filters and effective_mode != "bm25") or (
+            source_filters and effective_mode in _LEXICAL_SEARCH_MODES
+        ):
+            raise HTTPException(400, detail={"code": "unsupported_search_filters"})
+
+        if effective_mode in _LEXICAL_SEARCH_MODES or effective_mode == "auto":
+            repo_bm25, repo_fuzzy, repo_hybrid = _search_backends_for_repo(ctx)
+            if effective_mode == "auto":
+                effective_mode = "hybrid" if repo_hybrid else "bm25" if repo_bm25 else "classic"
 
         # The dispatcher's semantic flag follows the resolved mode, never the raw
         # ``semantic`` query parameter, so mode=semantic reaches the
@@ -1717,10 +1744,8 @@ async def search(
             filters["file_filter"] = file_filter
 
         cache_params = {
-            # Bump when routing changes what a key's results mean. v2: the
-            # semantic flag follows the resolved mode (#142); earlier
-            # mode=semantic entries could hold lexical results.
-            "cache_route": 2,
+            # v3 excludes unfiltered fallbacks and caches snippets numbered once.
+            "cache_route": 3,
             "repo_id": ctx.repo_id,
             "generation": ctx.generation_key,
             "mode": effective_mode,
@@ -1758,7 +1783,9 @@ async def search(
         if cached_results is not None:
             _require_current_generation(ctx)
             cached_results = [
-                r for r in (_normalize_search_result(x) for x in cached_results) if r is not None
+                r
+                for r in (_normalize_search_result(x, from_cache=True) for x in cached_results)
+                if r is not None
             ]
             logger.debug("Found cached search results (count=%d)", len(cached_results))
             duration = time.time() - start_time
@@ -1777,21 +1804,21 @@ async def search(
             # Use hybrid search
             with metrics_collector.time_function("search", labels={"mode": "hybrid"}):
                 hybrid_results = await repo_hybrid.search(query=q, filters=filters, limit=limit)
-                results = [
-                    r
-                    for r in (_normalize_search_result(x) for x in hybrid_results)
-                    if r is not None
-                ]
+                results = hybrid_results
 
         elif effective_mode == "bm25" and repo_bm25:
             # Direct BM25 search
             with metrics_collector.time_function("search", labels={"mode": "bm25"}):
                 bm25_results = repo_bm25.search(q, limit=limit, **filters)
                 if not bm25_results:
-                    bm25_results = ctx.sqlite_store.search_bm25(q, table="fts_code", limit=limit)
-                results = [
-                    r for r in (_normalize_search_result(x) for x in bm25_results) if r is not None
-                ]
+                    bm25_results = ctx.sqlite_store.search_bm25(
+                        q,
+                        table="fts_code",
+                        limit=limit,
+                        languages=[language] if language else None,
+                        file_like=f"%{file_filter}%" if file_filter else None,
+                    )
+                results = bm25_results
 
         elif effective_mode == "fuzzy" and repo_fuzzy:
             # Direct fuzzy search
@@ -1800,9 +1827,10 @@ async def search(
                     fuzzy_results = repo_fuzzy.search_fuzzy(q, max_results=limit)
                 else:
                     fuzzy_results = repo_fuzzy.search(q, limit=limit)
-                results = [
-                    r for r in (_normalize_search_result(x) for x in fuzzy_results) if r is not None
-                ]
+                results = fuzzy_results
+
+        elif effective_mode in _LEXICAL_SEARCH_MODES:
+            raise HTTPException(503, detail={"code": "search_backend_unavailable"})
 
         elif effective_mode == "semantic":
             # Use classic dispatcher with semantic=True
@@ -1847,7 +1875,7 @@ async def search(
                                 "message": result.message,
                             },
                         )
-                    results = search_result_for_gateway(result)
+                    results = _gateway_search_rows(result)
             else:
                 raise HTTPException(
                     503,
@@ -1915,7 +1943,7 @@ async def search(
                                 "remediation": result.index_unavailable.remediation,
                             },
                         )
-                    results = search_result_for_gateway(result)
+                    results = _gateway_search_rows(result)
             else:
                 raise HTTPException(503, "Classic search not available")
 

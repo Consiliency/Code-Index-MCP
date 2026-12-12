@@ -352,7 +352,8 @@ class BM25Indexer(IIndexer):
                     file_filter,
                 )
 
-        if not _looks_like_symbol_precise_query(query):
+        # The symbol lookup has no path or language predicate.
+        if language or file_filter or not _looks_like_symbol_precise_query(query):
             return content_results
 
         symbol_results = self._search_symbol_definitions(query, limit)

@@ -3591,6 +3591,7 @@ class SQLiteStore:
         columns: Optional[List[str]] = None,
         file_pattern: Optional[str] = None,
         languages: Optional[List[str]] = None,
+        file_like: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
         Perform BM25 search using FTS5.
@@ -3643,6 +3644,7 @@ class SQLiteStore:
                     WHERE fts_code MATCH ?
                         AND (? IS NULL OR COALESCE(f.path, CAST(fts.file_id AS TEXT)) GLOB ?
                              OR f.relative_path GLOB ?)
+                        AND (? IS NULL OR COALESCE(f.path, f.relative_path, CAST(fts.file_id AS TEXT)) LIKE ?)
                         {language_filter}
                     ORDER BY bm25(fts_code)
                     LIMIT ? OFFSET ?
@@ -3652,6 +3654,8 @@ class SQLiteStore:
                         file_pattern,
                         file_pattern,
                         file_pattern,
+                        file_like,
+                        file_like,
                         *(languages or []),
                         limit,
                         offset,
