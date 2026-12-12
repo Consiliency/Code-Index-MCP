@@ -2858,6 +2858,8 @@ class SemanticIndexer:
         source_chunk_ids: Optional[List[str]] = None,
         *,
         min_files: int = 0,
+        doc_types: Optional[List[str]] = None,
+        include_code: bool = True,
     ) -> List[dict[str, Any]]:
         """Retrieve live chunks, preserving their source identity for the final ranking."""
         query_filter = models.Filter(
@@ -2890,6 +2892,7 @@ class SemanticIndexer:
                 raise RuntimeError("Failed to generate query embedding") from None
 
         sqlite_store = getattr(self, "sqlite_store", None)
+        allowed_sources = set(source_chunk_ids) if source_chunk_ids is not None else None
         candidates: List[dict[str, Any]] = []
         files: set[str] = set()
         # Bound the extra work when one file dominates or stale points fill a page.
@@ -2920,32 +2923,39 @@ class SemanticIndexer:
                 raise RuntimeError("Semantic search failed - Qdrant unavailable") from None
 
             try:
-                live_point_ids = None
-                if sqlite_store is not None:
-                    chunk_ids = {
-                        str(chunk_id)
-                        for res in results
-                        for chunk_id in (
-                            (res.payload or {}).get("chunk_id"),
-                            (res.payload or {}).get("source_chunk_id"),
-                        )
-                        if chunk_id
-                    }
-                    live_point_ids = {
-                        str(point_id)
-                        for point_id in sqlite_store.get_semantic_point_ids(
-                            self.semantic_profile.profile_id, sorted(chunk_ids)
-                        )
-                    }
-
+                # A split chunk owns its own point. Its source alias can point at
+                # another part and is only a fallback for older unsplit payloads.
+                page_hits = []
                 for res in results:
                     payload = dict(res.payload or {})
                     if payload.get(self.PROVENANCE_TAG) or payload.get("is_deleted"):
                         continue
+                    doc_type = payload.get("doc_type") or "code"
+                    if doc_type == "code":
+                        if not include_code:
+                            continue
+                    elif doc_types and doc_type not in doc_types:
+                        continue
+                    source = payload.get("source_chunk_id")
+                    chunk = payload.get("chunk_id") or source
+                    if allowed_sources is not None and str(source or chunk) not in allowed_sources:
+                        continue
+                    page_hits.append((res, payload, str(chunk) if chunk else None))
+
+                live_points = None
+                if sqlite_store is not None:
+                    live_points = sqlite_store.get_semantic_point_mappings(
+                        self.semantic_profile.profile_id,
+                        self.collection,
+                        sorted({key for _, _, key in page_hits if key is not None}),
+                    )
+
+                for res, payload, key in page_hits:
+                    # Historical file-only documents have no chunk mapping.
                     if (
-                        live_point_ids is not None
-                        and (payload.get("chunk_id") or payload.get("source_chunk_id"))
-                        and str(res.id) not in live_point_ids
+                        live_points is not None
+                        and key is not None
+                        and live_points.get(key) != str(res.id)
                     ):
                         continue
                     payload["score"] = res.score
@@ -3666,15 +3676,11 @@ class SemanticIndexer:
 
         if limit <= 0:
             return []
-        results = self._live_query_candidates(query, limit * 2 if doc_types else limit)
+        results = self._live_query_candidates(
+            query, limit * 2 if doc_types else limit, doc_types=doc_types, include_code=include_code
+        )
         weighted_results = []
         for payload in results:
-            # Filter by document types if specified
-            if doc_types:
-                doc_type = payload.get("doc_type", "code")
-                if doc_type not in doc_types and not (include_code and doc_type == "code"):
-                    continue
-
             # Apply document type weighting
             doc_type = payload.get("doc_type", "code")
             weight = self.DOCUMENT_TYPE_WEIGHTS.get(doc_type, 1.0)

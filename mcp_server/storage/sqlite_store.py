@@ -2865,6 +2865,26 @@ class SQLiteStore:
             )
             return True
 
+    def get_semantic_point_mappings(
+        self, profile_id: str, collection: str, chunk_ids: List[str]
+    ) -> Dict[str, str]:
+        """Resolve each chunk in the queried collection, preserving its point identity."""
+        if not chunk_ids:
+            return {}
+        points: Dict[str, str] = {}
+        with self._get_connection() as conn:
+            for start in range(0, len(chunk_ids), 500):
+                batch = chunk_ids[start : start + 500]
+                placeholders = ",".join("?" for _ in batch)
+                rows = conn.execute(
+                    f"""SELECT chunk_id, point_id FROM semantic_points
+                        WHERE profile_id = ? AND collection = ?
+                          AND chunk_id IN ({placeholders})""",
+                    (profile_id, collection, *batch),
+                )
+                points.update((chunk, str(point)) for chunk, point in rows)
+        return points
+
     def get_semantic_point_ids(
         self, profile_id: str, chunk_ids: List[str]
     ) -> List[Union[int, str]]:
