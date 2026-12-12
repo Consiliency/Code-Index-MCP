@@ -572,3 +572,41 @@ def test_fts_selected_chunk_owns_excerpt_span_metadata_and_rerank(
     assert row["source_metadata"]["records"][0]["category"] == "fixme"
     assert row["snippet"].replace("<mark>", "").replace("</mark>", "") == body
     assert documents == [[body]]
+
+
+async def test_stdio_read_hint_uses_the_selected_checkout(
+    inventory: Path,
+    client: IndexItClient,
+    dispatcher: EnhancedDispatcher,
+    ctx: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cwd = ctx.workspace_root / "other"
+    cwd.mkdir()
+    (cwd / inventory.name).write_text("def different(): pass")
+    monkeypatch.chdir(cwd)
+    ready = RepositoryReadiness(
+        RepositoryReadinessState.READY,
+        repository_id=ctx.repo_id,
+        registered_path=str(ctx.workspace_root),
+    )
+    monkeypatch.setattr(client._repo_resolver, "classify", lambda _: ready)
+    point = {
+        "relative_path": inventory.name,
+        "file": str(inventory),
+        "span": [5, 6],
+        "symbol": "mint",
+        "content": SHORT,
+        "score": 0.85,
+        "semantic_profile_id": "oss-high",
+        "semantic_collection_name": "semantic-oss-high",
+    }
+    monkeypatch.setattr(
+        dispatcher,
+        "_get_semantic_indexer",
+        lambda _: SimpleNamespace(search=Mock(return_value=[point])),
+    )
+    reply = await _call(query="citrine", semantic=True, repository="orchard")
+    row = reply["results"][0]
+    assert row["file"] == str(inventory)
+    assert f"file_path='{inventory}'" in row["_usage_hint"]

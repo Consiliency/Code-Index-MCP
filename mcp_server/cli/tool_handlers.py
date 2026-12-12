@@ -141,22 +141,16 @@ def _json_text_response(data: Any) -> list[types.TextContent]:
     return [types.TextContent(type="text", text=_ensure_response(data))]
 
 
-def _translate_path(path: str) -> str:
-    """Translate legacy Docker paths to current environment paths."""
+def _translate_path(path: str, workspace_root: Optional[str] = None) -> str:
+    """Resolve relative hits only against the checkout that produced them."""
     if not path:
         return ""
-    if path.startswith("PathUtils.get_workspace_root() / "):
-        translated = path.replace("PathUtils.get_workspace_root() / ", str(Path.cwd()) + "/", 1)
-        if Path(translated).exists():
-            return translated
-        return path.replace("PathUtils.get_workspace_root() / ", "", 1)
-    if path.startswith("/") and Path(path).exists():
-        return path
-    if not path.startswith("/"):
-        full_path = Path.cwd() / path
-        if full_path.exists():
-            return str(full_path)
-    return path
+    relative = path.removeprefix("PathUtils.get_workspace_root() / ")
+    if Path(relative).is_absolute():
+        return relative
+    root = Path(workspace_root) if workspace_root else Path.cwd()
+    full_path = root / relative
+    return str(full_path) if full_path.exists() else relative
 
 
 def _normalize_friction_categories_argument(value: Any) -> list[str]:
@@ -505,7 +499,9 @@ async def handle_symbol_lookup(
             if isinstance(result, dict)
             else getattr(result, "defined_in", "")
         )
-        translated_path = _translate_path(defined_in)
+        translated_path = _translate_path(
+            defined_in, getattr(readiness, "registered_path", None)
+        )
         line = result.get("line") if isinstance(result, dict) else getattr(result, "line", None)
         response_data: dict = {
             "symbol": (
@@ -779,7 +775,9 @@ async def handle_search_code(
     if result.results:
         results_data = []
         for item in result.results:
-            file_path = _translate_path(item.file)
+            file_path = _translate_path(
+                item.file, readiness.get("registered_path") if isinstance(readiness, dict) else None
+            )
             line = item.line
             result_item = {
                 "file": file_path,
