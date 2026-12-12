@@ -1588,6 +1588,16 @@ async def handle_reindex(
         return _json_text_response(response_data)
 
 
+def _summary_unavailable(writer: Any) -> list[types.TextContent]:
+    """Preserve the refusal contract and identify which prerequisite is absent."""
+    details = (
+        "This runtime did not initialize a summary writer. Check the server's summary support."
+        if writer is None
+        else "The summary writer has no available client sampling or direct provider configuration."
+    )
+    return _json_text_response({"error": "Summarization not available", "details": details})
+
+
 async def handle_write_summaries(
     *,
     arguments: dict,
@@ -1636,17 +1646,7 @@ async def handle_write_summaries(
     active_store = ctx.sqlite_store if ctx is not None else sqlite_store
 
     if lazy_summarizer is None or not lazy_summarizer.can_summarize():
-        return [
-            types.TextContent(
-                type="text",
-                text=_ensure_response(
-                    {
-                        "error": "Summarization not available",
-                        "details": "No API key configured. Set CEREBRAS_API_KEY, ANTHROPIC_API_KEY, or OPENAI_API_KEY.",
-                    }
-                ),
-            )
-        ]
+        return _summary_unavailable(lazy_summarizer)
 
     if active_store is None:
         return [
@@ -1892,17 +1892,7 @@ async def handle_summarize_sample(
     active_store = ctx.sqlite_store if ctx is not None else sqlite_store
 
     if lazy_summarizer is None or not lazy_summarizer.can_summarize():
-        return [
-            types.TextContent(
-                type="text",
-                text=_ensure_response(
-                    {
-                        "error": "Summarization not available",
-                        "details": "No API key configured. Set CEREBRAS_API_KEY, ANTHROPIC_API_KEY, or OPENAI_API_KEY.",
-                    }
-                ),
-            )
-        ]
+        return _summary_unavailable(lazy_summarizer)
 
     if active_store is None:
         return [
