@@ -523,3 +523,52 @@ def test_search_schema_preserves_frozen_tools_branches() -> None:
         assert verify_tools_nested_failure(evidence, era, "search-timeout") == {
             "tools.search_code.sync.search_timeout": case
         }
+
+
+@pytest.mark.parametrize(
+    ("query", "first", "target"),
+    [
+        ("cat", "concatenate", "cat"),
+        ("cat", "concatenate", "cat_name"),
+        ("cafe", "cafeteria", "café"),
+        ("foo.bar", "foo", "foo.bar"),
+        ("C++", "C", "C++"),
+    ],
+)
+def test_fts_selected_chunk_owns_excerpt_span_metadata_and_rerank(
+    ctx: SimpleNamespace,
+    dispatcher: EnhancedDispatcher,
+    documents: list[list[str]],
+    query: str,
+    first: str,
+    target: str,
+) -> None:
+    path = ctx.workspace_root / "tokens.py"
+    decoy = f"def unrelated(): return '{first}'  # TODO"
+    body = f"def target(): return '{target}'  # FIXME"
+    content = decoy + "\n" * 7 + body
+    path.write_text(content)
+    dispatcher._persist_index_shard(
+        ctx,
+        path,
+        content,
+        "python",
+        {
+            "symbols": [{"symbol": "target", "kind": "function", "span": [8, 8]}],
+            "chunks": [
+                {"content": decoy, "line_start": 1, "line_end": 1, "chunk_id": "decoy"},
+                {
+                    "content": body,
+                    "line_start": 8,
+                    "line_end": 8,
+                    "chunk_id": "selected",
+                    "metadata": {"symbol": "target", "kind": "function"},
+                },
+            ],
+        },
+    )
+    (row,) = dispatcher.search(ctx, query, include_source_metadata=True)
+    assert (row["line"], row["line_end"], row["symbol"]) == (8, 8, "target")
+    assert row["source_metadata"]["records"][0]["category"] == "fixme"
+    assert row["snippet"].replace("<mark>", "").replace("</mark>", "") == body
+    assert documents == [[body]]

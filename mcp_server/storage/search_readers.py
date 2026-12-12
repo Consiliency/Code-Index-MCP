@@ -11,8 +11,10 @@ from .sqlite_store import SQLiteStore
 
 def legacy_symbol_table_missing(store: SQLiteStore, error: sqlite3.OperationalError) -> bool:
     """Only a legacy BM25-only database can legitimately lack the symbol table."""
-    if "no such table: symbols" not in str(error):
-        return False
+    return "no such table: symbols" in str(error) and _legacy_bm25_only(store)
+
+
+def _legacy_bm25_only(store: SQLiteStore) -> bool:
     with store._get_connection() as conn:
         tables = {
             row[0]
@@ -25,20 +27,15 @@ def legacy_symbol_table_missing(store: SQLiteStore, error: sqlite3.OperationalEr
 
 def lexical_terms(query: str) -> List[str]:
     """Extract code terms for chunk selection, rejecting tokenless FTS queries."""
-    terms = [word for word in re.findall(r"\w+", query) if word.strip("_")]
+    terms = [word for word in query.split() if re.search(r"[^\W_]", word)]
     if not terms or "\x00" in query:
         raise SearchRequestError("unsupported_query", "Include a searchable word or identifier.")
-    # Prefer chunks with the original spelling (e.g. C++) over a chunk
-    # containing just one token from it (e.g. the letter c).
-    terms.extend(word for word in query.split() if re.search(r"[^\W_]", word))
     return list(dict.fromkeys(terms))
 
 
 def literal_terms(query: str) -> List[str]:
     """Escape FTS syntax without turning a literal query into an operator."""
-    return [
-        '"' + word.replace('"', '""') + '"' for word in query.split() if re.search(r"[^\W_]", word)
-    ]
+    return ['"' + word.replace('"', '""') + '"' for word in lexical_terms(query)]
 
 
 def lexical_rows(
@@ -61,17 +58,15 @@ def lexical_rows(
         except sqlite3.OperationalError as exc:
             if table == "bm25_content" and "no such table: bm25_content" in str(exc):
                 continue
+            if (
+                table == "fts_code"
+                and "no such table: fts_code" in str(exc)
+                and _legacy_bm25_only(store)
+            ):
+                return []
             raise
         if rows:
             return rows
-    # search_bm25 treats a missing table as empty. A store without either
-    # index has not executed a successful query.
-    if isinstance(store, SQLiteStore):
-        with store._get_connection() as conn:
-            if not conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('bm25_content', 'fts_code')"
-            ).fetchone():
-                raise RuntimeError("No lexical search index available")
     return []
 
 
@@ -81,12 +76,8 @@ def lexical_candidate(store: SQLiteStore, row: Dict[str, Any], words: List[str])
     # Legacy string references are paths, even if they contain only digits.
     chunk = store.find_best_chunk_for_file(file_id, words) if isinstance(file_id, int) else None
     body = chunk.get("content") if chunk else None
-    folded = (body or "").casefold()
-    if body and not any(word.casefold() in folded for word in words):
-        # The store returns the first chunk on a zero-score tie.
-        chunk = body = None
     content = row.get("content") or ""
-    snippet = row.get("snippet") or content[:1000]
+    snippet = chunk["snippet"] if chunk else row.get("snippet") or content[:1000]
     line = chunk["line_start"] if chunk else row.get("line")
     if line is None and content and row.get("snippet"):
         # File-level FTS has no stored position. Locate its first highlighted
@@ -97,6 +88,8 @@ def lexical_candidate(store: SQLiteStore, row: Dict[str, Any], words: List[str])
             position = content.find(excerpt.replace("<mark>", "").replace("</mark>", ""))
             if position >= 0:
                 line = 1 + content.count("\n", 0, position + len(prefix))
+                # Public snippets are numbered starting at the hit line.
+                snippet = snippet.split("\n", prefix.count("\n"))[-1]
     return {
         "file": row.get("filepath") or row.get("file_path", ""),
         "line": line,

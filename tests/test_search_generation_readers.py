@@ -68,3 +68,65 @@ def test_repeated_file_cannot_vote_twice_in_one_hybrid_channel():
     first, second = hit("sample.py", 1.0), hit("other.py", 0.8)
     expected = engine._reciprocal_rank_fusion([[first, second]])
     assert engine._reciprocal_rank_fusion([[first, first, second]]) == expected
+
+
+@pytest.mark.parametrize("parallel", [True, False])
+@pytest.mark.parametrize("branch", ["bm25", "fuzzy"])
+async def test_branch_failure_propagates_and_retries(parallel, branch, monkeypatch):
+    engine = HybridSearch(
+        storage=None,
+        bm25_indexer=object(),
+        fuzzy_indexer=object(),
+        config=HybridSearchConfig(parallel_execution=parallel),
+    )
+    failed = AsyncMock(side_effect=[RuntimeError("reader failed"), [hit("fixed.py", 1)]])
+    for name in ("bm25", "fuzzy"):
+        other = AsyncMock(return_value=[hit("other.py", 1)])
+        monkeypatch.setattr(engine, f"_search_{name}", failed if name == branch else other)
+    with pytest.raises(RuntimeError, match="reader failed"):
+        await engine.search("needle")
+    assert not engine._result_cache
+    assert {row["filepath"] for row in await engine.search("needle")} == {"fixed.py", "other.py"}
+
+
+async def test_hybrid_keeps_strong_negative_fts_scores():
+    bm25 = SimpleNamespace(search=lambda *a, **kw: [{"filepath": "rare.py", "score": -15.376}])
+    engine = HybridSearch(storage=None, bm25_indexer=bm25)
+    assert [row["filepath"] for row in await engine.search("rare")] == ["rare.py"]
+
+
+async def test_missing_registered_fts_and_invalid_query_are_not_cached_misses(sqlite_store):
+    import sqlite3
+
+    from mcp_server.client_types import SearchRequestError
+    from mcp_server.storage.search_readers import GenerationBM25, lexical_rows
+
+    reader = GenerationBM25(sqlite_store)
+    engine = HybridSearch(storage=sqlite_store, bm25_indexer=reader)
+    with pytest.raises(SearchRequestError, match="searchable"):
+        await engine.search("++")
+    with sqlite_store._get_connection() as conn:
+        conn.execute("DROP TABLE fts_code")
+    with pytest.raises(sqlite3.OperationalError, match="fts_code"):
+        reader.search("needle")
+    with pytest.raises(sqlite3.OperationalError, match="fts_code"):
+        await engine.search("needle")
+    with pytest.raises(sqlite3.OperationalError, match="fts_code"):
+        lexical_rows(sqlite_store, "needle", 1)
+    assert not engine._result_cache
+
+
+async def test_hybrid_timeout_never_populates_cache(monkeypatch):
+    engine = HybridSearch(
+        storage=None, bm25_indexer=object(), semantic_indexer=SimpleNamespace(is_available=True)
+    )
+    bm25 = AsyncMock(side_effect=[TimeoutError(), [hit("a.py", 1)], [hit("a.py", 1)]])
+    semantic = AsyncMock(side_effect=[[hit("b.py", 1)], TimeoutError(), [hit("b.py", 1)]])
+    monkeypatch.setattr(engine, "_search_bm25", bm25)
+    monkeypatch.setattr(engine, "_search_semantic", semantic)
+    with pytest.raises(TimeoutError):
+        await engine.search("needle")
+    assert not engine._result_cache
+    assert [row["filepath"] for row in await engine.search("needle")] == ["a.py"]
+    assert not engine._result_cache
+    assert {row["filepath"] for row in await engine.search("needle")} == {"a.py", "b.py"}

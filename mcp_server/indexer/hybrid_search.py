@@ -66,7 +66,9 @@ class HybridSearchConfig:
     cache_results: bool = True
 
     # Minimum scores
-    min_bm25_score: float = -10.0
+    # SQLite FTS5 sorts smaller (more negative) scores first. A default
+    # lower bound would discard the strongest matches before rank fusion.
+    min_bm25_score: Optional[float] = None
     min_semantic_score: float = 0.5
     min_fuzzy_score: float = 0.3
 
@@ -182,14 +184,12 @@ class HybridSearch:
             cached_results = self._result_cache[cache_key]
             return self._format_results(cached_results[:limit])
 
-        # Collect results from different search methods
-        all_results = []
-
+        complete = True
         if self.config.parallel_execution:
-            # Execute searches in parallel
-            all_results = await self._parallel_search(query, query_type, filters)
+            branches = await self._parallel_search(query, query_type, filters)
+            complete = None not in branches
+            all_results = [rows for rows in branches if rows]
         else:
-            # Execute searches sequentially
             all_results = await self._sequential_search(query, query_type, filters)
 
         # Combine results using reciprocal rank fusion
@@ -203,7 +203,7 @@ class HybridSearch:
         final_results = self._post_process_results(combined_results, limit, query=query)
 
         # Cache results if enabled
-        if self.config.cache_results:
+        if complete and self.config.cache_results:
             self._result_cache[cache_key] = final_results
             self._cleanup_cache()
 
@@ -217,8 +217,8 @@ class HybridSearch:
         query: str,
         query_type: Optional[QueryType],
         filters: Optional[Dict[str, Any]],
-    ) -> List[List[SearchResult]]:
-        """Execute searches in parallel."""
+    ) -> List[Optional[List[SearchResult]]]:
+        """Only a standalone optional semantic timeout can yield partial hits."""
         tasks: List[tuple[str, Awaitable[List[SearchResult]]]] = []
 
         if self.config.enable_bm25 and self.bm25_indexer:
@@ -233,41 +233,23 @@ class HybridSearch:
         if not tasks:
             return []
 
-        async def _execute_branch(
-            branch_name: str, branch_task: Awaitable[List[SearchResult]]
-        ) -> List[SearchResult]:
-            try:
-                return await asyncio.wait_for(
-                    branch_task,
-                    timeout=self.config.parallel_timeout_seconds,
-                )
-            except asyncio.TimeoutError:
-                logger.warning(
-                    "Hybrid branch '%s' timed out after %.2fs",
-                    branch_name,
-                    self.config.parallel_timeout_seconds,
-                )
-                self._search_stats["parallel_branch_timeouts"] += 1
-                return []
-            except Exception as exc:  # pragma: no cover - defensive guard
-                logger.error("Search error in branch '%s': %s", branch_name, exc)
-                return []
-
-        # Execute all branches in parallel, allowing partial success on timeout
+        # Drain sibling branches, then propagate refusals and failures in
+        # branch order. Never turn them into a cacheable empty result.
         results = await asyncio.gather(
-            *[_execute_branch(name, task) for name, task in tasks],
+            *(asyncio.wait_for(task, self.config.parallel_timeout_seconds) for _, task in tasks),
             return_exceptions=True,
         )
-
-        # Filter out exceptions and empty results
-        valid_results = []
-        for i, result in enumerate(results):
-            if isinstance(result, Exception):
-                logger.error(f"Search error in method {i}: {result}")
-            elif result:
-                valid_results.append(result)
-
-        return valid_results
+        branches: List[Optional[List[SearchResult]]] = []
+        for (name, _), result in zip(tasks, results):
+            if isinstance(result, asyncio.TimeoutError):
+                self._search_stats["parallel_branch_timeouts"] += 1
+                if name == "semantic" and any(isinstance(r, list) and r for r in results):
+                    branches.append(None)
+                    continue
+            if isinstance(result, BaseException):
+                raise result
+            branches.append(result)
+        return branches
 
     async def _sequential_search(
         self,
@@ -279,28 +261,11 @@ class HybridSearch:
         all_results = []
 
         if self.config.enable_bm25 and self.bm25_indexer:
-            try:
-                bm25_results = await self._search_bm25(query, filters)
-                if bm25_results:
-                    all_results.append(bm25_results)
-            except Exception as e:
-                logger.error("BM25 search error: %s", _redact_error(e))
-
+            all_results.append(await self._search_bm25(query, filters))
         if self.config.enable_semantic and self.semantic_indexer:
-            try:
-                semantic_results = await self._search_semantic(query, filters)
-                if semantic_results:
-                    all_results.append(semantic_results)
-            except Exception as e:
-                logger.error("Semantic search error: %s", _redact_error(e))
-
+            all_results.append(await self._search_semantic(query, filters))
         if self.config.enable_fuzzy and self.fuzzy_indexer:
-            try:
-                fuzzy_results = await self._search_fuzzy(query, filters)
-                if fuzzy_results:
-                    all_results.append(fuzzy_results)
-            except Exception as e:
-                logger.error("Fuzzy search error: %s", _redact_error(e))
+            all_results.append(await self._search_fuzzy(query, filters))
 
         return all_results
 
@@ -320,7 +285,7 @@ class HybridSearch:
 
             search_results = []
             for r in results:
-                if r["score"] >= self.config.min_bm25_score:
+                if self.config.min_bm25_score is None or r["score"] >= self.config.min_bm25_score:
                     search_results.append(
                         SearchResult(
                             doc_id=r.get("filepath", ""),
@@ -343,8 +308,7 @@ class HybridSearch:
         """Perform semantic search with availability checks."""
         # Check if semantic search is temporarily disabled
         if self._semantic_temporarily_disabled:
-            logger.debug("Semantic search is temporarily disabled due to previous errors")
-            return []
+            raise RuntimeError("Semantic search is temporarily disabled")
 
         # Check if semantic indexer is available before attempting search
         if not self.semantic_indexer.is_available:
@@ -353,7 +317,7 @@ class HybridSearch:
                 f"Connection mode: {self.semantic_indexer.connection_mode}"
             )
             self._search_stats["semantic_unavailable"] += 1
-            return []
+            raise RuntimeError("Semantic indexer is unavailable")
 
         # Validate connection is still active
         if not self.semantic_indexer.validate_connection():
@@ -363,7 +327,7 @@ class HybridSearch:
             )
             self._semantic_temporarily_disabled = True
             self._search_stats["semantic_connection_failures"] += 1
-            return []
+            raise RuntimeError("Semantic connection validation failed")
 
         # Run semantic search
         loop = asyncio.get_event_loop()
@@ -408,7 +372,7 @@ class HybridSearch:
                 )
                 self._semantic_temporarily_disabled = True
                 self._search_stats["semantic_search_errors"] += 1
-                return []
+                raise
 
         results = await loop.run_in_executor(None, run_search)
         if results:  # Only count successful searches
@@ -1040,6 +1004,7 @@ class HybridSearch:
                 "source": result.source,
                 # Include all metadata fields
                 "line": metadata.get("line", 1),
+                "line_end": metadata.get("line_end"),
                 "column": metadata.get("column", 0),
                 "context": metadata.get("context", ""),
                 "match_type": metadata.get("match_type", result.source),

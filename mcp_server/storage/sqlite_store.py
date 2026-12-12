@@ -3346,16 +3346,15 @@ class SQLiteStore:
         """
         Find the best-matching code chunk for a file given query words.
 
-        Scores each chunk by how many query words appear in its content,
-        returning the highest-scoring chunk as a dict with symbol, line_start,
-        line_end, and node_type. Returns None if no chunks exist for the file.
+        Match the same literal phrases as file-level FTS5. A file can also
+        match outside every indexed chunk, in which case return None.
 
         Args:
             file_id: The integer file id from the files table
             query_words: List of query words to match against chunk content
 
         Returns:
-            Dict with symbol, line_start, line_end, node_type or None
+            Selected span, symbol, content and highlighted snippet or None.
         """
         with self._get_connection() as conn:
             assert_chunk_scheme_readable(conn)
@@ -3366,7 +3365,7 @@ class SQLiteStore:
                 FROM code_chunks cc
                 LEFT JOIN symbols s ON cc.symbol_id = s.id
                 WHERE cc.file_id = ?
-                ORDER BY cc.line_start
+                ORDER BY cc.line_start, cc.chunk_index, cc.id
                 """,
                 (file_id,),
             )
@@ -3375,21 +3374,36 @@ class SQLiteStore:
         if not chunks:
             return None
 
-        lower_words = [w.lower() for w in query_words if w]
-        if not lower_words:
+        terms = ['"' + w.replace('"', '""') + '"' for w in query_words if w]
+        if not terms:
             # No query words: return the chunk with the most content
             best_chunk = max(chunks, key=lambda c: len(c[3] or ""))
+            snippet = (best_chunk[3] or "")[:1000]
         else:
-            best_chunk = None
-            best_score = -1
-            for chunk in chunks:
-                content_lower = (chunk[3] or "").lower()
-                score = sum(1 for w in lower_words if w in content_lower)
-                if score > best_score:
-                    best_score = score
-                    best_chunk = chunk
-            if best_chunk is None:
-                best_chunk = chunks[0]
+            # Use the same tokenizer as fts_code without writing to the
+            # published generation. Terms may be split across chunks.
+            # Prefer the original spelling (e.g. C++ over C) among token hits.
+            spellings = [word.casefold() for word in query_words if not word.isalnum()]
+            with closing(sqlite3.connect(":memory:")) as ranking:
+                ranking.execute("CREATE VIRTUAL TABLE chunks USING fts5(content, exact UNINDEXED)")
+                ranking.executemany(
+                    "INSERT INTO chunks(rowid, content, exact) VALUES (?, ?, ?)",
+                    (
+                        (i, chunk[3], sum(w in chunk[3].casefold() for w in spellings))
+                        for i, chunk in enumerate(chunks)
+                    ),
+                )
+                for expression in dict.fromkeys((" ".join(terms), " OR ".join(terms))):
+                    match = ranking.execute(
+                        "SELECT rowid, snippet(chunks, 0, '<mark>', '</mark>', '...', 32) "
+                        "FROM chunks WHERE chunks MATCH ? ORDER BY exact DESC, rank, rowid LIMIT 1",
+                        (expression,),
+                    ).fetchone()
+                    if match:
+                        best_chunk, snippet = chunks[match[0]], match[1]
+                        break
+                else:
+                    return None
 
         return {
             "symbol": best_chunk[4],
@@ -3397,6 +3411,7 @@ class SQLiteStore:
             "line_end": best_chunk[1],
             "node_type": best_chunk[2],
             "content": best_chunk[3],
+            "snippet": snippet,
         }
 
     def search_symbols_fts(self, query: str, limit: int = 20) -> List[Dict]:
@@ -3717,7 +3732,8 @@ class SQLiteStore:
                 "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,)
             )
             if not cursor.fetchone():
-                # Table doesn't exist
+                if table == "fts_code":
+                    raise sqlite3.OperationalError("no such table: fts_code")
                 return []
 
             # Check table structure

@@ -1,5 +1,6 @@
 """Exercise the admin search route without starting services."""
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -144,3 +145,168 @@ async def test_gateway_does_not_return_stale_results_during_rebuild(tool, cached
     assert failure.value.detail["safe_fallback"] == "native_search"
     resolver.fresh_query_readiness.assert_called_with(ctx)
     cache.cache_result.assert_not_awaited()
+
+
+@pytest.fixture
+def search_cache(monkeypatch):
+    values = {}
+    backend = SimpleNamespace(
+        get=AsyncMock(side_effect=values.get),
+        set=AsyncMock(side_effect=lambda key, value, *args: values.update({key: value})),
+    )
+    monkeypatch.setattr(gateway, "query_cache", gateway.QueryResultCache(backend))
+    return backend
+
+
+@pytest.mark.parametrize("change", ["before_retry", "during_hit", "during_miss"])
+async def test_http_semantic_rechecks_mapping(route, search_cache, monkeypatch, change):
+    from mcp_server.health import repository_readiness
+    from tests.test_repository_readiness import (
+        _make_semantic_repo_info,
+        _profile,
+        _seed_semantic_rows,
+    )
+
+    ctx, search = route
+    info, store = _make_semantic_repo_info(ctx.workspace_root)
+    ctx.registry_entry, ctx.sqlite_store, ctx.workspace_root = info, store, info.path
+    _seed_semantic_rows(info.index_path, with_summary=True, with_vector=True)
+    (info.path / ".index_metadata.json").write_text(
+        '{"semantic_profile":"oss_high","semantic_profiles":{"oss_high":'
+        '{"compatibility_fingerprint":"fingerprint-1","model_dimension":4096,'
+        '"collection_name":"code_index__oss_high__v1"}}}'
+    )
+    monkeypatch.setattr(repository_readiness, "_current_semantic_profile", _profile)
+    monkeypatch.setattr(gateway, "repo_resolver", None)
+
+    def remove_mapping():
+        with store._get_connection() as conn:
+            conn.execute("DELETE FROM semantic_points")
+
+    def dispatch(*args, **kwargs):
+        if change != "before_retry":
+            remove_mapping()
+        if change == "during_miss":
+            return []
+        return [{"file": "README.md", "semantic_source": "semantic"}]
+
+    gateway.dispatcher.search.side_effect = dispatch
+    try:
+        if change == "before_retry":
+            assert await search(mode="semantic")
+            remove_mapping()
+        with pytest.raises(HTTPException) as refusal:
+            await search(mode="semantic")
+        assert refusal.value.status_code == 503
+        assert refusal.value.detail["code"] == "semantic_not_ready"
+        search_cache.get.assert_not_awaited()
+        search_cache.set.assert_not_awaited()
+    finally:
+        store.close()
+
+
+async def test_registered_relative_result_uses_selected_root_on_cold_and_cached_reads(
+    route, search_cache, monkeypatch
+):
+    ctx, search = route
+    cwd = ctx.workspace_root / "a"
+    ctx.workspace_root = ctx.workspace_root / "b"
+    cwd.mkdir()
+    ctx.workspace_root.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(ctx.workspace_root))
+    fuzzy = Mock()
+    fuzzy.search_fuzzy.return_value = [{"file": "src/example.py", "line": 8, "snippet": "cat"}]
+    monkeypatch.setattr(gateway, "_search_backends_for_repo", lambda ctx: (None, fuzzy, None))
+    cold = await search(mode="fuzzy")
+    assert cold[0]["file"] == str(ctx.workspace_root / "src/example.py")
+    assert cold == await search(mode="fuzzy")
+    monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(cwd))
+    assert await search(mode="fuzzy") == []
+    fuzzy.search_fuzzy.assert_called_once()
+
+
+async def test_http_semantic_refuses_a_different_ready_profile(route, search_cache, monkeypatch):
+    from mcp_server.health.repository_readiness import SemanticReadiness, SemanticReadinessState
+
+    ctx, search = route
+    ctx.sqlite_store, ctx.registry_entry = object(), object()
+    monkeypatch.setattr(gateway, "repo_resolver", None)
+    monkeypatch.setattr(
+        gateway.ReadinessClassifier,
+        "classify_semantic_registered",
+        Mock(
+            side_effect=[
+                SemanticReadiness(SemanticReadinessState.READY, profile_id=profile)
+                for profile in ("first", "second")
+            ]
+        ),
+    )
+    gateway.dispatcher.search.return_value = [
+        {"file": "first.py", "semantic_source": "semantic", "semantic_profile_id": "first"}
+    ]
+    with pytest.raises(HTTPException) as refusal:
+        await search(semantic=True)
+    assert refusal.value.status_code == 503
+    assert refusal.value.detail["code"] == "semantic_not_ready"
+    search_cache.set.assert_not_awaited()
+
+
+@pytest.fixture
+def hybrid_paths(sqlite_store, monkeypatch, tmp_path):
+    ctx = SimpleNamespace(
+        repo_id="registered",
+        generation_key="fixture",
+        workspace_root=tmp_path,
+        sqlite_store=sqlite_store,
+    )
+    monkeypatch.setattr(gateway, "get_repo_ctx", lambda request: ctx)
+    monkeypatch.setattr(gateway, "repo_resolver", None)
+    monkeypatch.setattr(gateway, "_repo_search_backends", {})
+    monkeypatch.setattr(gateway, "hybrid_search", gateway.HybridSearch(sqlite_store))
+    monkeypatch.setattr(
+        gateway.GenerationFuzzy,
+        "search",
+        lambda *a, **kw: [{"file": "second.py", "score": 1}],
+    )
+    request = Request({"type": "http", "query_string": b""})
+
+    async def paths(query="query"):
+        rows = await gateway.search(request, q=query, mode="hybrid", limit=2)
+        return [Path(row["file"]).name for row in rows]
+
+    return paths
+
+
+async def test_hybrid_admin_changes_reach_warm_engines_and_http_cache(
+    hybrid_paths, search_cache, monkeypatch
+):
+    monkeypatch.setattr(
+        gateway.GenerationBM25,
+        "search",
+        lambda *a, **kw: [{"filepath": "first.py", "score": -1}],
+    )
+    admin = SimpleNamespace(username="admin")
+    assert await hybrid_paths() == await hybrid_paths() == ["first.py", "second.py"]
+    assert search_cache.set.await_count == 1
+    await gateway.update_search_weights(bm25=0.1, fuzzy=0.9, current_user=admin)
+    assert await hybrid_paths() == ["second.py", "first.py"]
+    await gateway.toggle_search_methods(fuzzy=False, current_user=admin)
+    assert await hybrid_paths() == ["first.py"]
+
+
+async def test_hybrid_http_retries_after_missing_fts_with_fuzzy_hit(
+    hybrid_paths, sqlite_store, search_cache
+):
+    with sqlite_store._get_connection() as conn:
+        conn.execute("DROP TABLE fts_code")
+    for query, status, code in (("++", 400, "unsupported_query"), ("cat", 500, "search_failed")):
+        with pytest.raises(HTTPException) as failure:
+            await hybrid_paths(query)
+        assert failure.value.status_code == status
+        assert failure.value.detail["code"] == code
+    search_cache.set.assert_not_awaited()
+    with sqlite_store._get_connection() as conn:
+        conn.execute("CREATE VIRTUAL TABLE fts_code USING fts5(content, file_id UNINDEXED)")
+        conn.execute("INSERT INTO fts_code VALUES ('cat', 'match.py')")
+    assert set(await hybrid_paths("cat")) == {"match.py", "second.py"}
