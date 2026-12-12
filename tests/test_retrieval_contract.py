@@ -1,5 +1,6 @@
 """Offline search fidelity through real storage, dispatch, Python and in-process tools/call."""
 
+import hashlib
 import json
 import sqlite3
 from pathlib import Path
@@ -661,18 +662,19 @@ async def test_lexical_source_without_chunk_never_borrows_retained_note(
     assert documents == [[source]]
 
 
+@pytest.mark.parametrize("identical", [False, True])
 async def test_lexical_shared_path_keeps_both_bodies_and_qualified_symbol(
-    client: IndexItClient, ctx: SimpleNamespace, documents: list[list[str]]
+    identical: bool, client: IndexItClient, ctx: SimpleNamespace, documents: list[list[str]]
 ) -> None:
     store = ctx.sqlite_store
     repo = store.create_repository(str(ctx.workspace_root), "repo")
     key = store.store_file(
         repo, str(ctx.workspace_root / "shared.py"), "shared.py", language="python"
     )
-    note = "# TODO red"
     source = "def paint(self): return 'red ochre'  # FIXME"
+    note = source if identical else "# TODO red"
     store.store_chunk(
-        key, note, 0, len(note), 1, 1, "private:note", "note", "shared", chunk_type="document"
+        key, note, 0, len(note), 41, 41, "private:note", "note", "shared", chunk_type="document"
     )
     method = store.store_symbol(key, "paint", "method", 1, 1, metadata={"parent_class": "Palette"})
     store.store_chunk(
@@ -683,7 +685,20 @@ async def test_lexical_shared_path_keeps_both_bodies_and_qualified_symbol(
     assert sorted(documents[0]) == sorted([note, source])
     hits = {row["symbol"]: row for row in reply["results"]}
     assert set(hits) == {None, "Palette.paint"}
-    for name, category, body in ((None, "todo", note), ("Palette.paint", "fixme", source)):
+    assert (hits[None]["line"], hits["Palette.paint"]["line"]) == (41, 1)
+    if identical:
+        with store._get_connection() as conn:
+            conn.execute(
+                "UPDATE files SET content_hash=? WHERE id=?",
+                (hashlib.sha256(source.encode()).hexdigest(), key),
+            )
+        store.rebuild_generation_indexes()
+        reread = await _call(query="red", include_source_metadata=True)
+        assert sorted(hit["line"] for hit in reread["results"]) == [1, 41]
+    for name, category, body in (
+        (None, "fixme" if identical else "todo", note),
+        ("Palette.paint", "fixme", source),
+    ):
         hit = hits[name]
         assert hit["source_metadata"]["records"][0]["category"] == category
         assert hit["snippet"].replace("<mark>", "").replace("</mark>", "") == body

@@ -288,3 +288,20 @@ def test_common_term_uses_indexed_file_probes(stage: RepoContext) -> None:
                 small = lookup_cost(5)
         large = lookup_cost(65)
         assert large < small * 24, (small, large)
+
+
+def test_legacy_filepath_bm25_cleanup_is_owner_scoped(stage: RepoContext) -> None:
+    store = stage.sqlite_store
+    with store._get_connection() as conn:
+        conn.execute("CREATE VIRTUAL TABLE bm25_content USING fts5(filepath, content)")
+        conn.execute("INSERT INTO bm25_content VALUES ('keep.py', 'untouched')")
+    _write(stage, "item.py", "before")
+    with store._get_connection() as conn:
+        conn.executemany(
+            "INSERT INTO bm25_content VALUES (?, 'before')",
+            [("item.py",), (str(stage.registry_entry.path / "item.py"),)],
+        )
+    _write(stage, "item.py", "after")
+    assert store.search_bm25("after")
+    assert not store.search_bm25("before", table="bm25_content")
+    assert store.search_bm25("untouched", table="bm25_content")[0]["filepath"] == "keep.py"

@@ -31,11 +31,13 @@ the private body and the optional records together. File-only reranking
 uses the bounded FTS excerpt. Direct symbol hits require a unique linked
 chunk for enrichment. Python method owners come from the linked symbol.
 
-The schema has no rendering tag. Byte-identical source and retained text
-cannot be distinguished by content alone and follow the retained rendering
-rule. The extra per-file work on shared paths was not benchmarked.
+When both renderings have identical bytes, inventory and lookup reserve
+one copy for the retained document and a second for source. Lookup checks
+the owner across result pages. A single retained copy survives deletion.
+Legacy auxiliary BM25 tables use their own filepath or file ID columns
+on replacement. The extra per-file work on shared paths was not benchmarked.
 
-The final serial Python 3.14 run passed 72 focused tests across retrieval,
+The initial serial Python 3.14 run passed 72 focused tests across retrieval,
 generation readers, qualified symbols, source filters, dispatcher routing,
 legacy BM25 and the chunk scheme guard. This included two further cases
 for missing and ambiguous symbol links. Black passed on changed dispatcher

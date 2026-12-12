@@ -82,7 +82,9 @@ def lexical_candidate(
     file_id = row.get("file_id")
     # Legacy string references are paths, even if they contain only digits.
     chunk = (
-        store.find_best_chunk_for_file(file_id, words, matched_content=row.get("content"))
+        store.find_best_chunk_for_file(
+            file_id, words, matched_content=row.get("content"), matched_rowid=row.get("_fts_rowid")
+        )
         if isinstance(file_id, int)
         else None
     )

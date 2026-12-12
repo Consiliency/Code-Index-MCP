@@ -669,7 +669,7 @@ class SQLiteStore:
         reserved = set()
         read_all = verify_ordinary and not retained_only
         columns = "rowid, file_id, content" if read_all else "rowid, file_id"
-        for row in conn.execute(f"SELECT {columns} FROM fts_code"):
+        for row in conn.execute(f"SELECT {columns} FROM fts_code ORDER BY rowid"):
             rowid, key = row[:2]
             file_id = key if isinstance(key, int) else aliases.get(key)
             owner = owners.get(file_id)
@@ -740,8 +740,8 @@ class SQLiteStore:
             return removed
 
     @staticmethod
-    def _ensure_fts_owner_index(conn: sqlite3.Connection) -> bool:
-        """Index the standard FTS5 content layout on first mutation, including old DBs."""
+    def _fts_owner_index(conn: sqlite3.Connection, *, create: bool = False) -> bool:
+        """Recognize the indexed standard FTS5 layout, allowing creation only on writes."""
         # FTS5's internal-content table already maps each rowid to its untyped
         # owner (the second column, c1). SQLite maintains this covering index
         # even for old writers and rollbacks. Never write shadow rows directly.
@@ -760,8 +760,52 @@ class SQLiteStore:
             row[1] == "idx_fts_code_owner"
             for row in conn.execute("PRAGMA main.index_list(fts_code_content)")
         ):
+            if not create:
+                return False
             conn.execute("CREATE INDEX IF NOT EXISTS idx_fts_code_owner ON fts_code_content(c1)")
         return True
+
+    @staticmethod
+    def _file_aliases(
+        conn: sqlite3.Connection, file_id: int, previous_path: Optional[str] = None
+    ) -> list[str]:
+        """Collect stored and checkout path spellings for legacy text owners."""
+        keys: list[str] = []
+        owner = conn.execute(
+            "SELECT f.path, f.relative_path, r.path FROM files f "
+            "JOIN repositories r ON r.id=f.repository_id WHERE f.id=?",
+            (file_id,),
+        ).fetchone()
+        if owner:
+            path, relative, root = owner
+            keys.extend((path, relative))
+            if relative:
+                keys.append(str(Path(root) / relative))
+        if previous_path is not None:
+            keys.append(previous_path)
+        return [key for key in keys if key]
+
+    @staticmethod
+    def _clear_auxiliary_search_rows(
+        conn: sqlite3.Connection,
+        tables: set[str],
+        file_id: int,
+        previous_path: Optional[str] = None,
+    ) -> None:
+        """Remove auxiliary documents using each schema's own identity column."""
+        for table in ("bm25_content", "bm25_documents", "bm25_index_status"):
+            if table not in tables:
+                continue
+            columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+            if "file_id" in columns:
+                conn.execute(f"DELETE FROM {table} WHERE file_id=?", (file_id,))
+            elif "filepath" in columns:
+                aliases = SQLiteStore._file_aliases(conn, file_id, previous_path)
+                if aliases:
+                    binds = ",".join("?" for _ in aliases)
+                    conn.execute(f"DELETE FROM {table} WHERE filepath IN ({binds})", aliases)
+            else:
+                raise sqlite3.OperationalError(f"Unknown owner column for {table}")
 
     def _fts_code_rowids(
         self,
@@ -777,22 +821,11 @@ class SQLiteStore:
         if not conn.in_transaction:
             conn.execute("BEGIN IMMEDIATE")
         keys: list[int | str] = [] if paths_only else [file_id]
-        owner = conn.execute(
-            "SELECT f.path, f.relative_path, r.path FROM files f "
-            "JOIN repositories r ON r.id=f.repository_id WHERE f.id=?",
-            (file_id,),
-        ).fetchone()
-        if owner:
-            path, relative, root = owner
-            keys.extend((path, relative))
-            if relative:
-                keys.append(str(Path(root) / relative))
-        if previous_path is not None:
-            keys.append(previous_path)
+        keys.extend(self._file_aliases(conn, file_id, previous_path))
         if not keys:
             return []
 
-        if self._ensure_fts_owner_index(conn):
+        if self._fts_owner_index(conn, create=True):
             table, key = "fts_code_content", "c1"
         else:
             table, key = "fts_code", "file_id"
@@ -836,9 +869,7 @@ class SQLiteStore:
         tables = {
             row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
-        for table in ("bm25_content", "bm25_documents", "bm25_index_status"):
-            if table in tables:
-                conn.execute(f"DELETE FROM {table} WHERE file_id=?", (file_id,))
+        self._clear_auxiliary_search_rows(conn, tables, file_id, previous_path)
         conn.execute("DELETE FROM imports WHERE file_id=?", (file_id,))
         protected = (
             "SELECT symbol_id FROM code_chunks WHERE file_id=:file AND symbol_id IS NOT NULL"
@@ -917,9 +948,7 @@ class SQLiteStore:
                             refresh_fts=False,  # The entire corpus is reset below.
                         )
                     continue
-                for table in ("bm25_content", "bm25_documents", "bm25_index_status"):
-                    if table in auxiliary_tables:
-                        conn.execute(f"DELETE FROM {table} WHERE file_id = ?", (file_id,))
+                self._clear_auxiliary_search_rows(conn, auxiliary_tables, file_id)
                 if "bm25_symbols" in auxiliary_tables:
                     conn.execute(
                         "DELETE FROM bm25_symbols WHERE symbol_id IN "
@@ -3813,7 +3842,12 @@ class SQLiteStore:
         return self._lexical_metadata(rows[0][0]) if len(rows) == 1 else None
 
     def find_best_chunk_for_file(
-        self, file_id: int, query_words: List[str], *, matched_content: Optional[str] = None
+        self,
+        file_id: int,
+        query_words: List[str],
+        *,
+        matched_content: Optional[str] = None,
+        matched_rowid: Optional[int] = None,
     ) -> Optional[Dict]:
         """
         Find the best-matching code chunk for a file given query words.
@@ -3825,6 +3859,7 @@ class SQLiteStore:
             file_id: The integer file id from the files table
             query_words: List of query words to match against chunk content
             matched_content: Exact FTS rendering selected for this hit, when available
+            matched_rowid: Distinguishes two identical renderings of a shared path.
 
         Returns:
             Selected span, symbol, content, metadata and highlighted snippet or None.
@@ -3846,10 +3881,23 @@ class SQLiteStore:
             )
             chunks = cursor.fetchall()
             if matched_content is not None and any(c["retained"] for c in chunks):
-                # Rebuild and incremental writers emit the two renderings in
-                # different orders. Compare the actual text, never their rowids.
                 if matched_content == self._chunk_text(conn, file_id, retained_only=True):
-                    chunks = [c for c in chunks if c["retained"]]
+                    # As in source_inventory, reserve one identical copy for the
+                    # document. Look across the owner even on a one-row page.
+                    retained = True
+                    if matched_rowid is not None and any(not c["retained"] for c in chunks):
+                        if self._fts_owner_index(conn):
+                            lookup = "SELECT 1 FROM fts_code_content WHERE c1=? AND c0=?"
+                        else:
+                            lookup = "SELECT 1 FROM fts_code WHERE file_id=? AND content=?"
+                        retained = (
+                            conn.execute(
+                                lookup + " AND rowid < ? LIMIT 1",
+                                (file_id, matched_content, matched_rowid),
+                            ).fetchone()
+                            is None
+                        )
+                    chunks = [c for c in chunks if bool(c["retained"]) == retained]
                 elif matched_content != self._chunk_text(conn, file_id, retained_only=False):
                     # A legacy combined rendering can legitimately use both.
                     chunks = [c for c in chunks if not c["retained"]]
@@ -4248,6 +4296,7 @@ class SQLiteStore:
                 cursor = conn.execute(
                     f"""
                     SELECT
+                        fts.rowid AS _fts_rowid,
                         fts.content,
                         fts.file_id,
                         COALESCE(f.path, f.relative_path, CAST(fts.file_id AS TEXT)) as filepath,
@@ -4592,9 +4641,7 @@ class SQLiteStore:
             tables = {
                 row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
             }
-            for table in ("bm25_content", "bm25_documents", "bm25_index_status"):
-                if table in tables:
-                    conn.execute(f"DELETE FROM {table} WHERE file_id=?", (file_id,))
+            self._clear_auxiliary_search_rows(conn, tables, file_id)
             if "bm25_symbols" in tables:
                 conn.execute(
                     "DELETE FROM bm25_symbols WHERE symbol_id IN (SELECT id FROM symbols WHERE file_id=?)",
