@@ -7865,12 +7865,7 @@ def reconcile_claims(manifest_path: Path, root: Path, mode: str, *, preflight_on
             }
         if row["case"] in {"measure-native", "july-declaration"}:
             row["intake"] = "open"
-        if row["case"] == "july-declaration" and installed is not None:
-            if successor:
-                replay = Path(manifest["replay"]["manifest"]).with_name("wire.json")
-                started = load(replay)["started_ns"]
-                row["date"] = datetime.fromtimestamp(started // 10**9, timezone.utc).date().isoformat()
-                row["document"] = CLAIMS_EVALUATION + "#candidate-compatibility-observations"
+        if row["case"] == "july-declaration" and installed is not None and not successor:
             row["intake"] = "integrated_packaged_replay_checked"
             row["verified_receipt"] = installed["sha256"]
             row["verified_observations"] = installed["observations"]
@@ -7926,6 +7921,7 @@ def reconcile_claims(manifest_path: Path, root: Path, mode: str, *, preflight_on
     if mode == "final":
         gaps.sort(key=lambda gap: (gap["input"], gap["locator"]))
     matrix = None
+    rows_verified = []
     if "claims-tools" in reports and "tools" in verified and installed is not None:
         candidate = load(Path(manifest["replay"]["manifest"]))
         retained = load(originals["tools"] / "export" / "tool-outcomes.json")
@@ -7953,7 +7949,7 @@ def reconcile_claims(manifest_path: Path, root: Path, mode: str, *, preflight_on
         projection["pmcp_applicability"] = pmcp_applicability
     if successor:
         projection["historical_rows"] = historical_rows
-        claims_successor.reduce_final(projection, manifest, root, inputs)
+        claims_successor.reduce_final(projection, manifest, root, inputs, rows_verified)
     published = root / "compatibility.json"
     if published.exists() or published.is_symlink():
         require(load(published) == projection, "claims_published_inventory")

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -77,21 +79,59 @@ def test_both_entry_points(tmp_path: Path, decision: str) -> None:
     assert [row["protocol"] for row in rows[:2]] == ["2026-07-28", "2025-11-25"]
     assert rows[0]["cases"] == list(r.CLAIMS_DECLARATIONS)
     assert rows[1]["cases"] == ["november_fresh"]
-    assert rows[2]["client"] == "PMCP 3.0.3"
-    assert rows[3]["client"] == "Claude Code 1.2.3"
+    assert all(row["launch"] and row["capability"] and row["fixture"] for row in rows)
+    assert any(row["client"] == "PMCP 3.0.3" for row in rows)
+    assert rows[-1]["client"] == "Claude Code 1.2.3"
     assert rows[-1]["tier"] == (
         "native with installed product"
         if decision == "adopt"
         else "native with instrumented backend"
     )
-    assert all(row["date"] == rows[0]["date"] for row in rows)
+    root = tmp_path / "integrated"
+    historical = next(row for row in projected["rows"] if row["case"] == "july-declaration")
+    assert historical["intake"] == "open" and historical["date"] == "2026-12-03"
+    assert projected["historical_rows"] == r.claims_docs(fx.CHECKOUT)[1]
+    lexical = [row for row in rows if row["receipt"].startswith("tools-installed-")]
+    assert tuple(row["protocol"] for row in lexical) == fx.PROTOCOLS
+    for row in lexical:
+        witness = root / row["receipt"]
+        assert row["receipt_sha256"] == r.digest(witness)
+        assert row["report_sha256"] == projected["reports"]["claims-tools"]
+        assert row["wheel_sha256"] == projected["integrated_wire"]["binding"]["wheel_sha256"]
+        assert set(row["cases"]) == set(r.load(witness)["cases"])
+        assert (
+            row["verdict"]
+            == "Lexical hit, successful results 1, expected tool errors 1, RPC errors -32602, -32601"
+        )
+    sdk, raw = [row for row in rows if row["launch"].startswith("Python source child")]
+    assert sdk["client"] == "Python ClientSession" and "sibling" in sdk["verdict"]
+    assert "Raw legacy Tasks" in raw["client"] and "one indexed file" in raw["verdict"]
+    assert (
+        sdk["cases"] == raw["cases"] == [r.TESTS["development_wire"]["development_child_identity"]]
+    )
+    assert sdk["receipt_sha256"] == raw["receipt_sha256"] == projected["reports"]["claims-wire"]
+    assert sdk["wheel_sha256"] is raw["wheel_sha256"] is None
+    assert [row["protocol"] for row in rows if "reverse retrieval" in row["fixture"]] == list(
+        r.LEGACY
+    )
+    assert [row["protocol"] for row in rows if "sanitized dispatch" in row["verdict"]] == [
+        r.PMCP_PROTOCOL,
+        r.PMCP_PROTOCOL,
+    ]
+    assert any("Summary unavailable" in row["verdict"] for row in rows)
+    assert rows[-1]["date"] == successor._date(
+        projected["successor"]["progress" if decision == "adopt" else "measure"]["collected_ns"]
+    )
+    note = tmp_path / "synthetic-addendum.md"
+    assert not note.exists()
     # The suite cannot produce its own independent runner stamp.
     assert command(tmp_path).returncode != 0
     fx.stamp(tmp_path, "CLAIMS", started, driver.stdout.rstrip())
     r.publish(
         tmp_path / "synthetic-runner.json",
         {
-            "schema": "mcp_claims_runner.v1",
+            "schema": "mcp_claims_runner.v2",
+            "publication_revision": fx.PUBLICATION,
             "compatibility_sha256": r.digest(path),
             "manifest_sha256": r.digest(tmp_path / "final.json"),
             "verification_sha256": r.digest(tmp_path / "verification/verification.json"),
@@ -99,6 +139,19 @@ def test_both_entry_points(tmp_path: Path, decision: str) -> None:
             "effective_suite_sha256": successor.effective_suite_digest(projected),
         },
     )
+    assert command(tmp_path).returncode != 0
+    original_note = successor.render_addendum(rows, projected["successor"]["measure"])
+    assert hashlib.sha256(original_note).hexdigest() == projected["addendum_sha256"]
+    assert b"Python ClientSession" in original_note and b"Raw legacy Tasks" in original_note
+    assert b"Claude-shaped" in original_note and b"untested" in original_note
+    assert all(case.encode() in original_note for row in rows for case in row["cases"])
+    if decision == "adopt":
+        assert b"completed in 1450 ms, writer settled in 1300.0 ms" in original_note
+        assert b"first at 200 ms" in original_note and b"completed at 1200 ms" in original_note
+        assert rows[-1]["verdict"] != rows[-2]["verdict"]
+    else:
+        assert b"client-progress-delivered.json" not in original_note
+    note.write_bytes(original_note)
     verified = command(tmp_path)
     assert verified.returncode == 0, verified.stderr
     assert json.loads(verified.stdout) == projected
@@ -106,10 +159,11 @@ def test_both_entry_points(tmp_path: Path, decision: str) -> None:
     recorded = r.load(stamp)
     fx.replace(stamp, {**recorded, "effective_suite_sha256": "0" * 64})
     assert "claims_integrated_stamp" in command(tmp_path).stderr
+    fx.replace(stamp, {**recorded, "publication_revision": fx.REVIEW})
+    assert "claims_publication_revision" in command(tmp_path).stderr
     fx.replace(stamp, recorded)
     with pytest.MonkeyPatch.context() as context:
         fx.install_doubles(tmp_path, context)
-        root = tmp_path / "integrated"
         for body in ("pytest-claims-wire.json", "completion-claims-wire.json"):
             stale = root / body
             stat = stale.stat()
@@ -117,6 +171,18 @@ def test_both_entry_points(tmp_path: Path, decision: str) -> None:
             with pytest.raises(r.ReceiptError, match="claims_group_chronology"):
                 successor.verify_integrated_runner(root, projected)
             os.utime(stale, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        git = r.claims_git
+
+        def changed_product(*args: str) -> bytes:
+            if args[:4] == ("diff", "--name-only", fx.REVIEW, fx.PUBLICATION):
+                return b"mcp_server/cli/stdio_runner.py"
+            return git(*args)
+
+        context.setattr(r, "claims_git", changed_product)
+        with pytest.raises(r.ReceiptError, match="claims_publication_candidate"):
+            successor.verify_integrated_runner(root, projected)
+        context.setattr(r, "claims_git", git)
+        successor.verify_integrated_runner(root, projected)
     assert command(tmp_path, fixture=False).returncode != 0
     assert command(tmp_path, driver=True).returncode != 0
     assert manifest["nonce"] == projected["nonce"]
@@ -124,6 +190,8 @@ def test_both_entry_points(tmp_path: Path, decision: str) -> None:
         "integrated/driver.started",
         "verification/verification.log",
         "integrated/completion-claims-wire.json",
+        "integrated/tools-installed-2024-11-05.json",
+        "integrated/tools-installed-2025-03-26.json",
         "pmcp/evidence/pmcp-after-tasks.json",
         "measure/evidence/client-progress.json",
         "tools/run.json",
@@ -133,17 +201,88 @@ def test_both_entry_points(tmp_path: Path, decision: str) -> None:
         original.rename(saved)
         assert command(tmp_path).returncode != 0, name
         saved.rename(original)
-    note = tmp_path / "synthetic-addendum.md"
-    original_note = note.read_bytes()
     for mutation in (
         original_note.replace(rows[0]["date"].encode(), b"2000-01-01"),
+        original_note.replace(b"tools-installed-2024-11-05.json", b"historical.json"),
+        original_note.replace(b"tools.search_code.sync.ready", b"omitted"),
+        original_note.replace(b"Python ClientSession", b"PMCP"),
+        original_note.replace(b"Raw legacy Tasks", b"July Tasks"),
+        original_note.replace(b"index-it-mcp stdio", b"HTTP"),
+        original_note.replace(b"empty client capabilities", b"sampling enabled"),
+        original_note.replace(b"Cold and ready disposable lexical repository", b"Production"),
+        original_note.replace(b"1450 ms" if decision == "adopt" else b"1200 ms", b"3 ms"),
         original_note.replace(b"deferred", b"adopted"),
         original_note + b"Windows qualified\n",
     ):
+        assert mutation != original_note
         note.write_bytes(mutation)
         assert "claims_successor_document" in command(tmp_path).stderr
     note.write_bytes(original_note)
     assert json.loads(command(tmp_path).stdout) == projected
+
+
+def test_candidate_rows_across_midnight(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    manifest = fx.prepare(tmp_path, False)
+    inputs, gaps = read(tmp_path, manifest, monkeypatch)
+    assert not gaps
+    root = tmp_path / "integrated"
+    midnight = int(datetime(2026, 12, 12, tzinfo=timezone.utc).timestamp()) * 10**9
+    installed = {"binding": inputs["candidate"], "sha256": "e" * 64, **fx.RUNTIME}
+    reports = {}
+    for group in (
+        "claims-wire",
+        "claims-tools",
+        "claims-task-races",
+        "claims-legacy-storage",
+        "claims-measure-storage",
+    ):
+        monkeypatch.setenv("MCP_PROTOCOL_PYTEST_INVOCATION", group)
+        selectors = r.claims_selectors("final", manifest)[group]
+        monkeypatch.setattr(sys, "argv", ["python", "-m", "pytest", *r.PYTEST_OPTIONS, *selectors])
+        fx.synthetic_group(tmp_path, manifest)
+        report = root / f"pytest-{group}.json"
+        os.utime(report, ns=(midnight, midnight))
+        reports[group] = r.digest(report)
+
+    def project(matrix: list[dict]) -> list[dict]:
+        return successor.current_rows(inputs, installed, midnight - 1, root, reports, matrix)
+
+    rows = project(fx.matrix_rows())
+    assert all(row["date"] == "2026-12-11" for row in rows if row["receipt"] == "wire.json")
+    grouped = [row for row in rows if row["receipt"].startswith(("pytest-", "tools-installed-"))]
+    assert grouped and all(row["date"] == "2026-12-12" for row in grouped)
+    for field, value in (
+        ("evidence_kind", "injected_handler"),
+        ("fixture", "historical"),
+        ("protocol", "2025-06-18"),
+        ("case_id", "other"),
+    ):
+        matrix = fx.matrix_rows()
+        matrix[0][field] = value
+        with pytest.raises(r.ReceiptError, match="claims_candidate_matrix"):
+            project(matrix)
+    for group, field, node, error in (
+        (
+            "claims-wire",
+            "observations",
+            r.TESTS["development_wire"]["development_child_identity"],
+            "claims_source_smoke",
+        ),
+        ("claims-task-races", "cases", r._TASKS_DIRECTORY_PAIR, "claims_source_tasks"),
+        ("claims-legacy-storage", "cases", r._TASKS_LOCKED_PAIR, "claims_source_tasks"),
+    ):
+        path = root / f"pytest-{group}.json"
+        original = r.load(path)
+        altered = r.load(path)
+        del altered[field][node]
+        fx.replace(path, altered)
+        reports[group] = r.digest(path)
+        with pytest.raises(r.ReceiptError, match=error):
+            project(fx.matrix_rows())
+        fx.replace(path, original)
+        os.utime(path, ns=(midnight, midnight))
+        reports[group] = r.digest(path)
+    assert project(fx.matrix_rows()) == rows
 
 
 def test_versioned_task_collection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -430,7 +569,7 @@ def test_missing_and_open_inputs_have_no_final_credit(
         result, gaps = read(tmp_path, partial, monkeypatch)
         assert gaps and all(gap["owner"] and gap["next_condition"] for gap in gaps)
         inventory = {"gaps": gaps, "final_disposition": "open"}
-        successor.reduce_final(inventory, partial, tmp_path, result)
+        successor.reduce_final(inventory, partial, tmp_path, result, [])
         assert inventory["final_disposition"] == "open"
     # The reviewed inventory cannot substitute for the absent product selector.
     with pytest.raises(r.ReceiptError, match="claims_history_unavailable"):

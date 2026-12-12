@@ -22,6 +22,7 @@ from scripts import validate_mcp_measure_note as notes
 
 CHECKOUT = Path(__file__).resolve().parents[1]
 REVIEW = "d" * 40
+PUBLICATION = "c" * 40
 LAUNCHER = "e" * 64
 MEASURED = "4431d728c043ed31bb1ac66743c53df98cd090ef"
 FIXTURE = "f" * 64
@@ -36,6 +37,82 @@ STORAGE_CASES = {
         "injections": [],
     }
 }
+PROTOCOLS = ("2024-11-05", "2025-03-26", r.PMCP_PROTOCOL, r.JULY)
+RUNTIME = {
+    "versions": {"index-it-mcp": r.development_version(), "mcp": "2.3.0", "mcp-types": "2.3.0"},
+    "python": [3, 14, 10],
+}
+
+
+def matrix_rows() -> list[dict]:
+    """Use recognizable lexical outcomes, leaving unrelated parity cases opaque."""
+    outcomes = {
+        "tools.search_code.sync.ready": False,
+        "tools.handshake.sync.refused": True,
+        "tools.unknown_name.sync.unknown": -32602,
+        "tools.unknown_method.sync.unknown": -32601,
+    }
+    rows = [
+        {
+            "protocol": protocol,
+            "fixture": "installed_lexical",
+            "evidence_kind": "packaged_stdio",
+            "case_id": name,
+            "is_error": value if type(value) is bool else None,
+            **({"rpc_error_code": value} if type(value) is int else {}),
+        }
+        for protocol in PROTOCOLS
+        for name, value in outcomes.items()
+    ]
+    return rows + [
+        {"protocol": r.JULY, "fixture": "unrelated", "case_id": f"synthetic.{i}"}
+        for i in range(373 - len(rows))
+    ]
+
+
+def wire_observations() -> dict:
+    """Exercise the production source observation checks without launching clients."""
+    observations = dict.fromkeys(r.TESTS["development_wire"].values())
+    observations[r.TESTS["development_wire"]["development_child_identity"]] = {
+        **RUNTIME,
+        **r.CAPS,
+        "origin": "development_checkout",
+        "diagnostic_observed": True,
+    }
+    for case, node in r.TESTS["synthetic_peer"].items():
+        observations[node] = (
+            {"methods": ["server/discover"] * 2, "offers": ["2099-01-01", r.JULY]}
+            if case == "retry_version_error"
+            else {
+                "methods": ["server/discover", "initialize", "notifications/initialized"],
+                "offers": [r.JULY],
+            }
+        )
+    for era in r.LEGACY:
+        observations[r.TESTS["development_wire"][f"legacy_{era}"]] = {
+            "offered": era,
+            "negotiated": era,
+            "transport": "locked_sdk_stdio",
+            "handler": "injected_call_tool",
+            "frames": [
+                {
+                    "method": method,
+                    "sent": index,
+                    "received": index,
+                    "objects": {
+                        path: {
+                            "keys": sorted(keys),
+                            "null": ["value"] if path == "result.structuredContent" else [],
+                        }
+                        for path, keys in r.legacy_frame_schema(index).items()
+                    },
+                    "envelope": "tool_result" if index in {3, 8} else "rpc_result",
+                    "text_sha256": r.projection_digest(r.LEGACY_TEXT) if index in {3, 8} else None,
+                }
+                for index, method in enumerate(r.LEGACY_METHODS, 1)
+            ],
+        }
+    return observations
 
 
 def folder(path: Path) -> Path:
@@ -91,7 +168,7 @@ def arm(label: str, token: bool) -> dict:
             "default_timeout_ms": 5000,
             "effective_timeout_ms": 5000,
             "deadline_mode": "normal",
-            "elapsed_ms": 1200,
+            "elapsed_ms": 1450 if label == "delivered" else 1200,
             "outcome": "completed",
             "visible": "advance" if label in {"probe", "delivered"} else "none",
             "reset": "unchanged",
@@ -110,7 +187,7 @@ def arm(label: str, token: bool) -> dict:
                 "writer_success": True,
                 "cancelled": False,
                 "writer_started_ns": 1,
-                "writer_settled_ns": 1_100_000_001,
+                "writer_settled_ns": 1_300_000_001 if label == "delivered" else 1_100_000_001,
                 "stage_sha256": "a" * 64,
                 "stage_published": True,
                 "published_generation_sha256": "a" * 64,
@@ -413,12 +490,22 @@ def prepare(base: Path, adopt: bool) -> dict:
     r.publish(historical / "tools/export/pmcp-after-tools.json", SYNTHETIC)
     r.publish(
         historical / "tools/export/tool-outcomes.json",
-        {"case_index": [{"case_id": f"synthetic.{i}"} for i in range(373)]},
+        {"case_index": matrix_rows()},
     )
     nodes = {
         "claims-docs": sorted(r.CLAIMS_REQUIRED_DOC_NODES),
         "claims-docs-measure-original": list(r.CLAIMS_SELECTORS["claims-docs-measure-original"]),
         **{group: sorted(selectors) for group, selectors in r.CLAIMS_FINAL_SELECTORS.items()},
+        "claims-wire": sorted(wire_observations()),
+        "claims-task-races": sorted(
+            {r._TASKS_DIRECTORY_PAIR}
+            | {
+                "tests/test_mcp_task_result_contract.py::"
+                f"test_task_result_matches_revision_specific_ordinary_projection[{era}]"
+                for era in r.LEGACY
+            }
+        ),
+        "claims-legacy-storage": [r._TASKS_LOCKED_PAIR],
         "claims-tools": sorted(r.CLAIMS_TOOLS_NODES),
         "claims-measure-storage": [PACKAGED],
         "claims-measure-controls": sorted(r.measure_control_nodes("measure-controls")),
@@ -493,7 +580,7 @@ def install_doubles(base: Path, patch: MonkeyPatch) -> None:
 
     def git(*args: str) -> bytes:
         if args[0] == "diff":
-            if args[3] == REVIEW:
+            if args[3] in (REVIEW, PUBLICATION):
                 return b""
             if args[2:4] == (MEASURED, MEASURED):
                 return b""
@@ -503,13 +590,15 @@ def install_doubles(base: Path, patch: MonkeyPatch) -> None:
                 return b"changed"
         if args[0] == "show" and args[1].endswith(":" + r.CLAIMS_PROGRESS[0]):
             return b"synthetic selector"
-        if args[0] == "show" and args[1].startswith(REVIEW + ":"):
+        if args[0] == "show" and args[1].startswith(PUBLICATION + ":"):
             path = args[1].split(":", 1)[1]
             historical = real_git("show", f"HEAD:{path}")
             if path == r.CLAIMS_EVALUATION:
                 return historical + (base / "synthetic-addendum.md").read_bytes()
             return historical
-        if args[0] == "merge-base" and args[-1] == REVIEW:
+        if args[0] == "merge-base" and (
+            args[-1] in (REVIEW, PUBLICATION) or args[-2] == PUBLICATION
+        ):
             return b""
         if args == ("show", f"{manifest['verifier_revision']}:scripts/protocol_receipts.py"):
             return (CHECKOUT / "scripts/protocol_receipts.py").read_bytes()
@@ -570,13 +659,14 @@ def install_doubles(base: Path, patch: MonkeyPatch) -> None:
         ),
     )
     patch.setattr(evidence, "retained_install", lambda m: SYNTHETIC)
+    patch.setattr(r, "wheel_version", lambda _: "1.6.0")
     patch.setattr(r, "TASKS_OBSERVATIONS", {})
     patch.setattr(
         r,
         "claims_observation_contract",
         lambda name, manifest=None: (
             original_contract(name, manifest)
-            if name in {"claims-progress", "claims-measure-storage"}
+            if name in {"claims-progress", "claims-measure-storage", "claims-wire"}
             else ("", {}, None)
         ),
     )
@@ -585,32 +675,22 @@ def install_doubles(base: Path, patch: MonkeyPatch) -> None:
         "verify_claims_installed_replay",
         lambda _: (base / "replay/run.json", r.load(base / "replay/run.json")),
     )
-    patch.setattr(
-        r,
-        "verify_tools_matrix",
-        lambda *_: r.load(base / "historical/tools/export/tool-outcomes.json")["case_index"],
-    )
+    patch.setattr(r, "verify_tools_matrix", lambda *_: matrix_rows())
 
 
 def synthetic_replay(base: Path, manifest: dict) -> None:
     root = base / "integrated"
     path = base / "replay/wire.json"
     review = r.load(base / "synthetic-review.json")
-    installed = {
-        "binding": review["candidate"],
-        "versions": {"index-it-mcp": "1.6.0", "mcp": "2.3.0"},
-        "python": [3, 14, 10],
-        "sha256": "f" * 64,
-    }
     started = time.time_ns()
     r.publish(
         path,
         {
             **SYNTHETIC,
-            "binding": installed["binding"],
+            "binding": review["candidate"],
             "started_ns": started,
             "elapsed_ns": 1,
-            "probe": {"versions": installed["versions"], "python": installed["python"]},
+            "probe": RUNTIME,
             "declarations": [
                 {"case_id": name, "observation_id": r.projection_digest(name)}
                 for name in r.CLAIMS_DECLARATIONS
@@ -625,14 +705,6 @@ def synthetic_replay(base: Path, manifest: dict) -> None:
             "wire_sha256": r.digest(path),
         },
     )
-    inputs = successor.read_inputs(
-        manifest,
-        {"tools": {"archived_full_verifier": {}}},
-        {"original_kind_replay_required": True},
-        [],
-    )
-    rows = successor.current_rows(inputs, installed, started)
-    (base / "synthetic-addendum.md").write_bytes(successor.render_addendum(rows, inputs["measure"]))
 
 
 def synthetic_group(base: Path, manifest: dict) -> None:
@@ -647,11 +719,28 @@ def synthetic_group(base: Path, manifest: dict) -> None:
     }
     if name not in r.CLAIMS_SELECTORS:
         report["observations"] = {}
+    if name == "claims-wire":
+        report["observations"] = wire_observations()
     if name == "claims-measure-storage":
         report["observations"] = STORAGE_CASES
     if name == "claims-tools":
+        candidate = r.load(base / "synthetic-review.json")["candidate"]
+        lexical = {
+            f"tools-installed-{protocol}.json": {
+                "protocol": protocol,
+                "source_revision": candidate["source_revision"],
+                "wheel_sha256": candidate["wheel_sha256"],
+                "sessions": {"ready": {"identity": RUNTIME}},
+                "cases": {
+                    row["case_id"]: SYNTHETIC
+                    for row in matrix_rows()
+                    if row["protocol"] == protocol and row["fixture"] == "installed_lexical"
+                },
+            }
+            for protocol in PROTOCOLS
+        }
         for file in r.CLAIMS_MATRIX_WITNESSES:
-            r.publish(root / file, SYNTHETIC)
+            r.publish(root / file, lexical.get(file, SYNTHETIC))
         report["witness_sha256"] = r.claims_matrix_witnesses(root)
     if name == "claims-progress":
         review = r.load(base / "synthetic-review.json")
