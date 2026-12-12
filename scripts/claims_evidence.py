@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 if __package__:
     from . import collect_mcp_client_progress as collector
@@ -84,11 +87,112 @@ def runner(base: Path, phase: str, *, arguments: tuple[str, ...] = ()) -> tuple[
     r.require(0 < start < end <= time.time_ns(), "claims_runner_chronology")
     if phase in {"CLAIMS", "TASKS"}:
         r.require(end - start <= 1800 * 10**9, "claims_runner_budget")
+    if phase in {"WIRE", "TASKS", "MEASURE", "PROGRESS"}:
+        path = base / ("run.json" if phase == "PROGRESS" else "evidence/run.json")
+        manifest = r.load(path)
+        binding = manifest["binding"] if phase == "PROGRESS" else manifest
+        nonce = binding["nonce"]
+        digest = r.digest(path)
+        marker = f"mcp-phase-run {phase} {nonce} {digest}"
+        log = (base / "verification/verification.log").read_text().splitlines()
+        r.require(
+            binding["phase"] == phase
+            and r.is_digest(nonce, 32)
+            and record.get("nonce") == nonce
+            and record.get("manifest_sha256") == digest
+            and [line for line in log if line.startswith("mcp-phase-run ")] == [marker],
+            "claims_runner_binding",
+        )
     return start, end
+
+
+def verify_wire_harness(wire: dict) -> None:
+    """Recompute the producer's fixture hash from its recorded Git revision."""
+    source = r.claims_git("show", f"{wire['verifier_revision']}:scripts/installed_runtime_smoke.py")
+    constants = {
+        node.targets[0].id: ast.literal_eval(node.value)
+        for node in ast.parse(source).body
+        if isinstance(node, ast.Assign)
+        and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id in {"SOURCE", "COMPARATOR_SOURCE"}
+    }
+    fixture = [constants.get(name) for name in ("SOURCE", "COMPARATOR_SOURCE")]
+    r.require(
+        all(isinstance(value, str) and value for value in fixture)
+        and wire["fixture_sha256"] == r.projection_digest(fixture)
+        and wire["config_sha256"] == r.projection_digest(r.CAPS)
+        and wire["caps"] == r.CAPS
+        and wire["scenarios"] == {k: list(ids) for k, ids in r.SCENARIOS.items()},
+        "claims_wire_harness",
+    )
+
+
+def verifier_python(manifest: dict) -> Path:
+    """Reject missing or non-executable retained interpreters before replay."""
+    python = Path(manifest["verifier_python"])
+    r.require(python.is_file() and os.access(python, os.X_OK), "verifier_python")
+    return python
+
+
+def retained_verifier(manifest: dict) -> None:
+    """Check the original editable checkout and locked environment without repairing it."""
+    python = verifier_python(manifest)
+    environment = python.parent.parent
+    urls = list(
+        environment.glob("lib/python*/site-packages/index_it_mcp-*.dist-info/direct_url.json")
+    )
+    r.require(
+        python.parent.name == "bin"
+        and (environment / "pyvenv.cfg").is_file()
+        and len(urls) == 1,
+        "claims_verifier_environment",
+    )
+    project = json.loads(urls[0].read_bytes())
+    url = urlparse(project["url"])
+    r.require(
+        url.scheme == "file" and not url.netloc and project["dir_info"]["editable"] is True,
+        "claims_verifier_checkout",
+    )
+    checkout = Path(unquote(url.path))
+    r.require(
+        checkout.is_absolute()
+        and checkout.is_dir()
+        and checkout.resolve() == checkout
+        and r.digest(checkout / "uv.lock") == manifest["lock_sha256"],
+        "claims_verifier_checkout",
+    )
+    # Check the historical harness at its own revision. Later CLAIMS modules
+    # did not exist when the original MEASURE checkout was qualified.
+    phase = (
+        "MEASURE"
+        if manifest["phase"] == "MEASURE" and manifest["schema"] == "mcp_protocol_run.v2"
+        else "WIRE"
+    )
+    r.verify_checkout(checkout, manifest["verifier_revision"], phase)
+    checked = subprocess.run(
+        [
+            "uv",
+            "sync",
+            "--offline",
+            "--check",
+            "--locked",
+            "--extra",
+            "dev",
+            "--python",
+            str(python),
+        ],
+        cwd=checkout,
+        env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(environment)},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=30,
+    )
+    r.require(checked.returncode == 0, "verifier_locked_environment")
 
 
 def retained_install(manifest: dict) -> dict:
     """Verify the original retained wheel, install and recorded entrypoint."""
+    retained_verifier(manifest)
     install = r.private(Path(manifest["install_root"]), directory=True)
     wheel = r.private(Path(manifest["wheel"]))
     record = r.load(install / "install.json")
@@ -144,6 +248,8 @@ def qualified_wire(manifest: dict, root: Path) -> None:
     evidence = base / "evidence"
     wire = r.load(evidence / "run.json")
     r.validate_run_manifest(wire, "WIRE")
+    verify_wire_harness(wire)
+    retained_verifier(wire)
     r.verify_source(Path(wire["source_checkout"]), wire)
     r.require(
         wire["phase"] == "WIRE"
@@ -205,6 +311,8 @@ def tools_custody(base: Path, historical: Path, before: Path, admission: dict) -
     run_path = base / "run.json"
     run = r.load(run_path)
     wire = r.load(base / "wire-run.json")
+    r.validate_run_manifest(wire, "WIRE")
+    verify_wire_harness(wire)
     suite = r.load(export / "tools-pytest.json")
     outcomes = r.load(export / "tool-outcomes.json")
     r.keys(
@@ -384,6 +492,7 @@ def measure_original(base: Path, candidate: dict, approval: str) -> tuple[dict, 
     root = base / "evidence"
     manifest = r.load(root / "run.json")
     r.validate_run_manifest(manifest, "MEASURE")
+    verifier_python(manifest)
     r.keys(manifest["measure"], {"accepted_wire", "client", "reference", "operation", "authority"})
     r.require(
         manifest["phase"] == "MEASURE"

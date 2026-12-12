@@ -130,6 +130,14 @@ def stamp(
 ) -> None:
     directory = folder(base / "verification")
     output = directory / "verification.log"
+    fields = {}
+    manifest_path = base / ("run.json" if phase == "PROGRESS" else "evidence/run.json")
+    if phase != "CLAIMS" and manifest_path.exists():
+        original = r.load(manifest_path)
+        nonce = (original["binding"] if phase == "PROGRESS" else original)["nonce"]
+        digest = r.digest(manifest_path)
+        log += f"\nmcp-phase-run {phase} {nonce} {digest}"
+        fields = {"nonce": nonce, "manifest_sha256": digest}
     output.write_text(log + "\n")
     output.chmod(0o600)
     r.publish(
@@ -144,6 +152,7 @@ def stamp(
                 (finished_ns or time.time_ns()) / 1e9, timezone.utc
             ).isoformat(),
             "log_sha256": r.digest(output),
+            **fields,
         },
     )
 

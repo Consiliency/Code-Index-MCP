@@ -63,3 +63,19 @@ across the group, the five-minute replay and thirty-minute integration budgets,
 and report and cleanup times inside the stamped run. The tests simulate time
 and authority only in isolated fixture directories. Nothing in these controls
 records operational permission.
+
+### Retained verifier and upstream run identity
+
+For a new WIRE, TASKS or MEASURE input the driver prints one line of the form
+`mcp-phase-run <phase> <nonce> <manifest_sha256>` after preflight. Preserve it in
+the original verification log. The outer runner must stamp the same `nonce`
+and `manifest_sha256` in its verification JSON. The eventual PROGRESS runner
+uses the same format with the nonce in its run binding. This applies to new
+upstream evidence only. Historical runner records retain their existing scope.
+
+Keep the editable locked verifier environment and its original checkout with
+the source and installation inputs. Intake checks the interpreter location,
+editable origin, committed harness and lock and uses an offline, check-only
+environment comparison. It recomputes WIRE fixture strings at the recorded
+revision and checks the scenario inventory and resource caps. If the original
+environment or manifests cannot be recovered, leave that decision open.

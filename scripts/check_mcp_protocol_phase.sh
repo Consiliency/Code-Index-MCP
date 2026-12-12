@@ -196,6 +196,16 @@ audit() {
 }
 trap audit EXIT
 "${receipt[@]}" preflight --phase "$phase" --manifest "$manifest" --root "$root"
+"$python" - "$manifest" <<'PYTHON'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+body = Path(sys.argv[1]).read_bytes()
+record = json.loads(body)
+print("mcp-phase-run", record["phase"], record["nonce"], hashlib.sha256(body).hexdigest())
+PYTHON
 receipt_args=(--phase "$phase" --manifest "$manifest" --root "$root")
 run_pytest() {
     local name=$1 status=0 scratch
