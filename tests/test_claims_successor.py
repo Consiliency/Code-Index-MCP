@@ -1,0 +1,541 @@
+"""Offline CLAIMS contract checks. The synthetic runner cannot qualify a product."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from scripts import claims_evidence as evidence
+from scripts import claims_successor as successor
+from scripts import protocol_receipts as r
+from tests import claims_successor_fixture as fx
+
+
+def command(
+    base: Path, *, driver: bool = False, fixture: bool = True
+) -> subprocess.CompletedProcess:
+    python = str(base / "fixture-python") if fixture else sys.executable
+    manifest = str(base / "final.json")
+    root = str(base / "integrated")
+    argv = (
+        ["bash", "scripts/check_mcp_protocol_phase.sh", "CLAIMS"]
+        if driver
+        else [
+            python,
+            "scripts/protocol_receipts.py",
+            "reconcile-integrated",
+            "--phase",
+            "CLAIMS",
+            "--manifest",
+            manifest,
+            "--root",
+            root,
+            "--mode",
+            "final",
+        ]
+    )
+    return subprocess.run(
+        argv,
+        cwd=fx.CHECKOUT,
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "MCP_PROTOCOL_RUN_MANIFEST": manifest,
+            "MCP_PROTOCOL_EVIDENCE_ROOT": root,
+            "MCP_PROTOCOL_VERIFIER_PYTHON": python,
+            "PYTHONDONTWRITEBYTECODE": "1",
+        },
+    )
+
+
+@pytest.mark.parametrize("decision", ["decline", "adopt"])
+def test_both_entry_points(tmp_path: Path, decision: str) -> None:
+    manifest = fx.prepare(tmp_path, decision == "adopt")
+    wrapper = tmp_path / "fixture-python"
+    wrapper.write_text(
+        f"#!{sys.executable}\nimport sys, os\nsys.path.insert(0, os.getcwd())\n"
+        "from tests.claims_successor_fixture import invoke\nraise SystemExit(invoke())\n"
+    )
+    wrapper.chmod(0o700)
+    started = time.time_ns()
+    driver = command(tmp_path, driver=True)
+    assert driver.returncode == 0, driver.stderr + driver.stdout
+    path = tmp_path / "integrated/compatibility.json"
+    projected = r.load(path)
+    assert projected["final_disposition"] == decision
+    assert projected["verified_originals"]["measure"]["disposition"] == "open"
+    assert projected["d5"] == "deferred" and not projected["gaps"]
+    assert projected["pmcp_applicability"]["original_kind_replay_required"]
+    rows = projected["current_rows"]
+    assert [row["protocol"] for row in rows[:2]] == ["2026-07-28", "2025-11-25"]
+    assert rows[0]["cases"] == list(r.CLAIMS_DECLARATIONS)
+    assert rows[1]["cases"] == ["november_fresh"]
+    assert rows[2]["client"] == "PMCP 3.0.3"
+    assert rows[3]["client"] == "Claude Code 1.2.3"
+    assert rows[-1]["tier"] == (
+        "native with installed product"
+        if decision == "adopt"
+        else "native with instrumented backend"
+    )
+    assert all(row["date"] == rows[0]["date"] for row in rows)
+    # The suite cannot produce its own independent runner stamp.
+    assert command(tmp_path).returncode != 0
+    fx.stamp(tmp_path, "CLAIMS", started, driver.stdout.rstrip())
+    r.publish(
+        tmp_path / "synthetic-runner.json",
+        {
+            "schema": "mcp_claims_runner.v1",
+            "compatibility_sha256": r.digest(path),
+            "manifest_sha256": r.digest(tmp_path / "final.json"),
+            "verification_sha256": r.digest(tmp_path / "verification/verification.json"),
+            "log_sha256": r.digest(tmp_path / "verification/verification.log"),
+            "effective_suite_sha256": successor.effective_suite_digest(projected),
+        },
+    )
+    verified = command(tmp_path)
+    assert verified.returncode == 0, verified.stderr
+    assert json.loads(verified.stdout) == projected
+    stamp = tmp_path / "synthetic-runner.json"
+    recorded = r.load(stamp)
+    fx.replace(stamp, {**recorded, "effective_suite_sha256": "0" * 64})
+    assert "claims_integrated_stamp" in command(tmp_path).stderr
+    fx.replace(stamp, recorded)
+    assert command(tmp_path, fixture=False).returncode != 0
+    assert command(tmp_path, driver=True).returncode != 0
+    assert manifest["nonce"] == projected["nonce"]
+    for name in (
+        "integrated/driver.started",
+        "verification/verification.log",
+        "integrated/completion-claims-wire.json",
+        "pmcp/evidence/pmcp-after-tasks.json",
+        "measure/evidence/client-progress.json",
+        "tools/run.json",
+    ):
+        original = tmp_path / name
+        saved = original.with_suffix(".withheld")
+        original.rename(saved)
+        assert command(tmp_path).returncode != 0, name
+        saved.rename(original)
+    note = tmp_path / "synthetic-addendum.md"
+    original_note = note.read_bytes()
+    for mutation in (
+        original_note.replace(rows[0]["date"].encode(), b"2000-01-01"),
+        original_note.replace(b"deferred", b"adopted"),
+        original_note + b"Windows qualified\n",
+    ):
+        note.write_bytes(mutation)
+        assert "claims_successor_document" in command(tmp_path).stderr
+    note.write_bytes(original_note)
+    assert json.loads(command(tmp_path).stdout) == projected
+
+
+def test_versioned_task_collection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from tests.mcp_protocol_case_report import CollectionReport, TasksCaseReport
+
+    historic = {"schema": "mcp_protocol_run.v1"}
+    current = {"schema": "mcp_protocol_run.v2", "inventory_revision": r.TASKS_INVENTORY_REVISION}
+    earlier = r.tasks_collection_pins(historic)
+    latest = r.tasks_collection_pins(current)
+    assert set(earlier) == set(latest) == set(r.TASKS_SELECTORS)
+    assert {name for name in earlier if earlier[name] != latest[name]} == {
+        "task-controls",
+        "task-docs",
+    }
+    assert (
+        earlier["task-controls"]
+        == "3b53ef3bf086c14195aac1bf5acf6cfd20c51287132756126c324fdbde804b20"
+    )
+    assert (
+        earlier["task-docs"] == "894068e39ae908fcff19c62d8bed22f057bd575f8eebec4d1c5c7478c2e114e6"
+    )
+    for invalid in (
+        {"schema": "mcp_protocol_run.v2"},
+        {**current, "inventory_revision": "b" * 40},
+        {**current, "schema": "mcp_protocol_run.v1"},
+    ):
+        with pytest.raises(r.ReceiptError, match="tasks_inventory_version"):
+            r.tasks_collection_pins(invalid)
+
+    monkeypatch.setenv("MCP_PROTOCOL_EVIDENCE_ROOT", str(tmp_path))
+    name = "pmcp-after-tasks"
+    item = SimpleNamespace(nodeid=r.TASKS_SELECTORS[name][0])
+    collection = CollectionReport(name)
+    execution = TasksCaseReport(name, current)
+    execution.pytest_collection_finish(SimpleNamespace(items=[item]))
+    with pytest.raises(r.ReceiptError, match="tasks_pytest_collection"):
+        execution.pytest_collection_finish(SimpleNamespace(items=[]))
+    with pytest.raises(r.ReceiptError, match="collection_inventory"):
+        collection.pytest_collection_finish(SimpleNamespace(items=[item, item]))
+    with pytest.raises(r.ReceiptError, match="collection_deselected"):
+        collection.pytest_deselected([item])
+
+    visited = []
+
+    def collect(argv: list[str], *, env: dict, **kwargs: object) -> SimpleNamespace:
+        group = env["MCP_PROTOCOL_PYTEST_INVOCATION"]
+        assert env["MCP_PROTOCOL_PHASE"] == "TASKS"
+        visited.append(group)
+        assert argv == [
+            sys.executable,
+            "-m",
+            "pytest",
+            *r.PYTEST_OPTIONS,
+            "--collect-only",
+            *r.TASKS_SELECTORS[group],
+        ]
+        r.publish(
+            Path(env["MCP_PROTOCOL_COLLECTION"]),
+            {
+                "group": group,
+                "nodes_sha256": latest[group],
+            },
+        )
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(r.subprocess, "run", collect)
+    r.preflight_collections(tmp_path, r.TASKS_SELECTORS, latest)
+    assert visited == list(r.TASKS_SELECTORS)
+    with pytest.raises(r.ReceiptError, match="collection_drift_task-controls"):
+        r.preflight_collections(tmp_path, r.TASKS_SELECTORS, earlier)
+    with pytest.raises(r.ReceiptError, match="collection_drift_task-docs"):
+        r.preflight_collections(
+            tmp_path, r.TASKS_SELECTORS, {**latest, "task-docs": earlier["task-docs"]}
+        )
+    assert not list(tmp_path.iterdir())
+
+
+def read(base: Path, manifest: dict, patch: pytest.MonkeyPatch) -> tuple[dict, list]:
+    with patch.context() as context:
+        fx.install_doubles(base, context)
+        gaps = []
+        result = successor.read_inputs(
+            manifest,
+            {"tools": {"archived_full_verifier": {}}},
+            {"original_kind_replay_required": True},
+            gaps,
+        )
+        return result, gaps
+
+
+def reseal(base: Path, kind: str, name: str, value: dict) -> None:
+    path = base / kind / name
+    fx.replace(path, value)
+    review_path = base / "synthetic-review.json"
+    review = r.load(review_path)
+    review["files"][kind][name] = r.digest(path)
+    if kind == "progress" and name in {"native.json", "backend.json", "races.json"}:
+        receipt_path = base / "progress/client-progress-delivered.json"
+        receipt = r.load(receipt_path)
+        receipt[path.stem + "_sha256"] = r.digest(path)
+        fx.replace(receipt_path, receipt)
+        review["files"][kind][receipt_path.name] = r.digest(receipt_path)
+    fx.replace(review_path, review)
+
+
+@pytest.mark.parametrize(
+    ("fault", "rejection"),
+    [
+        ("offline", "measure_native_kind"),
+        ("forged-decline", "measure_native_disposition"),
+        ("wrong-approval", "measure_native_authority"),
+        ("wrong-scope", "claims_measured_pair"),
+        ("wrong-wheel", "claims_review_candidate"),
+        ("wrong-inventory", "claims_review_candidate"),
+        ("no-trigger", "claims_decline_applicability"),
+        ("emitter-on-decline", "claims_decline_applicability"),
+        ("bad-log", "claims_historical_runner"),
+        ("reversed-runner", "claims_runner_chronology"),
+        ("foreign-manifest", "claims_body_digest"),
+    ],
+)
+def test_decline_mutations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, rejection: str
+) -> None:
+    manifest = fx.prepare(tmp_path, False)
+    review_path = tmp_path / "synthetic-review.json"
+    review = r.load(review_path)
+    client = r.load(tmp_path / "measure/evidence/client-progress.json")
+    if fault in {"offline", "forged-decline", "wrong-approval"}:
+        if fault == "offline":
+            client["evidence_kind"] = "offline_no_version_probe"
+        if fault == "forged-decline":
+            client["runs"]["baseline"]["native"]["outcome"] = "unobserved"
+        if fault == "wrong-approval":
+            client["authorization_sha256"] = "1" * 64
+        reseal(tmp_path, "measure", "evidence/client-progress.json", client)
+    elif fault in {"bad-log", "reversed-runner"}:
+        name = "verification/verification.json"
+        stamp = r.load(tmp_path / "measure" / name)
+        if fault == "bad-log":
+            stamp["log_sha256"] = "0" * 64
+        else:
+            stamp["finished_at"] = stamp["started_at"]
+        reseal(tmp_path, "measure", name, stamp)
+    elif fault == "foreign-manifest":
+        fx.replace(tmp_path / "tools/run.json", client)
+    elif fault == "emitter-on-decline":
+        with monkeypatch.context() as context:
+            fx.install_doubles(tmp_path, context)
+            git = r.claims_git
+            context.setattr(
+                r,
+                "claims_git",
+                lambda *args: (
+                    b"mcp_server/cli/stdio_runner.py"
+                    if args[:3] == ("diff", "--name-only", fx.MEASURED) and args[3] != fx.MEASURED
+                    else git(*args)
+                ),
+            )
+            with pytest.raises(r.ReceiptError, match=rejection):
+                successor.read_inputs(
+                    manifest,
+                    {"tools": {"archived_full_verifier": {}}},
+                    {"original_kind_replay_required": True},
+                    [],
+                )
+        return
+    else:
+        if fault == "wrong-scope":
+            review["scope"]["version"] = "1.2.4"
+        if fault == "no-trigger":
+            review["reconsider"] = None
+        if fault == "wrong-wheel":
+            review["candidate"]["wheel_sha256"] = "c" * 64
+        if fault == "wrong-inventory":
+            review["nodes_sha256"] = "d" * 64
+        fx.replace(review_path, review)
+    with pytest.raises(r.ReceiptError, match=rejection):
+        read(tmp_path, manifest, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("fault", "rejection"),
+    [
+        ("adapter", "claims_delivery_pair"),
+        ("wrong-version", "claims_delivery_pair"),
+        ("wrong-timeout", "claims_delivery_pair"),
+        ("wrong-wheel", "claims_delivery_pair"),
+        ("wrong-call", "native_run_binding"),
+        ("unobserved-reset", "claims_token_path"),
+        ("wrong-storage", "backend_publication"),
+        ("no-benefit", "claims_delivered_benefit"),
+        ("late-update", "claims_progress_order"),
+        ("no-drain", "claims_progress_order"),
+        ("missing-race", "claims_progress_inventory"),
+        ("missing-queued-work", "claims_progress_order"),
+        ("boolean-token", "claims_progress_trace"),
+        ("no-rate-limit", "claims_progress_rate"),
+        ("stale-race", "claims_progress_identity"),
+        ("wrong-selector", "claims_progress_selector"),
+        ("premature-delivery", "claims_delivery_chronology"),
+    ],
+)
+def test_adoption_mutations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, rejection: str
+) -> None:
+    if fault == "unobserved-reset":
+        original = fx.arm
+
+        def incomplete(label: str, token: bool) -> dict:
+            arm = original(label, token)
+            if label == "probe":
+                arm["native"]["reset"] = "unobserved"
+            return arm
+
+        monkeypatch.setattr(fx, "arm", incomplete)
+    manifest = fx.prepare(tmp_path, True)
+    directory = tmp_path / "progress"
+    backend = r.load(directory / "backend.json")
+    native = r.load(directory / "native.json")
+    races = r.load(directory / "races.json")
+    if fault == "unobserved-reset":
+        with pytest.raises(r.ReceiptError, match=rejection):
+            read(tmp_path, manifest, monkeypatch)
+        return
+    elif fault in {"adapter", "wrong-storage", "wrong-wheel"}:
+        if fault == "adapter":
+            backend["adapter"] = True
+        elif fault == "wrong-storage":
+            backend["work"]["fresh_generation_sha256"] = "0" * 64
+        else:
+            backend["binding"]["wheel_sha256"] = "c" * 64
+        reseal(tmp_path, "progress", "backend.json", backend)
+    elif fault in {"wrong-version", "wrong-timeout", "no-benefit", "wrong-call"}:
+        native.update(
+            {
+                "wrong-version": {"version": "1.2.4"},
+                "wrong-timeout": {"effective_timeout_ms": 2000},
+                "no-benefit": {"visible": "none"},
+                "wrong-call": {"call_sha256": "b" * 64},
+            }[fault]
+        )
+        reseal(tmp_path, "progress", "native.json", native)
+    elif fault == "wrong-selector":
+        manifest["nodes"]["claims-progress"].pop()
+        path = tmp_path / "synthetic-review.json"
+        fx.replace(path, {**r.load(path), "nodes_sha256": r.projection_digest(manifest["nodes"])})
+    elif fault == "premature-delivery":
+        receipt = r.load(directory / "client-progress-delivered.json")
+        receipt["collected_ns"] = 1
+        reseal(tmp_path, "progress", "client-progress-delivered.json", receipt)
+    else:
+        observations = races["observations"]
+        node = f"{r.CLAIMS_PROGRESS[0]}::test_reindex_cancel_first"
+        events = observations[node]["events"]
+        if fault == "late-update":
+            events.insert(-1, events[0])
+        elif fault == "no-drain":
+            events.pop()
+        elif fault == "missing-race":
+            del observations[node]
+        elif fault == "missing-queued-work":
+            events.pop(4)
+        elif fault == "boolean-token":
+            observations[node]["token"] = False
+        elif fault == "stale-race":
+            observations[node]["observation_id"] = "a" * 64
+        else:
+            sends = observations[node.replace("cancel_first", "backpressure")]["events"]
+            sends[4]["ms"] = sends[3]["ms"]
+        reseal(tmp_path, "progress", "races.json", races)
+    with pytest.raises(r.ReceiptError, match=rejection):
+        read(tmp_path, manifest, monkeypatch)
+
+
+def test_missing_and_open_inputs_have_no_final_credit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest = fx.prepare(tmp_path, True)
+    for slot in ("progress", "measure", "pmcp", "tools", "review_revision"):
+        partial = {**manifest, "successor": {**manifest["successor"], slot: None}}
+        result, gaps = read(tmp_path, partial, monkeypatch)
+        assert gaps and all(gap["owner"] and gap["next_condition"] for gap in gaps)
+        inventory = {"gaps": gaps, "final_disposition": "open"}
+        successor.reduce_final(inventory, partial, tmp_path, result)
+        assert inventory["final_disposition"] == "open"
+    # The reviewed inventory cannot substitute for the absent product selector.
+    with pytest.raises(r.ReceiptError, match="claims_history_unavailable"):
+        evidence.git_json(fx.REVIEW, "successor.json")
+
+
+def test_successor_custody_is_independent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    manifest = fx.prepare(tmp_path, False)
+    root = tmp_path / "measure/evidence"
+    marker = root / "driver.started"
+    times = marker.stat()
+    start = r.load(marker)
+    reseal(tmp_path, "measure", "evidence/driver.started", {**start, "started_ns": 1})
+    # Isolate the declared start time from the independent replay mtime guard.
+    os.utime(marker, ns=(times.st_atime_ns, times.st_mtime_ns))
+    with pytest.raises(r.ReceiptError, match="measure_original_chronology"):
+        read(tmp_path, manifest, monkeypatch)
+    with pytest.raises(r.ReceiptError, match="claims_tools_landing_decision"):
+        evidence.tools_custody(
+            tmp_path / "tools",
+            tmp_path / "historical/tools",
+            tmp_path / "historical/tools_before",
+            {"accepted": True},
+        )
+
+
+def test_changed_consumer_requires_real_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest = fx.prepare(tmp_path, False)
+    base = tmp_path / "pmcp"
+    path = base / "evidence/run.json"
+    candidate = r.load(Path(manifest["replay"]["manifest"]))
+    task = {**candidate, "nonce": "8" * 32, "phase": "TASKS", "schema": "mcp_protocol_run.v2"}
+    fx.replace(path, {**task, "wheel_sha256": "9" * 64})
+    with pytest.raises(r.ReceiptError, match="claims_pmcp_candidate"):
+        evidence.pmcp_checkpoint(base, candidate)
+    fx.replace(path, task)
+
+    def reject(args: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        assert args[2:5] == ["verify-claims-pmcp", "--phase", "TASKS"]
+        assert kwargs["env"]["MCP_PROTOCOL_CHECKPOINT"] == "after-tasks"
+        return subprocess.CompletedProcess(args, 1)
+
+    monkeypatch.setattr(evidence.subprocess, "run", reject)
+    with pytest.raises(r.ReceiptError, match="claims_pmcp_checkpoint"):
+        evidence.pmcp_checkpoint(base, candidate)
+
+
+def test_unchanged_consumer_cannot_credit_an_extra_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest = fx.prepare(tmp_path, False)
+    path = tmp_path / "synthetic-review.json"
+    review = r.load(path)
+    del review["files"]["pmcp"]
+    fx.replace(path, review)
+    fx.install_doubles(tmp_path, monkeypatch)
+    originals = {"tools": {"archived_full_verifier": {}}}
+    unchanged = {"original_kind_replay_required": False}
+    with pytest.raises(r.ReceiptError, match="claims_unexpected_input"):
+        successor.read_inputs(manifest, originals, unchanged, [])
+    manifest["successor"]["pmcp"] = None
+    gaps = []
+    inputs = successor.read_inputs(manifest, originals, unchanged, gaps)
+    assert not gaps and "pmcp" not in inputs
+    assert inputs["measure"]["scope"]["disposition"] == "decline"
+    with pytest.raises(r.ReceiptError, match="claims_required_inputs"):
+        successor.read_inputs(manifest, originals, {"original_kind_replay_required": True}, [])
+
+
+def test_reviewed_publication_requires_exact_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import validate_mcp_measure_note as notes
+
+    root = fx.folder(tmp_path / "evidence")
+    manifest = {"schema": "mcp_protocol_run.v2"}
+    note = r.measure_note_path
+    monkeypatch.setattr(notes, "render", lambda *_: "independent projection")
+    path = tmp_path / "note.md"
+    path.write_text("independent projection\n")
+    path.chmod(0o600)
+    notes.validate_snapshot(note(root, manifest), root, manifest)
+    path.write_text("independent projection\nExtra support claim.\n")
+    with pytest.raises(r.ReceiptError, match="measure_note_projection"):
+        notes.validate_snapshot(path, root, manifest)
+    assert note(root, {"schema": "mcp_protocol_run.v1"}) == r.MEASURE_NOTE
+
+
+def test_attempted_fixture_qualification_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = fx.folder(tmp_path / "wire")
+    body = fx.folder(base / "evidence")
+    fx.folder(base / "verification")
+    for name in evidence.RUNNER_FILES | {
+        "evidence/run.json",
+        "evidence/wire.json",
+        "evidence/driver.started",
+        *(f"evidence/pytest-{group}.json" for group in r.PYTEST_INVOCATIONS),
+    }:
+        r.publish(base / name, fx.SYNTHETIC)
+    expected = {
+        str(file.relative_to(base)): r.digest(file) for file in base.rglob("*") if file.is_file()
+    }
+    monkeypatch.setattr(
+        evidence,
+        "git_json",
+        lambda *_: {
+            "schema": "mcp_qualified_wire.v1",
+            "receipts": expected,
+        },
+    )
+    manifest = {"qualified_wire": {"root": str(base), "review_revision": fx.REVIEW}}
+    fx.replace(body / "wire.json", {"accepted": True})
+    with pytest.raises(r.ReceiptError, match="claims_body_digest"):
+        evidence.qualified_wire(manifest, fx.folder(tmp_path / "measure"))

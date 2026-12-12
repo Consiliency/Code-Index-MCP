@@ -4,13 +4,15 @@ phase=${1:-}
 mode=${2:-}
 if [[ ( $phase != WIRE && $phase != TOOLS && $phase != TASKS && $phase != MEASURE && $phase != CLAIMS ) || $# -gt 2 ||
       ( $# == 2 && ! ( ( $phase == TOOLS && $mode == --selected ) ||
+                      ( $phase == TASKS && $mode == --pmcp-after-tasks ) ||
                       ( $phase == MEASURE && $mode == --collect-measure-storage ) ||
                       ( $phase == CLAIMS && $mode == --interim ) ) ) ]]; then
-    printf '%s\n' 'Expected WIRE, TOOLS [--selected], TASKS, MEASURE [--collect-measure-storage], or CLAIMS [--interim]' >&2
+    printf '%s\n' 'Expected WIRE, TOOLS [--selected], TASKS [--pmcp-after-tasks], MEASURE [--collect-measure-storage], or CLAIMS [--interim]' >&2
     exit 2
 fi
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 umask 077
+unset MCP_PROTOCOL_COLLECTION
 python=${MCP_PROTOCOL_VERIFIER_PYTHON:?}
 if [[ $python != /* || ! -x $python ]]; then
     printf '%s\n' 'Expected an absolute verifier interpreter' >&2
@@ -170,31 +172,21 @@ PYTHON
             tests/docs/test_mcp_measure_note.py::test_measure_note_requires_ready_scoped_baseline
     fi
     if [[ $claims_mode == final ]]; then
-        group_inventory=$("$python" -c 'from scripts.protocol_receipts import CLAIMS_FINAL_SELECTORS; print("\n".join(" ".join((name, *selectors)) for name, selectors in CLAIMS_FINAL_SELECTORS.items()))')
+        group_inventory=$("$python" - "$manifest" <<'PYTHON'
+import sys
+from pathlib import Path
+from scripts import protocol_receipts as receipts
+
+for name, selectors in receipts.claims_selectors("final", receipts.load(Path(sys.argv[1]))).items():
+    if name not in receipts.CLAIMS_SELECTORS:
+        print(name, *selectors)
+PYTHON
+        )
         while read -r -a group; do
             claims_pytest "${group[0]}" "$manifest" "$root" "${group[@]:1}"
         done <<< "$group_inventory"
     fi
-    "$python" - <<'PYTHON'
-import os
-from pathlib import Path
-from scripts import protocol_receipts as receipts
-
-root = Path(os.environ["MCP_CLAIMS_REPORT_ROOT"])
-manifest = Path(os.environ["MCP_CLAIMS_REPORT_MANIFEST"])
-try:
-    mode = os.environ["MCP_CLAIMS_MODE"]
-    inventory = receipts.reconcile_claims(manifest, root, mode)
-    receipts.publish(root / "compatibility.json", inventory)
-    receipts.audit_outputs(root, private_paths=(root, Path.cwd(), manifest))
-    if mode == "final":
-        measure = inventory["verified_originals"].get("measure")
-        receipts.require(measure is not None, "claims_measure_original_missing")
-        receipts.require(measure["disposition"] != "open", "measure_client_open")
-        receipts.require(inventory["final_disposition"] != "open", "claims_final_open")
-except receipts.ReceiptError as exc:
-    raise SystemExit(f"CLAIMS receipt rejected ({exc})") from None
-PYTHON
+    "${receipt[@]}" publish-integrated "${claims_args[@]}"
     exit 0
 fi
 audit() {
@@ -222,6 +214,11 @@ pytest=("$python" -m pytest -c pytest.ini --confcutdir=tests -o addopts= -o log_
     -p tests.mcp_protocol_case_report -q)
 if [[ $phase == TASKS ]]; then
     (set -o noclobber; : > "$root/driver.started")
+    if [[ $mode == --pmcp-after-tasks ]]; then
+        run_pytest pmcp-after-tasks tests/smoke/test_mcp_pmcp_consumer.py::test_pmcp_after_tasks_checkpoint
+        "${receipt[@]}" verify-claims-pmcp "${receipt_args[@]}"
+        exit 0
+    fi
     run_pytest task-races tests/test_mcp_task_registry_settlement.py \
         tests/test_mcp_task_result_contract.py tests/test_mcp2_stdio_wire.py \
         tests/test_mcpauth_stdio_contract.py
@@ -257,8 +254,7 @@ if [[ $phase == MEASURE ]]; then
         tests/test_mcp_client_progress_collector.py || status=1
     run_pytest measure-docs tests/docs/test_mcp_measure_note.py \
         tests/docs/test_mcpeval_surface_matrix.py tests/docs/test_mcpeval_evidence_contract.py || status=1
-    "$python" scripts/validate_mcp_measure_note.py --manifest "$manifest" --root "$root" \
-        --doc docs/status/MCP_COMPATIBILITY_EVALUATION.md || status=1
+    "$python" scripts/validate_mcp_measure_note.py --manifest "$manifest" --root "$root" || status=1
     "${receipt[@]}" verify "${receipt_args[@]}" || status=1
     exit "$status"
 fi
