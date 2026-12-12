@@ -127,6 +127,16 @@ class IndexResultStatus(str, Enum):
     ERROR = "error"
 
 
+def _deletion_collection(ctx: RepoContext, sem: SemanticIndexer) -> str | None:
+    """A registered generation cannot authorize cleanup of another collection."""
+    if not getattr(getattr(ctx, "registry_entry", None), "index_generation", None):
+        return None  # Standalone stores retain their existing multi-profile drain.
+    collection = getattr(sem, "collection", None)
+    if not isinstance(collection, str) or not collection:
+        raise RuntimeError("Missing semantic collection for this generation")
+    return collection
+
+
 @dataclass
 class IndexResult:
     status: IndexResultStatus
@@ -3592,7 +3602,8 @@ class EnhancedDispatcher:
             result = store.drain_pending_vector_deletions(
                 lambda collection, point_ids: sem.delete_remote_points(
                     point_ids, collection=collection
-                )
+                ),
+                only_collection=_deletion_collection(ctx, sem),
             )
         except Exception as exc:  # store method is fail-safe, but never crash reindex
             logger.warning("Pending-vector-deletion drain skipped: %s", type(exc).__name__)
@@ -3612,14 +3623,16 @@ class EnhancedDispatcher:
         store = ctx.sqlite_store
         if ctx.staging or not isinstance(store, SQLiteStore):
             return
-        if not store.get_pending_vector_deletions():
+        if not store.has_pending_vector_deletions():
             return
         if sem is None:
             raise RuntimeError("Required semantic deletion did not complete")
+        owner = _deletion_collection(ctx, sem)
         outcome = store.drain_pending_vector_deletions(
-            lambda collection, point_ids: sem.delete_remote_points(point_ids, collection=collection)
+            lambda collection, point_ids: sem.delete_remote_points(point_ids, collection=collection),
+            only_collection=owner,
         )
-        if outcome["rows_remaining"] or outcome["groups_failed"]:
+        if outcome["groups_failed"] or store.has_pending_vector_deletions(owner):
             raise RuntimeError("Required semantic deletion did not complete")
 
     @_semantic_operation

@@ -1121,6 +1121,8 @@ class SQLiteStore:
 
                 CREATE INDEX IF NOT EXISTS idx_pending_vector_deletions_profile
                     ON pending_vector_deletions(profile_id);
+                CREATE INDEX IF NOT EXISTS idx_pending_vector_deletions_collection
+                    ON pending_vector_deletions(collection, id);
                 """)
 
     def _record_pending_vector_deletions(
@@ -1144,13 +1146,44 @@ class SQLiteStore:
             ],
         )
 
-    def get_pending_vector_deletions(self) -> List[Dict[str, Any]]:
-        """Return the durable crash-ledger of remote-vector ids awaiting cleanup."""
+    def pending_vector_deletion_summary(self) -> List[Dict[str, Any]]:
+        """Describe outstanding debt without loading individual point or chunk IDs."""
         with self._get_connection() as conn:
             rows = conn.execute(
-                "SELECT id, profile_id, chunk_id, point_id, collection "
-                "FROM pending_vector_deletions ORDER BY id"
-            ).fetchall()
+                "SELECT profile_id, collection, COUNT(*), MIN(created_at) "
+                "FROM pending_vector_deletions GROUP BY profile_id, collection "
+                "ORDER BY profile_id, collection"
+            )
+            return [
+                {"profile_id": profile, "collection": collection, "rows": count, "oldest": oldest}
+                for profile, collection, count, oldest in rows
+            ]
+
+    def has_pending_vector_deletions(self, only_collection: Optional[str] = None) -> bool:
+        """Check for unresolved rows without materializing any of the ledger."""
+        query = "SELECT 1 FROM pending_vector_deletions"
+        with self._get_connection() as conn:
+            if only_collection is None:
+                return conn.execute(query + " LIMIT 1").fetchone() is not None
+            return (
+                conn.execute(query + " WHERE collection=? LIMIT 1", (only_collection,)).fetchone()
+                is not None
+            )
+
+    def get_pending_vector_deletions(
+        self, *, only_collection: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Read the crash ledger, optionally scoped to its owning collection."""
+        query = (
+            "SELECT id, profile_id, chunk_id, point_id, collection FROM pending_vector_deletions"
+        )
+        with self._get_connection() as conn:
+            if only_collection is None:
+                rows = conn.execute(query + " ORDER BY id").fetchall()
+            else:
+                rows = conn.execute(
+                    query + " WHERE collection=? ORDER BY id", (only_collection,)
+                ).fetchall()
         return [
             {
                 "id": row[0],
@@ -1269,12 +1302,7 @@ class SQLiteStore:
         Returns a small counts dict (``rows_drained``, ``rows_remaining``,
         ``groups_failed``) for observability and tests.
         """
-        pending = self.get_pending_vector_deletions()
-        if not pending:
-            return {"rows_drained": 0, "rows_remaining": 0, "groups_failed": 0}
-        total_pending = len(pending)
-        if only_collection is not None:
-            pending = [row for row in pending if row.get("collection") == only_collection]
+        pending = self.get_pending_vector_deletions(only_collection=only_collection)
 
         groups: Dict[Tuple[Optional[str], Optional[str]], Dict[str, List[Any]]] = {}
         for row in pending:
@@ -1317,9 +1345,12 @@ class SQLiteStore:
             drainable_ids.extend(group["ledger_ids"])
 
         rows_drained = self.clear_pending_vector_deletions(drainable_ids) if drainable_ids else 0
+        # Keep the public total across all owners, including older generations.
+        with self._get_connection() as conn:
+            remaining = conn.execute("SELECT COUNT(*) FROM pending_vector_deletions").fetchone()[0]
         return {
             "rows_drained": rows_drained,
-            "rows_remaining": total_pending - rows_drained,
+            "rows_remaining": remaining,
             "groups_failed": groups_failed,
         }
 
