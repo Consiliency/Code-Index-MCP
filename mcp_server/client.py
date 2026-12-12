@@ -11,7 +11,7 @@ from mcp_server.core.repo_resolver import RepoResolver, run_repository_mutation
 from mcp_server.dispatcher.protocol import DispatcherProtocol
 from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
-    fresh_readiness,
+    RepositoryReadiness,
     readiness_queryable,
     readiness_snapshot,
 )
@@ -102,26 +102,28 @@ def _index_unavailable(readiness: Any) -> IndexUnavailable:
     )
 
 
-def _generation_unavailable(repo_resolver, ctx) -> IndexUnavailable | None:
-    if isinstance(repo_resolver, RepoResolver) and (
-        ctx is None or not repo_resolver.is_current(ctx)
-    ):
-        return IndexUnavailable(
-            readiness={},
-            message="Repository generation changed during query admission or execution.",
-            remediation="Re-check readiness and retry against the current generation.",
-        )
-    return None
-
-
-def _fresh_generation_unavailable(repo_resolver, ctx) -> IndexUnavailable | None:
-    """The one post-query recheck: observe git again, outside the request snapshot.
-
-    Catches a HEAD that moved or a tracked tree that became dirty while the
-    query ran, as well as a publish swap, so the caller retries (#145).
-    """
-    with fresh_readiness():
-        return _generation_unavailable(repo_resolver, ctx)
+def _check_query_generation(
+    repo_resolver: RepoResolver | None,
+    ctx: RepoContext | None,
+    readiness: RepositoryReadiness | None,
+    *,
+    fresh: bool,
+) -> tuple[RepositoryReadiness | None, IndexUnavailable | None]:
+    """Keep admission in the snapshot and use the final observation for results."""
+    if not isinstance(repo_resolver, RepoResolver):
+        return readiness, None
+    if ctx is not None:
+        if fresh:
+            current = repo_resolver.fresh_query_readiness(ctx, readiness)
+            if current is not None:
+                return current, None
+        elif repo_resolver.is_current(ctx):
+            return readiness, None
+    return None, IndexUnavailable(
+        readiness={},
+        message="Repository generation changed during query admission or execution.",
+        remediation="Re-check readiness and retry against the current generation.",
+    )
 
 
 def _unavailable_search(
@@ -312,7 +314,7 @@ def _execute_search_service(
 
     if ctx is None and repo_resolver is not None:
         ctx = _resolve_ctx(repo_resolver, options.repository, workspace_root=workspace_root)
-    unavailable = _generation_unavailable(repo_resolver, ctx)
+    readiness, unavailable = _check_query_generation(repo_resolver, ctx, readiness, fresh=False)
     if unavailable is not None:
         return _unavailable_search(options, unavailable)
     semantic_readiness = None
@@ -358,7 +360,7 @@ def _execute_search_service(
                 ):
                     raise RuntimeError("Semantic result provenance differs from admitted index")
     except Exception as exc:
-        unavailable = _fresh_generation_unavailable(repo_resolver, ctx)
+        readiness, unavailable = _check_query_generation(repo_resolver, ctx, readiness, fresh=True)
         if unavailable is not None:
             return _unavailable_search(options, unavailable)
         if isinstance(exc, SearchRequestError):
@@ -390,7 +392,7 @@ def _execute_search_service(
             readiness,
         )
 
-    unavailable = _fresh_generation_unavailable(repo_resolver, ctx)
+    readiness, unavailable = _check_query_generation(repo_resolver, ctx, readiness, fresh=True)
     if unavailable is not None:
         return _unavailable_search(options, unavailable)
     return ClientSearchResult(
@@ -546,7 +548,9 @@ class IndexItClient:
             str(repository) if repository is not None else None,
             workspace_root=self.workspace_root,
         )
-        unavailable = _generation_unavailable(self.repo_resolver, ctx)
+        readiness, unavailable = _check_query_generation(
+            self.repo_resolver, ctx, readiness, fresh=False
+        )
         if unavailable is not None:
             return ClientSymbolResult(
                 symbol=symbol,
@@ -561,7 +565,7 @@ class IndexItClient:
         try:
             result = self.dispatcher.lookup(ctx, symbol)
         except Exception:
-            unavailable = _fresh_generation_unavailable(self.repo_resolver, ctx)
+            _, unavailable = _check_query_generation(self.repo_resolver, ctx, readiness, fresh=True)
             if unavailable is None:
                 raise
             return ClientSymbolResult(
@@ -570,7 +574,9 @@ class IndexItClient:
                 index_unavailable=unavailable,
                 message=unavailable.message,
             )
-        unavailable = _fresh_generation_unavailable(self.repo_resolver, ctx)
+        readiness, unavailable = _check_query_generation(
+            self.repo_resolver, ctx, readiness, fresh=True
+        )
         if unavailable is not None:
             return ClientSymbolResult(
                 symbol=symbol,

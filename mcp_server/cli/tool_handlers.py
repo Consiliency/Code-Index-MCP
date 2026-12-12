@@ -48,7 +48,6 @@ from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadiness,
     RepositoryReadinessState,
-    fresh_readiness,
     readiness_queryable,
     readiness_serving_stale,
     readiness_snapshot,
@@ -427,7 +426,7 @@ def _with_readiness_snapshot(handler):
     """Run a query handler inside one request readiness snapshot (#145).
 
     One git observation per checkout admits the query and builds its context;
-    only the post-query recheck (``_fresh_is_current``) observes git again.
+    only the post-query recheck observes git again.
     """
 
     @functools.wraps(handler)
@@ -436,12 +435,6 @@ def _with_readiness_snapshot(handler):
             return await handler(**kwargs)
 
     return wrapper
-
-
-def _fresh_is_current(repo_resolver: RepoResolver, ctx: Optional[RepoContext]) -> bool:
-    """Post-query recheck outside the request snapshot (#145)."""
-    with fresh_readiness():
-        return repo_resolver.is_current(ctx)
 
 
 @_with_readiness_snapshot
@@ -493,12 +486,18 @@ async def handle_symbol_lookup(
             # Fallback: call without ctx for pre-SL-1 compatibility
             result = dispatcher.lookup(symbol)  # type: ignore[call-arg]
     except Exception:
-        if isinstance(repo_resolver, RepoResolver) and not _fresh_is_current(repo_resolver, ctx):
+        if (
+            isinstance(repo_resolver, RepoResolver)
+            and ctx is not None
+            and repo_resolver.fresh_query_readiness(ctx, readiness) is None
+        ):
             return _resolution_transition_response("symbol_lookup")
         raise
 
-    if isinstance(repo_resolver, RepoResolver) and not _fresh_is_current(repo_resolver, ctx):
-        return _resolution_transition_response("symbol_lookup")
+    if isinstance(repo_resolver, RepoResolver) and ctx is not None:
+        readiness = repo_resolver.fresh_query_readiness(ctx, readiness)
+        if readiness is None:
+            return _resolution_transition_response("symbol_lookup")
 
     if result:
         defined_in = (
@@ -557,7 +556,10 @@ async def handle_symbol_lookup(
                 # The symbol may live in a language this generation left out
                 # because its grammar was unavailable (#117).
                 response_data["coverage"] = readiness.coverage
-                response_data["note"] = _coverage_note(readiness.coverage)
+                note = _coverage_note(readiness.coverage)
+                response_data["note"] = (
+                    f"{response_data['note']}; {note}" if response_data.get("note") else note
+                )
         if sqlite_store is not None:
             validation_result = validate_index(sqlite_store, Path.cwd())
             if not validation_result["valid"]:
