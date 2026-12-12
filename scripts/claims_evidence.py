@@ -142,9 +142,7 @@ def retained_verifier(manifest: dict) -> None:
         environment.glob("lib/python*/site-packages/index_it_mcp-*.dist-info/direct_url.json")
     )
     r.require(
-        python.parent.name == "bin"
-        and (environment / "pyvenv.cfg").is_file()
-        and len(urls) == 1,
+        python.parent.name == "bin" and (environment / "pyvenv.cfg").is_file() and len(urls) == 1,
         "claims_verifier_environment",
     )
     project = json.loads(urls[0].read_bytes())

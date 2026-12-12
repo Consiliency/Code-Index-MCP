@@ -499,9 +499,7 @@ async def handle_symbol_lookup(
             if isinstance(result, dict)
             else getattr(result, "defined_in", "")
         )
-        translated_path = _translate_path(
-            defined_in, getattr(readiness, "registered_path", None)
-        )
+        translated_path = _translate_path(defined_in, getattr(readiness, "registered_path", None))
         line = result.get("line") if isinstance(result, dict) else getattr(result, "line", None)
         response_data: dict = {
             "symbol": (

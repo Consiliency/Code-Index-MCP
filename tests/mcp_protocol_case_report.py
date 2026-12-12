@@ -34,8 +34,12 @@ from scripts.protocol_receipts import (
     tools_verifier_binding,
 )
 
-if (os.getenv("MCP_PROTOCOL_COLLECTION") or os.getenv("MCP_PROTOCOL_RUN_MANIFEST") or os.getenv("MCP_TOOLS_RUN_MANIFEST")
-        or os.getenv("MCP_CLAIMS_REPORT_MANIFEST")):
+if (
+    os.getenv("MCP_PROTOCOL_COLLECTION")
+    or os.getenv("MCP_PROTOCOL_RUN_MANIFEST")
+    or os.getenv("MCP_TOOLS_RUN_MANIFEST")
+    or os.getenv("MCP_CLAIMS_REPORT_MANIFEST")
+):
     verifier = Path(__file__).resolve().parents[1]
     if (
         Path(__file__) != verifier / "tests/mcp_protocol_case_report.py"
@@ -55,15 +59,20 @@ if (os.getenv("MCP_PROTOCOL_COLLECTION") or os.getenv("MCP_PROTOCOL_RUN_MANIFEST
 def pytest_configure(config):
     if os.getenv("MCP_PROTOCOL_COLLECTION"):
         name = os.environ["MCP_PROTOCOL_PYTEST_INVOCATION"]
-        groups = {"TASKS": TASKS_SELECTORS, "CLAIMS": {
-            **protocol_receipts.claims_selectors("final"),
-            "claims-progress": protocol_receipts.CLAIMS_PROGRESS,
-        }}
+        groups = {
+            "TASKS": TASKS_SELECTORS,
+            "CLAIMS": {
+                **protocol_receipts.claims_selectors("final"),
+                "claims-progress": protocol_receipts.CLAIMS_PROGRESS,
+            },
+        }
         selectors = groups.get(os.getenv("MCP_PROTOCOL_PHASE"), {}).get(name)
         protocol_receipts.require(
-            selectors and config.option.collectonly
+            selectors
+            and config.option.collectonly
             and config.invocation_params.args == PYTEST_OPTIONS + ("--collect-only",) + selectors
-            and config.inipath == verifier / "pytest.ini" and config.rootpath == verifier,
+            and config.inipath == verifier / "pytest.ini"
+            and config.rootpath == verifier,
             "collection_invocation",
         )
         config.pluginmanager.register(CollectionReport(name), "protocol-collection")
@@ -127,9 +136,13 @@ class CollectionReport:
     def pytest_collection_finish(self, session: pytest.Session) -> None:
         nodes = sorted(item.nodeid for item in session.items)
         protocol_receipts.require(nodes and len(nodes) == len(set(nodes)), "collection_inventory")
-        publish(Path(os.environ["MCP_PROTOCOL_COLLECTION"]), {
-            "group": self.name, "nodes_sha256": protocol_receipts.projection_digest(nodes),
-        })
+        publish(
+            Path(os.environ["MCP_PROTOCOL_COLLECTION"]),
+            {
+                "group": self.name,
+                "nodes_sha256": protocol_receipts.projection_digest(nodes),
+            },
+        )
 
 
 class ClaimsCaseReport:
@@ -224,14 +237,25 @@ class ClaimsCaseReport:
             return
         protocol_receipts.require(self.cases == dict.fromkeys(self.nodes, ["passed"] * 3),
                                   "claims_executed_nodes")
-        publish(self.root / f"pytest-{self.name}.json", {
-            "schema": "mcp_claims_pytest.v1", "binding": self.binding,
-            "cases": self.cases, "exit_status": 0,
-            **({"witness_sha256": protocol_receipts.claims_matrix_witnesses(self.root)}
-               if self.name == "claims-tools" else {}),
-            **({"observations": self.observations}
-               if self.name not in protocol_receipts.CLAIMS_SELECTORS else {}),
-        })
+        publish(
+            self.root / f"pytest-{self.name}.json",
+            {
+                "schema": "mcp_claims_pytest.v1",
+                "binding": self.binding,
+                "cases": self.cases,
+                "exit_status": 0,
+                **(
+                    {"witness_sha256": protocol_receipts.claims_matrix_witnesses(self.root)}
+                    if self.name == "claims-tools"
+                    else {}
+                ),
+                **(
+                    {"observations": self.observations}
+                    if self.name not in protocol_receipts.CLAIMS_SELECTORS
+                    else {}
+                ),
+            },
+        )
 
 
 class ToolsCaseReport:
