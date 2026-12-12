@@ -316,6 +316,10 @@ def publish(path: Path, payload: Any) -> None:
             json.dump(payload, stream, sort_keys=True, allow_nan=False)
             stream.write("\n")
             stream.flush()
+            # Kernel write timestamps may lag the capture clock by a tick.
+            # Set the actual publication time before making this file visible.
+            written_ns = time.time_ns()
+            os.utime(stream.fileno(), ns=(written_ns, written_ns))
             os.fsync(stream.fileno())
         os.link(temporary, path, follow_symlinks=False)
     finally:
@@ -7500,6 +7504,21 @@ def claims_docs(checkout: Path) -> tuple[dict, list]:
                 if row.startswith("| ") and not row.startswith(("| Case |", "| ---")):
                     rows.append(dict(zip(columns, row[2:-2].split(" | "), strict=True)))
         else:
+            if path == "docs/SUPPORT_MATRIX.md":
+                # Only the scoped correction to the pre-CLAIMS client wording
+                # is allowed. The signed section and all other bytes stay pinned.
+                prior = (
+                    b'  negotiate 2025-11-25; Claude Code 2.1.x negotiates 2026-07-28. Both serve the\n'
+                    b'  same tools and results in the earlier client observations. July 2026 models\n'
+                )
+                scoped = (
+                    b'  negotiate 2025-11-25. The installed July probe used `wire-probe/0`.\n'
+                    b'  A development fixture sent `claude-code/2.1.321` metadata. Neither\n'
+                    b'  observation establishes July negotiation by a native Claude Code client\n'
+                    b'  across the 2.1 series. The July 2026 protocol models\n'
+                )
+                require(original.count(prior) == 1, "claims_docs_history")
+                original = original.replace(prior, scoped, 1)
             require(remainder == original + b"\n", "claims_docs_history")
         docs[path] = hashlib.sha256(text).hexdigest()
     return docs, rows
