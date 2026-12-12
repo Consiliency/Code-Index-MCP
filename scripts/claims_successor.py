@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import time
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -701,12 +702,72 @@ def verify_publication(revision: str, head: str, projection: dict) -> None:
         )
 
 
+def _group_chronology(
+    root: Path, groups: Iterable[str], previous_ns: int, upper_ns: int
+) -> list[dict]:
+    """Bound every witness by the previous cleanup and its own group's report."""
+    timeline = []
+    for group in groups:
+        report_ns = r.private(root / f"pytest-{group}.json").stat().st_mtime_ns
+        completion_ns = r.private(root / f"completion-{group}.json").stat().st_mtime_ns
+        r.require(previous_ns <= report_ns <= completion_ns <= upper_ns, "claims_group_chronology")
+        entry: dict = {"group": group, "report_ns": report_ns, "completion_ns": completion_ns}
+        if group == "claims-tools":
+            witnesses = {
+                name: r.private(root / name).stat().st_mtime_ns
+                for name in sorted(r.CLAIMS_MATRIX_WITNESSES)
+            }
+            r.require(
+                all(previous_ns <= ns <= report_ns for ns in witnesses.values()),
+                "claims_matrix_chronology",
+            )
+            entry["witness_ns"] = witnesses
+        timeline.append(entry)
+        previous_ns = completion_ns
+    return timeline
+
+
+def _integrated_chronology(root: Path, manifest: dict, projection: dict) -> dict:
+    """Pin original write times alongside the v2 nonce and digests, even during controls."""
+    wire_path = Path(manifest["replay"]["manifest"]).with_name("wire.json")
+    wire = r.load(wire_path)
+    marker = r.private(root / "driver.started").stat().st_mtime_ns
+    started = wire["started_ns"]
+    elapsed = wire["elapsed_ns"]
+    written = wire_path.stat().st_mtime_ns
+    status = r.private(root / "replay.status").stat().st_mtime_ns
+    published = root / "compatibility.json"
+    upper = time.time_ns()
+    if published.exists():
+        upper = min(upper, r.private(published).stat().st_mtime_ns)
+    r.require(
+        r.digest(wire_path) == projection["integrated_wire"]["sha256"]
+        and type(started) is int
+        and type(elapsed) is int
+        and 0 < elapsed <= 300 * 10**9
+        and 0 < marker <= started < started + elapsed <= written <= status <= upper,
+        "claims_replay_chronology",
+    )
+    # The control runs while its own report (and any following groups) is pending.
+    groups = (g for g in r.claims_selectors("final", manifest) if g in projection["reports"])
+    return {
+        "marker_ns": marker,
+        "started_ns": started,
+        "finished_ns": started + elapsed,
+        "wire_ns": written,
+        "status_ns": status,
+        "groups": _group_chronology(root, groups, status, upper),
+    }
+
+
 def reduce_final(
     projection: dict, manifest: dict, root: Path, inputs: dict, matrix: list[dict]
 ) -> None:
     """Close only the matching decision after every mandatory reader succeeds."""
     projection["schema"] = "mcp_protocol_compatibility.v2"
     projection["successor"] = inputs
+    if "integrated_wire" in projection:
+        projection["chronology"] = _integrated_chronology(root, manifest, projection)
     if projection["gaps"]:
         return
     originals = projection["verified_originals"]
@@ -740,13 +801,11 @@ def reduce_final(
         required.add("progress")
         traces = r.load(root / "pytest-claims-progress.json")["observations"]
         progress.races(traces, inputs["progress"]["contract"]["cases"], inputs["candidate"])
-    wire = r.load(Path(manifest["replay"]["manifest"]).with_name("wire.json"))
-    started = wire["started_ns"]
-    marker = (root / "driver.started").stat().st_mtime_ns
+    chronology = projection["chronology"]
     r.require(
-        all(inputs[kind]["completed_ns"] <= marker for kind in required - {"tools"})
-        and 0 < wire["elapsed_ns"] <= 300 * 10**9
-        and marker <= started < started + wire["elapsed_ns"] <= time.time_ns()
+        all(
+            inputs[kind]["completed_ns"] <= chronology["marker_ns"] for kind in required - {"tools"}
+        )
         and len(
             {
                 manifest["nonce"],
@@ -757,7 +816,9 @@ def reduce_final(
         == len(required) + 1,
         "claims_successor_chronology",
     )
-    rows = current_rows(inputs, installed, started, root, projection["reports"], matrix)
+    rows = current_rows(
+        inputs, installed, chronology["started_ns"], root, projection["reports"], matrix
+    )
     projection["addendum_sha256"] = hashlib.sha256(render_addendum(rows, measured)).hexdigest()
     projection["current_rows"] = rows
     projection["final_disposition"] = disposition
@@ -787,21 +848,24 @@ def verify_integrated_runner(root: Path, projection: dict) -> None:
     )
     start, end = evidence.runner(root.parent, "CLAIMS")
     log = log_path.read_bytes().splitlines()
-    marker = (root / "driver.started").stat().st_mtime_ns
+    chronology = projection["chronology"]
+    marker = r.private(root / "driver.started").stat().st_mtime_ns
+    status = r.private(root / "replay.status").stat().st_mtime_ns
     published_ns = (root / "compatibility.json").stat().st_mtime_ns
     r.require(
-        start <= marker <= published_ns <= end
+        start <= marker == chronology["marker_ns"]
+        and status == chronology["status_ns"]
+        and published_ns // 1000 <= end // 1000
         and log.count(f"CLAIMS compatibility sha256 {published}".encode()) == 1,
         "claims_integrated_runner",
     )
-    for group in projection["reports"]:
-        r.require(
-            marker
-            <= r.private(root / f"pytest-{group}.json").stat().st_mtime_ns
-            <= r.private(root / f"completion-{group}.json").stat().st_mtime_ns
-            <= published_ns,
-            "claims_group_chronology",
-        )
+    # Reconciliation has already re-read the wire and matched the published
+    # inventory. Recheck the serial stages against the actual publication time.
+    groups = (entry["group"] for entry in chronology["groups"])
+    r.require(
+        _group_chronology(root, groups, status, published_ns) == chronology["groups"],
+        "claims_group_chronology",
+    )
     verify_publication(revision, head, projection)
 
 

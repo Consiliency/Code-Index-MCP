@@ -57,6 +57,58 @@ def command(
     )
 
 
+def check_integrated_chronology(base: Path) -> None:
+    """Keep the byte pins intact while moving evidence outside its actual stage."""
+    root = base / "integrated"
+    manifest = base / "final.json"
+    wire = base / "replay/wire.json"
+    status = root / "replay.status"
+    first = root / "pytest-claims-docs.json"
+    tools = root / "pytest-claims-tools.json"
+    for path, when, reason in (
+        (wire, 1, "claims_replay_chronology"),
+        (status, 1, "claims_replay_chronology"),
+        (status, first.stat().st_mtime_ns + 1, "claims_group_chronology"),
+        (
+            tools,
+            (root / "completion-claims-wire.json").stat().st_mtime_ns - 1,
+            "claims_group_chronology",
+        ),
+        (root / "tools-installed-2024-11-05.json", 1, "claims_matrix_chronology"),
+        (
+            root / "tools-installed-2025-03-26.json",
+            tools.stat().st_mtime_ns + 1,
+            "claims_matrix_chronology",
+        ),
+        (
+            root / "tools-readiness-2025-11-25.json",
+            (root / "completion-claims-wire.json").stat().st_mtime_ns - 1,
+            "claims_matrix_chronology",
+        ),
+    ):
+        stat = path.stat()
+        os.utime(path, ns=(when, when))
+        with pytest.raises(r.ReceiptError, match=reason):
+            r.reconcile_claims(manifest, root, "final")
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+    # Even with freshly bound bytes and a much later reader, the replay must
+    # have finished before the original wire write and the first group.
+    originals = [(path, r.load(path), path.stat()) for path in (wire, status)]
+    fx.replace(wire, {**r.load(wire), "elapsed_ns": 200 * 10**9})
+    fx.replace(status, {**r.load(status), "wire_sha256": r.digest(wire)})
+    for path, _, stat in originals:
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    later = time.time_ns() + 300 * 10**9
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(time, "time_ns", lambda: later)
+        with pytest.raises(r.ReceiptError, match="claims_replay_chronology"):
+            r.reconcile_claims(manifest, root, "final")
+    for path, value, stat in originals:
+        fx.replace(path, value)
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+
 @pytest.mark.parametrize("decision", ["decline", "adopt"])
 def test_both_entry_points(tmp_path: Path, decision: str) -> None:
     manifest = fx.prepare(tmp_path, decision == "adopt")
@@ -79,6 +131,10 @@ def test_both_entry_points(tmp_path: Path, decision: str) -> None:
     assert projected["verified_originals"]["measure"]["disposition"] == "open"
     assert projected["d5"] == "deferred" and not projected["gaps"]
     assert projected["pmcp_applicability"]["original_kind_replay_required"]
+    timeline = projected["chronology"]["groups"]
+    assert [entry["group"] for entry in timeline] == list(r.claims_selectors("final", manifest))
+    matrix = next(entry for entry in timeline if entry["group"] == "claims-tools")
+    assert set(matrix["witness_ns"]) == r.CLAIMS_MATRIX_WITNESSES
     rows = projected["current_rows"]
     assert [row["protocol"] for row in rows[:2]] == ["2026-07-28", "2025-11-25"]
     assert rows[0]["cases"] == list(r.CLAIMS_DECLARATIONS)
@@ -168,7 +224,12 @@ def test_both_entry_points(tmp_path: Path, decision: str) -> None:
     fx.replace(stamp, recorded)
     with pytest.MonkeyPatch.context() as context:
         fx.install_doubles(tmp_path, context)
-        for body in ("pytest-claims-wire.json", "completion-claims-wire.json"):
+        check_integrated_chronology(tmp_path)
+        for body in (
+            "pytest-claims-wire.json",
+            "completion-claims-wire.json",
+            "compatibility.json",
+        ):
             stale = root / body
             stat = stale.stat()
             os.utime(stale, ns=(1, 1))
