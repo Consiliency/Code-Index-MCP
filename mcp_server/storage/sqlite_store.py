@@ -26,10 +26,12 @@ from ..core.path_resolver import PathResolver
 from ..indexing.friction import extract_friction_markers
 from ..indexing.github_issues import issue_history_dedupe_key
 from ..indexing.source_metadata import (
+    HISTORY_ISSUE_TYPES,
     HISTORY_SOURCE_TYPE,
     HistoryIssueRecord,
     extract_matching_source_metadata,
     merge_source_metadata,
+    normalize_history_issue_record,
 )
 from .connection_pool import ConnectionPool
 
@@ -111,6 +113,9 @@ def _merge_chunk_source_metadata(
     content: str,
     line_start: int,
 ) -> Dict[str, Any]:
+    # A title or learning containing "TODO" is still an issue document.
+    if metadata and metadata.get("source_type") == HISTORY_SOURCE_TYPE:
+        return dict(metadata)
     records = []
     for marker in extract_friction_markers(content):
         adjusted = dict(marker)
@@ -119,6 +124,18 @@ def _merge_chunk_source_metadata(
     if not records:
         return dict(metadata or {})
     return merge_source_metadata(metadata, records)
+
+
+_HISTORY_PATH = re.compile(
+    r"\.mcp-index/history/([a-z0-9-]+/(?!\.{1,2}/)[a-z0-9_.-]+)/issues/([1-9][0-9]*)\.md"
+)
+
+
+def _history_chunk_id(relative_path: str, kind: str) -> str:
+    match = _HISTORY_PATH.fullmatch(relative_path)
+    if not match or kind not in HISTORY_ISSUE_TYPES:
+        raise ValueError("Invalid GitHub issue history identity")
+    return f"history:{match[1]}#{match[2]}:{kind}"
 
 
 def _history_issue_document_content(record: HistoryIssueRecord) -> str:
@@ -2940,73 +2957,139 @@ class SQLiteStore:
             ).fetchall()
         return [{**results[index], "score": -rank} for index, rank in matches]
 
+    def _migrate_history_ids(self, conn: sqlite3.Connection, repository_id: int) -> set[str]:
+        """Rekey all legacy issues, including those outside this fetch's filters."""
+        legacy = tuple(f"history:{kind}" for kind in HISTORY_ISSUE_TYPES)
+        rows = conn.execute(
+            f"""SELECT c.id, c.file_id, c.chunk_id, f.relative_path FROM code_chunks c
+                JOIN files f ON f.id=c.file_id
+                WHERE f.repository_id=? AND f.relative_path GLOB '.mcp-index/history/*'
+                  AND c.chunk_type='document' AND c.chunk_id IN ({','.join('?' for _ in legacy)})""",
+            (repository_id, *legacy),
+        ).fetchall()
+        stale = set()
+        for row in rows:
+            old = row["chunk_id"]
+            path = row["relative_path"]
+            key = _history_chunk_id(path, old.removeprefix("history:"))
+            # A shared summary or point cannot be attributed to any one owner.
+            # Never transfer that evidence to the new key.
+            stale.update((old, key, f"{path}:file-summary"))
+            conn.execute("DELETE FROM embeddings WHERE file_id=?", (row["file_id"],))
+            conn.execute(
+                "UPDATE code_chunks SET chunk_id=?, node_id=? WHERE id=?", (key, key, row["id"])
+            )
+        return stale
+
+    def _invalidate_history_evidence(self, conn: sqlite3.Connection, keys: set[str]) -> None:
+        """Retire all profiles' links and their parts in the same transaction."""
+        if not keys:
+            return
+        # The point index starts with profile_id. Scan it once for the whole
+        # import rather than scanning every profile for every issue.
+        points = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT profile_id, chunk_id, point_id, collection FROM semantic_points "
+                "WHERE chunk_id GLOB 'history:*' OR chunk_id GLOB '.mcp-index/history/*'"
+            )
+            if row["chunk_id"].partition(":part:")[0] in keys
+        ]
+        self._record_pending_vector_deletions(conn, points)
+        conn.executemany(
+            "DELETE FROM semantic_points WHERE profile_id=:profile_id AND chunk_id=:chunk_id",
+            points,
+        )
+        # Validated history keys cannot contain GLOB metacharacters.
+        conn.executemany(
+            "DELETE FROM chunk_summaries WHERE chunk_hash=? OR chunk_hash GLOB ?",
+            [(key, key + ":part:*") for key in keys],
+        )
+        conn.execute("DELETE FROM query_cache")
+
     def upsert_history_issue_documents(
         self,
         repository_id: int,
         records: List[HistoryIssueRecord],
     ) -> Dict[str, int]:
-        """Persist metadata-only GitHub issue history documents for a repository."""
+        """Atomically import normalized issue documents without generating enrichment."""
         self._require_writable()
-        if not records:
-            return {"stored": 0, "skipped": 0}
-
-        grouped_records: Dict[str, List[HistoryIssueRecord]] = {}
-        for record in records:
-            repo_parts = record["repo"].split("/", 1)
-            owner = repo_parts[0]
-            repo_name = repo_parts[1] if len(repo_parts) == 2 else repo_parts[0]
-            relative_path = f".mcp-index/history/{owner}/{repo_name}/issues/{record['number']}.md"
-            grouped_records.setdefault(relative_path, []).append(record)
+        grouped: Dict[str, Dict[str, HistoryIssueRecord]] = {}
+        for raw in records:
+            record = normalize_history_issue_record(dict(raw))
+            path = f".mcp-index/history/{record['repo']}/issues/{record['number']}.md"
+            key = _history_chunk_id(path, record["type"])
+            issues = grouped.setdefault(path, {})
+            if key not in issues or record["updated_at"] >= issues[key]["updated_at"]:
+                issues[key] = record
 
         stored = 0
-        skipped = 0
-        repository_root = self._repository_root_path(repository_id)
-        for relative_path, file_records in grouped_records.items():
-            absolute_path = str((repository_root / relative_path).resolve())
-            file_id = self.store_file(
-                repository_id,
-                path=absolute_path,
-                relative_path=relative_path,
-                language="history",
-                metadata={"source_type": HISTORY_SOURCE_TYPE},
-            )
-            for index, record in enumerate(
-                sorted(file_records, key=lambda item: (item["type"], item["updated_at"]))
-            ):
-                chunk_id = f"history:{record['type']}"
-                chunk_metadata = merge_source_metadata(
-                    {
-                        "history_dedupe_key": issue_history_dedupe_key(record),
-                        "source_type": HISTORY_SOURCE_TYPE,
-                    },
-                    [record],
-                )
-                self.store_chunk(
-                    file_id=file_id,
-                    content=_history_issue_document_content(record),
-                    content_start=0,
-                    content_end=len(record["summary"]),
-                    line_start=1,
-                    line_end=max(1, len(record["learnings"]) + 10),
-                    chunk_id=chunk_id,
-                    node_id=chunk_id,
-                    treesitter_file_id=relative_path,
-                    chunk_type="document",
-                    language="history",
-                    chunk_index=index,
-                    metadata=chunk_metadata,
-                )
-                stored += 1
-            self._refresh_fts_code_for_file(file_id)
-        return {"stored": stored, "skipped": skipped}
-
-    def _repository_root_path(self, repository_id: int) -> Path:
         with self._get_connection() as conn:
-            cursor = conn.execute("SELECT path FROM repositories WHERE id = ?", (repository_id,))
-            row = cursor.fetchone()
-        if row is None or not row[0]:
-            return Path.cwd()
-        return Path(str(row[0]))
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            repository = conn.execute(
+                "SELECT path FROM repositories WHERE id=?", (repository_id,)
+            ).fetchone()
+            if not repository:
+                raise ValueError("Unknown history repository")
+            root = Path(repository["path"])
+            stale = self._migrate_history_ids(conn, repository_id)
+            for path, issues in grouped.items():
+                file_id = self.store_file(
+                    repository_id,
+                    path=root / path,
+                    relative_path=path,
+                    language="history",
+                    metadata={"source_type": HISTORY_SOURCE_TYPE},
+                )
+                for key, record in issues.items():
+                    content = _history_issue_document_content(record)
+                    metadata = merge_source_metadata(
+                        {
+                            "history_dedupe_key": issue_history_dedupe_key(record),
+                            "source_type": HISTORY_SOURCE_TYPE,
+                        },
+                        [record],
+                    )
+                    previous = conn.execute(
+                        "SELECT content, metadata FROM code_chunks WHERE file_id=? AND chunk_id=?",
+                        (file_id, key),
+                    ).fetchone()
+                    if previous:
+                        prior = json.loads(previous["metadata"] or "{}")
+                        # GitHub's updatedAt is an ISO UTC timestamp. Do not
+                        # regress a newer revision or discard usable evidence
+                        # when an overlapping window repeats the same issue.
+                        prior_records = prior.get("source_metadata", {}).get("records", [])
+                        if any(
+                            item.get("updated_at", "") > record["updated_at"]
+                            for item in prior_records
+                        ):
+                            continue
+                        if previous["content"] == content and prior == metadata:
+                            continue
+                    stale.update((key, f"{path}:file-summary"))
+                    self.store_chunk(
+                        file_id=file_id,
+                        content=content,
+                        content_start=0,
+                        content_end=len(content),
+                        line_start=1,
+                        line_end=len(content.splitlines()),
+                        chunk_id=key,
+                        node_id=key,
+                        treesitter_file_id=path,
+                        chunk_type="document",
+                        language="history",
+                        chunk_index=HISTORY_ISSUE_TYPES.index(record["type"]),
+                        metadata=metadata,
+                    )
+                    stored += 1
+                if f"{path}:file-summary" in stale:
+                    conn.execute("DELETE FROM embeddings WHERE file_id=?", (file_id,))
+                    self._refresh_fts_code_for_file(file_id)
+            self._invalidate_history_evidence(conn, stale)
+        return {"stored": stored, "skipped": len(records) - stored}
 
     def _refresh_fts_code_for_file(self, file_id: int) -> None:
         with self._get_connection() as conn:

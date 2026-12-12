@@ -1,6 +1,7 @@
-import json
+import pytest
 
 from mcp_server.indexing.github_issues import normalize_github_issue
+from mcp_server.storage.sqlite_store import SQLiteStore
 
 
 def _history_record(number: int, issue_type: str, updated_at: str, *, repo: str = "owner/repo"):
@@ -23,8 +24,14 @@ def test_history_issue_documents_upsert_by_stable_chunk_key(sqlite_store):
     first = _history_record(11, "reflection", "2026-07-02T00:00:00Z")
     second = _history_record(11, "reflection", "2026-07-03T00:00:00Z")
 
-    sqlite_store.upsert_history_issue_documents(repo_id, [first])
-    sqlite_store.upsert_history_issue_documents(repo_id, [second])
+    summary = sqlite_store.upsert_history_issue_documents(repo_id, [second, first])
+    assert summary == {"stored": 1, "skipped": 1}
+    assert sqlite_store.upsert_history_issue_documents(repo_id, [first, second]) == {
+        "stored": 0,
+        "skipped": 2,
+    }
+    hits = sqlite_store.search_chunks_by_source_metadata(source_type="history")
+    assert hits[0]["source_metadata"]["records"] == [second]
 
     with sqlite_store._get_connection() as conn:
         row = conn.execute("SELECT COUNT(*) FROM code_chunks").fetchone()
@@ -127,3 +134,102 @@ def test_filtered_query_cannot_match_a_different_chunk_in_same_file(sqlite_store
         )
         == []
     )
+
+
+def _history_ids(store: SQLiteStore) -> dict[tuple[str, str], int]:
+    with store._get_connection() as conn:
+        return {
+            (row["treesitter_file_id"], row["chunk_id"]): row["file_id"]
+            for row in conn.execute(
+                "SELECT * FROM code_chunks WHERE language='history' AND node_id=chunk_id"
+            )
+        }
+
+
+def test_history_revision_only_invalidates_its_own_evidence(sqlite_store: SQLiteStore) -> None:
+    repo_id = sqlite_store.create_repository("/repo", "repo")
+    first = _history_record(11, "phase_complete", "2026-07-02T00:00:00Z")
+    second = _history_record(12, "phase_complete", first["updated_at"])
+    other = _history_record(11, "phase_complete", first["updated_at"], repo="other/repo")
+    sibling = _history_record(11, "reflection", first["updated_at"])
+    sqlite_store.upsert_history_issue_documents(repo_id, [first, second, other, sibling])
+    ids = _history_ids(sqlite_store)
+    assert len({key for path, key in ids}) == 4
+    for index, ((path, key), file_id) in enumerate(ids.items()):
+        sqlite_store.store_chunk_summary(
+            key, file_id, 0, 1, "summary", "fixture", is_authoritative=True
+        )
+        sqlite_store.upsert_semantic_point("fixture", key, index + 1, "main")
+        if path.endswith("owner/repo/issues/11.md") and key.endswith("phase_complete"):
+            changed_key = key
+            file_key = path + ":file-summary"
+            sqlite_store.store_chunk_summary(file_key, file_id, 0, 1, "file", "fixture")
+            sqlite_store.upsert_semantic_point("extra", key + ":part:1", 101, "parts")
+            sqlite_store.upsert_semantic_point("fixture", file_key, 102, "main")
+    sqlite_store.upsert_history_issue_documents(repo_id, [first])
+    assert not sqlite_store.get_pending_vector_deletions()
+    # Equal timestamps and learning hashes need not mean equal searchable content.
+    revised = {**first, "title": "TODO: newtitle", "summary": "TODO: newtitle"}
+    sqlite_store.upsert_history_issue_documents(repo_id, [revised])
+    assert _history_ids(sqlite_store) == ids
+    evidence = sqlite_store.get_semantic_readiness_evidence("fixture")
+    assert evidence["missing_summaries"] == evidence["missing_vectors"] == 1
+    assert not sqlite_store.get_chunk_summary(file_key)
+    assert not sqlite_store.get_semantic_point_ids("extra", [changed_key + ":part:1"])
+    assert {p["chunk_id"] for p in sqlite_store.get_pending_vector_deletions()} == {
+        changed_key,
+        changed_key + ":part:1",
+        file_key,
+    }
+    for _, key in ids:
+        assert bool(sqlite_store.get_chunk_summary(key)) == (key != changed_key)
+        assert bool(sqlite_store.get_semantic_point_ids("fixture", [key])) == (key != changed_key)
+    hits = sqlite_store.search_chunks_by_source_metadata(query="newtitle", source_type="history")
+    assert len(hits) == 1
+    assert hits[0]["source_metadata"]["records"] == [revised]
+
+
+def test_legacy_key_migration_covers_unfetched_issues_and_rolls_back(
+    sqlite_store: SQLiteStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo_id = sqlite_store.create_repository("/repo", "repo")
+    first = _history_record(11, "reflection", "2026-07-02T00:00:00Z")
+    second = _history_record(12, "reflection", first["updated_at"])
+    sqlite_store.upsert_history_issue_documents(repo_id, [first, second])
+    original = _history_ids(sqlite_store)
+    old_key = "history:reflection"
+    with sqlite_store._get_connection() as conn:
+        conn.execute("UPDATE code_chunks SET chunk_id=?, node_id=?", (old_key, old_key))
+    sqlite_store.store_chunk_summary(old_key, next(iter(original.values())), 0, 1, "old", "fixture")
+    sqlite_store.upsert_semantic_point("fixture", old_key, 10, "main")
+    sqlite_store.upsert_semantic_point("other", old_key + ":part:1", 11, "extra")
+    sqlite_store.upsert_semantic_point("other", "document:unrelated", 12, "extra")
+    updated = {**first, "title": "revisedtoken", "updated_at": "2026-07-03T00:00:00Z"}
+
+    def fail_after_debt(*args: object) -> None:
+        record_debt(*args)
+        raise RuntimeError("interrupted")
+
+    record_debt = sqlite_store._record_pending_vector_deletions
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite_store, "_record_pending_vector_deletions", fail_after_debt)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            sqlite_store.upsert_history_issue_documents(repo_id, [updated])
+    assert [key for _, key in _history_ids(sqlite_store)] == [old_key, old_key]
+    assert sqlite_store.get_chunk_summary(old_key)
+    assert not sqlite_store.get_pending_vector_deletions()
+    assert not sqlite_store.search_code_fts("revisedtoken")
+
+    sqlite_store.upsert_history_issue_documents(repo_id, [updated])
+    assert _history_ids(sqlite_store) == original
+    assert not sqlite_store.get_chunk_summary(old_key)
+    assert {p["point_id"] for p in sqlite_store.get_pending_vector_deletions()} == {10, 11}
+    assert sqlite_store.get_semantic_point_ids("other", ["document:unrelated"]) == [12]
+    assert sqlite_store.search_code_fts("revisedtoken")
+    assert len(sqlite_store.search_chunks_by_source_metadata(source_type="history")) == 2
+    assert len(sqlite_store.get_missing_summaries()) == 2
+    key, file_id = next((key, file_id) for (_, key), file_id in original.items())
+    sqlite_store.store_chunk_summary(key, file_id, 0, 1, "one issue", "fixture")
+    sqlite_store.upsert_semantic_point("fixture", key, 13, "main")
+    evidence = sqlite_store.get_semantic_readiness_evidence("fixture")
+    assert evidence["missing_summaries"] == evidence["missing_vectors"] == 1
