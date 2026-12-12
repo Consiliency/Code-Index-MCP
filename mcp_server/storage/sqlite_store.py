@@ -3220,7 +3220,7 @@ class SQLiteStore:
 
         with self._get_connection() as conn:
             cursor = conn.execute(
-                "SELECT id, COALESCE(relative_path, path) as relative_path FROM files WHERE is_deleted = 0 OR is_deleted IS NULL"
+                "SELECT id, COALESCE(relative_path, path) as relative_path, path FROM files WHERE is_deleted = 0 OR is_deleted IS NULL"
             )
             rows = cursor.fetchall()
 
@@ -3239,7 +3239,14 @@ class SQLiteStore:
             intersection = len(query_trigrams & path_trigrams)
             score = intersection / union_size
             if score > 0:
-                results.append({"file_path": file_path, "score": score, "file_id": row[0]})
+                results.append(
+                    {
+                        "file_path": file_path,
+                        "indexed_path": row[2],
+                        "score": score,
+                        "file_id": row[0],
+                    }
+                )
 
         results.sort(key=lambda r: r["score"], reverse=True)
         return results[:limit]

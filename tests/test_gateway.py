@@ -674,7 +674,10 @@ class TestSearchEndpoint:
         response = test_client_with_dispatcher.get("/search?q=test")
 
         assert response.status_code == 500
-        assert "Internal error during search" in response.json()["detail"]
+        assert response.json()["detail"] == {
+            "error": "Internal error during search",
+            "code": "search_failed",
+        }
 
     def test_search_backend_transition_returns_unavailable(
         self, test_client_with_dispatcher, monkeypatch

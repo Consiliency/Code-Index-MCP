@@ -49,6 +49,13 @@ from ..plugins.language_registry import (
 from ..plugins.plugin_factory import PluginFactory, PluginUnavailableError
 from ..plugins.plugin_set_registry import PluginSetRegistry
 from ..storage.multi_repo_manager import MultiRepositoryManager
+from ..storage.search_readers import (
+    GenerationFuzzy,
+    legacy_symbol_table_missing,
+    lexical_candidate,
+    lexical_rows,
+    lexical_terms,
+)
 from ..storage.sqlite_store import (
     SQLiteStore,
     _merge_chunk_source_metadata,
@@ -70,12 +77,6 @@ from .result_aggregator import (
     AggregatedResult,
     RankingCriteria,
     ResultAggregator,
-)
-from .simple_dispatcher import (
-    legacy_symbol_table_missing,
-    lexical_candidate,
-    lexical_rows,
-    lexical_terms,
 )
 
 logger = logging.getLogger(__name__)
@@ -2056,35 +2057,7 @@ class EnhancedDispatcher:
             # Fuzzy (trigram) path for misspelled queries
             if fuzzy and sqlite_store:
                 logger.info("Using fuzzy trigram search (query_chars=%d)", len(query or ""))
-                sym_results = sqlite_store.search_symbols_fuzzy(query, limit)
-                file_results = sqlite_store.search_files_fuzzy(query, limit)
-
-                # Merge by file_path, keeping best score
-                merged: Dict[str, Dict] = {}
-                for r in sym_results:
-                    fp = r.get("file_path", "")
-                    if fp and (fp not in merged or r.get("score", 0) > merged[fp]["score"]):
-                        merged[fp] = {
-                            "file": fp,
-                            "score": r.get("score", 0),
-                            "line": r.get("line_start", 1),
-                            "snippet": r.get("name", ""),
-                            "language": r.get("language", "unknown"),
-                        }
-                for r in file_results:
-                    fp = r.get("file_path", "")
-                    if fp and (fp not in merged or r.get("score", 0) > merged[fp]["score"]):
-                        merged[fp] = {
-                            "file": fp,
-                            "score": r.get("score", 0),
-                            "line": 1,
-                            "snippet": "",
-                            "language": "unknown",
-                        }
-
-                sorted_results = sorted(merged.values(), key=lambda x: x["score"], reverse=True)
-                for item in sorted_results[:limit]:
-                    yield item
+                yield from GenerationFuzzy(sqlite_store).search(query, limit)
                 self._operation_stats["searches"] += 1
                 self._operation_stats["total_time"] += time.time() - start_time
                 return

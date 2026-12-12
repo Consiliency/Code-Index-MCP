@@ -6,15 +6,18 @@ multiple search methods, providing better overall search quality.
 """
 
 import asyncio
+import hashlib
+import json
 import logging
 import re
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any, Awaitable, Dict, List, Optional
 
 # Import only what we need to avoid circular dependencies
 from ..config.settings import RerankingSettings
+from ..storage.search_readers import GenerationBM25
 from ..storage.sqlite_store import SQLiteStore
 from ..utils.semantic_indexer import SemanticIndexer
 from .bm25_indexer import BM25Indexer
@@ -79,7 +82,7 @@ class HybridSearch:
     def __init__(
         self,
         storage: SQLiteStore,
-        bm25_indexer: Optional[BM25Indexer] = None,
+        bm25_indexer: Optional[BM25Indexer | GenerationBM25] = None,
         semantic_indexer: Optional[SemanticIndexer] = None,
         fuzzy_indexer: Optional[Any] = None,
         config: Optional[HybridSearchConfig] = None,
@@ -173,7 +176,7 @@ class HybridSearch:
         limit = limit or self.config.final_limit
 
         # Check cache if enabled
-        cache_key = self._get_cache_key(query, filters)
+        cache_key = self._get_cache_key(query, filters, limit, query_type)
         if self.config.cache_results and cache_key in self._result_cache:
             self._search_stats["cache_hits"] += 1
             cached_results = self._result_cache[cache_key]
@@ -473,10 +476,13 @@ class HybridSearch:
 
         # Calculate RRF scores
         for result_list in result_lists:
-            for rank, result in enumerate(result_list):
+            seen: set[str] = set()
+            for result in result_list:
                 doc_id = result.doc_id
-                if not doc_id:
+                if not doc_id or doc_id in seen:
                     continue
+                rank = len(seen)
+                seen.add(doc_id)
 
                 # RRF score for this ranking
                 rrf_score = 1.0 / (self.config.rrf_k + rank + 1)
@@ -981,7 +987,7 @@ class HybridSearch:
             if _extension(r.filepath) not in code_exts and _extension(r.filepath) not in prose_exts
         ]
 
-        prose_cap = min(len(prose_results), max(1, limit // 4))
+        prose_cap = min(len(prose_results), max(1, limit // 4)) if limit > 1 else 0
         code_cap = min(len(code_results), max(limit - prose_cap, 0))
 
         final_results: List[SearchResult] = []
@@ -993,12 +999,15 @@ class HybridSearch:
             remaining = limit - len(final_results)
             final_results.extend(other_results[:remaining])
 
-        # If we still have capacity, top up with remaining code results
-        if len(final_results) < limit and code_results:
-            remaining = limit - len(final_results)
-            final_results.extend(code_results[code_cap : code_cap + remaining])
-
-        # Apply limit
+        # Never let the diversity quota displace the winner at k=1 or
+        # underfill a larger request when only one document type is available.
+        if limit == 1:
+            final_results = unique_results[:1]
+        elif len(final_results) < limit:
+            chosen = {result.filepath for result in final_results}
+            final_results.extend(
+                result for result in unique_results if result.filepath not in chosen
+            )
         unique_results = final_results[:limit]
 
         # Enhance snippets if needed
@@ -1058,15 +1067,18 @@ class HybridSearch:
             formatted.append(formatted_result)
         return formatted
 
-    def _get_cache_key(self, query: str, filters: Optional[Dict[str, Any]]) -> str:
-        """Generate cache key for a query."""
-        import hashlib
-
-        key_parts = [query]
-        if filters:
-            key_parts.extend(f"{k}:{v}" for k, v in sorted(filters.items()))
-        key_string = "|".join(key_parts)
-        return hashlib.md5(key_string.encode(), usedforsecurity=False).hexdigest()
+    def _get_cache_key(
+        self,
+        query: str,
+        filters: Optional[Dict[str, Any]],
+        limit: int,
+        query_type: Optional[QueryType],
+    ) -> str:
+        """Key the selected (already limited) result by its complete routing policy."""
+        identity = json.dumps(
+            [query, filters, limit, query_type, asdict(self.config)], sort_keys=True, default=str
+        )
+        return hashlib.sha256(identity.encode()).hexdigest()
 
     def _cleanup_cache(self):
         """Clean up cache if it gets too large."""

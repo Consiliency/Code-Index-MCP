@@ -28,7 +28,7 @@ from .client import (
     execute_search_service,
     search_result_for_gateway,
 )
-from .client_types import ClientSearchResult
+from .client_types import ClientSearchResult, SearchRequestError
 from .config.environment import is_production as _is_production
 from .config.settings import get_settings
 from .config.validation import (
@@ -71,6 +71,7 @@ from .security.security_middleware import SecretRedactionResponseMiddleware
 from .security.token_validator import TokenValidator
 from .setup.qdrant_autostart import ensure_qdrant_running
 from .setup.semantic_preflight import run_semantic_preflight
+from .storage.search_readers import GenerationBM25, GenerationFuzzy
 from .storage.sqlite_store import SQLiteStore
 from .storage.store_registry import StoreRegistry
 from .utils.fuzzy_indexer import FuzzyIndexer
@@ -387,7 +388,9 @@ def _normalize_csv_filters(value: Optional[str]) -> list[str]:
 language_detection_status: Dict[str, Any] | None = None
 
 _FALLBACK_REPO_ID = "default"
-_repo_search_backends: dict[str, tuple[SQLiteStore, BM25Indexer, FuzzyIndexer, HybridSearch]] = {}
+_repo_search_backends: dict[
+    str, tuple[SQLiteStore, GenerationBM25, GenerationFuzzy, HybridSearch]
+] = {}
 _repo_search_backends_lock = threading.Lock()
 _RECOVERABLE_REINDEX_STATES = frozenset(
     {
@@ -421,7 +424,11 @@ def _repository_unavailable_detail(selector: str) -> dict[str, Any]:
 
 def _search_backends_for_repo(
     ctx: RepoContext,
-) -> tuple[Optional[BM25Indexer], Optional[FuzzyIndexer], Optional[HybridSearch]]:
+) -> tuple[
+    Optional[BM25Indexer | GenerationBM25],
+    Optional[FuzzyIndexer | GenerationFuzzy],
+    Optional[HybridSearch],
+]:
     if ctx.repo_id == _FALLBACK_REPO_ID:
         return bm25_indexer, fuzzy_indexer, hybrid_search
 
@@ -430,8 +437,8 @@ def _search_backends_for_repo(
         if cached is not None and cached[0] is ctx.sqlite_store:
             return cached[1], cached[2], cached[3]
 
-        repo_bm25 = BM25Indexer(ctx.sqlite_store)
-        repo_fuzzy = FuzzyIndexer(ctx.sqlite_store)
+        repo_bm25 = GenerationBM25(ctx.sqlite_store)
+        repo_fuzzy = GenerationFuzzy(ctx.sqlite_store)
         source_config = hybrid_search.config if hybrid_search is not None else HybridSearchConfig()
         repo_hybrid = HybridSearch(
             storage=ctx.sqlite_store,
@@ -1688,8 +1695,8 @@ async def search(
         ) from exc
 
     ctx = get_repo_ctx(request)
-    repo_bm25: Optional[BM25Indexer] = None
-    repo_fuzzy: Optional[FuzzyIndexer] = None
+    repo_bm25: Optional[BM25Indexer | GenerationBM25] = None
+    repo_fuzzy: Optional[FuzzyIndexer | GenerationFuzzy] = None
     repo_hybrid: Optional[HybridSearch] = None
     explicit_repository = request.query_params.get("repository")
     service_repo_resolver = repo_resolver
@@ -1810,7 +1817,7 @@ async def search(
             # Direct BM25 search
             with metrics_collector.time_function("search", labels={"mode": "bm25"}):
                 bm25_results = repo_bm25.search(q, limit=limit, **filters)
-                if not bm25_results:
+                if not bm25_results and not isinstance(repo_bm25, GenerationBM25):
                     bm25_results = ctx.sqlite_store.search_bm25(
                         q,
                         table="fts_code",
@@ -1972,6 +1979,8 @@ async def search(
         logger.debug(f"Search returned {len(results)} results using {effective_mode} mode")
         _require_current_generation(ctx)
         return results
+    except SearchRequestError as exc:
+        raise HTTPException(400, detail={"code": exc.code}) from exc
     except HTTPException:
         raise
     except Exception as e:
