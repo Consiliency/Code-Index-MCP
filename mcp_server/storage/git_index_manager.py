@@ -2474,7 +2474,16 @@ class GitAwareIndexManager:
         registry = self.dispatcher._semantic_registry
         if registry is None:
             raise RuntimeError("Semantic generation owner is unavailable")
-        with registry.lease(repo_id) as original:
+        # The copy may be the first borrower since process startup. Construct
+        # the published owner with the same SQLite handle as concurrent readers.
+        published = self._resolve_ctx(repo_id)
+        if (
+            published is None
+            or published.staging
+            or published.registry_entry.registration_id != ctx.registry_entry.registration_id
+        ):
+            raise RuntimeError("Retained vectors have no matching published registration")
+        with registry.lease(repo_id, ctx=published) as original:
             with registry.lease(repo_id, ctx=ctx) as staged:
                 if any(row["collection"] != original.collection for row in records):
                     raise RuntimeError("Retained vectors have no matching generation owner")
