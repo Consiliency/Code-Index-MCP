@@ -132,6 +132,14 @@ def replace(path: Path, value: dict) -> None:
 def stamp(
     base: Path, phase: str, started_ns: int, log: str = "synthetic", *, finished_ns=None
 ) -> None:
+    def instant(ns: int) -> str:
+        seconds, remainder = divmod(ns, 10**9)
+        return (
+            datetime.fromtimestamp(seconds, timezone.utc)
+            .replace(microsecond=remainder // 1000)
+            .isoformat()
+        )
+
     directory = folder(base / "verification")
     output = directory / "verification.log"
     fields = {}
@@ -151,10 +159,8 @@ def stamp(
                 "argv": ["bash", "scripts/check_mcp_protocol_phase.sh", phase],
                 "exit_code": 0,
             },
-            "started_at": datetime.fromtimestamp(started_ns / 1e9, timezone.utc).isoformat(),
-            "finished_at": datetime.fromtimestamp(
-                (finished_ns or time.time_ns()) / 1e9, timezone.utc
-            ).isoformat(),
+            "started_at": instant(started_ns),
+            "finished_at": instant(finished_ns or time.time_ns()),
             "log_sha256": r.digest(output),
             **fields,
         },
@@ -164,6 +170,8 @@ def stamp(
 def arm(label: str, token: bool) -> dict:
     arm_id = r.projection_digest(label)
     call = None if label == "cheap" else r.projection_digest([label])
+    # Simulate one monotonic clock, leaving room for the longer timeout controls.
+    writer_start = {"cheap": 0, "baseline": 2, "probe": 10, "delivered": 50}[label] * 10**9
     return {
         "arm": "emitting" if label == "probe" else "suppressed",
         "arm_id": arm_id,
@@ -199,8 +207,9 @@ def arm(label: str, token: bool) -> dict:
                 "synthetic_updates": int(label == "probe"),
                 "writer_success": True,
                 "cancelled": False,
-                "writer_started_ns": 1,
-                "writer_settled_ns": 1_300_000_001 if label == "delivered" else 1_100_000_001,
+                "writer_started_ns": writer_start,
+                "writer_settled_ns": writer_start
+                + (1_300_000_000 if label == "delivered" else 1_100_000_000),
                 "stage_sha256": "a" * 64,
                 "stage_published": True,
                 "published_generation_sha256": "a" * 64,
@@ -254,6 +263,7 @@ def native(base: Path, candidate: dict, adopt: bool) -> tuple[dict, dict]:
         {"binding": r.binding(manifest), "schema": "mcp_protocol_wire.v1", **SYNTHETIC},
     )
     r.publish(root / "run.json", manifest)
+    created(root / "run.json", -1)
     r.publish(root / "storage.started", {})
     created(root / "storage.started", 0)
     storage = {
@@ -267,6 +277,7 @@ def native(base: Path, candidate: dict, adopt: bool) -> tuple[dict, dict]:
     r.publish(root / "july-storage.json", storage)
     created(root / "july-storage.json", 1)
     r.publish(root / r.CLIENT_MODE, r.client_mode_claim(root, manifest, "native"))
+    created(root / r.CLIENT_MODE, 2)
     executable = Path(sys.executable).resolve()
     observer = base / "observer"
     observer.write_text("#!/bin/sh\nexit 1\n")
@@ -287,6 +298,7 @@ def native(base: Path, candidate: dict, adopt: bool) -> tuple[dict, dict]:
         "observer_sha256": r.digest(observer),
     }
     r.publish(root / "native-authorization.json", auth)
+    created(root / "native-authorization.json", 1)
     binding = {
         "binding": r.binding(manifest),
         "authorization_sha256": r.digest(root / "native-authorization.json"),
@@ -333,7 +345,8 @@ def native(base: Path, candidate: dict, adopt: bool) -> tuple[dict, dict]:
             "captured_ns": origin + 34 * second,
         },
     )
-    for group in r.MEASURE_CONTROL_GROUPS:
+    created(root / "pytest-measure-storage.json", 34)
+    for offset, group in enumerate(r.MEASURE_CONTROL_GROUPS, start=35):
         r.publish(
             root / f"pytest-{group}.json",
             {
@@ -347,7 +360,8 @@ def native(base: Path, candidate: dict, adopt: bool) -> tuple[dict, dict]:
                 ),
             },
         )
-    stamp(base, "MEASURE", start, finished_ns=origin + 35 * second)
+        created(root / f"pytest-{group}.json", offset)
+    stamp(base, "MEASURE", start, finished_ns=origin + 37 * second)
     return manifest, client
 
 

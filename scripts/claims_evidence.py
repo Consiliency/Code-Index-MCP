@@ -274,20 +274,32 @@ def qualified_wire(manifest: dict, root: Path) -> None:
     r.verify_wire(evidence, wire)
     r.verify_pytest(evidence, wire)
     start, end = runner(base, "WIRE")
-    capture = r.load(evidence / "wire.json")
-    r.require(
-        start
-        <= (evidence / "driver.started").stat().st_mtime_ns
-        <= capture["started_ns"]
-        < capture["started_ns"] + capture["elapsed_ns"]
-        <= end
-        and capture["elapsed_ns"] <= 300 * 10**9,
-        "claims_wire_chronology",
-    )
+    _wire_chronology(evidence, start, end)
     if (root / "storage.started").exists():
         r.require(
             end <= r.private(root / "storage.started").stat().st_mtime_ns, "claims_wire_chronology"
         )
+
+
+def _wire_chronology(evidence: Path, start: int, end: int) -> None:
+    """Follow the WIRE driver order, including both sides of the packaged replay."""
+    capture = r.load(evidence / "wire.json")
+    # Runner timestamps have microsecond precision. Keep file-to-file comparisons
+    # at their original precision and compare the last write at runner precision.
+    controls = (evidence / "pytest-controls.json").stat().st_mtime_ns
+    r.require(
+        start
+        <= (evidence / "driver.started").stat().st_mtime_ns
+        <= (evidence / "pytest-development.json").stat().st_mtime_ns
+        <= (evidence / "pytest-documentation.json").stat().st_mtime_ns
+        <= capture["started_ns"]
+        < capture["started_ns"] + capture["elapsed_ns"]
+        <= (evidence / "wire.json").stat().st_mtime_ns
+        <= controls
+        and controls // 1000 <= end // 1000
+        and capture["elapsed_ns"] <= 300 * 10**9,
+        "claims_wire_chronology",
+    )
 
 
 def tools_custody(base: Path, historical: Path, before: Path, admission: dict) -> dict:
@@ -472,12 +484,14 @@ def pmcp_checkpoint(base: Path, candidate: dict) -> dict:
     argv = r.load(base / "verification/verification.json")["suite"]["argv"]
     arguments = ("--pmcp-after-tasks",) if argv[-1:] == ["--pmcp-after-tasks"] else ()
     start, end = runner(base, "TASKS", arguments=arguments)
+    checkpoint = root / "pmcp-after-tasks.json"
+    elapsed = r.load(checkpoint)["elapsed_ns"]
+    marker = (root / "driver.started").stat().st_mtime_ns
+    report = (root / "pmcp-after-tasks-pytest.json").stat().st_mtime_ns
     r.require(
-        start
-        <= (root / "driver.started").stat().st_mtime_ns
-        <= (root / "pmcp-after-tasks.json").stat().st_mtime_ns
-        <= (root / "pmcp-after-tasks-pytest.json").stat().st_mtime_ns
-        <= end,
+        type(elapsed) is int
+        and start <= marker < marker + elapsed <= checkpoint.stat().st_mtime_ns <= report
+        and report // 1000 <= end // 1000,
         "claims_pmcp_chronology",
     )
     return {
@@ -564,12 +578,28 @@ def measure_original(base: Path, candidate: dict, approval: str) -> tuple[dict, 
         "measure_replay_projection",
     )
     start, end = runner(base, "MEASURE")
+    started_ns = r.load(root / "native-started.json")["started_ns"]
+    mode = (root / r.CLIENT_MODE).stat().st_mtime_ns
+    docs = (root / "pytest-measure-docs.json").stat().st_mtime_ns
     r.require(
-        client["collected_ns"]
+        (root / "native-authorization.json").stat().st_mtime_ns <= mode
+        and (root / "storage.started").stat().st_mtime_ns
+        <= original["captured_ns"]
+        <= (root / "july-storage.json").stat().st_mtime_ns
+        <= mode
+        <= started_ns
+        <= (root / "native-started.json").stat().st_mtime_ns
+        <= client["collected_ns"]
+        <= (root / "client-progress.json").stat().st_mtime_ns
+        <= (base / "note.md").stat().st_mtime_ns
         <= start
         <= r.load(root / "driver.started")["started_ns"]
+        <= (root / "driver.started").stat().st_mtime_ns
         <= replay["captured_ns"]
-        <= end,
+        <= (root / "pytest-measure-storage.json").stat().st_mtime_ns
+        <= (root / "pytest-measure-controls.json").stat().st_mtime_ns
+        <= docs
+        and docs // 1000 <= end // 1000,
         "claims_measure_chronology",
     )
     scope = r.claims_measured_scope(client, manifest)
@@ -606,7 +636,6 @@ def measure_original(base: Path, candidate: dict, approval: str) -> tuple[dict, 
                 "claims_token_path",
             )
     elapsed = sum(run["native"]["elapsed_ms"] for run in client["runs"].values())
-    started_ns = r.load(root / "native-started.json")["started_ns"]
     r.require(
         started_ns + elapsed * 1_000_000
         <= client["collected_ns"] + 1_000_000 * len(client["runs"]),

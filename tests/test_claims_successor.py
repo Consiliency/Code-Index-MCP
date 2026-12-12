@@ -661,6 +661,67 @@ def test_successor_custody_is_independent(tmp_path: Path, monkeypatch: pytest.Mo
         )
 
 
+def test_measure_reports_must_follow_original_capture_and_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest = fx.prepare(tmp_path, True)
+    root = tmp_path / "measure/evidence"
+    replay = root / "pytest-measure-storage.json"
+    controls = root / "pytest-measure-controls.json"
+    docs = root / "pytest-measure-docs.json"
+    for path, when in (
+        (root / "july-storage.json", 1),
+        (root / r.CLIENT_MODE, 1),
+        (root / "native-started.json", 1),
+        (root / "client-progress.json", 1),
+        (tmp_path / "measure/note.md", 1),
+        (replay, 1),
+        (controls, 1),
+        (docs, 1),
+        (controls, replay.stat().st_mtime_ns - 1),
+        (docs, controls.stat().st_mtime_ns - 1),
+        (docs, time.time_ns()),
+    ):
+        stat = path.stat()
+        os.utime(path, ns=(when, when))
+        with pytest.raises(r.ReceiptError, match="claims_measure_chronology"):
+            read(tmp_path, manifest, monkeypatch)
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    _, gaps = read(tmp_path, manifest, monkeypatch)
+    assert not gaps
+
+
+def test_qualified_wire_control_order_and_precision(tmp_path: Path) -> None:
+    start = 1_000_000_000
+    end = start + 10_000_000
+    capture = {"started_ns": start + 4_000_000, "elapsed_ns": 1_000_000}
+    times = {
+        "driver.started": start,
+        "pytest-development.json": start + 1_000_000,
+        "pytest-documentation.json": start + 2_000_000,
+        "wire.json": start + 5_000_000,
+        # File writes can be finer than the microsecond runner stamp.
+        "pytest-controls.json": end + 999,
+    }
+    for name, when in times.items():
+        path = tmp_path / name
+        r.publish(path, capture if name == "wire.json" else {})
+        os.utime(path, ns=(when, when))
+    evidence._wire_chronology(tmp_path, start, end)
+    for name, when in (
+        ("pytest-development.json", 1),
+        ("pytest-documentation.json", times["pytest-development.json"] - 1),
+        ("pytest-documentation.json", capture["started_ns"] + 1),
+        ("wire.json", times["wire.json"] - 1),
+        ("pytest-controls.json", times["wire.json"] - 1),
+        ("pytest-controls.json", end + 1000),
+    ):
+        os.utime(tmp_path / name, ns=(when, when))
+        with pytest.raises(r.ReceiptError, match="claims_wire_chronology"):
+            evidence._wire_chronology(tmp_path, start, end)
+        os.utime(tmp_path / name, ns=(times[name], times[name]))
+
+
 def test_changed_consumer_requires_real_checkpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -681,6 +742,28 @@ def test_changed_consumer_requires_real_checkpoint(
 
     monkeypatch.setattr(evidence.subprocess, "run", reject)
     with pytest.raises(r.ReceiptError, match="claims_pmcp_checkpoint"):
+        evidence.pmcp_checkpoint(base, candidate)
+
+    # Isolate elapsed time after the subprocess and runner have accepted the inputs.
+    monkeypatch.setattr(
+        evidence.subprocess, "run", lambda args, **kwargs: subprocess.CompletedProcess(args, 0)
+    )
+    start = time.time_ns() - 10**9
+    end = start + 500_000_000
+    monkeypatch.setattr(evidence, "runner", lambda *args, **kwargs: (start, end))
+    fx.replace(base / "verification/verification.json", {"suite": {"argv": ["--pmcp-after-tasks"]}})
+    root = base / "evidence"
+    marker = start + 100_000_000
+    written = marker + 200_000_000
+    os.utime(root / "driver.started", ns=(marker, marker))
+    os.utime(root / "pmcp-after-tasks-pytest.json", ns=(end, end))
+    checkpoint = root / "pmcp-after-tasks.json"
+    fx.replace(checkpoint, {"elapsed_ns": written - marker})
+    os.utime(checkpoint, ns=(written, written))
+    assert evidence.pmcp_checkpoint(base, candidate)["completed_ns"] == end
+    fx.replace(checkpoint, {"elapsed_ns": written - marker + 1})
+    os.utime(checkpoint, ns=(written, written))
+    with pytest.raises(r.ReceiptError, match="claims_pmcp_chronology"):
         evidence.pmcp_checkpoint(base, candidate)
 
 
