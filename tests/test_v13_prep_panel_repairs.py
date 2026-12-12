@@ -1385,3 +1385,43 @@ def test_discovery_refuses_excessive_record_count(monkeypatch, backend):
     monkeypatch.setattr("mcp_server.artifacts.artifact_download._download_bounded", response)
     with pytest.raises(ValueError, match="item limit"):
         IndexArtifactDownloader(repo="synthetic/example").list_artifacts()
+
+
+@pytest.mark.parametrize("trigger", ["advance", "force_push", "grammar_repair"])
+@pytest.mark.parametrize("handoff", ["auto_sync", "active", "replacement"])
+def test_queued_ref_poll_revalidates_automatic_owner(runtime, monkeypatch, trigger, handoff):
+    from mcp_server.watcher.ref_poller import RefPoller
+
+    repo, registry, repo_id, _store, manager = runtime
+    snapshot = registry.get(repo_id)
+    snapshot.last_indexed_commit = "before"
+    poller = RefPoller(registry, manager, manager.dispatcher, MagicMock())
+    monkeypatch.setattr(poller, "_current_branch", lambda path: snapshot.tracked_branch)
+    monkeypatch.setattr(
+        poller, "_read_ref", lambda *args: "before" if trigger == "grammar_repair" else "advanced"
+    )
+    monkeypatch.setattr(poller, "_coverage_recoverable", lambda info: True)
+    monkeypatch.setattr(poller, "_is_ancestor", lambda *args: trigger != "force_push")
+    original = manager.sync_repository_index
+    outcomes = []
+
+    def at_lock(repo_id, **kwargs):
+        if handoff == "replacement":
+            assert registry.unregister_repository(repo_id)
+            assert registry.register_repository(str(repo)) == repo_id
+        else:
+            with registry._transaction(write=True):
+                registry._registry[repo_id][handoff] = False
+        monkeypatch.setattr(
+            registry, "update_git_state", lambda *a: pytest.fail("observed new owner's checkout")
+        )
+        results = original(repo_id, **kwargs)
+        outcomes.append((kwargs.get("force_full", False), results.action))
+
+    monkeypatch.setattr(manager, "sync_repository_index", at_lock)
+    monkeypatch.setattr(
+        manager, "_start_force_full_exit_trace", lambda *a, **kw: pytest.fail("reset trace")
+    )
+    poller._poll_one(snapshot)
+    assert outcomes == [(trigger == "force_push", "refused")]
+    assert registry.get(repo_id).index_generation == snapshot.index_generation

@@ -3395,10 +3395,20 @@ class GitAwareIndexManager:
         index_path = Path(repo_info.index_location)
         return self.artifact_manager.create_commit_artifact(repo_id, commit, index_path)
 
-    def enqueue_full_rescan(self, repo_id: str) -> IndexSyncResult:
+    def enqueue_full_rescan(
+        self,
+        repo_id: str,
+        *,
+        expected_registration_id: Optional[str] = None,
+        require_auto_sync: bool = False,
+    ) -> IndexSyncResult:
         """Trigger a guarded full rescan without bypassing the tracked-branch check."""
         return self.sync_repository_index(
-            repo_id, force_full=True, reason="full rescan enqueued (force-push detected)"
+            repo_id,
+            force_full=True,
+            expected_registration_id=expected_registration_id,
+            require_auto_sync=require_auto_sync,
+            reason="full rescan enqueued (force-push detected)",
         )
 
     def _runtime_paths(self, repo_info: Any) -> Tuple[Path, Path]:
