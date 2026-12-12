@@ -16,6 +16,7 @@ else:
 
 FILES = evidence.RUNNER_FILES | {
     "run.json",
+    "native-authorization.json",
     "client-progress-delivered.json",
     "native.json",
     "backend.json",
@@ -213,13 +214,40 @@ def verify_delivery(
         and run["contract"] == contract
         and run["scope"] == measured["scope"]
         and run["measurement_sha256"] == measured["receipt_sha256"]
-        and run["authorization_sha256"] == client["authorization_sha256"]
         and run["native_identity"] == measured["native_identity"]
         and run["launcher_sha256"] == launcher != client["launcher_sha256"]
         and r.is_digest(binding["nonce"], 32)
         and binding["nonce"] not in (candidate["nonce"], measured["binding"]["nonce"])
         and binding == {**r.binding(candidate), "phase": "PROGRESS", "nonce": binding["nonce"]},
         "claims_progress_identity",
+    )
+    # This grant is a separately reviewed input in the PROGRESS file set.
+    # The measurement adapter's approval cannot authorize a product call.
+    grant_path = base / "native-authorization.json"
+    grant = r.load(grant_path)
+    issued = grant.get("issued_ns")
+    r.require(
+        r.digest(grant_path) == run["authorization_sha256"] != client["authorization_sha256"]
+        and r.is_digest(grant.get("approval"))
+        and grant["approval"] != measured["approval"]
+        and type(issued) is int
+        and issued >= measured["completed_ns"]
+        and grant
+        == {
+            "schema": "mcp_progress_native_authorization.v1",
+            "approval": grant["approval"],
+            "issued_ns": issued,
+            "binding": binding,
+            "native_identity": measured["native_identity"],
+            "measurement_sha256": measured["receipt_sha256"],
+            "launcher_sha256": launcher,
+            "workload_sha256": workload_sha256(),
+            "model_authority": "approved_subscription_fixture_only",
+            "client_usd": 0,
+            "indexer_usd": 0,
+        }
+        and all(type(grant[k]) is int for k in ("client_usd", "indexer_usd")),
+        "claims_progress_authority",
     )
     receipt = r.load(base / "client-progress-delivered.json")
     r.keys(
@@ -249,8 +277,7 @@ def verify_delivery(
     )
     start, end = evidence.runner(base, "PROGRESS")
     r.require(
-        type(receipt["collected_ns"]) is int
-        and measured["completed_ns"] <= receipt["collected_ns"] <= start < end,
+        type(receipt["collected_ns"]) is int and issued < receipt["collected_ns"] <= start < end,
         "claims_delivery_chronology",
     )
     report = r.load(base / "races.json")
@@ -323,6 +350,10 @@ def verify_delivery(
     )
     updates = backend["updates"]
     r.require(
+        issued + native["elapsed_ms"] * 1_000_000 <= receipt["collected_ns"],
+        "claims_delivery_chronology",
+    )
+    r.require(
         type(updates) is list and 0 < len(updates) <= work["staged_files"],
         "claims_delivery_updates",
     )
@@ -340,6 +371,14 @@ def verify_delivery(
         )
         last_ms, last_value = ms, value
     benefit = measured["scope"]["reason"]
+    if benefit == "native_deadline_mitigation":
+        # A late notification cannot retroactively reset an expired deadline.
+        timeout = native["effective_timeout_ms"]
+        previous = 0
+        for update in updates:
+            r.require(update["ms"] - previous < timeout, "claims_progress_deadline")
+            previous = update["ms"]
+        r.require(native["elapsed_ms"] - previous < timeout, "claims_progress_deadline")
     r.require(
         (benefit == "native_visible_advance" and native["visible"] == "advance")
         or (

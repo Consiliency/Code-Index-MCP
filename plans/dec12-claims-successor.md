@@ -49,3 +49,17 @@ The review of the hosted TOOLS exporter at `origin/t3/tools-172-mixed-sample-qua
 No native authorization, measurement, delivered PROGRESS implementation or producer, applicable new gateway run, reviewed publication, integrated installed candidate or runner stamp was supplied. The current runtime paths match #175 at this base. Recheck applicability on any later candidate. No real client, model, service, wheel build or full suite was run. Final acceptance stays open.
 
 Focused result on Python 3.14.10 with pytest 9.0.3 was **101 passed** across `tests/test_claims_successor.py`, `tests/test_mcp_protocol_receipts.py`, the TASKS protocol, evaluation surface and evidence docs modules and the edited-claim cases from `tests/docs/test_mcp_measure_note.py`. Actual serial collection matched all six expected TASKS inventories. The collection check ran no test bodies. The ordinary coverage floor and signed gates are unchanged.
+
+## Integration controls
+
+The runtime edits after the base now trigger a fresh PMCP checkpoint. A reviewed
+PROGRESS file set includes its own `native-authorization.json` bound to the
+installed launcher, run nonce, measured receipt, workload and client/observer
+identities. The measurement grant cannot authorize this call. The verifier checks
+elapsed time, distinct arm and call identities, timely updates across the entire
+deadline window and the delivered native observation. It checks original
+manifests and retained wheel contents against source, storage observation IDs
+across the group, the five-minute replay and thirty-minute integration budgets,
+and report and cleanup times inside the stamped run. The tests simulate time
+and authority only in isolated fixture directories. Nothing in these controls
+records operational permission.

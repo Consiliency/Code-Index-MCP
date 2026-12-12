@@ -474,12 +474,14 @@ def audit_outputs(
             require(not any(marker in content for marker in markers), "diagnostic_output")
 
 
-def verify_environments(
-    source: Path, verifier: Path, install: Path, record: dict[str, Any]
-) -> None:
+def verify_wheel_and_lock(source: Path, record: dict[str, Any]) -> None:
+    """Verify original wheel members and locked dependency versions without installing."""
     from packaging.requirements import Requirement
     from packaging.utils import canonicalize_name
-    from release_smoke import validate_wheel_source
+    if __package__:
+        from .release_smoke import validate_wheel_source
+    else:
+        from release_smoke import validate_wheel_source
 
     validate_wheel_source(Path(record["wheel"]), source)
 
@@ -506,6 +508,12 @@ def verify_environments(
         if name != "index-it-mcp"
     }
     require(installed == constraints, "install_locked_inventory")
+
+
+def verify_environments(
+    source: Path, verifier: Path, install: Path, record: dict[str, Any]
+) -> None:
+    verify_wheel_and_lock(source, record)
     checked = subprocess.run(
         ["uv", "sync", "--check", "--locked", "--extra", "dev", "--python", sys.executable],
         cwd=verifier,
@@ -547,10 +555,8 @@ def verify_measure_resources(
     require(cpu_limits and 0 < min(cpu_limits) <= 2, "measure_cpu_limit")
 
 
-def preflight(manifest_path: Path, root: Path, phase: str = PHASE) -> dict[str, Any]:
-    private(root, directory=True)
-    require(manifest_path.parent == root, "manifest_location")
-    manifest = load(manifest_path)
+def validate_run_manifest(manifest: dict, phase: str) -> None:
+    """Apply the same static intake checks to retained and live manifests."""
     new_tasks = phase == "TASKS" and manifest.get("schema") == "mcp_protocol_run.v2"
     new_measure = phase == "MEASURE" and manifest.get("schema") == "mcp_protocol_run.v2"
     keys(
@@ -578,6 +584,7 @@ def preflight(manifest_path: Path, root: Path, phase: str = PHASE) -> dict[str, 
              "CLAIMS": {"candidate_tree"}}.get(phase, set())
         | ({"inventory_revision"} if new_tasks else set())
         | ({"qualified_wire"} if new_measure else set()),
+        "manifest_fields",
     )
     require(
         (new_tasks or new_measure or manifest["schema"] == "mcp_protocol_run.v1")
@@ -594,9 +601,23 @@ def preflight(manifest_path: Path, root: Path, phase: str = PHASE) -> dict[str, 
     for key in ("lock_sha256", "fixture_sha256", "config_sha256", "wheel_sha256"):
         require(is_digest(manifest[key]), "manifest_digest")
     require(is_digest(manifest["source_revision"], 40), "source_revision")
-    verifier = Path(__file__).resolve().parents[1]
+    require(is_digest(manifest["verifier_revision"], 40), "verifier_revision")
+    require(type(manifest["verifier_python"]) is str and
+            Path(manifest["verifier_python"]).is_absolute(), "verifier_python")
+    require(type(manifest["source_checkout"]) is str, "source_path")
     source = Path(manifest["source_checkout"])
     require(source.is_absolute() and source.resolve() == source, "source_path")
+
+
+def preflight(manifest_path: Path, root: Path, phase: str = PHASE) -> dict[str, Any]:
+    private(root, directory=True)
+    require(manifest_path.parent == root, "manifest_location")
+    manifest = load(manifest_path)
+    validate_run_manifest(manifest, phase)
+    new_tasks = phase == "TASKS" and manifest["schema"] == "mcp_protocol_run.v2"
+    new_measure = phase == "MEASURE" and manifest["schema"] == "mcp_protocol_run.v2"
+    verifier = Path(__file__).resolve().parents[1]
+    source = Path(manifest["source_checkout"])
     verify_external_root(root, source, verifier)
     verify_checkout(verifier, manifest["verifier_revision"], phase)
     if new_tasks:
@@ -1157,6 +1178,7 @@ def verify_native_client(root: Path, manifest: dict, value: dict, storage: dict)
     )
     fixture = collector.fixture_identity(manifest)[0] if runs else None
     arm_ids = set()
+    call_ids = set()
     for label, run in runs.items():
         keys(
             run,
@@ -1188,6 +1210,9 @@ def verify_native_client(root: Path, manifest: dict, value: dict, storage: dict)
         require(collector.consistent_completion(run), "measure_native_completion")
         require(run["arm_id"] not in arm_ids, "native_arm_reused")
         arm_ids.add(run["arm_id"])
+        if run["work"] is not None:
+            require(native["call_sha256"] not in call_ids, "native_call_reused")
+            call_ids.add(native["call_sha256"])
 
     expected = ("open", "native_run_interrupted")
     if "feasibility" in runs:
@@ -5368,6 +5393,16 @@ def preflight_collections(
             audit_fixture_tree(scratch, allow_discard_sink=True)
 
 
+def verify_task_observation_ids(observations: dict) -> None:
+    """A storage observation can witness only one fixture and role."""
+    ids = [
+        observation_id
+        for observation in observations.values()
+        for observation_id in observation.get("observation_ids", {}).values()
+    ]
+    require(len(ids) == len(set(ids)), "tasks_observation_ids")
+
+
 def verify_tasks_collection(root: Path, manifest_path: Path, manifest: dict, name: str) -> dict:
     suite = load(root / f"{name}-pytest.json")
     keys(suite, {
@@ -5408,12 +5443,7 @@ def verify_tasks_collection(root: Path, manifest_path: Path, manifest: dict, nam
         filename: digest(private(root / filename)) for filename in witnesses
     }, "tasks_pytest_witnesses")
     keys(suite["observations"], set(TASKS_OBSERVATIONS.get(name, {})), "tasks_observation_coverage")
-    ids = [
-        observation_id
-        for observation in suite["observations"].values()
-        for observation_id in observation.get("observation_ids", {}).values()
-    ]
-    require(len(ids) == len(set(ids)), "tasks_observation_ids")
+    verify_task_observation_ids(suite["observations"])
     for node, observation in suite["observations"].items():
         require(node in required, "tasks_observation_collection")
         verify_tasks_observation(node, observation)
@@ -7881,11 +7911,13 @@ def reconcile_claims(manifest_path: Path, root: Path, mode: str, *, preflight_on
         }
         report = load(path)
         if group not in CLAIMS_SELECTORS:
-            _, cases, verify_observation = claims_observation_contract(group, manifest)
+            kind, cases, verify_observation = claims_observation_contract(group, manifest)
             observations = report.get("observations")
             keys(observations, set(cases), "claims_observation_coverage")
             for node, observation in observations.items():
                 verify_observation(node, observation)
+            if kind == "tasks_observation":
+                verify_task_observation_ids(observations)
             expected["observations"] = observations
         if group == "claims-tools":
             expected["witness_sha256"] = claims_matrix_witnesses(root)

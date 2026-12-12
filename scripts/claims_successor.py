@@ -374,6 +374,7 @@ def reduce_final(projection: dict, manifest: dict, root: Path, inputs: dict) -> 
     marker = (root / "driver.started").stat().st_mtime_ns
     r.require(
         all(inputs[kind]["completed_ns"] <= marker for kind in required - {"tools"})
+        and 0 < wire["elapsed_ns"] <= 300 * 10**9
         and marker <= started < started + wire["elapsed_ns"] <= time.time_ns()
         and len(
             {
@@ -415,14 +416,21 @@ def verify_integrated_runner(root: Path, projection: dict) -> None:
     )
     start, end = evidence.runner(root.parent, "CLAIMS")
     log = log_path.read_bytes().splitlines()
+    marker = (root / "driver.started").stat().st_mtime_ns
+    published_ns = (root / "compatibility.json").stat().st_mtime_ns
     r.require(
-        start
-        <= (root / "driver.started").stat().st_mtime_ns
-        <= (root / "compatibility.json").stat().st_mtime_ns
-        <= end
+        start <= marker <= published_ns <= end
         and log.count(f"CLAIMS compatibility sha256 {published}".encode()) == 1,
         "claims_integrated_runner",
     )
+    for group in projection["reports"]:
+        r.require(
+            marker
+            <= r.private(root / f"pytest-{group}.json").stat().st_mtime_ns
+            <= r.private(root / f"completion-{group}.json").stat().st_mtime_ns
+            <= published_ns,
+            "claims_group_chronology",
+        )
 
 
 def effective_suite_digest(projection: dict) -> str:

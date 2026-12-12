@@ -107,6 +107,16 @@ def test_both_entry_points(tmp_path: Path, decision: str) -> None:
     fx.replace(stamp, {**recorded, "effective_suite_sha256": "0" * 64})
     assert "claims_integrated_stamp" in command(tmp_path).stderr
     fx.replace(stamp, recorded)
+    with pytest.MonkeyPatch.context() as context:
+        fx.install_doubles(tmp_path, context)
+        root = tmp_path / "integrated"
+        for body in ("pytest-claims-wire.json", "completion-claims-wire.json"):
+            stale = root / body
+            stat = stale.stat()
+            os.utime(stale, ns=(1, 1))
+            with pytest.raises(r.ReceiptError, match="claims_group_chronology"):
+                successor.verify_integrated_runner(root, projected)
+            os.utime(stale, ns=(stat.st_atime_ns, stat.st_mtime_ns))
     assert command(tmp_path, fixture=False).returncode != 0
     assert command(tmp_path, driver=True).returncode != 0
     assert manifest["nonce"] == projected["nonce"]
@@ -539,3 +549,95 @@ def test_attempted_fixture_qualification_fails_closed(
     fx.replace(body / "wire.json", {"accepted": True})
     with pytest.raises(r.ReceiptError, match="claims_body_digest"):
         evidence.qualified_wire(manifest, fx.folder(tmp_path / "measure"))
+
+
+@pytest.mark.parametrize(
+    ("field", "bad", "reason"),
+    [
+        ("verifier_python", None, "verifier_python"),
+        ("source_checkout", "relative", "source_path"),
+        ("unrecognized", "payload", "manifest_fields"),
+    ],
+)
+def test_original_manifest_contract_survives_reseal(tmp_path, monkeypatch, field, bad, reason):
+    manifest = fx.prepare(tmp_path, True)
+    name = "evidence/run.json"
+    body = r.load(tmp_path / "measure" / name)
+    reseal(tmp_path, "measure", name, {**body, field: bad})
+    with pytest.raises(r.ReceiptError, match=reason):
+        read(tmp_path, manifest, monkeypatch)
+
+
+def test_baseline_and_probe_must_be_distinct_calls(tmp_path, monkeypatch):
+    original = fx.arm
+
+    def reused_call(label, token):
+        observation = original(label, token)
+        if label == "probe":
+            for side in ("work", "native"):
+                observation[side]["call_sha256"] = original("baseline", True)["work"]["call_sha256"]
+        return observation
+
+    monkeypatch.setattr(fx, "arm", reused_call)
+    with pytest.raises(r.ReceiptError, match="native_call_reused"):
+        manifest = fx.prepare(tmp_path, True)
+        read(tmp_path, manifest, monkeypatch)
+
+
+def test_delivery_needs_elapsed_time_after_measurement(tmp_path, monkeypatch):
+    manifest = fx.prepare(tmp_path, True)
+    name = "client-progress-delivered.json"
+    receipt = r.load(tmp_path / "progress" / name)
+    _, receipt["collected_ns"] = evidence.runner(tmp_path / "measure", "MEASURE")
+    reseal(tmp_path, "progress", name, receipt)
+    with pytest.raises(r.ReceiptError, match="claims_delivery_chronology"):
+        read(tmp_path, manifest, monkeypatch)
+
+
+@pytest.mark.parametrize("update_ms", [200, 2000, 5000, 5900])
+def test_deadline_resets_must_cover_the_entire_call(tmp_path, monkeypatch, update_ms):
+    original = fx.arm
+
+    def timed(label, token):
+        obs = original(label, token)
+        if label == "baseline":
+            obs["native"].update(outcome="timeout", elapsed_ms=5000)
+        elif label in {"probe", "delivered"}:
+            obs["native"].update(elapsed_ms=6000, reset="observed", visible="none")
+        return obs
+
+    monkeypatch.setattr(fx, "arm", timed)
+    manifest = fx.prepare(tmp_path, True)
+    backend = r.load(tmp_path / "progress/backend.json")
+    backend["updates"][0]["ms"] = update_ms
+    reseal(tmp_path, "progress", "backend.json", backend)
+    if update_ms == 2000:
+        inputs, gaps = read(tmp_path, manifest, monkeypatch)
+        assert not gaps and inputs["progress"]["benefit"] == "native_deadline_mitigation"
+    else:
+        with pytest.raises(r.ReceiptError, match="claims_progress_deadline"):
+            read(tmp_path, manifest, monkeypatch)
+
+
+def test_product_delivery_cannot_reuse_measurement_authority(tmp_path, monkeypatch):
+    manifest = fx.prepare(tmp_path, True)
+    run = r.load(tmp_path / "progress/run.json")
+    auth = r.load(tmp_path / "measure/evidence/native-authorization.json")
+    reseal(tmp_path, "progress", "native-authorization.json", auth)
+    run["authorization_sha256"] = r.digest(tmp_path / "progress/native-authorization.json")
+    reseal(tmp_path, "progress", "run.json", run)
+    with pytest.raises(r.ReceiptError, match="claims_progress_authority"):
+        read(tmp_path, manifest, monkeypatch)
+
+
+def test_tasks_storage_ids_distinguish_roles_across_cases():
+    observation = {"observation_ids": {"writer": "a" * 64, "retrieval": "b" * 64}}
+    with pytest.raises(r.ReceiptError, match="tasks_observation_ids"):
+        r.verify_task_observation_ids({"sqlite-locked": observation, "writer-busy": observation})
+
+
+@pytest.mark.parametrize("phase", ["TASKS", "CLAIMS"])
+def test_reject_over_budget_runner(tmp_path, phase):
+    fx.stamp(tmp_path, phase, time.time_ns() - 3600 * 10**9)
+    with pytest.raises(r.ReceiptError, match="claims_runner_budget"):
+        evidence.runner(tmp_path, phase)

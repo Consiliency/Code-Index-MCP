@@ -9,6 +9,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 from pytest import MonkeyPatch
 
@@ -47,7 +48,9 @@ def replace(path: Path, value: dict) -> None:
     r.publish(path, value)
 
 
-def stamp(base: Path, phase: str, started_ns: int, log: str = "synthetic") -> None:
+def stamp(
+    base: Path, phase: str, started_ns: int, log: str = "synthetic", *, finished_ns=None
+) -> None:
     directory = folder(base / "verification")
     output = directory / "verification.log"
     output.write_text(log + "\n")
@@ -60,7 +63,9 @@ def stamp(base: Path, phase: str, started_ns: int, log: str = "synthetic") -> No
                 "exit_code": 0,
             },
             "started_at": datetime.fromtimestamp(started_ns / 1e9, timezone.utc).isoformat(),
-            "finished_at": datetime.now(timezone.utc).isoformat(),
+            "finished_at": datetime.fromtimestamp(
+                (finished_ns or time.time_ns()) / 1e9, timezone.utc
+            ).isoformat(),
             "log_sha256": r.digest(output),
         },
     )
@@ -124,8 +129,17 @@ def native(base: Path, candidate: dict, adopt: bool) -> tuple[dict, dict]:
     def original_digest(path: str) -> str:
         return hashlib.sha256(r.claims_git("show", f"{MEASURED}:{path}")).hexdigest()
 
+    # Give each simulated operation an explicit time window, without sleeping.
+    second = 10**9
+    origin = time.time_ns() - 60 * second
+
+    def created(path, offset):
+        when = origin + offset * second
+        os.utime(path, ns=(when, when))
+
     manifest = {
-        **candidate,
+        **{k: v for k, v in candidate.items() if k not in {"candidate_tree", "fixture_only"}},
+        "source_checkout": str(CHECKOUT),
         "schema": "mcp_protocol_run.v1",
         "phase": "MEASURE",
         "nonce": "2" * 32,
@@ -145,18 +159,23 @@ def native(base: Path, candidate: dict, adopt: bool) -> tuple[dict, dict]:
             "authority": {"client_usd": 0, "indexer_usd": 0, "native_invocation": False},
         },
     }
-    r.publish(base / "synthetic-wire.json", {"binding": r.binding(manifest), **SYNTHETIC})
+    r.publish(
+        base / "synthetic-wire.json",
+        {"binding": r.binding(manifest), "schema": "mcp_protocol_wire.v1", **SYNTHETIC},
+    )
     r.publish(root / "run.json", manifest)
     r.publish(root / "storage.started", {})
+    created(root / "storage.started", 0)
     storage = {
         "schema": "mcp_protocol_july_storage.v2",
         "invocation": "original",
         "exit_status": 0,
         "cases": STORAGE_CASES,
         "binding": r.binding(manifest),
-        "captured_ns": time.time_ns(),
+        "captured_ns": origin + second,
     }
     r.publish(root / "july-storage.json", storage)
+    created(root / "july-storage.json", 1)
     r.publish(root / r.CLIENT_MODE, r.client_mode_claim(root, manifest, "native"))
     executable = Path(sys.executable).resolve()
     observer = base / "observer"
@@ -183,7 +202,8 @@ def native(base: Path, candidate: dict, adopt: bool) -> tuple[dict, dict]:
         "authorization_sha256": r.digest(root / "native-authorization.json"),
         "storage_sha256": r.digest(root / "july-storage.json"),
     }
-    r.publish(root / "native-started.json", {**binding, "started_ns": time.time_ns()})
+    r.publish(root / "native-started.json", {**binding, "started_ns": origin + 2 * second})
+    created(root / "native-started.json", 2)
     runs = {"feasibility": arm("cheap", adopt), "baseline": arm("baseline", adopt)}
     if adopt:
         runs["probe"] = arm("probe", True)
@@ -197,25 +217,30 @@ def native(base: Path, candidate: dict, adopt: bool) -> tuple[dict, dict]:
         "evidence_kind": "named_client_instrumented_backend",
         "runs": runs,
         "launcher_sha256": auth["launcher_sha256"],
-        "collected_ns": time.time_ns(),
+        "collected_ns": origin + 30 * second,
         "disposition": "adopt" if adopt else "decline",
-        "reason": "native_visible_advance" if adopt else "short_tokenless_completion",
+        "reason": collector.decision(runs["baseline"], runs.get("probe"))[1],
     }
     r.publish(root / "client-progress.json", client)
+    created(root / "client-progress.json", 30)
     note = base / "note.md"
     with MonkeyPatch.context() as patch:
         patch.setattr(r, "MEASURE_CASES", {PACKAGED: r.MEASURE_CASES[PACKAGED]})
         patch.setattr(collector, "fixture_identity", lambda _: (FIXTURE, "a" * 64))
         note.write_text(notes.render(root, manifest) + "\n")
     note.chmod(0o600)
-    start = time.time_ns()
-    r.start_measure(root, manifest, note)
+    created(note, 31)
+    start = origin + 32 * second
+    with MonkeyPatch.context() as patch:
+        patch.setattr(r, "time", SimpleNamespace(time_ns=lambda: start + second))
+        r.start_measure(root, manifest, note)
+    created(root / "driver.started", 33)
     r.publish(
         root / "pytest-measure-storage.json",
         {
             **storage,
             "invocation": "replay",
-            "captured_ns": time.time_ns(),
+            "captured_ns": origin + 34 * second,
         },
     )
     for group in r.MEASURE_CONTROL_GROUPS:
@@ -232,7 +257,7 @@ def native(base: Path, candidate: dict, adopt: bool) -> tuple[dict, dict]:
                 ),
             },
         )
-    stamp(base, "MEASURE", start)
+    stamp(base, "MEASURE", start, finished_ns=origin + 35 * second)
     return manifest, client
 
 
@@ -285,7 +310,6 @@ def delivery(base: Path, candidate: dict, measured: dict, client: dict) -> dict:
         "contract": contract,
         "scope": r.claims_measured_scope(client, measured),
         "measurement_sha256": r.digest(base.parent / "measure/evidence/client-progress.json"),
-        "authorization_sha256": client["authorization_sha256"],
         "launcher_sha256": LAUNCHER,
         "native_identity": {
             "client_sha256": auth["client_sha256"],
@@ -293,6 +317,21 @@ def delivery(base: Path, candidate: dict, measured: dict, client: dict) -> dict:
             "argv_sha256": r.projection_digest(auth["client_argv"]),
         },
     }
+    grant = {
+        "schema": "mcp_progress_native_authorization.v1",
+        "approval": "2" * 64,
+        "issued_ns": time.time_ns() - 10 * 10**9,
+        "binding": binding,
+        "native_identity": run["native_identity"],
+        "launcher_sha256": LAUNCHER,
+        "measurement_sha256": run["measurement_sha256"],
+        "workload_sha256": progress.workload_sha256(),
+        "model_authority": "approved_subscription_fixture_only",
+        "client_usd": 0,
+        "indexer_usd": 0,
+    }
+    r.publish(base / "native-authorization.json", grant)
+    run["authorization_sha256"] = r.digest(base / "native-authorization.json")
     r.publish(base / "run.json", run)
     delivered = arm("delivered", True)
     r.publish(base / "native.json", delivered["native"])
@@ -484,6 +523,7 @@ def install_doubles(base: Path, patch: MonkeyPatch) -> None:
 
     patch.setattr(r, "claims_git", git)
     patch.setattr(evidence, "git_json", record)
+    patch.setattr(r, "verify_source", lambda *_: None)
     patch.setattr(r, "verify_checkout", lambda *_: None)
     patch.setattr(r, "verify_pytest_plugins", lambda *_: None)
     patch.setattr(r, "preflight_collections", lambda *_: None)

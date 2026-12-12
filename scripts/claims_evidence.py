@@ -82,6 +82,8 @@ def runner(base: Path, phase: str, *, arguments: tuple[str, ...] = ()) -> tuple[
     record = r.load(base / "verification/verification.json")
     start, end = (timestamp_ns(record[key]) for key in ("started_at", "finished_at"))
     r.require(0 < start < end <= time.time_ns(), "claims_runner_chronology")
+    if phase in {"CLAIMS", "TASKS"}:
+        r.require(end - start <= 1800 * 10**9, "claims_runner_budget")
     return start, end
 
 
@@ -105,6 +107,15 @@ def retained_install(manifest: dict) -> dict:
         and record["dependencies"] == r.verify_install_files(install, record),
         "claims_retained_install",
     )
+    source = Path(manifest["source_checkout"])
+    r.verify_source(source, manifest)
+    clean = subprocess.run(
+        ["git", "diff", "--quiet", "HEAD", "--", *PRODUCT, "LICENSE"],
+        cwd=source,
+        timeout=30,
+    )
+    r.require(clean.returncode == 0, "claims_retained_source")
+    r.verify_wheel_and_lock(source, record)
     return record
 
 
@@ -132,6 +143,8 @@ def qualified_wire(manifest: dict, root: Path) -> None:
     )
     evidence = base / "evidence"
     wire = r.load(evidence / "run.json")
+    r.validate_run_manifest(wire, "WIRE")
+    r.verify_source(Path(wire["source_checkout"]), wire)
     r.require(
         wire["phase"] == "WIRE"
         and wire["schema"] == "mcp_protocol_run.v1"
@@ -161,7 +174,8 @@ def qualified_wire(manifest: dict, root: Path) -> None:
         <= (evidence / "driver.started").stat().st_mtime_ns
         <= capture["started_ns"]
         < capture["started_ns"] + capture["elapsed_ns"]
-        <= end,
+        <= end
+        and capture["elapsed_ns"] <= 300 * 10**9,
         "claims_wire_chronology",
     )
     if (root / "storage.started").exists():
@@ -369,6 +383,8 @@ def measure_original(base: Path, candidate: dict, approval: str) -> tuple[dict, 
     """Verify a separate native run with original controls, note, custody and replay."""
     root = base / "evidence"
     manifest = r.load(root / "run.json")
+    r.validate_run_manifest(manifest, "MEASURE")
+    r.keys(manifest["measure"], {"accepted_wire", "client", "reference", "operation", "authority"})
     r.require(
         manifest["phase"] == "MEASURE"
         and manifest["owner"] == candidate["owner"]
@@ -396,6 +412,7 @@ def measure_original(base: Path, candidate: dict, approval: str) -> tuple[dict, 
     r.require(r.is_digest(revision, 40) and r.is_digest(source, 40), "claims_measure_revision")
     accepted = r.private(Path(manifest["measure"]["accepted_wire"]))
     r.require(r.digest(accepted) == r.ACCEPTED_WIRE_SHA256, "measure_wire_digest")
+    r.require(r.load(accepted)["schema"] == "mcp_protocol_wire.v1", "wire_schema")
     if manifest["schema"] == "mcp_protocol_run.v2":
         qualified_wire(manifest, root)
     else:
@@ -479,7 +496,15 @@ def measure_original(base: Path, candidate: dict, approval: str) -> tuple[dict, 
                 ),
                 "claims_token_path",
             )
+    elapsed = sum(run["native"]["elapsed_ms"] for run in client["runs"].values())
+    started_ns = r.load(root / "native-started.json")["started_ns"]
+    r.require(
+        started_ns + elapsed * 1_000_000
+        <= client["collected_ns"] + 1_000_000 * len(client["runs"]),
+        "claims_native_chronology",
+    )
     return {
+        "approval": auth["approval"],
         "scope": scope,
         "binding": r.binding(manifest),
         "native_identity": {
