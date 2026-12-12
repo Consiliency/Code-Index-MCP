@@ -25,6 +25,8 @@ from .client_types import (
     ClientStatusResult,
     ClientSymbolResult,
     IndexUnavailable,
+    SearchRequestError,
+    validate_search_mode,
 )
 
 
@@ -222,6 +224,7 @@ def _search_match_from_raw(raw: Any) -> ClientSearchMatch:
             semantic_source=raw.get("semantic_source"),
             semantic_profile_id=raw.get("semantic_profile_id"),
             semantic_collection_name=raw.get("semantic_collection_name"),
+            language=raw.get("language"),
         )
     return ClientSearchMatch(
         file=str(getattr(raw, "file", "")),
@@ -234,6 +237,24 @@ def _search_match_from_raw(raw: Any) -> ClientSearchMatch:
         semantic_source=getattr(raw, "semantic_source", None),
         semantic_profile_id=getattr(raw, "semantic_profile_id", None),
         semantic_collection_name=getattr(raw, "semantic_collection_name", None),
+        language=getattr(raw, "language", None),
+    )
+
+
+def _search_error(
+    options: ClientSearchOptions, code: str, message: str, readiness: Any = None
+) -> ClientSearchResult:
+    return ClientSearchResult(
+        query=options.query,
+        message=message,
+        code=code,
+        readiness=readiness.to_dict() if readiness is not None else None,
+        semantic_requested=options.semantic,
+        source_type=options.source_type,
+        friction_categories=options.friction_categories,
+        history_labels=options.history_labels,
+        history_repos=options.history_repos,
+        include_source_metadata=options.include_source_metadata,
     )
 
 
@@ -245,6 +266,19 @@ def execute_search_service(
     workspace_root: Path | None = None,
     ctx: RepoContext | None = None,
 ) -> ClientSearchResult:
+    try:
+        validate_search_mode(
+            semantic=options.semantic,
+            fuzzy=options.fuzzy,
+            filtered=bool(
+                options.source_type
+                or options.friction_categories
+                or options.history_labels
+                or options.history_repos
+            ),
+        )
+    except SearchRequestError as exc:
+        return _search_error(options, exc.code, str(exc))
     # One git observation per checkout admits the query and builds its
     # context; only the post-query recheck observes git again (#145).
     with readiness_snapshot():
@@ -310,11 +344,25 @@ def _execute_search_service(
         raise RuntimeError("Repository context could not be resolved")
 
     try:
-        raw_results = list(dispatcher.search(ctx, options.query, **_search_kwargs(options)))
-    except Exception:
+        matches = tuple(
+            _search_match_from_raw(item)
+            for item in dispatcher.search(ctx, options.query, **_search_kwargs(options))
+        )
+        if semantic_readiness is not None:
+            for match in matches:
+                if (
+                    match.semantic_source != "semantic"
+                    or match.semantic_profile_id not in (None, semantic_readiness.profile_id)
+                    or match.semantic_collection_name
+                    not in (None, semantic_readiness.collection_name)
+                ):
+                    raise RuntimeError("Semantic result provenance differs from admitted index")
+    except Exception as exc:
         unavailable = _fresh_generation_unavailable(repo_resolver, ctx)
         if unavailable is not None:
             return _unavailable_search(options, unavailable)
+        if isinstance(exc, SearchRequestError):
+            return _search_error(options, exc.code, str(exc), readiness)
         if options.semantic:
             return ClientSearchResult(
                 query=options.query,
@@ -335,15 +383,20 @@ def _execute_search_service(
                 history_repos=options.history_repos,
                 include_source_metadata=options.include_source_metadata,
             )
-        raise
+        return _search_error(
+            options,
+            "search_failed",
+            "The search service could not complete the request.",
+            readiness,
+        )
 
     unavailable = _fresh_generation_unavailable(repo_resolver, ctx)
     if unavailable is not None:
         return _unavailable_search(options, unavailable)
     return ClientSearchResult(
         query=options.query,
-        results=tuple(_search_match_from_raw(item) for item in raw_results),
-        message=None if raw_results else "No results found in index",
+        results=matches,
+        message=None if matches else "No results found in index",
         readiness=readiness.to_dict() if readiness is not None else None,
         semantic_requested=options.semantic,
         semantic_source="semantic" if options.semantic else None,
@@ -371,6 +424,9 @@ def _degraded_coverage(readiness: Any) -> dict[str, Any] | None:
 
 
 def search_result_for_gateway(result: ClientSearchResult) -> list[dict[str, Any]]:
+    if result.code:
+        # Never project an unhandled service refusal into an authoritative miss.
+        raise RuntimeError(result.code)
     return [
         {
             key: value

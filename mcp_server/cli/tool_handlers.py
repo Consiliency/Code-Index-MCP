@@ -34,6 +34,7 @@ from mcp_server.cli.task_write_summaries import (
     summary_write_refusal,
 )
 from mcp_server.client import ClientValidationError, build_search_options, execute_search_service
+from mcp_server.client_types import SEARCH_ERROR_LABELS
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.core.repo_resolver import (
     RepoResolver,
@@ -717,16 +718,6 @@ async def handle_search_code(
     if not (isinstance(coverage, dict) and coverage.get("state") == "degraded"):
         coverage = None
     semantic_readiness = result.semantic_readiness
-    semantic_profile_id = (
-        semantic_readiness.get("profile_id")
-        if isinstance(semantic_readiness, dict)
-        else getattr(semantic_readiness, "profile_id", None)
-    )
-    semantic_collection_name = (
-        semantic_readiness.get("collection_name")
-        if isinstance(semantic_readiness, dict)
-        else getattr(semantic_readiness, "collection_name", None)
-    )
 
     if result.index_unavailable is not None:
         return _json_text_response(
@@ -739,6 +730,14 @@ async def handle_search_code(
                 "message": result.index_unavailable.message,
                 "remediation": result.index_unavailable.remediation,
                 "query": query,
+            }
+        )
+    if result.code in SEARCH_ERROR_LABELS:
+        return _json_text_response(
+            {
+                "error": SEARCH_ERROR_LABELS[result.code],
+                "code": result.code,
+                "message": result.message,
             }
         )
     if result.code == "semantic_not_ready":
@@ -791,6 +790,8 @@ async def handle_search_code(
             if item.source_metadata is not None:
                 result_item["source_metadata"] = item.source_metadata
             if semantic:
+                if item.language:
+                    result_item["language"] = item.language
                 result_item["semantic_source"] = item.semantic_source
                 result_item["semantic_profile_id"] = item.semantic_profile_id
                 result_item["semantic_collection_name"] = item.semantic_collection_name
@@ -852,10 +853,10 @@ async def handle_search_code(
             }
             if semantic:
                 search_response["semantic_requested"] = True
-                search_response["semantic_source"] = "semantic"
-                search_response["semantic_profile_id"] = semantic_profile_id
-                search_response["semantic_collection_name"] = semantic_collection_name
-                search_response["semantic_fallback_status"] = "not_attempted"
+                search_response["semantic_source"] = result.semantic_source
+                search_response["semantic_profile_id"] = result.semantic_profile_id
+                search_response["semantic_collection_name"] = result.semantic_collection_name
+                search_response["semantic_fallback_status"] = result.semantic_fallback_status
             if source_type:
                 search_response["source_type"] = source_type
             if friction_categories:
@@ -909,10 +910,10 @@ async def handle_search_code(
         }
         if semantic:
             response_data["semantic_requested"] = True
-            response_data["semantic_source"] = "semantic"
+            response_data["semantic_source"] = result.semantic_source
             response_data["semantic_profile_id"] = result.semantic_profile_id
             response_data["semantic_collection_name"] = result.semantic_collection_name
-            response_data["semantic_fallback_status"] = "not_attempted"
+            response_data["semantic_fallback_status"] = result.semantic_fallback_status
         if source_type:
             response_data["source_type"] = source_type
         if friction_categories:

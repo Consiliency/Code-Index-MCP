@@ -43,6 +43,7 @@ from mcp_server.cli.task_runtime import (
     TaskRuntime,
     tasks_capability,
 )
+from mcp_server.client_types import SEARCH_ERROR_LABELS
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
 from mcp_server.dispatcher.simple_dispatcher import SimpleDispatcher
 from mcp_server.health.repository_readiness import ReadinessClassifier, RepositoryReadinessState
@@ -591,14 +592,17 @@ def _build_tool_list() -> list[types.Tool]:
             name="search_code",
             title="Search Code",
             description=(
-                "Search indexed code by pattern, keyword, or natural language (semantic=true) "
+                "Search indexed code by literal terms or natural language (semantic=true) "
                 "when repository readiness is ready. If the tool returns index_unavailable "
                 "with safe_fallback=native_search, use native search and follow the readiness "
                 "remediation, such as reindex. Ready misses return results=[] with readiness "
                 "metadata. The optional repository selector accepts a registered name or a path "
                 "inside MCP_ALLOWED_ROOTS. Semantic search can send the query to a configured "
                 "embedding provider. With an active summary writer and store, search hits can "
-                "queue up to five chunks for summarization and persistence."
+                "queue up to five chunks for summarization and persistence. "
+                "Choose semantic or fuzzy per call. Setting both returns semantic_mode_conflict. "
+                "Fuzzy search does not support source filters. SimpleDispatcher supports "
+                "only unfiltered lexical search."
             ),
             input_schema=_object_schema(
                 {
@@ -668,6 +672,19 @@ def _build_tool_list() -> list[types.Tool]:
                     _PATH_OUTSIDE_ALLOWED_ROOTS_SCHEMA,
                     _INDEX_UNAVAILABLE_SCHEMA,
                     _SEMANTIC_REFUSAL_SCHEMA,
+                    {
+                        "oneOf": [
+                            _object_schema(
+                                {
+                                    "code": {"const": code},
+                                    "error": {"const": label},
+                                    "message": {"type": "string"},
+                                },
+                                required=("error", "code", "message"),
+                            )
+                            for code, label in SEARCH_ERROR_LABELS.items()
+                        ]
+                    },
                     _object_schema(
                         {
                             "error": {
@@ -699,6 +716,7 @@ def _build_tool_list() -> list[types.Tool]:
                                         "line": {"type": ["integer", "null"]},
                                         "line_end": {"type": ["integer", "null"]},
                                         "symbol": {"type": ["string", "null"]},
+                                        "language": {"type": ["string", "null"]},
                                         "snippet": {"type": ["string", "null"]},
                                         "last_indexed": {"type": ["string", "null"]},
                                         "semantic_source": {"type": ["string", "null"]},
@@ -714,7 +732,13 @@ def _build_tool_list() -> list[types.Tool]:
                             "query": {"type": "string"},
                             "code": {
                                 "type": "string",
-                                "not": {"enum": ["semantic_not_ready", "semantic_search_failed"]},
+                                "not": {
+                                    "enum": [
+                                        "semantic_not_ready",
+                                        "semantic_search_failed",
+                                        *SEARCH_ERROR_LABELS,
+                                    ]
+                                },
                             },
                             "message": {"type": "string"},
                             "readiness": {"type": "object"},

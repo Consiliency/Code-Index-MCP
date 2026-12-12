@@ -8,6 +8,36 @@ from typing import Any
 
 from mcp_server.indexing.source_metadata import normalize_friction_category
 
+SEARCH_ERROR_LABELS = {
+    "semantic_mode_conflict": "Conflicting search mode",
+    "unsupported_search_mode": "Unsupported search mode",
+    "unsupported_search_filters": "Unsupported search filters",
+    "unsupported_query": "Unsupported query",
+    "search_failed": "Search failed",
+}
+
+
+class SearchRequestError(ValueError):
+    """A search option refusal with a public code and safe remediation."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def validate_search_mode(*, semantic: bool, fuzzy: bool, filtered: bool) -> None:
+    """Reject combinations that would silently change the requested engine."""
+    if semantic and fuzzy:
+        raise SearchRequestError(
+            "semantic_mode_conflict",
+            "Choose semantic=true or fuzzy=true, or issue two separate searches.",
+        )
+    if fuzzy and filtered:
+        raise SearchRequestError(
+            "unsupported_search_filters",
+            "Fuzzy search cannot apply source filters. Use lexical or semantic search.",
+        )
+
 
 class SourceType(str, Enum):
     FRICTION = "friction"
@@ -29,6 +59,12 @@ def _normalize_list(values: tuple[str, ...]) -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class ClientSearchOptions:
+    """Use literal code terms by default or select one of semantic and fuzzy.
+
+    Setting both returns a result with code ``semantic_mode_conflict``.
+    Issue separate searches to retrieve both sets of matches.
+    """
+
     query: str
     repository: str | None = None
     semantic: bool = False
@@ -77,6 +113,7 @@ class ClientSearchMatch:
     semantic_source: str | None = None
     semantic_profile_id: str | None = None
     semantic_collection_name: str | None = None
+    language: str | None = None
 
 
 @dataclass(frozen=True)

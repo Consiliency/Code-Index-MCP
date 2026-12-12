@@ -1,0 +1,12 @@
+# Retrieval fidelity plan · December 12
+
+1. Resolve search modes before dispatch. Python and STDIO will return `semantic_mode_conflict` for simultaneous fuzzy and semantic flags, matching admin. Callers should select one flag or issue two searches. Preserve readiness and post-read checks for valid searches. Explicitly refuse unsupported lightweight modes and filters.
+2. Treat ordinary code terms as literals in FTS. Separate backend failures from successful empty searches and preserve filter scope. Keep existing storage and semantic reader interfaces.
+3. Normalize the selected point or chunk once. Carry its body privately through bounded reranking, apply the display limit last, and retain first-stage order on fallback. Preserve public schemas, semantic provenance, legacy points and summary behavior.
+4. Verify with narrow serial tests on locked Python 3.14 using local SQLite, recording doubles and in-process handlers. Cover punctuation, errors, mode conflicts, filters, real payload shapes, exact rerank documents and privacy. No live dependencies or changes to signed contracts.
+
+## Implemented contract
+
+- Conflicting flags are rejected before engine selection. The lightweight dispatcher reports `unsupported_search_mode` or `unsupported_search_filters`. Trigram search also refuses source filters. A tokenless lexical query returns `unsupported_query`. A failed lexical reader returns `search_failed`. Existing index and semantic readiness refusals still apply.
+- With reranking active, request up to two extra candidates per displayed result, capped at 50 extra. Keep the complete selected body private. Semantic excerpts show at most five lines and 1,000 characters. Language is additive on Python matches and semantic STDIO rows.
+- Storage continues to receive FTS5 expressions and metadata filters. Semantic filtering requires the vector reader to honor source chunk IDs before its limit and propagate failures. HTTP-specific routing and status translation remain separate.
