@@ -116,3 +116,31 @@ async def test_search_failure_is_not_a_ready_miss(route, code, status, monkeypat
         await route[1](mode="classic")
     assert err.value.status_code == status
     assert err.value.detail["code"] == code
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["search", "symbol"])
+@pytest.mark.parametrize("cached", [True, False])
+async def test_gateway_does_not_return_stale_results_during_rebuild(tool, cached, monkeypatch):
+    ctx = SimpleNamespace(repo_id="registered", generation_key=("a",), workspace_root="repo")
+    resolver = Mock(spec=gateway.RepoResolver)
+    resolver.is_current.return_value = True
+    resolver.fresh_query_readiness.return_value = SimpleNamespace(ready=False, serving_stale=True)
+    monkeypatch.setattr(gateway, "repo_resolver", resolver)
+    monkeypatch.setattr(gateway, "get_repo_ctx", lambda req: ctx)
+    monkeypatch.setattr(gateway, "dispatcher", Mock())
+    monkeypatch.setattr(
+        gateway, "execute_search_service", lambda **kw: ClientSearchResult(query="find")
+    )
+    cache = SimpleNamespace(
+        config=SimpleNamespace(enabled=True),
+        get_cached_result=AsyncMock(return_value=[] if cached else None),
+        cache_result=AsyncMock(),
+    )
+    monkeypatch.setattr(gateway, "query_cache", cache)
+    with pytest.raises(HTTPException) as failure:
+        await getattr(gateway, tool)(Request({"type": "http", "query_string": b""}), "find")
+    assert failure.value.status_code == 503
+    assert failure.value.detail["safe_fallback"] == "native_search"
+    resolver.fresh_query_readiness.assert_called_with(ctx)
+    cache.cache_result.assert_not_awaited()

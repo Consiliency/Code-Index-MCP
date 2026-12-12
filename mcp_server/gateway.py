@@ -1516,7 +1516,10 @@ def get_metrics_json(
 
 def _require_current_generation(ctx: RepoContext) -> None:
     if isinstance(repo_resolver, RepoResolver) and ctx.repo_id != _FALLBACK_REPO_ID:
-        if not repo_resolver.is_current(ctx):
+        # HTTP has no stale-result envelope, even if the old generation
+        # remains queryable through Python or STDIO during a rebuild.
+        current = repo_resolver.fresh_query_readiness(ctx)
+        if current is None or not current.ready:
             raise HTTPException(
                 503,
                 detail={
