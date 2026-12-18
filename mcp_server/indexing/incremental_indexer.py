@@ -6,6 +6,7 @@ files that have changed between commits.
 
 import hashlib
 import logging
+import stat
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -13,12 +14,17 @@ from typing import Any, Dict, List, Optional
 
 from ..core.path_resolver import PathResolver
 from ..core.repo_context import RepoContext
-from ..dispatcher.dispatcher_enhanced import EnhancedDispatcher
+from ..dispatcher.dispatcher_enhanced import (
+    EnhancedDispatcher,
+    IndexResultStatus,
+    is_unsupported_file_result,
+)
 from ..storage.sqlite_store import (
     SQLiteStore,
     _escape_like,
     assert_chunk_scheme_readable,
 )
+from ..storage.store_registry import StoreRegistry
 from ..storage.two_phase import two_phase_commit
 from ..utils.subprocess_env import get_full_env
 from .change_detector import FileChange
@@ -29,9 +35,13 @@ from .checkpoint import clear as _clear_ckpt
 from .checkpoint import load as _load_ckpt
 from .checkpoint import save as _save_ckpt
 from .lock_registry import lock_registry
-from .summary_decisions import capture_predecessor
+from .summary_decisions import capture_predecessor, generation
 
 logger = logging.getLogger(__name__)
+
+# Only needed if a blocked operation cannot create its durable marker. Public
+# updates are serialized by the repository writer lock across indexer instances.
+_volatile_closeouts: set[Path] = set()
 
 
 @dataclass
@@ -176,11 +186,12 @@ class IncrementalIndexer:
         *,
         new_path: Optional[str] = None,
         preserve_matching_summaries: bool = False,
+        repository_id: int | None = None,
     ) -> Dict[str, Any]:
         contract = self._semantic_summary_contract() or {}
         return self.store.plan_semantic_invalidation(
             path,
-            self._get_repository_id(),
+            repository_id if repository_id is not None else self._get_repository_id(),
             profile_id=(
                 getattr(self.semantic_indexer.semantic_profile, "profile_id", None)
                 if self.semantic_indexer is not None
@@ -276,6 +287,9 @@ class IncrementalIndexer:
                 stats.files_moved += 1
             else:
                 stats.errors += 1
+                if self._pending_closeout(self._closeout_marker(change.path)):
+                    stats.end_time = datetime.now()
+                    return stats
 
         # Process additions and modifications with checkpoint-resume
         add_mod_changes = changes_by_type.get("added", []) + changes_by_type.get("modified", [])
@@ -325,7 +339,7 @@ class IncrementalIndexer:
             first_error_idx: int = -1
 
             for idx, path in enumerate(pending):
-                result = self._index_file(path)
+                result = self._index_file_outcome(path)
                 if result == "indexed":
                     stats.files_indexed += 1
                     last_completed = path
@@ -348,6 +362,8 @@ class IncrementalIndexer:
                             ),
                             self.repo_path,
                         )
+                    if result == "blocked":
+                        break
 
             # Always clear on clean loop exit; errors list is for reporting, not state resumption.
             _clear_ckpt(self.repo_path)
@@ -384,7 +400,9 @@ class IncrementalIndexer:
                 ctx = self._dispatcher_ctx()
 
                 def primary_op():
-                    self.dispatcher.remove_file(ctx, full_path)
+                    result = self.dispatcher.remove_file(ctx, full_path)
+                    if result is not None and result.status == IndexResultStatus.ERROR:
+                        raise RuntimeError("Dispatcher removal failed")
                     return invalidation
 
                 def shadow_op(captured_invalidation):
@@ -397,6 +415,7 @@ class IncrementalIndexer:
                     )
 
                 two_phase_commit(primary_op, shadow_op, rollback)
+                self._clear_closeout(self._closeout_marker(path))
             else:
                 relative_path = self.path_resolver.normalize_path(self.repo_path / path)
                 repo_id = self._get_repository_id()
@@ -448,7 +467,13 @@ class IncrementalIndexer:
                 ctx = self._dispatcher_ctx()
 
                 def primary_op():
-                    self.dispatcher.move_file(ctx, old_full_path, new_full_path, content_hash)
+                    result = self.dispatcher.move_file(
+                        ctx, old_full_path, new_full_path, content_hash
+                    )
+                    if result is not None and result.status != IndexResultStatus.MOVED:
+                        if result.semantic:
+                            self._mark_closeout(self._closeout_marker(new_path))
+                        raise RuntimeError("Dispatcher rename failed")
                     return invalidation
 
                 def shadow_op(captured_invalidation):
@@ -461,7 +486,11 @@ class IncrementalIndexer:
                         logger.warning(f"Rollback of dispatcher move {old_path} failed: {rb_exc}")
 
                 two_phase_commit(primary_op, shadow_op, rollback)
-                self.dispatcher.rebuild_semantic_for_paths(ctx, [new_full_path])
+                self._clear_closeout(self._closeout_marker(old_path))
+                stats = self.dispatcher.rebuild_semantic_for_paths(ctx, [new_full_path])
+                if stats and (stats.get("semantic_blocked") or stats.get("semantic_failed")):
+                    self._mark_closeout(self._closeout_marker(new_path))
+                    return False
             else:
                 old_relative = self.path_resolver.normalize_path(self.repo_path / old_path)
                 new_relative = self.path_resolver.normalize_path(new_full_path)
@@ -489,6 +518,73 @@ class IncrementalIndexer:
             logger.error(f"Failed to move file {old_path} -> {new_path}: {e}")
             return False
 
+    def _closeout_marker(self, path: str) -> Path:
+        # Keep only a retry hint outside the replaceable database and the crash
+        # checkpoint. No source, prior, or generation authority survives a call.
+        relative_path = self.path_resolver.normalize_path(self.repo_path / path)
+        key = f"{self.ctx.repo_id if self.ctx else ''}\0{self.store.db_path}\0{relative_path}"
+        digest = hashlib.sha256(key.encode()).hexdigest()
+        return self.repo_path.resolve() / ".mcp-index" / f"pending-closeout-{digest}"
+
+    @staticmethod
+    def _pending_closeout(marker: Path) -> bool:
+        if marker in _volatile_closeouts:
+            return True
+        try:
+            return stat.S_ISDIR(marker.lstat().st_mode)
+        except FileNotFoundError:
+            return False
+
+    @staticmethod
+    def _mark_closeout(marker: Path) -> None:
+        try:
+            if marker.parent.is_symlink():
+                raise OSError("Refusing redirected marker directory")
+            marker.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            _volatile_closeouts.add(marker)
+            logger.error("Could not persist pending closeout. Retry in this process.")
+
+    def _clear_closeout(self, marker: Path) -> None:
+        # Never recursively delete marker contents or follow redirected parents.
+        if not self._pending_closeout(marker):
+            return
+        if marker.parent.is_symlink():
+            raise OSError("Refusing redirected marker directory")
+        try:
+            marker.rmdir()
+        except FileNotFoundError:
+            pass
+        _volatile_closeouts.discard(marker)
+
+    def _stored_file(self, relative_path: str) -> Optional[Dict]:
+        # SQLite uses its own integer key, distinct from the external
+        # repository identity used for locking and crash checkpoints.
+        if self.ctx and self.ctx.sqlite_store is self.store:
+            root = getattr(self.ctx.registry_entry, "path", None) or self.ctx.workspace_root
+            repo = self.store.get_repository(str(Path(root).resolve()))
+            if not repo:
+                return None
+            return self.store.get_file_by_path(relative_path, repo["id"])
+        return self.store.get_file_by_path(relative_path, self._get_repository_id())
+
+    def _retry_closeout(self, path: Path, marker: Path, admitted: str) -> str:
+        """Retry strict work without replacing the lexical shard or committed summaries."""
+        ctx = self._dispatcher_ctx()
+        if not self.dispatcher or generation(ctx) != admitted:
+            return "blocked"
+        stats = self.dispatcher.rebuild_semantic_for_paths(ctx, [path])
+        if (
+            stats.get("semantic_blocked")
+            or stats.get("semantic_failed")
+            or not stats.get("semantic_indexed")
+            or generation(ctx) != admitted
+            or self.store.get_pending_vector_deletions()
+        ):
+            return "blocked"
+        self._clear_closeout(marker)
+        return "indexed"
+
     def _index_file(self, path: str) -> str:
         """Index or reindex a file.
 
@@ -498,6 +594,12 @@ class IncrementalIndexer:
         Returns:
             "indexed", "skipped", or "error"
         """
+        outcome = self._index_file_outcome(path)
+        return "error" if outcome == "blocked" else outcome
+
+    def _index_file_outcome(self, path: str) -> str:
+        """Distinguish a closeout stop from a file-local error for the batch loop."""
+        retry = False
         try:
             full_path = self.repo_path / path
 
@@ -511,37 +613,68 @@ class IncrementalIndexer:
 
             # Check if file needs reindexing
             relative_path = self.path_resolver.normalize_path(full_path)
-            repo_id = self._get_repository_id()
-            stored_file = self.store.get_file_by_path(relative_path, repo_id)
-            if not self._needs_reindex(full_path, stored_file=stored_file):
+            marker = self._closeout_marker(path)
+            retry = self._pending_closeout(marker)
+            admitted = None
+            if retry:
+                ctx = self._dispatcher_ctx()
+                if ctx.sqlite_store is not self.store or (
+                    self.store.registry_binding is not None
+                    and self.store.registry_binding != StoreRegistry.binding(ctx.registry_entry)
+                ):
+                    return "blocked"
+                admitted = generation(ctx)
+
+            stored_file = self._stored_file(relative_path)
+            if admitted is not None:
+                if stored_file and stored_file.get("content_hash") == self._compute_file_hash(
+                    full_path
+                ):
+                    return self._retry_closeout(full_path, marker, admitted)
+                if generation(self._dispatcher_ctx()) != admitted:
+                    return "blocked"
+            elif stored_file and not self._needs_reindex(full_path, stored_file=stored_file):
                 logger.debug(f"File unchanged, skipping: {path}")
                 return "skipped"
 
+            if not self.dispatcher:
+                logger.warning(f"No dispatcher available to index {path}")
+                return "error"
+            ctx = self._dispatcher_ctx()
             predecessor = None
             if stored_file is not None:
-                if self.dispatcher and self.ctx and self.ctx.sqlite_store is self.store:
-                    predecessor = capture_predecessor(self.ctx, full_path.resolve())
-                invalidation = self._plan_semantic_invalidation(path)
+                repo_id = stored_file["repository_id"]
+                if ctx.sqlite_store is self.store:
+                    predecessor = capture_predecessor(ctx, full_path.resolve())
+                invalidation = self._plan_semantic_invalidation(path, repository_id=repo_id)
                 self._cleanup_semantic_invalidation(invalidation)
                 self.store.remove_file(relative_path, repo_id)
 
-            if self.dispatcher:
-                # Use dispatcher if available
-                ctx = self._dispatcher_ctx()
-                self.dispatcher.index_file(
-                    ctx, full_path, **({"predecessor": predecessor} if predecessor else {})
-                )
-            else:
-                # Direct indexing would go here
-                logger.warning(f"No dispatcher available to index {path}")
+            result = self.dispatcher.index_file(
+                ctx, full_path, **({"predecessor": predecessor} if predecessor else {})
+            )
+            # Legacy dispatchers return None on success.
+            if result is not None and result.status != IndexResultStatus.INDEXED:
+                if (
+                    result.status
+                    in (IndexResultStatus.SKIPPED_UNCHANGED, IndexResultStatus.SKIPPED_TOCTOU)
+                    or is_unsupported_file_result(result)
+                    or result.error == "Path excluded by repository policy"
+                ):
+                    return "blocked" if retry else "skipped"
+                if result.semantic or result.error == "Semantic indexing did not complete":
+                    self._mark_closeout(marker)
+                    return "blocked"
                 return "error"
+            if retry:
+                self._clear_closeout(marker)
 
             logger.debug(f"Indexed file: {path}")
             return "indexed"
 
         except Exception as e:
             logger.error(f"Failed to index file {path}: {e}")
-            return "error"
+            return "blocked" if retry else "error"
 
     def _needs_reindex(self, file_path: Path, stored_file: Optional[Dict] = None) -> bool:
         """Check if a file needs to be reindexed.
@@ -559,9 +692,7 @@ class IncrementalIndexer:
 
             # Get stored hash from database
             relative_path = self.path_resolver.normalize_path(file_path)
-            repo_id = self._get_repository_id()
-
-            stored_file = stored_file or self.store.get_file_by_path(relative_path, repo_id)
+            stored_file = stored_file or self._stored_file(relative_path)
             if not stored_file:
                 # File not in index
                 return True
@@ -582,6 +713,7 @@ class IncrementalIndexer:
                 relative_path,
                 new_path=relative_path,
                 preserve_matching_summaries=True,
+                repository_id=stored_file["repository_id"],
             )
             preserved = len(invalidation.get("summary_chunk_ids_preserved", []))
             source_chunks = len(invalidation.get("source_chunk_ids", []))
