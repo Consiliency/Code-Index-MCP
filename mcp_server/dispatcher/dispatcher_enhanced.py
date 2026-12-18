@@ -356,11 +356,12 @@ def _run_coro_blocking(coro: Any) -> Any:
         raise _SummaryLoopBusy
 
     finished = threading.Event()
+    draining = False
     value: Any = None
     error: BaseException | None = None
 
     def run_writer() -> None:
-        nonlocal value, error
+        nonlocal value, error, draining
         try:
             with asyncio.Runner() as runner:
                 try:
@@ -369,8 +370,9 @@ def _run_coro_blocking(coro: Any) -> Any:
                     error = exc
                 # Even with no live tasks, Runner.close() may still have to
                 # join the default executor used by a cancelled provider.
-                finished.set()
                 pending = asyncio.all_tasks(runner.get_loop())
+                draining = bool(pending) or getattr(value, "blocked_call_reason", None) == "timeout"
+                finished.set()
                 if pending:
                     # Do not interrupt a provider's cancellation handler with
                     # a second cancel from Runner.close(). Keep its loop alive.
@@ -406,7 +408,8 @@ def _run_coro_blocking(coro: Any) -> Any:
             interrupted = exc
     # Let a clean loop release its slot before the next sequential pass.
     # A cancelled provider or executor can still drain under the same cap.
-    thread.join(timeout=0.005)
+    if not draining:
+        thread.join(timeout=0.005)
     if interrupted is not None:
         raise interrupted
     if error is not None:
@@ -3609,7 +3612,7 @@ class EnhancedDispatcher:
                 stats["semantic_blocked"] = len(normalized_paths)
                 timeout_seconds = getattr(summary_result, "blocked_call_timeout_seconds", None)
                 timeout_detail = (
-                    f" after {timeout_seconds:.0f} seconds"
+                    f" after {timeout_seconds:.3g} seconds"
                     if isinstance(timeout_seconds, (int, float))
                     else ""
                 )

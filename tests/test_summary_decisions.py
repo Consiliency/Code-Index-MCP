@@ -1840,7 +1840,9 @@ async def test_cancelled_generation_never_resumes_recovery(offline, monkeypatch)
 @pytest.mark.parametrize("mode", ["off", "enforce"])
 @pytest.mark.parametrize("running_loop", [False, True])
 @pytest.mark.parametrize("outcome", ["cancel", "answer", "error", "replace"])
-def test_single_path_stage_stop(update, offline, monkeypatch, mode, running_loop, outcome):
+def test_single_path_stage_stop(
+    update, offline, monkeypatch, mode, running_loop, outcome, record_property
+):
     import asyncio
     import threading
     import time
@@ -1853,14 +1855,25 @@ def test_single_path_stage_stop(update, offline, monkeypatch, mode, running_loop
     path = ctx.workspace_root / "single.py"
     path.write_text("def single(x): return x + 2\n")
     assert not dispatcher.index_file(ctx, path, do_semantic=False).error
+    timing = {}
+    run = dispatcher_enhanced._run_coro_blocking
+
+    def stage_budget(*args, **kwargs):
+        if args == (60, 60):
+            timing["start"] = time.monotonic()
+            return 0.03
+        return max(*args, **kwargs)
+
+    def measure_stage(coro):
+        try:
+            return run(coro)
+        finally:
+            timing["returned"] = time.monotonic()
+
     if outcome != "replace":
         # Reduce only the actual dispatcher stage timer, leaving file budgets intact.
-        monkeypatch.setattr(
-            dispatcher_enhanced,
-            "max",
-            lambda *a, **kw: 0.03 if a == (60, 60) else max(*a, **kw),
-            raising=False,
-        )
+        monkeypatch.setattr(dispatcher_enhanced, "max", stage_budget, raising=False)
+        monkeypatch.setattr(dispatcher_enhanced, "_run_coro_blocking", measure_stage)
     settled = threading.Event()
 
     async def provider(system, prompt, **kwargs):
@@ -1895,6 +1908,13 @@ def test_single_path_stage_stop(update, offline, monkeypatch, mode, running_loop
         else dispatcher.rebuild_semantic_for_paths(ctx, [path])
     )
     elapsed = time.monotonic() - start
+    if outcome != "replace":
+        stage = timing["returned"] - timing["start"]
+        record_property("stage_ms", round(stage * 1000, 2))
+        record_property("dispatcher_ms", round(elapsed * 1000, 2))
+        assert stage >= 0.03
+    if outcome in ("answer", "error"):
+        assert not settled.is_set(), "closeout waited for provider cleanup"
     assert settled.wait(1)
     with closing(sqlite3.connect(ctx.sqlite_store.db_path)) as reader:
         rows = reader.execute("SELECT count(*) FROM chunk_summaries").fetchone()[0]
@@ -2245,3 +2265,35 @@ async def test_write_model_over_stdio(
     if route == "task":
         assert [item["model_used"] for item in progress] == expected
         assert progress[-1]["chunks_summarized"] == own
+
+
+@pytest.mark.parametrize("mode", ["off", "enforce"])
+def test_stage_deadline_expires_during_semantic_preflight(update, monkeypatch, mode):
+    import time
+
+    from mcp_server.dispatcher import dispatcher_enhanced
+    from mcp_server.setup import semantic_preflight
+
+    ctx, dispatcher, _, calls = update
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
+    path = ctx.workspace_root / "preflight.py"
+    path.write_text("def preflight(x): return x + 2\n")
+    assert not dispatcher.index_file(ctx, path).error
+    calls.clear()
+    original = semantic_preflight.run_semantic_preflight
+
+    def slow_preflight(**kwargs):
+        time.sleep(0.055)
+        return original(**kwargs)
+
+    monkeypatch.setattr(semantic_preflight, "run_semantic_preflight", slow_preflight)
+    monkeypatch.setattr(
+        dispatcher_enhanced,
+        "max",
+        lambda *a, **kw: 0.03 if a == (60, 60) else max(*a, **kw),
+        raising=False,
+    )
+    stats = dispatcher.rebuild_semantic_for_paths(ctx, [path])
+    assert stats["summary_call_timed_out"] and stats["summary_scope_drained"]
+    assert stats["summary_remaining_chunks"] == stats["summary_missing_chunks"] == 0
+    assert not calls and not stats["semantic_indexed"] and stats["semantic_blocked"] == 1
