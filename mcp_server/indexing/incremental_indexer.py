@@ -6,6 +6,7 @@ files that have changed between commits.
 
 import hashlib
 import logging
+import re
 import stat
 from dataclasses import dataclass
 from datetime import datetime
@@ -41,7 +42,7 @@ logger = logging.getLogger(__name__)
 
 # Only needed if a blocked operation cannot create its durable marker. Public
 # updates are serialized by the repository writer lock across indexer instances.
-_volatile_closeouts: set[Path] = set()
+_volatile_closeouts: dict[Path, Path | None] = {}
 
 
 @dataclass
@@ -280,6 +281,9 @@ class IncrementalIndexer:
                 stats.files_removed += 1
             else:
                 stats.errors += 1
+                if self._pending_closeout(self._closeout_marker(change.path)):
+                    stats.end_time = datetime.now()
+                    return stats
 
         # Process renames
         for change in changes_by_type.get("renamed", []):
@@ -398,10 +402,19 @@ class IncrementalIndexer:
             if self.dispatcher:
                 full_path = self.repo_path / path
                 ctx = self._dispatcher_ctx()
+                marker = self._closeout_marker(path)
+                if self._pending_closeout(marker):
+                    admitted = self._admit_closeout()
+                    if not self._stored_file(self.path_resolver.normalize_path(full_path)):
+                        self._drain_closeout(admitted)
+                        self._clear_closeout(marker)
+                        return True
 
                 def primary_op():
                     result = self.dispatcher.remove_file(ctx, full_path)
                     if result is not None and result.status == IndexResultStatus.ERROR:
+                        if not ctx.staging and self.store.get_pending_vector_deletions():
+                            self._mark_closeout(marker)
                         raise RuntimeError("Dispatcher removal failed")
                     return invalidation
 
@@ -415,7 +428,7 @@ class IncrementalIndexer:
                     )
 
                 two_phase_commit(primary_op, shadow_op, rollback)
-                self._clear_closeout(self._closeout_marker(path))
+                self._clear_closeout(marker)
             else:
                 relative_path = self.path_resolver.normalize_path(self.repo_path / path)
                 repo_id = self._get_repository_id()
@@ -465,6 +478,18 @@ class IncrementalIndexer:
             if self.dispatcher:
                 old_full_path = self.repo_path / old_path
                 ctx = self._dispatcher_ctx()
+                marker = self._closeout_marker(new_path)
+                admitted = self._admit_closeout() if self.store.db_path != ":memory:" else None
+                if self._already_moved(old_full_path, new_full_path, content_hash):
+                    if self._pending_closeout(marker):
+                        if (
+                            not admitted
+                            or self._retry_closeout(new_full_path, marker, admitted, content_hash)
+                            != "indexed"
+                        ):
+                            return False
+                    self._clear_closeout(self._closeout_marker(old_path))
+                    return True
 
                 def primary_op():
                     result = self.dispatcher.move_file(
@@ -472,25 +497,31 @@ class IncrementalIndexer:
                     )
                     if result is not None and result.status != IndexResultStatus.MOVED:
                         if result.semantic:
-                            self._mark_closeout(self._closeout_marker(new_path))
+                            self._mark_closeout(marker)
+                            if admitted and result.semantic.get("pending_vector_deletion"):
+                                self._mark_deletions(marker, admitted, content_hash)
                         raise RuntimeError("Dispatcher rename failed")
-                    return invalidation
+                    return result
 
-                def shadow_op(captured_invalidation):
-                    self._cleanup_semantic_invalidation(captured_invalidation)
+                def shadow_op(_result):
+                    self._cleanup_semantic_invalidation(invalidation)
 
-                def rollback(captured_invalidation):
+                def rollback(_result):
                     try:
                         self.dispatcher.move_file(ctx, new_full_path, old_full_path, content_hash)
                     except Exception as rb_exc:
                         logger.warning(f"Rollback of dispatcher move {old_path} failed: {rb_exc}")
 
-                two_phase_commit(primary_op, shadow_op, rollback)
+                result = two_phase_commit(primary_op, shadow_op, rollback)
                 self._clear_closeout(self._closeout_marker(old_path))
-                stats = self.dispatcher.rebuild_semantic_for_paths(ctx, [new_full_path])
-                if stats and (stats.get("semantic_blocked") or stats.get("semantic_failed")):
-                    self._mark_closeout(self._closeout_marker(new_path))
-                    return False
+                # EnhancedDispatcher already closed out the destination. Legacy
+                # dispatchers return None and still need the explicit rebuild.
+                if result is None:
+                    stats = self.dispatcher.rebuild_semantic_for_paths(ctx, [new_full_path])
+                    if stats and (stats.get("semantic_blocked") or stats.get("semantic_failed")):
+                        self._mark_closeout(marker)
+                        return False
+                self._clear_closeout(marker)
             else:
                 old_relative = self.path_resolver.normalize_path(self.repo_path / old_path)
                 new_relative = self.path_resolver.normalize_path(new_full_path)
@@ -518,6 +549,24 @@ class IncrementalIndexer:
             logger.error(f"Failed to move file {old_path} -> {new_path}: {e}")
             return False
 
+    def _already_moved(self, old_path: Path, new_path: Path, content_hash: str) -> bool:
+        """Recognize only a recorded move to this exact indexed destination."""
+        old = self.path_resolver.normalize_path(old_path)
+        new = self.path_resolver.normalize_path(new_path)
+        if self._stored_file(old):
+            return False
+        destination = self._stored_file(new)
+        if not destination or destination["content_hash"] != content_hash:
+            return False
+        with self.store._get_connection() as conn:
+            move = conn.execute(
+                "SELECT old_relative_path, content_hash FROM file_moves "
+                "WHERE repository_id=? AND new_relative_path=? AND move_type='rename' "
+                "ORDER BY id DESC LIMIT 1",
+                (destination["repository_id"], new),
+            ).fetchone()
+        return move is not None and tuple(move) == (old, content_hash)
+
     def _closeout_marker(self, path: str) -> Path:
         # Keep only a retry hint outside the replaceable database and the crash
         # checkpoint. No source, prior, or generation authority survives a call.
@@ -528,7 +577,7 @@ class IncrementalIndexer:
 
     @staticmethod
     def _pending_closeout(marker: Path) -> bool:
-        if marker in _volatile_closeouts:
+        if marker in _volatile_closeouts or _volatile_closeouts.get(marker.parent) == marker:
             return True
         try:
             return stat.S_ISDIR(marker.lstat().st_mode)
@@ -542,20 +591,41 @@ class IncrementalIndexer:
                 raise OSError("Refusing redirected marker directory")
             marker.mkdir(parents=True, exist_ok=True)
         except OSError:
-            _volatile_closeouts.add(marker)
+            _volatile_closeouts[marker] = None
             logger.error("Could not persist pending closeout. Retry in this process.")
+
+    @staticmethod
+    def _deletion_phase(marker: Path, admitted: str, content_hash: str) -> Path:
+        # A completed batch can only be skipped on the same bytes and generation.
+        key = hashlib.sha256(f"{admitted}\0{content_hash}".encode()).hexdigest()
+        return marker / f"deletions-{key}"
+
+    def _mark_deletions(self, marker: Path, admitted: str, content_hash: str) -> None:
+        phase = self._deletion_phase(marker, admitted, content_hash)
+        try:
+            if marker.is_symlink() or marker.parent.is_symlink():
+                raise OSError("Refusing redirected marker directory")
+            phase.mkdir(exist_ok=True)
+        except OSError:
+            _volatile_closeouts[marker] = phase
+            logger.error("Could not persist vector cleanup phase. Retry in this process.")
 
     def _clear_closeout(self, marker: Path) -> None:
         # Never recursively delete marker contents or follow redirected parents.
         if not self._pending_closeout(marker):
             return
-        if marker.parent.is_symlink():
+        if marker.parent.is_symlink() or marker.is_symlink():
             raise OSError("Refusing redirected marker directory")
         try:
+            phases = list(marker.iterdir())
+            if any(not re.fullmatch(r"deletions-[0-9a-f]{64}", p.name) for p in phases):
+                raise OSError("Unexpected closeout marker contents")
+            for phase in phases:
+                phase.rmdir()
             marker.rmdir()
         except FileNotFoundError:
             pass
-        _volatile_closeouts.discard(marker)
+        _volatile_closeouts.pop(marker, None)
 
     def _stored_file(self, relative_path: str) -> Optional[Dict]:
         # SQLite uses its own integer key, distinct from the external
@@ -568,20 +638,40 @@ class IncrementalIndexer:
             return self.store.get_file_by_path(relative_path, repo["id"])
         return self.store.get_file_by_path(relative_path, self._get_repository_id())
 
-    def _retry_closeout(self, path: Path, marker: Path, admitted: str) -> str:
+    def _admit_closeout(self) -> str:
+        ctx = self._dispatcher_ctx()
+        if ctx.sqlite_store is not self.store or (
+            self.store.registry_binding is not None
+            and self.store.registry_binding != StoreRegistry.binding(ctx.registry_entry)
+        ):
+            raise RuntimeError("Stale incremental store")
+        return generation(ctx)
+
+    def _drain_closeout(self, admitted: str) -> None:
+        ctx = self._dispatcher_ctx()
+        if self._admit_closeout() != admitted:
+            raise RuntimeError("Index generation changed before vector cleanup")
+        if not ctx.staging and self.store.get_pending_vector_deletions():
+            self.dispatcher.retry_pending_vector_deletions(ctx, admitted)
+            if self._admit_closeout() != admitted:
+                raise RuntimeError("Index generation changed during vector cleanup")
+
+    def _retry_closeout(self, path: Path, marker: Path, admitted: str, content_hash: str) -> str:
         """Retry strict work without replacing the lexical shard or committed summaries."""
         ctx = self._dispatcher_ctx()
         if not self.dispatcher or generation(ctx) != admitted:
             return "blocked"
-        stats = self.dispatcher.rebuild_semantic_for_paths(ctx, [path])
-        if (
-            stats.get("semantic_blocked")
-            or stats.get("semantic_failed")
-            or not stats.get("semantic_indexed")
-            or generation(ctx) != admitted
-            or self.store.get_pending_vector_deletions()
-        ):
-            return "blocked"
+        if not self._pending_closeout(self._deletion_phase(marker, admitted, content_hash)):
+            stats = self.dispatcher.rebuild_semantic_for_paths(ctx, [path])
+            if (
+                stats.get("semantic_blocked")
+                or stats.get("semantic_failed")
+                or not stats.get("semantic_indexed")
+                or generation(ctx) != admitted
+            ):
+                return "blocked"
+            self._mark_deletions(marker, admitted, content_hash)
+        self._drain_closeout(admitted)
         self._clear_closeout(marker)
         return "indexed"
 
@@ -615,22 +705,16 @@ class IncrementalIndexer:
             relative_path = self.path_resolver.normalize_path(full_path)
             marker = self._closeout_marker(path)
             retry = self._pending_closeout(marker)
-            admitted = None
-            if retry:
-                ctx = self._dispatcher_ctx()
-                if ctx.sqlite_store is not self.store or (
-                    self.store.registry_binding is not None
-                    and self.store.registry_binding != StoreRegistry.binding(ctx.registry_entry)
-                ):
-                    return "blocked"
-                admitted = generation(ctx)
+            admitted = self._admit_closeout() if retry else None
 
             stored_file = self._stored_file(relative_path)
             if admitted is not None:
                 if stored_file and stored_file.get("content_hash") == self._compute_file_hash(
                     full_path
                 ):
-                    return self._retry_closeout(full_path, marker, admitted)
+                    return self._retry_closeout(
+                        full_path, marker, admitted, stored_file["content_hash"]
+                    )
                 if generation(self._dispatcher_ctx()) != admitted:
                     return "blocked"
             elif stored_file and not self._needs_reindex(full_path, stored_file=stored_file):
@@ -641,6 +725,8 @@ class IncrementalIndexer:
                 logger.warning(f"No dispatcher available to index {path}")
                 return "error"
             ctx = self._dispatcher_ctx()
+            if admitted is None and self.store.db_path != ":memory:":
+                admitted = self._admit_closeout()
             predecessor = None
             if stored_file is not None:
                 repo_id = stored_file["repository_id"]
@@ -664,6 +750,14 @@ class IncrementalIndexer:
                     return "blocked" if retry else "skipped"
                 if result.semantic or result.error == "Semantic indexing did not complete":
                     self._mark_closeout(marker)
+                    if (
+                        admitted
+                        and result.semantic
+                        and result.semantic.get("pending_vector_deletion")
+                    ):
+                        current = self._stored_file(relative_path)
+                        if current and current.get("content_hash"):
+                            self._mark_deletions(marker, admitted, current["content_hash"])
                     return "blocked"
                 return "error"
             if retry:

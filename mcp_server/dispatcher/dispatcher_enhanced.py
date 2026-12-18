@@ -2968,7 +2968,9 @@ class EnhancedDispatcher:
                     "Required semantic mutation did not complete",
                     semantic=semantic_stats,
                 )
-            self._require_pending_vector_deletions_drained(ctx, _sem)
+            deletion_error = self._finish_vector_deletions(ctx, path, _sem, semantic_stats)
+            if deletion_error:
+                return deletion_error
             try:
                 stat = path.stat()
                 with self._file_cache_lock:
@@ -4205,7 +4207,7 @@ class EnhancedDispatcher:
             )
 
     def _require_pending_vector_deletions_drained(
-        self, ctx: RepoContext, sem: Optional[SemanticIndexer]
+        self, ctx: RepoContext, sem: Optional[SemanticIndexer], *, admitted: str | None = None
     ) -> None:
         """Fence a direct mutation until its orphaned remote vectors are deleted."""
         store = ctx.sqlite_store
@@ -4215,11 +4217,52 @@ class EnhancedDispatcher:
             return
         if sem is None:
             raise RuntimeError("Required semantic deletion did not complete")
-        outcome = store.drain_pending_vector_deletions(
-            lambda collection, point_ids: sem.delete_remote_points(point_ids, collection=collection)
-        )
+
+        def check_generation() -> None:
+            if admitted is not None:
+                if self._semantic_registry is not None:
+                    self._semantic_registry._resolve(ctx.repo_id, ctx)
+                if generation(ctx) != admitted:
+                    raise RuntimeError("Index generation changed during vector cleanup")
+
+        def delete(collection: str | None, point_ids: list[Any]) -> None:
+            check_generation()
+            sem.delete_remote_points(point_ids, collection=collection)
+            check_generation()
+
+        check_generation()
+        outcome = store.drain_pending_vector_deletions(delete)
         if outcome["rows_remaining"] or outcome["groups_failed"]:
             raise RuntimeError("Required semantic deletion did not complete")
+
+    def _finish_vector_deletions(
+        self,
+        ctx: RepoContext,
+        path: Path,
+        sem: Optional[SemanticIndexer],
+        stats: Optional[Dict[str, Any]],
+    ) -> Optional[IndexResult]:
+        """Keep completed semantic work visible when only the strict drain fails."""
+        try:
+            self._require_pending_vector_deletions_drained(ctx, sem)
+        except Exception as exc:
+            return IndexResult(
+                IndexResultStatus.ERROR,
+                path,
+                None,
+                None,
+                str(exc),
+                semantic={**(stats or {}), "pending_vector_deletion": True},
+            )
+        return None
+
+    @_semantic_operation
+    def retry_pending_vector_deletions(self, ctx: RepoContext, admitted: str) -> None:
+        """Retry a direct mutation's ledger under a fresh semantic lease."""
+        if ctx.staging:
+            return
+        sem = self._get_semantic_indexer(ctx)
+        self._require_pending_vector_deletions_drained(ctx, sem, admitted=admitted)
 
     @_semantic_operation
     def index_directory(
@@ -5026,7 +5069,13 @@ class EnhancedDispatcher:
                     raise RuntimeError("Renamed committed content was not reindexed")
             semantic_stats = None
             if _sem is not None:
-                semantic_stats = self.rebuild_semantic_for_paths(ctx, [new_path])
+                try:
+                    semantic_stats = self.rebuild_semantic_for_paths(ctx, [new_path])
+                except Exception as exc:
+                    # The SQLite move already committed. Signal destination
+                    # closeout just as for a returned batch failure.
+                    logger.warning("Rename semantic closeout failed: %s", type(exc).__name__)
+                    semantic_stats = {"semantic_failed": 1, "semantic_stage": "failed"}
             if semantic_stats and (
                 semantic_stats.get("semantic_failed") or semantic_stats.get("semantic_blocked")
             ):
@@ -5041,7 +5090,12 @@ class EnhancedDispatcher:
                     error="Required semantic mutation did not complete",
                     semantic=semantic_stats,
                 )
-            self._require_pending_vector_deletions_drained(ctx, _sem)
+            deletion_error = self._finish_vector_deletions(ctx, new_path, _sem, semantic_stats)
+            if deletion_error:
+                with self._file_cache_lock:
+                    self._file_cache.pop(str(old_path), None)
+                    self._file_cache.pop(str(new_path), None)
+                return deletion_error
             self._operation_stats["moves"] = self._operation_stats.get("moves", 0) + 1
             return IndexResult(
                 status=IndexResultStatus.MOVED,

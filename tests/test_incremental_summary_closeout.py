@@ -5,6 +5,7 @@ import sqlite3
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +18,266 @@ from tests.test_summary_decisions import _replace_database, offline, update  # n
 def _rows(db_path: str) -> list[tuple]:
     with closing(sqlite3.connect(db_path)) as db:
         return db.execute("SELECT is_authoritative, audit_metadata FROM chunk_summaries").fetchall()
+
+
+@pytest.fixture
+def vector_update(update, monkeypatch) -> tuple[Path, str, SimpleNamespace]:
+    ctx, dispatcher, _, generations = update
+    store = ctx.sqlite_store
+    path = ctx.workspace_root / "price.py"
+    path.write_text("def price(x): return x+1\n")
+    assert not dispatcher.index_file(ctx, path).error
+    old = store.find_chunk_at_line(path.name, 1)["chunk_hash"]
+    store.upsert_semantic_point("fixture", old, 41, "collection")
+    generations.clear()
+    strict = dispatcher._get_semantic_indexer(ctx).index_files_batch
+    calls = SimpleNamespace(batches=[], deletes=[], failures=0)
+
+    def batch(paths: list[Path], **kwargs) -> dict:
+        calls.batches.append(paths)
+        result = strict(paths, **kwargs)
+        current = store.find_chunk_at_line(paths[0].name, 1)["chunk_hash"]
+        assert store.admit_semantic_point_links([("fixture", current, 42, sem.collection)], {})
+        return result
+
+    def delete(points: list[int], *, collection: str) -> None:
+        calls.deletes.append((collection, points))
+        if len(calls.deletes) <= calls.failures:
+            raise RuntimeError("Transient deletion failure")
+
+    sem = SimpleNamespace(
+        semantic_profile=SimpleNamespace(profile_id="fixture"),
+        collection="collection",
+        index_files_batch=batch,
+        delete_remote_points=delete,
+        cleanup_stale_semantic_artifacts=lambda **kwargs: {},
+    )
+    monkeypatch.setattr(dispatcher, "_get_semantic_indexer", lambda ctx: sem)
+    monkeypatch.setattr(dispatcher, "_match_plugin", lambda *args: None)
+    return path, old, calls
+
+
+@pytest.mark.parametrize(
+    ("fence", "failures", "mode"),
+    [
+        (False, 0, "enforce"),
+        (True, 0, "enforce"),
+        (False, 1, "enforce"),
+        (True, 2, "enforce"),
+        (False, 2, "off"),
+    ],
+)
+def test_vector_closeout_replay(
+    vector_update, update, offline, monkeypatch, fence: bool, failures: int, mode: str
+) -> None:
+    ctx, dispatcher, requests, generations = update
+    store = ctx.sqlite_store
+    path, old, calls = vector_update
+    # This point will be linked again before deletion, so only 41 is an orphan.
+    store.upsert_semantic_point("fixture", old + ":part:0", 42, "collection")
+    calls.failures = failures
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
+    if fence:
+        _, writer, *_ = offline
+        predict = writer.decision_fixture.predict
+
+        async def change_generation(state: str) -> dict:
+            ctx.registry_entry.index_generation = "g2"
+            return await predict(state)
+
+        writer.decision_fixture = replace(writer.decision_fixture, predict=change_generation)
+
+    path.write_text("def price(x): return x + 1\n")
+    change = FileChange(path.name, "modified")
+    blocked = int(fence) + failures
+    committed = None
+    for attempt in range(blocked + 2):
+        indexer = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
+        stats = indexer.update_from_changes([change])
+        assert (stats.errors, stats.files_indexed, stats.files_skipped) == (
+            attempt < blocked,
+            attempt == blocked,
+            attempt > blocked,
+        )
+        assert indexer._closeout_marker(path.name).is_dir() == (attempt < blocked)
+        assert bool(store.get_pending_vector_deletions()) == (attempt < blocked)
+        assert store.search_bm25("price")[0]["relative_path"] == path.name
+        assert store.get_symbol("price")[0]["line_start"] == 1
+        if fence and attempt == 0:
+            assert not _rows(store.db_path) and not calls.batches and not calls.deletes
+            continue
+        current = store.find_chunk_at_line(path.name, 1)["chunk_hash"]
+        assert current != old and store.get_semantic_point_ids("fixture", [current]) == [42]
+        summary = store.get_chunk_summary(current)
+        assert summary["is_authoritative"]
+        assert bool(summary["audit_metadata"].get("reuse")) == (not fence and mode == "enforce")
+        committed = committed or summary
+        assert summary == committed
+    assert calls.batches == [[path]]
+    assert calls.deletes == [("collection", [41])] * (failures + 1)
+    assert len(requests) == int(mode == "enforce")
+    assert len(generations) == int(fence or mode == "off")
+
+
+def test_staged_retry_leaves_old_generation_deletions_deferred(vector_update, update) -> None:
+    ctx, dispatcher, requests, generations = update
+    ctx = replace(ctx, staging=True)
+    store = ctx.sqlite_store
+    path, _, calls = vector_update
+    sem = dispatcher._get_semantic_indexer(ctx)
+    sem.collection = "staged"
+    sem.embedding_dimension = 3
+    sem.distance_metric = "cosine"
+
+    def prepare() -> None:
+        ctx.registry_entry.index_generation = "g2"
+
+    sem._prepare_for_writes = prepare
+    path.write_text("def price(x): return x + 1\n")
+    for expected in [(1, 0, 0), (0, 1, 0), (0, 0, 1)]:
+        indexer = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
+        stats = indexer.update_from_changes([FileChange(path.name, "modified")])
+        assert (stats.errors, stats.files_indexed, stats.files_skipped) == expected
+        assert len(store.get_pending_vector_deletions()) == 1
+        assert indexer._closeout_marker(path.name).is_dir() == bool(stats.errors)
+    assert not calls.deletes and calls.batches == [[path]]
+    assert not requests and len(generations) == 1
+
+
+def test_deletion_only_retry_requires_current_store(vector_update, update) -> None:
+    from mcp_server.storage.store_registry import StoreRegistry
+
+    ctx, dispatcher, requests, generations = update
+    store = ctx.sqlite_store
+    path, _, calls = vector_update
+    calls.failures = 1
+    path.write_text("def price(x): return x + 1\n")
+    ctx.registry_entry.index_path = store.db_path
+    current = StoreRegistry.binding(ctx.registry_entry)
+    for binding, expected in [(current, 1), (("stale",), 1), (current, 0)]:
+        store.registry_binding = binding
+        indexer = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
+        stats = indexer.update_from_changes([FileChange(path.name, "modified")])
+        assert (stats.errors, stats.files_indexed) == (expected, 1 - expected)
+        assert indexer._closeout_marker(path.name).is_dir() == bool(expected)
+        assert len(store.get_pending_vector_deletions()) == expected
+        assert len(calls.deletes) == 2 - expected
+    assert calls.batches == [[path]] and len(requests) == 1 and not generations
+
+
+def test_generation_change_during_delete_keeps_ledger(vector_update, update) -> None:
+    ctx, dispatcher, requests, generations = update
+    store = ctx.sqlite_store
+    path, _, calls = vector_update
+    calls.failures = 1
+    path.write_text("def price(x): return x + 1\n")
+    sem = dispatcher._get_semantic_indexer(ctx)
+    delete = sem.delete_remote_points
+
+    def change_generation(points: list[int], *, collection: str) -> None:
+        delete(points, collection=collection)
+        ctx.registry_entry.index_generation = "g2"
+
+    sem.delete_remote_points = change_generation
+    for expected in [1, 1, 0]:
+        indexer = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
+        stats = indexer.update_from_changes([FileChange(path.name, "modified")])
+        assert (stats.errors, stats.files_indexed) == (expected, 1 - expected)
+        assert len(store.get_pending_vector_deletions()) == expected
+        assert indexer._closeout_marker(path.name).is_dir() == bool(expected)
+    # The first generation's completed batch cannot attest to the replacement.
+    assert calls.batches == [[path], [path]]
+    assert calls.deletes == [("collection", [41])] * 3
+    assert len(requests) == 1 and not generations
+
+
+def test_legacy_move_still_rebuilds_destination(update, monkeypatch) -> None:
+    ctx, dispatcher, _, _ = update
+    target = ctx.workspace_root / "renamed.py"
+    target.write_text("def price(x): return x+1\n")
+    rebuilt = []
+    monkeypatch.setattr(dispatcher, "move_file", lambda *args: None)
+    monkeypatch.setattr(
+        dispatcher, "rebuild_semantic_for_paths", lambda ctx, paths: rebuilt.extend(paths)
+    )
+    indexer = IncrementalIndexer(ctx.sqlite_store, dispatcher, ctx.workspace_root, ctx=ctx)
+    stats = indexer.update_from_changes([FileChange(target.name, "renamed", "price.py")])
+    assert (stats.errors, stats.files_moved) == (0, 1)
+    assert rebuilt == [target]
+
+
+@pytest.mark.parametrize("action", ["renamed", "deleted"])
+@pytest.mark.parametrize("failures", [0, 2])
+def test_vector_cleanup_after_path_change(
+    vector_update, update, action: str, failures: int
+) -> None:
+    ctx, dispatcher, requests, generations = update
+    store = ctx.sqlite_store
+    path, old, calls = vector_update
+    before = store.get_chunk_summary(old)
+    calls.failures = failures
+    if action == "renamed":
+        target = path.rename(path.with_name("renamed.py"))
+        change = FileChange(target.name, action, path.name)
+    else:
+        path.unlink()
+        change = FileChange(path.name, action)
+    for attempt in range(failures + 2):
+        indexer = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
+        stats = indexer.update_from_changes([change])
+        assert stats.errors == (attempt < failures)
+        assert stats.files_moved == (action == "renamed" and attempt >= failures)
+        assert stats.files_removed == (action == "deleted" and attempt >= failures)
+        assert indexer._closeout_marker(change.path).is_dir() == (attempt < failures)
+        assert len(store.get_pending_vector_deletions()) == int(attempt < failures)
+        if action == "renamed":
+            assert store.get_chunk_summary(old) == before
+            assert store.get_semantic_point_ids("fixture", [old]) == [42]
+        else:
+            assert not store.get_chunk_summary(old) and not store.get_symbol("price")
+    assert calls.deletes == [("collection", [41])] * (failures + 1)
+    assert calls.batches == ([[target]] if action == "renamed" else [])
+    assert not requests and not generations
+
+
+@pytest.mark.parametrize("fault", ["fence", "exception", "clean"])
+def test_rename_replay_after_sqlite_move(vector_update, update, monkeypatch, fault: str) -> None:
+    from mcp_server.setup import semantic_preflight
+
+    ctx, dispatcher, requests, generations = update
+    store = ctx.sqlite_store
+    path, old, calls = vector_update
+    before = store.get_chunk_summary(old)
+    target = path.rename(path.with_name("renamed.py"))
+    change = FileChange(target.name, "renamed", path.name)
+    original = semantic_preflight.run_semantic_preflight
+    preflights = []
+
+    def preflight(**kwargs) -> SimpleNamespace:
+        preflights.append(1)
+        if fault == "exception" and len(preflights) == 1:
+            raise RuntimeError("Preflight unavailable")
+        if fault == "fence" and len(preflights) == 1:
+            ctx.registry_entry.index_generation = "g2"
+        return original(**kwargs)
+
+    monkeypatch.setattr(semantic_preflight, "run_semantic_preflight", preflight)
+    for attempt in range(3):
+        indexer = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
+        stats = indexer.update_from_changes([change])
+        blocked = fault != "clean" and attempt == 0
+        assert (stats.errors, stats.files_moved) == (blocked, not blocked)
+        assert indexer._closeout_marker(target.name).is_dir() == blocked
+        assert store.get_chunk_summary(old) == before
+        assert not store.get_file_by_path(path.name) and store.get_file_by_path(target.name)
+    assert len(preflights) == 1 + int(fault != "clean")
+    assert calls.batches == [[target]] and calls.deletes == [("collection", [41])]
+    assert not requests and not generations
+    with closing(sqlite3.connect(store.db_path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM file_moves").fetchone() == (1,)
+    # A coincidentally matching destination is not proof of a different move.
+    other = FileChange(target.name, "renamed", "other.py")
+    assert indexer.update_from_changes([other]).errors == 1
 
 
 @pytest.mark.parametrize("phase", ["unchanged", "replace", "registration"])
