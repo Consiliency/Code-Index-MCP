@@ -29,41 +29,41 @@ from baml_bridge import define_function as _define_function
 T = typing.TypeVar("T")
 
 
-is_true       = _define_function("assert.is_true", "sync",  ["condition"], binding_name="is_true", binding_qualname="is_true", binding_module=__name__)
-is_true_async = _define_function("assert.is_true", "async", ["condition"], binding_name="is_true_async", binding_qualname="is_true_async", binding_module=__name__)
+is_true      = _define_function("assert.is_true", "async", ["condition"], binding_name="is_true", binding_qualname="is_true", binding_module=__name__)
+is_true_sync = _define_function("assert.is_true", "sync",  ["condition"], binding_name="is_true_sync", binding_qualname="is_true_sync", binding_module=__name__)
 
 
-not_null       = _define_function("assert.not_null", "sync",  ["value"], binding_name="not_null", binding_qualname="not_null", binding_module=__name__)
-not_null_async = _define_function("assert.not_null", "async", ["value"], binding_name="not_null_async", binding_qualname="not_null_async", binding_module=__name__)
+not_null      = _define_function("assert.not_null", "async", ["value"], binding_name="not_null", binding_qualname="not_null", binding_module=__name__)
+not_null_sync = _define_function("assert.not_null", "sync",  ["value"], binding_name="not_null_sync", binding_qualname="not_null_sync", binding_module=__name__)
 
 
-equal       = _define_function("assert.equal", "sync",  ["actual", "expected"], binding_name="equal", binding_qualname="equal", binding_module=__name__)
-equal_async = _define_function("assert.equal", "async", ["actual", "expected"], binding_name="equal_async", binding_qualname="equal_async", binding_module=__name__)
+equal      = _define_function("assert.equal", "async", ["actual", "expected"], binding_name="equal", binding_qualname="equal", binding_module=__name__)
+equal_sync = _define_function("assert.equal", "sync",  ["actual", "expected"], binding_name="equal_sync", binding_qualname="equal_sync", binding_module=__name__)
 
 
-approx_equal       = _define_function("assert.approx_equal", "sync",  ["actual", "expected", "eps"], binding_name="approx_equal", binding_qualname="approx_equal", binding_module=__name__)
-approx_equal_async = _define_function("assert.approx_equal", "async", ["actual", "expected", "eps"], binding_name="approx_equal_async", binding_qualname="approx_equal_async", binding_module=__name__)
+approx_equal      = _define_function("assert.approx_equal", "async", ["actual", "expected", "eps"], binding_name="approx_equal", binding_qualname="approx_equal", binding_module=__name__)
+approx_equal_sync = _define_function("assert.approx_equal", "sync",  ["actual", "expected", "eps"], binding_name="approx_equal_sync", binding_qualname="approx_equal_sync", binding_module=__name__)
 
 
-contains       = _define_function("assert.contains", "sync",  ["haystack", "needle"], binding_name="contains", binding_qualname="contains", binding_module=__name__)
-contains_async = _define_function("assert.contains", "async", ["haystack", "needle"], binding_name="contains_async", binding_qualname="contains_async", binding_module=__name__)
+contains      = _define_function("assert.contains", "async", ["haystack", "needle"], binding_name="contains", binding_qualname="contains", binding_module=__name__)
+contains_sync = _define_function("assert.contains", "sync",  ["haystack", "needle"], binding_name="contains_sync", binding_qualname="contains_sync", binding_module=__name__)
 
 
-is_type       = _define_function("assert.is_type", "sync",  ["actual"], binding_name="is_type", binding_qualname="is_type", binding_module=__name__, type_params=["T"])
-is_type_async = _define_function("assert.is_type", "async", ["actual"], binding_name="is_type_async", binding_qualname="is_type_async", binding_module=__name__, type_params=["T"])
+is_type      = _define_function("assert.is_type", "async", ["actual"], binding_name="is_type", binding_qualname="is_type", binding_module=__name__, type_params=["T"])
+is_type_sync = _define_function("assert.is_type", "sync",  ["actual"], binding_name="is_type_sync", binding_qualname="is_type_sync", binding_module=__name__, type_params=["T"])
 
 
 __all__ = [
     "is_true",
-    "is_true_async",
+    "is_true_sync",
     "not_null",
-    "not_null_async",
+    "not_null_sync",
     "equal",
-    "equal_async",
+    "equal_sync",
     "approx_equal",
-    "approx_equal_async",
+    "approx_equal_sync",
     "contains",
-    "contains_async",
+    "contains_sync",
     "is_type",
-    "is_type_async",
+    "is_type_sync",
 ]

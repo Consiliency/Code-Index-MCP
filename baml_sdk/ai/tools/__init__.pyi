@@ -42,9 +42,9 @@ class Tool(pydantic.BaseModel):
     description: str
     input_schema: typing.Dict[str, typing.Any]
     handler: typing.Optional[typing.Any] = None
-    raw_handler: typing.Optional[typing.Callable[[typing.Dict[str, typing.Any]], str]] = None
+    raw_handler: typing.Optional[typing.Callable[[typing.Dict[str, typing.Any]], typing.Union[str, typing.Coroutine[typing.Any, typing.Any, str]]]] = None
     on_error: typing.Optional[ErrorMode] = None
-    def call(self, args: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> str:
+    async def call(self, args: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> str:
         """The total boundary around one call. A throw here is the tool's
         failure, not the run's.
 
@@ -53,7 +53,7 @@ class Tool(pydantic.BaseModel):
         aligns a model's arguments to its handler's parameters
         (`_typed_arguments`), dispatches through reflection, which validates
         them, and JSON-serializes the result."""
-    async def call_async(self, args: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> str:
+    def call_sync(self, args: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> str:
         """The total boundary around one call. A throw here is the tool's
         failure, not the run's.
 
@@ -64,7 +64,7 @@ class Tool(pydantic.BaseModel):
         them, and JSON-serializes the result."""
 
 
-def _typed_arguments(tool: str, handler: typing.Any, args: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> typing.Dict[str, typing.Any]:
+async def _typed_arguments(tool: str, handler: typing.Any, args: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> typing.Dict[str, typing.Any]:
     """(internal) The arguments of a tool call as `reflect.call_any` takes them.
 
     A provider hands over a model's arguments as parsed JSON: a class is a
@@ -78,11 +78,15 @@ def _typed_arguments(tool: str, handler: typing.Any, args: typing.Dict[str, typi
     An argument passes as it arrived when it names no parameter, and when it is
     already a value of its parameter's type: that is what BAML code passes when
     it calls a tool itself, and it is every value of an `unknown` parameter.
-    `reflect.call_any` judges every argument that passed.
+    `reflect.call_any` judges every argument that passed. One exception: when a
+    model writes part of the parameter's type as a `baml.FromLlmOutput` shape,
+    its JSON is always aligned, so it reads as `baml.sap.parse` reads it. For
+    `at: baml.time.Instant | string`, the string `"2026-01-01T00:00:00Z"` is
+    an `Instant`, not a string.
 
     Raises:
         InvalidArgument"""
-async def _typed_arguments_async(tool: str, handler: typing.Any, args: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> typing.Dict[str, typing.Any]:
+def _typed_arguments_sync(tool: str, handler: typing.Any, args: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> typing.Dict[str, typing.Any]:
     """(internal) The arguments of a tool call as `reflect.call_any` takes them.
 
     A provider hands over a model's arguments as parsed JSON: a class is a
@@ -96,25 +100,29 @@ async def _typed_arguments_async(tool: str, handler: typing.Any, args: typing.Di
     An argument passes as it arrived when it names no parameter, and when it is
     already a value of its parameter's type: that is what BAML code passes when
     it calls a tool itself, and it is every value of an `unknown` parameter.
-    `reflect.call_any` judges every argument that passed.
+    `reflect.call_any` judges every argument that passed. One exception: when a
+    model writes part of the parameter's type as a `baml.FromLlmOutput` shape,
+    its JSON is always aligned, so it reads as `baml.sap.parse` reads it. For
+    `at: baml.time.Instant | string`, the string `"2026-01-01T00:00:00Z"` is
+    an `Instant`, not a string.
 
     Raises:
         InvalidArgument"""
 
 
-def tool(handler: typing.Any, *, name: typing.Union[str, None, UNSET] = None, description: typing.Union[str, None, UNSET] = None, on_error: typing.Union[ErrorMode, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Tool:
+async def tool(handler: typing.Any, *, name: typing.Union[str, None, UNSET] = None, description: typing.Union[str, None, UNSET] = None, on_error: typing.Union[ErrorMode, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Tool:
     """The explicit constructor. `tools: [f]` normalizes through this.
 
     Raises:
         InvalidArgument, Unsupported, DecodeError"""
-async def tool_async(handler: typing.Any, *, name: typing.Union[str, None, UNSET] = None, description: typing.Union[str, None, UNSET] = None, on_error: typing.Union[ErrorMode, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Tool:
+def tool_sync(handler: typing.Any, *, name: typing.Union[str, None, UNSET] = None, description: typing.Union[str, None, UNSET] = None, on_error: typing.Union[ErrorMode, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Tool:
     """The explicit constructor. `tools: [f]` normalizes through this.
 
     Raises:
         InvalidArgument, Unsupported, DecodeError"""
 
 
-def raw_tool(name: str, description: str, input_schema: typing.Dict[str, typing.Any], handler: typing.Callable[[typing.Dict[str, typing.Any]], str], *, on_error: typing.Union[ErrorMode, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Tool:
+async def raw_tool(name: str, description: str, input_schema: typing.Dict[str, typing.Any], handler: typing.Callable[[typing.Dict[str, typing.Any]], typing.Union[str, typing.Coroutine[typing.Any, typing.Any, str]]], *, on_error: typing.Union[ErrorMode, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Tool:
     """The constructor for tools whose schema does not derive from a BAML
     signature: the caller supplies the JSON Schema and a handler over the raw
     argument map. This is how dynamic tool sources (MCP servers) become
@@ -122,7 +130,7 @@ def raw_tool(name: str, description: str, input_schema: typing.Dict[str, typing.
 
     Raises:
         InvalidArgument"""
-async def raw_tool_async(name: str, description: str, input_schema: typing.Dict[str, typing.Any], handler: typing.Callable[[typing.Dict[str, typing.Any]], str], *, on_error: typing.Union[ErrorMode, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Tool:
+def raw_tool_sync(name: str, description: str, input_schema: typing.Dict[str, typing.Any], handler: typing.Callable[[typing.Dict[str, typing.Any]], typing.Union[str, typing.Coroutine[typing.Any, typing.Any, str]]], *, on_error: typing.Union[ErrorMode, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Tool:
     """The constructor for tools whose schema does not derive from a BAML
     signature: the caller supplies the JSON Schema and a handler over the raw
     argument map. This is how dynamic tool sources (MCP servers) become
@@ -135,31 +143,31 @@ async def raw_tool_async(name: str, description: str, input_schema: typing.Dict[
 class Toolbox(pydantic.BaseModel):
     entries: typing.List[Tool]
     @staticmethod
-    def new(tools: typing.List[Tool], *, _baml: _BamlOptions | None = None) -> Toolbox:
+    async def new(tools: typing.List[Tool], *, _baml: _BamlOptions | None = None) -> Toolbox:
         """Rejects duplicate names, so a toolbox is well-formed on construction.
 
         Raises:
             InvalidArgument"""
     @staticmethod
-    async def new_async(tools: typing.List[Tool], *, _baml: _BamlOptions | None = None) -> Toolbox:
+    def new_sync(tools: typing.List[Tool], *, _baml: _BamlOptions | None = None) -> Toolbox:
         """Rejects duplicate names, so a toolbox is well-formed on construction.
 
         Raises:
             InvalidArgument"""
-    def list(self, *, _baml: _BamlOptions | None = None) -> typing.List[Tool]: ...
-    async def list_async(self, *, _baml: _BamlOptions | None = None) -> typing.List[Tool]: ...
-    def get(self, name: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[Tool]: ...
-    async def get_async(self, name: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[Tool]: ...
-    def is_empty(self, *, _baml: _BamlOptions | None = None) -> bool: ...
-    async def is_empty_async(self, *, _baml: _BamlOptions | None = None) -> bool: ...
+    async def list(self, *, _baml: _BamlOptions | None = None) -> typing.List[Tool]: ...
+    def list_sync(self, *, _baml: _BamlOptions | None = None) -> typing.List[Tool]: ...
+    async def get(self, name: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[Tool]: ...
+    def get_sync(self, name: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[Tool]: ...
+    async def is_empty(self, *, _baml: _BamlOptions | None = None) -> bool: ...
+    def is_empty_sync(self, *, _baml: _BamlOptions | None = None) -> bool: ...
 
 
 __all__ = [
     "ErrorMode",
     "Tool",
     "tool",
-    "tool_async",
+    "tool_sync",
     "raw_tool",
-    "raw_tool_async",
+    "raw_tool_sync",
     "Toolbox",
 ]

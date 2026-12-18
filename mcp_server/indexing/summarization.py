@@ -765,9 +765,9 @@ class ChunkWriter:
             and not _stop_requested(cancel_check)
         ):
             try:
-                from baml_sdk import SummarizeChunkAlone_async
+                from baml_sdk import SummarizeChunkAlone
 
-                result = await SummarizeChunkAlone_async(
+                result = await SummarizeChunkAlone(
                     language=language,
                     symbol=symbol or "unknown",
                     line_start=chunk_start,
@@ -1065,7 +1065,7 @@ class FileBatchSummarizer(ChunkWriter):
                 f"({_BATCH_FILE_SIZE_THRESHOLD:,} chars)"
             )
 
-        from baml_sdk import ChunkInput, SummarizeFileChunks_async
+        from baml_sdk import ChunkInput, SummarizeFileChunks
 
         language = (chunks[0].get("language") or "unknown") if chunks else "unknown"
         chunk_inputs = [
@@ -1080,7 +1080,7 @@ class FileBatchSummarizer(ChunkWriter):
             for c in chunks
         ]
 
-        result = await SummarizeFileChunks_async(
+        result = await SummarizeFileChunks(
             language=language,
             file_path=file_path,
             file_content=file_content,

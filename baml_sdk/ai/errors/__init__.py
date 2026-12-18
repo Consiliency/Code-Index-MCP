@@ -39,12 +39,12 @@ class RetrySafety(str, enum.Enum):
     Unsafe = "Unsafe"
 
 
-normalize       = _define_function("ai.errors.normalize", "sync",  ["error"], binding_name="normalize", binding_qualname="normalize", binding_module=__name__)
-normalize_async = _define_function("ai.errors.normalize", "async", ["error"], binding_name="normalize_async", binding_qualname="normalize_async", binding_module=__name__)
+normalize      = _define_function("ai.errors.normalize", "async", ["error"], binding_name="normalize", binding_qualname="normalize", binding_module=__name__)
+normalize_sync = _define_function("ai.errors.normalize", "sync",  ["error"], binding_name="normalize_sync", binding_qualname="normalize_sync", binding_module=__name__)
 
 
-normalize_invoke       = _define_function("ai.errors.normalize_invoke", "sync",  ["error"], binding_name="normalize_invoke", binding_qualname="normalize_invoke", binding_module=__name__)
-normalize_invoke_async = _define_function("ai.errors.normalize_invoke", "async", ["error"], binding_name="normalize_invoke_async", binding_qualname="normalize_invoke_async", binding_module=__name__)
+normalize_invoke      = _define_function("ai.errors.normalize_invoke", "async", ["error"], binding_name="normalize_invoke", binding_qualname="normalize_invoke", binding_module=__name__)
+normalize_invoke_sync = _define_function("ai.errors.normalize_invoke", "sync",  ["error"], binding_name="normalize_invoke_sync", binding_qualname="normalize_invoke_sync", binding_module=__name__)
 
 
 class RateLimited(pydantic.BaseModel):
@@ -242,8 +242,8 @@ class StreamingUnsupported(pydantic.BaseModel):
     requested_model: str
 
 
-classify_http       = _define_function("ai.errors.classify_http", "sync",  ["provider", "status_code", "body"], ["headers"], binding_name="classify_http", binding_qualname="classify_http", binding_module=__name__)
-classify_http_async = _define_function("ai.errors.classify_http", "async", ["provider", "status_code", "body"], ["headers"], binding_name="classify_http_async", binding_qualname="classify_http_async", binding_module=__name__)
+classify_http      = _define_function("ai.errors.classify_http", "async", ["provider", "status_code", "body"], ["headers"], binding_name="classify_http", binding_qualname="classify_http", binding_module=__name__)
+classify_http_sync = _define_function("ai.errors.classify_http", "sync",  ["provider", "status_code", "body"], ["headers"], binding_name="classify_http_sync", binding_qualname="classify_http_sync", binding_module=__name__)
 
 
 InvokeError: typing.TypeAlias = typing.Union[typing.Any, baml.errors.Timeout, baml.errors.UnknownError, reflect.errors.CompilationError]
@@ -255,9 +255,9 @@ RaisedInClient: typing.TypeAlias = typing.Union[InvokeError, baml.errors.Invalid
 __all__ = [
     "RetrySafety",
     "normalize",
-    "normalize_async",
+    "normalize_sync",
     "normalize_invoke",
-    "normalize_invoke_async",
+    "normalize_invoke_sync",
     "RateLimited",
     "NetworkFailure",
     "InvalidRequest",
@@ -272,7 +272,7 @@ __all__ = [
     "ToolFailedError",
     "StreamingUnsupported",
     "classify_http",
-    "classify_http_async",
+    "classify_http_sync",
     "InvokeError",
     "RaisedInClient",
 ]
@@ -290,7 +290,4 @@ class Failure:
         return types.GenericAlias(cls, args)
 
 
-try:
-    __all__.extend(["Failure"])
-except NameError:
-    __all__ = ["Failure"]
+__all__ += ["Failure"]

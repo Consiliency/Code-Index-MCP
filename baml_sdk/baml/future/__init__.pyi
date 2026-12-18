@@ -45,7 +45,7 @@ class State(str, enum.Enum):
 
 
 class Future(pydantic.BaseModel, typing.Generic[T, E]):
-    def cancel(self, *, _baml: _BamlOptions | None = None) -> bool:
+    async def cancel(self, *, _baml: _BamlOptions | None = None) -> bool:
         """Request cancellation of the future: fires its cancel token. A task that
         has not started yet never starts; a running one throws
         `baml.panics.Cancelled` at its next checkpoint (an `await` or an IO
@@ -56,7 +56,7 @@ class Future(pydantic.BaseModel, typing.Generic[T, E]):
 
         Returns `true` if this call fired the token, `false` if the future was
         already settled or cancellation was already requested."""
-    async def cancel_async(self, *, _baml: _BamlOptions | None = None) -> bool:
+    def cancel_sync(self, *, _baml: _BamlOptions | None = None) -> bool:
         """Request cancellation of the future: fires its cancel token. A task that
         has not started yet never starts; a running one throws
         `baml.panics.Cancelled` at its next checkpoint (an `await` or an IO
@@ -67,36 +67,96 @@ class Future(pydantic.BaseModel, typing.Generic[T, E]):
 
         Returns `true` if this call fired the token, `false` if the future was
         already settled or cancellation was already requested."""
-    def is_settled(self, *, _baml: _BamlOptions | None = None) -> bool:
+    async def is_settled(self, *, _baml: _BamlOptions | None = None) -> bool:
         """`true` if the future has reached a terminal state (Ready, Error,
         or Cancelled). Once `true`, this method's result never changes."""
-    async def is_settled_async(self, *, _baml: _BamlOptions | None = None) -> bool:
+    def is_settled_sync(self, *, _baml: _BamlOptions | None = None) -> bool:
         """`true` if the future has reached a terminal state (Ready, Error,
         or Cancelled). Once `true`, this method's result never changes."""
-    def is_cancelled(self, *, _baml: _BamlOptions | None = None) -> bool:
+    async def is_cancelled(self, *, _baml: _BamlOptions | None = None) -> bool:
         """`true` if the future was cancelled before producing a value.
         Implies `is_settled() == true`."""
-    async def is_cancelled_async(self, *, _baml: _BamlOptions | None = None) -> bool:
+    def is_cancelled_sync(self, *, _baml: _BamlOptions | None = None) -> bool:
         """`true` if the future was cancelled before producing a value.
         Implies `is_settled() == true`."""
-    def is_result(self, *, _baml: _BamlOptions | None = None) -> bool:
+    async def is_result(self, *, _baml: _BamlOptions | None = None) -> bool:
         """`true` if the future settled with a successful value. Implies
         `is_settled() == true`."""
-    async def is_result_async(self, *, _baml: _BamlOptions | None = None) -> bool:
+    def is_result_sync(self, *, _baml: _BamlOptions | None = None) -> bool:
         """`true` if the future settled with a successful value. Implies
         `is_settled() == true`."""
-    def is_error(self, *, _baml: _BamlOptions | None = None) -> bool:
+    async def is_error(self, *, _baml: _BamlOptions | None = None) -> bool:
         """`true` if the future settled with an error. Implies
         `is_settled() == true`."""
-    async def is_error_async(self, *, _baml: _BamlOptions | None = None) -> bool:
+    def is_error_sync(self, *, _baml: _BamlOptions | None = None) -> bool:
         """`true` if the future settled with an error. Implies
         `is_settled() == true`."""
-    def state(self, *, _baml: _BamlOptions | None = None) -> State:
+    async def state(self, *, _baml: _BamlOptions | None = None) -> State:
         """Return the current state of the future as a [`State`]
         variant."""
-    async def state_async(self, *, _baml: _BamlOptions | None = None) -> State:
+    def state_sync(self, *, _baml: _BamlOptions | None = None) -> State:
         """Return the current state of the future as a [`State`]
         variant."""
+    async def stack_trace(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[baml.errors.StackTrace]:
+        """Where the task settling this future is right now: its stack, outermost
+        frame first, standard-library frames left out. `null` once the future
+        has settled, or when no task settles it.
+
+        Every task pauses for the moment this takes, so it suits finding out
+        why a wait is taking too long, not a hot loop.
+
+        # Examples
+
+        ```baml
+        let work = spawn { transfer(alice, bob, 10) };
+        root.sys.sleep(root.time.Duration.from_seconds(5));
+        if let trace: root.errors.StackTrace = work.stack_trace() {
+            root.io.println("still running:\\n" + trace.to_string());
+            let _ = work.cancel();
+        }
+        ```"""
+    def stack_trace_sync(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[baml.errors.StackTrace]:
+        """Where the task settling this future is right now: its stack, outermost
+        frame first, standard-library frames left out. `null` once the future
+        has settled, or when no task settles it.
+
+        Every task pauses for the moment this takes, so it suits finding out
+        why a wait is taking too long, not a hot loop.
+
+        # Examples
+
+        ```baml
+        let work = spawn { transfer(alice, bob, 10) };
+        root.sys.sleep(root.time.Duration.from_seconds(5));
+        if let trace: root.errors.StackTrace = work.stack_trace() {
+            root.io.println("still running:\\n" + trace.to_string());
+            let _ = work.cancel();
+        }
+        ```"""
+    async def _id_(self, *, _baml: _BamlOptions | None = None) -> int:
+        """(internal) The id the engine knows this future's task by."""
+    def _id__sync(self, *, _baml: _BamlOptions | None = None) -> int:
+        """(internal) The id the engine knows this future's task by."""
+
+
+async def _task_report(future_id: int, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) What holds up the task settling future `future_id`: that
+    task, every task it waits on, directly or through others, and any deadlock
+    among them, as the stuck-task report prints them. Empty when no task
+    settles it. The engine answers it, pausing every task to read it."""
+def _task_report_sync(future_id: int, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) What holds up the task settling future `future_id`: that
+    task, every task it waits on, directly or through others, and any deadlock
+    among them, as the stuck-task report prints them. Empty when no task
+    settles it. The engine answers it, pausing every task to read it."""
+
+
+async def _task_stack(future_id: int, *, _baml: _BamlOptions | None = None) -> typing.Optional[baml.errors.StackTrace]:
+    """(internal) The stack of the task settling future `future_id`, or `null`
+    when no task does. The engine answers it, pausing every task to read it."""
+def _task_stack_sync(future_id: int, *, _baml: _BamlOptions | None = None) -> typing.Optional[baml.errors.StackTrace]:
+    """(internal) The stack of the task settling future `future_id`, or `null`
+    when no task does. The engine answers it, pausing every task to read it."""
 
 
 class Success(pydantic.BaseModel, typing.Generic[T]):
@@ -112,7 +172,7 @@ class Panicked(pydantic.BaseModel):
     context: baml.errors.Context
 
 
-def all_settled(futures: typing.List[typing.Any], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> typing.Any:
+async def all_settled(futures: typing.List[typing.Any], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> typing.Any:
     """Wait for every input and return one outcome per input, in input order.
     Typed errors become `Failure`; panics, including input cancellation, become
     `Panicked`. No input is cancelled because another input failed or panicked.
@@ -120,7 +180,7 @@ def all_settled(futures: typing.List[typing.Any], *, _types: dict[str, typing.An
 
     Cancelling the collector stops the wait; it is not an input outcome. Inputs
     remain governed by their own cancellation tokens and task groups."""
-async def all_settled_async(futures: typing.List[typing.Any], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> typing.Any:
+def all_settled_sync(futures: typing.List[typing.Any], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> typing.Any:
     """Wait for every input and return one outcome per input, in input order.
     Typed errors become `Failure`; panics, including input cancellation, become
     `Panicked`. No input is cancelled because another input failed or panicked.
@@ -130,14 +190,14 @@ async def all_settled_async(futures: typing.List[typing.Any], *, _types: dict[st
     remain governed by their own cancellation tokens and task groups."""
 
 
-def all(futures: typing.List[typing.Any], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> typing.Any:
+async def all(futures: typing.List[typing.Any], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> typing.Any:
     """Await every future and return their values in input order. On the first
     observed typed error, cancel the remaining futures and rethrow that error.
     Use `all_settled` to let every input settle and inspect each outcome.
 
     Failures are observed in input order, not strictly first-to-fail in
     wall-clock time. Panics propagate normally."""
-async def all_async(futures: typing.List[typing.Any], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> typing.Any:
+def all_sync(futures: typing.List[typing.Any], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> typing.Any:
     """Await every future and return their values in input order. On the first
     observed typed error, cancel the remaining futures and rethrow that error.
     Use `all_settled` to let every input settle and inspect each outcome.
@@ -150,14 +210,14 @@ class AllFailed(pydantic.BaseModel, typing.Generic[E]):
     errors: typing.List[E]
 
 
-def __await_any(futures: typing.List[typing.Any], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> int:
+async def __await_any(futures: typing.List[typing.Any], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> int:
     """(internal) BEP-034 internal primitive: suspend until the FIRST of `futures` settles —
     whether it succeeds, fails, or is cancelled — and return its index in input
     order. Compiles to a dedicated `AwaitAny` suspend point (it is `await` over
     many futures), and is the building block for `race` and `any`. The inputs
     are already running, so this only decides *which* settled first; it never
     re-throws (callers `await futures[i]` to observe the value or error)."""
-async def __await_any_async(futures: typing.List[typing.Any], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> int:
+def __await_any_sync(futures: typing.List[typing.Any], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> int:
     """(internal) BEP-034 internal primitive: suspend until the FIRST of `futures` settles —
     whether it succeeds, fails, or is cancelled — and return its index in input
     order. Compiles to a dedicated `AwaitAny` suspend point (it is `await` over
@@ -166,31 +226,31 @@ async def __await_any_async(futures: typing.List[typing.Any], *, _types: dict[st
     re-throws (callers `await futures[i]` to observe the value or error)."""
 
 
-def race(futures: typing.List[typing.Any], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> typing.Any:
+async def race(futures: typing.List[typing.Any], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> typing.Any:
     """Settle with the FIRST future to settle, whether it succeeds or fails; the
     remaining futures are cancelled (JS `Promise.race`). A fast failure from
     one input therefore wins the race — use `any` when you want the first
     SUCCESS. Racing an empty array never settles (matching JS)."""
-async def race_async(futures: typing.List[typing.Any], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> typing.Any:
+def race_sync(futures: typing.List[typing.Any], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> typing.Any:
     """Settle with the FIRST future to settle, whether it succeeds or fails; the
     remaining futures are cancelled (JS `Promise.race`). A fast failure from
     one input therefore wins the race — use `any` when you want the first
     SUCCESS. Racing an empty array never settles (matching JS)."""
 
 
-def any(futures: typing.List[typing.Any], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> typing.Any:
+async def any(futures: typing.List[typing.Any], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> typing.Any:
     """Settle with the first future to SUCCEED; the remaining futures are then
     cancelled (JS `Promise.any`). If every future fails, throws `AllFailed<E>`
     carrying all the errors in input order. Cancelled inputs are skipped (they
     neither win nor contribute an error)."""
-async def any_async(futures: typing.List[typing.Any], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> typing.Any:
+def any_sync(futures: typing.List[typing.Any], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> typing.Any:
     """Settle with the first future to SUCCEED; the remaining futures are then
     cancelled (JS `Promise.any`). If every future fails, throws `AllFailed<E>`
     carrying all the errors in input order. Cancelled inputs are skipped (they
     neither win nor contribute an error)."""
 
 
-def with_timeout(limit: baml.time.Duration, body: typing.Callable[[], T], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+async def with_timeout(limit: baml.time.Duration, body: typing.Callable[[], typing.Union[T, typing.Coroutine[typing.Any, typing.Any, T]]], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
     """Run `body` under a deadline.
 
     # Throws
@@ -206,7 +266,7 @@ def with_timeout(limit: baml.time.Duration, body: typing.Callable[[], T], *, _ty
 
     Raises:
         Timeout"""
-async def with_timeout_async(limit: baml.time.Duration, body: typing.Callable[[], T], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+def with_timeout_sync(limit: baml.time.Duration, body: typing.Callable[[], typing.Union[T, typing.Coroutine[typing.Any, typing.Any, T]]], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
     """Run `body` under a deadline.
 
     # Throws
@@ -231,14 +291,14 @@ __all__ = [
     "Failure",
     "Panicked",
     "all_settled",
-    "all_settled_async",
+    "all_settled_sync",
     "all",
-    "all_async",
+    "all_sync",
     "AllFailed",
     "race",
-    "race_async",
+    "race_sync",
     "any",
-    "any_async",
+    "any_sync",
     "with_timeout",
-    "with_timeout_async",
+    "with_timeout_sync",
 ]

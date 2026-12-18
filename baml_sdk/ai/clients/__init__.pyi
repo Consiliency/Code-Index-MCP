@@ -38,7 +38,7 @@ E = typing.TypeVar("E")
 T = typing.TypeVar("T")
 
 
-def resolve(selector: Selector, providers: typing.Callable[[str, str], typing.Optional[typing.Any]], prefixes: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.Any:
+async def resolve(selector: Selector, providers: typing.Callable[[str, str], typing.Union[typing.Optional[typing.Any], typing.Coroutine[typing.Any, typing.Any, typing.Optional[typing.Any]]]], prefixes: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.Any:
     """Resolve a `Selector` to the client to call, at CALL time.
 
       * a `ai.Client` is returned unchanged (identity);
@@ -63,7 +63,7 @@ def resolve(selector: Selector, providers: typing.Callable[[str, str], typing.Op
 
     Raises:
         Io, ParseError, InvalidRequest"""
-async def resolve_async(selector: Selector, providers: typing.Callable[[str, str], typing.Optional[typing.Any]], prefixes: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.Any:
+def resolve_sync(selector: Selector, providers: typing.Callable[[str, str], typing.Union[typing.Optional[typing.Any], typing.Coroutine[typing.Any, typing.Any, typing.Optional[typing.Any]]]], prefixes: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.Any:
     """Resolve a `Selector` to the client to call, at CALL time.
 
       * a `ai.Client` is returned unchanged (identity);
@@ -90,7 +90,7 @@ async def resolve_async(selector: Selector, providers: typing.Callable[[str, str
         Io, ParseError, InvalidRequest"""
 
 
-def _may_try_again(cause: Retryable, *, _baml: _BamlOptions | None = None) -> bool:
+async def _may_try_again(cause: Retryable, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) The safety gate shared by Retry and Fallback, streaming or not.
     A typed failure passes only when replaying it is safe. A `baml.errors.Timeout`
     always passes: a member raises it for its own deadline (any of the four in
@@ -100,7 +100,7 @@ def _may_try_again(cause: Retryable, *, _baml: _BamlOptions | None = None) -> bo
     this gate: it cancels the members, and every wrapper re-throws
     `baml.panics.Cancelled`. When no attempt or member is left, the original
     `Timeout` propagates unchanged."""
-async def _may_try_again_async(cause: Retryable, *, _baml: _BamlOptions | None = None) -> bool:
+def _may_try_again_sync(cause: Retryable, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) The safety gate shared by Retry and Fallback, streaming or not.
     A typed failure passes only when replaying it is safe. A `baml.errors.Timeout`
     always passes: a member raises it for its own deadline (any of the four in
@@ -112,16 +112,22 @@ async def _may_try_again_async(cause: Retryable, *, _baml: _BamlOptions | None =
     `Timeout` propagates unchanged."""
 
 
-def default_retry_judgment(f: typing.Any, *, _baml: _BamlOptions | None = None) -> bool:
-    """The default judgment: a request the provider rejected does not become
-    valid by resending."""
-async def default_retry_judgment_async(f: typing.Any, *, _baml: _BamlOptions | None = None) -> bool:
-    """The default judgment: a request the provider rejected does not become
-    valid by resending."""
+async def default_retry_judgment(f: typing.Any, *, _baml: _BamlOptions | None = None) -> bool:
+    """The default judgment. An `InvalidRequest` with an HTTP status is retried:
+    the provider answered with an error status, and providers do return
+    transient 4xx responses (the legacy BAML DSL's retry policy repeated these
+    too). One without a status is not: BAML refused to build the request, so
+    resending the identical request cannot help."""
+def default_retry_judgment_sync(f: typing.Any, *, _baml: _BamlOptions | None = None) -> bool:
+    """The default judgment. An `InvalidRequest` with an HTTP status is retried:
+    the provider answered with an error status, and providers do return
+    transient 4xx responses (the legacy BAML DSL's retry policy repeated these
+    too). One without a status is not: BAML refused to build the request, so
+    resending the identical request cannot help."""
 
 
-def _provider_error_retryable(error: ai.errors.ProviderError, *, _baml: _BamlOptions | None = None) -> bool: ...
-async def _provider_error_retryable_async(error: ai.errors.ProviderError, *, _baml: _BamlOptions | None = None) -> bool: ...
+async def _provider_error_retryable(error: ai.errors.ProviderError, *, _baml: _BamlOptions | None = None) -> bool: ...
+def _provider_error_retryable_sync(error: ai.errors.ProviderError, *, _baml: _BamlOptions | None = None) -> bool: ...
 
 
 class Backoff(pydantic.BaseModel):
@@ -129,65 +135,71 @@ class Backoff(pydantic.BaseModel):
     multiplier: int
     max_ms: int
     @staticmethod
-    def new(*, initial_ms: typing.Union[int, UNSET] = 250, multiplier: typing.Union[int, UNSET] = 2, max_ms: typing.Union[int, UNSET] = 10000, _baml: _BamlOptions | None = None) -> Backoff: ...
+    async def new(*, initial_ms: typing.Union[int, UNSET] = 250, multiplier: typing.Union[int, UNSET] = 2, max_ms: typing.Union[int, UNSET] = 10000, _baml: _BamlOptions | None = None) -> Backoff: ...
     @staticmethod
-    async def new_async(*, initial_ms: typing.Union[int, UNSET] = 250, multiplier: typing.Union[int, UNSET] = 2, max_ms: typing.Union[int, UNSET] = 10000, _baml: _BamlOptions | None = None) -> Backoff: ...
-    def delay_ms(self, attempt: int, f: Retryable, *, _baml: _BamlOptions | None = None) -> int:
+    def new_sync(*, initial_ms: typing.Union[int, UNSET] = 250, multiplier: typing.Union[int, UNSET] = 2, max_ms: typing.Union[int, UNSET] = 10000, _baml: _BamlOptions | None = None) -> Backoff: ...
+    async def delay_ms(self, attempt: int, f: Retryable, *, _baml: _BamlOptions | None = None) -> int:
         """The delay before attempt N (first retry is attempt 1). A
         `ai.errors.RateLimited.retry_after_ms` hint overrides the computed value."""
-    async def delay_ms_async(self, attempt: int, f: Retryable, *, _baml: _BamlOptions | None = None) -> int:
+    def delay_ms_sync(self, attempt: int, f: Retryable, *, _baml: _BamlOptions | None = None) -> int:
         """The delay before attempt N (first retry is attempt 1). A
         `ai.errors.RateLimited.retry_after_ms` hint overrides the computed value."""
 
 
-def _failed_attempt(member: typing.Any, f: Retryable, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+async def _failed_attempt(member: typing.Any, f: Retryable, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """(internal) Map a classified failure or a member timeout to a failed attempt
     of `member`. It holds the call only when a response arrived. No response
     named a model and the call's timing was never measured, so both are null,
     never fabricated."""
-async def _failed_attempt_async(member: typing.Any, f: Retryable, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+def _failed_attempt_sync(member: typing.Any, f: Retryable, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """(internal) Map a classified failure or a member timeout to a failed attempt
     of `member`. It holds the call only when a response arrived. No response
     named a model and the call's timing was never measured, so both are null,
     never fabricated."""
 
 
-def _wrapper_turn(attempts: typing.List[ai.ModelTurn], *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+async def _wrapper_turn(attempts: typing.List[ai.ModelTurn], *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """(internal) A wrapper's turn over its member `attempts`, oldest first: it
     answers as the last one, which succeeded, and makes no call itself."""
-async def _wrapper_turn_async(attempts: typing.List[ai.ModelTurn], *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+def _wrapper_turn_sync(attempts: typing.List[ai.ModelTurn], *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """(internal) A wrapper's turn over its member `attempts`, oldest first: it
     answers as the last one, which succeeded, and makes no call itself."""
 
 
-def retry_attempt(attempt: int, client: str, body: typing.Callable[[], T], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+async def retry_attempt(attempt: int, client: str, body: typing.Callable[[], typing.Union[T, typing.Coroutine[typing.Any, typing.Any, T]]], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
     """One `Retry` attempt, as a span of its own: `attempt` counts from 1 and
     `client` is the member's `requested_model()`. Run with `$trace = _attempt_trace()`, which
-    captures only those inputs (`body` is recorded as an opaque closure), never
-    the client, the prompt or an error's body. The attempt's requests are
+    captures those inputs (`body` is recorded as an opaque closure) and never
+    the client or the prompt. An attempt that fails records the error it ended
+    with, as any span does, so a failed attempt says why it failed; a recording
+    made with HTTP bodies withheld records none. The attempt's requests are
     network spans under it, and each attempt's span ends before the next starts."""
-async def retry_attempt_async(attempt: int, client: str, body: typing.Callable[[], T], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+def retry_attempt_sync(attempt: int, client: str, body: typing.Callable[[], typing.Union[T, typing.Coroutine[typing.Any, typing.Any, T]]], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
     """One `Retry` attempt, as a span of its own: `attempt` counts from 1 and
     `client` is the member's `requested_model()`. Run with `$trace = _attempt_trace()`, which
-    captures only those inputs (`body` is recorded as an opaque closure), never
-    the client, the prompt or an error's body. The attempt's requests are
+    captures those inputs (`body` is recorded as an opaque closure) and never
+    the client or the prompt. An attempt that fails records the error it ended
+    with, as any span does, so a failed attempt says why it failed; a recording
+    made with HTTP bodies withheld records none. The attempt's requests are
     network spans under it, and each attempt's span ends before the next starts."""
 
 
-def fallback_attempt(member: int, client: str, body: typing.Callable[[], T], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+async def fallback_attempt(member: int, client: str, body: typing.Callable[[], typing.Union[T, typing.Coroutine[typing.Any, typing.Any, T]]], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
     """One `Fallback` member try, as a span of its own: `member` is the member's
     index in `members`, from 0, and `client` its `requested_model()`. Captured like
     `retry_attempt`."""
-async def fallback_attempt_async(member: int, client: str, body: typing.Callable[[], T], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+def fallback_attempt_sync(member: int, client: str, body: typing.Callable[[], typing.Union[T, typing.Coroutine[typing.Any, typing.Any, T]]], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
     """One `Fallback` member try, as a span of its own: `member` is the member's
     index in `members`, from 0, and `client` its `requested_model()`. Captured like
     `retry_attempt`."""
 
 
-def _attempt_trace(*, _baml: _BamlOptions | None = None) -> vendor.trace.Options:
-    """(internal) The tracing options of an attempt span: its inputs only."""
-async def _attempt_trace_async(*, _baml: _BamlOptions | None = None) -> vendor.trace.Options:
-    """(internal) The tracing options of an attempt span: its inputs only."""
+async def _attempt_trace(*, _baml: _BamlOptions | None = None) -> vendor.trace.Options:
+    """(internal) The tracing options of an attempt span: its inputs, and the
+    error it ends with, as every span records it."""
+def _attempt_trace_sync(*, _baml: _BamlOptions | None = None) -> vendor.trace.Options:
+    """(internal) The tracing options of an attempt span: its inputs, and the
+    error it ends with, as every span records it."""
 
 
 class RetryCause(pydantic.BaseModel):
@@ -197,22 +209,22 @@ class RetryCause(pydantic.BaseModel):
 class Retry(pydantic.BaseModel):
     inner: typing.Any
     max_attempts: int
-    retry_if: typing.Callable[[typing.Any], bool]
+    retry_if: typing.Callable[[typing.Any], typing.Union[bool, typing.Coroutine[typing.Any, typing.Any, bool]]]
     backoff: Backoff
     @staticmethod
-    def new(inner: typing.Any, *, max_attempts: typing.Union[int, UNSET] = 3, retry_if: typing.Union[typing.Callable[[typing.Any], bool], None, UNSET] = None, backoff: typing.Union[Backoff, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Retry: ...
+    async def new(inner: typing.Any, *, max_attempts: typing.Union[int, UNSET] = 3, retry_if: typing.Union[typing.Callable[[typing.Any], typing.Union[bool, typing.Coroutine[typing.Any, typing.Any, bool]]], None, UNSET] = None, backoff: typing.Union[Backoff, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Retry: ...
     @staticmethod
-    async def new_async(inner: typing.Any, *, max_attempts: typing.Union[int, UNSET] = 3, retry_if: typing.Union[typing.Callable[[typing.Any], bool], None, UNSET] = None, backoff: typing.Union[Backoff, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Retry: ...
-    def _attempt_(self, input: ai.ModelTurnInput, remaining: int, attempts: typing.List[ai.ModelTurn], *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+    def new_sync(inner: typing.Any, *, max_attempts: typing.Union[int, UNSET] = 3, retry_if: typing.Union[typing.Callable[[typing.Any], typing.Union[bool, typing.Coroutine[typing.Any, typing.Any, bool]]], None, UNSET] = None, backoff: typing.Union[Backoff, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Retry: ...
+    async def _attempt_(self, input: ai.ModelTurnInput, remaining: int, attempts: typing.List[ai.ModelTurn], *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
         """Raises:
             CompilationError, Timeout, UnknownError"""
-    async def _attempt__async(self, input: ai.ModelTurnInput, remaining: int, attempts: typing.List[ai.ModelTurn], *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+    def _attempt__sync(self, input: ai.ModelTurnInput, remaining: int, attempts: typing.List[ai.ModelTurn], *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
         """Raises:
             CompilationError, Timeout, UnknownError"""
-    def _wants_retry_(self, cause: Retryable, *, _baml: _BamlOptions | None = None) -> bool:
+    async def _wants_retry_(self, cause: Retryable, *, _baml: _BamlOptions | None = None) -> bool:
         """The safety gate is not overridable; the judgment is. `retry_if` judges
         typed failures; a member timeout passes the gate and is always retried."""
-    async def _wants_retry__async(self, cause: Retryable, *, _baml: _BamlOptions | None = None) -> bool:
+    def _wants_retry__sync(self, cause: Retryable, *, _baml: _BamlOptions | None = None) -> bool:
         """The safety gate is not overridable; the judgment is. `retry_if` judges
         typed failures; a member timeout passes the gate and is always retried."""
 
@@ -221,59 +233,55 @@ class RoundRobin(pydantic.BaseModel):
     members: typing.List[typing.Any]
     counter: int
     @staticmethod
-    def new(members: typing.List[typing.Any], *, _baml: _BamlOptions | None = None) -> RoundRobin:
+    async def new(members: typing.List[typing.Any], *, _baml: _BamlOptions | None = None) -> RoundRobin:
         """Raises:
             InvalidRequest"""
     @staticmethod
-    async def new_async(members: typing.List[typing.Any], *, _baml: _BamlOptions | None = None) -> RoundRobin:
+    def new_sync(members: typing.List[typing.Any], *, _baml: _BamlOptions | None = None) -> RoundRobin:
         """Raises:
             InvalidRequest"""
 
 
 class Fallback(pydantic.BaseModel):
     members: typing.List[typing.Any]
-    def _try_(self, input: ai.ModelTurnInput, index: int, attempts: typing.List[ai.ModelTurn], *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+    async def _try_(self, input: ai.ModelTurnInput, index: int, attempts: typing.List[ai.ModelTurn], *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
         """Raises:
             CompilationError, Timeout, UnknownError"""
-    async def _try__async(self, input: ai.ModelTurnInput, index: int, attempts: typing.List[ai.ModelTurn], *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+    def _try__sync(self, input: ai.ModelTurnInput, index: int, attempts: typing.List[ai.ModelTurn], *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
         """Raises:
             CompilationError, Timeout, UnknownError"""
 
 
-def _relayed(stream: ai.stream.TurnStream, member: typing.Any, *, _baml: _BamlOptions | None = None) -> ai.stream.TurnStream:
+async def _relayed(stream: ai.stream.TurnStream, member: typing.Any, *, _baml: _BamlOptions | None = None) -> ai.stream.TurnStream:
     """(internal) `stream`, from `member`, relayed
     without retrying, so its turn is a child of the relay's, as a wrapper's
     turn has its member's."""
-async def _relayed_async(stream: ai.stream.TurnStream, member: typing.Any, *, _baml: _BamlOptions | None = None) -> ai.stream.TurnStream:
+def _relayed_sync(stream: ai.stream.TurnStream, member: typing.Any, *, _baml: _BamlOptions | None = None) -> ai.stream.TurnStream:
     """(internal) `stream`, from `member`, relayed
     without retrying, so its turn is a child of the relay's, as a wrapper's
     turn has its member's."""
 
 
 class StreamRelay(pydantic.BaseModel):
-    open: typing.Callable[[], ai.stream.TurnStream]
-    retry: typing.Callable[[Retryable], bool]
-    member: typing.Callable[[], typing.Any]
+    open: typing.Callable[[], typing.Union[ai.stream.TurnStream, typing.Coroutine[typing.Any, typing.Any, ai.stream.TurnStream]]]
+    retry: typing.Callable[[Retryable], typing.Union[bool, typing.Coroutine[typing.Any, typing.Any, bool]]]
+    member: typing.Callable[[], typing.Union[typing.Any, typing.Coroutine[typing.Any, typing.Any, typing.Any]]]
     current: typing.Optional[ai.stream.TurnStream] = None
     emitted: bool
-    pending_text: typing.List[str]
-    pending_cursor: int
-    terminal: typing.List[ai.stream.Event]
-    terminal_cursor: int
     finished: bool
     child_turns: typing.List[ai.ModelTurn]
-    def close_current(self, *, _baml: _BamlOptions | None = None) -> None: ...
-    async def close_current_async(self, *, _baml: _BamlOptions | None = None) -> None: ...
-    def recover(self, error: ai.errors.RaisedInClient, *, _baml: _BamlOptions | None = None) -> None:
+    async def close_current(self, *, _baml: _BamlOptions | None = None) -> None: ...
+    def close_current_sync(self, *, _baml: _BamlOptions | None = None) -> None: ...
+    async def recover(self, error: ai.errors.RaisedInClient, *, _baml: _BamlOptions | None = None) -> None:
         """Raises:
             CompilationError, Timeout, UnknownError"""
-    async def recover_async(self, error: ai.errors.RaisedInClient, *, _baml: _BamlOptions | None = None) -> None:
+    def recover_sync(self, error: ai.errors.RaisedInClient, *, _baml: _BamlOptions | None = None) -> None:
         """Raises:
             CompilationError, Timeout, UnknownError"""
-    def next_event(self, *, _baml: _BamlOptions | None = None) -> typing.Union[ai.stream.Event, ai.stream.Done]:
+    async def next_event(self, *, _baml: _BamlOptions | None = None) -> typing.Union[typing.List[ai.stream.Event], ai.stream.Done]:
         """Raises:
             CompilationError, Timeout, UnknownError"""
-    async def next_event_async(self, *, _baml: _BamlOptions | None = None) -> typing.Union[ai.stream.Event, ai.stream.Done]:
+    def next_event_sync(self, *, _baml: _BamlOptions | None = None) -> typing.Union[typing.List[ai.stream.Event], ai.stream.Done]:
         """Raises:
             CompilationError, Timeout, UnknownError"""
 
@@ -290,14 +298,14 @@ Retryable: typing.TypeAlias = typing.Union[typing.Any, baml.errors.Timeout]
 
 __all__ = [
     "resolve",
-    "resolve_async",
+    "resolve_sync",
     "default_retry_judgment",
-    "default_retry_judgment_async",
+    "default_retry_judgment_sync",
     "Backoff",
     "retry_attempt",
-    "retry_attempt_async",
+    "retry_attempt_sync",
     "fallback_attempt",
-    "fallback_attempt_async",
+    "fallback_attempt_sync",
     "RetryCause",
     "Retry",
     "RoundRobin",

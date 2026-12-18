@@ -25,10 +25,10 @@ import typing
 import typing_extensions
 import pydantic
 
-from baml_bridge import (
-    BamlPyHandle as _BamlPyHandle,
-    define_function as _define_function,
-)
+if typing.TYPE_CHECKING:
+    from ... import baml
+
+from baml_bridge import define_function as _define_function
 
 from baml_bridge.baml_py import BamlPdf as Pdf
 from baml_bridge.baml_py import BamlAudio as Audio
@@ -36,11 +36,98 @@ from baml_bridge.baml_py import BamlVideo as Video
 from baml_bridge.baml_py import BamlImage as Image
 
 
+_fetch      = _define_function("baml.media._fetch", "async", ["url"], binding_name="_fetch", binding_qualname="_fetch", binding_module=__name__)
+_fetch.__doc__ = """The content at `url`. A `data:` URL is decoded in place; any other URL is
+fetched with a 30 second deadline.
+
+Raises:
+    Io, Timeout, InvalidArgument"""
+_fetch_sync = _define_function("baml.media._fetch", "sync",  ["url"], binding_name="_fetch_sync", binding_qualname="_fetch_sync", binding_module=__name__)
+_fetch_sync.__doc__ = """The content at `url`. A `data:` URL is decoded in place; any other URL is
+fetched with a 30 second deadline.
+
+Raises:
+    Io, Timeout, InvalidArgument"""
+
+
+mime_for      = _define_function("baml.media.mime_for", "async", ["source", "fallback"], binding_name="mime_for", binding_qualname="mime_for", binding_module=__name__)
+mime_for_sync = _define_function("baml.media.mime_for", "sync",  ["source", "fallback"], binding_name="mime_for_sync", binding_qualname="mime_for_sync", binding_module=__name__)
+
+
+_file_name      = _define_function("baml.media._file_name", "async", ["path"], binding_name="_file_name", binding_qualname="_file_name", binding_module=__name__)
+_file_name_sync = _define_function("baml.media._file_name", "sync",  ["path"], binding_name="_file_name_sync", binding_qualname="_file_name_sync", binding_module=__name__)
+
+
+_same      = _define_function("baml.media._same", "async", ["a", "b"], binding_name="_same", binding_qualname="_same", binding_module=__name__)
+_same_sync = _define_function("baml.media._same", "sync",  ["a", "b"], binding_name="_same_sync", binding_qualname="_same_sync", binding_module=__name__)
+
+
+_hash      = _define_function("baml.media._hash", "async", ["m", "state"], binding_name="_hash", binding_qualname="_hash", binding_module=__name__)
+_hash_sync = _define_function("baml.media._hash", "sync",  ["m", "state"], binding_name="_hash_sync", binding_qualname="_hash_sync", binding_module=__name__)
+
+
+_held_bytes      = _define_function("baml.media._held_bytes", "async", ["m"], binding_name="_held_bytes", binding_qualname="_held_bytes", binding_module=__name__)
+_held_bytes_sync = _define_function("baml.media._held_bytes", "sync",  ["m"], binding_name="_held_bytes_sync", binding_qualname="_held_bytes_sync", binding_module=__name__)
+
+
+_to_json      = _define_function("baml.media._to_json", "async", ["m", "kind"], binding_name="_to_json", binding_qualname="_to_json", binding_module=__name__)
+_to_json_sync = _define_function("baml.media._to_json", "sync",  ["m", "kind"], binding_name="_to_json_sync", binding_qualname="_to_json_sync", binding_module=__name__)
+
+
+class _Envelope(pydantic.BaseModel):
+    """
+    What a JSON media object of `kind` holds. `name` is kept only for base64
+    content: a URL is not a file.
+    """
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    url: typing.Optional[str] = None
+    base64: typing.Optional[str] = None
+    mime: typing.Optional[str] = None
+    name: typing.Optional[str] = None
+
+
+_from_json      = _define_function("baml.media._from_json", "async", ["j", "kind"], binding_name="_from_json", binding_qualname="_from_json", binding_module=__name__)
+_from_json.__doc__ = """Reads the JSON form `_to_json` writes, for a value of `kind`. `inline` is
+another spelling of the `base64` source; a `file` source is refused, since
+reading a path out of data would let any JSON name a file to read. A key
+that is not a string reads as absent.
+
+Raises:
+    DecodeError"""
+_from_json_sync = _define_function("baml.media._from_json", "sync",  ["j", "kind"], binding_name="_from_json_sync", binding_qualname="_from_json_sync", binding_module=__name__)
+_from_json_sync.__doc__ = """Reads the JSON form `_to_json` writes, for a value of `kind`. `inline` is
+another spelling of the `base64` source; a `file` source is refused, since
+reading a path out of data would let any JSON name a file to read. A key
+that is not a string reads as absent.
+
+Raises:
+    DecodeError"""
 
 
 __all__ = [
+    "mime_for",
+    "mime_for_sync",
     "Pdf",
     "Audio",
     "Video",
     "Image",
 ]
+
+class Media:
+    """Erased runtime token for BAML interface `baml.media.Media`."""
+    __baml_interface_fqn__ = "baml.media.Media"
+
+    def __new__(cls, *args, **kwargs):
+        raise TypeError("BAML interface tokens cannot be instantiated")
+
+    @classmethod
+    def __class_getitem__(cls, args):
+        import types
+        return types.GenericAlias(cls, args)
+
+
+__all__ += ["Media"]

@@ -30,7 +30,7 @@ from ..._invocation_types import BamlOptions as _BamlOptions
 T = typing.TypeVar("T")
 
 
-def is_true(condition: bool, *, _baml: _BamlOptions | None = None) -> None:
+async def is_true(condition: bool, *, _baml: _BamlOptions | None = None) -> None:
     """Asserts that `condition` is `true`. Panics with a failure message if not.
 
     # Panics
@@ -43,7 +43,7 @@ def is_true(condition: bool, *, _baml: _BamlOptions | None = None) -> None:
     assert.is_true(true)  // no panic
     assert.is_true(false)  // panic
     ```"""
-async def is_true_async(condition: bool, *, _baml: _BamlOptions | None = None) -> None:
+def is_true_sync(condition: bool, *, _baml: _BamlOptions | None = None) -> None:
     """Asserts that `condition` is `true`. Panics with a failure message if not.
 
     # Panics
@@ -58,7 +58,7 @@ async def is_true_async(condition: bool, *, _baml: _BamlOptions | None = None) -
     ```"""
 
 
-def not_null(value: typing.Optional[typing.Any], *, _baml: _BamlOptions | None = None) -> None:
+async def not_null(value: typing.Optional[typing.Any], *, _baml: _BamlOptions | None = None) -> None:
     """Asserts that `value` is not `null`. Panics if it is.
 
     # Panics
@@ -71,7 +71,7 @@ def not_null(value: typing.Optional[typing.Any], *, _baml: _BamlOptions | None =
     assert.not_null(1)  // no panic
     assert.not_null(null)  // panic
     ```"""
-async def not_null_async(value: typing.Optional[typing.Any], *, _baml: _BamlOptions | None = None) -> None:
+def not_null_sync(value: typing.Optional[typing.Any], *, _baml: _BamlOptions | None = None) -> None:
     """Asserts that `value` is not `null`. Panics if it is.
 
     # Panics
@@ -86,7 +86,7 @@ async def not_null_async(value: typing.Optional[typing.Any], *, _baml: _BamlOpti
     ```"""
 
 
-def equal(actual: typing.Any, expected: typing.Any, *, _baml: _BamlOptions | None = None) -> None:
+async def equal(actual: typing.Any, expected: typing.Any, *, _baml: _BamlOptions | None = None) -> None:
     """Asserts that `actual` equals `expected` exactly. Panics if they differ.
     Uses the `==` operator (`baml.ops.equals_equals`) to compare values.
 
@@ -101,7 +101,7 @@ def equal(actual: typing.Any, expected: typing.Any, *, _baml: _BamlOptions | Non
     # Panics
 
     - `baml.panics.AssertionFailed` when `actual != expected`."""
-async def equal_async(actual: typing.Any, expected: typing.Any, *, _baml: _BamlOptions | None = None) -> None:
+def equal_sync(actual: typing.Any, expected: typing.Any, *, _baml: _BamlOptions | None = None) -> None:
     """Asserts that `actual` equals `expected` exactly. Panics if they differ.
     Uses the `==` operator (`baml.ops.equals_equals`) to compare values.
 
@@ -118,7 +118,7 @@ async def equal_async(actual: typing.Any, expected: typing.Any, *, _baml: _BamlO
     - `baml.panics.AssertionFailed` when `actual != expected`."""
 
 
-def approx_equal(actual: float, expected: float, eps: float, *, _baml: _BamlOptions | None = None) -> None:
+async def approx_equal(actual: float, expected: float, eps: float, *, _baml: _BamlOptions | None = None) -> None:
     """Asserts that two floats are within `eps` of each other.
 
     # Parameters
@@ -132,7 +132,7 @@ def approx_equal(actual: float, expected: float, eps: float, *, _baml: _BamlOpti
     - `baml.panics.AssertionFailed` when `eps` is negative or NaN.
     - `baml.panics.AssertionFailed` when the absolute difference exceeds `eps` or cannot be compared
       (for example, when `actual`/`expected` produce NaN deltas)."""
-async def approx_equal_async(actual: float, expected: float, eps: float, *, _baml: _BamlOptions | None = None) -> None:
+def approx_equal_sync(actual: float, expected: float, eps: float, *, _baml: _BamlOptions | None = None) -> None:
     """Asserts that two floats are within `eps` of each other.
 
     # Parameters
@@ -148,7 +148,7 @@ async def approx_equal_async(actual: float, expected: float, eps: float, *, _bam
       (for example, when `actual`/`expected` produce NaN deltas)."""
 
 
-def contains(haystack: str, needle: str, *, _baml: _BamlOptions | None = None) -> None:
+async def contains(haystack: str, needle: str, *, _baml: _BamlOptions | None = None) -> None:
     """Asserts that `haystack` contains `needle` as a substring.
 
     # Parameters
@@ -159,7 +159,7 @@ def contains(haystack: str, needle: str, *, _baml: _BamlOptions | None = None) -
     # Panics
 
     - `baml.panics.AssertionFailed` when `haystack` does not contain `needle` as a substring."""
-async def contains_async(haystack: str, needle: str, *, _baml: _BamlOptions | None = None) -> None:
+def contains_sync(haystack: str, needle: str, *, _baml: _BamlOptions | None = None) -> None:
     """Asserts that `haystack` contains `needle` as a substring.
 
     # Parameters
@@ -172,7 +172,7 @@ async def contains_async(haystack: str, needle: str, *, _baml: _BamlOptions | No
     - `baml.panics.AssertionFailed` when `haystack` does not contain `needle` as a substring."""
 
 
-def is_type(actual: typing.Any, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+async def is_type(actual: typing.Any, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
     """Asserts that `actual` is of type `T`.
 
     # Returns
@@ -182,7 +182,7 @@ def is_type(actual: typing.Any, *, _types: dict[str, typing.Any], _baml: _BamlOp
     # Panics
 
     - `baml.panics.AssertionFailed` when `actual` is not of type `T`."""
-async def is_type_async(actual: typing.Any, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+def is_type_sync(actual: typing.Any, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
     """Asserts that `actual` is of type `T`.
 
     # Returns
@@ -196,15 +196,15 @@ async def is_type_async(actual: typing.Any, *, _types: dict[str, typing.Any], _b
 
 __all__ = [
     "is_true",
-    "is_true_async",
+    "is_true_sync",
     "not_null",
-    "not_null_async",
+    "not_null_sync",
     "equal",
-    "equal_async",
+    "equal_sync",
     "approx_equal",
-    "approx_equal_async",
+    "approx_equal_sync",
     "contains",
-    "contains_async",
+    "contains_sync",
     "is_type",
-    "is_type_async",
+    "is_type_sync",
 ]

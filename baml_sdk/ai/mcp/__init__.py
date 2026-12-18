@@ -33,13 +33,13 @@ if typing.TYPE_CHECKING:
 from baml_bridge import define_function as _define_function
 
 
-rpc_line       = _define_function("ai.mcp.rpc_line", "sync",  ["id", "method", "params"], binding_name="rpc_line", binding_qualname="rpc_line", binding_module=__name__)
+rpc_line      = _define_function("ai.mcp.rpc_line", "async", ["id", "method", "params"], binding_name="rpc_line", binding_qualname="rpc_line", binding_module=__name__)
 rpc_line.__doc__ = """One JSON-RPC message as one line. Pure; tested with literal values.
 
 Raises:
     SerializationError"""
-rpc_line_async = _define_function("ai.mcp.rpc_line", "async", ["id", "method", "params"], binding_name="rpc_line_async", binding_qualname="rpc_line_async", binding_module=__name__)
-rpc_line_async.__doc__ = """One JSON-RPC message as one line. Pure; tested with literal values.
+rpc_line_sync = _define_function("ai.mcp.rpc_line", "sync",  ["id", "method", "params"], binding_name="rpc_line_sync", binding_qualname="rpc_line_sync", binding_module=__name__)
+rpc_line_sync.__doc__ = """One JSON-RPC message as one line. Pure; tested with literal values.
 
 Raises:
     SerializationError"""
@@ -52,26 +52,27 @@ class Connection(pydantic.BaseModel):
         populate_by_name=True,
     )
     server_name: str
-    p: baml.sys.Process
+    p: baml.sys.Subprocess
     out: baml.sys.ReadPipeLines
     timeout_ms: int
     next_id: int
-    connect       = staticmethod(_define_function("ai.mcp.Connection.connect", "sync",  ["name", "command", "args"], ["timeout_ms"], binding_name="connect", binding_qualname="Connection.connect", binding_module=__name__))
-    connect_async = staticmethod(_define_function("ai.mcp.Connection.connect", "async", ["name", "command", "args"], ["timeout_ms"], binding_name="connect_async", binding_qualname="Connection.connect_async", binding_module=__name__))
-    _send_       = _define_function("ai.mcp.Connection._send", "sync",  ["self", "line"], binding_name="_send_", binding_qualname="Connection._send_", binding_module=__name__)
-    _send__async = _define_function("ai.mcp.Connection._send", "async", ["self", "line"], binding_name="_send__async", binding_qualname="Connection._send__async", binding_module=__name__)
-    _request_       = _define_function("ai.mcp.Connection._request", "sync",  ["self", "method", "params"], binding_name="_request_", binding_qualname="Connection._request_", binding_module=__name__)
-    _request__async = _define_function("ai.mcp.Connection._request", "async", ["self", "method", "params"], binding_name="_request__async", binding_qualname="Connection._request__async", binding_module=__name__)
-    tools       = _define_function("ai.mcp.Connection.tools", "sync",  ["self"], binding_name="tools", binding_qualname="Connection.tools", binding_module=__name__)
-    tools_async = _define_function("ai.mcp.Connection.tools", "async", ["self"], binding_name="tools_async", binding_qualname="Connection.tools_async", binding_module=__name__)
-    call_tool       = _define_function("ai.mcp.Connection.call_tool", "sync",  ["self", "name", "args"], binding_name="call_tool", binding_qualname="Connection.call_tool", binding_module=__name__)
-    call_tool_async = _define_function("ai.mcp.Connection.call_tool", "async", ["self", "name", "args"], binding_name="call_tool_async", binding_qualname="Connection.call_tool_async", binding_module=__name__)
-    close       = _define_function("ai.mcp.Connection.close", "sync",  ["self"], binding_name="close", binding_qualname="Connection.close", binding_module=__name__)
-    close_async = _define_function("ai.mcp.Connection.close", "async", ["self"], binding_name="close_async", binding_qualname="Connection.close_async", binding_module=__name__)
+    field_closed: bool = pydantic.Field(alias="_closed")
+    connect      = staticmethod(_define_function("ai.mcp.Connection.connect", "async", ["name", "command", "args"], ["timeout_ms"], binding_name="connect", binding_qualname="Connection.connect", binding_module=__name__))
+    connect_sync = staticmethod(_define_function("ai.mcp.Connection.connect", "sync",  ["name", "command", "args"], ["timeout_ms"], binding_name="connect_sync", binding_qualname="Connection.connect_sync", binding_module=__name__))
+    _send_      = _define_function("ai.mcp.Connection._send", "async", ["self", "line"], binding_name="_send_", binding_qualname="Connection._send_", binding_module=__name__)
+    _send__sync = _define_function("ai.mcp.Connection._send", "sync",  ["self", "line"], binding_name="_send__sync", binding_qualname="Connection._send__sync", binding_module=__name__)
+    _request_      = _define_function("ai.mcp.Connection._request", "async", ["self", "method", "params"], binding_name="_request_", binding_qualname="Connection._request_", binding_module=__name__)
+    _request__sync = _define_function("ai.mcp.Connection._request", "sync",  ["self", "method", "params"], binding_name="_request__sync", binding_qualname="Connection._request__sync", binding_module=__name__)
+    tools      = _define_function("ai.mcp.Connection.tools", "async", ["self"], binding_name="tools", binding_qualname="Connection.tools", binding_module=__name__)
+    tools_sync = _define_function("ai.mcp.Connection.tools", "sync",  ["self"], binding_name="tools_sync", binding_qualname="Connection.tools_sync", binding_module=__name__)
+    call_tool      = _define_function("ai.mcp.Connection.call_tool", "async", ["self", "name", "args"], binding_name="call_tool", binding_qualname="Connection.call_tool", binding_module=__name__)
+    call_tool_sync = _define_function("ai.mcp.Connection.call_tool", "sync",  ["self", "name", "args"], binding_name="call_tool_sync", binding_qualname="Connection.call_tool_sync", binding_module=__name__)
+    close      = _define_function("ai.mcp.Connection.close", "async", ["self"], binding_name="close", binding_qualname="Connection.close", binding_module=__name__)
+    close_sync = _define_function("ai.mcp.Connection.close", "sync",  ["self"], binding_name="close_sync", binding_qualname="Connection.close_sync", binding_module=__name__)
 
 
 __all__ = [
     "rpc_line",
-    "rpc_line_async",
+    "rpc_line_sync",
     "Connection",
 ]

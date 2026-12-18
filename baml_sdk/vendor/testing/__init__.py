@@ -25,16 +25,27 @@ import typing
 import typing_extensions
 import pydantic
 
+if typing.TYPE_CHECKING:
+    from ... import reflect
+
 from baml_bridge import define_function as _define_function
 
 
-Outcome: typing.TypeAlias = typing.Union[typing.Literal["pass"], typing.Literal["fail"], typing.Literal["error"]]
+Outcome: typing.TypeAlias = typing.Union[typing.Literal["pass"], typing.Literal["fail"], typing.Literal["error"], typing.Literal["skip"]]
 
 
-TestBody: typing.TypeAlias = typing.Callable[[], None]
+TestBody: typing.TypeAlias = typing.Callable[[], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]]
 
 
 class TestRegistration(pydantic.BaseModel):
+    """
+    Attributes:
+        name
+        body
+        runner
+        site: The static declaration this entry was registered from (see
+            `TestCollector.register_test_at`). Nested tests append their byte offset.
+    """
     model_config = pydantic.ConfigDict(
         arbitrary_types_allowed=True,
         extra="ignore",
@@ -43,9 +54,18 @@ class TestRegistration(pydantic.BaseModel):
     name: str
     body: TestBody
     runner: typing.Optional[TestRunner] = None
+    site: typing.Optional[str] = None
 
 
 class TestSetRegistration(pydantic.BaseModel):
+    """
+    Attributes:
+        name
+        collector
+        runner
+        site: The static declaration this entry was registered from (see
+            `TestCollector.register_test_set_at`). Nested testsets append their byte offset.
+    """
     model_config = pydantic.ConfigDict(
         arbitrary_types_allowed=True,
         extra="ignore",
@@ -54,6 +74,7 @@ class TestSetRegistration(pydantic.BaseModel):
     name: str
     collector: TestSetBody
     runner: typing.Optional[TestSetRunner] = None
+    site: typing.Optional[str] = None
 
 
 class InvalidTestName(pydantic.BaseModel):
@@ -77,26 +98,70 @@ class TestCollector(pydantic.BaseModel):
         populate_by_name=True,
     )
     prefix: str
+    source_site: typing.Optional[str] = None
     tests: typing.List[TestRegistration]
     testsets: typing.List[TestSetRegistration]
-    new       = staticmethod(_define_function("testing.TestCollector.new", "sync",  ["prefix"], binding_name="new", binding_qualname="TestCollector.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("testing.TestCollector.new", "async", ["prefix"], binding_name="new_async", binding_qualname="TestCollector.new_async", binding_module=__name__))
-    register_test       = _define_function("testing.TestCollector.register_test", "sync",  ["self", "name", "body", "runner"], binding_name="register_test", binding_qualname="TestCollector.register_test", binding_module=__name__)
-    register_test_async = _define_function("testing.TestCollector.register_test", "async", ["self", "name", "body", "runner"], binding_name="register_test_async", binding_qualname="TestCollector.register_test_async", binding_module=__name__)
-    register_test_set       = _define_function("testing.TestCollector.register_test_set", "sync",  ["self", "name", "collector", "runner"], binding_name="register_test_set", binding_qualname="TestCollector.register_test_set", binding_module=__name__)
-    register_test_set_async = _define_function("testing.TestCollector.register_test_set", "async", ["self", "name", "collector", "runner"], binding_name="register_test_set_async", binding_qualname="TestCollector.register_test_set_async", binding_module=__name__)
-    register_test_at       = _define_function("testing.TestCollector.register_test_at", "sync",  ["self", "owner", "name", "body", "runner"], binding_name="register_test_at", binding_qualname="TestCollector.register_test_at", binding_module=__name__)
-    register_test_at_async = _define_function("testing.TestCollector.register_test_at", "async", ["self", "owner", "name", "body", "runner"], binding_name="register_test_at_async", binding_qualname="TestCollector.register_test_at_async", binding_module=__name__)
-    register_test_set_at       = _define_function("testing.TestCollector.register_test_set_at", "sync",  ["self", "owner", "name", "collector", "runner"], binding_name="register_test_set_at", binding_qualname="TestCollector.register_test_set_at", binding_module=__name__)
-    register_test_set_at_async = _define_function("testing.TestCollector.register_test_set_at", "async", ["self", "owner", "name", "collector", "runner"], binding_name="register_test_set_at_async", binding_qualname="TestCollector.register_test_set_at_async", binding_module=__name__)
-    _find_testset_       = _define_function("testing.TestCollector._find_testset", "sync",  ["self", "name"], binding_name="_find_testset_", binding_qualname="TestCollector._find_testset_", binding_module=__name__)
-    _find_testset__async = _define_function("testing.TestCollector._find_testset", "async", ["self", "name"], binding_name="_find_testset__async", binding_qualname="TestCollector._find_testset__async", binding_module=__name__)
-    _find_test_       = _define_function("testing.TestCollector._find_test", "sync",  ["self", "name"], binding_name="_find_test_", binding_qualname="TestCollector._find_test_", binding_module=__name__)
-    _find_test__async = _define_function("testing.TestCollector._find_test", "async", ["self", "name"], binding_name="_find_test__async", binding_qualname="TestCollector._find_test__async", binding_module=__name__)
+    test_counts: typing.Dict[str, int]
+    testset_counts: typing.Dict[str, int]
+    new      = staticmethod(_define_function("testing.TestCollector.new", "async", ["prefix"], binding_name="new", binding_qualname="TestCollector.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("testing.TestCollector.new", "sync",  ["prefix"], binding_name="new_sync", binding_qualname="TestCollector.new_sync", binding_module=__name__))
+    register_test      = _define_function("testing.TestCollector.register_test", "async", ["self", "name", "body", "runner"], binding_name="register_test", binding_qualname="TestCollector.register_test", binding_module=__name__)
+    register_test_sync = _define_function("testing.TestCollector.register_test", "sync",  ["self", "name", "body", "runner"], binding_name="register_test_sync", binding_qualname="TestCollector.register_test_sync", binding_module=__name__)
+    _register_test_      = _define_function("testing.TestCollector._register_test", "async", ["self", "name", "body", "runner", "declaration_offset"], binding_name="_register_test_", binding_qualname="TestCollector._register_test_", binding_module=__name__)
+    _register_test__sync = _define_function("testing.TestCollector._register_test", "sync",  ["self", "name", "body", "runner", "declaration_offset"], binding_name="_register_test__sync", binding_qualname="TestCollector._register_test__sync", binding_module=__name__)
+    register_test_set      = _define_function("testing.TestCollector.register_test_set", "async", ["self", "name", "collector", "runner"], binding_name="register_test_set", binding_qualname="TestCollector.register_test_set", binding_module=__name__)
+    register_test_set_sync = _define_function("testing.TestCollector.register_test_set", "sync",  ["self", "name", "collector", "runner"], binding_name="register_test_set_sync", binding_qualname="TestCollector.register_test_set_sync", binding_module=__name__)
+    _register_test_set_      = _define_function("testing.TestCollector._register_test_set", "async", ["self", "name", "collector", "runner", "declaration_offset"], binding_name="_register_test_set_", binding_qualname="TestCollector._register_test_set_", binding_module=__name__)
+    _register_test_set__sync = _define_function("testing.TestCollector._register_test_set", "sync",  ["self", "name", "collector", "runner", "declaration_offset"], binding_name="_register_test_set__sync", binding_qualname="TestCollector._register_test_set__sync", binding_module=__name__)
+    _nested_site_      = _define_function("testing.TestCollector._nested_site", "async", ["self", "declaration_offset"], binding_name="_nested_site_", binding_qualname="TestCollector._nested_site_", binding_module=__name__)
+    _nested_site__sync = _define_function("testing.TestCollector._nested_site", "sync",  ["self", "declaration_offset"], binding_name="_nested_site__sync", binding_qualname="TestCollector._nested_site__sync", binding_module=__name__)
+    register_test_at      = _define_function("testing.TestCollector.register_test_at", "async", ["self", "owner", "name", "body", "runner", "site"], binding_name="register_test_at", binding_qualname="TestCollector.register_test_at", binding_module=__name__)
+    register_test_at_sync = _define_function("testing.TestCollector.register_test_at", "sync",  ["self", "owner", "name", "body", "runner", "site"], binding_name="register_test_at_sync", binding_qualname="TestCollector.register_test_at_sync", binding_module=__name__)
+    register_test_set_at      = _define_function("testing.TestCollector.register_test_set_at", "async", ["self", "owner", "name", "collector", "runner", "site"], binding_name="register_test_set_at", binding_qualname="TestCollector.register_test_set_at", binding_module=__name__)
+    register_test_set_at_sync = _define_function("testing.TestCollector.register_test_set_at", "sync",  ["self", "owner", "name", "collector", "runner", "site"], binding_name="register_test_set_at_sync", binding_qualname="TestCollector.register_test_set_at_sync", binding_module=__name__)
 
 
-_invoke_collector       = _define_function("testing.$invoke_collector", "sync",  ["collector", "c"], binding_name="_invoke_collector", binding_qualname="_invoke_collector", binding_module=__name__)
-_invoke_collector_async = _define_function("testing.$invoke_collector", "async", ["collector", "c"], binding_name="_invoke_collector_async", binding_qualname="_invoke_collector_async", binding_module=__name__)
+_qualified_test_name      = _define_function("testing._qualified_test_name", "async", ["kind", "prefix", "name"], binding_name="_qualified_test_name", binding_qualname="_qualified_test_name", binding_module=__name__)
+_qualified_test_name.__doc__ = """(internal) `name` under `prefix`, the canonical id before any duplicate
+suffix. `kind` is "test" or "testset", for the error.
+
+Raises:
+    InvalidTestName"""
+_qualified_test_name_sync = _define_function("testing._qualified_test_name", "sync",  ["kind", "prefix", "name"], binding_name="_qualified_test_name_sync", binding_qualname="_qualified_test_name_sync", binding_module=__name__)
+_qualified_test_name_sync.__doc__ = """(internal) `name` under `prefix`, the canonical id before any duplicate
+suffix. `kind` is "test" or "testset", for the error.
+
+Raises:
+    InvalidTestName"""
+
+
+_numbered_test_name      = _define_function("testing._numbered_test_name", "async", ["full_name", "count"], binding_name="_numbered_test_name", binding_qualname="_numbered_test_name", binding_module=__name__)
+_numbered_test_name_sync = _define_function("testing._numbered_test_name", "sync",  ["full_name", "count"], binding_name="_numbered_test_name_sync", binding_qualname="_numbered_test_name_sync", binding_module=__name__)
+
+
+_claim_test_name      = _define_function("testing._claim_test_name", "async", ["counts", "full_name"], binding_name="_claim_test_name", binding_qualname="_claim_test_name", binding_module=__name__)
+_claim_test_name_sync = _define_function("testing._claim_test_name", "sync",  ["counts", "full_name"], binding_name="_claim_test_name_sync", binding_qualname="_claim_test_name_sync", binding_module=__name__)
+
+
+class TestFile(pydantic.BaseModel):
+    """
+    One source file's top-level `test` / `testset` blocks. The compiler
+    declares one per file with tests, as a global of the declaring package,
+    and lists them all in that package's `$tests`: `register` registers the
+    file's blocks on the collector it is given.
+    """
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    register: TestSetBody
+    new      = staticmethod(_define_function("testing.TestFile.new", "async", ["register"], binding_name="new", binding_qualname="TestFile.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("testing.TestFile.new", "sync",  ["register"], binding_name="new_sync", binding_qualname="TestFile.new_sync", binding_module=__name__))
+
+
+registry      = _define_function("testing.registry", "async", [], ["package"], binding_name="registry", binding_qualname="registry", binding_module=__name__)
+registry_sync = _define_function("testing.registry", "sync",  [], ["package"], binding_name="registry_sync", binding_qualname="registry_sync", binding_module=__name__)
 
 
 class SerializedTest(pydantic.BaseModel):
@@ -129,192 +194,221 @@ class TestRegistry(pydantic.BaseModel):
     collector: TestCollector
     expansions: typing.Dict[str, TestRegistry]
     loading_time_ms: int
-    new       = staticmethod(_define_function("testing.TestRegistry.new", "sync",  ["collector"], binding_name="new", binding_qualname="TestRegistry.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("testing.TestRegistry.new", "async", ["collector"], binding_name="new_async", binding_qualname="TestRegistry.new_async", binding_module=__name__))
-    serialize       = _define_function("testing.TestRegistry.serialize", "sync",  ["self"], binding_name="serialize", binding_qualname="TestRegistry.serialize", binding_module=__name__)
-    serialize_async = _define_function("testing.TestRegistry.serialize", "async", ["self"], binding_name="serialize_async", binding_qualname="TestRegistry.serialize_async", binding_module=__name__)
-    run_test       = _define_function("testing.TestRegistry.run_test", "sync",  ["self", "name"], binding_name="run_test", binding_qualname="TestRegistry.run_test", binding_module=__name__)
-    run_test_async = _define_function("testing.TestRegistry.run_test", "async", ["self", "name"], binding_name="run_test_async", binding_qualname="TestRegistry.run_test_async", binding_module=__name__)
-    run_testset       = _define_function("testing.TestRegistry.run_testset", "sync",  ["self", "name"], binding_name="run_testset", binding_qualname="TestRegistry.run_testset", binding_module=__name__)
-    run_testset_async = _define_function("testing.TestRegistry.run_testset", "async", ["self", "name"], binding_name="run_testset_async", binding_qualname="TestRegistry.run_testset_async", binding_module=__name__)
-    run_all       = _define_function("testing.TestRegistry.run_all", "sync",  ["self"], binding_name="run_all", binding_qualname="TestRegistry.run_all", binding_module=__name__)
-    run_all_async = _define_function("testing.TestRegistry.run_all", "async", ["self"], binding_name="run_all_async", binding_qualname="TestRegistry.run_all_async", binding_module=__name__)
-    _run_all_pooled_       = _define_function("testing.TestRegistry._run_all_pooled", "sync",  ["self", "pool"], binding_name="_run_all_pooled_", binding_qualname="TestRegistry._run_all_pooled_", binding_module=__name__)
-    _run_all_pooled__async = _define_function("testing.TestRegistry._run_all_pooled", "async", ["self", "pool"], binding_name="_run_all_pooled__async", binding_qualname="TestRegistry._run_all_pooled__async", binding_module=__name__)
-    _run_selected_       = _define_function("testing.TestRegistry._run_selected", "sync",  ["self", "names"], binding_name="_run_selected_", binding_qualname="TestRegistry._run_selected_", binding_module=__name__)
-    _run_selected__async = _define_function("testing.TestRegistry._run_selected", "async", ["self", "names"], binding_name="_run_selected__async", binding_qualname="TestRegistry._run_selected__async", binding_module=__name__)
-    _run_selected_pooled_       = _define_function("testing.TestRegistry._run_selected_pooled", "sync",  ["self", "names", "pool"], binding_name="_run_selected_pooled_", binding_qualname="TestRegistry._run_selected_pooled_", binding_module=__name__)
-    _run_selected_pooled__async = _define_function("testing.TestRegistry._run_selected_pooled", "async", ["self", "names", "pool"], binding_name="_run_selected_pooled__async", binding_qualname="TestRegistry._run_selected_pooled__async", binding_module=__name__)
-    run_filtered       = _define_function("testing.TestRegistry.run_filtered", "sync",  ["self", "profile_include", "profile_exclude", "cli_include", "cli_exclude", "max_concurrency", "timeout_ms"], binding_name="run_filtered", binding_qualname="TestRegistry.run_filtered", binding_module=__name__)
-    run_filtered_async = _define_function("testing.TestRegistry.run_filtered", "async", ["self", "profile_include", "profile_exclude", "cli_include", "cli_exclude", "max_concurrency", "timeout_ms"], binding_name="run_filtered_async", binding_qualname="TestRegistry.run_filtered_async", binding_module=__name__)
-    list_filtered       = _define_function("testing.TestRegistry.list_filtered", "sync",  ["self", "profile_include", "profile_exclude", "cli_include", "cli_exclude"], binding_name="list_filtered", binding_qualname="TestRegistry.list_filtered", binding_module=__name__)
-    list_filtered_async = _define_function("testing.TestRegistry.list_filtered", "async", ["self", "profile_include", "profile_exclude", "cli_include", "cli_exclude"], binding_name="list_filtered_async", binding_qualname="TestRegistry.list_filtered_async", binding_module=__name__)
-    expand_set       = _define_function("testing.TestRegistry.expand_set", "sync",  ["self", "name"], binding_name="expand_set", binding_qualname="TestRegistry.expand_set", binding_module=__name__)
-    expand_set_async = _define_function("testing.TestRegistry.expand_set", "async", ["self", "name"], binding_name="expand_set_async", binding_qualname="TestRegistry.expand_set_async", binding_module=__name__)
-    _expand_testset_registry_       = _define_function("testing.TestRegistry._expand_testset_registry", "sync",  ["self", "ts"], binding_name="_expand_testset_registry_", binding_qualname="TestRegistry._expand_testset_registry_", binding_module=__name__)
-    _expand_testset_registry__async = _define_function("testing.TestRegistry._expand_testset_registry", "async", ["self", "ts"], binding_name="_expand_testset_registry__async", binding_qualname="TestRegistry._expand_testset_registry__async", binding_module=__name__)
+    new      = staticmethod(_define_function("testing.TestRegistry.new", "async", ["collector"], binding_name="new", binding_qualname="TestRegistry.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("testing.TestRegistry.new", "sync",  ["collector"], binding_name="new_sync", binding_qualname="TestRegistry.new_sync", binding_module=__name__))
+    serialize      = _define_function("testing.TestRegistry.serialize", "async", ["self"], binding_name="serialize", binding_qualname="TestRegistry.serialize", binding_module=__name__)
+    serialize_sync = _define_function("testing.TestRegistry.serialize", "sync",  ["self"], binding_name="serialize_sync", binding_qualname="TestRegistry.serialize_sync", binding_module=__name__)
+    run_test      = _define_function("testing.TestRegistry.run_test", "async", ["self", "name"], binding_name="run_test", binding_qualname="TestRegistry.run_test", binding_module=__name__)
+    run_test_sync = _define_function("testing.TestRegistry.run_test", "sync",  ["self", "name"], binding_name="run_test_sync", binding_qualname="TestRegistry.run_test_sync", binding_module=__name__)
+    run_testset      = _define_function("testing.TestRegistry.run_testset", "async", ["self", "name"], binding_name="run_testset", binding_qualname="TestRegistry.run_testset", binding_module=__name__)
+    run_testset_sync = _define_function("testing.TestRegistry.run_testset", "sync",  ["self", "name"], binding_name="run_testset_sync", binding_qualname="TestRegistry.run_testset_sync", binding_module=__name__)
+    run_all      = _define_function("testing.TestRegistry.run_all", "async", ["self"], binding_name="run_all", binding_qualname="TestRegistry.run_all", binding_module=__name__)
+    run_all_sync = _define_function("testing.TestRegistry.run_all", "sync",  ["self"], binding_name="run_all_sync", binding_qualname="TestRegistry.run_all_sync", binding_module=__name__)
+    run_filtered      = _define_function("testing.TestRegistry.run_filtered", "async", ["self", "profile_include", "profile_exclude", "cli_include", "cli_exclude", "max_concurrency", "timeout_ms", "priority_names", "priority_values", "fail_fast", "cutoff_ratio"], binding_name="run_filtered", binding_qualname="TestRegistry.run_filtered", binding_module=__name__)
+    run_filtered_sync = _define_function("testing.TestRegistry.run_filtered", "sync",  ["self", "profile_include", "profile_exclude", "cli_include", "cli_exclude", "max_concurrency", "timeout_ms", "priority_names", "priority_values", "fail_fast", "cutoff_ratio"], binding_name="run_filtered_sync", binding_qualname="TestRegistry.run_filtered_sync", binding_module=__name__)
+    retain_sites      = _define_function("testing.TestRegistry.retain_sites", "async", ["self", "sites", "known"], binding_name="retain_sites", binding_qualname="TestRegistry.retain_sites", binding_module=__name__)
+    retain_sites_sync = _define_function("testing.TestRegistry.retain_sites", "sync",  ["self", "sites", "known"], binding_name="retain_sites_sync", binding_qualname="TestRegistry.retain_sites_sync", binding_module=__name__)
+    list_filtered      = _define_function("testing.TestRegistry.list_filtered", "async", ["self", "profile_include", "profile_exclude", "cli_include", "cli_exclude"], binding_name="list_filtered", binding_qualname="TestRegistry.list_filtered", binding_module=__name__)
+    list_filtered_sync = _define_function("testing.TestRegistry.list_filtered", "sync",  ["self", "profile_include", "profile_exclude", "cli_include", "cli_exclude"], binding_name="list_filtered_sync", binding_qualname="TestRegistry.list_filtered_sync", binding_module=__name__)
+    list_filtered_ranked      = _define_function("testing.TestRegistry.list_filtered_ranked", "async", ["self", "profile_include", "profile_exclude", "cli_include", "cli_exclude", "priority_names", "priority_values"], binding_name="list_filtered_ranked", binding_qualname="TestRegistry.list_filtered_ranked", binding_module=__name__)
+    list_filtered_ranked_sync = _define_function("testing.TestRegistry.list_filtered_ranked", "sync",  ["self", "profile_include", "profile_exclude", "cli_include", "cli_exclude", "priority_names", "priority_values"], binding_name="list_filtered_ranked_sync", binding_qualname="TestRegistry.list_filtered_ranked_sync", binding_module=__name__)
+    expand_set      = _define_function("testing.TestRegistry.expand_set", "async", ["self", "name"], binding_name="expand_set", binding_qualname="TestRegistry.expand_set", binding_module=__name__)
+    expand_set_sync = _define_function("testing.TestRegistry.expand_set", "sync",  ["self", "name"], binding_name="expand_set_sync", binding_qualname="TestRegistry.expand_set_sync", binding_module=__name__)
+    _expand_testset_registry_      = _define_function("testing.TestRegistry._expand_testset_registry", "async", ["self", "ts"], binding_name="_expand_testset_registry_", binding_qualname="TestRegistry._expand_testset_registry_", binding_module=__name__)
+    _expand_testset_registry__sync = _define_function("testing.TestRegistry._expand_testset_registry", "sync",  ["self", "ts"], binding_name="_expand_testset_registry__sync", binding_qualname="TestRegistry._expand_testset_registry__sync", binding_module=__name__)
 
 
-_testset_children       = _define_function("testing._testset_children", "sync",  ["registry", "pool"], binding_name="_testset_children", binding_qualname="_testset_children", binding_module=__name__)
-_testset_children_async = _define_function("testing._testset_children", "async", ["registry", "pool"], binding_name="_testset_children_async", binding_qualname="_testset_children_async", binding_module=__name__)
+_testset_children      = _define_function("testing._testset_children", "async", ["registry", "run", "under_runner"], binding_name="_testset_children", binding_qualname="_testset_children", binding_module=__name__)
+_testset_children_sync = _define_function("testing._testset_children", "sync",  ["registry", "run", "under_runner"], binding_name="_testset_children_sync", binding_qualname="_testset_children_sync", binding_module=__name__)
 
 
-_testset_children_selected       = _define_function("testing._testset_children_selected", "sync",  ["registry", "names", "pool"], binding_name="_testset_children_selected", binding_qualname="_testset_children_selected", binding_module=__name__)
-_testset_children_selected_async = _define_function("testing._testset_children_selected", "async", ["registry", "names", "pool"], binding_name="_testset_children_selected_async", binding_qualname="_testset_children_selected_async", binding_module=__name__)
+_testset_children_selected      = _define_function("testing._testset_children_selected", "async", ["registry", "names", "run", "under_runner"], binding_name="_testset_children_selected", binding_qualname="_testset_children_selected", binding_module=__name__)
+_testset_children_selected_sync = _define_function("testing._testset_children_selected", "sync",  ["registry", "names", "run", "under_runner"], binding_name="_testset_children_selected_sync", binding_qualname="_testset_children_selected_sync", binding_module=__name__)
 
 
-_test_child       = _define_function("testing._test_child", "sync",  ["name", "body", "runner", "timeout_ms"], binding_name="_test_child", binding_qualname="_test_child", binding_module=__name__)
-_test_child_async = _define_function("testing._test_child", "async", ["name", "body", "runner", "timeout_ms"], binding_name="_test_child_async", binding_qualname="_test_child_async", binding_module=__name__)
+_test_child      = _define_function("testing._test_child", "async", ["registration", "parent", "run", "under_runner"], binding_name="_test_child", binding_qualname="_test_child", binding_module=__name__)
+_test_child_sync = _define_function("testing._test_child", "sync",  ["registration", "parent", "run", "under_runner"], binding_name="_test_child_sync", binding_qualname="_test_child_sync", binding_module=__name__)
 
 
-_testset_child       = _define_function("testing._testset_child", "sync",  ["registry", "ts", "pool"], binding_name="_testset_child", binding_qualname="_testset_child", binding_module=__name__)
-_testset_child_async = _define_function("testing._testset_child", "async", ["registry", "ts", "pool"], binding_name="_testset_child_async", binding_qualname="_testset_child_async", binding_module=__name__)
+_testset_child      = _define_function("testing._testset_child", "async", ["registry", "ts", "run", "under_runner"], binding_name="_testset_child", binding_qualname="_testset_child", binding_module=__name__)
+_testset_child_sync = _define_function("testing._testset_child", "sync",  ["registry", "ts", "run", "under_runner"], binding_name="_testset_child_sync", binding_qualname="_testset_child_sync", binding_module=__name__)
 
 
-_testset_child_selected       = _define_function("testing._testset_child_selected", "sync",  ["registry", "ts", "names", "pool"], binding_name="_testset_child_selected", binding_qualname="_testset_child_selected", binding_module=__name__)
-_testset_child_selected_async = _define_function("testing._testset_child_selected", "async", ["registry", "ts", "names", "pool"], binding_name="_testset_child_selected_async", binding_qualname="_testset_child_selected_async", binding_module=__name__)
+_testset_child_selected      = _define_function("testing._testset_child_selected", "async", ["registry", "ts", "names", "run", "under_runner"], binding_name="_testset_child_selected", binding_qualname="_testset_child_selected", binding_module=__name__)
+_testset_child_selected_sync = _define_function("testing._testset_child_selected", "sync",  ["registry", "ts", "names", "run", "under_runner"], binding_name="_testset_child_selected_sync", binding_qualname="_testset_child_selected_sync", binding_module=__name__)
 
 
-_aggregate_reports       = _define_function("testing._aggregate_reports", "sync",  ["named_results"], binding_name="_aggregate_reports", binding_qualname="_aggregate_reports", binding_module=__name__)
-_aggregate_reports_async = _define_function("testing._aggregate_reports", "async", ["named_results"], binding_name="_aggregate_reports_async", binding_qualname="_aggregate_reports_async", binding_module=__name__)
+_signal_testset      = _define_function("testing._signal_testset", "async", ["schedule", "priority", "signals", "report"], binding_name="_signal_testset", binding_qualname="_signal_testset", binding_module=__name__)
+_signal_testset_sync = _define_function("testing._signal_testset", "sync",  ["schedule", "priority", "signals", "report"], binding_name="_signal_testset_sync", binding_qualname="_signal_testset_sync", binding_module=__name__)
 
 
-class _TestPool(pydantic.BaseModel):
+_aggregate_reports      = _define_function("testing._aggregate_reports", "async", ["named_results"], binding_name="_aggregate_reports", binding_qualname="_aggregate_reports", binding_module=__name__)
+_aggregate_reports_sync = _define_function("testing._aggregate_reports", "sync",  ["named_results"], binding_name="_aggregate_reports_sync", binding_qualname="_aggregate_reports_sync", binding_module=__name__)
+
+
+class _TestRun(pydantic.BaseModel):
     """
-    (internal) Global gate on concurrently RUNNING leaf test bodies. A leaf acquires a
-    slot BEFORE its body is spawned, so a gated test costs nothing — no VM
-    thread, no watchdog timer — until a slot frees. One pool is shared by the
-    whole run (threaded down through every nested testset), so the limit is a
-    run-wide invariant rather than a per-testset one.
+    (internal) One run's state, created by the run's entry point and passed
+    down to every child it builds: the gate on concurrently RUNNING leaf test
+    bodies, the per-test deadline, and the change-aware schedule. A test body
+    that starts a run of its own gets a state, and so a budget, of its own.
+
+    A leaf acquires a slot BEFORE its body is spawned, so a gated test costs
+    nothing (no VM thread, no watchdog timer) until a slot frees. A freed slot
+    goes to the highest-priority waiting leaf, earliest first among equals, so
+    `baml test --since` starts the most likely affected tests first across
+    every testset, not only among siblings.
     """
     model_config = pydantic.ConfigDict(
         arbitrary_types_allowed=True,
         extra="ignore",
         populate_by_name=True,
     )
-    tokens: typing.List[int]
+    free: int
     timeout_ms: int
-    acquire       = _define_function("testing._TestPool.acquire", "sync",  ["self"], binding_name="acquire", binding_qualname="_TestPool.acquire", binding_module=__name__)
-    acquire_async = _define_function("testing._TestPool.acquire", "async", ["self"], binding_name="acquire_async", binding_qualname="_TestPool.acquire_async", binding_module=__name__)
-    release       = _define_function("testing._TestPool.release", "sync",  ["self"], binding_name="release", binding_qualname="_TestPool.release", binding_module=__name__)
-    release_async = _define_function("testing._TestPool.release", "async", ["self"], binding_name="release_async", binding_qualname="_TestPool.release_async", binding_module=__name__)
+    waiters: typing.List[_Waiter]
+    reserved: typing.Dict[str, float]
+    schedule: _Schedule
+    leaf_parents: typing.Dict[str, str]
+    acquire      = _define_function("testing._TestRun.acquire", "async", ["self", "name", "priority"], binding_name="acquire", binding_qualname="_TestRun.acquire", binding_module=__name__)
+    acquire_sync = _define_function("testing._TestRun.acquire", "sync",  ["self", "name", "priority"], binding_name="acquire_sync", binding_qualname="_TestRun.acquire_sync", binding_module=__name__)
+    release      = _define_function("testing._TestRun.release", "async", ["self"], binding_name="release", binding_qualname="_TestRun.release", binding_module=__name__)
+    release_sync = _define_function("testing._TestRun.release", "sync",  ["self"], binding_name="release_sync", binding_qualname="_TestRun.release_sync", binding_module=__name__)
+    reserve      = _define_function("testing._TestRun.reserve", "async", ["self", "name", "priority"], binding_name="reserve", binding_qualname="_TestRun.reserve", binding_module=__name__)
+    reserve_sync = _define_function("testing._TestRun.reserve", "sync",  ["self", "name", "priority"], binding_name="reserve_sync", binding_qualname="_TestRun.reserve_sync", binding_module=__name__)
+    clear      = _define_function("testing._TestRun.clear", "async", ["self", "name"], binding_name="clear", binding_qualname="_TestRun.clear", binding_module=__name__)
+    clear_sync = _define_function("testing._TestRun.clear", "sync",  ["self", "name"], binding_name="clear_sync", binding_qualname="_TestRun.clear_sync", binding_module=__name__)
+    unreserve      = _define_function("testing._TestRun.unreserve", "async", ["self", "name"], binding_name="unreserve", binding_qualname="_TestRun.unreserve", binding_module=__name__)
+    unreserve_sync = _define_function("testing._TestRun.unreserve", "sync",  ["self", "name"], binding_name="unreserve_sync", binding_qualname="_TestRun.unreserve_sync", binding_module=__name__)
+    _clear_ancestors_      = _define_function("testing._TestRun._clear_ancestors", "async", ["self", "name"], binding_name="_clear_ancestors_", binding_qualname="_TestRun._clear_ancestors_", binding_module=__name__)
+    _clear_ancestors__sync = _define_function("testing._TestRun._clear_ancestors", "sync",  ["self", "name"], binding_name="_clear_ancestors__sync", binding_qualname="_TestRun._clear_ancestors__sync", binding_module=__name__)
+    _grant_      = _define_function("testing._TestRun._grant", "async", ["self"], binding_name="_grant_", binding_qualname="_TestRun._grant_", binding_module=__name__)
+    _grant__sync = _define_function("testing._TestRun._grant", "sync",  ["self"], binding_name="_grant__sync", binding_qualname="_TestRun._grant__sync", binding_module=__name__)
 
 
-_default_test_timeout_ms       = _define_function("testing._default_test_timeout_ms", "sync",  [], binding_name="_default_test_timeout_ms", binding_qualname="_default_test_timeout_ms", binding_module=__name__)
-_default_test_timeout_ms_async = _define_function("testing._default_test_timeout_ms", "async", [], binding_name="_default_test_timeout_ms_async", binding_qualname="_default_test_timeout_ms_async", binding_module=__name__)
+class _Waiter(pydantic.BaseModel):
+    """(internal) A leaf waiting for a slot."""
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    priority: float
+    granted: bool
 
 
-_test_pool       = _define_function("testing._test_pool", "sync",  ["max_concurrency", "timeout_ms"], binding_name="_test_pool", binding_qualname="_test_pool", binding_module=__name__)
-_test_pool_async = _define_function("testing._test_pool", "async", ["max_concurrency", "timeout_ms"], binding_name="_test_pool_async", binding_qualname="_test_pool_async", binding_module=__name__)
+class _Schedule(pydantic.BaseModel):
+    """
+    (internal) The run's change-aware schedule: each leaf's priority from
+    `baml test --since`, and the `--fail-fast` cutoff. Priorities lie in
+    [0, 1], so a cutoff of -1 admits everything and 2 admits nothing.
+    """
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    priorities: typing.Dict[str, float]
+    fail_fast: str
+    ratio: float
+    cutoff: float
+    priority_of      = _define_function("testing._Schedule.priority_of", "async", ["self", "name", "site"], binding_name="priority_of", binding_qualname="_Schedule.priority_of", binding_module=__name__)
+    priority_of_sync = _define_function("testing._Schedule.priority_of", "sync",  ["self", "name", "site"], binding_name="priority_of_sync", binding_qualname="_Schedule.priority_of_sync", binding_module=__name__)
+    testset_priority_of      = _define_function("testing._Schedule.testset_priority_of", "async", ["self", "name", "site"], binding_name="testset_priority_of", binding_qualname="_Schedule.testset_priority_of", binding_module=__name__)
+    testset_priority_of_sync = _define_function("testing._Schedule.testset_priority_of", "sync",  ["self", "name", "site"], binding_name="testset_priority_of_sync", binding_qualname="_Schedule.testset_priority_of_sync", binding_module=__name__)
+    admits      = _define_function("testing._Schedule.admits", "async", ["self", "priority"], binding_name="admits", binding_qualname="_Schedule.admits", binding_module=__name__)
+    admits_sync = _define_function("testing._Schedule.admits", "sync",  ["self", "priority"], binding_name="admits_sync", binding_qualname="_Schedule.admits_sync", binding_module=__name__)
+    signal      = _define_function("testing._Schedule.signal", "async", ["self", "priority"], binding_name="signal", binding_qualname="_Schedule.signal", binding_module=__name__)
+    signal_sync = _define_function("testing._Schedule.signal", "sync",  ["self", "priority"], binding_name="signal_sync", binding_qualname="_Schedule.signal_sync", binding_module=__name__)
 
 
-_run_children_parallel       = _define_function("testing._run_children_parallel", "sync",  ["children", "pool"], binding_name="_run_children_parallel", binding_qualname="_run_children_parallel", binding_module=__name__)
-_run_children_parallel_async = _define_function("testing._run_children_parallel", "async", ["children", "pool"], binding_name="_run_children_parallel_async", binding_qualname="_run_children_parallel_async", binding_module=__name__)
+_pattern_matches      = _define_function("testing._pattern_matches", "async", ["pattern", "name", "beneath"], binding_name="_pattern_matches", binding_qualname="_pattern_matches", binding_module=__name__)
+_pattern_matches_sync = _define_function("testing._pattern_matches", "sync",  ["pattern", "name", "beneath"], binding_name="_pattern_matches_sync", binding_qualname="_pattern_matches_sync", binding_module=__name__)
 
 
-_run_test       = _define_function("testing._run_test", "sync",  ["body", "runner", "timeout_ms"], binding_name="_run_test", binding_qualname="_run_test", binding_module=__name__)
-_run_test_async = _define_function("testing._run_test", "async", ["body", "runner", "timeout_ms"], binding_name="_run_test_async", binding_qualname="_run_test_async", binding_module=__name__)
+_schedule      = _define_function("testing._schedule", "async", ["names", "values", "fail_fast", "ratio"], binding_name="_schedule", binding_qualname="_schedule", binding_module=__name__)
+_schedule_sync = _define_function("testing._schedule", "sync",  ["names", "values", "fail_fast", "ratio"], binding_name="_schedule_sync", binding_qualname="_schedule_sync", binding_module=__name__)
 
 
-_run_testset       = _define_function("testing._run_testset", "sync",  ["children", "runner", "pool"], binding_name="_run_testset", binding_qualname="_run_testset", binding_module=__name__)
-_run_testset_async = _define_function("testing._run_testset", "async", ["children", "runner", "pool"], binding_name="_run_testset_async", binding_qualname="_run_testset_async", binding_module=__name__)
+_default_test_timeout_ms      = _define_function("testing._default_test_timeout_ms", "async", [], binding_name="_default_test_timeout_ms", binding_qualname="_default_test_timeout_ms", binding_module=__name__)
+_default_test_timeout_ms_sync = _define_function("testing._default_test_timeout_ms", "sync",  [], binding_name="_default_test_timeout_ms_sync", binding_qualname="_default_test_timeout_ms_sync", binding_module=__name__)
 
 
-_expansion_error_report       = _define_function("testing._expansion_error_report", "sync",  ["name"], binding_name="_expansion_error_report", binding_qualname="_expansion_error_report", binding_module=__name__)
-_expansion_error_report_async = _define_function("testing._expansion_error_report", "async", ["name"], binding_name="_expansion_error_report_async", binding_qualname="_expansion_error_report_async", binding_module=__name__)
+_test_run      = _define_function("testing._test_run", "async", ["max_concurrency", "timeout_ms"], binding_name="_test_run", binding_qualname="_test_run", binding_module=__name__)
+_test_run_sync = _define_function("testing._test_run", "sync",  ["max_concurrency", "timeout_ms"], binding_name="_test_run_sync", binding_qualname="_test_run_sync", binding_module=__name__)
 
 
-_glob_match       = _define_function("testing._glob_match", "sync",  ["subject", "pattern"], binding_name="_glob_match", binding_qualname="_glob_match", binding_module=__name__)
-_glob_match_async = _define_function("testing._glob_match", "async", ["subject", "pattern"], binding_name="_glob_match_async", binding_qualname="_glob_match_async", binding_module=__name__)
+_run_children_parallel      = _define_function("testing._run_children_parallel", "async", ["children"], binding_name="_run_children_parallel", binding_qualname="_run_children_parallel", binding_module=__name__)
+_run_children_parallel_sync = _define_function("testing._run_children_parallel", "sync",  ["children"], binding_name="_run_children_parallel_sync", binding_qualname="_run_children_parallel_sync", binding_module=__name__)
 
 
-_any_pattern_matches       = _define_function("testing._any_pattern_matches", "sync",  ["pats", "canonical_id"], binding_name="_any_pattern_matches", binding_qualname="_any_pattern_matches", binding_module=__name__)
-_any_pattern_matches_async = _define_function("testing._any_pattern_matches", "async", ["pats", "canonical_id"], binding_name="_any_pattern_matches_async", binding_qualname="_any_pattern_matches_async", binding_module=__name__)
+_run_body      = _define_function("testing._run_body", "async", ["body"], binding_name="_run_body", binding_qualname="_run_body", binding_module=__name__)
+_run_body_sync = _define_function("testing._run_body", "sync",  ["body"], binding_name="_run_body_sync", binding_qualname="_run_body_sync", binding_module=__name__)
 
 
-_leaf_selected       = _define_function("testing._leaf_selected", "sync",  ["name", "include", "exclude"], binding_name="_leaf_selected", binding_qualname="_leaf_selected", binding_module=__name__)
-_leaf_selected_async = _define_function("testing._leaf_selected", "async", ["name", "include", "exclude"], binding_name="_leaf_selected_async", binding_qualname="_leaf_selected_async", binding_module=__name__)
+_run_test      = _define_function("testing._run_test", "async", ["body", "runner", "timeout_ms"], binding_name="_run_test", binding_qualname="_run_test", binding_module=__name__)
+_run_test_sync = _define_function("testing._run_test", "sync",  ["body", "runner", "timeout_ms"], binding_name="_run_test_sync", binding_qualname="_run_test_sync", binding_module=__name__)
 
 
-_leaf_selected_layered       = _define_function("testing._leaf_selected_layered", "sync",  ["name", "profile_include", "profile_exclude", "cli_include", "cli_exclude"], binding_name="_leaf_selected_layered", binding_qualname="_leaf_selected_layered", binding_module=__name__)
-_leaf_selected_layered_async = _define_function("testing._leaf_selected_layered", "async", ["name", "profile_include", "profile_exclude", "cli_include", "cli_exclude"], binding_name="_leaf_selected_layered_async", binding_qualname="_leaf_selected_layered_async", binding_module=__name__)
+_run_testset      = _define_function("testing._run_testset", "async", ["children", "runner"], binding_name="_run_testset", binding_qualname="_run_testset", binding_module=__name__)
+_run_testset_sync = _define_function("testing._run_testset", "sync",  ["children", "runner"], binding_name="_run_testset_sync", binding_qualname="_run_testset_sync", binding_module=__name__)
 
 
-_subtree_excluded       = _define_function("testing._subtree_excluded", "sync",  ["prefix", "excludes"], binding_name="_subtree_excluded", binding_qualname="_subtree_excluded", binding_module=__name__)
-_subtree_excluded_async = _define_function("testing._subtree_excluded", "async", ["prefix", "excludes"], binding_name="_subtree_excluded_async", binding_qualname="_subtree_excluded_async", binding_module=__name__)
+_expansion_error_report      = _define_function("testing._expansion_error_report", "async", ["name"], binding_name="_expansion_error_report", binding_qualname="_expansion_error_report", binding_module=__name__)
+_expansion_error_report_sync = _define_function("testing._expansion_error_report", "sync",  ["name"], binding_name="_expansion_error_report_sync", binding_qualname="_expansion_error_report_sync", binding_module=__name__)
 
 
-_pattern_may_match_descendant       = _define_function("testing._pattern_may_match_descendant", "sync",  ["pattern", "prefix"], binding_name="_pattern_may_match_descendant", binding_qualname="_pattern_may_match_descendant", binding_module=__name__)
-_pattern_may_match_descendant_async = _define_function("testing._pattern_may_match_descendant", "async", ["pattern", "prefix"], binding_name="_pattern_may_match_descendant_async", binding_qualname="_pattern_may_match_descendant_async", binding_module=__name__)
+_glob_match      = _define_function("testing._glob_match", "async", ["subject", "pattern"], binding_name="_glob_match", binding_qualname="_glob_match", binding_module=__name__)
+_glob_match_sync = _define_function("testing._glob_match", "sync",  ["subject", "pattern"], binding_name="_glob_match_sync", binding_qualname="_glob_match_sync", binding_module=__name__)
 
 
-_subtree_may_be_selected       = _define_function("testing._subtree_may_be_selected", "sync",  ["prefix", "include", "exclude"], binding_name="_subtree_may_be_selected", binding_qualname="_subtree_may_be_selected", binding_module=__name__)
-_subtree_may_be_selected_async = _define_function("testing._subtree_may_be_selected", "async", ["prefix", "include", "exclude"], binding_name="_subtree_may_be_selected_async", binding_qualname="_subtree_may_be_selected_async", binding_module=__name__)
+_any_pattern_matches      = _define_function("testing._any_pattern_matches", "async", ["pats", "canonical_id"], binding_name="_any_pattern_matches", binding_qualname="_any_pattern_matches", binding_module=__name__)
+_any_pattern_matches_sync = _define_function("testing._any_pattern_matches", "sync",  ["pats", "canonical_id"], binding_name="_any_pattern_matches_sync", binding_qualname="_any_pattern_matches_sync", binding_module=__name__)
 
 
-_select_names_layered       = _define_function("testing._select_names_layered", "sync",  ["registry", "profile_include", "profile_exclude", "cli_include", "cli_exclude"], binding_name="_select_names_layered", binding_qualname="_select_names_layered", binding_module=__name__)
+_leaf_selected      = _define_function("testing._leaf_selected", "async", ["name", "include", "exclude"], binding_name="_leaf_selected", binding_qualname="_leaf_selected", binding_module=__name__)
+_leaf_selected_sync = _define_function("testing._leaf_selected", "sync",  ["name", "include", "exclude"], binding_name="_leaf_selected_sync", binding_qualname="_leaf_selected_sync", binding_module=__name__)
+
+
+_leaf_selected_layered      = _define_function("testing._leaf_selected_layered", "async", ["name", "profile_include", "profile_exclude", "cli_include", "cli_exclude"], binding_name="_leaf_selected_layered", binding_qualname="_leaf_selected_layered", binding_module=__name__)
+_leaf_selected_layered_sync = _define_function("testing._leaf_selected_layered", "sync",  ["name", "profile_include", "profile_exclude", "cli_include", "cli_exclude"], binding_name="_leaf_selected_layered_sync", binding_qualname="_leaf_selected_layered_sync", binding_module=__name__)
+
+
+_subtree_excluded      = _define_function("testing._subtree_excluded", "async", ["prefix", "excludes"], binding_name="_subtree_excluded", binding_qualname="_subtree_excluded", binding_module=__name__)
+_subtree_excluded_sync = _define_function("testing._subtree_excluded", "sync",  ["prefix", "excludes"], binding_name="_subtree_excluded_sync", binding_qualname="_subtree_excluded_sync", binding_module=__name__)
+
+
+_pattern_may_match_descendant      = _define_function("testing._pattern_may_match_descendant", "async", ["pattern", "prefix"], binding_name="_pattern_may_match_descendant", binding_qualname="_pattern_may_match_descendant", binding_module=__name__)
+_pattern_may_match_descendant_sync = _define_function("testing._pattern_may_match_descendant", "sync",  ["pattern", "prefix"], binding_name="_pattern_may_match_descendant_sync", binding_qualname="_pattern_may_match_descendant_sync", binding_module=__name__)
+
+
+_subtree_may_be_selected      = _define_function("testing._subtree_may_be_selected", "async", ["prefix", "include", "exclude"], binding_name="_subtree_may_be_selected", binding_qualname="_subtree_may_be_selected", binding_module=__name__)
+_subtree_may_be_selected_sync = _define_function("testing._subtree_may_be_selected", "sync",  ["prefix", "include", "exclude"], binding_name="_subtree_may_be_selected_sync", binding_qualname="_subtree_may_be_selected_sync", binding_module=__name__)
+
+
+_select_names_layered      = _define_function("testing._select_names_layered", "async", ["registry", "profile_include", "profile_exclude", "cli_include", "cli_exclude"], binding_name="_select_names_layered", binding_qualname="_select_names_layered", binding_module=__name__)
 _select_names_layered.__doc__ = """(internal) Glob-filter the registry while traversing it. Profile-excluded lazy subtrees
 are pruned before their executable testset collectors are invoked.
 
 Raises:
     InvalidTestName"""
-_select_names_layered_async = _define_function("testing._select_names_layered", "async", ["registry", "profile_include", "profile_exclude", "cli_include", "cli_exclude"], binding_name="_select_names_layered_async", binding_qualname="_select_names_layered_async", binding_module=__name__)
-_select_names_layered_async.__doc__ = """(internal) Glob-filter the registry while traversing it. Profile-excluded lazy subtrees
+_select_names_layered_sync = _define_function("testing._select_names_layered", "sync",  ["registry", "profile_include", "profile_exclude", "cli_include", "cli_exclude"], binding_name="_select_names_layered_sync", binding_qualname="_select_names_layered_sync", binding_module=__name__)
+_select_names_layered_sync.__doc__ = """(internal) Glob-filter the registry while traversing it. Profile-excluded lazy subtrees
 are pruned before their executable testset collectors are invoked.
 
 Raises:
     InvalidTestName"""
 
 
-_select_names       = _define_function("testing._select_names", "sync",  ["registry", "include", "exclude"], binding_name="_select_names", binding_qualname="_select_names", binding_module=__name__)
-_select_names.__doc__ = """(internal) Compatibility helper for internal callers: one ordinary filter layer.
-
-Raises:
-    InvalidTestName"""
-_select_names_async = _define_function("testing._select_names", "async", ["registry", "include", "exclude"], binding_name="_select_names_async", binding_qualname="_select_names_async", binding_module=__name__)
-_select_names_async.__doc__ = """(internal) Compatibility helper for internal callers: one ordinary filter layer.
-
-Raises:
-    InvalidTestName"""
+_collect_priorities      = _define_function("testing._collect_priorities", "async", ["registry", "schedule", "priorities"], binding_name="_collect_priorities", binding_qualname="_collect_priorities", binding_module=__name__)
+_collect_priorities_sync = _define_function("testing._collect_priorities", "sync",  ["registry", "schedule", "priorities"], binding_name="_collect_priorities_sync", binding_qualname="_collect_priorities_sync", binding_module=__name__)
 
 
-_collect_leaf_names       = _define_function("testing._collect_leaf_names", "sync",  ["registry"], binding_name="_collect_leaf_names", binding_qualname="_collect_leaf_names", binding_module=__name__)
-_collect_leaf_names.__doc__ = """(internal) Fully expand the registry and collect every leaf test's canonical id.
-
-Raises:
-    InvalidTestName"""
-_collect_leaf_names_async = _define_function("testing._collect_leaf_names", "async", ["registry"], binding_name="_collect_leaf_names_async", binding_qualname="_collect_leaf_names_async", binding_module=__name__)
-_collect_leaf_names_async.__doc__ = """(internal) Fully expand the registry and collect every leaf test's canonical id.
-
-Raises:
-    InvalidTestName"""
-
-
-_collect_subtree_names       = _define_function("testing._collect_subtree_names", "sync",  ["registry", "ts"], binding_name="_collect_subtree_names", binding_qualname="_collect_subtree_names", binding_module=__name__)
-_collect_subtree_names.__doc__ = """(internal) Expand one testset to its leaf names, containing failures: a testset whose
-generator throws or panics during expansion is represented by a sentinel leaf
-*under* its own path ("root::suite::(failed to expand)") so canonical-id
-filters select it like a real
-leaf, then `run_selected` runs it and surfaces the error.
-
-Raises:
-    InvalidTestName"""
-_collect_subtree_names_async = _define_function("testing._collect_subtree_names", "async", ["registry", "ts"], binding_name="_collect_subtree_names_async", binding_qualname="_collect_subtree_names_async", binding_module=__name__)
-_collect_subtree_names_async.__doc__ = """(internal) Expand one testset to its leaf names, containing failures: a testset whose
-generator throws or panics during expansion is represented by a sentinel leaf
-*under* its own path ("root::suite::(failed to expand)") so canonical-id
-filters select it like a real
-leaf, then `run_selected` runs it and surfaces the error.
-
-Raises:
-    InvalidTestName"""
-
-
-_collect_subtree_names_layered       = _define_function("testing._collect_subtree_names_layered", "sync",  ["registry", "ts", "profile_include", "profile_exclude", "cli_include", "cli_exclude"], binding_name="_collect_subtree_names_layered", binding_qualname="_collect_subtree_names_layered", binding_module=__name__)
+_collect_subtree_names_layered      = _define_function("testing._collect_subtree_names_layered", "async", ["registry", "ts", "profile_include", "profile_exclude", "cli_include", "cli_exclude"], binding_name="_collect_subtree_names_layered", binding_qualname="_collect_subtree_names_layered", binding_module=__name__)
 _collect_subtree_names_layered.__doc__ = """Raises:
     InvalidTestName"""
-_collect_subtree_names_layered_async = _define_function("testing._collect_subtree_names_layered", "async", ["registry", "ts", "profile_include", "profile_exclude", "cli_include", "cli_exclude"], binding_name="_collect_subtree_names_layered_async", binding_qualname="_collect_subtree_names_layered_async", binding_module=__name__)
-_collect_subtree_names_layered_async.__doc__ = """Raises:
+_collect_subtree_names_layered_sync = _define_function("testing._collect_subtree_names_layered", "sync",  ["registry", "ts", "profile_include", "profile_exclude", "cli_include", "cli_exclude"], binding_name="_collect_subtree_names_layered_sync", binding_qualname="_collect_subtree_names_layered_sync", binding_module=__name__)
+_collect_subtree_names_layered_sync.__doc__ = """Raises:
     InvalidTestName"""
 
 
@@ -345,68 +439,68 @@ class _LeafIdentities(pydantic.BaseModel):
     tolerated_ms: typing.List[int]
 
 
-_count_leaves       = _define_function("testing._count_leaves", "sync",  ["results", "tolerated_by_parent"], binding_name="_count_leaves", binding_qualname="_count_leaves", binding_module=__name__)
-_count_leaves_async = _define_function("testing._count_leaves", "async", ["results", "tolerated_by_parent"], binding_name="_count_leaves_async", binding_qualname="_count_leaves_async", binding_module=__name__)
+_count_leaves      = _define_function("testing._count_leaves", "async", ["results", "tolerated_by_parent"], binding_name="_count_leaves", binding_qualname="_count_leaves", binding_module=__name__)
+_count_leaves_sync = _define_function("testing._count_leaves", "sync",  ["results", "tolerated_by_parent"], binding_name="_count_leaves_sync", binding_qualname="_count_leaves_sync", binding_module=__name__)
 
 
-_flatten_with_tolerated       = _define_function("testing._flatten_with_tolerated", "sync",  ["report", "selected_names"], binding_name="_flatten_with_tolerated", binding_qualname="_flatten_with_tolerated", binding_module=__name__)
-_flatten_with_tolerated_async = _define_function("testing._flatten_with_tolerated", "async", ["report", "selected_names"], binding_name="_flatten_with_tolerated_async", binding_qualname="_flatten_with_tolerated_async", binding_module=__name__)
+_flatten_with_tolerated      = _define_function("testing._flatten_with_tolerated", "async", ["report", "selected_names"], binding_name="_flatten_with_tolerated", binding_qualname="_flatten_with_tolerated", binding_module=__name__)
+_flatten_with_tolerated_sync = _define_function("testing._flatten_with_tolerated", "sync",  ["report", "selected_names"], binding_name="_flatten_with_tolerated_sync", binding_qualname="_flatten_with_tolerated_sync", binding_module=__name__)
 
 
-_classify_selected_names       = _define_function("testing._classify_selected_names", "sync",  ["selected_names", "hard_failed_names", "all_failed_names"], binding_name="_classify_selected_names", binding_qualname="_classify_selected_names", binding_module=__name__)
-_classify_selected_names_async = _define_function("testing._classify_selected_names", "async", ["selected_names", "hard_failed_names", "all_failed_names"], binding_name="_classify_selected_names_async", binding_qualname="_classify_selected_names_async", binding_module=__name__)
+_skipped_names      = _define_function("testing._skipped_names", "async", ["flat", "selected_names"], binding_name="_skipped_names", binding_qualname="_skipped_names", binding_module=__name__)
+_skipped_names_sync = _define_function("testing._skipped_names", "sync",  ["flat", "selected_names"], binding_name="_skipped_names_sync", binding_qualname="_skipped_names_sync", binding_module=__name__)
 
 
-_name_in       = _define_function("testing._name_in", "sync",  ["name", "names"], binding_name="_name_in", binding_qualname="_name_in", binding_module=__name__)
-_name_in_async = _define_function("testing._name_in", "async", ["name", "names"], binding_name="_name_in_async", binding_qualname="_name_in_async", binding_module=__name__)
+_classify_selected_names      = _define_function("testing._classify_selected_names", "async", ["selected_names", "hard_failed_names", "all_failed_names"], binding_name="_classify_selected_names", binding_qualname="_classify_selected_names", binding_module=__name__)
+_classify_selected_names_sync = _define_function("testing._classify_selected_names", "sync",  ["selected_names", "hard_failed_names", "all_failed_names"], binding_name="_classify_selected_names_sync", binding_qualname="_classify_selected_names_sync", binding_module=__name__)
 
 
-_failure_matches_selected       = _define_function("testing._failure_matches_selected", "sync",  ["selected", "failed_names"], binding_name="_failure_matches_selected", binding_qualname="_failure_matches_selected", binding_module=__name__)
-_failure_matches_selected_async = _define_function("testing._failure_matches_selected", "async", ["selected", "failed_names"], binding_name="_failure_matches_selected_async", binding_qualname="_failure_matches_selected_async", binding_module=__name__)
+_name_in      = _define_function("testing._name_in", "async", ["name", "names"], binding_name="_name_in", binding_qualname="_name_in", binding_module=__name__)
+_name_in_sync = _define_function("testing._name_in", "sync",  ["name", "names"], binding_name="_name_in_sync", binding_qualname="_name_in_sync", binding_module=__name__)
 
 
-_collect_leaf_identities       = _define_function("testing._collect_leaf_identities", "sync",  ["report", "tolerated_by_parent", "selected_names", "out"], binding_name="_collect_leaf_identities", binding_qualname="_collect_leaf_identities", binding_module=__name__)
-_collect_leaf_identities_async = _define_function("testing._collect_leaf_identities", "async", ["report", "tolerated_by_parent", "selected_names", "out"], binding_name="_collect_leaf_identities_async", binding_qualname="_collect_leaf_identities_async", binding_module=__name__)
+_failure_matches_selected      = _define_function("testing._failure_matches_selected", "async", ["selected", "failed_names"], binding_name="_failure_matches_selected", binding_qualname="_failure_matches_selected", binding_module=__name__)
+_failure_matches_selected_sync = _define_function("testing._failure_matches_selected", "sync",  ["selected", "failed_names"], binding_name="_failure_matches_selected_sync", binding_qualname="_failure_matches_selected_sync", binding_module=__name__)
 
 
-_collect_all_failed_names       = _define_function("testing._collect_all_failed_names", "sync",  ["report", "out"], binding_name="_collect_all_failed_names", binding_qualname="_collect_all_failed_names", binding_module=__name__)
-_collect_all_failed_names_async = _define_function("testing._collect_all_failed_names", "async", ["report", "out"], binding_name="_collect_all_failed_names_async", binding_qualname="_collect_all_failed_names_async", binding_module=__name__)
+_collect_leaf_identities      = _define_function("testing._collect_leaf_identities", "async", ["report", "tolerated_by_parent", "selected_names", "out"], binding_name="_collect_leaf_identities", binding_qualname="_collect_leaf_identities", binding_module=__name__)
+_collect_leaf_identities_sync = _define_function("testing._collect_leaf_identities", "sync",  ["report", "tolerated_by_parent", "selected_names", "out"], binding_name="_collect_leaf_identities_sync", binding_qualname="_collect_leaf_identities_sync", binding_module=__name__)
 
 
-_collect_leaf_messages       = _define_function("testing._collect_leaf_messages", "sync",  ["results", "out"], binding_name="_collect_leaf_messages", binding_qualname="_collect_leaf_messages", binding_module=__name__)
-_collect_leaf_messages_async = _define_function("testing._collect_leaf_messages", "async", ["results", "out"], binding_name="_collect_leaf_messages_async", binding_qualname="_collect_leaf_messages_async", binding_module=__name__)
+_collect_all_failed_names      = _define_function("testing._collect_all_failed_names", "async", ["report", "out"], binding_name="_collect_all_failed_names", binding_qualname="_collect_all_failed_names", binding_module=__name__)
+_collect_all_failed_names_sync = _define_function("testing._collect_all_failed_names", "sync",  ["report", "out"], binding_name="_collect_all_failed_names_sync", binding_qualname="_collect_all_failed_names_sync", binding_module=__name__)
 
 
-_test_name_count       = _define_function("testing._test_name_count", "sync",  ["entries", "full_name"], binding_name="_test_name_count", binding_qualname="_test_name_count", binding_module=__name__)
-_test_name_count_async = _define_function("testing._test_name_count", "async", ["entries", "full_name"], binding_name="_test_name_count_async", binding_qualname="_test_name_count_async", binding_module=__name__)
+_collect_leaf_messages      = _define_function("testing._collect_leaf_messages", "async", ["results", "out"], binding_name="_collect_leaf_messages", binding_qualname="_collect_leaf_messages", binding_module=__name__)
+_collect_leaf_messages_sync = _define_function("testing._collect_leaf_messages", "sync",  ["results", "out"], binding_name="_collect_leaf_messages_sync", binding_qualname="_collect_leaf_messages_sync", binding_module=__name__)
 
 
-_testset_name_count       = _define_function("testing._testset_name_count", "sync",  ["entries", "full_name"], binding_name="_testset_name_count", binding_qualname="_testset_name_count", binding_module=__name__)
-_testset_name_count_async = _define_function("testing._testset_name_count", "async", ["entries", "full_name"], binding_name="_testset_name_count_async", binding_qualname="_testset_name_count_async", binding_module=__name__)
+_site_retained      = _define_function("testing._site_retained", "async", ["site", "wanted", "analyzed", "everything_analyzed"], binding_name="_site_retained", binding_qualname="_site_retained", binding_module=__name__)
+_site_retained_sync = _define_function("testing._site_retained", "sync",  ["site", "wanted", "analyzed", "everything_analyzed"], binding_name="_site_retained_sync", binding_qualname="_site_retained_sync", binding_module=__name__)
 
 
-Quorum       = _define_function("testing.Quorum", "sync",  ["n", "m"], binding_name="Quorum", binding_qualname="Quorum", binding_module=__name__)
-Quorum_async = _define_function("testing.Quorum", "async", ["n", "m"], binding_name="Quorum_async", binding_qualname="Quorum_async", binding_module=__name__)
+Quorum      = _define_function("testing.Quorum", "async", ["n", "m"], binding_name="Quorum", binding_qualname="Quorum", binding_module=__name__)
+Quorum_sync = _define_function("testing.Quorum", "sync",  ["n", "m"], binding_name="Quorum_sync", binding_qualname="Quorum_sync", binding_module=__name__)
 
 
-Retry       = _define_function("testing.Retry", "sync",  ["max_attempts"], binding_name="Retry", binding_qualname="Retry", binding_module=__name__)
-Retry_async = _define_function("testing.Retry", "async", ["max_attempts"], binding_name="Retry_async", binding_qualname="Retry_async", binding_module=__name__)
+Retry      = _define_function("testing.Retry", "async", ["max_attempts"], binding_name="Retry", binding_qualname="Retry", binding_module=__name__)
+Retry_sync = _define_function("testing.Retry", "sync",  ["max_attempts"], binding_name="Retry_sync", binding_qualname="Retry_sync", binding_module=__name__)
 
 
-PassRate       = _define_function("testing.PassRate", "sync",  ["threshold"], binding_name="PassRate", binding_qualname="PassRate", binding_module=__name__)
-PassRate_async = _define_function("testing.PassRate", "async", ["threshold"], binding_name="PassRate_async", binding_qualname="PassRate_async", binding_module=__name__)
+PassRate      = _define_function("testing.PassRate", "async", ["threshold"], binding_name="PassRate", binding_qualname="PassRate", binding_module=__name__)
+PassRate_sync = _define_function("testing.PassRate", "sync",  ["threshold"], binding_name="PassRate_sync", binding_qualname="PassRate_sync", binding_module=__name__)
 
 
-Sequential       = _define_function("testing.Sequential", "sync",  [], binding_name="Sequential", binding_qualname="Sequential", binding_module=__name__)
-Sequential_async = _define_function("testing.Sequential", "async", [], binding_name="Sequential_async", binding_qualname="Sequential_async", binding_module=__name__)
+Sequential      = _define_function("testing.Sequential", "async", [], binding_name="Sequential", binding_qualname="Sequential", binding_module=__name__)
+Sequential_sync = _define_function("testing.Sequential", "sync",  [], binding_name="Sequential_sync", binding_qualname="Sequential_sync", binding_module=__name__)
 
 
-FailFast       = _define_function("testing.FailFast", "sync",  [], binding_name="FailFast", binding_qualname="FailFast", binding_module=__name__)
-FailFast_async = _define_function("testing.FailFast", "async", [], binding_name="FailFast_async", binding_qualname="FailFast_async", binding_module=__name__)
+FailFast      = _define_function("testing.FailFast", "async", [], binding_name="FailFast", binding_qualname="FailFast", binding_module=__name__)
+FailFast_sync = _define_function("testing.FailFast", "sync",  [], binding_name="FailFast_sync", binding_qualname="FailFast_sync", binding_module=__name__)
 
 
-_run_children_sequential       = _define_function("testing._run_children_sequential", "sync",  ["children", "fail_fast"], binding_name="_run_children_sequential", binding_qualname="_run_children_sequential", binding_module=__name__)
-_run_children_sequential_async = _define_function("testing._run_children_sequential", "async", ["children", "fail_fast"], binding_name="_run_children_sequential_async", binding_qualname="_run_children_sequential_async", binding_module=__name__)
+_run_children_sequential      = _define_function("testing._run_children_sequential", "async", ["children", "fail_fast"], binding_name="_run_children_sequential", binding_qualname="_run_children_sequential", binding_module=__name__)
+_run_children_sequential_sync = _define_function("testing._run_children_sequential", "sync",  ["children", "fail_fast"], binding_name="_run_children_sequential_sync", binding_qualname="_run_children_sequential_sync", binding_module=__name__)
 
 
 class RunReport(pydantic.BaseModel):
@@ -448,17 +542,6 @@ class TestSetReport(pydantic.BaseModel):
     result_names: typing.Optional[typing.List[str]] = None
 
 
-class _NamedChildReport(pydantic.BaseModel):
-    """(internal) A named child report used internally when aggregating testset children."""
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    name: str
-    report: ChildReport
-
-
 class TestSetChild(pydantic.BaseModel):
     """A named child of a testset. Runners decide when, and whether, to invoke it."""
     model_config = pydantic.ConfigDict(
@@ -468,7 +551,10 @@ class TestSetChild(pydantic.BaseModel):
     )
     name: str
     run: ChildReportThunk
+    test_run: _TestRun
     is_container: bool
+    priority: float
+    admit: typing.Callable[[], typing.Union[bool, typing.Coroutine[typing.Any, typing.Any, bool]]]
 
 
 class FlatTestReport(pydantic.BaseModel):
@@ -500,6 +586,11 @@ class FlatTestReport(pydantic.BaseModel):
         failed_ms
         tolerated_ms
         messages
+        skipped_names: Selected leaves that never ran: cut off by `--fail-fast`, or abandoned
+            by a `FailFast` runner. Empty when the run's leaf identities are
+            incomplete (an older custom runner), where it cannot be known.
+        skipped_names_known: Whether the available leaf identities account for every execution.
+        priorities: Priorities applied to registered leaves, keyed by their runtime IDs.
     """
     model_config = pydantic.ConfigDict(
         arbitrary_types_allowed=True,
@@ -518,6 +609,9 @@ class FlatTestReport(pydantic.BaseModel):
     failed_ms: typing.List[int]
     tolerated_ms: typing.List[int]
     messages: typing.List[str]
+    skipped_names: typing.List[str]
+    skipped_names_known: bool
+    priorities: typing.Dict[str, float]
 
 
 SerializedTestDef: typing.TypeAlias = typing.Union[SerializedTest, SerializedTestSet]
@@ -526,22 +620,25 @@ SerializedTestDef: typing.TypeAlias = typing.Union[SerializedTest, SerializedTes
 ChildReport: typing.TypeAlias = typing.Union[TestReport, TestSetReport]
 
 
-TestSetBody: typing.TypeAlias = typing.Callable[[TestCollector], None]
+_NamedChildReport: typing.TypeAlias = typing.Tuple[str, ChildReport]
 
 
-TestReportThunk: typing.TypeAlias = typing.Callable[[], TestReport]
+TestSetBody: typing.TypeAlias = typing.Callable[[TestCollector], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]]
 
 
-TestSetReportThunk: typing.TypeAlias = typing.Callable[[], TestSetReport]
+TestReportThunk: typing.TypeAlias = typing.Callable[[], typing.Union[TestReport, typing.Coroutine[typing.Any, typing.Any, TestReport]]]
 
 
-ChildReportThunk: typing.TypeAlias = typing.Callable[[], ChildReport]
+TestSetReportThunk: typing.TypeAlias = typing.Callable[[], typing.Union[TestSetReport, typing.Coroutine[typing.Any, typing.Any, TestSetReport]]]
 
 
-TestRunner: typing.TypeAlias = typing.Callable[[TestReportThunk], TestReportThunk]
+ChildReportThunk: typing.TypeAlias = typing.Callable[[], typing.Union[ChildReport, typing.Coroutine[typing.Any, typing.Any, ChildReport]]]
 
 
-TestSetRunner: typing.TypeAlias = typing.Callable[[typing.List[TestSetChild]], TestSetReport]
+TestRunner: typing.TypeAlias = typing.Callable[[TestReportThunk], typing.Union[TestReportThunk, typing.Coroutine[typing.Any, typing.Any, TestReportThunk]]]
+
+
+TestSetRunner: typing.TypeAlias = typing.Callable[[typing.List[TestSetChild]], typing.Union[TestSetReport, typing.Coroutine[typing.Any, typing.Any, TestSetReport]]]
 
 
 __all__ = [
@@ -551,19 +648,22 @@ __all__ = [
     "TestSetRegistration",
     "InvalidTestName",
     "TestCollector",
+    "TestFile",
+    "registry",
+    "registry_sync",
     "SerializedTest",
     "SerializedTestSet",
     "TestRegistry",
     "Quorum",
-    "Quorum_async",
+    "Quorum_sync",
     "Retry",
-    "Retry_async",
+    "Retry_sync",
     "PassRate",
-    "PassRate_async",
+    "PassRate_sync",
     "Sequential",
-    "Sequential_async",
+    "Sequential_sync",
     "FailFast",
-    "FailFast_async",
+    "FailFast_sync",
     "RunReport",
     "TestReport",
     "TestSetReport",

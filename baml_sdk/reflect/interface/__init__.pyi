@@ -23,19 +23,17 @@ from __future__ import annotations
 
 import typing
 import typing_extensions
-import pydantic
 
 if typing.TYPE_CHECKING:
     from ...baml import UNSET as UNSET
 
 from ..._invocation_types import BamlOptions as _BamlOptions
 
-from baml_bridge import BamlPyHandle as _BamlPyHandle
+from baml_bridge import BamlOpaque as _BamlOpaque
 
 
-class Implementation(pydantic.BaseModel):
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    def field(self, interface_field: str, *, class_field: typing.Union[str, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Implementation:
+class Implementation(_BamlOpaque):
+    async def field(self, interface_field: str, *, class_field: typing.Union[str, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Implementation:
         """Links `interface_field` to the class field that satisfies it,
         defaulting to the field of the same name.
 
@@ -46,7 +44,7 @@ class Implementation(pydantic.BaseModel):
 
         Raises:
             CompilationError"""
-    async def field_async(self, interface_field: str, *, class_field: typing.Union[str, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Implementation:
+    def field_sync(self, interface_field: str, *, class_field: typing.Union[str, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Implementation:
         """Links `interface_field` to the class field that satisfies it,
         defaulting to the field of the same name.
 
@@ -54,6 +52,16 @@ class Implementation(pydantic.BaseModel):
 
         - `reflect.errors.CompilationError` if the interface declares no such
           field, or the link is not well typed.
+
+        Raises:
+            CompilationError"""
+    async def _field(self, interface_field: str, class_field: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> Implementation:
+        """(internal) The native backing `field`; every argument is materialized.
+
+        Raises:
+            CompilationError"""
+    def _field_sync(self, interface_field: str, class_field: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> Implementation:
+        """(internal) The native backing `field`; every argument is materialized.
 
         Raises:
             CompilationError"""

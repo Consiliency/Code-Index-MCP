@@ -29,7 +29,7 @@ if typing.TYPE_CHECKING:
     from ... import baml
 
 from baml_bridge import (
-    BamlPyHandle as _BamlPyHandle,
+    BamlOpaque as _BamlOpaque,
     define_function as _define_function,
 )
 
@@ -37,21 +37,16 @@ from baml_bridge import (
 T = typing.TypeVar("T")
 
 
-class _ParseCache(pydantic.BaseModel, typing.Generic[T]):
+class _ParseCache(_BamlOpaque, typing.Generic[T]):
     """
     (internal) Cached type and assertion data used by incremental schema-aligned
     parsing.
     """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_data: _BamlPyHandle = pydantic.Field(alias="_data")
-    _parse_final_       = _define_function("baml.sap._ParseCache._parse_final", "sync",  ["self", "json"], binding_name="_parse_final_", binding_qualname="_ParseCache._parse_final_", binding_module=__name__, class_type_params=["T"])
-    _parse_final__async = _define_function("baml.sap._ParseCache._parse_final", "async", ["self", "json"], binding_name="_parse_final__async", binding_qualname="_ParseCache._parse_final__async", binding_module=__name__, class_type_params=["T"])
-    _parse_partial_       = _define_function("baml.sap._ParseCache._parse_partial", "sync",  ["self", "json"], binding_name="_parse_partial_", binding_qualname="_ParseCache._parse_partial_", binding_module=__name__, class_type_params=["T"])
-    _parse_partial__async = _define_function("baml.sap._ParseCache._parse_partial", "async", ["self", "json"], binding_name="_parse_partial__async", binding_qualname="_ParseCache._parse_partial__async", binding_module=__name__, class_type_params=["T"])
+    __slots__ = ()
+    _parse_final      = _define_function("baml.sap._ParseCache._parse_final", "async", ["self", "json"], binding_name="_parse_final", binding_qualname="_ParseCache._parse_final", binding_module=__name__, class_type_params=["T"])
+    _parse_final_sync = _define_function("baml.sap._ParseCache._parse_final", "sync",  ["self", "json"], binding_name="_parse_final_sync", binding_qualname="_ParseCache._parse_final_sync", binding_module=__name__, class_type_params=["T"])
+    _parse_partial      = _define_function("baml.sap._ParseCache._parse_partial", "async", ["self", "json"], binding_name="_parse_partial", binding_qualname="_ParseCache._parse_partial", binding_module=__name__, class_type_params=["T"])
+    _parse_partial_sync = _define_function("baml.sap._ParseCache._parse_partial", "sync",  ["self", "json"], binding_name="_parse_partial_sync", binding_qualname="_ParseCache._parse_partial_sync", binding_module=__name__, class_type_params=["T"])
 
 
 class _NoYield(pydantic.BaseModel):
@@ -63,7 +58,23 @@ class _NoYield(pydantic.BaseModel):
     )
 
 
-_new_parse_cache       = _define_function("baml.sap._new_parse_cache", "sync",  [], binding_name="_new_parse_cache", binding_qualname="_new_parse_cache", binding_module=__name__, type_params=["T"])
+class _Rejected(pydantic.BaseModel):
+    """
+    (internal) A shape value that `from_llm_output` refused, with the message
+    it threw. The parser then reads the text as if the type could not hold
+    that value: a union tries its next member.
+    """
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    message: str
+    _build_      = staticmethod(_define_function("baml.sap._Rejected._build", "async", ["shape"], binding_name="_build_", binding_qualname="_Rejected._build_", binding_module=__name__, type_params=["T"]))
+    _build__sync = staticmethod(_define_function("baml.sap._Rejected._build", "sync",  ["shape"], binding_name="_build__sync", binding_qualname="_Rejected._build__sync", binding_module=__name__, type_params=["T"]))
+
+
+_new_parse_cache      = _define_function("baml.sap._new_parse_cache", "async", [], binding_name="_new_parse_cache", binding_qualname="_new_parse_cache", binding_module=__name__, type_params=["T"])
 _new_parse_cache.__doc__ = """(internal) Builds a parse cache for `T`, or throws `ParseError` for a `T`
 the parser cannot model.
 
@@ -75,8 +86,8 @@ class (`_parse_final`, `_parse_partial`) are threaded correctly.
 
 Raises:
     ParseError"""
-_new_parse_cache_async = _define_function("baml.sap._new_parse_cache", "async", [], binding_name="_new_parse_cache_async", binding_qualname="_new_parse_cache_async", binding_module=__name__, type_params=["T"])
-_new_parse_cache_async.__doc__ = """(internal) Builds a parse cache for `T`, or throws `ParseError` for a `T`
+_new_parse_cache_sync = _define_function("baml.sap._new_parse_cache", "sync",  [], binding_name="_new_parse_cache_sync", binding_qualname="_new_parse_cache_sync", binding_module=__name__, type_params=["T"])
+_new_parse_cache_sync.__doc__ = """(internal) Builds a parse cache for `T`, or throws `ParseError` for a `T`
 the parser cannot model.
 
 A free function rather than a `_ParseCache` static method: a *static*
@@ -89,35 +100,53 @@ Raises:
     ParseError"""
 
 
-parse       = _define_function("baml.sap.parse", "sync",  ["text"], binding_name="parse", binding_qualname="parse", binding_module=__name__, type_params=["T"])
+_reads_shapes      = _define_function("baml.sap._reads_shapes", "async", [], binding_name="_reads_shapes", binding_qualname="_reads_shapes", binding_module=__name__, type_params=["T"])
+_reads_shapes_sync = _define_function("baml.sap._reads_shapes", "sync",  [], binding_name="_reads_shapes_sync", binding_qualname="_reads_shapes_sync", binding_module=__name__, type_params=["T"])
+
+
+parse      = _define_function("baml.sap.parse", "async", ["text"], binding_name="parse", binding_qualname="parse", binding_module=__name__, type_params=["T"])
 parse.__doc__ = """Parse an LLM's raw text output into `T` with Schema-Aligned Parsing.
 
 A union member with no JSON form or no values is never the result:
 `parse<uint8array | string>` reads a string.
 
+A type that implements `baml.FromLlmOutput` is read as its `Shape`, and
+its `from_llm_output` builds it from the value read. When
+`from_llm_output` throws, the value does not fit that type: a union tries
+its next member.
+
 # Throws
-- `baml.errors.ParseError` if parsing fails, or if the parser cannot
-  model `T`: `unknown`, or a type with no JSON form or no values, such as
-  `uint8array`, `never`, or a class that requires one.
+- `baml.errors.ParseError` if parsing fails, if `from_llm_output` throws
+  for a value no other member of a union takes (the message carries what
+  it threw), or if the parser cannot model `T`: `unknown`, or a type with
+  no JSON form or no values, such as `uint8array`, `never`, or a class
+  that requires one.
 
 Raises:
     ParseError"""
-parse_async = _define_function("baml.sap.parse", "async", ["text"], binding_name="parse_async", binding_qualname="parse_async", binding_module=__name__, type_params=["T"])
-parse_async.__doc__ = """Parse an LLM's raw text output into `T` with Schema-Aligned Parsing.
+parse_sync = _define_function("baml.sap.parse", "sync",  ["text"], binding_name="parse_sync", binding_qualname="parse_sync", binding_module=__name__, type_params=["T"])
+parse_sync.__doc__ = """Parse an LLM's raw text output into `T` with Schema-Aligned Parsing.
 
 A union member with no JSON form or no values is never the result:
 `parse<uint8array | string>` reads a string.
 
+A type that implements `baml.FromLlmOutput` is read as its `Shape`, and
+its `from_llm_output` builds it from the value read. When
+`from_llm_output` throws, the value does not fit that type: a union tries
+its next member.
+
 # Throws
-- `baml.errors.ParseError` if parsing fails, or if the parser cannot
-  model `T`: `unknown`, or a type with no JSON form or no values, such as
-  `uint8array`, `never`, or a class that requires one.
+- `baml.errors.ParseError` if parsing fails, if `from_llm_output` throws
+  for a value no other member of a union takes (the message carries what
+  it threw), or if the parser cannot model `T`: `unknown`, or a type with
+  no JSON form or no values, such as `uint8array`, `never`, or a class
+  that requires one.
 
 Raises:
     ParseError"""
 
 
-parse_type       = _define_function("baml.sap.parse_type", "sync",  ["t", "text"], binding_name="parse_type", binding_qualname="parse_type", binding_module=__name__)
+parse_type      = _define_function("baml.sap.parse_type", "async", ["t", "text"], binding_name="parse_type", binding_qualname="parse_type", binding_module=__name__)
 parse_type.__doc__ = """Parse against a runtime `type` value when the schema is data rather than a
 lexical type parameter. Narrow the returned `unknown` at the call site.
 
@@ -125,8 +154,8 @@ It is generally recommended to use `baml.sap.parse` instead.
 
 Raises:
     ParseError"""
-parse_type_async = _define_function("baml.sap.parse_type", "async", ["t", "text"], binding_name="parse_type_async", binding_qualname="parse_type_async", binding_module=__name__)
-parse_type_async.__doc__ = """Parse against a runtime `type` value when the schema is data rather than a
+parse_type_sync = _define_function("baml.sap.parse_type", "sync",  ["t", "text"], binding_name="parse_type_sync", binding_qualname="parse_type_sync", binding_module=__name__)
+parse_type_sync.__doc__ = """Parse against a runtime `type` value when the schema is data rather than a
 lexical type parameter. Narrow the returned `unknown` at the call site.
 
 It is generally recommended to use `baml.sap.parse` instead.
@@ -135,49 +164,57 @@ Raises:
     ParseError"""
 
 
-coerce       = _define_function("baml.sap.coerce", "sync",  ["value"], binding_name="coerce", binding_qualname="coerce", binding_module=__name__, type_params=["T"])
+coerce      = _define_function("baml.sap.coerce", "async", ["value"], binding_name="coerce", binding_qualname="coerce", binding_module=__name__, type_params=["T"])
 coerce.__doc__ = """Coerce an already-parsed JSON value into `T`: Schema-Aligned Parsing
 without its text stage.
 
 `parse` first finds and repairs the JSON in a model's text, then aligns it
 to `T`. A value that arrives parsed, such as the arguments of a tool call,
 needs only the second step. The alignment is the same: fields and variants
-are read under the names the output format shows, and a `@skip` field is
-not read.
+are read under the names the output format shows, a `@skip` field is not
+read, and a type that implements `baml.FromLlmOutput` is read as its
+`Shape` and built by its `from_llm_output`.
 
 A union member with no JSON form or no values is dropped:
 `coerce<uint8array | string>` reads a string, and an optional field of
 such a type is only `null`.
 
 # Throws
-- `baml.errors.ParseError` if `value` does not align to `T`, or if the
-  parser cannot model `T`: `unknown`, a type with no JSON form or no
-  values, such as `uint8array`, `never` or a function, a type that
-  requires one of those, and a class with a `@skip` field whose type has
-  no value to fill in.
+- `baml.errors.ParseError` if `value` does not align to `T`, if
+  `from_llm_output` throws for a value no other member of a union takes
+  (the message carries what it threw), or if the parser cannot model `T`.
+  The message names where the value that does not align is, as
+  `baml.json` decoding does: `... at .meeting.at`. The parser cannot model
+  `unknown`, a type with no JSON form or no values, such as `uint8array`,
+  `never` or a function, a type that requires one of those, and a class
+  with a `@skip` field whose type has no value to fill in.
 
 Raises:
     ParseError"""
-coerce_async = _define_function("baml.sap.coerce", "async", ["value"], binding_name="coerce_async", binding_qualname="coerce_async", binding_module=__name__, type_params=["T"])
-coerce_async.__doc__ = """Coerce an already-parsed JSON value into `T`: Schema-Aligned Parsing
+coerce_sync = _define_function("baml.sap.coerce", "sync",  ["value"], binding_name="coerce_sync", binding_qualname="coerce_sync", binding_module=__name__, type_params=["T"])
+coerce_sync.__doc__ = """Coerce an already-parsed JSON value into `T`: Schema-Aligned Parsing
 without its text stage.
 
 `parse` first finds and repairs the JSON in a model's text, then aligns it
 to `T`. A value that arrives parsed, such as the arguments of a tool call,
 needs only the second step. The alignment is the same: fields and variants
-are read under the names the output format shows, and a `@skip` field is
-not read.
+are read under the names the output format shows, a `@skip` field is not
+read, and a type that implements `baml.FromLlmOutput` is read as its
+`Shape` and built by its `from_llm_output`.
 
 A union member with no JSON form or no values is dropped:
 `coerce<uint8array | string>` reads a string, and an optional field of
 such a type is only `null`.
 
 # Throws
-- `baml.errors.ParseError` if `value` does not align to `T`, or if the
-  parser cannot model `T`: `unknown`, a type with no JSON form or no
-  values, such as `uint8array`, `never` or a function, a type that
-  requires one of those, and a class with a `@skip` field whose type has
-  no value to fill in.
+- `baml.errors.ParseError` if `value` does not align to `T`, if
+  `from_llm_output` throws for a value no other member of a union takes
+  (the message carries what it threw), or if the parser cannot model `T`.
+  The message names where the value that does not align is, as
+  `baml.json` decoding does: `... at .meeting.at`. The parser cannot model
+  `unknown`, a type with no JSON form or no values, such as `uint8array`,
+  `never` or a function, a type that requires one of those, and a class
+  with a `@skip` field whose type has no value to fill in.
 
 Raises:
     ParseError"""
@@ -185,9 +222,9 @@ Raises:
 
 __all__ = [
     "parse",
-    "parse_async",
+    "parse_sync",
     "parse_type",
-    "parse_type_async",
+    "parse_type_sync",
     "coerce",
-    "coerce_async",
+    "coerce_sync",
 ]

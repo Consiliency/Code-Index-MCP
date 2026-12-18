@@ -25,8 +25,10 @@ import typing
 import typing_extensions
 import pydantic
 
+from ... import baml
+
 from baml_bridge import (
-    BamlPyHandle as _BamlPyHandle,
+    BamlOpaque as _BamlOpaque,
     define_function as _define_function,
 )
 
@@ -38,7 +40,7 @@ Output = typing.TypeVar("Output")
 T = typing.TypeVar("T")
 
 
-class CancelToken(pydantic.BaseModel):
+class CancelToken(_BamlOpaque):
     """
     A one-shot cancellation handle backed by a runtime cancellation token.
 
@@ -60,20 +62,15 @@ class CancelToken(pydantic.BaseModel):
     token.cancel();
     ```
     """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    new       = staticmethod(_define_function("baml.spawn.CancelToken.new", "sync",  [], binding_name="new", binding_qualname="CancelToken.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("baml.spawn.CancelToken.new", "async", [], binding_name="new_async", binding_qualname="CancelToken.new_async", binding_module=__name__))
-    any       = staticmethod(_define_function("baml.spawn.CancelToken.any", "sync",  ["tokens"], binding_name="any", binding_qualname="CancelToken.any", binding_module=__name__))
-    any_async = staticmethod(_define_function("baml.spawn.CancelToken.any", "async", ["tokens"], binding_name="any_async", binding_qualname="CancelToken.any_async", binding_module=__name__))
-    cancel       = _define_function("baml.spawn.CancelToken.cancel", "sync",  ["self"], binding_name="cancel", binding_qualname="CancelToken.cancel", binding_module=__name__)
-    cancel_async = _define_function("baml.spawn.CancelToken.cancel", "async", ["self"], binding_name="cancel_async", binding_qualname="CancelToken.cancel_async", binding_module=__name__)
-    is_cancelled       = _define_function("baml.spawn.CancelToken.is_cancelled", "sync",  ["self"], binding_name="is_cancelled", binding_qualname="CancelToken.is_cancelled", binding_module=__name__)
-    is_cancelled_async = _define_function("baml.spawn.CancelToken.is_cancelled", "async", ["self"], binding_name="is_cancelled_async", binding_qualname="CancelToken.is_cancelled_async", binding_module=__name__)
+    __slots__ = ()
+    new      = staticmethod(_define_function("baml.spawn.CancelToken.new", "async", [], binding_name="new", binding_qualname="CancelToken.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("baml.spawn.CancelToken.new", "sync",  [], binding_name="new_sync", binding_qualname="CancelToken.new_sync", binding_module=__name__))
+    any      = staticmethod(_define_function("baml.spawn.CancelToken.any", "async", ["tokens"], binding_name="any", binding_qualname="CancelToken.any", binding_module=__name__))
+    any_sync = staticmethod(_define_function("baml.spawn.CancelToken.any", "sync",  ["tokens"], binding_name="any_sync", binding_qualname="CancelToken.any_sync", binding_module=__name__))
+    cancel      = _define_function("baml.spawn.CancelToken.cancel", "async", ["self"], binding_name="cancel", binding_qualname="CancelToken.cancel", binding_module=__name__)
+    cancel_sync = _define_function("baml.spawn.CancelToken.cancel", "sync",  ["self"], binding_name="cancel_sync", binding_qualname="CancelToken.cancel_sync", binding_module=__name__)
+    is_cancelled      = _define_function("baml.spawn.CancelToken.is_cancelled", "async", ["self"], binding_name="is_cancelled", binding_qualname="CancelToken.is_cancelled", binding_module=__name__)
+    is_cancelled_sync = _define_function("baml.spawn.CancelToken.is_cancelled", "sync",  ["self"], binding_name="is_cancelled_sync", binding_qualname="CancelToken.is_cancelled_sync", binding_module=__name__)
 
 
 class Plan(pydantic.BaseModel, typing.Generic[T, E]):
@@ -87,8 +84,8 @@ class Plan(pydantic.BaseModel, typing.Generic[T, E]):
     Attributes:
         body: What the task runs.
         name: The task's name in traces and error reports.
-        limits: The limits the task waits on. It starts once every one of them has
-            room, and holds none of them while it waits.
+        semaphores: The semaphores the task waits on. It starts once every one of them
+            has a free slot, and holds none of them while it waits.
         cancel_tokens: Cancelling any of these tokens cancels the task.
         root: Whether the task keeps running when its spawner is cancelled.
     """
@@ -97,50 +94,17 @@ class Plan(pydantic.BaseModel, typing.Generic[T, E]):
         extra="ignore",
         populate_by_name=True,
     )
-    body: typing.Callable[[], T]
+    body: typing.Callable[[], typing.Union[T, typing.Coroutine[typing.Any, typing.Any, T]]]
     name: typing.Optional[str] = None
-    limits: typing.List[Limit]
+    semaphores: typing.List[baml.sync.Semaphore]
     cancel_tokens: typing.List[CancelToken]
     root: bool
-    new       = staticmethod(_define_function("baml.spawn.Plan.new", "sync",  ["body"], ["name"], binding_name="new", binding_qualname="Plan.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("baml.spawn.Plan.new", "async", ["body"], ["name"], binding_name="new_async", binding_qualname="Plan.new_async", binding_module=__name__))
-    wrap       = _define_function("baml.spawn.Plan.wrap", "sync",  ["self", "wrapper"], binding_name="wrap", binding_qualname="Plan.wrap", binding_module=__name__, type_params=["Output", "Error"], class_type_params=["T", "E"])
-    wrap_async = _define_function("baml.spawn.Plan.wrap", "async", ["self", "wrapper"], binding_name="wrap_async", binding_qualname="Plan.wrap_async", binding_module=__name__, type_params=["Output", "Error"], class_type_params=["T", "E"])
-    with_       = _define_function("baml.spawn.Plan.with", "sync",  ["self", "modifier"], binding_name="with_", binding_qualname="Plan.with_", binding_module=__name__, type_params=["Output", "Error", "ApplyError"], class_type_params=["T", "E"])
-    with__async = _define_function("baml.spawn.Plan.with", "async", ["self", "modifier"], binding_name="with__async", binding_qualname="Plan.with__async", binding_module=__name__, type_params=["Output", "Error", "ApplyError"], class_type_params=["T", "E"])
-
-
-class Limit(pydantic.BaseModel):
-    """
-    Caps how many tasks spawned `with` it run at once.
-
-    Tasks over the cap wait in line; the `spawn` still returns its `Future` at
-    once. A waiting task can be cancelled. A task spawned with several limits
-    starts once every one of them has room, and holds none of them while it
-    waits. Two spawns share a cap only if they use the same `Limit` value, and
-    a spawn that lists the same limit twice takes one slot.
-
-    # Examples
-
-    ```baml
-    let provider = baml.spawn.Limit.new(8);
-    let futures = ids.map((id) -> { spawn with provider { fetch(id) } });
-    ```
-    """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    new       = staticmethod(_define_function("baml.spawn.Limit.new", "sync",  ["capacity"], binding_name="new", binding_qualname="Limit.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("baml.spawn.Limit.new", "async", ["capacity"], binding_name="new_async", binding_qualname="Limit.new_async", binding_module=__name__))
-    capacity       = _define_function("baml.spawn.Limit.capacity", "sync",  ["self"], binding_name="capacity", binding_qualname="Limit.capacity", binding_module=__name__)
-    capacity_async = _define_function("baml.spawn.Limit.capacity", "async", ["self"], binding_name="capacity_async", binding_qualname="Limit.capacity_async", binding_module=__name__)
-    active_count       = _define_function("baml.spawn.Limit.active_count", "sync",  ["self"], binding_name="active_count", binding_qualname="Limit.active_count", binding_module=__name__)
-    active_count_async = _define_function("baml.spawn.Limit.active_count", "async", ["self"], binding_name="active_count_async", binding_qualname="Limit.active_count_async", binding_module=__name__)
-    queued_count       = _define_function("baml.spawn.Limit.queued_count", "sync",  ["self"], binding_name="queued_count", binding_qualname="Limit.queued_count", binding_module=__name__)
-    queued_count_async = _define_function("baml.spawn.Limit.queued_count", "async", ["self"], binding_name="queued_count_async", binding_qualname="Limit.queued_count_async", binding_module=__name__)
+    new      = staticmethod(_define_function("baml.spawn.Plan.new", "async", ["body"], ["name"], binding_name="new", binding_qualname="Plan.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("baml.spawn.Plan.new", "sync",  ["body"], ["name"], binding_name="new_sync", binding_qualname="Plan.new_sync", binding_module=__name__))
+    wrap      = _define_function("baml.spawn.Plan.wrap", "async", ["self", "wrapper"], binding_name="wrap", binding_qualname="Plan.wrap", binding_module=__name__, type_params=["Output", "Error"], class_type_params=["T", "E"])
+    wrap_sync = _define_function("baml.spawn.Plan.wrap", "sync",  ["self", "wrapper"], binding_name="wrap_sync", binding_qualname="Plan.wrap_sync", binding_module=__name__, type_params=["Output", "Error"], class_type_params=["T", "E"])
+    with_      = _define_function("baml.spawn.Plan.with", "async", ["self", "modifier"], binding_name="with_", binding_qualname="Plan.with_", binding_module=__name__, type_params=["Output", "Error", "ApplyError"], class_type_params=["T", "E"])
+    with__sync = _define_function("baml.spawn.Plan.with", "sync",  ["self", "modifier"], binding_name="with__sync", binding_qualname="Plan.with__sync", binding_module=__name__, type_params=["Output", "Error", "ApplyError"], class_type_params=["T", "E"])
 
 
 class Root(pydantic.BaseModel):
@@ -156,18 +120,17 @@ class Root(pydantic.BaseModel):
         extra="ignore",
         populate_by_name=True,
     )
-    new       = staticmethod(_define_function("baml.spawn.Root.new", "sync",  [], binding_name="new", binding_qualname="Root.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("baml.spawn.Root.new", "async", [], binding_name="new_async", binding_qualname="Root.new_async", binding_module=__name__))
+    new      = staticmethod(_define_function("baml.spawn.Root.new", "async", [], binding_name="new", binding_qualname="Root.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("baml.spawn.Root.new", "sync",  [], binding_name="new_sync", binding_qualname="Root.new_sync", binding_module=__name__))
 
 
-__spawn       = _define_function("baml.spawn.__spawn", "sync",  ["plan"], binding_name="__spawn", binding_qualname="__spawn", binding_module=__name__, type_params=["T", "E"])
-__spawn_async = _define_function("baml.spawn.__spawn", "async", ["plan"], binding_name="__spawn_async", binding_qualname="__spawn_async", binding_module=__name__, type_params=["T", "E"])
+__spawn      = _define_function("baml.spawn.__spawn", "async", ["plan"], binding_name="__spawn", binding_qualname="__spawn", binding_module=__name__, type_params=["T", "E"])
+__spawn_sync = _define_function("baml.spawn.__spawn", "sync",  ["plan"], binding_name="__spawn_sync", binding_qualname="__spawn_sync", binding_module=__name__, type_params=["T", "E"])
 
 
 __all__ = [
     "CancelToken",
     "Plan",
-    "Limit",
     "Root",
 ]
 
@@ -184,7 +147,4 @@ class Modifier:
         return types.GenericAlias(cls, args)
 
 
-try:
-    __all__.extend(["Modifier"])
-except NameError:
-    __all__ = ["Modifier"]
+__all__ += ["Modifier"]

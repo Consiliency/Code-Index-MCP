@@ -30,7 +30,7 @@ if typing.TYPE_CHECKING:
     from ... import baml
 
 from baml_bridge import (
-    BamlPyHandle as _BamlPyHandle,
+    BamlOpaque as _BamlOpaque,
     define_function as _define_function,
 )
 
@@ -51,6 +51,15 @@ class Capture(pydantic.BaseModel):
     Per-invocation capture requests: true requests capture; false and null add
     no request. Applicable function-policy requests still capture; false is not
     a privacy veto. Requests do not propagate to descendant invocations.
+    By default, the innermost span a thrown error or a panic escapes records
+    that error, unless it passes `error = false`; the spans the error then
+    unwinds through record only that they failed. `error = true` records it at
+    that span too. An LLM function's default policy requests its inputs,
+    output and error, so `false` and `trace.empty_span()` do not leave them
+    out; use `@trace.redact`, `trace.timing()` or `trace.hidden()`. A cancelled span records only that
+    it was cancelled.
+    `http_bodies = false` in `baml.toml` overrides every option here: no error
+    value is recorded, since an error can quote a response body.
     """
     model_config = pydantic.ConfigDict(
         arbitrary_types_allowed=True,
@@ -96,96 +105,87 @@ class ContextOptions(pydantic.BaseModel):
     metadata: typing.Dict[str, typing.Union[str, int, float, bool, None]]
 
 
-class SpanId(pydantic.BaseModel):
+class SpanId(_BamlOpaque):
     """
     An opaque, immutable, globally scoped span identity.
     Equality includes the recording scope, not just its local span number.
     There is no public constructor, component access, or serialization API.
     """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
+    __slots__ = ()
 
 
-class Options(pydantic.BaseModel):
+class Options(_BamlOpaque):
     """Immutable, reusable tracing options. Builders leave their receiver unchanged."""
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    context       = _define_function("trace.Options.context", "sync",  ["self"], ["metadata", "distinct_id"], binding_name="context", binding_qualname="Options.context", binding_module=__name__)
-    context_async = _define_function("trace.Options.context", "async", ["self"], ["metadata", "distinct_id"], binding_name="context_async", binding_qualname="Options.context_async", binding_module=__name__)
-    mode       = _define_function("trace.Options.mode", "sync",  ["self", "mode"], binding_name="mode", binding_qualname="Options.mode", binding_module=__name__)
-    mode_async = _define_function("trace.Options.mode", "async", ["self", "mode"], binding_name="mode_async", binding_qualname="Options.mode_async", binding_module=__name__)
-    span       = _define_function("trace.Options.span", "sync",  ["self"], ["inputs", "output", "error"], binding_name="span", binding_qualname="Options.span", binding_module=__name__)
-    span_async = _define_function("trace.Options.span", "async", ["self"], ["inputs", "output", "error"], binding_name="span_async", binding_qualname="Options.span_async", binding_module=__name__)
-    empty_span       = _define_function("trace.Options.empty_span", "sync",  ["self"], binding_name="empty_span", binding_qualname="Options.empty_span", binding_module=__name__)
-    empty_span_async = _define_function("trace.Options.empty_span", "async", ["self"], binding_name="empty_span_async", binding_qualname="Options.empty_span_async", binding_module=__name__)
-    _span_       = _define_function("trace.Options._span", "sync",  ["self", "inputs", "output", "error"], binding_name="_span_", binding_qualname="Options._span_", binding_module=__name__)
-    _span__async = _define_function("trace.Options._span", "async", ["self", "inputs", "output", "error"], binding_name="_span__async", binding_qualname="Options._span__async", binding_module=__name__)
-    inspect       = _define_function("trace.Options.inspect", "sync",  ["self"], binding_name="inspect", binding_qualname="Options.inspect", binding_module=__name__)
-    inspect_async = _define_function("trace.Options.inspect", "async", ["self"], binding_name="inspect_async", binding_qualname="Options.inspect_async", binding_module=__name__)
-    reserve       = _define_function("trace.Options.reserve", "sync",  ["self"], binding_name="reserve", binding_qualname="Options.reserve", binding_module=__name__)
-    reserve_async = _define_function("trace.Options.reserve", "async", ["self"], binding_name="reserve_async", binding_qualname="Options.reserve_async", binding_module=__name__)
+    __slots__ = ()
+    context      = _define_function("trace.Options.context", "async", ["self"], ["metadata", "distinct_id"], binding_name="context", binding_qualname="Options.context", binding_module=__name__)
+    context_sync = _define_function("trace.Options.context", "sync",  ["self"], ["metadata", "distinct_id"], binding_name="context_sync", binding_qualname="Options.context_sync", binding_module=__name__)
+    _context      = _define_function("trace.Options._context", "async", ["self", "metadata", "distinct_id"], binding_name="_context", binding_qualname="Options._context", binding_module=__name__)
+    _context_sync = _define_function("trace.Options._context", "sync",  ["self", "metadata", "distinct_id"], binding_name="_context_sync", binding_qualname="Options._context_sync", binding_module=__name__)
+    mode      = _define_function("trace.Options.mode", "async", ["self", "mode"], binding_name="mode", binding_qualname="Options.mode", binding_module=__name__)
+    mode_sync = _define_function("trace.Options.mode", "sync",  ["self", "mode"], binding_name="mode_sync", binding_qualname="Options.mode_sync", binding_module=__name__)
+    span      = _define_function("trace.Options.span", "async", ["self"], ["inputs", "output", "error"], binding_name="span", binding_qualname="Options.span", binding_module=__name__)
+    span_sync = _define_function("trace.Options.span", "sync",  ["self"], ["inputs", "output", "error"], binding_name="span_sync", binding_qualname="Options.span_sync", binding_module=__name__)
+    empty_span      = _define_function("trace.Options.empty_span", "async", ["self"], binding_name="empty_span", binding_qualname="Options.empty_span", binding_module=__name__)
+    empty_span_sync = _define_function("trace.Options.empty_span", "sync",  ["self"], binding_name="empty_span_sync", binding_qualname="Options.empty_span_sync", binding_module=__name__)
+    _span      = _define_function("trace.Options._span", "async", ["self", "inputs", "output", "error"], binding_name="_span", binding_qualname="Options._span", binding_module=__name__)
+    _span_sync = _define_function("trace.Options._span", "sync",  ["self", "inputs", "output", "error"], binding_name="_span_sync", binding_qualname="Options._span_sync", binding_module=__name__)
+    inspect      = _define_function("trace.Options.inspect", "async", ["self"], binding_name="inspect", binding_qualname="Options.inspect", binding_module=__name__)
+    inspect_sync = _define_function("trace.Options.inspect", "sync",  ["self"], binding_name="inspect_sync", binding_qualname="Options.inspect_sync", binding_module=__name__)
+    reserve      = _define_function("trace.Options.reserve", "async", ["self"], binding_name="reserve", binding_qualname="Options.reserve", binding_module=__name__)
+    reserve_sync = _define_function("trace.Options.reserve", "sync",  ["self"], binding_name="reserve_sync", binding_qualname="Options.reserve_sync", binding_module=__name__)
 
 
-class ReservedSpan(pydantic.BaseModel):
+class ReservedSpan(_BamlOpaque):
     """A single-use reservation. Inspection remains available after attachment."""
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    id       = _define_function("trace.ReservedSpan.id", "sync",  ["self"], binding_name="id", binding_qualname="ReservedSpan.id", binding_module=__name__)
-    id_async = _define_function("trace.ReservedSpan.id", "async", ["self"], binding_name="id_async", binding_qualname="ReservedSpan.id_async", binding_module=__name__)
-    inspect       = _define_function("trace.ReservedSpan.inspect", "sync",  ["self"], binding_name="inspect", binding_qualname="ReservedSpan.inspect", binding_module=__name__)
-    inspect_async = _define_function("trace.ReservedSpan.inspect", "async", ["self"], binding_name="inspect_async", binding_qualname="ReservedSpan.inspect_async", binding_module=__name__)
+    __slots__ = ()
+    id      = _define_function("trace.ReservedSpan.id", "async", ["self"], binding_name="id", binding_qualname="ReservedSpan.id", binding_module=__name__)
+    id_sync = _define_function("trace.ReservedSpan.id", "sync",  ["self"], binding_name="id_sync", binding_qualname="ReservedSpan.id_sync", binding_module=__name__)
+    inspect      = _define_function("trace.ReservedSpan.inspect", "async", ["self"], binding_name="inspect", binding_qualname="ReservedSpan.inspect", binding_module=__name__)
+    inspect_sync = _define_function("trace.ReservedSpan.inspect", "sync",  ["self"], binding_name="inspect_sync", binding_qualname="ReservedSpan.inspect_sync", binding_module=__name__)
 
 
-options       = _define_function("trace.options", "sync",  [], ["mode"], binding_name="options", binding_qualname="options", binding_module=__name__)
-options_async = _define_function("trace.options", "async", [], ["mode"], binding_name="options_async", binding_qualname="options_async", binding_module=__name__)
+options      = _define_function("trace.options", "async", [], ["mode"], binding_name="options", binding_qualname="options", binding_module=__name__)
+options_sync = _define_function("trace.options", "sync",  [], ["mode"], binding_name="options_sync", binding_qualname="options_sync", binding_module=__name__)
 
 
-_options       = _define_function("trace._options", "sync",  ["mode"], binding_name="_options", binding_qualname="_options", binding_module=__name__)
-_options_async = _define_function("trace._options", "async", ["mode"], binding_name="_options_async", binding_qualname="_options_async", binding_module=__name__)
+_options      = _define_function("trace._options", "async", ["mode"], binding_name="_options", binding_qualname="_options", binding_module=__name__)
+_options_sync = _define_function("trace._options", "sync",  ["mode"], binding_name="_options_sync", binding_qualname="_options_sync", binding_module=__name__)
 
 
-hidden       = _define_function("trace.hidden", "sync",  [], binding_name="hidden", binding_qualname="hidden", binding_module=__name__)
-hidden_async = _define_function("trace.hidden", "async", [], binding_name="hidden_async", binding_qualname="hidden_async", binding_module=__name__)
+hidden      = _define_function("trace.hidden", "async", [], binding_name="hidden", binding_qualname="hidden", binding_module=__name__)
+hidden_sync = _define_function("trace.hidden", "sync",  [], binding_name="hidden_sync", binding_qualname="hidden_sync", binding_module=__name__)
 
 
-timing       = _define_function("trace.timing", "sync",  [], binding_name="timing", binding_qualname="timing", binding_module=__name__)
-timing_async = _define_function("trace.timing", "async", [], binding_name="timing_async", binding_qualname="timing_async", binding_module=__name__)
+timing      = _define_function("trace.timing", "async", [], binding_name="timing", binding_qualname="timing", binding_module=__name__)
+timing_sync = _define_function("trace.timing", "sync",  [], binding_name="timing_sync", binding_qualname="timing_sync", binding_module=__name__)
 
 
-span       = _define_function("trace.span", "sync",  [], ["inputs", "output", "error"], binding_name="span", binding_qualname="span", binding_module=__name__)
-span_async = _define_function("trace.span", "async", [], ["inputs", "output", "error"], binding_name="span_async", binding_qualname="span_async", binding_module=__name__)
+span      = _define_function("trace.span", "async", [], ["inputs", "output", "error"], binding_name="span", binding_qualname="span", binding_module=__name__)
+span_sync = _define_function("trace.span", "sync",  [], ["inputs", "output", "error"], binding_name="span_sync", binding_qualname="span_sync", binding_module=__name__)
 
 
-empty_span       = _define_function("trace.empty_span", "sync",  [], binding_name="empty_span", binding_qualname="empty_span", binding_module=__name__)
-empty_span_async = _define_function("trace.empty_span", "async", [], binding_name="empty_span_async", binding_qualname="empty_span_async", binding_module=__name__)
+empty_span      = _define_function("trace.empty_span", "async", [], binding_name="empty_span", binding_qualname="empty_span", binding_module=__name__)
+empty_span_sync = _define_function("trace.empty_span", "sync",  [], binding_name="empty_span_sync", binding_qualname="empty_span_sync", binding_module=__name__)
 
 
-_span       = _define_function("trace._span", "sync",  ["inputs", "output", "error"], binding_name="_span", binding_qualname="_span", binding_module=__name__)
-_span_async = _define_function("trace._span", "async", ["inputs", "output", "error"], binding_name="_span_async", binding_qualname="_span_async", binding_module=__name__)
+_span      = _define_function("trace._span", "async", ["inputs", "output", "error"], binding_name="_span", binding_qualname="_span", binding_module=__name__)
+_span_sync = _define_function("trace._span", "sync",  ["inputs", "output", "error"], binding_name="_span_sync", binding_qualname="_span_sync", binding_module=__name__)
 
 
-current_span_id       = _define_function("trace.current_span_id", "sync",  [], binding_name="current_span_id", binding_qualname="current_span_id", binding_module=__name__)
-current_span_id_async = _define_function("trace.current_span_id", "async", [], binding_name="current_span_id_async", binding_qualname="current_span_id_async", binding_module=__name__)
+current_span_id      = _define_function("trace.current_span_id", "async", [], binding_name="current_span_id", binding_qualname="current_span_id", binding_module=__name__)
+current_span_id_sync = _define_function("trace.current_span_id", "sync",  [], binding_name="current_span_id_sync", binding_qualname="current_span_id_sync", binding_module=__name__)
 
 
-context       = _define_function("trace.context", "sync",  [], ["metadata", "distinct_id"], binding_name="context", binding_qualname="context", binding_module=__name__)
-context_async = _define_function("trace.context", "async", [], ["metadata", "distinct_id"], binding_name="context_async", binding_qualname="context_async", binding_module=__name__)
+context      = _define_function("trace.context", "async", [], ["metadata", "distinct_id"], binding_name="context", binding_qualname="context", binding_module=__name__)
+context_sync = _define_function("trace.context", "sync",  [], ["metadata", "distinct_id"], binding_name="context_sync", binding_qualname="context_sync", binding_module=__name__)
 
 
-current_context       = _define_function("trace.current_context", "sync",  [], binding_name="current_context", binding_qualname="current_context", binding_module=__name__)
-current_context_async = _define_function("trace.current_context", "async", [], binding_name="current_context_async", binding_qualname="current_context_async", binding_module=__name__)
+_context      = _define_function("trace._context", "async", ["metadata", "distinct_id"], binding_name="_context", binding_qualname="_context", binding_module=__name__)
+_context_sync = _define_function("trace._context", "sync",  ["metadata", "distinct_id"], binding_name="_context_sync", binding_qualname="_context_sync", binding_module=__name__)
+
+
+current_context      = _define_function("trace.current_context", "async", [], binding_name="current_context", binding_qualname="current_context", binding_module=__name__)
+current_context_sync = _define_function("trace.current_context", "sync",  [], binding_name="current_context_sync", binding_qualname="current_context_sync", binding_module=__name__)
 
 
 class SpanError(pydantic.BaseModel):
@@ -198,7 +198,7 @@ class SpanError(pydantic.BaseModel):
     message: str
 
 
-class Span(pydantic.BaseModel):
+class Span(_BamlOpaque):
     """
     An operation whose lifetime the code that starts it owns, instead of one
     function call's: for work that begins in one call and ends in another, such
@@ -211,55 +211,66 @@ class Span(pydantic.BaseModel):
     `close`. Inputs are captured at creation. The first ending wins; `close`
     makes no claim about the outcome.
     """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    id       = _define_function("trace.Span.id", "sync",  ["self"], binding_name="id", binding_qualname="Span.id", binding_module=__name__)
-    id_async = _define_function("trace.Span.id", "async", ["self"], binding_name="id_async", binding_qualname="Span.id_async", binding_module=__name__)
-    is_closed       = _define_function("trace.Span.is_closed", "sync",  ["self"], binding_name="is_closed", binding_qualname="Span.is_closed", binding_module=__name__)
-    is_closed_async = _define_function("trace.Span.is_closed", "async", ["self"], binding_name="is_closed_async", binding_qualname="Span.is_closed_async", binding_module=__name__)
-    finish       = _define_function("trace.Span.finish", "sync",  ["self", "value"], binding_name="finish", binding_qualname="Span.finish", binding_module=__name__, type_params=["T"])
-    finish_async = _define_function("trace.Span.finish", "async", ["self", "value"], binding_name="finish_async", binding_qualname="Span.finish_async", binding_module=__name__, type_params=["T"])
-    fail       = _define_function("trace.Span.fail", "sync",  ["self", "error"], binding_name="fail", binding_qualname="Span.fail", binding_module=__name__, type_params=["E"])
-    fail_async = _define_function("trace.Span.fail", "async", ["self", "error"], binding_name="fail_async", binding_qualname="Span.fail_async", binding_module=__name__, type_params=["E"])
-    fail_with_context       = _define_function("trace.Span.fail_with_context", "sync",  ["self", "error", "context"], binding_name="fail_with_context", binding_qualname="Span.fail_with_context", binding_module=__name__, type_params=["E"])
-    fail_with_context_async = _define_function("trace.Span.fail_with_context", "async", ["self", "error", "context"], binding_name="fail_with_context_async", binding_qualname="Span.fail_with_context_async", binding_module=__name__, type_params=["E"])
-    close       = _define_function("trace.Span.close", "sync",  ["self"], binding_name="close", binding_qualname="Span.close", binding_module=__name__)
-    close_async = _define_function("trace.Span.close", "async", ["self"], binding_name="close_async", binding_qualname="Span.close_async", binding_module=__name__)
-    run       = _define_function("trace.Span.run", "sync",  ["self", "body"], binding_name="run", binding_qualname="Span.run", binding_module=__name__, type_params=["T", "E"])
-    run_async = _define_function("trace.Span.run", "async", ["self", "body"], binding_name="run_async", binding_qualname="Span.run_async", binding_module=__name__, type_params=["T", "E"])
-    _activate_       = _define_function("trace.Span._activate", "sync",  ["self"], binding_name="_activate_", binding_qualname="Span._activate_", binding_module=__name__)
-    _activate__async = _define_function("trace.Span._activate", "async", ["self"], binding_name="_activate__async", binding_qualname="Span._activate__async", binding_module=__name__)
+    __slots__ = ()
+    id      = _define_function("trace.Span.id", "async", ["self"], binding_name="id", binding_qualname="Span.id", binding_module=__name__)
+    id_sync = _define_function("trace.Span.id", "sync",  ["self"], binding_name="id_sync", binding_qualname="Span.id_sync", binding_module=__name__)
+    is_closed      = _define_function("trace.Span.is_closed", "async", ["self"], binding_name="is_closed", binding_qualname="Span.is_closed", binding_module=__name__)
+    is_closed_sync = _define_function("trace.Span.is_closed", "sync",  ["self"], binding_name="is_closed_sync", binding_qualname="Span.is_closed_sync", binding_module=__name__)
+    finish      = _define_function("trace.Span.finish", "async", ["self", "value"], binding_name="finish", binding_qualname="Span.finish", binding_module=__name__, type_params=["T"])
+    finish_sync = _define_function("trace.Span.finish", "sync",  ["self", "value"], binding_name="finish_sync", binding_qualname="Span.finish_sync", binding_module=__name__, type_params=["T"])
+    fail      = _define_function("trace.Span.fail", "async", ["self", "error"], binding_name="fail", binding_qualname="Span.fail", binding_module=__name__, type_params=["E"])
+    fail_sync = _define_function("trace.Span.fail", "sync",  ["self", "error"], binding_name="fail_sync", binding_qualname="Span.fail_sync", binding_module=__name__, type_params=["E"])
+    fail_with_context      = _define_function("trace.Span.fail_with_context", "async", ["self", "error", "context"], binding_name="fail_with_context", binding_qualname="Span.fail_with_context", binding_module=__name__, type_params=["E"])
+    fail_with_context_sync = _define_function("trace.Span.fail_with_context", "sync",  ["self", "error", "context"], binding_name="fail_with_context_sync", binding_qualname="Span.fail_with_context_sync", binding_module=__name__, type_params=["E"])
+    close      = _define_function("trace.Span.close", "async", ["self"], binding_name="close", binding_qualname="Span.close", binding_module=__name__)
+    close_sync = _define_function("trace.Span.close", "sync",  ["self"], binding_name="close_sync", binding_qualname="Span.close_sync", binding_module=__name__)
+    run      = _define_function("trace.Span.run", "async", ["self", "body"], binding_name="run", binding_qualname="Span.run", binding_module=__name__, type_params=["T", "E"])
+    run_sync = _define_function("trace.Span.run", "sync",  ["self", "body"], binding_name="run_sync", binding_qualname="Span.run_sync", binding_module=__name__, type_params=["T", "E"])
+    _activate      = _define_function("trace.Span._activate", "async", ["self"], binding_name="_activate", binding_qualname="Span._activate", binding_module=__name__)
+    _activate_sync = _define_function("trace.Span._activate", "sync",  ["self"], binding_name="_activate_sync", binding_qualname="Span._activate_sync", binding_module=__name__)
 
 
-start_span       = _define_function("trace.start_span", "sync",  ["target"], ["inputs", "parent", "metadata", "distinct_id"], binding_name="start_span", binding_qualname="start_span", binding_module=__name__)
+start_span      = _define_function("trace.start_span", "async", ["target"], ["inputs", "parent", "metadata", "distinct_id"], binding_name="start_span", binding_qualname="start_span", binding_module=__name__)
 start_span.__doc__ = """Start an operation associated with a name or an existing function value.
 Creating it does not invoke the function or change the caller's active span.
 
 Raises:
     SpanError"""
-start_span_async = _define_function("trace.start_span", "async", ["target"], ["inputs", "parent", "metadata", "distinct_id"], binding_name="start_span_async", binding_qualname="start_span_async", binding_module=__name__)
-start_span_async.__doc__ = """Start an operation associated with a name or an existing function value.
+start_span_sync = _define_function("trace.start_span", "sync",  ["target"], ["inputs", "parent", "metadata", "distinct_id"], binding_name="start_span_sync", binding_qualname="start_span_sync", binding_module=__name__)
+start_span_sync.__doc__ = """Start an operation associated with a name or an existing function value.
 Creating it does not invoke the function or change the caller's active span.
 
 Raises:
     SpanError"""
 
 
-_passthrough       = _define_function("trace._passthrough", "sync",  [], binding_name="_passthrough", binding_qualname="_passthrough", binding_module=__name__)
-_passthrough_async = _define_function("trace._passthrough", "async", [], binding_name="_passthrough_async", binding_qualname="_passthrough_async", binding_module=__name__)
+_start_span      = _define_function("trace._start_span", "async", ["target", "inputs", "parent", "metadata", "distinct_id"], binding_name="_start_span", binding_qualname="_start_span", binding_module=__name__)
+_start_span.__doc__ = """(internal) The native backing `start_span`; every argument is
+materialized. The pass-through wrapper adds no span of its own, so the
+operation nests under the caller's active span, in the caller's context.
+
+Raises:
+    SpanError"""
+_start_span_sync = _define_function("trace._start_span", "sync",  ["target", "inputs", "parent", "metadata", "distinct_id"], binding_name="_start_span_sync", binding_qualname="_start_span_sync", binding_module=__name__)
+_start_span_sync.__doc__ = """(internal) The native backing `start_span`; every argument is
+materialized. The pass-through wrapper adds no span of its own, so the
+operation nests under the caller's active span, in the caller's context.
+
+Raises:
+    SpanError"""
 
 
-_create_span       = _define_function("trace._create_span", "sync",  ["target", "inputs", "config"], binding_name="_create_span", binding_qualname="_create_span", binding_module=__name__)
+_passthrough      = _define_function("trace._passthrough", "async", [], binding_name="_passthrough", binding_qualname="_passthrough", binding_module=__name__)
+_passthrough_sync = _define_function("trace._passthrough", "sync",  [], binding_name="_passthrough_sync", binding_qualname="_passthrough_sync", binding_module=__name__)
+
+
+_create_span      = _define_function("trace._create_span", "async", ["target", "inputs", "config"], binding_name="_create_span", binding_qualname="_create_span", binding_module=__name__)
 _create_span.__doc__ = """Internal: create the operation using an already-claimed reservation, if any.
 
 Raises:
     SpanError"""
-_create_span_async = _define_function("trace._create_span", "async", ["target", "inputs", "config"], binding_name="_create_span_async", binding_qualname="_create_span_async", binding_module=__name__)
-_create_span_async.__doc__ = """Internal: create the operation using an already-claimed reservation, if any.
+_create_span_sync = _define_function("trace._create_span", "sync",  ["target", "inputs", "config"], binding_name="_create_span_sync", binding_qualname="_create_span_sync", binding_module=__name__)
+_create_span_sync.__doc__ = """Internal: create the operation using an already-claimed reservation, if any.
 
 Raises:
     SpanError"""
@@ -275,30 +286,30 @@ __all__ = [
     "Options",
     "ReservedSpan",
     "options",
-    "options_async",
+    "options_sync",
     "hidden",
-    "hidden_async",
+    "hidden_sync",
     "timing",
-    "timing_async",
+    "timing_sync",
     "span",
-    "span_async",
+    "span_sync",
     "empty_span",
-    "empty_span_async",
+    "empty_span_sync",
     "current_span_id",
-    "current_span_id_async",
+    "current_span_id_sync",
     "context",
-    "context_async",
+    "context_sync",
     "current_context",
-    "current_context_async",
+    "current_context_sync",
     "SpanError",
     "Span",
     "start_span",
-    "start_span_async",
+    "start_span_sync",
 ]
 
 # Host inspection reads the dispatch frame without another invocation.
-from baml_bridge._execution_context import current_context as current_context, current_cancel_token as current_cancel_token
+from baml_bridge._execution_context import current_context as current_context_sync, current_cancel_token as current_cancel_token
 from baml_bridge._instrumentation import instrument as instrument, TraceUsageError as TraceUsageError, register_capture as register_capture, capture_for as capture_for
 
-async def current_context_async():
-    return current_context()
+async def current_context():
+    return current_context_sync()

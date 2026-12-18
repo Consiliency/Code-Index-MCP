@@ -26,11 +26,12 @@ import typing_extensions
 import pydantic
 
 if typing.TYPE_CHECKING:
+    from ... import baml
     from ...baml import UNSET as UNSET
 
 from ..._invocation_types import BamlOptions as _BamlOptions
 
-from baml_bridge import BamlPyHandle as _BamlPyHandle
+from baml_bridge import BamlOpaque as _BamlOpaque
 
 
 ApplyError = typing.TypeVar("ApplyError")
@@ -40,49 +41,48 @@ Output = typing.TypeVar("Output")
 T = typing.TypeVar("T")
 
 
-class CancelToken(pydantic.BaseModel):
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
+class CancelToken(_BamlOpaque):
     @staticmethod
-    def new(*, _baml: _BamlOptions | None = None) -> CancelToken:
+    async def new(*, _baml: _BamlOptions | None = None) -> CancelToken:
         """Create a fresh, un-cancelled token."""
     @staticmethod
-    async def new_async(*, _baml: _BamlOptions | None = None) -> CancelToken:
+    def new_sync(*, _baml: _BamlOptions | None = None) -> CancelToken:
         """Create a fresh, un-cancelled token."""
     @staticmethod
-    def any(tokens: typing.List[CancelToken], *, _baml: _BamlOptions | None = None) -> CancelToken:
+    async def any(tokens: typing.List[CancelToken], *, _baml: _BamlOptions | None = None) -> CancelToken:
         """A new token that fires when ANY of `tokens` fires. Cancelling the
         returned token does not propagate back to the inputs (one-directional),
         so token composition cannot form cycles."""
     @staticmethod
-    async def any_async(tokens: typing.List[CancelToken], *, _baml: _BamlOptions | None = None) -> CancelToken:
+    def any_sync(tokens: typing.List[CancelToken], *, _baml: _BamlOptions | None = None) -> CancelToken:
         """A new token that fires when ANY of `tokens` fires. Cancelling the
         returned token does not propagate back to the inputs (one-directional),
         so token composition cannot form cycles."""
-    def cancel(self, *, _baml: _BamlOptions | None = None) -> int:
+    async def cancel(self, *, _baml: _BamlOptions | None = None) -> int:
         """Request cancellation. Returns `1` if this call transitioned the token
         from un-cancelled to cancelled, `0` if it was already cancelled."""
-    async def cancel_async(self, *, _baml: _BamlOptions | None = None) -> int:
+    def cancel_sync(self, *, _baml: _BamlOptions | None = None) -> int:
         """Request cancellation. Returns `1` if this call transitioned the token
         from un-cancelled to cancelled, `0` if it was already cancelled."""
-    def is_cancelled(self, *, _baml: _BamlOptions | None = None) -> bool:
+    async def is_cancelled(self, *, _baml: _BamlOptions | None = None) -> bool:
         """`true` if this token has been cancelled."""
-    async def is_cancelled_async(self, *, _baml: _BamlOptions | None = None) -> bool:
+    def is_cancelled_sync(self, *, _baml: _BamlOptions | None = None) -> bool:
         """`true` if this token has been cancelled."""
 
 
 class Plan(pydantic.BaseModel, typing.Generic[T, E]):
-    body: typing.Callable[[], T]
+    body: typing.Callable[[], typing.Union[T, typing.Coroutine[typing.Any, typing.Any, T]]]
     name: typing.Optional[str] = None
-    limits: typing.List[Limit]
+    semaphores: typing.List[baml.sync.Semaphore]
     cancel_tokens: typing.List[CancelToken]
     root: bool
     @staticmethod
-    def new(body: typing.Callable[[], T], *, name: typing.Union[str, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Plan[T, E]:
+    async def new(body: typing.Callable[[], typing.Union[T, typing.Coroutine[typing.Any, typing.Any, T]]], *, name: typing.Union[str, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Plan[T, E]:
         """A plan that runs `body`, with nothing added to it."""
     @staticmethod
-    async def new_async(body: typing.Callable[[], T], *, name: typing.Union[str, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Plan[T, E]:
+    def new_sync(body: typing.Callable[[], typing.Union[T, typing.Coroutine[typing.Any, typing.Any, T]]], *, name: typing.Union[str, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Plan[T, E]:
         """A plan that runs `body`, with nothing added to it."""
-    def wrap(self, wrapper: typing.Callable[[typing.Callable[[], T]], Output], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> Plan[Output, Error]:
+    async def wrap(self, wrapper: typing.Callable[[typing.Callable[[], typing.Coroutine[typing.Any, typing.Any, T]]], typing.Union[Output, typing.Coroutine[typing.Any, typing.Any, Output]]], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> Plan[Output, Error]:
         """Returns this plan with a new body: `wrapper`, called with the old one.
 
         # Examples
@@ -90,7 +90,7 @@ class Plan(pydantic.BaseModel, typing.Generic[T, E]):
         ```baml
         plan.wrap((body: () -> int throws E) -> int throws E { body() * 2 })
         ```"""
-    async def wrap_async(self, wrapper: typing.Callable[[typing.Callable[[], T]], Output], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> Plan[Output, Error]:
+    def wrap_sync(self, wrapper: typing.Callable[[typing.Callable[[], typing.Coroutine[typing.Any, typing.Any, T]]], typing.Union[Output, typing.Coroutine[typing.Any, typing.Any, Output]]], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> Plan[Output, Error]:
         """Returns this plan with a new body: `wrapper`, called with the old one.
 
         # Examples
@@ -98,72 +98,36 @@ class Plan(pydantic.BaseModel, typing.Generic[T, E]):
         ```baml
         plan.wrap((body: () -> int throws E) -> int throws E { body() * 2 })
         ```"""
-    def with_(self, modifier: typing.Any, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> Plan[Output, Error]:
+    async def with_(self, modifier: typing.Any, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> Plan[Output, Error]:
         """Returns this plan transformed by `modifier`.
 
         # Throws
 
         Whatever `modifier.apply` throws."""
-    async def with__async(self, modifier: typing.Any, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> Plan[Output, Error]:
+    def with__sync(self, modifier: typing.Any, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> Plan[Output, Error]:
         """Returns this plan transformed by `modifier`.
 
         # Throws
 
         Whatever `modifier.apply` throws."""
-
-
-class Limit(pydantic.BaseModel):
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    @staticmethod
-    def new(capacity: int, *, _baml: _BamlOptions | None = None) -> Limit:
-        """Creates a limit that admits `capacity` tasks at a time.
-
-        # Throws
-
-        `InvalidArgument` if `capacity` is not positive.
-
-        Raises:
-            InvalidArgument"""
-    @staticmethod
-    async def new_async(capacity: int, *, _baml: _BamlOptions | None = None) -> Limit:
-        """Creates a limit that admits `capacity` tasks at a time.
-
-        # Throws
-
-        `InvalidArgument` if `capacity` is not positive.
-
-        Raises:
-            InvalidArgument"""
-    def capacity(self, *, _baml: _BamlOptions | None = None) -> int:
-        """How many tasks this limit admits at a time."""
-    async def capacity_async(self, *, _baml: _BamlOptions | None = None) -> int:
-        """How many tasks this limit admits at a time."""
-    def active_count(self, *, _baml: _BamlOptions | None = None) -> int:
-        """How many tasks hold a slot right now."""
-    async def active_count_async(self, *, _baml: _BamlOptions | None = None) -> int:
-        """How many tasks hold a slot right now."""
-    def queued_count(self, *, _baml: _BamlOptions | None = None) -> int:
-        """How many tasks are waiting for a slot right now."""
-    async def queued_count_async(self, *, _baml: _BamlOptions | None = None) -> int:
-        """How many tasks are waiting for a slot right now."""
 
 
 class Root(pydantic.BaseModel):
     @staticmethod
-    def new(*, _baml: _BamlOptions | None = None) -> Root:
+    async def new(*, _baml: _BamlOptions | None = None) -> Root:
         """Creates a `Root`."""
     @staticmethod
-    async def new_async(*, _baml: _BamlOptions | None = None) -> Root:
+    def new_sync(*, _baml: _BamlOptions | None = None) -> Root:
         """Creates a `Root`."""
 
 
-def __spawn(plan: Plan[T, E], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> typing.Any:
+async def __spawn(plan: Plan[T, E], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> typing.Any:
     """(internal) The terminal a `spawn` expression compiles to, once its
     modifiers have been applied. Not a way to start a task: write
     `spawn ... { }`.
 
     Starts `plan` and returns the new task's future. Never throws."""
-async def __spawn_async(plan: Plan[T, E], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> typing.Any:
+def __spawn_sync(plan: Plan[T, E], *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> typing.Any:
     """(internal) The terminal a `spawn` expression compiles to, once its
     modifiers have been applied. Not a way to start a task: write
     `spawn ... { }`.
@@ -174,7 +138,6 @@ async def __spawn_async(plan: Plan[T, E], *, _types: dict[str, typing.Any] | Non
 __all__ = [
     "CancelToken",
     "Plan",
-    "Limit",
     "Root",
 ]
 
@@ -187,7 +150,4 @@ class Modifier:
     def __class_getitem__(cls, args: typing.Any) -> typing.Any: ...
 
 
-try:
-    __all__.extend(["Modifier"])
-except NameError:
-    __all__ = ["Modifier"]
+__all__ += ["Modifier"]

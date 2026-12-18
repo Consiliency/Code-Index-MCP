@@ -42,10 +42,10 @@ _LAZY_CHILDREN = frozenset({
 })
 
 def __getattr__(name):
-    if name == "experimental" and __name__ == "baml_sdk":
+    if name == "experimental":
         import importlib
         return importlib.import_module(".experimental", __name__)
-    if name == "trace" and __name__ == "baml_sdk":
+    if name == "trace":
         import importlib
         return importlib.import_module(".vendor.trace", __name__)
     if name in _LAZY_CHILDREN:
@@ -96,43 +96,43 @@ class FileSummaryResult(pydantic.BaseModel):
     summaries: typing.List[ChunkSummary]
 
 
-SummarizeFileChunks       = _define_function("user.SummarizeFileChunks", "sync",  ["language", "file_path", "file_content", "chunks"], ["on_event"], binding_name="SummarizeFileChunks", binding_qualname="SummarizeFileChunks", binding_module=__name__)
+SummarizeFileChunks      = _define_function("user.SummarizeFileChunks", "async", ["language", "file_path", "file_content", "chunks"], ["on_event"], binding_name="SummarizeFileChunks", binding_qualname="SummarizeFileChunks", binding_module=__name__)
 SummarizeFileChunks.__doc__ = """Raises:
     CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
-SummarizeFileChunks_async = _define_function("user.SummarizeFileChunks", "async", ["language", "file_path", "file_content", "chunks"], ["on_event"], binding_name="SummarizeFileChunks_async", binding_qualname="SummarizeFileChunks_async", binding_module=__name__)
-SummarizeFileChunks_async.__doc__ = """Raises:
+SummarizeFileChunks_sync = _define_function("user.SummarizeFileChunks", "sync",  ["language", "file_path", "file_content", "chunks"], ["on_event"], binding_name="SummarizeFileChunks_sync", binding_qualname="SummarizeFileChunks_sync", binding_module=__name__)
+SummarizeFileChunks_sync.__doc__ = """Raises:
     CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
-SummarizeFileChunks_spec       = _define_function("user.SummarizeFileChunks@spec", "sync",  ["language", "file_path", "file_content", "chunks"], binding_name="SummarizeFileChunks_spec", binding_qualname="SummarizeFileChunks_spec", binding_module=__name__)
+SummarizeFileChunks_spec      = _define_function("user.SummarizeFileChunks@spec", "async", ["language", "file_path", "file_content", "chunks"], binding_name="SummarizeFileChunks_spec", binding_qualname="SummarizeFileChunks_spec", binding_module=__name__)
 SummarizeFileChunks_spec.__doc__ = """Raises:
     InvalidArgument, Io, ParseError, InvalidRequest"""
-SummarizeFileChunks_spec_async = _define_function("user.SummarizeFileChunks@spec", "async", ["language", "file_path", "file_content", "chunks"], binding_name="SummarizeFileChunks_spec_async", binding_qualname="SummarizeFileChunks_spec_async", binding_module=__name__)
-SummarizeFileChunks_spec_async.__doc__ = """Raises:
+SummarizeFileChunks_spec_sync = _define_function("user.SummarizeFileChunks@spec", "sync",  ["language", "file_path", "file_content", "chunks"], binding_name="SummarizeFileChunks_spec_sync", binding_qualname="SummarizeFileChunks_spec_sync", binding_module=__name__)
+SummarizeFileChunks_spec_sync.__doc__ = """Raises:
     InvalidArgument, Io, ParseError, InvalidRequest"""
-SummarizeFileChunks_stream       = _define_function("user.SummarizeFileChunks@stream", "sync",  ["language", "file_path", "file_content", "chunks"], ["on_event"], binding_name="SummarizeFileChunks_stream", binding_qualname="SummarizeFileChunks_stream", binding_module=__name__)
+SummarizeFileChunks_stream      = _define_function("user.SummarizeFileChunks@stream", "async", ["language", "file_path", "file_content", "chunks"], ["on_event"], binding_name="SummarizeFileChunks_stream", binding_qualname="SummarizeFileChunks_stream", binding_module=__name__)
 SummarizeFileChunks_stream.__doc__ = """Raises:
     CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
-SummarizeFileChunks_stream_async = _define_function("user.SummarizeFileChunks@stream", "async", ["language", "file_path", "file_content", "chunks"], ["on_event"], binding_name="SummarizeFileChunks_stream_async", binding_qualname="SummarizeFileChunks_stream_async", binding_module=__name__)
-SummarizeFileChunks_stream_async.__doc__ = """Raises:
+SummarizeFileChunks_stream_sync = _define_function("user.SummarizeFileChunks@stream", "sync",  ["language", "file_path", "file_content", "chunks"], ["on_event"], binding_name="SummarizeFileChunks_stream_sync", binding_qualname="SummarizeFileChunks_stream_sync", binding_module=__name__)
+SummarizeFileChunks_stream_sync.__doc__ = """Raises:
     CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
 
 
-SummarizeChunkAlone       = _define_function("user.SummarizeChunkAlone", "sync",  ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], ["on_event"], binding_name="SummarizeChunkAlone", binding_qualname="SummarizeChunkAlone", binding_module=__name__)
+SummarizeChunkAlone      = _define_function("user.SummarizeChunkAlone", "async", ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], ["on_event"], binding_name="SummarizeChunkAlone", binding_qualname="SummarizeChunkAlone", binding_module=__name__)
 SummarizeChunkAlone.__doc__ = """Raises:
     CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
-SummarizeChunkAlone_async = _define_function("user.SummarizeChunkAlone", "async", ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], ["on_event"], binding_name="SummarizeChunkAlone_async", binding_qualname="SummarizeChunkAlone_async", binding_module=__name__)
-SummarizeChunkAlone_async.__doc__ = """Raises:
+SummarizeChunkAlone_sync = _define_function("user.SummarizeChunkAlone", "sync",  ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], ["on_event"], binding_name="SummarizeChunkAlone_sync", binding_qualname="SummarizeChunkAlone_sync", binding_module=__name__)
+SummarizeChunkAlone_sync.__doc__ = """Raises:
     CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
-SummarizeChunkAlone_spec       = _define_function("user.SummarizeChunkAlone@spec", "sync",  ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], binding_name="SummarizeChunkAlone_spec", binding_qualname="SummarizeChunkAlone_spec", binding_module=__name__)
+SummarizeChunkAlone_spec      = _define_function("user.SummarizeChunkAlone@spec", "async", ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], binding_name="SummarizeChunkAlone_spec", binding_qualname="SummarizeChunkAlone_spec", binding_module=__name__)
 SummarizeChunkAlone_spec.__doc__ = """Raises:
     InvalidArgument, Io, ParseError, InvalidRequest"""
-SummarizeChunkAlone_spec_async = _define_function("user.SummarizeChunkAlone@spec", "async", ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], binding_name="SummarizeChunkAlone_spec_async", binding_qualname="SummarizeChunkAlone_spec_async", binding_module=__name__)
-SummarizeChunkAlone_spec_async.__doc__ = """Raises:
+SummarizeChunkAlone_spec_sync = _define_function("user.SummarizeChunkAlone@spec", "sync",  ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], binding_name="SummarizeChunkAlone_spec_sync", binding_qualname="SummarizeChunkAlone_spec_sync", binding_module=__name__)
+SummarizeChunkAlone_spec_sync.__doc__ = """Raises:
     InvalidArgument, Io, ParseError, InvalidRequest"""
-SummarizeChunkAlone_stream       = _define_function("user.SummarizeChunkAlone@stream", "sync",  ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], ["on_event"], binding_name="SummarizeChunkAlone_stream", binding_qualname="SummarizeChunkAlone_stream", binding_module=__name__)
+SummarizeChunkAlone_stream      = _define_function("user.SummarizeChunkAlone@stream", "async", ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], ["on_event"], binding_name="SummarizeChunkAlone_stream", binding_qualname="SummarizeChunkAlone_stream", binding_module=__name__)
 SummarizeChunkAlone_stream.__doc__ = """Raises:
     CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
-SummarizeChunkAlone_stream_async = _define_function("user.SummarizeChunkAlone@stream", "async", ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], ["on_event"], binding_name="SummarizeChunkAlone_stream_async", binding_qualname="SummarizeChunkAlone_stream_async", binding_module=__name__)
-SummarizeChunkAlone_stream_async.__doc__ = """Raises:
+SummarizeChunkAlone_stream_sync = _define_function("user.SummarizeChunkAlone@stream", "sync",  ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], ["on_event"], binding_name="SummarizeChunkAlone_stream_sync", binding_qualname="SummarizeChunkAlone_stream_sync", binding_module=__name__)
+SummarizeChunkAlone_stream_sync.__doc__ = """Raises:
     CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
 
 
@@ -141,17 +141,17 @@ __all__ = [
     "ChunkSummary",
     "FileSummaryResult",
     "SummarizeFileChunks",
-    "SummarizeFileChunks_async",
+    "SummarizeFileChunks_sync",
     "SummarizeFileChunks_spec",
-    "SummarizeFileChunks_spec_async",
+    "SummarizeFileChunks_spec_sync",
     "SummarizeFileChunks_stream",
-    "SummarizeFileChunks_stream_async",
+    "SummarizeFileChunks_stream_sync",
     "SummarizeChunkAlone",
-    "SummarizeChunkAlone_async",
+    "SummarizeChunkAlone_sync",
     "SummarizeChunkAlone_spec",
-    "SummarizeChunkAlone_spec_async",
+    "SummarizeChunkAlone_spec_sync",
     "SummarizeChunkAlone_stream",
-    "SummarizeChunkAlone_stream_async",
+    "SummarizeChunkAlone_stream_sync",
 ]
 
 # BEP-066 host reflection surface.

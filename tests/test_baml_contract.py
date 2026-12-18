@@ -1,6 +1,7 @@
 """BAML source, generated SDK and installed bridge must use one exact version."""
 
 import ast
+import inspect
 import os
 import shutil
 import socket
@@ -18,7 +19,7 @@ import pytest
 def test_baml_generator_runtime_and_generated_client_match():
     root = Path(__file__).resolve().parents[1]
     runtime = version("baml-bridge")
-    assert runtime == "0.23.0"
+    assert runtime == "0.28.0"
     project = tomllib.loads((root / "pyproject.toml").read_text())
     assert f"baml-bridge=={runtime}" in project["project"]["dependencies"]
     assert f'VERSION = "{runtime}"' in (root / "scripts/generate_baml_sdk.py").read_text()
@@ -28,10 +29,11 @@ def test_baml_generator_runtime_and_generated_client_match():
         in (root / "docs/SUPPORT_MATRIX.md").read_text()
     )
 
-    from baml_sdk import SummarizeChunkAlone_spec, SummarizeFileChunks_spec
+    from baml_sdk import SummarizeChunkAlone, SummarizeFileChunks, ai
 
-    assert callable(SummarizeChunkAlone_spec)
-    assert callable(SummarizeFileChunks_spec)
+    assert inspect.iscoroutinefunction(SummarizeChunkAlone)
+    assert inspect.iscoroutinefunction(SummarizeFileChunks)
+    assert ai.Agent.new_sync().schema_attempts == 1
 
 
 # baml-bridge 0.21+ records every call under BAML_HOME (~/.baml/btel) and uploads
@@ -46,12 +48,12 @@ _FAKE_BOUNDARY_KEY = "bnd_fake_offline_test_key"
 _RECORDING_PROBE = r"""
 import os
 
-from baml_sdk import SummarizeChunkAlone_spec
+from baml_sdk import SummarizeChunkAlone_spec_sync
 
 import mcp_server.indexing.summarization  # noqa: F401
 
 os.environ["CEREBRAS_API_KEY"] = "dummy-offline"
-spec = SummarizeChunkAlone_spec(
+spec = SummarizeChunkAlone_spec_sync(
     language="python",
     symbol="f",
     line_start=1,
@@ -60,7 +62,7 @@ spec = SummarizeChunkAlone_spec(
     parent_context="",
     file_context="",
 )
-assert spec.build_request().url == "https://api.cerebras.ai/v1/chat/completions"
+assert spec.build_request_sync().url == "https://api.cerebras.ai/v1/chat/completions"
 """
 
 
@@ -117,6 +119,8 @@ def _run_recording_probe(tmp_path, telemetry, *, boundary_key=_FAKE_BOUNDARY_KEY
         if key != "MCP_BAML_TELEMETRY" and not key.startswith(("BAML_", "BOUNDARY_"))
     }
     env.update(HOME=str(home), BAML_HOME=str(home / ".baml"), DO_NOT_TRACK="1")
+    # Ambient upstream settings must neither enable recording nor block opt-in.
+    env["BAML_TELEMETRY"] = "off" if telemetry in ("low", "medium", "high") else "high"
     if telemetry is not None:
         env["MCP_BAML_TELEMETRY"] = telemetry
     with _LoopbackBoundary() as boundary:
@@ -147,7 +151,9 @@ def test_generated_sdk_bakes_recording_off_and_binds_mcp_variable():
         and isinstance(node.target, ast.Name)
         and node.target.id == "EMBEDDED_BAML_TOML"
     )
-    telemetry = tomllib.loads(embedded)["__baml_codegen"]["telemetry"]
+    codegen = tomllib.loads(embedded)["__baml_codegen"]
+    assert codegen["toolchain"]["version"] == version("baml-bridge")
+    telemetry = codegen["telemetry"]
     assert telemetry["recording_level"] == "off"
     assert telemetry["recording_level_envvar"] == "MCP_BAML_TELEMETRY"
     assert telemetry["destination_overrides"] == {"kind": "default"}
@@ -171,9 +177,10 @@ def test_baml_upload_probe_sees_explicit_opt_in(tmp_path):
     assert connections > 0
 
 
-def test_baml_local_recording_probe_sees_explicit_opt_in(tmp_path):
+@pytest.mark.parametrize("level", ["low", "medium", "high"])
+def test_baml_local_recording_probe_sees_explicit_opt_in(tmp_path, level):
     """Positive control without a key: recordings land under BAML_HOME."""
-    _connections, files = _run_recording_probe(tmp_path, "medium", boundary_key=None)
+    _connections, files = _run_recording_probe(tmp_path, level, boundary_key=None)
     assert [path for path in files if "btel" in path]
 
 
@@ -182,8 +189,8 @@ def test_baml_regeneration_and_formatting_are_reproducible(tmp_path):
     toolchain = os.environ.get("BAML_TOOLCHAIN") or shutil.which("baml")
     if not toolchain:
         if os.environ.get("BAML_REQUIRE_REGEN") == "1":
-            pytest.fail("BAML 0.23.0 toolchain is required by the release gate")
-        pytest.skip("matching BAML 0.23.0 toolchain is not installed")
+            pytest.fail("BAML 0.28.0 toolchain is required by the release gate")
+        pytest.skip("matching BAML 0.28.0 toolchain is not installed")
     checked = subprocess.run(
         [toolchain, "--version"],
         capture_output=True,
@@ -192,10 +199,10 @@ def test_baml_regeneration_and_formatting_are_reproducible(tmp_path):
         timeout=30,
         env={**os.environ, "DO_NOT_TRACK": "1"},
     )
-    if not checked.stdout.strip().endswith("0.23.0"):
+    if checked.stdout.strip().rpartition(" ")[2] != version("baml-bridge"):
         if os.environ.get("BAML_REQUIRE_REGEN") == "1":
-            pytest.fail("BAML 0.23.0 toolchain is required by the release gate")
-        pytest.skip("matching BAML 0.23.0 toolchain is not installed")
+            pytest.fail("BAML 0.28.0 toolchain is required by the release gate")
+        pytest.skip("matching BAML 0.28.0 toolchain is not installed")
 
     shutil.copytree(root / "baml_src", tmp_path / "baml_src")
     (tmp_path / "scripts").mkdir()

@@ -29,7 +29,7 @@ import pydantic
 from ... import baml
 
 from baml_bridge import (
-    BamlPyHandle as _BamlPyHandle,
+    BamlOpaque as _BamlOpaque,
     define_function as _define_function,
 )
 
@@ -202,7 +202,7 @@ class ReaderOptions(pydantic.BaseModel):
     encoding: typing.Union[typing.Literal["utf8"], typing.Literal["utf8-lossy"], None] = None
     bom: typing.Union[typing.Literal["strip"], typing.Literal["keep"], None] = None
     on_error: typing.Union[typing.Literal["throw"], typing.Literal["skip"], None] = None
-    on_skip: typing.Optional[typing.Callable[[Error], None]] = None
+    on_skip: typing.Optional[typing.Callable[[Error], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]]] = None
     max_skipped: typing.Optional[int] = None
     limit: typing.Optional[int] = None
 
@@ -287,7 +287,7 @@ class _Headers(pydantic.BaseModel):
     names: typing.Optional[typing.List[str]] = None
 
 
-class Record(pydantic.BaseModel):
+class Record(_BamlOpaque):
     """
     One raw CSV record. Yielded by iterating a `Reader`.
 
@@ -311,26 +311,31 @@ class Record(pydantic.BaseModel):
     asymmetry: an empty cell read as `T = string` is `""`, not `null`, since an
     empty string is a perfectly good string and CSV cannot tell the two apart.
     """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    get       = _define_function("baml.csv.Record.get", "sync",  ["self", "column"], binding_name="get", binding_qualname="Record.get", binding_module=__name__, type_params=["T"])
-    get_async = _define_function("baml.csv.Record.get", "async", ["self", "column"], binding_name="get_async", binding_qualname="Record.get_async", binding_module=__name__, type_params=["T"])
-    get_at       = _define_function("baml.csv.Record.get_at", "sync",  ["self", "index"], binding_name="get_at", binding_qualname="Record.get_at", binding_module=__name__, type_params=["T"])
-    get_at_async = _define_function("baml.csv.Record.get_at", "async", ["self", "index"], binding_name="get_at_async", binding_qualname="Record.get_at_async", binding_module=__name__, type_params=["T"])
-    fields       = _define_function("baml.csv.Record.fields", "sync",  ["self"], binding_name="fields", binding_qualname="Record.fields", binding_module=__name__)
-    fields_async = _define_function("baml.csv.Record.fields", "async", ["self"], binding_name="fields_async", binding_qualname="Record.fields_async", binding_module=__name__)
-    length       = _define_function("baml.csv.Record.length", "sync",  ["self"], binding_name="length", binding_qualname="Record.length", binding_module=__name__)
-    length_async = _define_function("baml.csv.Record.length", "async", ["self"], binding_name="length_async", binding_qualname="Record.length_async", binding_module=__name__)
-    position       = _define_function("baml.csv.Record.position", "sync",  ["self"], binding_name="position", binding_qualname="Record.position", binding_module=__name__)
-    position_async = _define_function("baml.csv.Record.position", "async", ["self"], binding_name="position_async", binding_qualname="Record.position_async", binding_module=__name__)
-    decode       = _define_function("baml.csv.Record.decode", "sync",  ["self"], binding_name="decode", binding_qualname="Record.decode", binding_module=__name__, type_params=["T"])
-    decode_async = _define_function("baml.csv.Record.decode", "async", ["self"], binding_name="decode_async", binding_qualname="Record.decode_async", binding_module=__name__, type_params=["T"])
-    to_map       = _define_function("baml.csv.Record.to_map", "sync",  ["self"], binding_name="to_map", binding_qualname="Record.to_map", binding_module=__name__)
-    to_map_async = _define_function("baml.csv.Record.to_map", "async", ["self"], binding_name="to_map_async", binding_qualname="Record.to_map_async", binding_module=__name__)
+    __slots__ = ()
+    get      = _define_function("baml.csv.Record.get", "async", ["self", "column"], binding_name="get", binding_qualname="Record.get", binding_module=__name__, type_params=["T"])
+    get_sync = _define_function("baml.csv.Record.get", "sync",  ["self", "column"], binding_name="get_sync", binding_qualname="Record.get_sync", binding_module=__name__, type_params=["T"])
+    get_at      = _define_function("baml.csv.Record.get_at", "async", ["self", "index"], binding_name="get_at", binding_qualname="Record.get_at", binding_module=__name__, type_params=["T"])
+    get_at_sync = _define_function("baml.csv.Record.get_at", "sync",  ["self", "index"], binding_name="get_at_sync", binding_qualname="Record.get_at_sync", binding_module=__name__, type_params=["T"])
+    fields      = _define_function("baml.csv.Record.fields", "async", ["self"], binding_name="fields", binding_qualname="Record.fields", binding_module=__name__)
+    fields_sync = _define_function("baml.csv.Record.fields", "sync",  ["self"], binding_name="fields_sync", binding_qualname="Record.fields_sync", binding_module=__name__)
+    length      = _define_function("baml.csv.Record.length", "async", ["self"], binding_name="length", binding_qualname="Record.length", binding_module=__name__)
+    length_sync = _define_function("baml.csv.Record.length", "sync",  ["self"], binding_name="length_sync", binding_qualname="Record.length_sync", binding_module=__name__)
+    position      = _define_function("baml.csv.Record.position", "async", ["self"], binding_name="position", binding_qualname="Record.position", binding_module=__name__)
+    position_sync = _define_function("baml.csv.Record.position", "sync",  ["self"], binding_name="position_sync", binding_qualname="Record.position_sync", binding_module=__name__)
+    decode      = _define_function("baml.csv.Record.decode", "async", ["self"], binding_name="decode", binding_qualname="Record.decode", binding_module=__name__, type_params=["T"])
+    decode_sync = _define_function("baml.csv.Record.decode", "sync",  ["self"], binding_name="decode_sync", binding_qualname="Record.decode_sync", binding_module=__name__, type_params=["T"])
+    to_map      = _define_function("baml.csv.Record.to_map", "async", ["self"], binding_name="to_map", binding_qualname="Record.to_map", binding_module=__name__)
+    to_map_sync = _define_function("baml.csv.Record.to_map", "sync",  ["self"], binding_name="to_map_sync", binding_qualname="Record.to_map_sync", binding_module=__name__)
+
+
+class _ReaderState(_BamlOpaque):
+    """(internal) A `Reader`'s state: its options, its input and its position."""
+    __slots__ = ()
+
+
+class _WriterState(_BamlOpaque):
+    """(internal) A `Writer`'s state: its options, its counts and its buffer."""
+    __slots__ = ()
 
 
 class Reader(pydantic.BaseModel):
@@ -364,36 +369,36 @@ class Reader(pydantic.BaseModel):
         extra="ignore",
         populate_by_name=True,
     )
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
+    field_state: _ReaderState = pydantic.Field(alias="_state")
     field_file: typing.Optional[baml.fs.File] = pydantic.Field(default=None, alias="_file")
-    field_on_skip: typing.Optional[typing.Callable[[Error], None]] = pydantic.Field(default=None, alias="_on_skip")
+    field_on_skip: typing.Optional[typing.Callable[[Error], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]]] = pydantic.Field(default=None, alias="_on_skip")
     field_owns_file: bool = pydantic.Field(alias="_owns_file")
-    headers       = _define_function("baml.csv.Reader.headers", "sync",  ["self"], binding_name="headers", binding_qualname="Reader.headers", binding_module=__name__)
-    headers_async = _define_function("baml.csv.Reader.headers", "async", ["self"], binding_name="headers_async", binding_qualname="Reader.headers_async", binding_module=__name__)
-    rows       = _define_function("baml.csv.Reader.rows", "sync",  ["self"], binding_name="rows", binding_qualname="Reader.rows", binding_module=__name__, type_params=["T"])
-    rows_async = _define_function("baml.csv.Reader.rows", "async", ["self"], binding_name="rows_async", binding_qualname="Reader.rows_async", binding_module=__name__, type_params=["T"])
-    skipped       = _define_function("baml.csv.Reader.skipped", "sync",  ["self"], binding_name="skipped", binding_qualname="Reader.skipped", binding_module=__name__)
-    skipped_async = _define_function("baml.csv.Reader.skipped", "async", ["self"], binding_name="skipped_async", binding_qualname="Reader.skipped_async", binding_module=__name__)
-    skipped_count       = _define_function("baml.csv.Reader.skipped_count", "sync",  ["self"], binding_name="skipped_count", binding_qualname="Reader.skipped_count", binding_module=__name__)
-    skipped_count_async = _define_function("baml.csv.Reader.skipped_count", "async", ["self"], binding_name="skipped_count_async", binding_qualname="Reader.skipped_count_async", binding_module=__name__)
-    position       = _define_function("baml.csv.Reader.position", "sync",  ["self"], binding_name="position", binding_qualname="Reader.position", binding_module=__name__)
-    position_async = _define_function("baml.csv.Reader.position", "async", ["self"], binding_name="position_async", binding_qualname="Reader.position_async", binding_module=__name__)
-    close       = _define_function("baml.csv.Reader.close", "sync",  ["self"], binding_name="close", binding_qualname="Reader.close", binding_module=__name__)
-    close_async = _define_function("baml.csv.Reader.close", "async", ["self"], binding_name="close_async", binding_qualname="Reader.close_async", binding_module=__name__)
-    _poll_       = _define_function("baml.csv.Reader._poll", "sync",  ["self"], binding_name="_poll_", binding_qualname="Reader._poll_", binding_module=__name__)
-    _poll__async = _define_function("baml.csv.Reader._poll", "async", ["self"], binding_name="_poll__async", binding_qualname="Reader._poll__async", binding_module=__name__)
-    _poll_headers_       = _define_function("baml.csv.Reader._poll_headers", "sync",  ["self"], binding_name="_poll_headers_", binding_qualname="Reader._poll_headers_", binding_module=__name__)
-    _poll_headers__async = _define_function("baml.csv.Reader._poll_headers", "async", ["self"], binding_name="_poll_headers__async", binding_qualname="Reader._poll_headers__async", binding_module=__name__)
-    _feed_       = _define_function("baml.csv.Reader._feed", "sync",  ["self", "chunk"], binding_name="_feed_", binding_qualname="Reader._feed_", binding_module=__name__)
-    _feed__async = _define_function("baml.csv.Reader._feed", "async", ["self", "chunk"], binding_name="_feed__async", binding_qualname="Reader._feed__async", binding_module=__name__)
-    _feed_eof_       = _define_function("baml.csv.Reader._feed_eof", "sync",  ["self"], binding_name="_feed_eof_", binding_qualname="Reader._feed_eof_", binding_module=__name__)
-    _feed_eof__async = _define_function("baml.csv.Reader._feed_eof", "async", ["self"], binding_name="_feed_eof__async", binding_qualname="Reader._feed_eof__async", binding_module=__name__)
-    _mark_closed_       = _define_function("baml.csv.Reader._mark_closed", "sync",  ["self"], binding_name="_mark_closed_", binding_qualname="Reader._mark_closed_", binding_module=__name__)
-    _mark_closed__async = _define_function("baml.csv.Reader._mark_closed", "async", ["self"], binding_name="_mark_closed__async", binding_qualname="Reader._mark_closed__async", binding_module=__name__)
-    _mark_exhausted_       = _define_function("baml.csv.Reader._mark_exhausted", "sync",  ["self"], binding_name="_mark_exhausted_", binding_qualname="Reader._mark_exhausted_", binding_module=__name__)
-    _mark_exhausted__async = _define_function("baml.csv.Reader._mark_exhausted", "async", ["self"], binding_name="_mark_exhausted__async", binding_qualname="Reader._mark_exhausted__async", binding_module=__name__)
-    _read_chunk_       = _define_function("baml.csv.Reader._read_chunk", "sync",  ["self"], binding_name="_read_chunk_", binding_qualname="Reader._read_chunk_", binding_module=__name__)
-    _read_chunk__async = _define_function("baml.csv.Reader._read_chunk", "async", ["self"], binding_name="_read_chunk__async", binding_qualname="Reader._read_chunk__async", binding_module=__name__)
+    headers      = _define_function("baml.csv.Reader.headers", "async", ["self"], binding_name="headers", binding_qualname="Reader.headers", binding_module=__name__)
+    headers_sync = _define_function("baml.csv.Reader.headers", "sync",  ["self"], binding_name="headers_sync", binding_qualname="Reader.headers_sync", binding_module=__name__)
+    rows      = _define_function("baml.csv.Reader.rows", "async", ["self"], binding_name="rows", binding_qualname="Reader.rows", binding_module=__name__, type_params=["T"])
+    rows_sync = _define_function("baml.csv.Reader.rows", "sync",  ["self"], binding_name="rows_sync", binding_qualname="Reader.rows_sync", binding_module=__name__, type_params=["T"])
+    skipped      = _define_function("baml.csv.Reader.skipped", "async", ["self"], binding_name="skipped", binding_qualname="Reader.skipped", binding_module=__name__)
+    skipped_sync = _define_function("baml.csv.Reader.skipped", "sync",  ["self"], binding_name="skipped_sync", binding_qualname="Reader.skipped_sync", binding_module=__name__)
+    skipped_count      = _define_function("baml.csv.Reader.skipped_count", "async", ["self"], binding_name="skipped_count", binding_qualname="Reader.skipped_count", binding_module=__name__)
+    skipped_count_sync = _define_function("baml.csv.Reader.skipped_count", "sync",  ["self"], binding_name="skipped_count_sync", binding_qualname="Reader.skipped_count_sync", binding_module=__name__)
+    position      = _define_function("baml.csv.Reader.position", "async", ["self"], binding_name="position", binding_qualname="Reader.position", binding_module=__name__)
+    position_sync = _define_function("baml.csv.Reader.position", "sync",  ["self"], binding_name="position_sync", binding_qualname="Reader.position_sync", binding_module=__name__)
+    close      = _define_function("baml.csv.Reader.close", "async", ["self"], binding_name="close", binding_qualname="Reader.close", binding_module=__name__)
+    close_sync = _define_function("baml.csv.Reader.close", "sync",  ["self"], binding_name="close_sync", binding_qualname="Reader.close_sync", binding_module=__name__)
+    _poll_      = _define_function("baml.csv.Reader._poll", "async", ["self"], binding_name="_poll_", binding_qualname="Reader._poll_", binding_module=__name__)
+    _poll__sync = _define_function("baml.csv.Reader._poll", "sync",  ["self"], binding_name="_poll__sync", binding_qualname="Reader._poll__sync", binding_module=__name__)
+    _poll_headers_      = _define_function("baml.csv.Reader._poll_headers", "async", ["self"], binding_name="_poll_headers_", binding_qualname="Reader._poll_headers_", binding_module=__name__)
+    _poll_headers__sync = _define_function("baml.csv.Reader._poll_headers", "sync",  ["self"], binding_name="_poll_headers__sync", binding_qualname="Reader._poll_headers__sync", binding_module=__name__)
+    _feed_      = _define_function("baml.csv.Reader._feed", "async", ["self", "chunk"], binding_name="_feed_", binding_qualname="Reader._feed_", binding_module=__name__)
+    _feed__sync = _define_function("baml.csv.Reader._feed", "sync",  ["self", "chunk"], binding_name="_feed__sync", binding_qualname="Reader._feed__sync", binding_module=__name__)
+    _feed_eof_      = _define_function("baml.csv.Reader._feed_eof", "async", ["self"], binding_name="_feed_eof_", binding_qualname="Reader._feed_eof_", binding_module=__name__)
+    _feed_eof__sync = _define_function("baml.csv.Reader._feed_eof", "sync",  ["self"], binding_name="_feed_eof__sync", binding_qualname="Reader._feed_eof__sync", binding_module=__name__)
+    _mark_closed_      = _define_function("baml.csv.Reader._mark_closed", "async", ["self"], binding_name="_mark_closed_", binding_qualname="Reader._mark_closed_", binding_module=__name__)
+    _mark_closed__sync = _define_function("baml.csv.Reader._mark_closed", "sync",  ["self"], binding_name="_mark_closed__sync", binding_qualname="Reader._mark_closed__sync", binding_module=__name__)
+    _mark_exhausted_      = _define_function("baml.csv.Reader._mark_exhausted", "async", ["self"], binding_name="_mark_exhausted_", binding_qualname="Reader._mark_exhausted_", binding_module=__name__)
+    _mark_exhausted__sync = _define_function("baml.csv.Reader._mark_exhausted", "sync",  ["self"], binding_name="_mark_exhausted__sync", binding_qualname="Reader._mark_exhausted__sync", binding_module=__name__)
+    _read_chunk_      = _define_function("baml.csv.Reader._read_chunk", "async", ["self"], binding_name="_read_chunk_", binding_qualname="Reader._read_chunk_", binding_module=__name__)
+    _read_chunk__sync = _define_function("baml.csv.Reader._read_chunk", "sync",  ["self"], binding_name="_read_chunk__sync", binding_qualname="Reader._read_chunk__sync", binding_module=__name__)
 
 
 class Rows(pydantic.BaseModel, typing.Generic[T]):
@@ -441,38 +446,38 @@ class Writer(pydantic.BaseModel):
         extra="ignore",
         populate_by_name=True,
     )
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
+    field_state: _WriterState = pydantic.Field(alias="_state")
     field_file: typing.Optional[baml.fs.File] = pydantic.Field(default=None, alias="_file")
     field_owns_file: bool = pydantic.Field(alias="_owns_file")
-    write_record       = _define_function("baml.csv.Writer.write_record", "sync",  ["self", "record"], binding_name="write_record", binding_qualname="Writer.write_record", binding_module=__name__)
-    write_record_async = _define_function("baml.csv.Writer.write_record", "async", ["self", "record"], binding_name="write_record_async", binding_qualname="Writer.write_record_async", binding_module=__name__)
-    write_row       = _define_function("baml.csv.Writer.write_row", "sync",  ["self", "row"], binding_name="write_row", binding_qualname="Writer.write_row", binding_module=__name__, type_params=["T"])
-    write_row_async = _define_function("baml.csv.Writer.write_row", "async", ["self", "row"], binding_name="write_row_async", binding_qualname="Writer.write_row_async", binding_module=__name__, type_params=["T"])
-    write_rows       = _define_function("baml.csv.Writer.write_rows", "sync",  ["self", "rows"], binding_name="write_rows", binding_qualname="Writer.write_rows", binding_module=__name__, type_params=["T"])
-    write_rows_async = _define_function("baml.csv.Writer.write_rows", "async", ["self", "rows"], binding_name="write_rows_async", binding_qualname="Writer.write_rows_async", binding_module=__name__, type_params=["T"])
-    write_header       = _define_function("baml.csv.Writer.write_header", "sync",  ["self", "names"], binding_name="write_header", binding_qualname="Writer.write_header", binding_module=__name__)
-    write_header_async = _define_function("baml.csv.Writer.write_header", "async", ["self", "names"], binding_name="write_header_async", binding_qualname="Writer.write_header_async", binding_module=__name__)
-    records_written       = _define_function("baml.csv.Writer.records_written", "sync",  ["self"], binding_name="records_written", binding_qualname="Writer.records_written", binding_module=__name__)
-    records_written_async = _define_function("baml.csv.Writer.records_written", "async", ["self"], binding_name="records_written_async", binding_qualname="Writer.records_written_async", binding_module=__name__)
-    text       = _define_function("baml.csv.Writer.text", "sync",  ["self"], binding_name="text", binding_qualname="Writer.text", binding_module=__name__)
-    text_async = _define_function("baml.csv.Writer.text", "async", ["self"], binding_name="text_async", binding_qualname="Writer.text_async", binding_module=__name__)
-    flush       = _define_function("baml.csv.Writer.flush", "sync",  ["self"], binding_name="flush", binding_qualname="Writer.flush", binding_module=__name__)
-    flush_async = _define_function("baml.csv.Writer.flush", "async", ["self"], binding_name="flush_async", binding_qualname="Writer.flush_async", binding_module=__name__)
-    close       = _define_function("baml.csv.Writer.close", "sync",  ["self"], binding_name="close", binding_qualname="Writer.close", binding_module=__name__)
-    close_async = _define_function("baml.csv.Writer.close", "async", ["self"], binding_name="close_async", binding_qualname="Writer.close_async", binding_module=__name__)
-    _encode_record_       = _define_function("baml.csv.Writer._encode_record", "sync",  ["self", "record"], binding_name="_encode_record_", binding_qualname="Writer._encode_record_", binding_module=__name__)
-    _encode_record__async = _define_function("baml.csv.Writer._encode_record", "async", ["self", "record"], binding_name="_encode_record__async", binding_qualname="Writer._encode_record__async", binding_module=__name__)
-    _encode_header_       = _define_function("baml.csv.Writer._encode_header", "sync",  ["self", "names"], binding_name="_encode_header_", binding_qualname="Writer._encode_header_", binding_module=__name__)
-    _encode_header__async = _define_function("baml.csv.Writer._encode_header", "async", ["self", "names"], binding_name="_encode_header__async", binding_qualname="Writer._encode_header__async", binding_module=__name__)
-    _bytes_written_       = _define_function("baml.csv.Writer._bytes_written", "sync",  ["self"], binding_name="_bytes_written_", binding_qualname="Writer._bytes_written_", binding_module=__name__)
-    _bytes_written__async = _define_function("baml.csv.Writer._bytes_written", "async", ["self"], binding_name="_bytes_written__async", binding_qualname="Writer._bytes_written__async", binding_module=__name__)
-    _mark_closed_       = _define_function("baml.csv.Writer._mark_closed", "sync",  ["self"], binding_name="_mark_closed_", binding_qualname="Writer._mark_closed_", binding_module=__name__)
-    _mark_closed__async = _define_function("baml.csv.Writer._mark_closed", "async", ["self"], binding_name="_mark_closed__async", binding_qualname="Writer._mark_closed__async", binding_module=__name__)
-    _emit_       = _define_function("baml.csv.Writer._emit", "sync",  ["self", "out"], binding_name="_emit_", binding_qualname="Writer._emit_", binding_module=__name__)
-    _emit__async = _define_function("baml.csv.Writer._emit", "async", ["self", "out"], binding_name="_emit__async", binding_qualname="Writer._emit__async", binding_module=__name__)
+    write_record      = _define_function("baml.csv.Writer.write_record", "async", ["self", "record"], binding_name="write_record", binding_qualname="Writer.write_record", binding_module=__name__)
+    write_record_sync = _define_function("baml.csv.Writer.write_record", "sync",  ["self", "record"], binding_name="write_record_sync", binding_qualname="Writer.write_record_sync", binding_module=__name__)
+    write_row      = _define_function("baml.csv.Writer.write_row", "async", ["self", "row"], binding_name="write_row", binding_qualname="Writer.write_row", binding_module=__name__, type_params=["T"])
+    write_row_sync = _define_function("baml.csv.Writer.write_row", "sync",  ["self", "row"], binding_name="write_row_sync", binding_qualname="Writer.write_row_sync", binding_module=__name__, type_params=["T"])
+    write_rows      = _define_function("baml.csv.Writer.write_rows", "async", ["self", "rows"], binding_name="write_rows", binding_qualname="Writer.write_rows", binding_module=__name__, type_params=["T"])
+    write_rows_sync = _define_function("baml.csv.Writer.write_rows", "sync",  ["self", "rows"], binding_name="write_rows_sync", binding_qualname="Writer.write_rows_sync", binding_module=__name__, type_params=["T"])
+    write_header      = _define_function("baml.csv.Writer.write_header", "async", ["self", "names"], binding_name="write_header", binding_qualname="Writer.write_header", binding_module=__name__)
+    write_header_sync = _define_function("baml.csv.Writer.write_header", "sync",  ["self", "names"], binding_name="write_header_sync", binding_qualname="Writer.write_header_sync", binding_module=__name__)
+    records_written      = _define_function("baml.csv.Writer.records_written", "async", ["self"], binding_name="records_written", binding_qualname="Writer.records_written", binding_module=__name__)
+    records_written_sync = _define_function("baml.csv.Writer.records_written", "sync",  ["self"], binding_name="records_written_sync", binding_qualname="Writer.records_written_sync", binding_module=__name__)
+    text      = _define_function("baml.csv.Writer.text", "async", ["self"], binding_name="text", binding_qualname="Writer.text", binding_module=__name__)
+    text_sync = _define_function("baml.csv.Writer.text", "sync",  ["self"], binding_name="text_sync", binding_qualname="Writer.text_sync", binding_module=__name__)
+    flush      = _define_function("baml.csv.Writer.flush", "async", ["self"], binding_name="flush", binding_qualname="Writer.flush", binding_module=__name__)
+    flush_sync = _define_function("baml.csv.Writer.flush", "sync",  ["self"], binding_name="flush_sync", binding_qualname="Writer.flush_sync", binding_module=__name__)
+    close      = _define_function("baml.csv.Writer.close", "async", ["self"], binding_name="close", binding_qualname="Writer.close", binding_module=__name__)
+    close_sync = _define_function("baml.csv.Writer.close", "sync",  ["self"], binding_name="close_sync", binding_qualname="Writer.close_sync", binding_module=__name__)
+    _encode_record_      = _define_function("baml.csv.Writer._encode_record", "async", ["self", "record"], binding_name="_encode_record_", binding_qualname="Writer._encode_record_", binding_module=__name__)
+    _encode_record__sync = _define_function("baml.csv.Writer._encode_record", "sync",  ["self", "record"], binding_name="_encode_record__sync", binding_qualname="Writer._encode_record__sync", binding_module=__name__)
+    _encode_header_      = _define_function("baml.csv.Writer._encode_header", "async", ["self", "names"], binding_name="_encode_header_", binding_qualname="Writer._encode_header_", binding_module=__name__)
+    _encode_header__sync = _define_function("baml.csv.Writer._encode_header", "sync",  ["self", "names"], binding_name="_encode_header__sync", binding_qualname="Writer._encode_header__sync", binding_module=__name__)
+    _bytes_written_      = _define_function("baml.csv.Writer._bytes_written", "async", ["self"], binding_name="_bytes_written_", binding_qualname="Writer._bytes_written_", binding_module=__name__)
+    _bytes_written__sync = _define_function("baml.csv.Writer._bytes_written", "sync",  ["self"], binding_name="_bytes_written__sync", binding_qualname="Writer._bytes_written__sync", binding_module=__name__)
+    _mark_closed_      = _define_function("baml.csv.Writer._mark_closed", "async", ["self"], binding_name="_mark_closed_", binding_qualname="Writer._mark_closed_", binding_module=__name__)
+    _mark_closed__sync = _define_function("baml.csv.Writer._mark_closed", "sync",  ["self"], binding_name="_mark_closed__sync", binding_qualname="Writer._mark_closed__sync", binding_module=__name__)
+    _emit_      = _define_function("baml.csv.Writer._emit", "async", ["self", "out"], binding_name="_emit_", binding_qualname="Writer._emit_", binding_module=__name__)
+    _emit__sync = _define_function("baml.csv.Writer._emit", "sync",  ["self", "out"], binding_name="_emit__sync", binding_qualname="Writer._emit__sync", binding_module=__name__)
 
 
-reader       = _define_function("baml.csv.reader", "sync",  ["source"], ["options"], binding_name="reader", binding_qualname="reader", binding_module=__name__)
+reader      = _define_function("baml.csv.reader", "async", ["source"], ["options"], binding_name="reader", binding_qualname="reader", binding_module=__name__)
 reader.__doc__ = """A streaming reader over in-memory text or bytes, or an open file handle.
 
 A `string` or `uint8array` source is CSV content, parsed in place. A
@@ -491,8 +496,8 @@ you want the reader to own the file instead.
 
 Raises:
     Error"""
-reader_async = _define_function("baml.csv.reader", "async", ["source"], ["options"], binding_name="reader_async", binding_qualname="reader_async", binding_module=__name__)
-reader_async.__doc__ = """A streaming reader over in-memory text or bytes, or an open file handle.
+reader_sync = _define_function("baml.csv.reader", "sync",  ["source"], ["options"], binding_name="reader_sync", binding_qualname="reader_sync", binding_module=__name__)
+reader_sync.__doc__ = """A streaming reader over in-memory text or bytes, or an open file handle.
 
 A `string` or `uint8array` source is CSV content, parsed in place. A
 `baml.fs.File` source is streamed from its current cursor to EOF, and the
@@ -512,7 +517,7 @@ Raises:
     Error"""
 
 
-open       = _define_function("baml.csv.open", "sync",  ["path"], ["options"], binding_name="open", binding_qualname="open", binding_module=__name__)
+open      = _define_function("baml.csv.open", "async", ["path"], ["options"], binding_name="open", binding_qualname="open", binding_module=__name__)
 open.__doc__ = """Opens the file at `path` through `baml.fs` and streams it.
 
 The reader owns the resulting handle, so `close()` closes the file.
@@ -524,8 +529,8 @@ The reader owns the resulting handle, so `close()` closes the file.
 
 Raises:
     Error, Io"""
-open_async = _define_function("baml.csv.open", "async", ["path"], ["options"], binding_name="open_async", binding_qualname="open_async", binding_module=__name__)
-open_async.__doc__ = """Opens the file at `path` through `baml.fs` and streams it.
+open_sync = _define_function("baml.csv.open", "sync",  ["path"], ["options"], binding_name="open_sync", binding_qualname="open_sync", binding_module=__name__)
+open_sync.__doc__ = """Opens the file at `path` through `baml.fs` and streams it.
 
 The reader owns the resulting handle, so `close()` closes the file.
 
@@ -538,7 +543,7 @@ Raises:
     Error, Io"""
 
 
-read       = _define_function("baml.csv.read", "sync",  ["path"], ["options"], binding_name="read", binding_qualname="read", binding_module=__name__, type_params=["T"])
+read      = _define_function("baml.csv.read", "async", ["path"], ["options"], binding_name="read", binding_qualname="read", binding_module=__name__, type_params=["T"])
 read.__doc__ = """Eager typed read of a whole file, equivalent to
 `open(path).rows<T>().collect()`.
 
@@ -553,8 +558,8 @@ options are identical; the streaming spelling is a verb swap away.
 
 Raises:
     Error, Io"""
-read_async = _define_function("baml.csv.read", "async", ["path"], ["options"], binding_name="read_async", binding_qualname="read_async", binding_module=__name__, type_params=["T"])
-read_async.__doc__ = """Eager typed read of a whole file, equivalent to
+read_sync = _define_function("baml.csv.read", "sync",  ["path"], ["options"], binding_name="read_sync", binding_qualname="read_sync", binding_module=__name__, type_params=["T"])
+read_sync.__doc__ = """Eager typed read of a whole file, equivalent to
 `open(path).rows<T>().collect()`.
 
 If the file might not fit in memory, `open` it and stream instead. The
@@ -570,7 +575,7 @@ Raises:
     Error, Io"""
 
 
-parse       = _define_function("baml.csv.parse", "sync",  ["source"], ["options"], binding_name="parse", binding_qualname="parse", binding_module=__name__)
+parse      = _define_function("baml.csv.parse", "async", ["source"], ["options"], binding_name="parse", binding_qualname="parse", binding_module=__name__)
 parse.__doc__ = """Eager untyped parse of in-memory input: every record as a `string[]`.
 
 The array-of-arrays shape Node's `csv-parse` returns by default. Cells come
@@ -586,8 +591,8 @@ header row is consumed and not returned unless `has_header: false`.
 
 Raises:
     Error"""
-parse_async = _define_function("baml.csv.parse", "async", ["source"], ["options"], binding_name="parse_async", binding_qualname="parse_async", binding_module=__name__)
-parse_async.__doc__ = """Eager untyped parse of in-memory input: every record as a `string[]`.
+parse_sync = _define_function("baml.csv.parse", "sync",  ["source"], ["options"], binding_name="parse_sync", binding_qualname="parse_sync", binding_module=__name__)
+parse_sync.__doc__ = """Eager untyped parse of in-memory input: every record as a `string[]`.
 
 The array-of-arrays shape Node's `csv-parse` returns by default. Cells come
 back as raw text, exactly as `Record.fields` gives them — `null_values` is
@@ -604,7 +609,7 @@ Raises:
     Error"""
 
 
-decode       = _define_function("baml.csv.decode", "sync",  ["source"], ["options"], binding_name="decode", binding_qualname="decode", binding_module=__name__, type_params=["T"])
+decode      = _define_function("baml.csv.decode", "async", ["source"], ["options"], binding_name="decode", binding_qualname="decode", binding_module=__name__, type_params=["T"])
 decode.__doc__ = """Eager typed parse of in-memory input.
 
 The in-memory counterpart of `read<T>`, with `Record.decode<T>`'s rules.
@@ -619,8 +624,8 @@ rows.
 
 Raises:
     Error"""
-decode_async = _define_function("baml.csv.decode", "async", ["source"], ["options"], binding_name="decode_async", binding_qualname="decode_async", binding_module=__name__, type_params=["T"])
-decode_async.__doc__ = """Eager typed parse of in-memory input.
+decode_sync = _define_function("baml.csv.decode", "sync",  ["source"], ["options"], binding_name="decode_sync", binding_qualname="decode_sync", binding_module=__name__, type_params=["T"])
+decode_sync.__doc__ = """Eager typed parse of in-memory input.
 
 The in-memory counterpart of `read<T>`, with `Record.decode<T>`'s rules.
 The same one-shot caveat as `parse` applies: the reader is not returned, so
@@ -636,7 +641,7 @@ Raises:
     Error"""
 
 
-decode_optional       = _define_function("baml.csv.decode_optional", "sync",  ["source"], ["options"], binding_name="decode_optional", binding_qualname="decode_optional", binding_module=__name__, type_params=["T"])
+decode_optional      = _define_function("baml.csv.decode_optional", "async", ["source"], ["options"], binding_name="decode_optional", binding_qualname="decode_optional", binding_module=__name__, type_params=["T"])
 decode_optional.__doc__ = """Typed parse of an input with zero or one data record.
 
 The tolerant sibling of `decode_one<T>`: an empty input is `null` rather
@@ -651,8 +656,8 @@ record is the only way to know there is not one.
 
 Raises:
     Error"""
-decode_optional_async = _define_function("baml.csv.decode_optional", "async", ["source"], ["options"], binding_name="decode_optional_async", binding_qualname="decode_optional_async", binding_module=__name__, type_params=["T"])
-decode_optional_async.__doc__ = """Typed parse of an input with zero or one data record.
+decode_optional_sync = _define_function("baml.csv.decode_optional", "sync",  ["source"], ["options"], binding_name="decode_optional_sync", binding_qualname="decode_optional_sync", binding_module=__name__, type_params=["T"])
+decode_optional_sync.__doc__ = """Typed parse of an input with zero or one data record.
 
 The tolerant sibling of `decode_one<T>`: an empty input is `null` rather
 than an error. It still reads the whole input, since finding a second
@@ -668,7 +673,7 @@ Raises:
     Error"""
 
 
-decode_one       = _define_function("baml.csv.decode_one", "sync",  ["source"], ["options"], binding_name="decode_one", binding_qualname="decode_one", binding_module=__name__, type_params=["T"])
+decode_one      = _define_function("baml.csv.decode_one", "async", ["source"], ["options"], binding_name="decode_one", binding_qualname="decode_one", binding_module=__name__, type_params=["T"])
 decode_one.__doc__ = """Typed parse of an input with exactly one data record.
 
 Fits LLM output that was requested as exactly one row: `has_header: false`
@@ -683,8 +688,8 @@ was asked to emit a header plus one data row.
 
 Raises:
     Error"""
-decode_one_async = _define_function("baml.csv.decode_one", "async", ["source"], ["options"], binding_name="decode_one_async", binding_qualname="decode_one_async", binding_module=__name__, type_params=["T"])
-decode_one_async.__doc__ = """Typed parse of an input with exactly one data record.
+decode_one_sync = _define_function("baml.csv.decode_one", "sync",  ["source"], ["options"], binding_name="decode_one_sync", binding_qualname="decode_one_sync", binding_module=__name__, type_params=["T"])
+decode_one_sync.__doc__ = """Typed parse of an input with exactly one data record.
 
 Fits LLM output that was requested as exactly one row: `has_header: false`
 for a bare row (positional decode), or the default options when the model
@@ -700,7 +705,7 @@ Raises:
     Error"""
 
 
-writer       = _define_function("baml.csv.writer", "sync",  ["file"], ["options"], binding_name="writer", binding_qualname="writer", binding_module=__name__)
+writer      = _define_function("baml.csv.writer", "async", ["file"], ["options"], binding_name="writer", binding_qualname="writer", binding_module=__name__)
 writer.__doc__ = """A streaming writer to an open file handle.
 
 Emits from the file's current cursor and never truncates; use `create` for
@@ -714,8 +719,8 @@ leaves the file open. Appending to an existing CSV usually also wants
 
 Raises:
     Error"""
-writer_async = _define_function("baml.csv.writer", "async", ["file"], ["options"], binding_name="writer_async", binding_qualname="writer_async", binding_module=__name__)
-writer_async.__doc__ = """A streaming writer to an open file handle.
+writer_sync = _define_function("baml.csv.writer", "sync",  ["file"], ["options"], binding_name="writer_sync", binding_qualname="writer_sync", binding_module=__name__)
+writer_sync.__doc__ = """A streaming writer to an open file handle.
 
 Emits from the file's current cursor and never truncates; use `create` for
 a fresh output file. The handle is not adopted, so `close()` on the writer
@@ -730,7 +735,7 @@ Raises:
     Error"""
 
 
-create       = _define_function("baml.csv.create", "sync",  ["path"], ["options"], binding_name="create", binding_qualname="create", binding_module=__name__)
+create      = _define_function("baml.csv.create", "async", ["path"], ["options"], binding_name="create", binding_qualname="create", binding_module=__name__)
 create.__doc__ = """Creates or truncates the file at `path` and stream-writes to it.
 
 Parent directories are created as needed, as `baml.fs.write` does. The
@@ -743,8 +748,8 @@ writer owns the resulting handle, so `close()` closes the file.
 
 Raises:
     Error, Io"""
-create_async = _define_function("baml.csv.create", "async", ["path"], ["options"], binding_name="create_async", binding_qualname="create_async", binding_module=__name__)
-create_async.__doc__ = """Creates or truncates the file at `path` and stream-writes to it.
+create_sync = _define_function("baml.csv.create", "sync",  ["path"], ["options"], binding_name="create_sync", binding_qualname="create_sync", binding_module=__name__)
+create_sync.__doc__ = """Creates or truncates the file at `path` and stream-writes to it.
 
 Parent directories are created as needed, as `baml.fs.write` does. The
 writer owns the resulting handle, so `close()` closes the file.
@@ -758,7 +763,7 @@ Raises:
     Error, Io"""
 
 
-buffer       = _define_function("baml.csv.buffer", "sync",  [], ["options"], binding_name="buffer", binding_qualname="buffer", binding_module=__name__)
+buffer      = _define_function("baml.csv.buffer", "async", [], ["options"], binding_name="buffer", binding_qualname="buffer", binding_module=__name__)
 buffer.__doc__ = """An in-memory writer; retrieve the accumulated CSV with `text()`.
 
 The only writer whose output stays reachable — file-backed writers hand
@@ -771,8 +776,8 @@ incrementally when `stringify<T>` cannot see all the rows at once.
 
 Raises:
     Error"""
-buffer_async = _define_function("baml.csv.buffer", "async", [], ["options"], binding_name="buffer_async", binding_qualname="buffer_async", binding_module=__name__)
-buffer_async.__doc__ = """An in-memory writer; retrieve the accumulated CSV with `text()`.
+buffer_sync = _define_function("baml.csv.buffer", "sync",  [], ["options"], binding_name="buffer_sync", binding_qualname="buffer_sync", binding_module=__name__)
+buffer_sync.__doc__ = """An in-memory writer; retrieve the accumulated CSV with `text()`.
 
 The only writer whose output stays reachable — file-backed writers hand
 their bytes to `baml.fs` and keep nothing. Use it to build CSV
@@ -786,7 +791,7 @@ Raises:
     Error"""
 
 
-write       = _define_function("baml.csv.write", "sync",  ["path", "rows"], ["options"], binding_name="write", binding_qualname="write", binding_module=__name__, type_params=["T"])
+write      = _define_function("baml.csv.write", "async", ["path", "rows"], ["options"], binding_name="write", binding_qualname="write", binding_module=__name__, type_params=["T"])
 write.__doc__ = """One-shot typed file write, creating or truncating like `baml.fs.write`.
 
 The rows go out as one atomic batch, so a value that will not encode leaves
@@ -803,8 +808,8 @@ Total bytes encoded, header and BOM included.
 
 Raises:
     Error, Io"""
-write_async = _define_function("baml.csv.write", "async", ["path", "rows"], ["options"], binding_name="write_async", binding_qualname="write_async", binding_module=__name__, type_params=["T"])
-write_async.__doc__ = """One-shot typed file write, creating or truncating like `baml.fs.write`.
+write_sync = _define_function("baml.csv.write", "sync",  ["path", "rows"], ["options"], binding_name="write_sync", binding_qualname="write_sync", binding_module=__name__, type_params=["T"])
+write_sync.__doc__ = """One-shot typed file write, creating or truncating like `baml.fs.write`.
 
 The rows go out as one atomic batch, so a value that will not encode leaves
 the (already truncated) file empty rather than half written.
@@ -822,7 +827,7 @@ Raises:
     Error, Io"""
 
 
-stringify       = _define_function("baml.csv.stringify", "sync",  ["rows"], ["options"], binding_name="stringify", binding_qualname="stringify", binding_module=__name__, type_params=["T"])
+stringify      = _define_function("baml.csv.stringify", "async", ["rows"], ["options"], binding_name="stringify", binding_qualname="stringify", binding_module=__name__, type_params=["T"])
 stringify.__doc__ = """Serializes rows of `T` to CSV text.
 
 A header comes first, unless `WriterOptions.write_header` is `false`. The
@@ -836,8 +841,8 @@ name the columns after.
 
 Raises:
     Error"""
-stringify_async = _define_function("baml.csv.stringify", "async", ["rows"], ["options"], binding_name="stringify_async", binding_qualname="stringify_async", binding_module=__name__, type_params=["T"])
-stringify_async.__doc__ = """Serializes rows of `T` to CSV text.
+stringify_sync = _define_function("baml.csv.stringify", "sync",  ["rows"], ["options"], binding_name="stringify_sync", binding_qualname="stringify_sync", binding_module=__name__, type_params=["T"])
+stringify_sync.__doc__ = """Serializes rows of `T` to CSV text.
 
 A header comes first, unless `WriterOptions.write_header` is `false`. The
 names come off the first row's class, or off `WriterOptions.headers`, so an
@@ -852,7 +857,7 @@ Raises:
     Error"""
 
 
-stringify_records       = _define_function("baml.csv.stringify_records", "sync",  ["records"], ["options"], binding_name="stringify_records", binding_qualname="stringify_records", binding_module=__name__)
+stringify_records      = _define_function("baml.csv.stringify_records", "async", ["records"], ["options"], binding_name="stringify_records", binding_qualname="stringify_records", binding_module=__name__)
 stringify_records.__doc__ = """Serializes raw records to CSV text.
 
 No header is ever emitted: raw records carry no field names to derive one
@@ -866,8 +871,8 @@ earlier rows encoded but discards the text along with the error.
 
 Raises:
     Error"""
-stringify_records_async = _define_function("baml.csv.stringify_records", "async", ["records"], ["options"], binding_name="stringify_records_async", binding_qualname="stringify_records_async", binding_module=__name__)
-stringify_records_async.__doc__ = """Serializes raw records to CSV text.
+stringify_records_sync = _define_function("baml.csv.stringify_records", "sync",  ["records"], ["options"], binding_name="stringify_records_sync", binding_qualname="stringify_records_sync", binding_module=__name__)
+stringify_records_sync.__doc__ = """Serializes raw records to CSV text.
 
 No header is ever emitted: raw records carry no field names to derive one
 from. Write the header row yourself as the first entry of `records` if you
@@ -882,154 +887,154 @@ Raises:
     Error"""
 
 
-to_markdown       = _define_function("baml.csv.to_markdown", "sync",  ["rows"], ["max_rows"], binding_name="to_markdown", binding_qualname="to_markdown", binding_module=__name__, type_params=["T"])
-to_markdown_async = _define_function("baml.csv.to_markdown", "async", ["rows"], ["max_rows"], binding_name="to_markdown_async", binding_qualname="to_markdown_async", binding_module=__name__, type_params=["T"])
+to_markdown      = _define_function("baml.csv.to_markdown", "async", ["rows"], ["max_rows"], binding_name="to_markdown", binding_qualname="to_markdown", binding_module=__name__, type_params=["T"])
+to_markdown_sync = _define_function("baml.csv.to_markdown", "sync",  ["rows"], ["max_rows"], binding_name="to_markdown_sync", binding_qualname="to_markdown_sync", binding_module=__name__, type_params=["T"])
 
 
-to_markdown_records       = _define_function("baml.csv.to_markdown_records", "sync",  ["records"], ["headers", "max_rows"], binding_name="to_markdown_records", binding_qualname="to_markdown_records", binding_module=__name__)
-to_markdown_records_async = _define_function("baml.csv.to_markdown_records", "async", ["records"], ["headers", "max_rows"], binding_name="to_markdown_records_async", binding_qualname="to_markdown_records_async", binding_module=__name__)
+to_markdown_records      = _define_function("baml.csv.to_markdown_records", "async", ["records"], ["headers", "max_rows"], binding_name="to_markdown_records", binding_qualname="to_markdown_records", binding_module=__name__)
+to_markdown_records_sync = _define_function("baml.csv.to_markdown_records", "sync",  ["records"], ["headers", "max_rows"], binding_name="to_markdown_records_sync", binding_qualname="to_markdown_records_sync", binding_module=__name__)
 
 
-_reader       = _define_function("baml.csv._reader", "sync",  ["source", "options", "owns_file"], binding_name="_reader", binding_qualname="_reader", binding_module=__name__)
+_reader      = _define_function("baml.csv._reader", "async", ["source", "options", "owns_file"], binding_name="_reader", binding_qualname="_reader", binding_module=__name__)
 _reader.__doc__ = """(internal) Construct a reader handle. Do not call directly; use `reader`.
 
 Raises:
     Error"""
-_reader_async = _define_function("baml.csv._reader", "async", ["source", "options", "owns_file"], binding_name="_reader_async", binding_qualname="_reader_async", binding_module=__name__)
-_reader_async.__doc__ = """(internal) Construct a reader handle. Do not call directly; use `reader`.
+_reader_sync = _define_function("baml.csv._reader", "sync",  ["source", "options", "owns_file"], binding_name="_reader_sync", binding_qualname="_reader_sync", binding_module=__name__)
+_reader_sync.__doc__ = """(internal) Construct a reader handle. Do not call directly; use `reader`.
 
 Raises:
     Error"""
 
 
-_writer       = _define_function("baml.csv._writer", "sync",  ["file", "options", "owns_file"], binding_name="_writer", binding_qualname="_writer", binding_module=__name__)
+_writer      = _define_function("baml.csv._writer", "async", ["file", "options", "owns_file"], binding_name="_writer", binding_qualname="_writer", binding_module=__name__)
 _writer.__doc__ = """(internal) Construct a file-backed writer handle. Use `writer`.
 
 Raises:
     Error"""
-_writer_async = _define_function("baml.csv._writer", "async", ["file", "options", "owns_file"], binding_name="_writer_async", binding_qualname="_writer_async", binding_module=__name__)
-_writer_async.__doc__ = """(internal) Construct a file-backed writer handle. Use `writer`.
+_writer_sync = _define_function("baml.csv._writer", "sync",  ["file", "options", "owns_file"], binding_name="_writer_sync", binding_qualname="_writer_sync", binding_module=__name__)
+_writer_sync.__doc__ = """(internal) Construct a file-backed writer handle. Use `writer`.
 
 Raises:
     Error"""
 
 
-_buffer       = _define_function("baml.csv._buffer", "sync",  ["options"], binding_name="_buffer", binding_qualname="_buffer", binding_module=__name__)
+_buffer      = _define_function("baml.csv._buffer", "async", ["options"], binding_name="_buffer", binding_qualname="_buffer", binding_module=__name__)
 _buffer.__doc__ = """(internal) Construct a buffer writer handle. Use `buffer`.
 
 Raises:
     Error"""
-_buffer_async = _define_function("baml.csv._buffer", "async", ["options"], binding_name="_buffer_async", binding_qualname="_buffer_async", binding_module=__name__)
-_buffer_async.__doc__ = """(internal) Construct a buffer writer handle. Use `buffer`.
+_buffer_sync = _define_function("baml.csv._buffer", "sync",  ["options"], binding_name="_buffer_sync", binding_qualname="_buffer_sync", binding_module=__name__)
+_buffer_sync.__doc__ = """(internal) Construct a buffer writer handle. Use `buffer`.
 
 Raises:
     Error"""
 
 
-_validate_columns       = _define_function("baml.csv._validate_columns", "sync",  ["r"], binding_name="_validate_columns", binding_qualname="_validate_columns", binding_module=__name__, type_params=["T"])
+_validate_columns      = _define_function("baml.csv._validate_columns", "async", ["r"], binding_name="_validate_columns", binding_qualname="_validate_columns", binding_module=__name__, type_params=["T"])
 _validate_columns.__doc__ = """(internal) Check that every non-optional field of `T` is satisfiable by
 the reader's columns. Use `Reader.rows<T>`.
 
 Raises:
     Error"""
-_validate_columns_async = _define_function("baml.csv._validate_columns", "async", ["r"], binding_name="_validate_columns_async", binding_qualname="_validate_columns_async", binding_module=__name__, type_params=["T"])
-_validate_columns_async.__doc__ = """(internal) Check that every non-optional field of `T` is satisfiable by
+_validate_columns_sync = _define_function("baml.csv._validate_columns", "sync",  ["r"], binding_name="_validate_columns_sync", binding_qualname="_validate_columns_sync", binding_module=__name__, type_params=["T"])
+_validate_columns_sync.__doc__ = """(internal) Check that every non-optional field of `T` is satisfiable by
 the reader's columns. Use `Reader.rows<T>`.
 
 Raises:
     Error"""
 
 
-_try_decode       = _define_function("baml.csv._try_decode", "sync",  ["rec", "r"], binding_name="_try_decode", binding_qualname="_try_decode", binding_module=__name__, type_params=["T"])
+_try_decode      = _define_function("baml.csv._try_decode", "async", ["rec", "r"], binding_name="_try_decode", binding_qualname="_try_decode", binding_module=__name__, type_params=["T"])
 _try_decode.__doc__ = """(internal) Decode one record into `T`, honoring the reader's `on_error`
 policy: returns `_Skip` instead of throwing under `"skip"`.
 
 Raises:
     Error"""
-_try_decode_async = _define_function("baml.csv._try_decode", "async", ["rec", "r"], binding_name="_try_decode_async", binding_qualname="_try_decode_async", binding_module=__name__, type_params=["T"])
-_try_decode_async.__doc__ = """(internal) Decode one record into `T`, honoring the reader's `on_error`
+_try_decode_sync = _define_function("baml.csv._try_decode", "sync",  ["rec", "r"], binding_name="_try_decode_sync", binding_qualname="_try_decode_sync", binding_module=__name__, type_params=["T"])
+_try_decode_sync.__doc__ = """(internal) Decode one record into `T`, honoring the reader's `on_error`
 policy: returns `_Skip` instead of throwing under `"skip"`.
 
 Raises:
     Error"""
 
 
-_decode_record       = _define_function("baml.csv._decode_record", "sync",  ["rec"], binding_name="_decode_record", binding_qualname="_decode_record", binding_module=__name__, type_params=["T"])
+_decode_record      = _define_function("baml.csv._decode_record", "async", ["rec"], binding_name="_decode_record", binding_qualname="_decode_record", binding_module=__name__, type_params=["T"])
 _decode_record.__doc__ = """(internal) Decode one record into `T`, always throwing on failure. Use
 `Record.decode<T>`.
 
 Raises:
     Error"""
-_decode_record_async = _define_function("baml.csv._decode_record", "async", ["rec"], binding_name="_decode_record_async", binding_qualname="_decode_record_async", binding_module=__name__, type_params=["T"])
-_decode_record_async.__doc__ = """(internal) Decode one record into `T`, always throwing on failure. Use
+_decode_record_sync = _define_function("baml.csv._decode_record", "sync",  ["rec"], binding_name="_decode_record_sync", binding_qualname="_decode_record_sync", binding_module=__name__, type_params=["T"])
+_decode_record_sync.__doc__ = """(internal) Decode one record into `T`, always throwing on failure. Use
 `Record.decode<T>`.
 
 Raises:
     Error"""
 
 
-_cell_by_name       = _define_function("baml.csv._cell_by_name", "sync",  ["rec", "column"], binding_name="_cell_by_name", binding_qualname="_cell_by_name", binding_module=__name__, type_params=["T"])
+_cell_by_name      = _define_function("baml.csv._cell_by_name", "async", ["rec", "column"], binding_name="_cell_by_name", binding_qualname="_cell_by_name", binding_module=__name__, type_params=["T"])
 _cell_by_name.__doc__ = """(internal) Convert one cell by header name. Use `Record.get<T>`.
 
 Raises:
     Error"""
-_cell_by_name_async = _define_function("baml.csv._cell_by_name", "async", ["rec", "column"], binding_name="_cell_by_name_async", binding_qualname="_cell_by_name_async", binding_module=__name__, type_params=["T"])
-_cell_by_name_async.__doc__ = """(internal) Convert one cell by header name. Use `Record.get<T>`.
+_cell_by_name_sync = _define_function("baml.csv._cell_by_name", "sync",  ["rec", "column"], binding_name="_cell_by_name_sync", binding_qualname="_cell_by_name_sync", binding_module=__name__, type_params=["T"])
+_cell_by_name_sync.__doc__ = """(internal) Convert one cell by header name. Use `Record.get<T>`.
 
 Raises:
     Error"""
 
 
-_cell_by_index       = _define_function("baml.csv._cell_by_index", "sync",  ["rec", "index"], binding_name="_cell_by_index", binding_qualname="_cell_by_index", binding_module=__name__, type_params=["T"])
+_cell_by_index      = _define_function("baml.csv._cell_by_index", "async", ["rec", "index"], binding_name="_cell_by_index", binding_qualname="_cell_by_index", binding_module=__name__, type_params=["T"])
 _cell_by_index.__doc__ = """(internal) Convert one cell by index. Use `Record.get_at<T>`.
 
 Raises:
     Error"""
-_cell_by_index_async = _define_function("baml.csv._cell_by_index", "async", ["rec", "index"], binding_name="_cell_by_index_async", binding_qualname="_cell_by_index_async", binding_module=__name__, type_params=["T"])
-_cell_by_index_async.__doc__ = """(internal) Convert one cell by index. Use `Record.get_at<T>`.
+_cell_by_index_sync = _define_function("baml.csv._cell_by_index", "sync",  ["rec", "index"], binding_name="_cell_by_index_sync", binding_qualname="_cell_by_index_sync", binding_module=__name__, type_params=["T"])
+_cell_by_index_sync.__doc__ = """(internal) Convert one cell by index. Use `Record.get_at<T>`.
 
 Raises:
     Error"""
 
 
-_encode_row       = _define_function("baml.csv._encode_row", "sync",  ["w", "row"], binding_name="_encode_row", binding_qualname="_encode_row", binding_module=__name__, type_params=["T"])
+_encode_row      = _define_function("baml.csv._encode_row", "async", ["w", "row"], binding_name="_encode_row", binding_qualname="_encode_row", binding_module=__name__, type_params=["T"])
 _encode_row.__doc__ = """(internal) Encode one typed row (plus auto-header). Use
 `Writer.write_row<T>`.
 
 Raises:
     Error"""
-_encode_row_async = _define_function("baml.csv._encode_row", "async", ["w", "row"], binding_name="_encode_row_async", binding_qualname="_encode_row_async", binding_module=__name__, type_params=["T"])
-_encode_row_async.__doc__ = """(internal) Encode one typed row (plus auto-header). Use
+_encode_row_sync = _define_function("baml.csv._encode_row", "sync",  ["w", "row"], binding_name="_encode_row_sync", binding_qualname="_encode_row_sync", binding_module=__name__, type_params=["T"])
+_encode_row_sync.__doc__ = """(internal) Encode one typed row (plus auto-header). Use
 `Writer.write_row<T>`.
 
 Raises:
     Error"""
 
 
-_encode_rows       = _define_function("baml.csv._encode_rows", "sync",  ["w", "rows"], binding_name="_encode_rows", binding_qualname="_encode_rows", binding_module=__name__, type_params=["T"])
+_encode_rows      = _define_function("baml.csv._encode_rows", "async", ["w", "rows"], binding_name="_encode_rows", binding_qualname="_encode_rows", binding_module=__name__, type_params=["T"])
 _encode_rows.__doc__ = """(internal) Encode many typed rows (plus auto-header). Use
 `Writer.write_rows<T>`.
 
 Raises:
     Error"""
-_encode_rows_async = _define_function("baml.csv._encode_rows", "async", ["w", "rows"], binding_name="_encode_rows_async", binding_qualname="_encode_rows_async", binding_module=__name__, type_params=["T"])
-_encode_rows_async.__doc__ = """(internal) Encode many typed rows (plus auto-header). Use
+_encode_rows_sync = _define_function("baml.csv._encode_rows", "sync",  ["w", "rows"], binding_name="_encode_rows_sync", binding_qualname="_encode_rows_sync", binding_module=__name__, type_params=["T"])
+_encode_rows_sync.__doc__ = """(internal) Encode many typed rows (plus auto-header). Use
 `Writer.write_rows<T>`.
 
 Raises:
     Error"""
 
 
-_to_markdown       = _define_function("baml.csv._to_markdown", "sync",  ["rows", "max_rows"], binding_name="_to_markdown", binding_qualname="_to_markdown", binding_module=__name__, type_params=["T"])
-_to_markdown_async = _define_function("baml.csv._to_markdown", "async", ["rows", "max_rows"], binding_name="_to_markdown_async", binding_qualname="_to_markdown_async", binding_module=__name__, type_params=["T"])
+_to_markdown      = _define_function("baml.csv._to_markdown", "async", ["rows", "max_rows"], binding_name="_to_markdown", binding_qualname="_to_markdown", binding_module=__name__, type_params=["T"])
+_to_markdown_sync = _define_function("baml.csv._to_markdown", "sync",  ["rows", "max_rows"], binding_name="_to_markdown_sync", binding_qualname="_to_markdown_sync", binding_module=__name__, type_params=["T"])
 
 
-_to_markdown_records       = _define_function("baml.csv._to_markdown_records", "sync",  ["records", "headers", "max_rows"], binding_name="_to_markdown_records", binding_qualname="_to_markdown_records", binding_module=__name__)
-_to_markdown_records_async = _define_function("baml.csv._to_markdown_records", "async", ["records", "headers", "max_rows"], binding_name="_to_markdown_records_async", binding_qualname="_to_markdown_records_async", binding_module=__name__)
+_to_markdown_records      = _define_function("baml.csv._to_markdown_records", "async", ["records", "headers", "max_rows"], binding_name="_to_markdown_records", binding_qualname="_to_markdown_records", binding_module=__name__)
+_to_markdown_records_sync = _define_function("baml.csv._to_markdown_records", "sync",  ["records", "headers", "max_rows"], binding_name="_to_markdown_records_sync", binding_qualname="_to_markdown_records_sync", binding_module=__name__)
 
 
-_error       = _define_function("baml.csv._error", "sync",  ["kind", "message"], binding_name="_error", binding_qualname="_error", binding_module=__name__)
-_error_async = _define_function("baml.csv._error", "async", ["kind", "message"], binding_name="_error_async", binding_qualname="_error_async", binding_module=__name__)
+_error      = _define_function("baml.csv._error", "async", ["kind", "message"], binding_name="_error", binding_qualname="_error", binding_module=__name__)
+_error_sync = _define_function("baml.csv._error", "sync",  ["kind", "message"], binding_name="_error_sync", binding_qualname="_error_sync", binding_module=__name__)
 
 
 __all__ = [
@@ -1044,33 +1049,33 @@ __all__ = [
     "Rows",
     "Writer",
     "reader",
-    "reader_async",
+    "reader_sync",
     "open",
-    "open_async",
+    "open_sync",
     "read",
-    "read_async",
+    "read_sync",
     "parse",
-    "parse_async",
+    "parse_sync",
     "decode",
-    "decode_async",
+    "decode_sync",
     "decode_optional",
-    "decode_optional_async",
+    "decode_optional_sync",
     "decode_one",
-    "decode_one_async",
+    "decode_one_sync",
     "writer",
-    "writer_async",
+    "writer_sync",
     "create",
-    "create_async",
+    "create_sync",
     "buffer",
-    "buffer_async",
+    "buffer_sync",
     "write",
-    "write_async",
+    "write_sync",
     "stringify",
-    "stringify_async",
+    "stringify_sync",
     "stringify_records",
-    "stringify_records_async",
+    "stringify_records_sync",
     "to_markdown",
-    "to_markdown_async",
+    "to_markdown_sync",
     "to_markdown_records",
-    "to_markdown_records_async",
+    "to_markdown_records_sync",
 ]

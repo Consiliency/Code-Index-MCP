@@ -36,11 +36,6 @@ class CompilationError(pydantic.BaseModel):
     diagnostics: typing.List[reflect.Diagnostic]
 
 
-class EvaluationError(pydantic.BaseModel):
-    message: str
-    cause: typing.Any
-
-
 class NotFound(pydantic.BaseModel):
     message: str
 
@@ -53,15 +48,9 @@ class InvalidArgument(pydantic.BaseModel):
     message: str
 
 
-class SessionBusy(pydantic.BaseModel):
-    message: str
-
-
 __all__ = [
     "CompilationError",
-    "EvaluationError",
     "NotFound",
     "TypeMismatch",
     "InvalidArgument",
-    "SessionBusy",
 ]

@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SDK = ROOT / "baml_sdk"
-VERSION = "0.23.0"
+VERSION = "0.28.0"
 
 # baml-bridge 0.21+ records every call under BAML_HOME (~/.baml/btel) and
 # uploads the recordings to Boundary when BOUNDARY_API_KEY or a saved
@@ -42,7 +42,7 @@ def main() -> int:
     version = subprocess.run(
         [toolchain, "--version"], capture_output=True, text=True, check=True, env=env
     ).stdout.strip()
-    if not version.endswith(VERSION):
+    if version.rpartition(" ")[2] != VERSION:
         raise SystemExit(f"BAML toolchain {VERSION} required; found {version}")
 
     # The generator only prunes files listed in its gitignored output manifest,
@@ -51,7 +51,7 @@ def main() -> int:
     # Generation is offline and pinned to this repo; agent-run gates (make
     # agent-gate) must not depend on the toolchain's editor/agent skill install.
     subprocess.run(
-        [toolchain, "generate", "--agent-skill-check", "off", "--project", str(ROOT)],
+        [toolchain, "generate", "--agent-skill-check", "off", "--project-dir", str(ROOT)],
         check=True,
         env=env,
     )

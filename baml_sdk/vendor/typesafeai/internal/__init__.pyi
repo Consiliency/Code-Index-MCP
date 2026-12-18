@@ -51,50 +51,50 @@ class Plan(pydantic.BaseModel):
     leaves: typing.List[Leaf]
 
 
-def reject(detail: str, *, _baml: _BamlOptions | None = None) -> ai.errors.InvalidRequest: ...
-async def reject_async(detail: str, *, _baml: _BamlOptions | None = None) -> ai.errors.InvalidRequest: ...
+async def reject(detail: str, *, _baml: _BamlOptions | None = None) -> ai.errors.InvalidRequest: ...
+def reject_sync(detail: str, *, _baml: _BamlOptions | None = None) -> ai.errors.InvalidRequest: ...
 
 
-def options(ty: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.List[ChoiceOption]:
+async def options(ty: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.List[ChoiceOption]:
     """Raises:
-        InvalidArgument, DecodeError, ParseError, SerializationError, InvalidRequest"""
-async def options_async(ty: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.List[ChoiceOption]:
+        InvalidArgument, InvalidRequest"""
+def options_sync(ty: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.List[ChoiceOption]:
     """Raises:
-        InvalidArgument, DecodeError, ParseError, SerializationError, InvalidRequest"""
+        InvalidArgument, InvalidRequest"""
 
 
-def accepts_null(ty: typing.Any, *, _baml: _BamlOptions | None = None) -> bool: ...
-async def accepts_null_async(ty: typing.Any, *, _baml: _BamlOptions | None = None) -> bool: ...
+async def accepts_null(ty: typing.Any, *, _baml: _BamlOptions | None = None) -> bool: ...
+def accepts_null_sync(ty: typing.Any, *, _baml: _BamlOptions | None = None) -> bool: ...
 
 
-def collect(ty: typing.Any, ids: typing.List[str], labels: typing.List[str], description: typing.Optional[str], aliased: bool, prefix: typing.List[ai.content.Block], ancestors: typing.List[typing.Any], *, _baml: _BamlOptions | None = None) -> typing.List[Leaf]:
+async def collect(ty: typing.Any, ids: typing.List[str], labels: typing.List[str], description: typing.Optional[str], aliased: bool, prefix: typing.List[ai.content.Block], ancestors: typing.List[typing.Any], *, _baml: _BamlOptions | None = None) -> typing.List[Leaf]:
     """Raises:
-        InvalidArgument, DecodeError, ParseError, SerializationError, InvalidRequest"""
-async def collect_async(ty: typing.Any, ids: typing.List[str], labels: typing.List[str], description: typing.Optional[str], aliased: bool, prefix: typing.List[ai.content.Block], ancestors: typing.List[typing.Any], *, _baml: _BamlOptions | None = None) -> typing.List[Leaf]:
+        InvalidArgument, InvalidRequest"""
+def collect_sync(ty: typing.Any, ids: typing.List[str], labels: typing.List[str], description: typing.Optional[str], aliased: bool, prefix: typing.List[ai.content.Block], ancestors: typing.List[typing.Any], *, _baml: _BamlOptions | None = None) -> typing.List[Leaf]:
     """Raises:
-        InvalidArgument, DecodeError, ParseError, SerializationError, InvalidRequest"""
+        InvalidArgument, InvalidRequest"""
 
 
-def text_blocks(blocks: typing.List[ai.content.Block], *, _baml: _BamlOptions | None = None) -> str:
-    """Raises:
-        InvalidRequest"""
-async def text_blocks_async(blocks: typing.List[ai.content.Block], *, _baml: _BamlOptions | None = None) -> str:
+async def text_blocks(blocks: typing.List[ai.content.Block], *, _baml: _BamlOptions | None = None) -> str:
     """Raises:
         InvalidRequest"""
-
-
-def plan(input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> Plan:
+def text_blocks_sync(blocks: typing.List[ai.content.Block], *, _baml: _BamlOptions | None = None) -> str:
     """Raises:
-        InvalidArgument, DecodeError, ParseError, SerializationError, InvalidRequest, PromptRenderError"""
-async def plan_async(input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> Plan:
+        InvalidRequest"""
+
+
+async def plan(input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> Plan:
     """Raises:
-        InvalidArgument, DecodeError, ParseError, SerializationError, InvalidRequest, PromptRenderError"""
+        InvalidArgument, InvalidRequest, PromptRenderError"""
+def plan_sync(input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> Plan:
+    """Raises:
+        InvalidArgument, InvalidRequest, PromptRenderError"""
 
 
-def request(c: vendor.typesafeai.Client, input: ai.ModelTurnInput, p: Plan, preview: bool, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
+async def request(c: vendor.typesafeai.Client, input: ai.ModelTurnInput, p: Plan, preview: bool, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """Raises:
         Io, ParseError, SerializationError, InvalidRequest"""
-async def request_async(c: vendor.typesafeai.Client, input: ai.ModelTurnInput, p: Plan, preview: bool, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
+def request_sync(c: vendor.typesafeai.Client, input: ai.ModelTurnInput, p: Plan, preview: bool, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """Raises:
         Io, ParseError, SerializationError, InvalidRequest"""
 
@@ -115,32 +115,32 @@ class Response(pydantic.BaseModel):
     usage: typing.Optional[Usage] = None
 
 
-def failed(detail: str, *, _baml: _BamlOptions | None = None) -> ai.errors.ParseFailed: ...
-async def failed_async(detail: str, *, _baml: _BamlOptions | None = None) -> ai.errors.ParseFailed: ...
+async def failed(detail: str, *, _baml: _BamlOptions | None = None) -> ai.errors.ParseFailed: ...
+def failed_sync(detail: str, *, _baml: _BamlOptions | None = None) -> ai.errors.ParseFailed: ...
 
 
-def decode(leaf: Leaf, answer: Answer, *, _baml: _BamlOptions | None = None) -> typing.Any:
+async def decode(leaf: Leaf, answer: Answer, *, _baml: _BamlOptions | None = None) -> typing.Any:
     """Raises:
         ParseFailed"""
-async def decode_async(leaf: Leaf, answer: Answer, *, _baml: _BamlOptions | None = None) -> typing.Any:
+def decode_sync(leaf: Leaf, answer: Answer, *, _baml: _BamlOptions | None = None) -> typing.Any:
     """Raises:
         ParseFailed"""
 
 
-def assemble(ty: typing.Any, path: typing.List[str], values: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> typing.Any:
+async def assemble(ty: typing.Any, path: typing.List[str], values: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> typing.Any:
     """Raises:
-        DecodeError, ParseError, SerializationError"""
-async def assemble_async(ty: typing.Any, path: typing.List[str], values: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> typing.Any:
+        InvalidArgument"""
+def assemble_sync(ty: typing.Any, path: typing.List[str], values: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> typing.Any:
     """Raises:
-        DecodeError, ParseError, SerializationError"""
+        InvalidArgument"""
 
 
-def invoke(c: vendor.typesafeai.Client, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+async def invoke(c: vendor.typesafeai.Client, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """Raises:
-        InvalidArgument, Io, ParseError, Timeout, DecodeError, SerializationError"""
-async def invoke_async(c: vendor.typesafeai.Client, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+        InvalidArgument, Io, ParseError, Timeout, SerializationError"""
+def invoke_sync(c: vendor.typesafeai.Client, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """Raises:
-        InvalidArgument, Io, ParseError, Timeout, DecodeError, SerializationError"""
+        InvalidArgument, Io, ParseError, Timeout, SerializationError"""
 
 
 __all__ = [
@@ -148,28 +148,28 @@ __all__ = [
     "Leaf",
     "Plan",
     "reject",
-    "reject_async",
+    "reject_sync",
     "options",
-    "options_async",
+    "options_sync",
     "accepts_null",
-    "accepts_null_async",
+    "accepts_null_sync",
     "collect",
-    "collect_async",
+    "collect_sync",
     "text_blocks",
-    "text_blocks_async",
+    "text_blocks_sync",
     "plan",
-    "plan_async",
+    "plan_sync",
     "request",
-    "request_async",
+    "request_sync",
     "Answer",
     "Usage",
     "Response",
     "failed",
-    "failed_async",
+    "failed_sync",
     "decode",
-    "decode_async",
+    "decode_sync",
     "assemble",
-    "assemble_async",
+    "assemble_sync",
     "invoke",
-    "invoke_async",
+    "invoke_sync",
 ]

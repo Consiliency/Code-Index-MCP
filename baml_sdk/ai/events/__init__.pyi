@@ -39,8 +39,8 @@ E = typing.TypeVar("E")
 
 class _BamlReturned1(typing.Protocol):
     def _to_pyhandle(self) -> _BamlPyHandle: ...
-    def __call__(self, arg0: Event, *, _baml: _BamlOptions | None = None) -> None: ...
-    async def call_async(self, arg0: Event, *, _baml: _BamlOptions | None = None) -> None: ...
+    async def __call__(self, arg0: Event, *, _baml: _BamlOptions | None = None) -> None: ...
+    def call_sync(self, arg0: Event, *, _baml: _BamlOptions | None = None) -> None: ...
 
 
 class RunStarted(pydantic.BaseModel):
@@ -52,21 +52,21 @@ class UserMessage(pydantic.BaseModel):
     content: typing.List[ai.content.Block]
     metadata: typing.Dict[str, baml.json.json]
     @staticmethod
-    def new(text: str, *, _baml: _BamlOptions | None = None) -> UserMessage: ...
+    async def new(text: str, *, _baml: _BamlOptions | None = None) -> UserMessage: ...
     @staticmethod
-    async def new_async(text: str, *, _baml: _BamlOptions | None = None) -> UserMessage: ...
+    def new_sync(text: str, *, _baml: _BamlOptions | None = None) -> UserMessage: ...
     @staticmethod
-    def of(items: typing.List[typing.Union[str, baml.media.Image, baml.media.Audio, baml.media.Video, baml.media.Pdf, ai.content.Text, ai.content.Media]], *, metadata: typing.Union[typing.Dict[str, baml.json.json], UNSET] = {}, _baml: _BamlOptions | None = None) -> UserMessage:
+    async def of(items: typing.List[typing.Union[str, baml.media.Image, baml.media.Audio, baml.media.Video, baml.media.Pdf, ai.content.Text, ai.content.Media]], *, metadata: typing.Union[typing.Dict[str, baml.json.json], UNSET] = {}, _baml: _BamlOptions | None = None) -> UserMessage:
         """A turn from ordinary values: text, the `image` / `audio` / `video` /
         `pdf` primitives, or blocks already built (see `ai.content.blocks`)."""
     @staticmethod
-    async def of_async(items: typing.List[typing.Union[str, baml.media.Image, baml.media.Audio, baml.media.Video, baml.media.Pdf, ai.content.Text, ai.content.Media]], *, metadata: typing.Union[typing.Dict[str, baml.json.json], UNSET] = {}, _baml: _BamlOptions | None = None) -> UserMessage:
+    def of_sync(items: typing.List[typing.Union[str, baml.media.Image, baml.media.Audio, baml.media.Video, baml.media.Pdf, ai.content.Text, ai.content.Media]], *, metadata: typing.Union[typing.Dict[str, baml.json.json], UNSET] = {}, _baml: _BamlOptions | None = None) -> UserMessage:
         """A turn from ordinary values: text, the `image` / `audio` / `video` /
         `pdf` primitives, or blocks already built (see `ai.content.blocks`)."""
-    def text(self, *, _baml: _BamlOptions | None = None) -> str:
+    async def text(self, *, _baml: _BamlOptions | None = None) -> str:
         """The `Text` blocks joined; a media block contributes a `[image]`-style
         placeholder."""
-    async def text_async(self, *, _baml: _BamlOptions | None = None) -> str:
+    def text_sync(self, *, _baml: _BamlOptions | None = None) -> str:
         """The `Text` blocks joined; a media block contributes a `[image]`-style
         placeholder."""
 
@@ -87,23 +87,23 @@ class ToolCompleted(pydantic.BaseModel):
     id: str
     content: typing.List[ai.content.Block]
     @staticmethod
-    def new(id: str, output: str, *, _baml: _BamlOptions | None = None) -> ToolCompleted:
+    async def new(id: str, output: str, *, _baml: _BamlOptions | None = None) -> ToolCompleted:
         """`output` is the tool's result serialized as JSON text."""
     @staticmethod
-    async def new_async(id: str, output: str, *, _baml: _BamlOptions | None = None) -> ToolCompleted:
+    def new_sync(id: str, output: str, *, _baml: _BamlOptions | None = None) -> ToolCompleted:
         """`output` is the tool's result serialized as JSON text."""
     @staticmethod
-    def of(id: str, items: typing.List[typing.Union[str, baml.media.Image, baml.media.Audio, baml.media.Video, baml.media.Pdf, ai.content.Text, ai.content.Media]], *, _baml: _BamlOptions | None = None) -> ToolCompleted:
+    async def of(id: str, items: typing.List[typing.Union[str, baml.media.Image, baml.media.Audio, baml.media.Video, baml.media.Pdf, ai.content.Text, ai.content.Media]], *, _baml: _BamlOptions | None = None) -> ToolCompleted:
         """A result from ordinary values: text, the `image` / `audio` / `video` /
         `pdf` primitives, or blocks already built (see `ai.content.blocks`)."""
     @staticmethod
-    async def of_async(id: str, items: typing.List[typing.Union[str, baml.media.Image, baml.media.Audio, baml.media.Video, baml.media.Pdf, ai.content.Text, ai.content.Media]], *, _baml: _BamlOptions | None = None) -> ToolCompleted:
+    def of_sync(id: str, items: typing.List[typing.Union[str, baml.media.Image, baml.media.Audio, baml.media.Video, baml.media.Pdf, ai.content.Text, ai.content.Media]], *, _baml: _BamlOptions | None = None) -> ToolCompleted:
         """A result from ordinary values: text, the `image` / `audio` / `video` /
         `pdf` primitives, or blocks already built (see `ai.content.blocks`)."""
-    def text(self, *, _baml: _BamlOptions | None = None) -> str:
+    async def text(self, *, _baml: _BamlOptions | None = None) -> str:
         """The `Text` blocks joined — the tool's text output; a media block
         contributes a `[image]`-style placeholder."""
-    async def text_async(self, *, _baml: _BamlOptions | None = None) -> str:
+    def text_sync(self, *, _baml: _BamlOptions | None = None) -> str:
         """The `Text` blocks joined — the tool's text output; a media block
         contributes a `[image]`-style placeholder."""
 
@@ -132,36 +132,36 @@ class ModelUsage(pydantic.BaseModel):
     usage: Usage
 
 
-def call_usage(calls: typing.List[ModelCall], *, _baml: _BamlOptions | None = None) -> typing.List[ModelUsage]:
+async def call_usage(calls: typing.List[ModelCall], *, _baml: _BamlOptions | None = None) -> typing.List[ModelUsage]:
     """The usage `calls` reported, summed per model, in the order models first
     appear. A turn's total is `call_usage(turn.all_calls())`."""
-async def call_usage_async(calls: typing.List[ModelCall], *, _baml: _BamlOptions | None = None) -> typing.List[ModelUsage]:
+def call_usage_sync(calls: typing.List[ModelCall], *, _baml: _BamlOptions | None = None) -> typing.List[ModelUsage]:
     """The usage `calls` reported, summed per model, in the order models first
     appear. A turn's total is `call_usage(turn.all_calls())`."""
 
 
-def usage_for(usage: typing.List[ModelUsage], model: ModelKey, *, _baml: _BamlOptions | None = None) -> typing.Optional[Usage]:
+async def usage_for(usage: typing.List[ModelUsage], model: ModelKey, *, _baml: _BamlOptions | None = None) -> typing.Optional[Usage]:
     """The usage `usage` lists for `model`, or null when it lists none."""
-async def usage_for_async(usage: typing.List[ModelUsage], model: ModelKey, *, _baml: _BamlOptions | None = None) -> typing.Optional[Usage]:
+def usage_for_sync(usage: typing.List[ModelUsage], model: ModelKey, *, _baml: _BamlOptions | None = None) -> typing.Optional[Usage]:
     """The usage `usage` lists for `model`, or null when it lists none."""
 
 
-def merge_usage(into: typing.List[ModelUsage], from_: typing.List[ModelUsage], *, _baml: _BamlOptions | None = None) -> None:
+async def merge_usage(into: typing.List[ModelUsage], from_: typing.List[ModelUsage], *, _baml: _BamlOptions | None = None) -> None:
     """Add every entry of `from` into `into`, summing the counts of a model both
     list. A nullable count stays null only when both sides are null. `into`
     keeps one entry per model, in the order models first appear."""
-async def merge_usage_async(into: typing.List[ModelUsage], from_: typing.List[ModelUsage], *, _baml: _BamlOptions | None = None) -> None:
+def merge_usage_sync(into: typing.List[ModelUsage], from_: typing.List[ModelUsage], *, _baml: _BamlOptions | None = None) -> None:
     """Add every entry of `from` into `into`, summing the counts of a model both
     list. A nullable count stays null only when both sides are null. `into`
     keeps one entry per model, in the order models first appear."""
 
 
-def _sum_usage(a: Usage, b: Usage, *, _baml: _BamlOptions | None = None) -> Usage: ...
-async def _sum_usage_async(a: Usage, b: Usage, *, _baml: _BamlOptions | None = None) -> Usage: ...
+async def _sum_usage(a: Usage, b: Usage, *, _baml: _BamlOptions | None = None) -> Usage: ...
+def _sum_usage_sync(a: Usage, b: Usage, *, _baml: _BamlOptions | None = None) -> Usage: ...
 
 
-def _sum_count(a: typing.Optional[int], b: typing.Optional[int], *, _baml: _BamlOptions | None = None) -> typing.Optional[int]: ...
-async def _sum_count_async(a: typing.Optional[int], b: typing.Optional[int], *, _baml: _BamlOptions | None = None) -> typing.Optional[int]: ...
+async def _sum_count(a: typing.Optional[int], b: typing.Optional[int], *, _baml: _BamlOptions | None = None) -> typing.Optional[int]: ...
+def _sum_count_sync(a: typing.Optional[int], b: typing.Optional[int], *, _baml: _BamlOptions | None = None) -> typing.Optional[int]: ...
 
 
 class FinalProduced(pydantic.BaseModel):
@@ -195,12 +195,12 @@ class ModelCall(pydantic.BaseModel):
     sse_responses: typing.Optional[typing.List[SseEventRecord]] = None
 
 
-def guard(listener: typing.Optional[typing.Callable[[Event], None]], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> typing.Optional[_BamlReturned1]:
+async def guard(listener: typing.Optional[typing.Callable[[Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]]], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> typing.Optional[_BamlReturned1]:
     """Wrap a listener so a listener error can never fail or alter a run.
     A null listener stays null; callers `if let` and skip emission entirely.
     `E` accepts fallible listeners (host callables included); the wrapper
     swallows whatever they throw, hence the `throws never` on the returned type."""
-async def guard_async(listener: typing.Optional[typing.Callable[[Event], None]], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> typing.Optional[_BamlReturned1]:
+def guard_sync(listener: typing.Optional[typing.Callable[[Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]]], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> typing.Optional[_BamlReturned1]:
     """Wrap a listener so a listener error can never fail or alter a run.
     A null listener stays null; callers `if let` and skip emission entirely.
     `E` accepts fallible listeners (host callables included); the wrapper
@@ -221,17 +221,17 @@ __all__ = [
     "ModelKey",
     "ModelUsage",
     "call_usage",
-    "call_usage_async",
+    "call_usage_sync",
     "usage_for",
-    "usage_for_async",
+    "usage_for_sync",
     "merge_usage",
-    "merge_usage_async",
+    "merge_usage_sync",
     "FinalProduced",
     "Timing",
     "HttpResponse",
     "SseEventRecord",
     "ModelCall",
     "guard",
-    "guard_async",
+    "guard_sync",
     "Event",
 ]

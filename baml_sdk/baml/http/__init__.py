@@ -28,7 +28,7 @@ import pydantic
 from ... import baml
 
 from baml_bridge import (
-    BamlPyHandle as _BamlPyHandle,
+    BamlOpaque as _BamlOpaque,
     define_function as _define_function,
 )
 
@@ -71,18 +71,18 @@ class Request(pydantic.BaseModel):
     body: str
     timeout: typing.Optional[baml.time.Duration] = None
     connect_timeout: typing.Optional[baml.time.Duration] = None
-    from_url       = staticmethod(_define_function("baml.http.Request.from_url", "sync",  ["url"], binding_name="from_url", binding_qualname="Request.from_url", binding_module=__name__))
-    from_url_async = staticmethod(_define_function("baml.http.Request.from_url", "async", ["url"], binding_name="from_url_async", binding_qualname="Request.from_url_async", binding_module=__name__))
-    set_method       = _define_function("baml.http.Request.set_method", "sync",  ["self", "method"], binding_name="set_method", binding_qualname="Request.set_method", binding_module=__name__)
-    set_method_async = _define_function("baml.http.Request.set_method", "async", ["self", "method"], binding_name="set_method_async", binding_qualname="Request.set_method_async", binding_module=__name__)
-    set_headers       = _define_function("baml.http.Request.set_headers", "sync",  ["self", "headers"], binding_name="set_headers", binding_qualname="Request.set_headers", binding_module=__name__)
-    set_headers_async = _define_function("baml.http.Request.set_headers", "async", ["self", "headers"], binding_name="set_headers_async", binding_qualname="Request.set_headers_async", binding_module=__name__)
-    set_body       = _define_function("baml.http.Request.set_body", "sync",  ["self", "body"], binding_name="set_body", binding_qualname="Request.set_body", binding_module=__name__)
-    set_body_async = _define_function("baml.http.Request.set_body", "async", ["self", "body"], binding_name="set_body_async", binding_qualname="Request.set_body_async", binding_module=__name__)
-    set_timeout       = _define_function("baml.http.Request.set_timeout", "sync",  ["self", "timeout"], binding_name="set_timeout", binding_qualname="Request.set_timeout", binding_module=__name__)
-    set_timeout_async = _define_function("baml.http.Request.set_timeout", "async", ["self", "timeout"], binding_name="set_timeout_async", binding_qualname="Request.set_timeout_async", binding_module=__name__)
-    set_connect_timeout       = _define_function("baml.http.Request.set_connect_timeout", "sync",  ["self", "connect_timeout"], binding_name="set_connect_timeout", binding_qualname="Request.set_connect_timeout", binding_module=__name__)
-    set_connect_timeout_async = _define_function("baml.http.Request.set_connect_timeout", "async", ["self", "connect_timeout"], binding_name="set_connect_timeout_async", binding_qualname="Request.set_connect_timeout_async", binding_module=__name__)
+    from_url      = staticmethod(_define_function("baml.http.Request.from_url", "async", ["url"], binding_name="from_url", binding_qualname="Request.from_url", binding_module=__name__))
+    from_url_sync = staticmethod(_define_function("baml.http.Request.from_url", "sync",  ["url"], binding_name="from_url_sync", binding_qualname="Request.from_url_sync", binding_module=__name__))
+    set_method      = _define_function("baml.http.Request.set_method", "async", ["self", "method"], binding_name="set_method", binding_qualname="Request.set_method", binding_module=__name__)
+    set_method_sync = _define_function("baml.http.Request.set_method", "sync",  ["self", "method"], binding_name="set_method_sync", binding_qualname="Request.set_method_sync", binding_module=__name__)
+    set_headers      = _define_function("baml.http.Request.set_headers", "async", ["self", "headers"], binding_name="set_headers", binding_qualname="Request.set_headers", binding_module=__name__)
+    set_headers_sync = _define_function("baml.http.Request.set_headers", "sync",  ["self", "headers"], binding_name="set_headers_sync", binding_qualname="Request.set_headers_sync", binding_module=__name__)
+    set_body      = _define_function("baml.http.Request.set_body", "async", ["self", "body"], binding_name="set_body", binding_qualname="Request.set_body", binding_module=__name__)
+    set_body_sync = _define_function("baml.http.Request.set_body", "sync",  ["self", "body"], binding_name="set_body_sync", binding_qualname="Request.set_body_sync", binding_module=__name__)
+    set_timeout      = _define_function("baml.http.Request.set_timeout", "async", ["self", "timeout"], binding_name="set_timeout", binding_qualname="Request.set_timeout", binding_module=__name__)
+    set_timeout_sync = _define_function("baml.http.Request.set_timeout", "sync",  ["self", "timeout"], binding_name="set_timeout_sync", binding_qualname="Request.set_timeout_sync", binding_module=__name__)
+    set_connect_timeout      = _define_function("baml.http.Request.set_connect_timeout", "async", ["self", "connect_timeout"], binding_name="set_connect_timeout", binding_qualname="Request.set_connect_timeout", binding_module=__name__)
+    set_connect_timeout_sync = _define_function("baml.http.Request.set_connect_timeout", "sync",  ["self", "connect_timeout"], binding_name="set_connect_timeout_sync", binding_qualname="Request.set_connect_timeout_sync", binding_module=__name__)
 
 
 class ServerRequest(pydantic.BaseModel):
@@ -123,21 +123,37 @@ class Response(pydantic.BaseModel):
     status_code: int
     headers: typing.Dict[str, str]
     url: str
-    field_body: _BamlPyHandle = pydantic.Field(alias="_body")
-    new       = staticmethod(_define_function("baml.http.Response.new", "sync",  ["status_code", "headers", "body"], binding_name="new", binding_qualname="Response.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("baml.http.Response.new", "async", ["status_code", "headers", "body"], binding_name="new_async", binding_qualname="Response.new_async", binding_module=__name__))
-    new_streaming       = staticmethod(_define_function("baml.http.Response.new_streaming", "sync",  ["status_code", "headers"], binding_name="new_streaming", binding_qualname="Response.new_streaming", binding_module=__name__))
-    new_streaming_async = staticmethod(_define_function("baml.http.Response.new_streaming", "async", ["status_code", "headers"], binding_name="new_streaming_async", binding_qualname="Response.new_streaming_async", binding_module=__name__))
-    text       = _define_function("baml.http.Response.text", "sync",  ["self"], binding_name="text", binding_qualname="Response.text", binding_module=__name__)
-    text_async = _define_function("baml.http.Response.text", "async", ["self"], binding_name="text_async", binding_qualname="Response.text_async", binding_module=__name__)
-    bytes       = _define_function("baml.http.Response.bytes", "sync",  ["self"], binding_name="bytes", binding_qualname="Response.bytes", binding_module=__name__)
-    bytes_async = _define_function("baml.http.Response.bytes", "async", ["self"], binding_name="bytes_async", binding_qualname="Response.bytes_async", binding_module=__name__)
-    ok       = _define_function("baml.http.Response.ok", "sync",  ["self"], binding_name="ok", binding_qualname="Response.ok", binding_module=__name__)
-    ok_async = _define_function("baml.http.Response.ok", "async", ["self"], binding_name="ok_async", binding_qualname="Response.ok_async", binding_module=__name__)
-    write       = _define_function("baml.http.Response.write", "sync",  ["self", "data"], binding_name="write", binding_qualname="Response.write", binding_module=__name__)
-    write_async = _define_function("baml.http.Response.write", "async", ["self", "data"], binding_name="write_async", binding_qualname="Response.write_async", binding_module=__name__)
-    end       = _define_function("baml.http.Response.end", "sync",  ["self"], binding_name="end", binding_qualname="Response.end", binding_module=__name__)
-    end_async = _define_function("baml.http.Response.end", "async", ["self"], binding_name="end_async", binding_qualname="Response.end_async", binding_module=__name__)
+    field_body: _ResponseBody = pydantic.Field(alias="_body")
+    new      = staticmethod(_define_function("baml.http.Response.new", "async", ["status_code", "headers", "body"], binding_name="new", binding_qualname="Response.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("baml.http.Response.new", "sync",  ["status_code", "headers", "body"], binding_name="new_sync", binding_qualname="Response.new_sync", binding_module=__name__))
+    new_streaming      = staticmethod(_define_function("baml.http.Response.new_streaming", "async", ["status_code", "headers"], binding_name="new_streaming", binding_qualname="Response.new_streaming", binding_module=__name__))
+    new_streaming_sync = staticmethod(_define_function("baml.http.Response.new_streaming", "sync",  ["status_code", "headers"], binding_name="new_streaming_sync", binding_qualname="Response.new_streaming_sync", binding_module=__name__))
+    text      = _define_function("baml.http.Response.text", "async", ["self"], binding_name="text", binding_qualname="Response.text", binding_module=__name__)
+    text_sync = _define_function("baml.http.Response.text", "sync",  ["self"], binding_name="text_sync", binding_qualname="Response.text_sync", binding_module=__name__)
+    bytes      = _define_function("baml.http.Response.bytes", "async", ["self"], binding_name="bytes", binding_qualname="Response.bytes", binding_module=__name__)
+    bytes_sync = _define_function("baml.http.Response.bytes", "sync",  ["self"], binding_name="bytes_sync", binding_qualname="Response.bytes_sync", binding_module=__name__)
+    ok      = _define_function("baml.http.Response.ok", "async", ["self"], binding_name="ok", binding_qualname="Response.ok", binding_module=__name__)
+    ok_sync = _define_function("baml.http.Response.ok", "sync",  ["self"], binding_name="ok_sync", binding_qualname="Response.ok_sync", binding_module=__name__)
+    write      = _define_function("baml.http.Response.write", "async", ["self", "data"], binding_name="write", binding_qualname="Response.write", binding_module=__name__)
+    write_sync = _define_function("baml.http.Response.write", "sync",  ["self", "data"], binding_name="write_sync", binding_qualname="Response.write_sync", binding_module=__name__)
+    end      = _define_function("baml.http.Response.end", "async", ["self"], binding_name="end", binding_qualname="Response.end", binding_module=__name__)
+    end_sync = _define_function("baml.http.Response.end", "sync",  ["self"], binding_name="end_sync", binding_qualname="Response.end_sync", binding_module=__name__)
+
+
+class _ResponseBody(_BamlOpaque):
+    """
+    (internal) The body of a `Response`: a client response's, read at most
+    once, or a server response's, buffered or written incrementally.
+    """
+    __slots__ = ()
+    text      = _define_function("baml.http._ResponseBody.text", "async", ["self"], binding_name="text", binding_qualname="_ResponseBody.text", binding_module=__name__)
+    text_sync = _define_function("baml.http._ResponseBody.text", "sync",  ["self"], binding_name="text_sync", binding_qualname="_ResponseBody.text_sync", binding_module=__name__)
+    bytes      = _define_function("baml.http._ResponseBody.bytes", "async", ["self"], binding_name="bytes", binding_qualname="_ResponseBody.bytes", binding_module=__name__)
+    bytes_sync = _define_function("baml.http._ResponseBody.bytes", "sync",  ["self"], binding_name="bytes_sync", binding_qualname="_ResponseBody.bytes_sync", binding_module=__name__)
+    write      = _define_function("baml.http._ResponseBody.write", "async", ["self", "data"], binding_name="write", binding_qualname="_ResponseBody.write", binding_module=__name__)
+    write_sync = _define_function("baml.http._ResponseBody.write", "sync",  ["self", "data"], binding_name="write_sync", binding_qualname="_ResponseBody.write_sync", binding_module=__name__)
+    end      = _define_function("baml.http._ResponseBody.end", "async", ["self"], binding_name="end", binding_qualname="_ResponseBody.end", binding_module=__name__)
+    end_sync = _define_function("baml.http._ResponseBody.end", "sync",  ["self"], binding_name="end_sync", binding_qualname="_ResponseBody.end_sync", binding_module=__name__)
 
 
 class SseStream(pydantic.BaseModel):
@@ -150,7 +166,7 @@ class SseStream(pydantic.BaseModel):
             so this is always a success status.
         headers: Response headers at connection open — the provider request id
             (`x-request-id`, `request-id`, ...) lives here.
-        field_handle
+        field_state
     """
     model_config = pydantic.ConfigDict(
         arbitrary_types_allowed=True,
@@ -160,26 +176,35 @@ class SseStream(pydantic.BaseModel):
     url: str
     status_code: int
     headers: typing.Dict[str, str]
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    next       = _define_function("baml.http.SseStream.next", "sync",  ["self"], binding_name="next", binding_qualname="SseStream.next", binding_module=__name__)
-    next_async = _define_function("baml.http.SseStream.next", "async", ["self"], binding_name="next_async", binding_qualname="SseStream.next_async", binding_module=__name__)
-    close       = _define_function("baml.http.SseStream.close", "sync",  ["self"], binding_name="close", binding_qualname="SseStream.close", binding_module=__name__)
-    close_async = _define_function("baml.http.SseStream.close", "async", ["self"], binding_name="close_async", binding_qualname="SseStream.close_async", binding_module=__name__)
+    field_state: _SseState = pydantic.Field(alias="_state")
+    next      = _define_function("baml.http.SseStream.next", "async", ["self"], binding_name="next", binding_qualname="SseStream.next", binding_module=__name__)
+    next_sync = _define_function("baml.http.SseStream.next", "sync",  ["self"], binding_name="next_sync", binding_qualname="SseStream.next_sync", binding_module=__name__)
+    close      = _define_function("baml.http.SseStream.close", "async", ["self"], binding_name="close", binding_qualname="SseStream.close", binding_module=__name__)
+    close_sync = _define_function("baml.http.SseStream.close", "sync",  ["self"], binding_name="close_sync", binding_qualname="SseStream.close_sync", binding_module=__name__)
 
 
-_timeout_nanos       = _define_function("baml.http._timeout_nanos", "sync",  ["timeout", "default"], binding_name="_timeout_nanos", binding_qualname="_timeout_nanos", binding_module=__name__)
-_timeout_nanos_async = _define_function("baml.http._timeout_nanos", "async", ["timeout", "default"], binding_name="_timeout_nanos_async", binding_qualname="_timeout_nanos_async", binding_module=__name__)
+class _SseState(_BamlOpaque):
+    """(internal) The open event stream behind an `SseStream`."""
+    __slots__ = ()
+    next      = _define_function("baml.http._SseState.next", "async", ["self"], binding_name="next", binding_qualname="_SseState.next", binding_module=__name__)
+    next_sync = _define_function("baml.http._SseState.next", "sync",  ["self"], binding_name="next_sync", binding_qualname="_SseState.next_sync", binding_module=__name__)
+    close      = _define_function("baml.http._SseState.close", "async", ["self"], binding_name="close", binding_qualname="_SseState.close", binding_module=__name__)
+    close_sync = _define_function("baml.http._SseState.close", "sync",  ["self"], binding_name="close_sync", binding_qualname="_SseState.close_sync", binding_module=__name__)
 
 
-_default_timeout       = _define_function("baml.http._default_timeout", "sync",  [], binding_name="_default_timeout", binding_qualname="_default_timeout", binding_module=__name__)
-_default_timeout_async = _define_function("baml.http._default_timeout", "async", [], binding_name="_default_timeout_async", binding_qualname="_default_timeout_async", binding_module=__name__)
+_timeout_nanos      = _define_function("baml.http._timeout_nanos", "async", ["timeout", "default"], binding_name="_timeout_nanos", binding_qualname="_timeout_nanos", binding_module=__name__)
+_timeout_nanos_sync = _define_function("baml.http._timeout_nanos", "sync",  ["timeout", "default"], binding_name="_timeout_nanos_sync", binding_qualname="_timeout_nanos_sync", binding_module=__name__)
 
 
-_default_connect_timeout       = _define_function("baml.http._default_connect_timeout", "sync",  [], binding_name="_default_connect_timeout", binding_qualname="_default_connect_timeout", binding_module=__name__)
-_default_connect_timeout_async = _define_function("baml.http._default_connect_timeout", "async", [], binding_name="_default_connect_timeout_async", binding_qualname="_default_connect_timeout_async", binding_module=__name__)
+_default_timeout      = _define_function("baml.http._default_timeout", "async", [], binding_name="_default_timeout", binding_qualname="_default_timeout", binding_module=__name__)
+_default_timeout_sync = _define_function("baml.http._default_timeout", "sync",  [], binding_name="_default_timeout_sync", binding_qualname="_default_timeout_sync", binding_module=__name__)
 
 
-fetch       = _define_function("baml.http.fetch", "sync",  ["url"], ["timeout"], binding_name="fetch", binding_qualname="fetch", binding_module=__name__)
+_default_connect_timeout      = _define_function("baml.http._default_connect_timeout", "async", [], binding_name="_default_connect_timeout", binding_qualname="_default_connect_timeout", binding_module=__name__)
+_default_connect_timeout_sync = _define_function("baml.http._default_connect_timeout", "sync",  [], binding_name="_default_connect_timeout_sync", binding_qualname="_default_connect_timeout_sync", binding_module=__name__)
+
+
+fetch      = _define_function("baml.http.fetch", "async", ["url"], ["timeout"], binding_name="fetch", binding_qualname="fetch", binding_module=__name__)
 fetch.__doc__ = """Sends a GET request to `url` and returns the response.
 
 `timeout` is the end-to-end limit for the request: connecting, waiting for
@@ -191,8 +216,8 @@ seconds; use `send` with a `Request` to change that. On expiry this throws
 
 Raises:
     Io, Timeout"""
-fetch_async = _define_function("baml.http.fetch", "async", ["url"], ["timeout"], binding_name="fetch_async", binding_qualname="fetch_async", binding_module=__name__)
-fetch_async.__doc__ = """Sends a GET request to `url` and returns the response.
+fetch_sync = _define_function("baml.http.fetch", "sync",  ["url"], ["timeout"], binding_name="fetch_sync", binding_qualname="fetch_sync", binding_module=__name__)
+fetch_sync.__doc__ = """Sends a GET request to `url` and returns the response.
 
 `timeout` is the end-to-end limit for the request: connecting, waiting for
 response headers and reading the body. `null` (the default) is 5 minutes; a
@@ -205,15 +230,15 @@ Raises:
     Io, Timeout"""
 
 
-_fetch       = _define_function("baml.http._fetch", "sync",  ["url", "timeout_nanos", "connect_timeout_nanos"], binding_name="_fetch", binding_qualname="_fetch", binding_module=__name__)
+_fetch      = _define_function("baml.http._fetch", "async", ["url", "timeout_nanos", "connect_timeout_nanos"], binding_name="_fetch", binding_qualname="_fetch", binding_module=__name__)
 _fetch.__doc__ = """Raises:
     Io, Timeout"""
-_fetch_async = _define_function("baml.http._fetch", "async", ["url", "timeout_nanos", "connect_timeout_nanos"], binding_name="_fetch_async", binding_qualname="_fetch_async", binding_module=__name__)
-_fetch_async.__doc__ = """Raises:
+_fetch_sync = _define_function("baml.http._fetch", "sync",  ["url", "timeout_nanos", "connect_timeout_nanos"], binding_name="_fetch_sync", binding_qualname="_fetch_sync", binding_module=__name__)
+_fetch_sync.__doc__ = """Raises:
     Io, Timeout"""
 
 
-send       = _define_function("baml.http.send", "sync",  ["request"], ["timeout"], binding_name="send", binding_qualname="send", binding_module=__name__)
+send      = _define_function("baml.http.send", "async", ["request"], ["timeout"], binding_name="send", binding_qualname="send", binding_module=__name__)
 send.__doc__ = """Sends an HTTP request and returns the response.
 
 The request runs under `request.timeout` (end to end, 5 minutes when null)
@@ -230,8 +255,8 @@ duration is no limit.
 
 Raises:
     Io, Timeout, InvalidArgument"""
-send_async = _define_function("baml.http.send", "async", ["request"], ["timeout"], binding_name="send_async", binding_qualname="send_async", binding_module=__name__)
-send_async.__doc__ = """Sends an HTTP request and returns the response.
+send_sync = _define_function("baml.http.send", "sync",  ["request"], ["timeout"], binding_name="send_sync", binding_qualname="send_sync", binding_module=__name__)
+send_sync.__doc__ = """Sends an HTTP request and returns the response.
 
 The request runs under `request.timeout` (end to end, 5 minutes when null)
 and `request.connect_timeout` (10 seconds when null). The `timeout`
@@ -249,15 +274,15 @@ Raises:
     Io, Timeout, InvalidArgument"""
 
 
-_send       = _define_function("baml.http._send", "sync",  ["request", "timeout_nanos", "connect_timeout_nanos"], binding_name="_send", binding_qualname="_send", binding_module=__name__)
+_send      = _define_function("baml.http._send", "async", ["request", "timeout_nanos", "connect_timeout_nanos"], binding_name="_send", binding_qualname="_send", binding_module=__name__)
 _send.__doc__ = """Raises:
     Io, Timeout, InvalidArgument"""
-_send_async = _define_function("baml.http._send", "async", ["request", "timeout_nanos", "connect_timeout_nanos"], binding_name="_send_async", binding_qualname="_send_async", binding_module=__name__)
-_send_async.__doc__ = """Raises:
+_send_sync = _define_function("baml.http._send", "sync",  ["request", "timeout_nanos", "connect_timeout_nanos"], binding_name="_send_sync", binding_qualname="_send_sync", binding_module=__name__)
+_send_sync.__doc__ = """Raises:
     Io, Timeout, InvalidArgument"""
 
 
-send_sse       = _define_function("baml.http.send_sse", "sync",  ["request"], ["timeout"], binding_name="send_sse", binding_qualname="send_sse", binding_module=__name__)
+send_sse      = _define_function("baml.http.send_sse", "async", ["request"], ["timeout"], binding_name="send_sse", binding_qualname="send_sse", binding_module=__name__)
 send_sse.__doc__ = """Sends an HTTP request and returns a Server-Sent Events stream for streaming responses.
 
 The limits are the ones `send` applies: `request.timeout` (overridden by the
@@ -274,8 +299,8 @@ these limits.
 
 Raises:
     Io, Timeout, InvalidArgument"""
-send_sse_async = _define_function("baml.http.send_sse", "async", ["request"], ["timeout"], binding_name="send_sse_async", binding_qualname="send_sse_async", binding_module=__name__)
-send_sse_async.__doc__ = """Sends an HTTP request and returns a Server-Sent Events stream for streaming responses.
+send_sse_sync = _define_function("baml.http.send_sse", "sync",  ["request"], ["timeout"], binding_name="send_sse_sync", binding_qualname="send_sse_sync", binding_module=__name__)
+send_sse_sync.__doc__ = """Sends an HTTP request and returns a Server-Sent Events stream for streaming responses.
 
 The limits are the ones `send` applies: `request.timeout` (overridden by the
 `timeout` argument) covers opening the stream and reading all of it, and
@@ -293,11 +318,11 @@ Raises:
     Io, Timeout, InvalidArgument"""
 
 
-_send_sse       = _define_function("baml.http._send_sse", "sync",  ["request", "timeout_nanos", "connect_timeout_nanos"], binding_name="_send_sse", binding_qualname="_send_sse", binding_module=__name__)
+_send_sse      = _define_function("baml.http._send_sse", "async", ["request", "timeout_nanos", "connect_timeout_nanos"], binding_name="_send_sse", binding_qualname="_send_sse", binding_module=__name__)
 _send_sse.__doc__ = """Raises:
     Io, Timeout, InvalidArgument"""
-_send_sse_async = _define_function("baml.http._send_sse", "async", ["request", "timeout_nanos", "connect_timeout_nanos"], binding_name="_send_sse_async", binding_qualname="_send_sse_async", binding_module=__name__)
-_send_sse_async.__doc__ = """Raises:
+_send_sse_sync = _define_function("baml.http._send_sse", "sync",  ["request", "timeout_nanos", "connect_timeout_nanos"], binding_name="_send_sse_sync", binding_qualname="_send_sse_sync", binding_module=__name__)
+_send_sse_sync.__doc__ = """Raises:
     Io, Timeout, InvalidArgument"""
 
 
@@ -310,31 +335,28 @@ class Server(pydantic.BaseModel):
     ```baml
     let server = baml.http.Server.bind("127.0.0.1:0");
     spawn { server.serve((req) -> { baml.http.Response.new(200, { }, "hi".to_utf8()) }) };
-    // server.addr now holds the actual bound address, e.g. "127.0.0.1:54321".
+    // server.addr() is the actual bound address, e.g. "127.0.0.1:54321".
     ```
-
-    Attributes:
-        addr: The resolved local address the listener is bound to, e.g.
-            `"127.0.0.1:54321"`. Use it to discover the port after binding `":0"`.
-        field_state
     """
     model_config = pydantic.ConfigDict(
         arbitrary_types_allowed=True,
         extra="ignore",
         populate_by_name=True,
     )
-    addr: str
-    field_state: _BamlPyHandle = pydantic.Field(alias="_state")
-    bind       = staticmethod(_define_function("baml.http.Server.bind", "sync",  ["addr"], binding_name="bind", binding_qualname="Server.bind", binding_module=__name__))
-    bind_async = staticmethod(_define_function("baml.http.Server.bind", "async", ["addr"], binding_name="bind_async", binding_qualname="Server.bind_async", binding_module=__name__))
-    serve       = _define_function("baml.http.Server.serve", "sync",  ["self", "handler"], ["websocket", "tls_config", "allow_http1", "allow_http2", "max_body_size", "max_connections", "header_read_timeout"], binding_name="serve", binding_qualname="Server.serve", binding_module=__name__)
-    serve_async = _define_function("baml.http.Server.serve", "async", ["self", "handler"], ["websocket", "tls_config", "allow_http1", "allow_http2", "max_body_size", "max_connections", "header_read_timeout"], binding_name="serve_async", binding_qualname="Server.serve_async", binding_module=__name__)
-    _serve_       = _define_function("baml.http.Server._serve", "sync",  ["self", "handler", "websocket", "tls_config", "allow_http1", "allow_http2", "max_body_size", "max_connections", "header_read_timeout_nanos"], binding_name="_serve_", binding_qualname="Server._serve_", binding_module=__name__)
-    _serve__async = _define_function("baml.http.Server._serve", "async", ["self", "handler", "websocket", "tls_config", "allow_http1", "allow_http2", "max_body_size", "max_connections", "header_read_timeout_nanos"], binding_name="_serve__async", binding_qualname="Server._serve__async", binding_module=__name__)
+    field_addr: str = pydantic.Field(alias="_addr")
+    field_state: _ServerState = pydantic.Field(alias="_state")
+    bind      = staticmethod(_define_function("baml.http.Server.bind", "async", ["addr"], binding_name="bind", binding_qualname="Server.bind", binding_module=__name__))
+    bind_sync = staticmethod(_define_function("baml.http.Server.bind", "sync",  ["addr"], binding_name="bind_sync", binding_qualname="Server.bind_sync", binding_module=__name__))
+    _serve_      = staticmethod(_define_function("baml.http.Server._serve", "async", ["state", "handler", "websocket", "tls_keys", "allow_tls1_2", "tls_handshake_timeout_nanos", "allow_http1", "allow_http2", "max_body_size", "max_connections", "header_read_timeout_nanos"], binding_name="_serve_", binding_qualname="Server._serve_", binding_module=__name__))
+    _serve__sync = staticmethod(_define_function("baml.http.Server._serve", "sync",  ["state", "handler", "websocket", "tls_keys", "allow_tls1_2", "tls_handshake_timeout_nanos", "allow_http1", "allow_http2", "max_body_size", "max_connections", "header_read_timeout_nanos"], binding_name="_serve__sync", binding_qualname="Server._serve__sync", binding_module=__name__))
+    addr      = _define_function("baml.http.Server.addr", "async", ["self"], binding_name="addr", binding_qualname="Server.addr", binding_module=__name__)
+    addr_sync = _define_function("baml.http.Server.addr", "sync",  ["self"], binding_name="addr_sync", binding_qualname="Server.addr_sync", binding_module=__name__)
+    serve      = _define_function("baml.http.Server.serve", "async", ["self", "handler"], ["websocket", "tls_config", "allow_http1", "allow_http2", "max_body_size", "max_connections", "header_read_timeout"], binding_name="serve", binding_qualname="Server.serve", binding_module=__name__)
+    serve_sync = _define_function("baml.http.Server.serve", "sync",  ["self", "handler"], ["websocket", "tls_config", "allow_http1", "allow_http2", "max_body_size", "max_connections", "header_read_timeout"], binding_name="serve_sync", binding_qualname="Server.serve_sync", binding_module=__name__)
 
 
-reject_websocket       = _define_function("baml.http.reject_websocket", "sync",  ["req"], binding_name="reject_websocket", binding_qualname="reject_websocket", binding_module=__name__)
-reject_websocket_async = _define_function("baml.http.reject_websocket", "async", ["req"], binding_name="reject_websocket_async", binding_qualname="reject_websocket_async", binding_module=__name__)
+reject_websocket      = _define_function("baml.http.reject_websocket", "async", ["req"], binding_name="reject_websocket", binding_qualname="reject_websocket", binding_module=__name__)
+reject_websocket_sync = _define_function("baml.http.reject_websocket", "sync",  ["req"], binding_name="reject_websocket_sync", binding_qualname="reject_websocket_sync", binding_module=__name__)
 
 
 class TlsConfig(pydantic.BaseModel):
@@ -344,8 +366,8 @@ class TlsConfig(pydantic.BaseModel):
     To force HTTP clients onto HTTPS, run two servers — a plaintext one on the
     HTTP port whose handler redirects, and the TLS one on the HTTPS port:
     ```baml
-    let secure = http.Server.bind("0.0.0.0:443");
-    let upgrade = http.Server.bind("0.0.0.0:80");
+    let secure = baml.http.Server.bind("0.0.0.0:443");
+    let upgrade = baml.http.Server.bind("0.0.0.0:80");
     spawn { upgrade.serve((req) -> {
         baml.http.Response.new(308, { "Location": "https://" + req.headers.get("host") + req.url }, "".to_utf8())
     }) };
@@ -357,8 +379,7 @@ class TlsConfig(pydantic.BaseModel):
             This is enabled by default, but may be disabled to require TLSv1.3.
 
             BAML's standard HTTPS server does not provide TLS/SSL versions lower than TLSv1.2 as they are insecure.
-        field_certificate
-        field_private_key
+        field_keys
         field_handshake_timeout_nanos
     """
     model_config = pydantic.ConfigDict(
@@ -367,16 +388,25 @@ class TlsConfig(pydantic.BaseModel):
         populate_by_name=True,
     )
     allow_tls1_2: bool
-    field_certificate: _BamlPyHandle = pydantic.Field(alias="_certificate")
-    field_private_key: _BamlPyHandle = pydantic.Field(alias="_private_key")
+    field_keys: _TlsKeys = pydantic.Field(alias="_keys")
     field_handshake_timeout_nanos: int = pydantic.Field(alias="_handshake_timeout_nanos")
-    new       = staticmethod(_define_function("baml.http.TlsConfig.new", "sync",  ["cert_pem", "key_pem"], ["allow_tls1_2", "handshake_timeout"], binding_name="new", binding_qualname="TlsConfig.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("baml.http.TlsConfig.new", "async", ["cert_pem", "key_pem"], ["allow_tls1_2", "handshake_timeout"], binding_name="new_async", binding_qualname="TlsConfig.new_async", binding_module=__name__))
-    _new_       = staticmethod(_define_function("baml.http.TlsConfig._new", "sync",  ["cert_pem", "key_pem", "allow_tls1_2", "handshake_timeout_nanos"], binding_name="_new_", binding_qualname="TlsConfig._new_", binding_module=__name__))
-    _new__async = staticmethod(_define_function("baml.http.TlsConfig._new", "async", ["cert_pem", "key_pem", "allow_tls1_2", "handshake_timeout_nanos"], binding_name="_new__async", binding_qualname="TlsConfig._new__async", binding_module=__name__))
+    new      = staticmethod(_define_function("baml.http.TlsConfig.new", "async", ["cert_pem", "key_pem"], ["allow_tls1_2", "handshake_timeout"], binding_name="new", binding_qualname="TlsConfig.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("baml.http.TlsConfig.new", "sync",  ["cert_pem", "key_pem"], ["allow_tls1_2", "handshake_timeout"], binding_name="new_sync", binding_qualname="TlsConfig.new_sync", binding_module=__name__))
+    _new_      = staticmethod(_define_function("baml.http.TlsConfig._new", "async", ["cert_pem", "key_pem", "allow_tls1_2", "handshake_timeout_nanos"], binding_name="_new_", binding_qualname="TlsConfig._new_", binding_module=__name__))
+    _new__sync = staticmethod(_define_function("baml.http.TlsConfig._new", "sync",  ["cert_pem", "key_pem", "allow_tls1_2", "handshake_timeout_nanos"], binding_name="_new__sync", binding_qualname="TlsConfig._new__sync", binding_module=__name__))
 
 
-WsAccept: typing.TypeAlias = typing.Callable[[baml.ws.WebSocket], None]
+class _ServerState(_BamlOpaque):
+    """(internal) A `Server`'s bound listener, held between serves."""
+    __slots__ = ()
+
+
+class _TlsKeys(_BamlOpaque):
+    """(internal) A `TlsConfig`'s parsed certificate chain and private key."""
+    __slots__ = ()
+
+
+WsAccept: typing.TypeAlias = typing.Callable[[baml.ws.WebSocket], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]]
 
 
 __all__ = [
@@ -385,14 +415,14 @@ __all__ = [
     "Response",
     "SseStream",
     "fetch",
-    "fetch_async",
+    "fetch_sync",
     "send",
-    "send_async",
+    "send_sync",
     "send_sse",
-    "send_sse_async",
+    "send_sse_sync",
     "Server",
     "reject_websocket",
-    "reject_websocket_async",
+    "reject_websocket_sync",
     "TlsConfig",
     "WsAccept",
 ]

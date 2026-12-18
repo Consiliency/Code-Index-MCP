@@ -28,7 +28,7 @@ import pydantic
 from baml_bridge import define_function as _define_function
 
 
-get       = _define_function("baml.env.get", "sync",  ["key"], binding_name="get", binding_qualname="get", binding_module=__name__)
+get      = _define_function("baml.env.get", "async", ["key"], binding_name="get", binding_qualname="get", binding_module=__name__)
 get.__doc__ = """Returns the value of the environment variable `key`, or `null` if not set.
 
 # Throws
@@ -38,8 +38,8 @@ get.__doc__ = """Returns the value of the environment variable `key`, or `null` 
 
 Raises:
     Io, ParseError"""
-get_async = _define_function("baml.env.get", "async", ["key"], binding_name="get_async", binding_qualname="get_async", binding_module=__name__)
-get_async.__doc__ = """Returns the value of the environment variable `key`, or `null` if not set.
+get_sync = _define_function("baml.env.get", "sync",  ["key"], binding_name="get_sync", binding_qualname="get_sync", binding_module=__name__)
+get_sync.__doc__ = """Returns the value of the environment variable `key`, or `null` if not set.
 
 # Throws
 
@@ -50,13 +50,13 @@ Raises:
     Io, ParseError"""
 
 
-get_or_panic       = _define_function("baml.env.get_or_panic", "sync",  ["key"], binding_name="get_or_panic", binding_qualname="get_or_panic", binding_module=__name__)
+get_or_panic      = _define_function("baml.env.get_or_panic", "async", ["key"], binding_name="get_or_panic", binding_qualname="get_or_panic", binding_module=__name__)
 get_or_panic.__doc__ = """Returns the value of the environment variable `key`. Panics if not set.
 
 Raises:
     Io, ParseError"""
-get_or_panic_async = _define_function("baml.env.get_or_panic", "async", ["key"], binding_name="get_or_panic_async", binding_qualname="get_or_panic_async", binding_module=__name__)
-get_or_panic_async.__doc__ = """Returns the value of the environment variable `key`. Panics if not set.
+get_or_panic_sync = _define_function("baml.env.get_or_panic", "sync",  ["key"], binding_name="get_or_panic_sync", binding_qualname="get_or_panic_sync", binding_module=__name__)
+get_or_panic_sync.__doc__ = """Returns the value of the environment variable `key`. Panics if not set.
 
 Raises:
     Io, ParseError"""
@@ -69,7 +69,7 @@ class Ref(pydantic.BaseModel):
     Holds the variable's name, not its value. The value is not read until `get()` is called.
 
     `env.SOME_VAR` desugars to `baml.env.ref("SOME_VAR")`, which constructs one
-    of these. Nothing is read at construction time, so a `client Foo = ...`
+    of these. Nothing is read at construction time, so a `const Foo = ...`
     declaration — evaluated during `$init`, which cannot run io sysops — can
     name a variable without dying on an opaque `InitFailed`, and a host that
     loads its secrets AFTER the runtime initializes still gets the fresh value:
@@ -89,19 +89,19 @@ class Ref(pydantic.BaseModel):
         populate_by_name=True,
     )
     name: str
-    get       = _define_function("baml.env.Ref.get", "sync",  ["self"], binding_name="get", binding_qualname="Ref.get", binding_module=__name__)
-    get_async = _define_function("baml.env.Ref.get", "async", ["self"], binding_name="get_async", binding_qualname="Ref.get_async", binding_module=__name__)
-    get_or_panic       = _define_function("baml.env.Ref.get_or_panic", "sync",  ["self"], binding_name="get_or_panic", binding_qualname="Ref.get_or_panic", binding_module=__name__)
-    get_or_panic_async = _define_function("baml.env.Ref.get_or_panic", "async", ["self"], binding_name="get_or_panic_async", binding_qualname="Ref.get_or_panic_async", binding_module=__name__)
-    or_       = _define_function("baml.env.Ref.or", "sync",  ["self", "fallback"], binding_name="or_", binding_qualname="Ref.or_", binding_module=__name__)
-    or__async = _define_function("baml.env.Ref.or", "async", ["self", "fallback"], binding_name="or__async", binding_qualname="Ref.or__async", binding_module=__name__)
+    get      = _define_function("baml.env.Ref.get", "async", ["self"], binding_name="get", binding_qualname="Ref.get", binding_module=__name__)
+    get_sync = _define_function("baml.env.Ref.get", "sync",  ["self"], binding_name="get_sync", binding_qualname="Ref.get_sync", binding_module=__name__)
+    get_or_panic      = _define_function("baml.env.Ref.get_or_panic", "async", ["self"], binding_name="get_or_panic", binding_qualname="Ref.get_or_panic", binding_module=__name__)
+    get_or_panic_sync = _define_function("baml.env.Ref.get_or_panic", "sync",  ["self"], binding_name="get_or_panic_sync", binding_qualname="Ref.get_or_panic_sync", binding_module=__name__)
+    or_      = _define_function("baml.env.Ref.or", "async", ["self", "fallback"], binding_name="or_", binding_qualname="Ref.or_", binding_module=__name__)
+    or__sync = _define_function("baml.env.Ref.or", "sync",  ["self", "fallback"], binding_name="or__sync", binding_qualname="Ref.or__sync", binding_module=__name__)
 
 
-ref       = _define_function("baml.env.ref", "sync",  ["name"], binding_name="ref", binding_qualname="ref", binding_module=__name__)
-ref_async = _define_function("baml.env.ref", "async", ["name"], binding_name="ref_async", binding_qualname="ref_async", binding_module=__name__)
+ref      = _define_function("baml.env.ref", "async", ["name"], binding_name="ref", binding_qualname="ref", binding_module=__name__)
+ref_sync = _define_function("baml.env.ref", "sync",  ["name"], binding_name="ref_sync", binding_qualname="ref_sync", binding_module=__name__)
 
 
-get_or_panic_lenient       = _define_function("baml.env.get_or_panic_lenient", "sync",  ["key", "lenient"], binding_name="get_or_panic_lenient", binding_qualname="get_or_panic_lenient", binding_module=__name__)
+get_or_panic_lenient      = _define_function("baml.env.get_or_panic_lenient", "async", ["key", "lenient"], binding_name="get_or_panic_lenient", binding_qualname="get_or_panic_lenient", binding_module=__name__)
 get_or_panic_lenient.__doc__ = """Like `get_or_panic`, but tolerant of a missing variable when `lenient` is
 true: a missing variable yields the empty string instead of panicking.
 
@@ -112,8 +112,8 @@ missing `api_key` env var still panics for it, exactly as before.
 
 Raises:
     Io, ParseError"""
-get_or_panic_lenient_async = _define_function("baml.env.get_or_panic_lenient", "async", ["key", "lenient"], binding_name="get_or_panic_lenient_async", binding_qualname="get_or_panic_lenient_async", binding_module=__name__)
-get_or_panic_lenient_async.__doc__ = """Like `get_or_panic`, but tolerant of a missing variable when `lenient` is
+get_or_panic_lenient_sync = _define_function("baml.env.get_or_panic_lenient", "sync",  ["key", "lenient"], binding_name="get_or_panic_lenient_sync", binding_qualname="get_or_panic_lenient_sync", binding_module=__name__)
+get_or_panic_lenient_sync.__doc__ = """Like `get_or_panic`, but tolerant of a missing variable when `lenient` is
 true: a missing variable yields the empty string instead of panicking.
 
 Used by generated client constructors so that offline spec prompt rendering
@@ -127,12 +127,12 @@ Raises:
 
 __all__ = [
     "get",
-    "get_async",
+    "get_sync",
     "get_or_panic",
-    "get_or_panic_async",
+    "get_or_panic_sync",
     "Ref",
     "ref",
-    "ref_async",
+    "ref_sync",
     "get_or_panic_lenient",
-    "get_or_panic_lenient_async",
+    "get_or_panic_lenient_sync",
 ]

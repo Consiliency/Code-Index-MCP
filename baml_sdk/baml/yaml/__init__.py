@@ -49,7 +49,7 @@ class ParseError(pydantic.BaseModel):
     message: str
 
 
-parse       = _define_function("baml.yaml.parse", "sync",  ["s"], binding_name="parse", binding_qualname="parse", binding_module=__name__)
+parse      = _define_function("baml.yaml.parse", "async", ["s"], binding_name="parse", binding_qualname="parse", binding_module=__name__)
 parse.__doc__ = """Parses a single YAML document into JSON-compatible BAML values.
 
 YAML features outside `baml.json.json` are rejected rather than converted
@@ -72,8 +72,8 @@ silently discarded remainder.
 
 Raises:
     ParseError"""
-parse_async = _define_function("baml.yaml.parse", "async", ["s"], binding_name="parse_async", binding_qualname="parse_async", binding_module=__name__)
-parse_async.__doc__ = """Parses a single YAML document into JSON-compatible BAML values.
+parse_sync = _define_function("baml.yaml.parse", "sync",  ["s"], binding_name="parse_sync", binding_qualname="parse_sync", binding_module=__name__)
+parse_sync.__doc__ = """Parses a single YAML document into JSON-compatible BAML values.
 
 YAML features outside `baml.json.json` are rejected rather than converted
 lossily. The accepted values are null, bool, int, finite float, string,
@@ -97,7 +97,7 @@ Raises:
     ParseError"""
 
 
-decode       = _define_function("baml.yaml.decode", "sync",  ["s"], binding_name="decode", binding_qualname="decode", binding_module=__name__, type_params=["T"])
+decode      = _define_function("baml.yaml.decode", "async", ["s"], binding_name="decode", binding_qualname="decode", binding_module=__name__, type_params=["T"])
 decode.__doc__ = """Parses YAML text and decodes it into `T`, honoring `baml.FromJson`
 overrides. The YAML counterpart of `baml.json.decode<T>`.
 
@@ -113,8 +113,8 @@ overrides. The YAML counterpart of `baml.json.decode<T>`.
 
 Raises:
     ParseError, DecodeError"""
-decode_async = _define_function("baml.yaml.decode", "async", ["s"], binding_name="decode_async", binding_qualname="decode_async", binding_module=__name__, type_params=["T"])
-decode_async.__doc__ = """Parses YAML text and decodes it into `T`, honoring `baml.FromJson`
+decode_sync = _define_function("baml.yaml.decode", "sync",  ["s"], binding_name="decode_sync", binding_qualname="decode_sync", binding_module=__name__, type_params=["T"])
+decode_sync.__doc__ = """Parses YAML text and decodes it into `T`, honoring `baml.FromJson`
 overrides. The YAML counterpart of `baml.json.decode<T>`.
 
 `parse` lands in `baml.json.json` first, so the decode rules are exactly
@@ -134,7 +134,7 @@ Raises:
 __all__ = [
     "ParseError",
     "parse",
-    "parse_async",
+    "parse_sync",
     "decode",
-    "decode_async",
+    "decode_sync",
 ]

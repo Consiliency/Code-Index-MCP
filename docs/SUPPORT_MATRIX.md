@@ -368,7 +368,7 @@ tiers above are unchanged by the upgrade.
 ## Summarization runtime (BAML)
 
 Chunk summarization calls its LLM through the generated `baml_sdk` and the
-`baml-bridge` 0.23.0 runtime. Summarization prompts contain the indexed
+`baml-bridge` 0.28.0 runtime. Summarization prompts contain the indexed
 repository's source code.
 
 **Run recording and Boundary upload are off by default.** baml-bridge 0.21+
@@ -404,9 +404,11 @@ three times `timeout_s`, at least 15 seconds). The single-file
 the connection but never answers can cost up to 5 minutes for the batch call,
 then up to 5 minutes for each chunk in the per-chunk fallback.
 
-**SDK API.** `FunctionSpec.client_id()` became `requested_model()`, which returns
-the bare model name (`gpt-oss-120b`, not `openai-generic/gpt-oss-120b`).
-Production summaries record the configured model name and are unaffected.
+**SDK API.** In 0.28.0, await `SummarizeFileChunks` and `SummarizeChunkAlone`
+directly. Synchronous calls use the `_sync` suffix, including spec helpers such
+as `SummarizeFileChunks_spec_sync` and `requested_model_sync()`. The latter
+returns the bare model name (`gpt-oss-120b`). The default `schema_attempts = 1`
+means BAML does not ask the provider again to repair a malformed response.
 
 ## V13 Verification Boundary
 
@@ -424,7 +426,7 @@ registered Git indexing, real SDK queries/refusals and a second STDIO session.
 The container smoke exercises the configured non-root HTTP startup and mounted
 Git fixture, not only health. A failing node blocks distribution acceptance;
 actual results belong in `docs/validation/v13/DIST.json`, not this description.
-BAML generation and runtime are pinned together at 0.23.0; regeneration is
+BAML generation and runtime are pinned together at 0.28.0; regeneration is
 offline and does not call the inference client declared in the source contract.
 BAML run recording (local `BAML_HOME` files and Boundary upload) is off by
 default on every path; see "Summarization runtime (BAML)" for the opt-in.

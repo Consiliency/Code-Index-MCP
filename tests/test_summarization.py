@@ -34,10 +34,10 @@ def _deny_network_connections(monkeypatch):
 
 
 def test_baml_v1_generated_specs_keep_source_and_chunk_identity(monkeypatch):
-    from baml_sdk import ChunkInput, SummarizeChunkAlone_spec, SummarizeFileChunks_spec
+    from baml_sdk import ChunkInput, SummarizeChunkAlone_spec_sync, SummarizeFileChunks_spec_sync
 
     monkeypatch.setenv("CEREBRAS_API_KEY", "dummy-offline")
-    batch = SummarizeFileChunks_spec(
+    batch = SummarizeFileChunks_spec_sync(
         language="python",
         file_path="sample.py",
         file_content="def alpha(): return 1",
@@ -52,16 +52,18 @@ def test_baml_v1_generated_specs_keep_source_and_chunk_identity(monkeypatch):
             )
         ],
     )
-    messages = batch.prompt().messages()
+    messages = batch.prompt_sync().messages_sync()
     assert [message.role for message in messages] == ["system", "user"]
     assert "chunk_id" in messages[0].content
     assert messages[1].content.index("Full source file:") < messages[1].content.index(
         "chunk_id: chunk-1"
     )
     assert "return 1" in messages[1].content
-    assert batch.requested_model() == "gpt-oss-120b"
+    assert batch.requested_model_sync() == "gpt-oss-120b"
+    parsed = batch.parse_sync('{"summaries":[{"chunk_id":"chunk-1","summary":"Returns one."}]}')
+    assert parsed.summaries[0].chunk_id == "chunk-1"
 
-    single = SummarizeChunkAlone_spec(
+    single = SummarizeChunkAlone_spec_sync(
         language="python",
         symbol="alpha",
         line_start=1,
@@ -70,11 +72,14 @@ def test_baml_v1_generated_specs_keep_source_and_chunk_identity(monkeypatch):
         parent_context="",
         file_context="sample.py",
     )
-    assert 'Set chunk_id to "alpha"' in single.prompt().messages()[1].content
-    request = single.build_request()
+    assert 'Set chunk_id to "alpha"' in single.prompt_sync().messages_sync()[1].content
+    request = single.build_request_sync()
     assert request.method == "POST"
     assert request.url == "https://api.cerebras.ai/v1/chat/completions"
     assert json.loads(request.body)["max_tokens"] == 4096
+    assert (
+        single.parse_sync('{"chunk_id":"alpha","summary":"Returns one."}').summary == "Returns one."
+    )
 
 
 @pytest.mark.asyncio
@@ -89,7 +94,7 @@ async def test_baml_v1_batch_call_uses_generated_chunk_model(tmp_path, monkeypat
             summaries=[baml_sdk.ChunkSummary(chunk_id="chunk-1", summary="Returns one.")]
         )
 
-    monkeypatch.setattr(baml_sdk, "SummarizeFileChunks_async", fake_batch)
+    monkeypatch.setattr(baml_sdk, "SummarizeFileChunks", fake_batch)
     summarizer = FileBatchSummarizer(db_path=str(tmp_path / "summaries.db"), qdrant_client=None)
     summaries = await summarizer._call_batch_api(
         file_id=1,
@@ -1995,8 +2000,8 @@ async def test_explicit_profiles_do_not_leak_summary_egress(
         calls.append("local")
         raise RuntimeError("Synthetic local endpoint unavailable")
 
-    monkeypatch.setattr(baml_sdk, "SummarizeChunkAlone_async", baml_chunk)
-    monkeypatch.setattr(baml_sdk, "SummarizeFileChunks_async", baml_file)
+    monkeypatch.setattr(baml_sdk, "SummarizeChunkAlone", baml_chunk)
+    monkeypatch.setattr(baml_sdk, "SummarizeFileChunks", baml_file)
     db = tmp_path / "policy.db"
     store, file_id = _seed_chunk_summary_tables(db, tmp_path)
     content = "def alpha():\n    return 1\n"
@@ -2091,7 +2096,7 @@ async def test_local_policy_blocks_actual_baml_batch_construction(tmp_path, monk
         calls.append(True)
         return SimpleNamespace(summaries=[])
 
-    monkeypatch.setattr(baml_sdk, "SummarizeFileChunks_async", unexpected_batch)
+    monkeypatch.setattr(baml_sdk, "SummarizeFileChunks", unexpected_batch)
     writer = FileBatchSummarizer(str(tmp_path / "unused.db"), None)
     with pytest.raises(RuntimeError, match="Deployment policy"):
         await writer._call_batch_api(1, "sample.py", "pass", [], {})
@@ -2159,7 +2164,7 @@ async def test_stop_during_a_sampling_failure_starts_no_baml_or_direct_call(
         session=FailingSamplingSession(),
     )
     monkeypatch.setattr(writer, "_has_sampling_capability", lambda: True)
-    monkeypatch.setattr("baml_sdk.SummarizeChunkAlone_async", fake_baml)
+    monkeypatch.setattr("baml_sdk.SummarizeChunkAlone", fake_baml)
     monkeypatch.setattr(writer, "_call_direct_api", fake_direct)
 
     summary = await writer.summarize_chunk(
@@ -2263,7 +2268,7 @@ async def test_stop_before_model_resolution_never_starts_the_models_probe(
         return SimpleNamespace(summary="Summary from BAML. It is synthetic.")
 
     monkeypatch.setattr(summarization, "resolve_enrichment_model", fake_resolve)
-    monkeypatch.setattr("baml_sdk.SummarizeChunkAlone_async", baml_succeeds_after_stop)
+    monkeypatch.setattr("baml_sdk.SummarizeChunkAlone", baml_succeeds_after_stop)
     writer = ChunkWriter(
         db_path=str(tmp_path / "probe.db"),
         qdrant_client=None,

@@ -66,51 +66,51 @@ class Plan(pydantic.BaseModel):
     leaves: typing.List[Leaf]
 
 
-reject       = _define_function("typesafeai.internal.reject", "sync",  ["detail"], binding_name="reject", binding_qualname="reject", binding_module=__name__)
-reject_async = _define_function("typesafeai.internal.reject", "async", ["detail"], binding_name="reject_async", binding_qualname="reject_async", binding_module=__name__)
+reject      = _define_function("typesafeai.internal.reject", "async", ["detail"], binding_name="reject", binding_qualname="reject", binding_module=__name__)
+reject_sync = _define_function("typesafeai.internal.reject", "sync",  ["detail"], binding_name="reject_sync", binding_qualname="reject_sync", binding_module=__name__)
 
 
-options       = _define_function("typesafeai.internal.options", "sync",  ["ty"], binding_name="options", binding_qualname="options", binding_module=__name__)
+options      = _define_function("typesafeai.internal.options", "async", ["ty"], binding_name="options", binding_qualname="options", binding_module=__name__)
 options.__doc__ = """Raises:
-    InvalidArgument, DecodeError, ParseError, SerializationError, InvalidRequest"""
-options_async = _define_function("typesafeai.internal.options", "async", ["ty"], binding_name="options_async", binding_qualname="options_async", binding_module=__name__)
-options_async.__doc__ = """Raises:
-    InvalidArgument, DecodeError, ParseError, SerializationError, InvalidRequest"""
+    InvalidArgument, InvalidRequest"""
+options_sync = _define_function("typesafeai.internal.options", "sync",  ["ty"], binding_name="options_sync", binding_qualname="options_sync", binding_module=__name__)
+options_sync.__doc__ = """Raises:
+    InvalidArgument, InvalidRequest"""
 
 
-accepts_null       = _define_function("typesafeai.internal.accepts_null", "sync",  ["ty"], binding_name="accepts_null", binding_qualname="accepts_null", binding_module=__name__)
-accepts_null_async = _define_function("typesafeai.internal.accepts_null", "async", ["ty"], binding_name="accepts_null_async", binding_qualname="accepts_null_async", binding_module=__name__)
+accepts_null      = _define_function("typesafeai.internal.accepts_null", "async", ["ty"], binding_name="accepts_null", binding_qualname="accepts_null", binding_module=__name__)
+accepts_null_sync = _define_function("typesafeai.internal.accepts_null", "sync",  ["ty"], binding_name="accepts_null_sync", binding_qualname="accepts_null_sync", binding_module=__name__)
 
 
-collect       = _define_function("typesafeai.internal.collect", "sync",  ["ty", "ids", "labels", "description", "aliased", "prefix", "ancestors"], binding_name="collect", binding_qualname="collect", binding_module=__name__)
+collect      = _define_function("typesafeai.internal.collect", "async", ["ty", "ids", "labels", "description", "aliased", "prefix", "ancestors"], binding_name="collect", binding_qualname="collect", binding_module=__name__)
 collect.__doc__ = """Raises:
-    InvalidArgument, DecodeError, ParseError, SerializationError, InvalidRequest"""
-collect_async = _define_function("typesafeai.internal.collect", "async", ["ty", "ids", "labels", "description", "aliased", "prefix", "ancestors"], binding_name="collect_async", binding_qualname="collect_async", binding_module=__name__)
-collect_async.__doc__ = """Raises:
-    InvalidArgument, DecodeError, ParseError, SerializationError, InvalidRequest"""
+    InvalidArgument, InvalidRequest"""
+collect_sync = _define_function("typesafeai.internal.collect", "sync",  ["ty", "ids", "labels", "description", "aliased", "prefix", "ancestors"], binding_name="collect_sync", binding_qualname="collect_sync", binding_module=__name__)
+collect_sync.__doc__ = """Raises:
+    InvalidArgument, InvalidRequest"""
 
 
-text_blocks       = _define_function("typesafeai.internal.text_blocks", "sync",  ["blocks"], binding_name="text_blocks", binding_qualname="text_blocks", binding_module=__name__)
+text_blocks      = _define_function("typesafeai.internal.text_blocks", "async", ["blocks"], binding_name="text_blocks", binding_qualname="text_blocks", binding_module=__name__)
 text_blocks.__doc__ = """Raises:
     InvalidRequest"""
-text_blocks_async = _define_function("typesafeai.internal.text_blocks", "async", ["blocks"], binding_name="text_blocks_async", binding_qualname="text_blocks_async", binding_module=__name__)
-text_blocks_async.__doc__ = """Raises:
+text_blocks_sync = _define_function("typesafeai.internal.text_blocks", "sync",  ["blocks"], binding_name="text_blocks_sync", binding_qualname="text_blocks_sync", binding_module=__name__)
+text_blocks_sync.__doc__ = """Raises:
     InvalidRequest"""
 
 
-plan       = _define_function("typesafeai.internal.plan", "sync",  ["input"], binding_name="plan", binding_qualname="plan", binding_module=__name__)
+plan      = _define_function("typesafeai.internal.plan", "async", ["input"], binding_name="plan", binding_qualname="plan", binding_module=__name__)
 plan.__doc__ = """Raises:
-    InvalidArgument, DecodeError, ParseError, SerializationError, InvalidRequest, PromptRenderError"""
-plan_async = _define_function("typesafeai.internal.plan", "async", ["input"], binding_name="plan_async", binding_qualname="plan_async", binding_module=__name__)
-plan_async.__doc__ = """Raises:
-    InvalidArgument, DecodeError, ParseError, SerializationError, InvalidRequest, PromptRenderError"""
+    InvalidArgument, InvalidRequest, PromptRenderError"""
+plan_sync = _define_function("typesafeai.internal.plan", "sync",  ["input"], binding_name="plan_sync", binding_qualname="plan_sync", binding_module=__name__)
+plan_sync.__doc__ = """Raises:
+    InvalidArgument, InvalidRequest, PromptRenderError"""
 
 
-request       = _define_function("typesafeai.internal.request", "sync",  ["c", "input", "p", "preview"], binding_name="request", binding_qualname="request", binding_module=__name__)
+request      = _define_function("typesafeai.internal.request", "async", ["c", "input", "p", "preview"], binding_name="request", binding_qualname="request", binding_module=__name__)
 request.__doc__ = """Raises:
     Io, ParseError, SerializationError, InvalidRequest"""
-request_async = _define_function("typesafeai.internal.request", "async", ["c", "input", "p", "preview"], binding_name="request_async", binding_qualname="request_async", binding_module=__name__)
-request_async.__doc__ = """Raises:
+request_sync = _define_function("typesafeai.internal.request", "sync",  ["c", "input", "p", "preview"], binding_name="request_sync", binding_qualname="request_sync", binding_module=__name__)
+request_sync.__doc__ = """Raises:
     Io, ParseError, SerializationError, InvalidRequest"""
 
 
@@ -145,32 +145,32 @@ class Response(pydantic.BaseModel):
     usage: typing.Optional[Usage] = None
 
 
-failed       = _define_function("typesafeai.internal.failed", "sync",  ["detail"], binding_name="failed", binding_qualname="failed", binding_module=__name__)
-failed_async = _define_function("typesafeai.internal.failed", "async", ["detail"], binding_name="failed_async", binding_qualname="failed_async", binding_module=__name__)
+failed      = _define_function("typesafeai.internal.failed", "async", ["detail"], binding_name="failed", binding_qualname="failed", binding_module=__name__)
+failed_sync = _define_function("typesafeai.internal.failed", "sync",  ["detail"], binding_name="failed_sync", binding_qualname="failed_sync", binding_module=__name__)
 
 
-decode       = _define_function("typesafeai.internal.decode", "sync",  ["leaf", "answer"], binding_name="decode", binding_qualname="decode", binding_module=__name__)
+decode      = _define_function("typesafeai.internal.decode", "async", ["leaf", "answer"], binding_name="decode", binding_qualname="decode", binding_module=__name__)
 decode.__doc__ = """Raises:
     ParseFailed"""
-decode_async = _define_function("typesafeai.internal.decode", "async", ["leaf", "answer"], binding_name="decode_async", binding_qualname="decode_async", binding_module=__name__)
-decode_async.__doc__ = """Raises:
+decode_sync = _define_function("typesafeai.internal.decode", "sync",  ["leaf", "answer"], binding_name="decode_sync", binding_qualname="decode_sync", binding_module=__name__)
+decode_sync.__doc__ = """Raises:
     ParseFailed"""
 
 
-assemble       = _define_function("typesafeai.internal.assemble", "sync",  ["ty", "path", "values"], binding_name="assemble", binding_qualname="assemble", binding_module=__name__)
+assemble      = _define_function("typesafeai.internal.assemble", "async", ["ty", "path", "values"], binding_name="assemble", binding_qualname="assemble", binding_module=__name__)
 assemble.__doc__ = """Raises:
-    DecodeError, ParseError, SerializationError"""
-assemble_async = _define_function("typesafeai.internal.assemble", "async", ["ty", "path", "values"], binding_name="assemble_async", binding_qualname="assemble_async", binding_module=__name__)
-assemble_async.__doc__ = """Raises:
-    DecodeError, ParseError, SerializationError"""
+    InvalidArgument"""
+assemble_sync = _define_function("typesafeai.internal.assemble", "sync",  ["ty", "path", "values"], binding_name="assemble_sync", binding_qualname="assemble_sync", binding_module=__name__)
+assemble_sync.__doc__ = """Raises:
+    InvalidArgument"""
 
 
-invoke       = _define_function("typesafeai.internal.invoke", "sync",  ["c", "input"], binding_name="invoke", binding_qualname="invoke", binding_module=__name__)
+invoke      = _define_function("typesafeai.internal.invoke", "async", ["c", "input"], binding_name="invoke", binding_qualname="invoke", binding_module=__name__)
 invoke.__doc__ = """Raises:
-    InvalidArgument, Io, ParseError, Timeout, DecodeError, SerializationError"""
-invoke_async = _define_function("typesafeai.internal.invoke", "async", ["c", "input"], binding_name="invoke_async", binding_qualname="invoke_async", binding_module=__name__)
-invoke_async.__doc__ = """Raises:
-    InvalidArgument, Io, ParseError, Timeout, DecodeError, SerializationError"""
+    InvalidArgument, Io, ParseError, Timeout, SerializationError"""
+invoke_sync = _define_function("typesafeai.internal.invoke", "sync",  ["c", "input"], binding_name="invoke_sync", binding_qualname="invoke_sync", binding_module=__name__)
+invoke_sync.__doc__ = """Raises:
+    InvalidArgument, Io, ParseError, Timeout, SerializationError"""
 
 
 __all__ = [
@@ -178,28 +178,28 @@ __all__ = [
     "Leaf",
     "Plan",
     "reject",
-    "reject_async",
+    "reject_sync",
     "options",
-    "options_async",
+    "options_sync",
     "accepts_null",
-    "accepts_null_async",
+    "accepts_null_sync",
     "collect",
-    "collect_async",
+    "collect_sync",
     "text_blocks",
-    "text_blocks_async",
+    "text_blocks_sync",
     "plan",
-    "plan_async",
+    "plan_sync",
     "request",
-    "request_async",
+    "request_sync",
     "Answer",
     "Usage",
     "Response",
     "failed",
-    "failed_async",
+    "failed_sync",
     "decode",
-    "decode_async",
+    "decode_sync",
     "assemble",
-    "assemble_async",
+    "assemble_sync",
     "invoke",
-    "invoke_async",
+    "invoke_sync",
 ]

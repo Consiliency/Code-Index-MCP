@@ -40,6 +40,18 @@ class Table(pydantic.BaseModel):
 
     A parsed document is itself a `Table`. Nested tables — `[a.b]`, inline
     `{ ... }`, and array-of-table entries — are `Table` values inside `items`.
+
+    ```baml
+    let config = baml.toml.Table.parse(source);
+    config.table("server").set("port", 3000);
+    config.table("server").set("enabled", true);
+    let text = config.to_string();
+    ```
+
+    Attributes:
+        items
+        field_source: (internal) Original document text, retained by parse for serialization.
+        field_renamed: (internal) Source keys for edited entries; null marks a newly inserted key.
     """
     model_config = pydantic.ConfigDict(
         arbitrary_types_allowed=True,
@@ -47,11 +59,27 @@ class Table(pydantic.BaseModel):
         populate_by_name=True,
     )
     items: typing.Dict[str, Item]
-    parse       = staticmethod(_define_function("baml.toml.Table.parse", "sync",  ["s"], binding_name="parse", binding_qualname="Table.parse", binding_module=__name__))
-    parse_async = staticmethod(_define_function("baml.toml.Table.parse", "async", ["s"], binding_name="parse_async", binding_qualname="Table.parse_async", binding_module=__name__))
+    field_source: typing.Optional[str] = pydantic.Field(default=None, alias="_source")
+    field_renamed: typing.Optional[typing.Dict[str, typing.Optional[str]]] = pydantic.Field(default=None, alias="_renamed")
+    new      = staticmethod(_define_function("baml.toml.Table.new", "async", [], binding_name="new", binding_qualname="Table.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("baml.toml.Table.new", "sync",  [], binding_name="new_sync", binding_qualname="Table.new_sync", binding_module=__name__))
+    parse      = staticmethod(_define_function("baml.toml.Table.parse", "async", ["s"], binding_name="parse", binding_qualname="Table.parse", binding_module=__name__))
+    parse_sync = staticmethod(_define_function("baml.toml.Table.parse", "sync",  ["s"], binding_name="parse_sync", binding_qualname="Table.parse_sync", binding_module=__name__))
+    get      = _define_function("baml.toml.Table.get", "async", ["self", "key"], binding_name="get", binding_qualname="Table.get", binding_module=__name__)
+    get_sync = _define_function("baml.toml.Table.get", "sync",  ["self", "key"], binding_name="get_sync", binding_qualname="Table.get_sync", binding_module=__name__)
+    set      = _define_function("baml.toml.Table.set", "async", ["self", "key", "value"], binding_name="set", binding_qualname="Table.set", binding_module=__name__)
+    set_sync = _define_function("baml.toml.Table.set", "sync",  ["self", "key", "value"], binding_name="set_sync", binding_qualname="Table.set_sync", binding_module=__name__)
+    remove      = _define_function("baml.toml.Table.remove", "async", ["self", "key"], binding_name="remove", binding_qualname="Table.remove", binding_module=__name__)
+    remove_sync = _define_function("baml.toml.Table.remove", "sync",  ["self", "key"], binding_name="remove_sync", binding_qualname="Table.remove_sync", binding_module=__name__)
+    table      = _define_function("baml.toml.Table.table", "async", ["self", "key"], binding_name="table", binding_qualname="Table.table", binding_module=__name__)
+    table_sync = _define_function("baml.toml.Table.table", "sync",  ["self", "key"], binding_name="table_sync", binding_qualname="Table.table_sync", binding_module=__name__)
+    rename      = _define_function("baml.toml.Table.rename", "async", ["self", "from_", "to"], param_aliases={"from_": "from"}, binding_name="rename", binding_qualname="Table.rename", binding_module=__name__)
+    rename_sync = _define_function("baml.toml.Table.rename", "sync",  ["self", "from_", "to"], param_aliases={"from_": "from"}, binding_name="rename_sync", binding_qualname="Table.rename_sync", binding_module=__name__)
+    _to_string_impl_      = _define_function("baml.toml.Table._to_string_impl", "async", ["self"], binding_name="_to_string_impl_", binding_qualname="Table._to_string_impl_", binding_module=__name__)
+    _to_string_impl__sync = _define_function("baml.toml.Table._to_string_impl", "sync",  ["self"], binding_name="_to_string_impl__sync", binding_qualname="Table._to_string_impl__sync", binding_module=__name__)
 
 
-table_from_json       = _define_function("baml.toml.table_from_json", "sync",  ["j"], binding_name="table_from_json", binding_qualname="table_from_json", binding_module=__name__)
+table_from_json      = _define_function("baml.toml.table_from_json", "async", ["j"], binding_name="table_from_json", binding_qualname="table_from_json", binding_module=__name__)
 table_from_json.__doc__ = """Decodes a JSON object into a `Table`, skipping null values.
 
 A `null` object value is dropped key and all — the key does not appear in
@@ -70,8 +98,8 @@ recursive `json` map pattern is analyzed without the abstract `Self` of
 
 Raises:
     DecodeError"""
-table_from_json_async = _define_function("baml.toml.table_from_json", "async", ["j"], binding_name="table_from_json_async", binding_qualname="table_from_json_async", binding_module=__name__)
-table_from_json_async.__doc__ = """Decodes a JSON object into a `Table`, skipping null values.
+table_from_json_sync = _define_function("baml.toml.table_from_json", "sync",  ["j"], binding_name="table_from_json_sync", binding_qualname="table_from_json_sync", binding_module=__name__)
+table_from_json_sync.__doc__ = """Decodes a JSON object into a `Table`, skipping null values.
 
 A `null` object value is dropped key and all — the key does not appear in
 `items` — and nested objects are decoded the same way. A `null` inside an
@@ -91,7 +119,7 @@ Raises:
     DecodeError"""
 
 
-item_to_json       = _define_function("baml.toml.item_to_json", "sync",  ["item"], binding_name="item_to_json", binding_qualname="item_to_json", binding_module=__name__)
+item_to_json      = _define_function("baml.toml.item_to_json", "async", ["item"], binding_name="item_to_json", binding_qualname="item_to_json", binding_module=__name__)
 item_to_json.__doc__ = """Converts a TOML item to a JSON value.
 
 Lossy: TOML datetimes become JSON strings — `ZonedDateTime` as RFC 3339,
@@ -106,8 +134,8 @@ round-trip, because `item_from_json` reads those strings back as strings.
 
 Raises:
     SerializationError"""
-item_to_json_async = _define_function("baml.toml.item_to_json", "async", ["item"], binding_name="item_to_json_async", binding_qualname="item_to_json_async", binding_module=__name__)
-item_to_json_async.__doc__ = """Converts a TOML item to a JSON value.
+item_to_json_sync = _define_function("baml.toml.item_to_json", "sync",  ["item"], binding_name="item_to_json_sync", binding_qualname="item_to_json_sync", binding_module=__name__)
+item_to_json_sync.__doc__ = """Converts a TOML item to a JSON value.
 
 Lossy: TOML datetimes become JSON strings — `ZonedDateTime` as RFC 3339,
 the `Plain*` types as zoneless ISO 8601. The conversion does not
@@ -123,7 +151,7 @@ Raises:
     SerializationError"""
 
 
-item_from_json       = _define_function("baml.toml.item_from_json", "sync",  ["json"], binding_name="item_from_json", binding_qualname="item_from_json", binding_module=__name__)
+item_from_json      = _define_function("baml.toml.item_from_json", "async", ["json"], binding_name="item_from_json", binding_qualname="item_from_json", binding_module=__name__)
 item_from_json.__doc__ = """Converts a JSON value to a TOML item.
 
 `Table.from_json` is usually the better entry point, since it skips nulls
@@ -139,8 +167,8 @@ datetime loss noted there: a JSON string stays a `string`, never a
 
 Raises:
     DecodeError"""
-item_from_json_async = _define_function("baml.toml.item_from_json", "async", ["json"], binding_name="item_from_json_async", binding_qualname="item_from_json_async", binding_module=__name__)
-item_from_json_async.__doc__ = """Converts a JSON value to a TOML item.
+item_from_json_sync = _define_function("baml.toml.item_from_json", "sync",  ["json"], binding_name="item_from_json_sync", binding_qualname="item_from_json_sync", binding_module=__name__)
+item_from_json_sync.__doc__ = """Converts a JSON value to a TOML item.
 
 `Table.from_json` is usually the better entry point, since it skips nulls
 instead of erroring on them. This inverts `item_to_json` only up to the
@@ -162,7 +190,7 @@ class ParseError(pydantic.BaseModel):
     TOML text that cannot be read as a `Table`.
 
     Covers both syntax errors and values TOML admits but BAML cannot hold,
-    notably 64-bit integers outside BAML's 63-bit `int`. For a syntax error
+    such as a datetime naming a date that does not exist. For a syntax error
     `message` is the parser's own diagnostic, locating the offending span; for
     an unrepresentable value it names the limit instead.
     """
@@ -178,10 +206,10 @@ __all__ = [
     "Item",
     "Table",
     "table_from_json",
-    "table_from_json_async",
+    "table_from_json_sync",
     "item_to_json",
-    "item_to_json_async",
+    "item_to_json_sync",
     "item_from_json",
-    "item_from_json_async",
+    "item_from_json_sync",
     "ParseError",
 ]

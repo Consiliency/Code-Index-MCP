@@ -321,21 +321,22 @@ wheels = [
 
 [[package]]
 name = "baml-bridge"
-version = "0.23.0"
+version = "0.28.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "protobuf" },
+    { name = "pydantic" },
     { name = "typing-extensions" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ae/ed/3e6972fc5b039d2d2d251e8d4b75cc8ec27e7276c679caf4055612a46907/baml_bridge-0.23.0-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:374e4198932e0e700f49caa05a243aa2555acd9a7ca7a83c9a7c0a704c1c0831", size = 15978665, upload-time = "2026-10-26T02:31:26.1Z" },
-    { url = "https://files.pythonhosted.org/packages/ec/59/0687ff0f0955d2ce5ff7487a4df53ec9e120c7ed42cfcf14f6201f1737e4/baml_bridge-0.23.0-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:a26dd8845a4f4bab1a3422f34da79d84971535b6f682b8c9c9edc9917f5880da", size = 14968865, upload-time = "2026-10-26T02:31:29.24Z" },
-    { url = "https://files.pythonhosted.org/packages/24/a3/18b9d21e2d0e26e5434c6072de8751a7c28f305b25d57d4be892ef5cf4e9/baml_bridge-0.23.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:5db87e41702a6d61bc7d86004ba1950c00d2e01241d55a044a251af0931e8bd3", size = 16410420, upload-time = "2026-10-26T02:31:32.242Z" },
-    { url = "https://files.pythonhosted.org/packages/f5/9e/7c09c4099d53265eb4519dd1b3af49a0b5b0171d4249a143459a34e9a6e8/baml_bridge-0.23.0-cp310-abi3-manylinux_2_24_aarch64.whl", hash = "sha256:50866a8799512c084588d3829320353df807665de9d0f435057836ab5e02ae33", size = 15306461, upload-time = "2026-10-26T02:31:35.102Z" },
-    { url = "https://files.pythonhosted.org/packages/a5/fe/58b81f44e235eeade17c4b37a76b2e893826cbecee6eeba100d0b8b82e87/baml_bridge-0.23.0-cp310-abi3-musllinux_1_1_aarch64.whl", hash = "sha256:86a270e38f9a84f26faf3bf704942a20addd2f5fcd66e2711546d00397c4a9e0", size = 15503516, upload-time = "2026-10-26T02:31:38.954Z" },
-    { url = "https://files.pythonhosted.org/packages/54/ee/6ffef14068bf8036384fc55613dccad94ef088708093b3f79740774665fb/baml_bridge-0.23.0-cp310-abi3-musllinux_1_1_x86_64.whl", hash = "sha256:d103c80419c8c74c13d409c3adef067bf0eeac197f9ab8f157ab56145b77ed88", size = 16592832, upload-time = "2026-10-26T02:31:42.326Z" },
-    { url = "https://files.pythonhosted.org/packages/f8/38/a2c6351ebc004ade72734477b1f09b1b31fa676fdae476360b4277400203/baml_bridge-0.23.0-cp310-abi3-win_amd64.whl", hash = "sha256:1392b0bc8375cd4fcf3d3c49fc33c5f38136df8987cf97a9940d955499f0f2ea", size = 17552322, upload-time = "2026-10-26T02:31:45.669Z" },
-    { url = "https://files.pythonhosted.org/packages/bb/0b/a780ede7926a61a390ea1c1047c4eacd75cf494431ec0ad0ea290ea5cdfe/baml_bridge-0.23.0-cp310-abi3-win_arm64.whl", hash = "sha256:b897c0c5051f630795c587bcb419d9958c8c1149fd28cc46eaff533bc91d19ca", size = 16408101, upload-time = "2026-10-26T02:31:49.096Z" },
+    { url = "https://files.pythonhosted.org/packages/37/5f/ceb823ca55f9afbb3805ac85c9207a22d570cb48743835f77f878cbbee88/baml_bridge-0.28.0-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:2b7246b6c7244dcac5180f15e10417c03dff0bcc8c99375fec539cc63ab3e8c3", size = 17503273, upload-time = "2026-12-08T15:21:36.646Z" },
+    { url = "https://files.pythonhosted.org/packages/63/ef/9144c3c836dee7f39c8f76ad6b5e8e0d29c4f878606ecc0e6b665f1bbf7a/baml_bridge-0.28.0-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:43d003461b49200bfb959f83d48d479edc86291f075ec2c3e27bd7e32e49311c", size = 16415550, upload-time = "2026-12-08T15:21:39.551Z" },
+    { url = "https://files.pythonhosted.org/packages/16/80/d64753ca45341f61f34ff50f9a03ddaf60fab5a7ca7be0fa6be95520a18e/baml_bridge-0.28.0-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:3f57c4c29225a074405990c9143e3a383224b41710a4f242881ea92c6e358b07", size = 17980469, upload-time = "2026-12-08T15:21:42.318Z" },
+    { url = "https://files.pythonhosted.org/packages/b7/c6/cb1f7d7dd4580c158b6a46919677ae0a3c8af008466bc99a9bda90120983/baml_bridge-0.28.0-cp310-abi3-manylinux_2_24_aarch64.whl", hash = "sha256:7673897ab60340111f11dd5871ae63db09c1df208604aefdb42666cfe4d8466c", size = 16764200, upload-time = "2026-12-08T15:21:45.191Z" },
+    { url = "https://files.pythonhosted.org/packages/73/4a/a2cc6e0784f4f1523197b48a1aa39acde91a1728895421f04267498097e8/baml_bridge-0.28.0-cp310-abi3-musllinux_1_1_aarch64.whl", hash = "sha256:c5290535530677a19a27194ed837a308889c513b5c0fae98d67e3414dc7f65da", size = 16964852, upload-time = "2026-12-08T15:21:48.31Z" },
+    { url = "https://files.pythonhosted.org/packages/1c/7f/cd70f694467fd9598c9e23c8673f273f55d40ef53fdf7624a5f38e5530a2/baml_bridge-0.28.0-cp310-abi3-musllinux_1_1_x86_64.whl", hash = "sha256:2e1069a9cd25cb9f7ae2961f06e03a67ad3fc266f22dfeb9de4f35308dfffa3a", size = 18155147, upload-time = "2026-12-08T15:21:51.106Z" },
+    { url = "https://files.pythonhosted.org/packages/f7/5d/2b2397ee4fb9e049ec20c3db3cf0ea2627ffc30e14911761cb05f45a63eb/baml_bridge-0.28.0-cp310-abi3-win_amd64.whl", hash = "sha256:8d80c51a12df46ac7f37bf0f01b664bbc14015586f82a3bd3a63b091259bfab0", size = 19172587, upload-time = "2026-12-08T15:21:53.728Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/a7/b4d88c1ca39f72f1c877b5fdb49f163918e753037a6ad5b04bafd7d158bc/baml_bridge-0.28.0-cp310-abi3-win_arm64.whl", hash = "sha256:4636e6e4141e582cdadfdac2b19b88fa074d726d2fc8806d4ed2062b6ab2a0ec", size = 17909722, upload-time = "2026-12-08T15:21:56.369Z" },
 ]
 
 [[package]]
@@ -1572,7 +1573,7 @@ requires-dist = [
     { name = "argon2-cffi", specifier = ">=23.1.0" },
     { name = "asyncpg", marker = "extra == 'production'", specifier = ">=0.29" },
     { name = "asynctest", marker = "extra == 'dev'", specifier = ">=0.13.0" },
-    { name = "baml-bridge", specifier = "==0.23.0" },
+    { name = "baml-bridge", specifier = "==0.28.0" },
     { name = "bandit", marker = "extra == 'dev'", specifier = ">=1.7.5" },
     { name = "bcrypt", specifier = ">=4.0.0" },
     { name = "black", marker = "extra == 'dev'", specifier = ">=23.7.0" },

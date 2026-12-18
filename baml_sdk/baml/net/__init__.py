@@ -29,36 +29,28 @@ if typing.TYPE_CHECKING:
     from ... import baml
 
 from baml_bridge import (
-    BamlPyHandle as _BamlPyHandle,
+    BamlOpaque as _BamlOpaque,
     define_function as _define_function,
 )
 
 
-class TcpStream(pydantic.BaseModel):
+class TcpStream(_BamlOpaque):
     """
     A TCP connection. Created by `baml.net.TcpStream.connect` or returned by
     `baml.net.TcpListener.accept`.
 
     Implements `baml.io.Read` and `baml.io.Write`.
-
-    Attributes:
-        field_handle: (internal)
     """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    connect       = staticmethod(_define_function("baml.net.TcpStream.connect", "sync",  ["addr"], ["timeout"], binding_name="connect", binding_qualname="TcpStream.connect", binding_module=__name__))
-    connect_async = staticmethod(_define_function("baml.net.TcpStream.connect", "async", ["addr"], ["timeout"], binding_name="connect_async", binding_qualname="TcpStream.connect_async", binding_module=__name__))
-    _connect_       = staticmethod(_define_function("baml.net.TcpStream._connect", "sync",  ["addr", "timeout_nanos"], binding_name="_connect_", binding_qualname="TcpStream._connect_", binding_module=__name__))
-    _connect__async = staticmethod(_define_function("baml.net.TcpStream._connect", "async", ["addr", "timeout_nanos"], binding_name="_connect__async", binding_qualname="TcpStream._connect__async", binding_module=__name__))
-    close       = _define_function("baml.net.TcpStream.close", "sync",  ["self"], binding_name="close", binding_qualname="TcpStream.close", binding_module=__name__)
-    close_async = _define_function("baml.net.TcpStream.close", "async", ["self"], binding_name="close_async", binding_qualname="TcpStream.close_async", binding_module=__name__)
+    __slots__ = ()
+    connect      = staticmethod(_define_function("baml.net.TcpStream.connect", "async", ["addr"], ["timeout"], binding_name="connect", binding_qualname="TcpStream.connect", binding_module=__name__))
+    connect_sync = staticmethod(_define_function("baml.net.TcpStream.connect", "sync",  ["addr"], ["timeout"], binding_name="connect_sync", binding_qualname="TcpStream.connect_sync", binding_module=__name__))
+    _connect      = staticmethod(_define_function("baml.net.TcpStream._connect", "async", ["addr", "timeout_nanos"], binding_name="_connect", binding_qualname="TcpStream._connect", binding_module=__name__))
+    _connect_sync = staticmethod(_define_function("baml.net.TcpStream._connect", "sync",  ["addr", "timeout_nanos"], binding_name="_connect_sync", binding_qualname="TcpStream._connect_sync", binding_module=__name__))
+    close      = _define_function("baml.net.TcpStream.close", "async", ["self"], binding_name="close", binding_qualname="TcpStream.close", binding_module=__name__)
+    close_sync = _define_function("baml.net.TcpStream.close", "sync",  ["self"], binding_name="close_sync", binding_qualname="TcpStream.close_sync", binding_module=__name__)
 
 
-class TcpListener(pydantic.BaseModel):
+class TcpListener(_BamlOpaque):
     """
     A bound TCP listener. Created by `baml.net.TcpListener.bind`. Calling `accept`
     suspends the current BAML thread until an incoming connection arrives (or the
@@ -75,50 +67,34 @@ class TcpListener(pydantic.BaseModel):
         }
     }
     ```
-
-    Attributes:
-        field_handle: (internal)
     """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    bind       = staticmethod(_define_function("baml.net.TcpListener.bind", "sync",  ["addr"], binding_name="bind", binding_qualname="TcpListener.bind", binding_module=__name__))
-    bind_async = staticmethod(_define_function("baml.net.TcpListener.bind", "async", ["addr"], binding_name="bind_async", binding_qualname="TcpListener.bind_async", binding_module=__name__))
-    accept       = _define_function("baml.net.TcpListener.accept", "sync",  ["self"], binding_name="accept", binding_qualname="TcpListener.accept", binding_module=__name__)
-    accept_async = _define_function("baml.net.TcpListener.accept", "async", ["self"], binding_name="accept_async", binding_qualname="TcpListener.accept_async", binding_module=__name__)
-    close       = _define_function("baml.net.TcpListener.close", "sync",  ["self"], binding_name="close", binding_qualname="TcpListener.close", binding_module=__name__)
-    close_async = _define_function("baml.net.TcpListener.close", "async", ["self"], binding_name="close_async", binding_qualname="TcpListener.close_async", binding_module=__name__)
+    __slots__ = ()
+    bind      = staticmethod(_define_function("baml.net.TcpListener.bind", "async", ["addr"], binding_name="bind", binding_qualname="TcpListener.bind", binding_module=__name__))
+    bind_sync = staticmethod(_define_function("baml.net.TcpListener.bind", "sync",  ["addr"], binding_name="bind_sync", binding_qualname="TcpListener.bind_sync", binding_module=__name__))
+    accept      = _define_function("baml.net.TcpListener.accept", "async", ["self"], binding_name="accept", binding_qualname="TcpListener.accept", binding_module=__name__)
+    accept_sync = _define_function("baml.net.TcpListener.accept", "sync",  ["self"], binding_name="accept_sync", binding_qualname="TcpListener.accept_sync", binding_module=__name__)
+    close      = _define_function("baml.net.TcpListener.close", "async", ["self"], binding_name="close", binding_qualname="TcpListener.close", binding_module=__name__)
+    close_sync = _define_function("baml.net.TcpListener.close", "sync",  ["self"], binding_name="close_sync", binding_qualname="TcpListener.close_sync", binding_module=__name__)
 
 
-class UdpSocket(pydantic.BaseModel):
+class UdpSocket(_BamlOpaque):
     """
     A UDP socket. Created by `baml.net.UdpSocket.bind`. UDP is connectionless and
     message-oriented: every `send_to` / `recv_from` carries a single datagram.
-
-    Attributes:
-        field_handle: (internal)
     """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    bind       = staticmethod(_define_function("baml.net.UdpSocket.bind", "sync",  ["addr"], binding_name="bind", binding_qualname="UdpSocket.bind", binding_module=__name__))
-    bind_async = staticmethod(_define_function("baml.net.UdpSocket.bind", "async", ["addr"], binding_name="bind_async", binding_qualname="UdpSocket.bind_async", binding_module=__name__))
-    send_to       = _define_function("baml.net.UdpSocket.send_to", "sync",  ["self", "data", "addr"], ["timeout"], binding_name="send_to", binding_qualname="UdpSocket.send_to", binding_module=__name__)
-    send_to_async = _define_function("baml.net.UdpSocket.send_to", "async", ["self", "data", "addr"], ["timeout"], binding_name="send_to_async", binding_qualname="UdpSocket.send_to_async", binding_module=__name__)
-    _send_to_       = _define_function("baml.net.UdpSocket._send_to", "sync",  ["self", "data", "addr", "timeout_nanos"], binding_name="_send_to_", binding_qualname="UdpSocket._send_to_", binding_module=__name__)
-    _send_to__async = _define_function("baml.net.UdpSocket._send_to", "async", ["self", "data", "addr", "timeout_nanos"], binding_name="_send_to__async", binding_qualname="UdpSocket._send_to__async", binding_module=__name__)
-    recv_from       = _define_function("baml.net.UdpSocket.recv_from", "sync",  ["self"], ["timeout"], binding_name="recv_from", binding_qualname="UdpSocket.recv_from", binding_module=__name__)
-    recv_from_async = _define_function("baml.net.UdpSocket.recv_from", "async", ["self"], ["timeout"], binding_name="recv_from_async", binding_qualname="UdpSocket.recv_from_async", binding_module=__name__)
-    _recv_from_       = _define_function("baml.net.UdpSocket._recv_from", "sync",  ["self", "timeout_nanos"], binding_name="_recv_from_", binding_qualname="UdpSocket._recv_from_", binding_module=__name__)
-    _recv_from__async = _define_function("baml.net.UdpSocket._recv_from", "async", ["self", "timeout_nanos"], binding_name="_recv_from__async", binding_qualname="UdpSocket._recv_from__async", binding_module=__name__)
-    close       = _define_function("baml.net.UdpSocket.close", "sync",  ["self"], binding_name="close", binding_qualname="UdpSocket.close", binding_module=__name__)
-    close_async = _define_function("baml.net.UdpSocket.close", "async", ["self"], binding_name="close_async", binding_qualname="UdpSocket.close_async", binding_module=__name__)
+    __slots__ = ()
+    bind      = staticmethod(_define_function("baml.net.UdpSocket.bind", "async", ["addr"], binding_name="bind", binding_qualname="UdpSocket.bind", binding_module=__name__))
+    bind_sync = staticmethod(_define_function("baml.net.UdpSocket.bind", "sync",  ["addr"], binding_name="bind_sync", binding_qualname="UdpSocket.bind_sync", binding_module=__name__))
+    send_to      = _define_function("baml.net.UdpSocket.send_to", "async", ["self", "data", "addr"], ["timeout"], binding_name="send_to", binding_qualname="UdpSocket.send_to", binding_module=__name__)
+    send_to_sync = _define_function("baml.net.UdpSocket.send_to", "sync",  ["self", "data", "addr"], ["timeout"], binding_name="send_to_sync", binding_qualname="UdpSocket.send_to_sync", binding_module=__name__)
+    _send_to      = _define_function("baml.net.UdpSocket._send_to", "async", ["self", "data", "addr", "timeout_nanos"], binding_name="_send_to", binding_qualname="UdpSocket._send_to", binding_module=__name__)
+    _send_to_sync = _define_function("baml.net.UdpSocket._send_to", "sync",  ["self", "data", "addr", "timeout_nanos"], binding_name="_send_to_sync", binding_qualname="UdpSocket._send_to_sync", binding_module=__name__)
+    recv_from      = _define_function("baml.net.UdpSocket.recv_from", "async", ["self"], ["timeout"], binding_name="recv_from", binding_qualname="UdpSocket.recv_from", binding_module=__name__)
+    recv_from_sync = _define_function("baml.net.UdpSocket.recv_from", "sync",  ["self"], ["timeout"], binding_name="recv_from_sync", binding_qualname="UdpSocket.recv_from_sync", binding_module=__name__)
+    _recv_from      = _define_function("baml.net.UdpSocket._recv_from", "async", ["self", "timeout_nanos"], binding_name="_recv_from", binding_qualname="UdpSocket._recv_from", binding_module=__name__)
+    _recv_from_sync = _define_function("baml.net.UdpSocket._recv_from", "sync",  ["self", "timeout_nanos"], binding_name="_recv_from_sync", binding_qualname="UdpSocket._recv_from_sync", binding_module=__name__)
+    close      = _define_function("baml.net.UdpSocket.close", "async", ["self"], binding_name="close", binding_qualname="UdpSocket.close", binding_module=__name__)
+    close_sync = _define_function("baml.net.UdpSocket.close", "sync",  ["self"], binding_name="close_sync", binding_qualname="UdpSocket.close_sync", binding_module=__name__)
 
 
 class Datagram(pydantic.BaseModel):

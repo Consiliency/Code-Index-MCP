@@ -21,25 +21,27 @@
 
 from __future__ import annotations
 
+_SDK_PACKAGE = __name__.rpartition(".")[0]
+
 FUNCTIONS: dict[str, dict[str, object]] = {
     "user.SummarizeChunkAlone": {
-        "module": "baml_sdk",
+        "module": _SDK_PACKAGE,
         "type_params": (),
         "direct": "SummarizeChunkAlone",
-        "direct_async": "SummarizeChunkAlone_async",
+        "direct_sync": "SummarizeChunkAlone_sync",
         "spec": "SummarizeChunkAlone_spec",
-        "spec_async": "SummarizeChunkAlone_spec_async",
+        "spec_sync": "SummarizeChunkAlone_spec_sync",
         "stream": "SummarizeChunkAlone_stream",
-        "stream_async": "SummarizeChunkAlone_stream_async",
+        "stream_sync": "SummarizeChunkAlone_stream_sync",
     },
     "user.SummarizeFileChunks": {
-        "module": "baml_sdk",
+        "module": _SDK_PACKAGE,
         "type_params": (),
         "direct": "SummarizeFileChunks",
-        "direct_async": "SummarizeFileChunks_async",
+        "direct_sync": "SummarizeFileChunks_sync",
         "spec": "SummarizeFileChunks_spec",
-        "spec_async": "SummarizeFileChunks_spec_async",
+        "spec_sync": "SummarizeFileChunks_spec_sync",
         "stream": "SummarizeFileChunks_stream",
-        "stream_async": "SummarizeFileChunks_stream_async",
+        "stream_sync": "SummarizeFileChunks_stream_sync",
     },
 }

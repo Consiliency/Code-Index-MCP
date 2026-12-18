@@ -64,42 +64,42 @@ class FileSummaryResult(pydantic.BaseModel):
     summaries: typing.List[ChunkSummary]
 
 
-def SummarizeFileChunks(language: str, file_path: str, file_content: str, chunks: typing.List[ChunkInput], *, on_event: typing.Union[typing.Callable[[ai.events.Event], None], None, UNSET] = None, _baml: _BamlOptions | None = None) -> FileSummaryResult:
+async def SummarizeFileChunks(language: str, file_path: str, file_content: str, chunks: typing.List[ChunkInput], *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> FileSummaryResult:
     """Raises:
         CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
-async def SummarizeFileChunks_async(language: str, file_path: str, file_content: str, chunks: typing.List[ChunkInput], *, on_event: typing.Union[typing.Callable[[ai.events.Event], None], None, UNSET] = None, _baml: _BamlOptions | None = None) -> FileSummaryResult:
+def SummarizeFileChunks_sync(language: str, file_path: str, file_content: str, chunks: typing.List[ChunkInput], *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> FileSummaryResult:
     """Raises:
         CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
-def SummarizeFileChunks_spec(language: str, file_path: str, file_content: str, chunks: typing.List[ChunkInput], *, _baml: _BamlOptions | None = None) -> ai.FunctionSpec[FileSummaryResult]:
+async def SummarizeFileChunks_spec(language: str, file_path: str, file_content: str, chunks: typing.List[ChunkInput], *, _baml: _BamlOptions | None = None) -> ai.FunctionSpec[FileSummaryResult]:
     """Raises:
         InvalidArgument, Io, ParseError, InvalidRequest"""
-async def SummarizeFileChunks_spec_async(language: str, file_path: str, file_content: str, chunks: typing.List[ChunkInput], *, _baml: _BamlOptions | None = None) -> ai.FunctionSpec[FileSummaryResult]:
+def SummarizeFileChunks_spec_sync(language: str, file_path: str, file_content: str, chunks: typing.List[ChunkInput], *, _baml: _BamlOptions | None = None) -> ai.FunctionSpec[FileSummaryResult]:
     """Raises:
         InvalidArgument, Io, ParseError, InvalidRequest"""
-def SummarizeFileChunks_stream(language: str, file_path: str, file_content: str, chunks: typing.List[ChunkInput], *, on_event: typing.Union[typing.Callable[[ai.events.Event], None], None, UNSET] = None, _baml: _BamlOptions | None = None) -> _BamlStream[typing.Union[FileSummaryResult, _BamlStreamDone], FileSummaryResult, FileSummaryResult]:
+async def SummarizeFileChunks_stream(language: str, file_path: str, file_content: str, chunks: typing.List[ChunkInput], *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> _BamlStream[typing.Union[FileSummaryResult, _BamlStreamDone], FileSummaryResult, FileSummaryResult]:
     """Raises:
         CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
-async def SummarizeFileChunks_stream_async(language: str, file_path: str, file_content: str, chunks: typing.List[ChunkInput], *, on_event: typing.Union[typing.Callable[[ai.events.Event], None], None, UNSET] = None, _baml: _BamlOptions | None = None) -> _BamlStream[typing.Union[FileSummaryResult, _BamlStreamDone], FileSummaryResult, FileSummaryResult]:
+def SummarizeFileChunks_stream_sync(language: str, file_path: str, file_content: str, chunks: typing.List[ChunkInput], *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> _BamlStream[typing.Union[FileSummaryResult, _BamlStreamDone], FileSummaryResult, FileSummaryResult]:
     """Raises:
         CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
 
 
-def SummarizeChunkAlone(language: str, symbol: str, line_start: int, line_end: int, content: str, parent_context: str, file_context: str, *, on_event: typing.Union[typing.Callable[[ai.events.Event], None], None, UNSET] = None, _baml: _BamlOptions | None = None) -> ChunkSummary:
+async def SummarizeChunkAlone(language: str, symbol: str, line_start: int, line_end: int, content: str, parent_context: str, file_context: str, *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> ChunkSummary:
     """Raises:
         CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
-async def SummarizeChunkAlone_async(language: str, symbol: str, line_start: int, line_end: int, content: str, parent_context: str, file_context: str, *, on_event: typing.Union[typing.Callable[[ai.events.Event], None], None, UNSET] = None, _baml: _BamlOptions | None = None) -> ChunkSummary:
+def SummarizeChunkAlone_sync(language: str, symbol: str, line_start: int, line_end: int, content: str, parent_context: str, file_context: str, *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> ChunkSummary:
     """Raises:
         CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
-def SummarizeChunkAlone_spec(language: str, symbol: str, line_start: int, line_end: int, content: str, parent_context: str, file_context: str, *, _baml: _BamlOptions | None = None) -> ai.FunctionSpec[ChunkSummary]:
+async def SummarizeChunkAlone_spec(language: str, symbol: str, line_start: int, line_end: int, content: str, parent_context: str, file_context: str, *, _baml: _BamlOptions | None = None) -> ai.FunctionSpec[ChunkSummary]:
     """Raises:
         InvalidArgument, Io, ParseError, InvalidRequest"""
-async def SummarizeChunkAlone_spec_async(language: str, symbol: str, line_start: int, line_end: int, content: str, parent_context: str, file_context: str, *, _baml: _BamlOptions | None = None) -> ai.FunctionSpec[ChunkSummary]:
+def SummarizeChunkAlone_spec_sync(language: str, symbol: str, line_start: int, line_end: int, content: str, parent_context: str, file_context: str, *, _baml: _BamlOptions | None = None) -> ai.FunctionSpec[ChunkSummary]:
     """Raises:
         InvalidArgument, Io, ParseError, InvalidRequest"""
-def SummarizeChunkAlone_stream(language: str, symbol: str, line_start: int, line_end: int, content: str, parent_context: str, file_context: str, *, on_event: typing.Union[typing.Callable[[ai.events.Event], None], None, UNSET] = None, _baml: _BamlOptions | None = None) -> _BamlStream[typing.Union[ChunkSummary, _BamlStreamDone], ChunkSummary, ChunkSummary]:
+async def SummarizeChunkAlone_stream(language: str, symbol: str, line_start: int, line_end: int, content: str, parent_context: str, file_context: str, *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> _BamlStream[typing.Union[ChunkSummary, _BamlStreamDone], ChunkSummary, ChunkSummary]:
     """Raises:
         CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
-async def SummarizeChunkAlone_stream_async(language: str, symbol: str, line_start: int, line_end: int, content: str, parent_context: str, file_context: str, *, on_event: typing.Union[typing.Callable[[ai.events.Event], None], None, UNSET] = None, _baml: _BamlOptions | None = None) -> _BamlStream[typing.Union[ChunkSummary, _BamlStreamDone], ChunkSummary, ChunkSummary]:
+def SummarizeChunkAlone_stream_sync(language: str, symbol: str, line_start: int, line_end: int, content: str, parent_context: str, file_context: str, *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> _BamlStream[typing.Union[ChunkSummary, _BamlStreamDone], ChunkSummary, ChunkSummary]:
     """Raises:
         CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
 
@@ -109,17 +109,17 @@ __all__ = [
     "ChunkSummary",
     "FileSummaryResult",
     "SummarizeFileChunks",
-    "SummarizeFileChunks_async",
+    "SummarizeFileChunks_sync",
     "SummarizeFileChunks_spec",
-    "SummarizeFileChunks_spec_async",
+    "SummarizeFileChunks_spec_sync",
     "SummarizeFileChunks_stream",
-    "SummarizeFileChunks_stream_async",
+    "SummarizeFileChunks_stream_sync",
     "SummarizeChunkAlone",
-    "SummarizeChunkAlone_async",
+    "SummarizeChunkAlone_sync",
     "SummarizeChunkAlone_spec",
-    "SummarizeChunkAlone_spec_async",
+    "SummarizeChunkAlone_spec_sync",
     "SummarizeChunkAlone_stream",
-    "SummarizeChunkAlone_stream_async",
+    "SummarizeChunkAlone_stream_sync",
 ]
 
 from . import reflect as reflect

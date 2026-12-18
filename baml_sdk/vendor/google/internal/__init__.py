@@ -34,7 +34,10 @@ if typing.TYPE_CHECKING:
 from baml_bridge import define_function as _define_function
 
 
-gcp_access_token       = _define_function("google.internal.gcp_access_token", "sync",  ["credentials_json", "scope"], binding_name="gcp_access_token", binding_qualname="gcp_access_token", binding_module=__name__)
+VertexCredentials: typing.TypeAlias = typing.Tuple[typing.Optional[str], str]
+
+
+gcp_access_token      = _define_function("google.internal.gcp_access_token", "async", ["credentials_json", "scope"], binding_name="gcp_access_token", binding_qualname="gcp_access_token", binding_module=__name__)
 gcp_access_token.__doc__ = """Mints a Google Cloud OAuth2 access token for `scope`, returning the bare
 token (build `Bearer ${token}` yourself). Raises if no usable credential is
 found.
@@ -52,8 +55,8 @@ per request is cheap.
 
 Raises:
     AccessError, Io"""
-gcp_access_token_async = _define_function("google.internal.gcp_access_token", "async", ["credentials_json", "scope"], binding_name="gcp_access_token_async", binding_qualname="gcp_access_token_async", binding_module=__name__)
-gcp_access_token_async.__doc__ = """Mints a Google Cloud OAuth2 access token for `scope`, returning the bare
+gcp_access_token_sync = _define_function("google.internal.gcp_access_token", "sync",  ["credentials_json", "scope"], binding_name="gcp_access_token_sync", binding_qualname="gcp_access_token_sync", binding_module=__name__)
+gcp_access_token_sync.__doc__ = """Mints a Google Cloud OAuth2 access token for `scope`, returning the bare
 token (build `Bearer ${token}` yourself). Raises if no usable credential is
 found.
 
@@ -72,12 +75,30 @@ Raises:
     AccessError, Io"""
 
 
-gcp_project_id       = _define_function("google.internal.gcp_project_id", "sync",  ["credentials_json"], binding_name="gcp_project_id", binding_qualname="gcp_project_id", binding_module=__name__)
-gcp_project_id_async = _define_function("google.internal.gcp_project_id", "async", ["credentials_json"], binding_name="gcp_project_id_async", binding_qualname="gcp_project_id_async", binding_module=__name__)
+gcp_project_id      = _define_function("google.internal.gcp_project_id", "async", ["credentials_json"], binding_name="gcp_project_id", binding_qualname="gcp_project_id", binding_module=__name__)
+gcp_project_id.__doc__ = """Resolves the project id from `credentials_json` when it carries one, else
+from the google-auth chain (`GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT`, the
+ADC and gcloud config files, the GCE metadata server; the ADC credential
+files only without `credentials_json`). `null` means "not
+discoverable" — the caller reports it. A credential that cannot be used
+raises the error `gcp_access_token` would.
+
+Raises:
+    AccessError, Io"""
+gcp_project_id_sync = _define_function("google.internal.gcp_project_id", "sync",  ["credentials_json"], binding_name="gcp_project_id_sync", binding_qualname="gcp_project_id_sync", binding_module=__name__)
+gcp_project_id_sync.__doc__ = """Resolves the project id from `credentials_json` when it carries one, else
+from the google-auth chain (`GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT`, the
+ADC and gcloud config files, the GCE metadata server; the ADC credential
+files only without `credentials_json`). `null` means "not
+discoverable" — the caller reports it. A credential that cannot be used
+raises the error `gcp_access_token` would.
+
+Raises:
+    AccessError, Io"""
 
 
-gcp_quota_project_id       = _define_function("google.internal.gcp_quota_project_id", "sync",  ["credentials_json"], binding_name="gcp_quota_project_id", binding_qualname="gcp_quota_project_id", binding_module=__name__)
-gcp_quota_project_id_async = _define_function("google.internal.gcp_quota_project_id", "async", ["credentials_json"], binding_name="gcp_quota_project_id_async", binding_qualname="gcp_quota_project_id_async", binding_module=__name__)
+gcp_quota_project_id      = _define_function("google.internal.gcp_quota_project_id", "async", ["credentials_json"], binding_name="gcp_quota_project_id", binding_qualname="gcp_quota_project_id", binding_module=__name__)
+gcp_quota_project_id_sync = _define_function("google.internal.gcp_quota_project_id", "sync",  ["credentials_json"], binding_name="gcp_quota_project_id_sync", binding_qualname="gcp_quota_project_id_sync", binding_module=__name__)
 
 
 class GmInlineData(pydantic.BaseModel):
@@ -154,16 +175,16 @@ class GmPart(pydantic.BaseModel):
     functionCall: typing.Optional[GmFunctionCall] = None
     functionResponse: typing.Optional[GmFunctionResponse] = None
     thoughtSignature: typing.Optional[str] = None
-    of_text       = staticmethod(_define_function("google.internal.GmPart.of_text", "sync",  ["text"], binding_name="of_text", binding_qualname="GmPart.of_text", binding_module=__name__))
-    of_text_async = staticmethod(_define_function("google.internal.GmPart.of_text", "async", ["text"], binding_name="of_text_async", binding_qualname="GmPart.of_text_async", binding_module=__name__))
-    of_inline_data       = staticmethod(_define_function("google.internal.GmPart.of_inline_data", "sync",  ["data"], binding_name="of_inline_data", binding_qualname="GmPart.of_inline_data", binding_module=__name__))
-    of_inline_data_async = staticmethod(_define_function("google.internal.GmPart.of_inline_data", "async", ["data"], binding_name="of_inline_data_async", binding_qualname="GmPart.of_inline_data_async", binding_module=__name__))
-    of_file_data       = staticmethod(_define_function("google.internal.GmPart.of_file_data", "sync",  ["data"], binding_name="of_file_data", binding_qualname="GmPart.of_file_data", binding_module=__name__))
-    of_file_data_async = staticmethod(_define_function("google.internal.GmPart.of_file_data", "async", ["data"], binding_name="of_file_data_async", binding_qualname="GmPart.of_file_data_async", binding_module=__name__))
-    of_function_call       = staticmethod(_define_function("google.internal.GmPart.of_function_call", "sync",  ["call", "signature"], binding_name="of_function_call", binding_qualname="GmPart.of_function_call", binding_module=__name__))
-    of_function_call_async = staticmethod(_define_function("google.internal.GmPart.of_function_call", "async", ["call", "signature"], binding_name="of_function_call_async", binding_qualname="GmPart.of_function_call_async", binding_module=__name__))
-    of_function_response       = staticmethod(_define_function("google.internal.GmPart.of_function_response", "sync",  ["response"], binding_name="of_function_response", binding_qualname="GmPart.of_function_response", binding_module=__name__))
-    of_function_response_async = staticmethod(_define_function("google.internal.GmPart.of_function_response", "async", ["response"], binding_name="of_function_response_async", binding_qualname="GmPart.of_function_response_async", binding_module=__name__))
+    of_text      = staticmethod(_define_function("google.internal.GmPart.of_text", "async", ["text"], binding_name="of_text", binding_qualname="GmPart.of_text", binding_module=__name__))
+    of_text_sync = staticmethod(_define_function("google.internal.GmPart.of_text", "sync",  ["text"], binding_name="of_text_sync", binding_qualname="GmPart.of_text_sync", binding_module=__name__))
+    of_inline_data      = staticmethod(_define_function("google.internal.GmPart.of_inline_data", "async", ["data"], binding_name="of_inline_data", binding_qualname="GmPart.of_inline_data", binding_module=__name__))
+    of_inline_data_sync = staticmethod(_define_function("google.internal.GmPart.of_inline_data", "sync",  ["data"], binding_name="of_inline_data_sync", binding_qualname="GmPart.of_inline_data_sync", binding_module=__name__))
+    of_file_data      = staticmethod(_define_function("google.internal.GmPart.of_file_data", "async", ["data"], binding_name="of_file_data", binding_qualname="GmPart.of_file_data", binding_module=__name__))
+    of_file_data_sync = staticmethod(_define_function("google.internal.GmPart.of_file_data", "sync",  ["data"], binding_name="of_file_data_sync", binding_qualname="GmPart.of_file_data_sync", binding_module=__name__))
+    of_function_call      = staticmethod(_define_function("google.internal.GmPart.of_function_call", "async", ["call", "signature"], binding_name="of_function_call", binding_qualname="GmPart.of_function_call", binding_module=__name__))
+    of_function_call_sync = staticmethod(_define_function("google.internal.GmPart.of_function_call", "sync",  ["call", "signature"], binding_name="of_function_call_sync", binding_qualname="GmPart.of_function_call_sync", binding_module=__name__))
+    of_function_response      = staticmethod(_define_function("google.internal.GmPart.of_function_response", "async", ["response"], binding_name="of_function_response", binding_qualname="GmPart.of_function_response", binding_module=__name__))
+    of_function_response_sync = staticmethod(_define_function("google.internal.GmPart.of_function_response", "sync",  ["response"], binding_name="of_function_response_sync", binding_qualname="GmPart.of_function_response_sync", binding_module=__name__))
 
 
 class GmContent(pydantic.BaseModel):
@@ -389,43 +410,43 @@ class GmResponse(pydantic.BaseModel):
     error: typing.Optional[GmError] = None
 
 
-_gm_is_opaque_key       = _define_function("google.internal._gm_is_opaque_key", "sync",  ["key"], binding_name="_gm_is_opaque_key", binding_qualname="_gm_is_opaque_key", binding_module=__name__)
-_gm_is_opaque_key_async = _define_function("google.internal._gm_is_opaque_key", "async", ["key"], binding_name="_gm_is_opaque_key_async", binding_qualname="_gm_is_opaque_key_async", binding_module=__name__)
+_gm_is_opaque_key      = _define_function("google.internal._gm_is_opaque_key", "async", ["key"], binding_name="_gm_is_opaque_key", binding_qualname="_gm_is_opaque_key", binding_module=__name__)
+_gm_is_opaque_key_sync = _define_function("google.internal._gm_is_opaque_key", "sync",  ["key"], binding_name="_gm_is_opaque_key_sync", binding_qualname="_gm_is_opaque_key_sync", binding_module=__name__)
 
 
-_gm_strip_nulls       = _define_function("google.internal._gm_strip_nulls", "sync",  ["value", "opaque"], binding_name="_gm_strip_nulls", binding_qualname="_gm_strip_nulls", binding_module=__name__)
-_gm_strip_nulls_async = _define_function("google.internal._gm_strip_nulls", "async", ["value", "opaque"], binding_name="_gm_strip_nulls_async", binding_qualname="_gm_strip_nulls_async", binding_module=__name__)
+_gm_strip_nulls      = _define_function("google.internal._gm_strip_nulls", "async", ["value", "opaque"], binding_name="_gm_strip_nulls", binding_qualname="_gm_strip_nulls", binding_module=__name__)
+_gm_strip_nulls_sync = _define_function("google.internal._gm_strip_nulls", "sync",  ["value", "opaque"], binding_name="_gm_strip_nulls_sync", binding_qualname="_gm_strip_nulls_sync", binding_module=__name__)
 
 
-_gm_encode_query       = _define_function("google.internal._gm_encode_query", "sync",  ["value"], binding_name="_gm_encode_query", binding_qualname="_gm_encode_query", binding_module=__name__)
-_gm_encode_query_async = _define_function("google.internal._gm_encode_query", "async", ["value"], binding_name="_gm_encode_query_async", binding_qualname="_gm_encode_query_async", binding_module=__name__)
+_gm_encode_query      = _define_function("google.internal._gm_encode_query", "async", ["value"], binding_name="_gm_encode_query", binding_qualname="_gm_encode_query", binding_module=__name__)
+_gm_encode_query_sync = _define_function("google.internal._gm_encode_query", "sync",  ["value"], binding_name="_gm_encode_query_sync", binding_qualname="_gm_encode_query_sync", binding_module=__name__)
 
 
-_gm_apply_query       = _define_function("google.internal._gm_apply_query", "sync",  ["url", "params"], binding_name="_gm_apply_query", binding_qualname="_gm_apply_query", binding_module=__name__)
-_gm_apply_query_async = _define_function("google.internal._gm_apply_query", "async", ["url", "params"], binding_name="_gm_apply_query_async", binding_qualname="_gm_apply_query_async", binding_module=__name__)
+_gm_apply_query      = _define_function("google.internal._gm_apply_query", "async", ["url", "params"], binding_name="_gm_apply_query", binding_qualname="_gm_apply_query", binding_module=__name__)
+_gm_apply_query_sync = _define_function("google.internal._gm_apply_query", "sync",  ["url", "params"], binding_name="_gm_apply_query_sync", binding_qualname="_gm_apply_query_sync", binding_module=__name__)
 
 
-_gm_apply_headers       = _define_function("google.internal._gm_apply_headers", "sync",  ["headers", "extra"], binding_name="_gm_apply_headers", binding_qualname="_gm_apply_headers", binding_module=__name__)
-_gm_apply_headers_async = _define_function("google.internal._gm_apply_headers", "async", ["headers", "extra"], binding_name="_gm_apply_headers_async", binding_qualname="_gm_apply_headers_async", binding_module=__name__)
+_gm_apply_headers      = _define_function("google.internal._gm_apply_headers", "async", ["headers", "extra"], binding_name="_gm_apply_headers", binding_qualname="_gm_apply_headers", binding_module=__name__)
+_gm_apply_headers_sync = _define_function("google.internal._gm_apply_headers", "sync",  ["headers", "extra"], binding_name="_gm_apply_headers_sync", binding_qualname="_gm_apply_headers_sync", binding_module=__name__)
 
 
-_gm_generation_config       = _define_function("google.internal._gm_generation_config", "sync",  ["temperature", "max_output_tokens", "top_p", "top_k", "stop_sequences", "response_modalities"], binding_name="_gm_generation_config", binding_qualname="_gm_generation_config", binding_module=__name__)
-_gm_generation_config_async = _define_function("google.internal._gm_generation_config", "async", ["temperature", "max_output_tokens", "top_p", "top_k", "stop_sequences", "response_modalities"], binding_name="_gm_generation_config_async", binding_qualname="_gm_generation_config_async", binding_module=__name__)
+_gm_generation_config      = _define_function("google.internal._gm_generation_config", "async", ["temperature", "max_output_tokens", "top_p", "top_k", "stop_sequences", "response_modalities"], binding_name="_gm_generation_config", binding_qualname="_gm_generation_config", binding_module=__name__)
+_gm_generation_config_sync = _define_function("google.internal._gm_generation_config", "sync",  ["temperature", "max_output_tokens", "top_p", "top_k", "stop_sequences", "response_modalities"], binding_name="_gm_generation_config_sync", binding_qualname="_gm_generation_config_sync", binding_module=__name__)
 
 
-_gm_media_url       = _define_function("google.internal._gm_media_url", "sync",  ["media"], binding_name="_gm_media_url", binding_qualname="_gm_media_url", binding_module=__name__)
-_gm_media_url_async = _define_function("google.internal._gm_media_url", "async", ["media"], binding_name="_gm_media_url_async", binding_qualname="_gm_media_url_async", binding_module=__name__)
+_gm_media_url      = _define_function("google.internal._gm_media_url", "async", ["media"], binding_name="_gm_media_url", binding_qualname="_gm_media_url", binding_module=__name__)
+_gm_media_url_sync = _define_function("google.internal._gm_media_url", "sync",  ["media"], binding_name="_gm_media_url_sync", binding_qualname="_gm_media_url_sync", binding_module=__name__)
 
 
-_gm_is_provider_uri       = _define_function("google.internal._gm_is_provider_uri", "sync",  ["url"], binding_name="_gm_is_provider_uri", binding_qualname="_gm_is_provider_uri", binding_module=__name__)
-_gm_is_provider_uri_async = _define_function("google.internal._gm_is_provider_uri", "async", ["url"], binding_name="_gm_is_provider_uri_async", binding_qualname="_gm_is_provider_uri_async", binding_module=__name__)
+_gm_is_provider_uri      = _define_function("google.internal._gm_is_provider_uri", "async", ["url"], binding_name="_gm_is_provider_uri", binding_qualname="_gm_is_provider_uri", binding_module=__name__)
+_gm_is_provider_uri_sync = _define_function("google.internal._gm_is_provider_uri", "sync",  ["url"], binding_name="_gm_is_provider_uri_sync", binding_qualname="_gm_is_provider_uri_sync", binding_module=__name__)
 
 
-_gm_mime_for_uri       = _define_function("google.internal._gm_mime_for_uri", "sync",  ["url", "mime"], binding_name="_gm_mime_for_uri", binding_qualname="_gm_mime_for_uri", binding_module=__name__)
-_gm_mime_for_uri_async = _define_function("google.internal._gm_mime_for_uri", "async", ["url", "mime"], binding_name="_gm_mime_for_uri_async", binding_qualname="_gm_mime_for_uri_async", binding_module=__name__)
+_gm_mime_for_uri      = _define_function("google.internal._gm_mime_for_uri", "async", ["url", "mime"], binding_name="_gm_mime_for_uri", binding_qualname="_gm_mime_for_uri", binding_module=__name__)
+_gm_mime_for_uri_sync = _define_function("google.internal._gm_mime_for_uri", "sync",  ["url", "mime"], binding_name="_gm_mime_for_uri_sync", binding_qualname="_gm_mime_for_uri_sync", binding_module=__name__)
 
 
-_gm_media_part       = _define_function("google.internal._gm_media_part", "sync",  ["media", "fetch_url"], ["preview"], binding_name="_gm_media_part", binding_qualname="_gm_media_part", binding_module=__name__)
+_gm_media_part      = _define_function("google.internal._gm_media_part", "async", ["media", "fetch_url"], ["preview"], binding_name="_gm_media_part", binding_qualname="_gm_media_part", binding_module=__name__)
 _gm_media_part.__doc__ = """(internal) One prompt media part -> `inlineData` (base64) or `fileData` (a URI the API
 resolves itself).
 
@@ -439,8 +460,8 @@ URL is passed through even when `fetch_url` is set.
 
 Raises:
     InvalidArgument, Timeout, NetworkFailure, PreviewUnsupported"""
-_gm_media_part_async = _define_function("google.internal._gm_media_part", "async", ["media", "fetch_url"], ["preview"], binding_name="_gm_media_part_async", binding_qualname="_gm_media_part_async", binding_module=__name__)
-_gm_media_part_async.__doc__ = """(internal) One prompt media part -> `inlineData` (base64) or `fileData` (a URI the API
+_gm_media_part_sync = _define_function("google.internal._gm_media_part", "sync",  ["media", "fetch_url"], ["preview"], binding_name="_gm_media_part_sync", binding_qualname="_gm_media_part_sync", binding_module=__name__)
+_gm_media_part_sync.__doc__ = """(internal) One prompt media part -> `inlineData` (base64) or `fileData` (a URI the API
 resolves itself).
 
 `fetch_url` is the backend's URL strategy, mirroring sys_llm's per-provider
@@ -455,7 +476,7 @@ Raises:
     InvalidArgument, Timeout, NetworkFailure, PreviewUnsupported"""
 
 
-_lower_block       = _define_function("google.internal._lower_block", "sync",  ["block", "fetch_url"], ["preview"], binding_name="_lower_block", binding_qualname="_lower_block", binding_module=__name__)
+_lower_block      = _define_function("google.internal._lower_block", "async", ["block", "fetch_url"], ["preview"], binding_name="_lower_block", binding_qualname="_lower_block", binding_module=__name__)
 _lower_block.__doc__ = """One content block -> one `Part`. Gemini takes every media kind at every
 position, so the table is all Accept and no position is passed:
 
@@ -470,8 +491,8 @@ go in `functionResponse.parts` (`lower_journal`).
 
 Raises:
     InvalidArgument, Timeout, NetworkFailure, PreviewUnsupported"""
-_lower_block_async = _define_function("google.internal._lower_block", "async", ["block", "fetch_url"], ["preview"], binding_name="_lower_block_async", binding_qualname="_lower_block_async", binding_module=__name__)
-_lower_block_async.__doc__ = """One content block -> one `Part`. Gemini takes every media kind at every
+_lower_block_sync = _define_function("google.internal._lower_block", "sync",  ["block", "fetch_url"], ["preview"], binding_name="_lower_block_sync", binding_qualname="_lower_block_sync", binding_module=__name__)
+_lower_block_sync.__doc__ = """One content block -> one `Part`. Gemini takes every media kind at every
 position, so the table is all Accept and no position is passed:
 
   position    | text   | image  | pdf    | audio  | video
@@ -487,11 +508,11 @@ Raises:
     InvalidArgument, Timeout, NetworkFailure, PreviewUnsupported"""
 
 
-_lower_blocks       = _define_function("google.internal._lower_blocks", "sync",  ["blocks", "fetch_url"], ["preview"], binding_name="_lower_blocks", binding_qualname="_lower_blocks", binding_module=__name__)
+_lower_blocks      = _define_function("google.internal._lower_blocks", "async", ["blocks", "fetch_url"], ["preview"], binding_name="_lower_blocks", binding_qualname="_lower_blocks", binding_module=__name__)
 _lower_blocks.__doc__ = """Raises:
     InvalidArgument, Timeout, NetworkFailure, PreviewUnsupported"""
-_lower_blocks_async = _define_function("google.internal._lower_blocks", "async", ["blocks", "fetch_url"], ["preview"], binding_name="_lower_blocks_async", binding_qualname="_lower_blocks_async", binding_module=__name__)
-_lower_blocks_async.__doc__ = """Raises:
+_lower_blocks_sync = _define_function("google.internal._lower_blocks", "sync",  ["blocks", "fetch_url"], ["preview"], binding_name="_lower_blocks_sync", binding_qualname="_lower_blocks_sync", binding_module=__name__)
+_lower_blocks_sync.__doc__ = """Raises:
     InvalidArgument, Timeout, NetworkFailure, PreviewUnsupported"""
 
 
@@ -505,7 +526,7 @@ class Prompt(pydantic.BaseModel):
     contents: typing.List[GmContent]
 
 
-lower_prompt       = _define_function("google.internal.lower_prompt", "sync",  ["prompt"], ["fetch_url", "preview"], binding_name="lower_prompt", binding_qualname="lower_prompt", binding_module=__name__)
+lower_prompt      = _define_function("google.internal.lower_prompt", "async", ["prompt"], ["fetch_url", "preview"], binding_name="lower_prompt", binding_qualname="lower_prompt", binding_module=__name__)
 lower_prompt.__doc__ = """Gemini spells assistant as `model` and carries system instructions outside
 `contents`. Role-less prompt content is an ordinary user turn.
 
@@ -515,8 +536,8 @@ builder and the shipped native behavior.
 
 Raises:
     InvalidArgument, Timeout, NetworkFailure, PreviewUnsupported"""
-lower_prompt_async = _define_function("google.internal.lower_prompt", "async", ["prompt"], ["fetch_url", "preview"], binding_name="lower_prompt_async", binding_qualname="lower_prompt_async", binding_module=__name__)
-lower_prompt_async.__doc__ = """Gemini spells assistant as `model` and carries system instructions outside
+lower_prompt_sync = _define_function("google.internal.lower_prompt", "sync",  ["prompt"], ["fetch_url", "preview"], binding_name="lower_prompt_sync", binding_qualname="lower_prompt_sync", binding_module=__name__)
+lower_prompt_sync.__doc__ = """Gemini spells assistant as `model` and carries system instructions outside
 `contents`. Role-less prompt content is an ordinary user turn.
 
 ALL system messages merge into one `systemInstruction` (PLAN §5: google
@@ -527,19 +548,19 @@ Raises:
     InvalidArgument, Timeout, NetworkFailure, PreviewUnsupported"""
 
 
-_gm_sig_marker       = _define_function("google.internal._gm_sig_marker", "sync",  [], binding_name="_gm_sig_marker", binding_qualname="_gm_sig_marker", binding_module=__name__)
-_gm_sig_marker_async = _define_function("google.internal._gm_sig_marker", "async", [], binding_name="_gm_sig_marker_async", binding_qualname="_gm_sig_marker_async", binding_module=__name__)
+_gm_sig_marker      = _define_function("google.internal._gm_sig_marker", "async", [], binding_name="_gm_sig_marker", binding_qualname="_gm_sig_marker", binding_module=__name__)
+_gm_sig_marker_sync = _define_function("google.internal._gm_sig_marker", "sync",  [], binding_name="_gm_sig_marker_sync", binding_qualname="_gm_sig_marker_sync", binding_module=__name__)
 
 
-_gm_encode_call_id       = _define_function("google.internal._gm_encode_call_id", "sync",  ["id", "signature"], binding_name="_gm_encode_call_id", binding_qualname="_gm_encode_call_id", binding_module=__name__)
-_gm_encode_call_id_async = _define_function("google.internal._gm_encode_call_id", "async", ["id", "signature"], binding_name="_gm_encode_call_id_async", binding_qualname="_gm_encode_call_id_async", binding_module=__name__)
+_gm_encode_call_id      = _define_function("google.internal._gm_encode_call_id", "async", ["id", "signature"], binding_name="_gm_encode_call_id", binding_qualname="_gm_encode_call_id", binding_module=__name__)
+_gm_encode_call_id_sync = _define_function("google.internal._gm_encode_call_id", "sync",  ["id", "signature"], binding_name="_gm_encode_call_id_sync", binding_qualname="_gm_encode_call_id_sync", binding_module=__name__)
 
 
-_gm_call_id_signature       = _define_function("google.internal._gm_call_id_signature", "sync",  ["id"], binding_name="_gm_call_id_signature", binding_qualname="_gm_call_id_signature", binding_module=__name__)
-_gm_call_id_signature_async = _define_function("google.internal._gm_call_id_signature", "async", ["id"], binding_name="_gm_call_id_signature_async", binding_qualname="_gm_call_id_signature_async", binding_module=__name__)
+_gm_call_id_signature      = _define_function("google.internal._gm_call_id_signature", "async", ["id"], binding_name="_gm_call_id_signature", binding_qualname="_gm_call_id_signature", binding_module=__name__)
+_gm_call_id_signature_sync = _define_function("google.internal._gm_call_id_signature", "sync",  ["id"], binding_name="_gm_call_id_signature_sync", binding_qualname="_gm_call_id_signature_sync", binding_module=__name__)
 
 
-lower_journal       = _define_function("google.internal.lower_journal", "sync",  ["j", "fetch_url"], ["preview"], binding_name="lower_journal", binding_qualname="lower_journal", binding_module=__name__)
+lower_journal      = _define_function("google.internal.lower_journal", "async", ["j", "fetch_url"], ["preview"], binding_name="lower_journal", binding_qualname="lower_journal", binding_module=__name__)
 lower_journal.__doc__ = """ai.Journal -> generateContent `contents`. Only promptable events lower;
 ai.RunStarted, ai.ToolRequested, ai.Usage, and ai.FinalProduced are journal-only.
 Consecutive tool results merge into ONE user content of functionResponse
@@ -548,8 +569,8 @@ correlates results by tool NAME, not id (`ai.wire.tool_name`).
 
 Raises:
     InvalidArgument, Timeout, NetworkFailure, PreviewUnsupported"""
-lower_journal_async = _define_function("google.internal.lower_journal", "async", ["j", "fetch_url"], ["preview"], binding_name="lower_journal_async", binding_qualname="lower_journal_async", binding_module=__name__)
-lower_journal_async.__doc__ = """ai.Journal -> generateContent `contents`. Only promptable events lower;
+lower_journal_sync = _define_function("google.internal.lower_journal", "sync",  ["j", "fetch_url"], ["preview"], binding_name="lower_journal_sync", binding_qualname="lower_journal_sync", binding_module=__name__)
+lower_journal_sync.__doc__ = """ai.Journal -> generateContent `contents`. Only promptable events lower;
 ai.RunStarted, ai.ToolRequested, ai.Usage, and ai.FinalProduced are journal-only.
 Consecutive tool results merge into ONE user content of functionResponse
 parts, matching how Gemini expects results for a multi-call turn. Gemini
@@ -559,7 +580,7 @@ Raises:
     InvalidArgument, Timeout, NetworkFailure, PreviewUnsupported"""
 
 
-gemini_build_body       = _define_function("google.internal.gemini_build_body", "sync",  ["input", "provider", "requested_model", "generation_config", "safety_settings", "request_body"], ["fetch_url", "preview"], binding_name="gemini_build_body", binding_qualname="gemini_build_body", binding_module=__name__)
+gemini_build_body      = _define_function("google.internal.gemini_build_body", "async", ["input", "provider", "requested_model", "generation_config", "safety_settings", "request_body"], ["fetch_url", "preview"], binding_name="gemini_build_body", binding_qualname="gemini_build_body", binding_module=__name__)
 gemini_build_body.__doc__ = """ai.ModelTurnInput -> the serialized generateContent body.
 
 The last step is always `ai.wire.merge_request_body`, so `request_body`
@@ -571,8 +592,8 @@ Developer API inlines http(s) media, Vertex passes the URL through.
 
 Raises:
     InvalidArgument, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-gemini_build_body_async = _define_function("google.internal.gemini_build_body", "async", ["input", "provider", "requested_model", "generation_config", "safety_settings", "request_body"], ["fetch_url", "preview"], binding_name="gemini_build_body_async", binding_qualname="gemini_build_body_async", binding_module=__name__)
-gemini_build_body_async.__doc__ = """ai.ModelTurnInput -> the serialized generateContent body.
+gemini_build_body_sync = _define_function("google.internal.gemini_build_body", "sync",  ["input", "provider", "requested_model", "generation_config", "safety_settings", "request_body"], ["fetch_url", "preview"], binding_name="gemini_build_body_sync", binding_qualname="gemini_build_body_sync", binding_module=__name__)
+gemini_build_body_sync.__doc__ = """ai.ModelTurnInput -> the serialized generateContent body.
 
 The last step is always `ai.wire.merge_request_body`, so `request_body`
 overrides everything the typed request built (and a null value in it DELETES
@@ -585,23 +606,23 @@ Raises:
     InvalidArgument, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-gemini_method       = _define_function("google.internal.gemini_method", "sync",  ["stream"], binding_name="gemini_method", binding_qualname="gemini_method", binding_module=__name__)
-gemini_method_async = _define_function("google.internal.gemini_method", "async", ["stream"], binding_name="gemini_method_async", binding_qualname="gemini_method_async", binding_module=__name__)
+gemini_method      = _define_function("google.internal.gemini_method", "async", ["stream"], binding_name="gemini_method", binding_qualname="gemini_method", binding_module=__name__)
+gemini_method_sync = _define_function("google.internal.gemini_method", "sync",  ["stream"], binding_name="gemini_method_sync", binding_qualname="gemini_method_sync", binding_module=__name__)
 
 
-_gm_output_media       = _define_function("google.internal._gm_output_media", "sync",  ["mime", "data"], binding_name="_gm_output_media", binding_qualname="_gm_output_media", binding_module=__name__)
-_gm_output_media_async = _define_function("google.internal._gm_output_media", "async", ["mime", "data"], binding_name="_gm_output_media_async", binding_qualname="_gm_output_media_async", binding_module=__name__)
+_gm_output_media      = _define_function("google.internal._gm_output_media", "async", ["mime", "data"], binding_name="_gm_output_media", binding_qualname="_gm_output_media", binding_module=__name__)
+_gm_output_media_sync = _define_function("google.internal._gm_output_media", "sync",  ["mime", "data"], binding_name="_gm_output_media_sync", binding_qualname="_gm_output_media_sync", binding_module=__name__)
 
 
-_gm_is_blocked       = _define_function("google.internal._gm_is_blocked", "sync",  ["finish"], binding_name="_gm_is_blocked", binding_qualname="_gm_is_blocked", binding_module=__name__)
-_gm_is_blocked_async = _define_function("google.internal._gm_is_blocked", "async", ["finish"], binding_name="_gm_is_blocked_async", binding_qualname="_gm_is_blocked_async", binding_module=__name__)
+_gm_is_blocked      = _define_function("google.internal._gm_is_blocked", "async", ["finish"], binding_name="_gm_is_blocked", binding_qualname="_gm_is_blocked", binding_module=__name__)
+_gm_is_blocked_sync = _define_function("google.internal._gm_is_blocked", "sync",  ["finish"], binding_name="_gm_is_blocked_sync", binding_qualname="_gm_is_blocked_sync", binding_module=__name__)
 
 
-_gm_usage       = _define_function("google.internal._gm_usage", "sync",  ["usage"], binding_name="_gm_usage", binding_qualname="_gm_usage", binding_module=__name__)
-_gm_usage_async = _define_function("google.internal._gm_usage", "async", ["usage"], binding_name="_gm_usage_async", binding_qualname="_gm_usage_async", binding_module=__name__)
+_gm_usage      = _define_function("google.internal._gm_usage", "async", ["usage"], binding_name="_gm_usage", binding_qualname="_gm_usage", binding_module=__name__)
+_gm_usage_sync = _define_function("google.internal._gm_usage", "sync",  ["usage"], binding_name="_gm_usage_sync", binding_qualname="_gm_usage_sync", binding_module=__name__)
 
 
-parse       = _define_function("google.internal.parse", "sync",  ["resp", "seq"], ["provider"], binding_name="parse", binding_qualname="parse", binding_module=__name__)
+parse      = _define_function("google.internal.parse", "async", ["resp", "seq"], ["provider"], binding_name="parse", binding_qualname="parse", binding_module=__name__)
 parse.__doc__ = """One decoded response -> canonical content blocks and a stop reason.
 Gemini sends no call ids; synthesize `call_<seq>_<i>` from the journal
 position and the call's index within the turn (plus the `thoughtSignature`
@@ -614,8 +635,8 @@ return "" as a success. `provider` names the backend in that failure.
 
 Raises:
     SerializationError, InvalidResponse, ProviderError"""
-parse_async = _define_function("google.internal.parse", "async", ["resp", "seq"], ["provider"], binding_name="parse_async", binding_qualname="parse_async", binding_module=__name__)
-parse_async.__doc__ = """One decoded response -> canonical content blocks and a stop reason.
+parse_sync = _define_function("google.internal.parse", "sync",  ["resp", "seq"], ["provider"], binding_name="parse_sync", binding_qualname="parse_sync", binding_module=__name__)
+parse_sync.__doc__ = """One decoded response -> canonical content blocks and a stop reason.
 Gemini sends no call ids; synthesize `call_<seq>_<i>` from the journal
 position and the call's index within the turn (plus the `thoughtSignature`
 the call must be replayed with — see `_gm_encode_call_id`).
@@ -629,39 +650,35 @@ Raises:
     SerializationError, InvalidResponse, ProviderError"""
 
 
-_gm_sse_failure       = _define_function("google.internal._gm_sse_failure", "sync",  ["provider", "error"], binding_name="_gm_sse_failure", binding_qualname="_gm_sse_failure", binding_module=__name__)
-_gm_sse_failure_async = _define_function("google.internal._gm_sse_failure", "async", ["provider", "error"], binding_name="_gm_sse_failure_async", binding_qualname="_gm_sse_failure_async", binding_module=__name__)
-
-
-_gm_route_sse_open       = _define_function("google.internal._gm_route_sse_open", "sync",  ["provider", "open"], binding_name="_gm_route_sse_open", binding_qualname="_gm_route_sse_open", binding_module=__name__)
+_gm_route_sse_open      = _define_function("google.internal._gm_route_sse_open", "async", ["provider", "open"], binding_name="_gm_route_sse_open", binding_qualname="_gm_route_sse_open", binding_module=__name__)
 _gm_route_sse_open.__doc__ = """(internal) Route failures from the shared Google / Vertex stream opener. Timeout and
 cancellation keep their typed control-flow meaning; only transport errors
 enter the provider failure taxonomy.
 
 Raises:
-    Timeout"""
-_gm_route_sse_open_async = _define_function("google.internal._gm_route_sse_open", "async", ["provider", "open"], binding_name="_gm_route_sse_open_async", binding_qualname="_gm_route_sse_open_async", binding_module=__name__)
-_gm_route_sse_open_async.__doc__ = """(internal) Route failures from the shared Google / Vertex stream opener. Timeout and
+    InvalidArgument, Timeout"""
+_gm_route_sse_open_sync = _define_function("google.internal._gm_route_sse_open", "sync",  ["provider", "open"], binding_name="_gm_route_sse_open_sync", binding_qualname="_gm_route_sse_open_sync", binding_module=__name__)
+_gm_route_sse_open_sync.__doc__ = """(internal) Route failures from the shared Google / Vertex stream opener. Timeout and
 cancellation keep their typed control-flow meaning; only transport errors
 enter the provider failure taxonomy.
 
 Raises:
-    Timeout"""
+    InvalidArgument, Timeout"""
 
 
-_gm_open_sse       = _define_function("google.internal._gm_open_sse", "sync",  ["req", "provider"], binding_name="_gm_open_sse", binding_qualname="_gm_open_sse", binding_module=__name__)
+_gm_open_sse      = _define_function("google.internal._gm_open_sse", "async", ["req", "provider"], binding_name="_gm_open_sse", binding_qualname="_gm_open_sse", binding_module=__name__)
 _gm_open_sse.__doc__ = """(internal) Open the SSE connection, classifying the failure precisely.
 
 Raises:
-    Timeout"""
-_gm_open_sse_async = _define_function("google.internal._gm_open_sse", "async", ["req", "provider"], binding_name="_gm_open_sse_async", binding_qualname="_gm_open_sse_async", binding_module=__name__)
-_gm_open_sse_async.__doc__ = """(internal) Open the SSE connection, classifying the failure precisely.
+    InvalidArgument, Timeout"""
+_gm_open_sse_sync = _define_function("google.internal._gm_open_sse", "sync",  ["req", "provider"], binding_name="_gm_open_sse_sync", binding_qualname="_gm_open_sse_sync", binding_module=__name__)
+_gm_open_sse_sync.__doc__ = """(internal) Open the SSE connection, classifying the failure precisely.
 
 Raises:
-    Timeout"""
+    InvalidArgument, Timeout"""
 
 
-_gm_decode_batch       = _define_function("google.internal._gm_decode_batch", "sync",  ["batch", "provider"], binding_name="_gm_decode_batch", binding_qualname="_gm_decode_batch", binding_module=__name__)
+_gm_decode_batch      = _define_function("google.internal._gm_decode_batch", "async", ["batch", "provider"], binding_name="_gm_decode_batch", binding_qualname="_gm_decode_batch", binding_module=__name__)
 _gm_decode_batch.__doc__ = """(internal) One SseStream batch -> provider-agnostic stream events.
 
 Wire shape: each SSE `data:` payload is a GmResponse fragment; text deltas
@@ -680,8 +697,8 @@ no caller can see.
 
 Raises:
     DecodeError, ParseError, InvalidResponse, ProviderError"""
-_gm_decode_batch_async = _define_function("google.internal._gm_decode_batch", "async", ["batch", "provider"], binding_name="_gm_decode_batch_async", binding_qualname="_gm_decode_batch_async", binding_module=__name__)
-_gm_decode_batch_async.__doc__ = """(internal) One SseStream batch -> provider-agnostic stream events.
+_gm_decode_batch_sync = _define_function("google.internal._gm_decode_batch", "sync",  ["batch", "provider"], binding_name="_gm_decode_batch_sync", binding_qualname="_gm_decode_batch_sync", binding_module=__name__)
+_gm_decode_batch_sync.__doc__ = """(internal) One SseStream batch -> provider-agnostic stream events.
 
 Wire shape: each SSE `data:` payload is a GmResponse fragment; text deltas
 ride in candidates[0].content.parts[].text, the last fragment carries
@@ -701,119 +718,123 @@ Raises:
     DecodeError, ParseError, InvalidResponse, ProviderError"""
 
 
-render       = _define_function("google.internal.render", "sync",  ["c", "input"], binding_name="render", binding_qualname="render", binding_module=__name__)
+render      = _define_function("google.internal.render", "async", ["c", "input"], binding_name="render", binding_qualname="render", binding_module=__name__)
 render.__doc__ = """ai.ModelTurnInput -> one generateContent request.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-render_async = _define_function("google.internal.render", "async", ["c", "input"], binding_name="render_async", binding_qualname="render_async", binding_module=__name__)
-render_async.__doc__ = """ai.ModelTurnInput -> one generateContent request.
+render_sync = _define_function("google.internal.render", "sync",  ["c", "input"], binding_name="render_sync", binding_qualname="render_sync", binding_module=__name__)
+render_sync.__doc__ = """ai.ModelTurnInput -> one generateContent request.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-preview       = _define_function("google.internal.preview", "sync",  ["c", "input"], binding_name="preview", binding_qualname="preview", binding_module=__name__)
+preview      = _define_function("google.internal.preview", "async", ["c", "input"], binding_name="preview", binding_qualname="preview", binding_module=__name__)
 preview.__doc__ = """The request one `render` would send. URL media unsupported by the Gemini
 Developer API is rejected before any download is attempted.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-preview_async = _define_function("google.internal.preview", "async", ["c", "input"], binding_name="preview_async", binding_qualname="preview_async", binding_module=__name__)
-preview_async.__doc__ = """The request one `render` would send. URL media unsupported by the Gemini
+preview_sync = _define_function("google.internal.preview", "sync",  ["c", "input"], binding_name="preview_sync", binding_qualname="preview_sync", binding_module=__name__)
+preview_sync.__doc__ = """The request one `render` would send. URL media unsupported by the Gemini
 Developer API is rejected before any download is attempted.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-_request       = _define_function("google.internal._request", "sync",  ["c", "input", "stream"], ["preview"], binding_name="_request", binding_qualname="_request", binding_module=__name__)
+_request      = _define_function("google.internal._request", "async", ["c", "input", "stream"], ["preview"], binding_name="_request", binding_qualname="_request", binding_module=__name__)
 _request.__doc__ = """(internal) The shared request builder: identical body for both paths; streaming swaps
 the RPC verb for `:streamGenerateContent?alt=sse`.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-_request_async = _define_function("google.internal._request", "async", ["c", "input", "stream"], ["preview"], binding_name="_request_async", binding_qualname="_request_async", binding_module=__name__)
-_request_async.__doc__ = """(internal) The shared request builder: identical body for both paths; streaming swaps
+_request_sync = _define_function("google.internal._request", "sync",  ["c", "input", "stream"], ["preview"], binding_name="_request_sync", binding_qualname="_request_sync", binding_module=__name__)
+_request_sync.__doc__ = """(internal) The shared request builder: identical body for both paths; streaming swaps
 the RPC verb for `:streamGenerateContent?alt=sse`.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-gemini_invoke       = _define_function("google.internal.gemini_invoke", "sync",  ["c", "input"], binding_name="gemini_invoke", binding_qualname="gemini_invoke", binding_module=__name__)
+gemini_invoke      = _define_function("google.internal.gemini_invoke", "async", ["c", "input"], binding_name="gemini_invoke", binding_qualname="gemini_invoke", binding_module=__name__)
 gemini_invoke.__doc__ = """The one internal entry point: render, send, normalize — one model turn.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError"""
-gemini_invoke_async = _define_function("google.internal.gemini_invoke", "async", ["c", "input"], binding_name="gemini_invoke_async", binding_qualname="gemini_invoke_async", binding_module=__name__)
-gemini_invoke_async.__doc__ = """The one internal entry point: render, send, normalize — one model turn.
+gemini_invoke_sync = _define_function("google.internal.gemini_invoke", "sync",  ["c", "input"], binding_name="gemini_invoke_sync", binding_qualname="gemini_invoke_sync", binding_module=__name__)
+gemini_invoke_sync.__doc__ = """The one internal entry point: render, send, normalize — one model turn.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError"""
 
 
-_decode_batch       = _define_function("google.internal._decode_batch", "sync",  ["batch"], binding_name="_decode_batch", binding_qualname="_decode_batch", binding_module=__name__)
+_decode_batch      = _define_function("google.internal._decode_batch", "async", ["batch"], binding_name="_decode_batch", binding_qualname="_decode_batch", binding_module=__name__)
 _decode_batch.__doc__ = """Raises:
     DecodeError, ParseError, InvalidResponse, ProviderError"""
-_decode_batch_async = _define_function("google.internal._decode_batch", "async", ["batch"], binding_name="_decode_batch_async", binding_qualname="_decode_batch_async", binding_module=__name__)
-_decode_batch_async.__doc__ = """Raises:
+_decode_batch_sync = _define_function("google.internal._decode_batch", "sync",  ["batch"], binding_name="_decode_batch_sync", binding_qualname="_decode_batch_sync", binding_module=__name__)
+_decode_batch_sync.__doc__ = """Raises:
     DecodeError, ParseError, InvalidResponse, ProviderError"""
 
 
-gemini_invoke_stream       = _define_function("google.internal.gemini_invoke_stream", "sync",  ["c", "input"], binding_name="gemini_invoke_stream", binding_qualname="gemini_invoke_stream", binding_module=__name__)
+gemini_invoke_stream      = _define_function("google.internal.gemini_invoke_stream", "async", ["c", "input"], binding_name="gemini_invoke_stream", binding_qualname="gemini_invoke_stream", binding_module=__name__)
 gemini_invoke_stream.__doc__ = """The streaming entry point: the same request body as `gemini_invoke` against
 the `:streamGenerateContent?alt=sse` verb, wrapped in an ai.TurnStream.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError"""
-gemini_invoke_stream_async = _define_function("google.internal.gemini_invoke_stream", "async", ["c", "input"], binding_name="gemini_invoke_stream_async", binding_qualname="gemini_invoke_stream_async", binding_module=__name__)
-gemini_invoke_stream_async.__doc__ = """The streaming entry point: the same request body as `gemini_invoke` against
+gemini_invoke_stream_sync = _define_function("google.internal.gemini_invoke_stream", "sync",  ["c", "input"], binding_name="gemini_invoke_stream_sync", binding_qualname="gemini_invoke_stream_sync", binding_module=__name__)
+gemini_invoke_stream_sync.__doc__ = """The streaming entry point: the same request body as `gemini_invoke` against
 the `:streamGenerateContent?alt=sse` verb, wrapped in an ai.TurnStream.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError"""
 
 
-_vertex_scope       = _define_function("google.internal._vertex_scope", "sync",  [], binding_name="_vertex_scope", binding_qualname="_vertex_scope", binding_module=__name__)
-_vertex_scope_async = _define_function("google.internal._vertex_scope", "async", [], binding_name="_vertex_scope_async", binding_qualname="_vertex_scope_async", binding_module=__name__)
+_vertex_scope      = _define_function("google.internal._vertex_scope", "async", [], binding_name="_vertex_scope", binding_qualname="_vertex_scope", binding_module=__name__)
+_vertex_scope_sync = _define_function("google.internal._vertex_scope", "sync",  [], binding_name="_vertex_scope_sync", binding_qualname="_vertex_scope_sync", binding_module=__name__)
 
 
-_vertex_unwrap_json       = _define_function("google.internal._vertex_unwrap_json", "sync",  ["document"], binding_name="_vertex_unwrap_json", binding_qualname="_vertex_unwrap_json", binding_module=__name__)
-_vertex_unwrap_json_async = _define_function("google.internal._vertex_unwrap_json", "async", ["document"], binding_name="_vertex_unwrap_json_async", binding_qualname="_vertex_unwrap_json_async", binding_module=__name__)
+_vertex_credentials      = _define_function("google.internal._vertex_credentials", "async", ["c"], binding_name="_vertex_credentials", binding_qualname="_vertex_credentials", binding_module=__name__)
+_vertex_credentials.__doc__ = """(internal) The credential to authenticate with, in the client's order:
+`credentials_json`, the file `credentials_file` names, the
+`GOOGLE_APPLICATION_CREDENTIALS_CONTENT` env var, else Application Default
+Credentials (a null `document`).
 
-
-_vertex_credentials       = _define_function("google.internal._vertex_credentials", "sync",  ["c"], binding_name="_vertex_credentials", binding_qualname="_vertex_credentials", binding_module=__name__)
-_vertex_credentials.__doc__ = """(internal) The credential document to authenticate with, or null to run the Rust
-Application Default Credentials chain (GOOGLE_APPLICATION_CREDENTIALS, the
-well-known ADC file, the gcloud config file, the GCE metadata server).
-
-An explicitly configured source is used AS-IS: a broken value raises rather
-than silently cascading to the next one.
+A configured source is used AS-IS: a broken value raises rather than
+silently cascading to the next one. A source whose `env.NAME` is unset or
+blank is not configured (see `ai.wire.resolve_credential`).
 
 Raises:
     Io, ParseError, InvalidRequest"""
-_vertex_credentials_async = _define_function("google.internal._vertex_credentials", "async", ["c"], binding_name="_vertex_credentials_async", binding_qualname="_vertex_credentials_async", binding_module=__name__)
-_vertex_credentials_async.__doc__ = """(internal) The credential document to authenticate with, or null to run the Rust
-Application Default Credentials chain (GOOGLE_APPLICATION_CREDENTIALS, the
-well-known ADC file, the gcloud config file, the GCE metadata server).
+_vertex_credentials_sync = _define_function("google.internal._vertex_credentials", "sync",  ["c"], binding_name="_vertex_credentials_sync", binding_qualname="_vertex_credentials_sync", binding_module=__name__)
+_vertex_credentials_sync.__doc__ = """(internal) The credential to authenticate with, in the client's order:
+`credentials_json`, the file `credentials_file` names, the
+`GOOGLE_APPLICATION_CREDENTIALS_CONTENT` env var, else Application Default
+Credentials (a null `document`).
 
-An explicitly configured source is used AS-IS: a broken value raises rather
-than silently cascading to the next one.
+A configured source is used AS-IS: a broken value raises rather than
+silently cascading to the next one. A source whose `env.NAME` is unset or
+blank is not configured (see `ai.wire.resolve_credential`).
 
 Raises:
     Io, ParseError, InvalidRequest"""
 
 
-_vertex_express_key       = _define_function("google.internal._vertex_express_key", "sync",  ["c"], binding_name="_vertex_express_key", binding_qualname="_vertex_express_key", binding_module=__name__)
+_vertex_auth_failure      = _define_function("google.internal._vertex_auth_failure", "async", ["error", "skipped"], binding_name="_vertex_auth_failure", binding_qualname="_vertex_auth_failure", binding_module=__name__)
+_vertex_auth_failure_sync = _define_function("google.internal._vertex_auth_failure", "sync",  ["error", "skipped"], binding_name="_vertex_auth_failure_sync", binding_qualname="_vertex_auth_failure_sync", binding_module=__name__)
+
+
+_vertex_express_key      = _define_function("google.internal._vertex_express_key", "async", ["c"], binding_name="_vertex_express_key", binding_qualname="_vertex_express_key", binding_module=__name__)
 _vertex_express_key.__doc__ = """(internal) Express mode: a Vertex API key, which replaces the whole OAuth2 flow with a
 `key` query parameter. Opt-in only — an ambient GOOGLE_API_KEY must never
 silently downgrade a project-scoped client.
 
 Raises:
     Io, ParseError"""
-_vertex_express_key_async = _define_function("google.internal._vertex_express_key", "async", ["c"], binding_name="_vertex_express_key_async", binding_qualname="_vertex_express_key_async", binding_module=__name__)
-_vertex_express_key_async.__doc__ = """(internal) Express mode: a Vertex API key, which replaces the whole OAuth2 flow with a
+_vertex_express_key_sync = _define_function("google.internal._vertex_express_key", "sync",  ["c"], binding_name="_vertex_express_key_sync", binding_qualname="_vertex_express_key_sync", binding_module=__name__)
+_vertex_express_key_sync.__doc__ = """(internal) Express mode: a Vertex API key, which replaces the whole OAuth2 flow with a
 `key` query parameter. Opt-in only — an ambient GOOGLE_API_KEY must never
 silently downgrade a project-scoped client.
 
@@ -821,23 +842,23 @@ Raises:
     Io, ParseError"""
 
 
-_vertex_key_in_query       = _define_function("google.internal._vertex_key_in_query", "sync",  ["c"], binding_name="_vertex_key_in_query", binding_qualname="_vertex_key_in_query", binding_module=__name__)
-_vertex_key_in_query_async = _define_function("google.internal._vertex_key_in_query", "async", ["c"], binding_name="_vertex_key_in_query_async", binding_qualname="_vertex_key_in_query_async", binding_module=__name__)
+_vertex_key_in_query      = _define_function("google.internal._vertex_key_in_query", "async", ["c"], binding_name="_vertex_key_in_query", binding_qualname="_vertex_key_in_query", binding_module=__name__)
+_vertex_key_in_query_sync = _define_function("google.internal._vertex_key_in_query", "sync",  ["c"], binding_name="_vertex_key_in_query_sync", binding_qualname="_vertex_key_in_query_sync", binding_module=__name__)
 
 
-_vertex_has_configured_express_key       = _define_function("google.internal._vertex_has_configured_express_key", "sync",  ["c"], binding_name="_vertex_has_configured_express_key", binding_qualname="_vertex_has_configured_express_key", binding_module=__name__)
-_vertex_has_configured_express_key_async = _define_function("google.internal._vertex_has_configured_express_key", "async", ["c"], binding_name="_vertex_has_configured_express_key_async", binding_qualname="_vertex_has_configured_express_key_async", binding_module=__name__)
+_vertex_has_configured_express_key      = _define_function("google.internal._vertex_has_configured_express_key", "async", ["c"], binding_name="_vertex_has_configured_express_key", binding_qualname="_vertex_has_configured_express_key", binding_module=__name__)
+_vertex_has_configured_express_key_sync = _define_function("google.internal._vertex_has_configured_express_key", "sync",  ["c"], binding_name="_vertex_has_configured_express_key_sync", binding_qualname="_vertex_has_configured_express_key_sync", binding_module=__name__)
 
 
-_vertex_is_express       = _define_function("google.internal._vertex_is_express", "sync",  ["c"], ["preview"], binding_name="_vertex_is_express", binding_qualname="_vertex_is_express", binding_module=__name__)
+_vertex_is_express      = _define_function("google.internal._vertex_is_express", "async", ["c"], ["preview"], binding_name="_vertex_is_express", binding_qualname="_vertex_is_express", binding_module=__name__)
 _vertex_is_express.__doc__ = """Raises:
     Io, ParseError"""
-_vertex_is_express_async = _define_function("google.internal._vertex_is_express", "async", ["c"], ["preview"], binding_name="_vertex_is_express_async", binding_qualname="_vertex_is_express_async", binding_module=__name__)
-_vertex_is_express_async.__doc__ = """Raises:
+_vertex_is_express_sync = _define_function("google.internal._vertex_is_express", "sync",  ["c"], ["preview"], binding_name="_vertex_is_express_sync", binding_qualname="_vertex_is_express_sync", binding_module=__name__)
+_vertex_is_express_sync.__doc__ = """Raises:
     Io, ParseError"""
 
 
-vertex_location       = _define_function("google.internal.vertex_location", "sync",  ["c"], binding_name="vertex_location", binding_qualname="vertex_location", binding_module=__name__)
+vertex_location      = _define_function("google.internal.vertex_location", "async", ["c"], binding_name="vertex_location", binding_qualname="vertex_location", binding_module=__name__)
 vertex_location.__doc__ = """The region the request is routed to: the explicit option, else
 `GOOGLE_CLOUD_LOCATION` / `GOOGLE_CLOUD_REGION`, else the multi-region
 `global` endpoint (google-genai's default for the Vertex backend).
@@ -848,8 +869,8 @@ different region.
 
 Raises:
     Io, ParseError"""
-vertex_location_async = _define_function("google.internal.vertex_location", "async", ["c"], binding_name="vertex_location_async", binding_qualname="vertex_location_async", binding_module=__name__)
-vertex_location_async.__doc__ = """The region the request is routed to: the explicit option, else
+vertex_location_sync = _define_function("google.internal.vertex_location", "sync",  ["c"], binding_name="vertex_location_sync", binding_qualname="vertex_location_sync", binding_module=__name__)
+vertex_location_sync.__doc__ = """The region the request is routed to: the explicit option, else
 `GOOGLE_CLOUD_LOCATION` / `GOOGLE_CLOUD_REGION`, else the multi-region
 `global` endpoint (google-genai's default for the Vertex backend).
 
@@ -861,7 +882,7 @@ Raises:
     Io, ParseError"""
 
 
-vertex_project_id       = _define_function("google.internal.vertex_project_id", "sync",  ["c"], ["preview"], binding_name="vertex_project_id", binding_qualname="vertex_project_id", binding_module=__name__)
+vertex_project_id      = _define_function("google.internal.vertex_project_id", "async", ["c"], ["preview"], binding_name="vertex_project_id", binding_qualname="vertex_project_id", binding_module=__name__)
 vertex_project_id.__doc__ = """The project the request is billed to: the explicit option, else
 `GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT`, else whatever the credential
 document and the google-auth chain report. Null means "not discoverable".
@@ -877,8 +898,8 @@ An explicit `project_id` option still wins, since that IS configuration.
 
 Raises:
     Io, ParseError, InvalidRequest"""
-vertex_project_id_async = _define_function("google.internal.vertex_project_id", "async", ["c"], ["preview"], binding_name="vertex_project_id_async", binding_qualname="vertex_project_id_async", binding_module=__name__)
-vertex_project_id_async.__doc__ = """The project the request is billed to: the explicit option, else
+vertex_project_id_sync = _define_function("google.internal.vertex_project_id", "sync",  ["c"], ["preview"], binding_name="vertex_project_id_sync", binding_qualname="vertex_project_id_sync", binding_module=__name__)
+vertex_project_id_sync.__doc__ = """The project the request is billed to: the explicit option, else
 `GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT`, else whatever the credential
 document and the google-auth chain report. Null means "not discoverable".
 
@@ -895,15 +916,15 @@ Raises:
     Io, ParseError, InvalidRequest"""
 
 
-_vertex_publisher       = _define_function("google.internal._vertex_publisher", "sync",  ["c"], binding_name="_vertex_publisher", binding_qualname="_vertex_publisher", binding_module=__name__)
-_vertex_publisher_async = _define_function("google.internal._vertex_publisher", "async", ["c"], binding_name="_vertex_publisher_async", binding_qualname="_vertex_publisher_async", binding_module=__name__)
+_vertex_publisher      = _define_function("google.internal._vertex_publisher", "async", ["c"], binding_name="_vertex_publisher", binding_qualname="_vertex_publisher", binding_module=__name__)
+_vertex_publisher_sync = _define_function("google.internal._vertex_publisher", "sync",  ["c"], binding_name="_vertex_publisher_sync", binding_qualname="_vertex_publisher_sync", binding_module=__name__)
 
 
-_vertex_is_multi_region       = _define_function("google.internal._vertex_is_multi_region", "sync",  ["location"], binding_name="_vertex_is_multi_region", binding_qualname="_vertex_is_multi_region", binding_module=__name__)
-_vertex_is_multi_region_async = _define_function("google.internal._vertex_is_multi_region", "async", ["location"], binding_name="_vertex_is_multi_region_async", binding_qualname="_vertex_is_multi_region_async", binding_module=__name__)
+_vertex_is_multi_region      = _define_function("google.internal._vertex_is_multi_region", "async", ["location"], binding_name="_vertex_is_multi_region", binding_qualname="_vertex_is_multi_region", binding_module=__name__)
+_vertex_is_multi_region_sync = _define_function("google.internal._vertex_is_multi_region", "sync",  ["location"], binding_name="_vertex_is_multi_region_sync", binding_qualname="_vertex_is_multi_region_sync", binding_module=__name__)
 
 
-_vertex_models_base       = _define_function("google.internal._vertex_models_base", "sync",  ["c"], ["preview"], binding_name="_vertex_models_base", binding_qualname="_vertex_models_base", binding_module=__name__)
+_vertex_models_base      = _define_function("google.internal._vertex_models_base", "async", ["c"], ["preview"], binding_name="_vertex_models_base", binding_qualname="_vertex_models_base", binding_module=__name__)
 _vertex_models_base.__doc__ = """(internal) The `.../publishers/<publisher>/models` prefix a model name is appended to.
 
 An explicit base_url replaces the whole prefix (the caller owns the path),
@@ -911,8 +932,8 @@ which is also how a test points the client at a mock server.
 
 Raises:
     Io, ParseError, InvalidRequest"""
-_vertex_models_base_async = _define_function("google.internal._vertex_models_base", "async", ["c"], ["preview"], binding_name="_vertex_models_base_async", binding_qualname="_vertex_models_base_async", binding_module=__name__)
-_vertex_models_base_async.__doc__ = """(internal) The `.../publishers/<publisher>/models` prefix a model name is appended to.
+_vertex_models_base_sync = _define_function("google.internal._vertex_models_base", "sync",  ["c"], ["preview"], binding_name="_vertex_models_base_sync", binding_qualname="_vertex_models_base_sync", binding_module=__name__)
+_vertex_models_base_sync.__doc__ = """(internal) The `.../publishers/<publisher>/models` prefix a model name is appended to.
 
 An explicit base_url replaces the whole prefix (the caller owns the path),
 which is also how a test points the client at a mock server.
@@ -921,23 +942,23 @@ Raises:
     Io, ParseError, InvalidRequest"""
 
 
-_vertex_method       = _define_function("google.internal._vertex_method", "sync",  ["c", "stream"], binding_name="_vertex_method", binding_qualname="_vertex_method", binding_module=__name__)
-_vertex_method_async = _define_function("google.internal._vertex_method", "async", ["c", "stream"], binding_name="_vertex_method_async", binding_qualname="_vertex_method_async", binding_module=__name__)
+_vertex_method      = _define_function("google.internal._vertex_method", "async", ["c", "stream"], binding_name="_vertex_method", binding_qualname="_vertex_method", binding_module=__name__)
+_vertex_method_sync = _define_function("google.internal._vertex_method", "sync",  ["c", "stream"], binding_name="_vertex_method_sync", binding_qualname="_vertex_method_sync", binding_module=__name__)
 
 
-vertex_url       = _define_function("google.internal.vertex_url", "sync",  ["c", "stream"], ["preview"], binding_name="vertex_url", binding_qualname="vertex_url", binding_module=__name__)
+vertex_url      = _define_function("google.internal.vertex_url", "async", ["c", "stream"], ["preview"], binding_name="vertex_url", binding_qualname="vertex_url", binding_module=__name__)
 vertex_url.__doc__ = """The full endpoint for one call, query parameters included.
 
 Raises:
     Io, ParseError, InvalidRequest"""
-vertex_url_async = _define_function("google.internal.vertex_url", "async", ["c", "stream"], ["preview"], binding_name="vertex_url_async", binding_qualname="vertex_url_async", binding_module=__name__)
-vertex_url_async.__doc__ = """The full endpoint for one call, query parameters included.
+vertex_url_sync = _define_function("google.internal.vertex_url", "sync",  ["c", "stream"], ["preview"], binding_name="vertex_url_sync", binding_qualname="vertex_url_sync", binding_module=__name__)
+vertex_url_sync.__doc__ = """The full endpoint for one call, query parameters included.
 
 Raises:
     Io, ParseError, InvalidRequest"""
 
 
-_vertex_anthropic_body       = _define_function("google.internal._vertex_anthropic_body", "sync",  ["c", "input", "stream"], ["preview"], binding_name="_vertex_anthropic_body", binding_qualname="_vertex_anthropic_body", binding_module=__name__)
+_vertex_anthropic_body      = _define_function("google.internal._vertex_anthropic_body", "async", ["c", "input", "stream"], ["preview"], binding_name="_vertex_anthropic_body", binding_qualname="_vertex_anthropic_body", binding_module=__name__)
 _vertex_anthropic_body.__doc__ = """(internal) Claude on Vertex is served by `publishers/anthropic` through `:rawPredict`,
 whose body is the Anthropic Messages format rather than generateContent.
 The body is built by the anthropic package's lowering (kept factored from
@@ -950,8 +971,8 @@ after these fields.
 
 Raises:
     InvalidArgument, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-_vertex_anthropic_body_async = _define_function("google.internal._vertex_anthropic_body", "async", ["c", "input", "stream"], ["preview"], binding_name="_vertex_anthropic_body_async", binding_qualname="_vertex_anthropic_body_async", binding_module=__name__)
-_vertex_anthropic_body_async.__doc__ = """(internal) Claude on Vertex is served by `publishers/anthropic` through `:rawPredict`,
+_vertex_anthropic_body_sync = _define_function("google.internal._vertex_anthropic_body", "sync",  ["c", "input", "stream"], ["preview"], binding_name="_vertex_anthropic_body_sync", binding_qualname="_vertex_anthropic_body_sync", binding_module=__name__)
+_vertex_anthropic_body_sync.__doc__ = """(internal) Claude on Vertex is served by `publishers/anthropic` through `:rawPredict`,
 whose body is the Anthropic Messages format rather than generateContent.
 The body is built by the anthropic package's lowering (kept factored from
 URL/auth for exactly this reuse); Vertex additionally requires
@@ -965,69 +986,69 @@ Raises:
     InvalidArgument, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-vertex_render       = _define_function("google.internal.vertex_render", "sync",  ["c", "input"], binding_name="vertex_render", binding_qualname="vertex_render", binding_module=__name__)
+vertex_render      = _define_function("google.internal.vertex_render", "async", ["c", "input"], binding_name="vertex_render", binding_qualname="vertex_render", binding_module=__name__)
 vertex_render.__doc__ = """ai.ModelTurnInput -> one Vertex generateContent request.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-vertex_render_async = _define_function("google.internal.vertex_render", "async", ["c", "input"], binding_name="vertex_render_async", binding_qualname="vertex_render_async", binding_module=__name__)
-vertex_render_async.__doc__ = """ai.ModelTurnInput -> one Vertex generateContent request.
+vertex_render_sync = _define_function("google.internal.vertex_render", "sync",  ["c", "input"], binding_name="vertex_render_sync", binding_qualname="vertex_render_sync", binding_module=__name__)
+vertex_render_sync.__doc__ = """ai.ModelTurnInput -> one Vertex generateContent request.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-vertex_preview       = _define_function("google.internal.vertex_preview", "sync",  ["c", "input"], binding_name="vertex_preview", binding_qualname="vertex_preview", binding_module=__name__)
+vertex_preview      = _define_function("google.internal.vertex_preview", "async", ["c", "input"], binding_name="vertex_preview", binding_qualname="vertex_preview", binding_module=__name__)
 vertex_preview.__doc__ = """The request one Vertex `render` would send. Preview skips ADC, credential
 file, and metadata-server access and uses a deterministic bearer marker.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-vertex_preview_async = _define_function("google.internal.vertex_preview", "async", ["c", "input"], binding_name="vertex_preview_async", binding_qualname="vertex_preview_async", binding_module=__name__)
-vertex_preview_async.__doc__ = """The request one Vertex `render` would send. Preview skips ADC, credential
+vertex_preview_sync = _define_function("google.internal.vertex_preview", "sync",  ["c", "input"], binding_name="vertex_preview_sync", binding_qualname="vertex_preview_sync", binding_module=__name__)
+vertex_preview_sync.__doc__ = """The request one Vertex `render` would send. Preview skips ADC, credential
 file, and metadata-server access and uses a deterministic bearer marker.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-_vertex_request       = _define_function("google.internal._vertex_request", "sync",  ["c", "input", "stream"], ["preview"], binding_name="_vertex_request", binding_qualname="_vertex_request", binding_module=__name__)
+_vertex_request      = _define_function("google.internal._vertex_request", "async", ["c", "input", "stream"], ["preview"], binding_name="_vertex_request", binding_qualname="_vertex_request", binding_module=__name__)
 _vertex_request.__doc__ = """(internal) The shared request builder: the Gemini body, the Vertex URL, and either a
 bearer token or an express key.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-_vertex_request_async = _define_function("google.internal._vertex_request", "async", ["c", "input", "stream"], ["preview"], binding_name="_vertex_request_async", binding_qualname="_vertex_request_async", binding_module=__name__)
-_vertex_request_async.__doc__ = """(internal) The shared request builder: the Gemini body, the Vertex URL, and either a
+_vertex_request_sync = _define_function("google.internal._vertex_request", "sync",  ["c", "input", "stream"], ["preview"], binding_name="_vertex_request_sync", binding_qualname="_vertex_request_sync", binding_module=__name__)
+_vertex_request_sync.__doc__ = """(internal) The shared request builder: the Gemini body, the Vertex URL, and either a
 bearer token or an express key.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-vertex_invoke       = _define_function("google.internal.vertex_invoke", "sync",  ["c", "input"], binding_name="vertex_invoke", binding_qualname="vertex_invoke", binding_module=__name__)
+vertex_invoke      = _define_function("google.internal.vertex_invoke", "async", ["c", "input"], binding_name="vertex_invoke", binding_qualname="vertex_invoke", binding_module=__name__)
 vertex_invoke.__doc__ = """The one internal entry point: render, send, normalize — one model turn.
 Claude models round-trip the Anthropic Messages format instead.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError"""
-vertex_invoke_async = _define_function("google.internal.vertex_invoke", "async", ["c", "input"], binding_name="vertex_invoke_async", binding_qualname="vertex_invoke_async", binding_module=__name__)
-vertex_invoke_async.__doc__ = """The one internal entry point: render, send, normalize — one model turn.
+vertex_invoke_sync = _define_function("google.internal.vertex_invoke", "sync",  ["c", "input"], binding_name="vertex_invoke_sync", binding_qualname="vertex_invoke_sync", binding_module=__name__)
+vertex_invoke_sync.__doc__ = """The one internal entry point: render, send, normalize — one model turn.
 Claude models round-trip the Anthropic Messages format instead.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError"""
 
 
-_vertex_decode_batch       = _define_function("google.internal._vertex_decode_batch", "sync",  ["batch"], binding_name="_vertex_decode_batch", binding_qualname="_vertex_decode_batch", binding_module=__name__)
+_vertex_decode_batch      = _define_function("google.internal._vertex_decode_batch", "async", ["batch"], binding_name="_vertex_decode_batch", binding_qualname="_vertex_decode_batch", binding_module=__name__)
 _vertex_decode_batch.__doc__ = """Raises:
     DecodeError, ParseError, InvalidResponse, ProviderError"""
-_vertex_decode_batch_async = _define_function("google.internal._vertex_decode_batch", "async", ["batch"], binding_name="_vertex_decode_batch_async", binding_qualname="_vertex_decode_batch_async", binding_module=__name__)
-_vertex_decode_batch_async.__doc__ = """Raises:
+_vertex_decode_batch_sync = _define_function("google.internal._vertex_decode_batch", "sync",  ["batch"], binding_name="_vertex_decode_batch_sync", binding_qualname="_vertex_decode_batch_sync", binding_module=__name__)
+_vertex_decode_batch_sync.__doc__ = """Raises:
     DecodeError, ParseError, InvalidResponse, ProviderError"""
 
 
-vertex_invoke_stream       = _define_function("google.internal.vertex_invoke_stream", "sync",  ["c", "input"], binding_name="vertex_invoke_stream", binding_qualname="vertex_invoke_stream", binding_module=__name__)
+vertex_invoke_stream      = _define_function("google.internal.vertex_invoke_stream", "async", ["c", "input"], binding_name="vertex_invoke_stream", binding_qualname="vertex_invoke_stream", binding_module=__name__)
 vertex_invoke_stream.__doc__ = """The streaming entry point: the same request against
 `:streamGenerateContent?alt=sse` (Gemini) or `:streamRawPredict` (Claude,
 which streams Anthropic Messages SSE and reuses that decoder), wrapped in
@@ -1035,8 +1056,8 @@ an ai.TurnStream.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError"""
-vertex_invoke_stream_async = _define_function("google.internal.vertex_invoke_stream", "async", ["c", "input"], binding_name="vertex_invoke_stream_async", binding_qualname="vertex_invoke_stream_async", binding_module=__name__)
-vertex_invoke_stream_async.__doc__ = """The streaming entry point: the same request against
+vertex_invoke_stream_sync = _define_function("google.internal.vertex_invoke_stream", "sync",  ["c", "input"], binding_name="vertex_invoke_stream_sync", binding_qualname="vertex_invoke_stream_sync", binding_module=__name__)
+vertex_invoke_stream_sync.__doc__ = """The streaming entry point: the same request against
 `:streamGenerateContent?alt=sse` (Gemini) or `:streamRawPredict` (Claude,
 which streams Anthropic Messages SSE and reuses that decoder), wrapped in
 an ai.TurnStream.
@@ -1046,12 +1067,13 @@ Raises:
 
 
 __all__ = [
+    "VertexCredentials",
     "gcp_access_token",
-    "gcp_access_token_async",
+    "gcp_access_token_sync",
     "gcp_project_id",
-    "gcp_project_id_async",
+    "gcp_project_id_sync",
     "gcp_quota_project_id",
-    "gcp_quota_project_id_async",
+    "gcp_quota_project_id_sync",
     "GmInlineData",
     "GmFileData",
     "GmFunctionCall",
@@ -1077,35 +1099,35 @@ __all__ = [
     "GmResponse",
     "Prompt",
     "lower_prompt",
-    "lower_prompt_async",
+    "lower_prompt_sync",
     "lower_journal",
-    "lower_journal_async",
+    "lower_journal_sync",
     "gemini_build_body",
-    "gemini_build_body_async",
+    "gemini_build_body_sync",
     "gemini_method",
-    "gemini_method_async",
+    "gemini_method_sync",
     "parse",
-    "parse_async",
+    "parse_sync",
     "render",
-    "render_async",
+    "render_sync",
     "preview",
-    "preview_async",
+    "preview_sync",
     "gemini_invoke",
-    "gemini_invoke_async",
+    "gemini_invoke_sync",
     "gemini_invoke_stream",
-    "gemini_invoke_stream_async",
+    "gemini_invoke_stream_sync",
     "vertex_location",
-    "vertex_location_async",
+    "vertex_location_sync",
     "vertex_project_id",
-    "vertex_project_id_async",
+    "vertex_project_id_sync",
     "vertex_url",
-    "vertex_url_async",
+    "vertex_url_sync",
     "vertex_render",
-    "vertex_render_async",
+    "vertex_render_sync",
     "vertex_preview",
-    "vertex_preview_async",
+    "vertex_preview_sync",
     "vertex_invoke",
-    "vertex_invoke_async",
+    "vertex_invoke_sync",
     "vertex_invoke_stream",
-    "vertex_invoke_stream_async",
+    "vertex_invoke_stream_sync",
 ]
