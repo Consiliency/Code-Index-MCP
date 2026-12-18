@@ -4,6 +4,7 @@ import asyncio
 import json
 import math
 import os
+import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -177,6 +178,8 @@ async def decide_summary(
         return SummaryDecision("timeout", attempted=True)
     except Exception:
         return SummaryDecision("unavailable", attempted=True)
+    if reason := request.stop_reason():
+        return SummaryDecision(reason, attempted=True)
     return SummaryDecision("ok", True, scores, thresholds, mode is DecisionMode.ENFORCE)
 
 
@@ -288,6 +291,7 @@ async def decide_role(
     cancel_check: Callable[[], bool] | None = None,
     fixture: RoleFixture | None = None,
     expected_mode: DecisionMode | None = None,
+    begin_attempt: Callable[[], bool] | None = None,
 ) -> RoleDecision:
     """Score one batch of one or four selected hits without filtering or caching.
 
@@ -296,6 +300,9 @@ async def decide_role(
     return. Pass both unchanged to every batch. The per-call cap cannot extend
     that budget. Discard partial rankings on any failure or cancellation. Only
     an injected offline fixture can authorize a permutation.
+
+    A synchronous adapter may atomically count or veto dispatch via
+    begin_attempt. The hook must be nonblocking and return False if stopped.
     """
     mode = settings.role_decision_mode()
     if mode is DecisionMode.OFF:
@@ -305,7 +312,7 @@ async def decide_role(
     if not math.isfinite(deadline):
         return RoleDecision("timeout")
     deadline = min(deadline, time.monotonic() + _MAX_SECONDS)
-    request = _JevRequest(ROLE_LAYOUT, mode, deadline, cancel_check)
+    request = _JevRequest(ROLE_LAYOUT, mode, deadline, cancel_check, begin_attempt)
     if reason := request.stop_reason():
         return RoleDecision(reason)
     if len(slots) not in (1, 4):
@@ -342,6 +349,8 @@ async def decide_role(
         return RoleDecision("timeout", attempted=True)
     except Exception:
         return RoleDecision("unavailable", attempted=True)
+    if reason := request.stop_reason():
+        return RoleDecision(reason, attempted=True)
     return RoleDecision("ok", True, scores, threshold, mode is DecisionMode.ENFORCE)
 
 
@@ -349,6 +358,20 @@ async def decide_role(
 class _JevReply:
     reason: str
     answers: Answers = field(default_factory=dict, repr=False)
+
+
+# Hold strong references through cancellation cleanup. Reserve capacity before
+# starting work, since every in-flight predictor could resist cancellation.
+_MAX_PENDING = 32
+_pending: set[asyncio.Task[_JevReply]] = set()
+_pending_lock = threading.Lock()
+
+
+def _retire(task: asyncio.Task[_JevReply]) -> None:
+    with _pending_lock:
+        _pending.discard(task)
+    if not task.cancelled():
+        task.exception()
 
 
 @dataclass
@@ -359,9 +382,13 @@ class _JevRequest:
     mode: DecisionMode
     deadline: float
     cancel_check: Callable[[], bool] | None
+    begin_attempt: Callable[[], bool] | None = None
     attempted: bool = field(default=False, init=False)
+    owner: asyncio.Task | None = field(default_factory=asyncio.current_task, init=False, repr=False)
 
     def stop_reason(self) -> str | None:
+        if self.owner is None or self.owner.cancelling():
+            return "cancelled"
         if self.cancel_check is not None and self.cancel_check():
             return "cancelled"
         if self.layout == SUMMARY_LAYOUT:
@@ -383,18 +410,61 @@ class _JevRequest:
     async def ask(
         self, state: str, count: int, fixture: SummaryFixture | RoleFixture | None
     ) -> _JevReply:
+        """Bound the wait, even if the bridge suppresses CancelledError.
+
+        The loop owner must keep driving pending cleanup before closing the
+        loop. asyncio.run waits for such cleanup during its own shutdown.
+        """
+        with _pending_lock:
+            if len(_pending) >= _MAX_PENDING:
+                return _JevReply("unavailable")
+            task = asyncio.create_task(self._run(state, count, fixture), eager_start=False)
+            _pending.add(task)
+            task.add_done_callback(_retire)
         try:
-            async with asyncio.timeout(self.deadline - time.monotonic()):
-                if reason := self.stop_reason():
-                    return _JevReply(reason)
-                if fixture is not None:
-                    self.attempted = True
-                    reply = _JevReply("ok", await fixture.predict(state))
-                else:
-                    reply = await self._send_shadow(state, count)
-                if reply.reason == "ok" and (reason := self.stop_reason()):
-                    return _JevReply(reason)
-                return reply
+            done, _ = await asyncio.wait({task}, timeout=self.deadline - time.monotonic())
+            if not done:
+                return _JevReply(self.stop_reason() or "timeout")
+            reply = task.result()
+            if reply.reason == "ok" and (reason := self.stop_reason()):
+                return _JevReply(reason)
+            return reply
+        finally:
+            if not task.done():
+                # A late constructor may swallow cancellation and return a
+                # client. Revoke its authority before requesting cancellation.
+                self.owner = None
+                task.cancel()
+
+    def _start_attempt(self) -> bool:
+        # The adapter atomically accepts and counts the dispatch or vetoes it.
+        # No further cancellation checks or awaits between acceptance and launch.
+        if self.begin_attempt is not None and not self.begin_attempt():
+            return False
+        self.attempted = True
+        return True
+
+    async def _run(
+        self, state: str, count: int, fixture: SummaryFixture | RoleFixture | None
+    ) -> _JevReply:
+        try:
+            if reason := self.stop_reason():
+                return _JevReply(reason)
+            if fixture is None:
+                return await self._send_shadow(state, count)
+            if not self._start_attempt():
+                return _JevReply("timeout")
+            return _JevReply("ok", await fixture.predict(state))
+        except asyncio.CancelledError as exc:
+            # The bridge may win the timer race. Its tag identifies the
+            # source, not the cause. Attribute timeout only when the local
+            # budget is spent, after checking cancellation and permissions.
+            if fixture is None and (tag := getattr(exc, "reason", None)) is not None:
+                from baml_bridge import BamlCancelledError
+
+                if isinstance(tag, BamlCancelledError):
+                    return _JevReply(self.stop_reason() or "cancelled")
+            raise
         except TimeoutError:
             return _JevReply("timeout")
         except Exception:
@@ -424,10 +494,19 @@ class _JevRequest:
         client = await construct(ms, _baml={"timeout_ms": ms})
         if reason := self.stop_reason():
             return _JevReply(reason)
+        # The generated HTTP client carries its own timeout in addition to
+        # the bridge's per-invocation timeout. Charge construction to both.
+        if isinstance(client, baml_sdk.vendor.typesafeai.Client):
+            client.timeout = baml_sdk.baml.time.Duration(
+                _nanoseconds=self.remaining_ms() * 1_000_000
+            )
         ms = self.remaining_ms()
-        self.attempted = True
+        if not self._start_attempt():
+            return _JevReply("timeout")
         try:
             result = await invoke(state, client, _baml={"timeout_ms": ms})
+            if reason := self.stop_reason():
+                return _JevReply(reason)
             answers = result.model_dump()
         except BamlError as exc:
             if reason := self.stop_reason():

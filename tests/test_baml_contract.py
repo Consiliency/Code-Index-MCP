@@ -14,6 +14,7 @@ import time
 import tomllib
 from importlib.metadata import version
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -870,7 +871,10 @@ async def test_role_preflight(role_request, monkeypatch, case, reason):
         role_request["query"] = "é" * 32768
     else:
         role_request["slots"].pop()
-    assert await policy.decide_role(**role_request) == policy.RoleDecision(reason)
+    decision = await policy.decide_role(
+        **role_request, begin_attempt=lambda: pytest.fail("counted a refused request")
+    )
+    assert decision == policy.RoleDecision(reason)
 
 
 @pytest.mark.parametrize("case", ["credential", "profile", "provider", "mode", "cancelled"])
@@ -905,7 +909,11 @@ async def test_role_revocation_prevents_send(role_request, monkeypatch, case):
     monkeypatch.setattr(os.environ, "get", get)
     monkeypatch.setattr(baml_sdk, "RoleDecisionClient", construct)
     monkeypatch.setattr(baml_sdk, "DecideRoleFour", forbidden)
-    decision = await policy.decide_role(**role_request, cancel_check=lambda: cancelled)
+    decision = await policy.decide_role(
+        **role_request,
+        cancel_check=lambda: cancelled,
+        begin_attempt=lambda: pytest.fail("counted a revoked request"),
+    )
     assert decision == policy.RoleDecision("cancelled" if case == "cancelled" else "denied")
 
 
@@ -944,8 +952,6 @@ async def test_role_discards_late_scores(role_request, monkeypatch, case):
 
 
 async def test_role_batches_share_deadline_and_mode(role_request, monkeypatch):
-    from types import SimpleNamespace
-
     import baml_sdk
     from mcp_server.config.settings import DecisionMode
     from mcp_server.indexing import decision_policy as policy
@@ -954,15 +960,18 @@ async def test_role_batches_share_deadline_and_mode(role_request, monkeypatch):
     monkeypatch.setattr(policy, "time", SimpleNamespace(monotonic=lambda: now))
     role_request.update(deadline=101.0, expected_mode=DecisionMode.SHADOW)
     budgets = []
+    make_client = baml_sdk.RoleDecisionClient
 
     async def construct(ms, *, _baml):
         nonlocal now
         assert ms == _baml["timeout_ms"]
         budgets.append(ms)
         now += 0.125
+        return await make_client(ms, _baml=_baml)
 
     async def send(state, client, *, _baml):
         nonlocal now
+        assert client.timeout.to_milliseconds_sync() == _baml["timeout_ms"]
         budgets.append(_baml["timeout_ms"])
         now += 0.25
         return SimpleNamespace(
@@ -1008,3 +1017,263 @@ async def test_jev_answer_lookup_errors_are_private(
     assert not decision.scores and not decision.can_enforce
     out, err = capfd.readouterr()
     assert "PRIVATE_ANSWER_FAILURE" not in repr(decision) + caplog.text + out + err
+
+
+@pytest.fixture(params=["summary", "role"])
+def jev_case(request, shadow_request, role_request):
+    from mcp_server.indexing import decision_policy as policy
+
+    if request.param == "summary":
+        return SimpleNamespace(
+            name="Summary",
+            decide=policy.decide_summary,
+            kwargs=shadow_request,
+            fixture=lambda predict: policy.SummaryFixture(
+                policy.SUMMARY_LAYOUT, {4: policy.Probabilities(0.9, 0.9)}, predict
+            ),
+            answer={"self_describing": 1.0, "cosmetic_diff": 1.0},
+        )
+    return SimpleNamespace(
+        name="Role",
+        decide=policy.decide_role,
+        kwargs=role_request,
+        fixture=lambda predict: policy.RoleFixture(policy.ROLE_LAYOUT, {4: 0.9}, predict),
+        answer={"relevance": 1.0},
+    )
+
+
+@pytest.mark.parametrize("stage", ["predict", "construct", "invoke"])
+@pytest.mark.parametrize("stop", ["timeout", "caller_cancel"])
+async def test_jev_returns_before_resistant_cleanup(jev_case, monkeypatch, stage, stop, caplog):
+    import baml_sdk
+    from mcp_server.indexing import decision_policy as policy
+
+    started = asyncio.Event()
+    cancelling = asyncio.Event()
+    release = asyncio.Event()
+    workers = set()
+    calls = []
+    answers = {f"slot_{i}": jev_case.answer for i in range(1, 5)}
+    make_client = getattr(baml_sdk, f"{jev_case.name}DecisionClient")
+
+    async def hold():
+        workers.add(asyncio.current_task())
+        started.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            cancelling.set()
+            await release.wait()
+            if stop == "caller_cancel" and stage != "construct":
+                raise RuntimeError("PRIVATE_LATE_FAILURE")
+
+    async def predict(state):
+        calls.append("predict")
+        if not release.is_set():
+            await hold()
+        return answers
+
+    async def construct(ms, *, _baml):
+        calls.append("construct")
+        client = await make_client(ms, _baml=_baml)
+        if stage == "construct":
+            await hold()
+        return client
+
+    async def invoke(state, client, *, _baml):
+        calls.append("invoke")
+        if stage == "invoke":
+            await hold()
+        return SimpleNamespace(model_dump=lambda: answers)
+
+    def begin_attempt():
+        calls.append("begin")
+        return True
+
+    monkeypatch.setattr(baml_sdk, f"{jev_case.name}DecisionClient", construct)
+    monkeypatch.setattr(baml_sdk, f"Decide{jev_case.name}Four", invoke)
+    kwargs = jev_case.kwargs
+    expected = [] if stage == "predict" else ["construct"]
+    if stage == "predict":
+        kwargs["fixture"] = jev_case.fixture(predict)
+    if jev_case.name == "Role":
+        kwargs["begin_attempt"] = begin_attempt
+        if stage != "construct":
+            expected.append("begin")
+    if stage != "construct":
+        expected.append(stage)
+    if stop == "timeout":
+        kwargs["deadline"] = time.monotonic() + 0.05
+    pending = asyncio.create_task(jev_case.decide(**kwargs))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        if stop == "caller_cancel":
+            pending.cancel()
+        # The safety timeout never releases the predictor. The caller must
+        # finish independently while cancellation cleanup is still gated.
+        done, _ = await asyncio.wait({pending}, timeout=2)
+        assert pending in done
+        await asyncio.wait_for(cancelling.wait(), 2)
+        assert len(workers) == 1 and not next(iter(workers)).done()
+        if stop == "caller_cancel":
+            with pytest.raises(asyncio.CancelledError):
+                pending.result()
+        else:
+            result = pending.result()
+            assert result.reason == "timeout" and result.attempted == (stage != "construct")
+            assert not result.scores and not result.can_enforce
+        assert calls == expected
+
+        # Even a succession of stuck requests must leave a bounded footprint.
+        monkeypatch.setattr(policy, "_MAX_PENDING", 1)
+        kwargs["deadline"] = time.monotonic() + 5
+        refused = await jev_case.decide(**kwargs)
+        assert refused.reason == "unavailable" and not refused.attempted
+    finally:
+        release.set()
+        _, unfinished = await asyncio.wait({pending, *workers}, timeout=2)
+        assert not unfinished
+    assert not policy._pending
+    assert calls == expected
+    assert "PRIVATE_LATE_FAILURE" not in caplog.text
+    result = await jev_case.decide(**{**kwargs, "fixture": jev_case.fixture(predict)})
+    assert result.reason == "ok" and result.attempted and len(result.scores) == 4
+    assert not result.can_enforce
+
+
+@pytest.mark.parametrize("stage", ["construct", "invoke"])
+@pytest.mark.parametrize("stop", ["timeout", "cancelled", "denied", "early", "caller_cancel"])
+async def test_jev_bridge_cancellation_before_outer_timer(jev_case, monkeypatch, stage, stop):
+    from baml_bridge import BamlCancelledError
+
+    import baml_sdk
+    from mcp_server.indexing import decision_policy as policy
+
+    now = 100.0
+    cancelled = False
+    calls = []
+    monkeypatch.setattr(policy, "time", SimpleNamespace(monotonic=lambda: now))
+    jev_case.kwargs.update(deadline=101.0, cancel_check=lambda: cancelled)
+
+    async def expire(*args, **kwargs):
+        nonlocal now, cancelled
+        calls.append("expire")
+        if stop != "early":
+            now = 101.0
+        if stop == "cancelled":
+            cancelled = True
+        elif stop == "denied":
+            monkeypatch.delenv("MCP_ALLOW_COMMERCIAL_EGRESS")
+        elif stop == "caller_cancel":
+            pending.cancel()
+        error = asyncio.CancelledError()
+        error.reason = BamlCancelledError("PRIVATE_BRIDGE_TIMEOUT")
+        raise error
+
+    async def construct(ms, *, _baml):
+        calls.append("construct")
+        if stage == "construct":
+            await expire()
+
+    monkeypatch.setattr(baml_sdk, f"{jev_case.name}DecisionClient", construct)
+    monkeypatch.setattr(baml_sdk, f"Decide{jev_case.name}Four", expire)
+    pending = asyncio.create_task(jev_case.decide(**jev_case.kwargs))
+    if stop == "caller_cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    else:
+        result = await pending
+        assert result.reason == ("cancelled" if stop == "early" else stop)
+        assert result.attempted == (stage == "invoke")
+        assert not result.scores and not result.can_enforce
+    assert calls == ["construct", "expire"]
+
+
+@pytest.mark.parametrize("stop", ["timeout", "denied", "cancelled"])
+@pytest.mark.parametrize("fixture", [False, True])
+async def test_jev_rechecks_before_credential_lookup_or_prediction(
+    jev_case, monkeypatch, stop, fixture
+):
+    from mcp_server.indexing import decision_policy as policy
+
+    now = 100.0
+    cancelled = False
+    original = os.environ.get
+    monkeypatch.setattr(policy, "time", SimpleNamespace(monotonic=lambda: now))
+
+    def get(key, *args):
+        if key == "TYPESAFE_API_KEY":
+            pytest.fail("read credential after stop")
+        return original(key, *args)
+
+    def revoke():
+        nonlocal now, cancelled
+        if stop == "timeout":
+            now = 101.0
+        elif stop == "denied":
+            monkeypatch.delenv("MCP_ALLOW_COMMERCIAL_EGRESS")
+        else:
+            cancelled = True
+
+    monkeypatch.setattr(os.environ, "get", get)
+    jev_case.kwargs.update(deadline=101.0, cancel_check=lambda: cancelled)
+    if fixture:
+        jev_case.kwargs["fixture"] = jev_case.fixture(lambda state: pytest.fail("predicted"))
+    if jev_case.name == "Role":
+        jev_case.kwargs["begin_attempt"] = lambda: pytest.fail("counted a stopped request")
+    asyncio.get_running_loop().call_soon(revoke)
+    result = await jev_case.decide(**jev_case.kwargs)
+    assert result.reason == stop and not result.attempted
+
+
+@pytest.mark.parametrize("stage", ["predict", "invoke", "constructor_error"])
+async def test_role_attempt_hook_can_veto_dispatch(role_request, monkeypatch, stage):
+    import baml_sdk
+    from mcp_server.indexing import decision_policy as policy
+
+    calls = []
+
+    def veto():
+        calls.append("veto")
+        return False
+
+    async def construct(ms, *, _baml):
+        calls.append("construct")
+        if stage == "constructor_error":
+            raise RuntimeError
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("dispatched despite veto")
+
+    monkeypatch.setattr(baml_sdk, "RoleDecisionClient", construct)
+    monkeypatch.setattr(baml_sdk, "DecideRoleFour", forbidden)
+    if stage == "predict":
+        role_request["fixture"] = policy.RoleFixture(policy.ROLE_LAYOUT, {4: 0.9}, forbidden)
+    result = await policy.decide_role(**role_request, begin_attempt=veto)
+    if stage == "constructor_error":
+        assert calls == ["construct"]
+        assert result == policy.RoleDecision("unavailable")
+    else:
+        assert calls == (["veto"] if stage == "predict" else ["construct", "veto"])
+        assert result == policy.RoleDecision("timeout")
+
+
+async def test_jev_rejects_scores_that_expire_during_projection(jev_case, monkeypatch):
+    from mcp_server.indexing import decision_policy as policy
+
+    now = 100.0
+    monkeypatch.setattr(policy, "time", SimpleNamespace(monotonic=lambda: now))
+
+    class Answers(dict):
+        def __getitem__(self, key):
+            nonlocal now
+            now = 101.0
+            return jev_case.answer
+
+    async def predict(state):
+        return Answers()
+
+    jev_case.kwargs.update(deadline=101.0, fixture=jev_case.fixture(predict))
+    result = await jev_case.decide(**jev_case.kwargs)
+    assert result.reason == "timeout" and result.attempted
+    assert not result.scores and not result.can_enforce
