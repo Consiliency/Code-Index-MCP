@@ -113,9 +113,14 @@ async def test_wire_orders_roles(search: Any, monkeypatch: pytest.MonkeyPatch) -
             assert len(hits) == 4 and baseline["results"][0] in hits
             assert payload["rerank"]["attempted_count"] == 1
             assert payload["rerank"]["provider"] == "jev"
-            assert not {"candidate_id", "relative_path", "_rerank_doc", "relevance"} & set().union(
-                *(hit.keys() for hit in hits)
-            )
+            private = {
+                "candidate_id",
+                "relative_path",
+                "_rerank_doc",
+                "relevance",
+                "_selected_chunk",
+            }
+            assert not private & set().union(*(hit.keys() for hit in hits))
             ordered = sorted(hits, key=lambda x: x["file"])
             if expected is None:
                 expected = ordered
@@ -171,10 +176,10 @@ async def test_optional_metadata_preserves_ranked_hits(
         assert len(expected) == 4 and expected[1] == baseline.results[0]
         original = store.find_chunk_at_line
 
-        def lookup(file: str, line: int) -> Any:
+        def lookup(file: str, line: int, *, selected: tuple[int, str]) -> Any:
             if file == expected[failure].file:
                 raise sqlite3.OperationalError("database is locked: private-lock-detail")
-            return original(file, line)
+            return original(file, line, selected=selected)
 
         monkeypatch.setattr(store, "find_chunk_at_line", lookup)
 
@@ -184,8 +189,10 @@ async def test_optional_metadata_preserves_ranked_hits(
     assert [(h["file"], h["line"]) for h in payload["results"]] == [
         (h.file, h.line) for h in result.results
     ]
-    assert result.rerank["returned_count"] == payload["rerank"]["returned_count"] == len(
-        result.results
+    assert (
+        result.rerank["returned_count"]
+        == payload["rerank"]["returned_count"]
+        == len(result.results)
     )
     if isinstance(failure, int):
         assert [(h.file, h.line) for h in result.results] == [(h.file, h.line) for h in expected]
@@ -200,7 +207,7 @@ async def test_optional_metadata_preserves_ranked_hits(
 
 
 def test_metadata_cancellation_propagates(search: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    def cancel(file: str, line: int) -> None:
+    def cancel(file: str, line: int, *, selected: tuple[int, str]) -> None:
         raise asyncio.CancelledError
 
     monkeypatch.setattr(search.ctx.sqlite_store, "find_chunk_at_line", cancel)
@@ -344,6 +351,130 @@ async def test_cross_file_identifier_spans(
                     line_start=start,
                     line_end=start + 1,
                 )
+
+
+@pytest.mark.parametrize("modern", [False, True])
+@pytest.mark.parametrize("case", ["draw_chart.py", "draw%chart.py", "method", "methods"])
+async def test_python_plugin_caller_evidence(
+    search: Any, monkeypatch: pytest.MonkeyPatch, modern: bool, case: str
+) -> None:
+    from mcp_server.plugins.python_plugin.plugin import Plugin
+
+    plugin = Plugin(preindex=False)
+    plugin.bind(search.ctx)
+    monkeypatch.setattr(search.dispatcher, "_admission_plugins", [plugin])
+    monkeypatch.setattr(search.dispatcher, "_legacy_plugins", [plugin])
+
+    def index(name: str, source: str) -> None:
+        path = search.ctx.workspace_root / name
+        path.write_text(source)
+        result = search.dispatcher.index_file(search.ctx, path, do_semantic=False)
+        assert not result.error, result
+
+    index("libchart.py", "def build_chart():\n    return 123\n")
+    if case.endswith(".py"):
+        name = case
+        index("draw-chart.py", "def old():\n    return build_chart_extra()  # TODO: legacy\n")
+        index(name, "def draw():\n    setup()\n    return build_chart()  # TODO: current\n")
+        expected = [(1, 3, "current")]
+    else:
+        name = "display.py"
+        source = (
+            "class Renderer:\n"
+            "    def old(self):\n        return build_chart_extra()  # TODO: legacy\n\n"
+            "    def draw(self):\n        return build_chart()  # TODO: current\n"
+        )
+        expected = [(5, 6, "current")]
+        if case == "methods":
+            source += "\n    def redraw(self):\n        return build_chart()  # TODO: refresh\n"
+            expected.append((8, 9, "refresh"))
+        index(name, source)
+
+    async def predict(state: str) -> dict:
+        slot = json.loads(state)["slots"]["slot_1"]
+        search.calls.append(slot)
+        return {"slot_1": {"relevance": float("return build_chart()" in slot["snippet"])}}
+
+    search.dispatcher._role_fixture = RoleFixture(ROLE_LAYOUT, {1: 0.9}, predict)
+    opts = dict(query="build_chart", include_source_metadata=True)
+    baseline = run_search(search, None, limit=4, **opts).results
+    raw_base = (await wire_search(modern=modern, limit=4, **opts))["results"]
+    assert len(baseline) == len(raw_base) == 1 and not search.calls
+    for limit in (1, 2, 4):
+        search.calls.clear()
+        hits = run_search(search, "calls", limit=limit, **opts).results
+        raw = (await wire_search(modern=modern, role="calls", limit=limit, **opts))["results"]
+        selected = expected[: limit - 1]
+        assert len(hits) == len(raw) == 1 + len(selected)
+        assert hits[-1:] == baseline and raw[-1:] == raw_base
+        assert search.calls[: len(hits)] == search.calls[len(hits) :]
+        assert len(search.calls) == 2 * len(hits)
+        for i, (start, end, todo) in enumerate(selected):
+            hit, item = hits[i], raw[i]
+            assert hit.line == item["line"] == start
+            assert hit.line_end == item["line_end"] == end
+            assert hit.snippet == item["snippet"]
+            assert hit.source_metadata == item["source_metadata"]
+            assert [(r["line"], r["description"]) for r in hit.source_metadata["records"]] == [
+                (end, todo)
+            ]
+            assert search.calls[i + 1] == dict(
+                relative_path=name, line_start=start, line_end=end, snippet=hit.snippet
+            )
+        for value in ("legacy", "build_chart_extra", "class Renderer", "_selected_chunk"):
+            assert value not in str(search.calls) + str(hits) + str(raw)
+
+
+@pytest.mark.parametrize("owner", ["selected", "ambiguous", "chunkless", "missing"])
+async def test_legacy_fts_evidence_ownership(
+    search: Any, index_python: Callable[[str, str], None], owner: str
+) -> None:
+    index_python("libchart.py", "def build_chart():\n    return 123\n")
+    store = search.ctx.sqlite_store
+    root = search.ctx.workspace_root
+    repo = store.get_repository(str(root))["id"]
+    name = "draw.py"
+    other = store.store_file(repo, root / "other" / name, "other/draw.py")
+    foreign = "build_chart_extra()  # TODO: foreign"
+    store.store_chunk(other, foreign, 0, len(foreign), 2, 2, "other", "other", "other")
+    text = "def draw():\n    return build_chart()  # TODO: current"
+    if owner != "missing":
+        file_id = store.store_file(repo, name, name)
+        if owner in {"selected", "ambiguous"}:
+            # An unrelated, shorter chunk also covers the selected start line.
+            store.store_chunk(file_id, foreign, 0, len(foreign), 1, 1, "short", "short", name)
+            store.store_chunk(file_id, text, 0, len(text), 1, 2, "right", "right", name)
+        if owner == "ambiguous":
+            second = store.create_repository(str(root / "second"), "second")
+            store.store_file(second, root / "second" / name, name)
+    with store._get_connection() as conn:
+        conn.execute("INSERT INTO fts_code(content, file_id) VALUES (?, ?)", (text, name))
+    opts = dict(query="build_chart", limit=4, include_source_metadata=True)
+    hits = run_search(search, "calls", **opts).results
+    raw = (await wire_search(role="calls", **opts))["results"]
+    assert len(hits) == len(raw) == (1 if owner == "ambiguous" else 2)
+    assert "foreign" not in str(search.calls) + str(hits) + str(raw)
+    if owner == "selected":
+        assert hits[1].source_metadata == raw[1]["source_metadata"]
+        assert hits[1].source_metadata["records"][0]["description"] == "current"
+    elif owner != "ambiguous":
+        assert hits[1].snippet == raw[1]["snippet"] == text.splitlines()[1]
+        assert hits[1].source_metadata is None and "source_metadata" not in raw[1]
+
+
+def test_numeric_fts_reference_cannot_expand_under_another_path(search: Any) -> None:
+    store = search.ctx.sqlite_store
+    root = search.ctx.workspace_root
+    repo = store.get_repository(str(root))["id"]
+    # The legacy path join also matches a filename equal to the caller's file id.
+    alias = str(store.get_file_id_by_path("use.py"))
+    store.store_file(repo, root / alias, alias)
+    hits = run_search(search, "calls", limit=5).results
+    assert [Path(hit.file).name for hit in hits].count("use.py") == 1
+    assert len(hits) == 4
+    assert all(
+        slot["relative_path"] != alias for call in search.calls for slot in call["slots"].values()
+    )
 
 
 @pytest.mark.parametrize("chunked", [False, True])

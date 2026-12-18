@@ -7,6 +7,7 @@ for efficient full-text search capabilities.
 
 import functools
 import hashlib
+import heapq
 import json
 import logging
 import re
@@ -18,7 +19,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from importlib.resources import files
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, Union
 
 from ..config.env_vars import get_index_snapshot_stall_seconds
 from ..core.errors import TransientArtifactError
@@ -119,6 +120,47 @@ def _merge_chunk_source_metadata(
     if not records:
         return dict(metadata or {})
     return merge_source_metadata(metadata, records)
+
+
+def _identifier_matches(
+    rows: sqlite3.Cursor,
+    first: sqlite3.Row,
+    pattern: re.Pattern[str],
+    stopped: Callable[[], bool] | None,
+) -> Iterator[tuple[sqlite3.Row, re.Match[str]]]:
+    """Merge overlapping chunks in source order, preferring the shortest match per line."""
+    # Queue only the next matching line of each active chunk. Once the next
+    # chunk starts past that line, no later row can provide a tighter match.
+    pending: list[tuple[int, int, int, sqlite3.Row, re.Match[str]]] = []
+    row: sqlite3.Row | None = first
+    order = 0
+    previous_line = None
+    while row is not None or pending:
+        if stopped and stopped():
+            return
+        if row is not None and (not pending or row["line_start"] <= pending[0][0]):
+            chunk = row
+            order += 1
+            index = order
+            line = chunk["line_start"]
+            offset = 0
+            row = rows.fetchone()
+        else:
+            line, _, index, chunk, match = heapq.heappop(pending)
+            if line != previous_line:
+                previous_line = line
+                yield chunk, match
+            if line >= chunk["line_end"]:
+                continue
+            offset = chunk["content"].find("\n", match.end()) + 1
+            if not offset:
+                continue
+            line += 1
+        content = chunk["content"]
+        if found := pattern.search(content, offset):
+            line += content.count("\n", offset, found.start())
+            width = chunk["line_end"] - chunk["line_start"]
+            heapq.heappush(pending, (line, width, index, chunk, found))
 
 
 def _history_issue_document_content(record: HistoryIssueRecord) -> str:
@@ -3251,6 +3293,7 @@ class SQLiteStore:
         excluded: set[tuple[int, int]],
         limit: int,
         *,
+        file_path: str | None = None,
         unchunked_content: str | None = None,
         stopped: Callable[[], bool] | None = None,
     ) -> List[Dict]:
@@ -3260,27 +3303,36 @@ class SQLiteStore:
         pattern = re.compile(rf"(?<!\w){re.escape(identifier)}(?!\w)", re.IGNORECASE)
         seen = set(excluded)
         matches = []
-        has_chunks = False
         with self._get_connection() as conn:
             assert_chunk_scheme_readable(conn)
             if isinstance(file_id, str):
                 # Legacy FTS rows can carry a path instead of a numeric file id.
                 # A suffix match could select evidence from a different file.
                 files = conn.execute(
-                    "SELECT id FROM files WHERE path = ? OR relative_path = ? LIMIT 2",
+                    "SELECT id, path, relative_path FROM files WHERE path = ? OR relative_path = ? LIMIT 2",
                     (file_id, file_id),
                 ).fetchall()
                 if len(files) > 1:
                     return []
-                resolved_id = files[0][0] if files else None
+                owner = files[0] if files else None
             else:
-                resolved_id = file_id
+                owner = conn.execute(
+                    "SELECT id, path, relative_path FROM files WHERE id = ?", (file_id,)
+                ).fetchone()
+            # The legacy FTS join can also match a numeric filename. Check the
+            # displayed path against the actual owner before using any evidence.
+            if file_path is not None:
+                if owner is None and file_path != file_id:
+                    return []
+                if owner is not None and file_path not in (owner["path"], owner["relative_path"]):
+                    return []
+            resolved_id = owner["id"] if owner is not None else None
             if stopped and stopped():
                 return []
             # Host-persisted chunks can lack symbol_id. Only fall back to a
             # symbol from the same file with the exact selected span.
             rows = conn.execute(
-                """SELECT c.line_start, c.line_end, c.content, s.name
+                """SELECT c.file_id, c.chunk_id, c.line_start, c.line_end, c.content, s.name
                    FROM code_chunks c
                    LEFT JOIN symbols s ON s.file_id = c.file_id AND
                        (s.id = c.symbol_id OR (c.symbol_id IS NULL
@@ -3289,26 +3341,32 @@ class SQLiteStore:
                    ORDER BY c.line_start, c.line_end, c.id, s.id""",
                 (resolved_id,),
             )
-            for start, end, content, symbol in rows:
-                if stopped and stopped():
-                    return []
-                has_chunks = True
-                span = (start, end or start)
-                if span in seen or not content:
-                    continue
-                match = pattern.search(content)
-                if match is None:
-                    continue
-                seen.add(span)
-                # Never substitute the file-wide FTS snippet for a different span.
-                snippet = content[max(0, match.start() - 256) : match.end() + 256]
-                matches.append(dict(line=start, line_end=end, snippet=snippet, symbol=symbol))
-                if len(matches) == limit:
-                    break
+            first = rows.fetchone()
+            if first is not None:
+                for chunk, match in _identifier_matches(rows, first, pattern, stopped):
+                    span = (chunk["line_start"], chunk["line_end"])
+                    # Excluded definitions still own their occurrences. Never
+                    # reintroduce them through an enclosing class or function.
+                    if span in seen:
+                        continue
+                    seen.add(span)
+                    snippet = chunk["content"][max(0, match.start() - 256) : match.end() + 256]
+                    matches.append(
+                        dict(
+                            line=span[0],
+                            line_end=span[1],
+                            snippet=snippet,
+                            symbol=chunk["name"],
+                            _selected_chunk=(chunk["file_id"], chunk["chunk_id"]),
+                        )
+                    )
+                    if len(matches) == limit:
+                        break
+                return matches
         # A nonmatching chunk (or an already selected definition) must never
         # fall through to a file-wide snippet. Keep one exact line for FTS-only files.
-        if has_chunks or excluded or not unchunked_content or (stopped and stopped()):
-            return matches
+        if excluded or not unchunked_content or (stopped and stopped()):
+            return []
         match = pattern.search(unchunked_content)
         if match is None:
             return []
@@ -4487,9 +4545,13 @@ class SQLiteStore:
                 "collection_mismatches": collection_mismatches,
             }
 
-    def find_chunk_at_line(self, file_path: str, line: int) -> Optional[Dict[str, Any]]:
+    def find_chunk_at_line(
+        self, file_path: str, line: int, *, selected: tuple[int, str] | None = None
+    ) -> Optional[Dict[str, Any]]:
         """Return the tightest code chunk that covers *line* in *file_path*.
 
+        With a selected (file id, chunk id), require that exact chunk and
+        literal path. Other callers retain the existing suffix lookup.
         Returns ``None`` when no matching chunk is found.  The dict keys
         match the kwargs expected by ``ChunkWriter.summarize_chunk``:
         ``chunk_hash``, ``file_id``, ``chunk_start``, ``chunk_end``,
@@ -4497,18 +4559,25 @@ class SQLiteStore:
         """
         with self._get_connection() as conn:
             assert_chunk_scheme_readable(conn)
+            params: tuple[Any, ...]
+            if selected is None:
+                owner = "(f.path = ? OR f.path LIKE ?)"
+                params = (file_path, f"%{file_path}")
+            else:
+                owner = "c.file_id = ? AND c.chunk_id = ? AND (f.path = ? OR f.relative_path = ?)"
+                params = (*selected, file_path, file_path)
             cursor = conn.execute(
-                """SELECT c.chunk_id, c.file_id, c.line_start, c.line_end,
+                f"""SELECT c.chunk_id, c.file_id, c.line_start, c.line_end,
                           c.content, s.name AS symbol, c.metadata
                    FROM code_chunks c
                    JOIN files f ON c.file_id = f.id
                    LEFT JOIN symbols s ON c.symbol_id = s.id
-                   WHERE (f.path = ? OR f.path LIKE ?)
+                   WHERE {owner}
                      AND c.line_start <= ?
                      AND c.line_end   >= ?
                    ORDER BY (c.line_end - c.line_start) ASC
                    LIMIT 1""",
-                (file_path, f"%{file_path}", line, line),
+                (*params, line, line),
             )
             row = cursor.fetchone()
             if row is None:

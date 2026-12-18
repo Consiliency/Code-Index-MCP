@@ -34,8 +34,9 @@ from ..graph import (
     GraphNode,
     XRefAdapter,
 )
-from ..indexer.reranker import ROLE_PREFIX_LIMIT, RoleRanking, run_role_read
+from ..indexer.reranker import ROLE_PREFIX_LIMIT, RoleRanking
 from ..indexer.reranker import SearchResult as RankedHit
+from ..indexer.reranker import run_role_read
 from ..indexing.admission import EXACT_BOUNDED_PYTHON_PATHS as _EXACT_BOUNDED_PYTHON_PATHS
 from ..indexing.admission import EXACT_BOUNDED_SHELL_PATHS as _EXACT_BOUNDED_SHELL_PATHS
 from ..indexing.admission import index_admission_reason as _index_admission_reason
@@ -1988,10 +1989,21 @@ class EnhancedDispatcher:
         return output
 
     @staticmethod
-    def _with_source_metadata(sqlite_store: SQLiteStore, item: Dict) -> Dict:
+    def _with_source_metadata(
+        sqlite_store: SQLiteStore, item: Dict, *, selected: tuple[int, str] | None = None
+    ) -> Dict:
         """A failed optional read must preserve the hit and the rest of the ranking."""
         try:
-            chunk = sqlite_store.find_chunk_at_line(item["file"], int(item.get("line") or 1))
+            line = int(item.get("line") or 1)
+            if selected is None:
+                chunk = sqlite_store.find_chunk_at_line(item["file"], line)
+            else:
+                chunk = sqlite_store.find_chunk_at_line(item["file"], line, selected=selected)
+                if not chunk or (chunk["chunk_start"], chunk["chunk_end"]) != (
+                    line,
+                    item["line_end"],
+                ):
+                    return item
             metadata = extract_matching_source_metadata(chunk.get("metadata") if chunk else None)
         except Exception as exc:
             # This covers only enrichment. Cancellation and the service's
@@ -2060,11 +2072,15 @@ class EnhancedDispatcher:
                         expanded.add(path)
                         try:
                             file_id = row.get("file_id")
+                            # A legacy FTS path may have joined multiple files.
+                            # Resolve the original reference before trusting any joined path.
+                            reference = file_id if table == "fts_code" and file_id else path
                             matches = sqlite_store.find_identifier_chunks(
-                                int(file_id) if str(file_id).isdecimal() else path,
+                                int(file_id) if str(file_id).isdecimal() else reference,
                                 query,
                                 excluded.get(path, set()),
                                 limit - len(candidates),
+                                file_path=path,
                                 unchunked_content=row.get("content"),
                                 stopped=stopped,
                             )
@@ -2127,11 +2143,14 @@ class EnhancedDispatcher:
 
         def expand() -> List[Dict]:
             hits = self._bm25_hits(store, identifier, limit, symbols, stopped)
-            if include_source_metadata and ranking.mode is DecisionMode.ENFORCE:
-                for i in range(len(symbols), len(hits)):
+            for i in range(len(symbols), len(hits)):
+                # Keep the identity local to expansion. A line from chunkless
+                # FTS content has no chunk metadata to fetch.
+                selected = hits[i].pop("_selected_chunk", None)
+                if selected and include_source_metadata and ranking.mode is DecisionMode.ENFORCE:
                     if stopped():
-                        break
-                    hits[i] = self._with_source_metadata(store, hits[i])
+                        return symbols
+                    hits[i] = self._with_source_metadata(store, hits[i], selected=selected)
             return hits
 
         try:
