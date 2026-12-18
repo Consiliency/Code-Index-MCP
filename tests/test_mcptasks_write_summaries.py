@@ -714,7 +714,16 @@ async def test_ordinary_and_task_summary_budget_match(
     monkeypatch.setattr(ComprehensiveChunkWriter, "can_summarize", lambda self: True)
     monkeypatch.delenv("MCP_DEPLOYMENT_PROFILE", raising=False)
     monkeypatch.setattr("baml_sdk.SummarizeFileChunks", provider)
-    monkeypatch.setattr(FileBatchSummarizer, "_get_model_name", lambda self, **kwargs: "fixture-model")
+
+    # The offline BAML endpoint represents fixture-model. Bind its attribution
+    # to the generated rows before the real transaction and wire reporting.
+    batch = FileBatchSummarizer._call_batch_api
+
+    async def fixture_batch(self, *args, **kwargs):
+        generated = await batch(self, *args, **kwargs)
+        return tuple(replace(item, llm_model="fixture-model") for item in generated)
+
+    monkeypatch.setattr(FileBatchSummarizer, "_call_batch_api", fixture_batch)
     lazy = SimpleNamespace(
         can_summarize=lambda: True, _get_model_name=lambda: "fixture-model",
         update_session=lambda _: None,
@@ -774,6 +783,10 @@ async def test_ordinary_and_task_summary_budget_match(
 
             after = read_rows()
             assert after == {key: f"fixture:{key}" for key in expected_keys}
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as reader:
+                assert dict(reader.execute(
+                    "SELECT chunk_hash, llm_model FROM chunk_summaries"
+                )) == {key: "fixture-model" for key in expected_keys}
             assert attempts == expected_attempts
             assert payload == {
                 "chunks_summarized": len(after),

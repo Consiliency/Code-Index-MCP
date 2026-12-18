@@ -2111,3 +2111,137 @@ async def test_direct_provider_stopped_during_construction(offline, monkeypatch,
         )
     assert calls == ["closed"]
     assert tally.work.generation_calls == tally.work.generation_targets == 0
+
+
+@pytest.mark.parametrize("route", ["ordinary", "task"])
+@pytest.mark.parametrize("mode", ["off", "enforce"])
+@pytest.mark.parametrize(
+    "case,limit,pass_size,expected",
+    [
+        ("sampling", 1, 1, ["sampling-model"]),
+        ("mixed", 2, 2, [None]),
+        ("mixed", 3, 1, ["sampling-model", None, None]),
+        ("unknown", 2, 1, [None, None]),
+        ("competitor", 2, 2, ["sampling-model", "sampling-model"]),
+    ],
+)
+async def test_write_model_over_stdio(
+    offline, monkeypatch, route, mode, case, limit, pass_size, expected
+):
+    from types import SimpleNamespace
+
+    from mcp_server.cli import stdio_runner, task_write_summaries, tool_handlers
+    from mcp_server.cli.handshake import HandshakeGate
+    from mcp_server.indexing import summarization
+    from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
+    from tests.test_mcp2_stdio_wire import _connected
+
+    store, base, args, _, calls = offline
+    registry = MCPTaskRegistry()
+    progress = []
+    record = registry.record_progress
+    original = summarization.ComprehensiveChunkWriter.__init__
+
+    async def observe(*pos, **kwargs):
+        if "model_used" in kwargs["progress"]:
+            progress.append(kwargs["progress"].copy())
+        return await record(*pos, **kwargs)
+
+    async def sample(**kwargs):
+        calls.append("sample")
+        model = None if case == "unknown" and calls.count("sample") == 1 else "sampling-model"
+        return SimpleNamespace(content=SimpleNamespace(text="Sampled."), model=model)
+
+    async def profile(system, prompt, **kwargs):
+        cid = re.search("^chunk_id: (.+)$", prompt, re.M)[1]
+        calls.append(cid)
+        if case == "mixed" and cid == ("id-1" if pass_size == 2 else "id-2"):
+            return json.dumps({"summaries": [{"chunk_id": cid, "summary": "Batch."}]}), "fixture"
+        if case == "competitor" and cid == "id-1":
+            store.store_chunk_summary(
+                "id-2",
+                args["file_id"],
+                2,
+                2,
+                "Other.",
+                "competing-model",
+                is_authoritative=True,
+                profile_id="fixture",
+                provider_name="competitor",
+                prompt_fingerprint=base._prompt_fingerprint(),
+            )
+        raise RuntimeError("offline")
+
+    def initialize(self, **kwargs):
+        kwargs["session"] = SimpleNamespace(
+            client_params=SimpleNamespace(capabilities=SimpleNamespace(sampling=True)),
+            create_message=sample,
+        )
+        original(self, **kwargs, decision_fixture=base.decision_fixture)
+        self._profile_model_resolution = EnrichmentModelResolution(
+            "fixture", "fixture", "configured"
+        )
+        self._call_profile_api = bind(_dispatch_provider, profile)
+
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
+    monkeypatch.setattr(summarization, "_PROFILE_BATCH_CHUNK_COUNT", 1)
+    monkeypatch.setattr(summarization.ComprehensiveChunkWriter, "__init__", initialize)
+    monkeypatch.setattr(registry, "record_progress", observe)
+    monkeypatch.setattr(
+        task_write_summaries.Settings, "get_semantic_default_profile", lambda self: "fixture"
+    )
+    monkeypatch.setattr(
+        task_write_summaries.Settings,
+        "get_profile_summarization_config",
+        lambda self, profile: dict(base.summarization_config),
+    )
+    for module in (task_write_summaries, tool_handlers):
+        monkeypatch.setattr(module, "SUMMARY_PASS_LIMIT", pass_size)
+    for name, value in {
+        "_repo_resolver": None,
+        "sqlite_store": store,
+        "_gate": HandshakeGate(secret=""),
+        "dispatcher": object(),
+        "_task_registry": registry,
+        "_lazy_summarizer": SimpleNamespace(
+            can_summarize=lambda: True, update_session=lambda _: None
+        ),
+    }.items():
+        monkeypatch.setattr(stdio_runner, name, value)
+    async with _connected(registry=registry, raw_stdio=True) as (wire, _):
+        params = {"name": "write_summaries", "arguments": {"limit": limit}}
+        if route == "task":
+            admission = await wire.result("tools/call", {**params, "task": {}})
+            task_id = admission["task"]["taskId"]
+            reply = await wire.result("tasks/result", {"taskId": task_id})
+            assert reply["_meta"]["io.modelcontextprotocol/related-task"]["taskId"] == task_id
+        else:
+            reply = await wire.result("tools/call", params)
+    assert not reply["isError"], reply
+    payload = reply["structuredContent"]
+    assert payload == json.loads(reply["content"][0]["text"])
+    with closing(sqlite3.connect(store.db_path)) as reader:
+        rows = reader.execute(
+            "SELECT llm_model, provider_name FROM chunk_summaries ORDER BY chunk_hash"
+        ).fetchall()
+    sampled = ("sampling-model", "mcp_sampling")
+    assert (
+        rows
+        == {
+            "sampling": [sampled],
+            "mixed": (
+                [("fixture", "openai_compatible"), sampled]
+                if pass_size == 2
+                else [sampled, ("fixture", "openai_compatible"), sampled]
+            ),
+            "unknown": [("unknown", "mcp_sampling"), sampled],
+            "competitor": [sampled, ("competing-model", "competitor"), sampled],
+        }[case]
+    )
+    own = len(rows) - int(case == "competitor")
+    assert payload["chunks_summarized"] == own
+    assert payload["summary_work"]["generation_calls"] == len(calls)
+    assert payload["model_used"] == expected[-1]
+    if route == "task":
+        assert [item["model_used"] for item in progress] == expected
+        assert progress[-1]["chunks_summarized"] == own

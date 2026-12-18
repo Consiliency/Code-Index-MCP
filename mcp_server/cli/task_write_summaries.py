@@ -11,7 +11,7 @@ import mcp.types as types
 
 from mcp_server.cli.task_runtime import SafeTaskProtocolError, TaskContext
 from mcp_server.config.settings import Settings
-from mcp_server.indexing.summarization import ComprehensiveChunkWriter
+from mcp_server.indexing.summarization import ComprehensiveChunkWriter, merge_committed_model
 from mcp_server.indexing.summary_decisions import SummaryWork
 from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
 
@@ -181,12 +181,7 @@ async def run_write_summaries_task(
             write_fenced = write_fenced or bool(getattr(result, "write_fenced", False))
             write_busy = write_busy or bool(getattr(result, "write_busy", False))
             work.add(getattr(result, "work", SummaryWork()))
-            if (
-                result.summaries_written
-                and model_used is None
-                and hasattr(writer, "_get_model_name")
-            ):
-                model_used = writer._get_model_name(cancel_check=lambda: True)
+            model_used = merge_committed_model(model_used, total_committed, result)
             total_written += result.summaries_written
             total_committed += int(getattr(result, "summaries_committed", 0) or 0)
             total_attempted += result.chunks_attempted

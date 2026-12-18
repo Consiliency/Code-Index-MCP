@@ -191,6 +191,9 @@ class SummaryGenerationResult:
     summaries_committed: int = 0
     work: SummaryWork = field(default_factory=SummaryWork)
     local_descriptions: tuple[LocalDescription, ...] = ()
+    # Internal provenance only. A null model with positive commits means
+    # mixed or unknown attribution, and must stay null across later passes.
+    committed_model: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "missing_chunk_ids", tuple(self.missing_chunk_ids))
@@ -222,6 +225,16 @@ class SummaryGenerationResult:
                 {"chunk_id": item.chunk_id, "summary": item.summary} for item in self.summaries
             ],
         }
+
+
+def merge_committed_model(
+    previous: str | None, committed: int, result: SummaryGenerationResult
+) -> str | None:
+    """Combine attribution for disjoint commits, ignoring zero-write passes."""
+    if not getattr(result, "summaries_committed", 0):
+        return previous
+    model = getattr(result, "committed_model", None)
+    return model if not committed or previous == model else None
 
 
 def _topological_order(chunks: List[Dict]) -> List[str]:
@@ -263,6 +276,7 @@ class _WriteTally:
     """Writes made by one summarization call (Consiliency/Code-Index-MCP#145)."""
 
     committed: int = 0
+    committed_model: str | None = None
     fenced: int = 0
     busy: int = 0
     work: SummaryWork = field(default_factory=SummaryWork)
@@ -1626,6 +1640,7 @@ class FileBatchSummarizer(ChunkWriter):
             write_fenced=tally.fenced > 0,
             write_busy=tally.busy > 0,
             summaries_committed=tally.committed,
+            committed_model=tally.committed_model,
             work=tally.work,
         )
 
@@ -1936,6 +1951,7 @@ class FileBatchSummarizer(ChunkWriter):
         lookup = {c["chunk_id"]: c for c in chunks}
         completed: set[str] = set()
         stored: set[str] = set()
+        models: set[str] = set()
 
         def stopped() -> bool:
             # Soft prefill interrupts may finish the current send. A deadline
@@ -2012,10 +2028,15 @@ class FileBatchSummarizer(ChunkWriter):
                         audit_metadata=metadata,
                     ):
                         stored.add(cid)
+                        models.add(metadata["llm_model"])
                 if stopped():
                     conn.rollback()
                     return set()
         # A rolled back transaction contributes nothing to either tally.
+        if len(models) == 1:
+            model = next(iter(models))
+            if isinstance(model, str) and model.strip() and model != "unknown":
+                tally.committed_model = model
         tally.committed += len(stored)
         self.committed_writes += len(stored)
         tally.work.reused_targets += len(stored & reused.keys())
@@ -2201,6 +2222,7 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
 
         work = SummaryWork()
         total_committed = 0
+        committed_model = None
         total_attempted = 0
         total_summaries_written = 0
         total_authoritative_chunks = 0
@@ -2220,6 +2242,7 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
                     chunks_attempted=total_attempted,
                     summaries_written=total_summaries_written,
                     summaries_committed=total_committed,
+                    committed_model=committed_model,
                     work=work,
                     authoritative_chunks=total_authoritative_chunks,
                     missing_chunk_ids=tuple(missing_chunk_ids),
@@ -2301,6 +2324,7 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
                         chunks_attempted=total_attempted,
                         summaries_written=total_summaries_written,
                         summaries_committed=total_committed,
+                        committed_model=committed_model,
                         work=work,
                         authoritative_chunks=total_authoritative_chunks,
                         missing_chunk_ids=tuple(missing_chunk_ids),
@@ -2338,6 +2362,9 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
                     work.add(getattr(file_result, "work", SummaryWork()))
                     pass_summaries_written += file_result.summaries_written
                     total_summaries_written += file_result.summaries_written
+                    committed_model = merge_committed_model(
+                        committed_model, total_committed, file_result
+                    )
                     total_committed += file_result.summaries_committed
                     total_authoritative_chunks += file_result.authoritative_chunks
                     total_files_summarized += file_result.files_summarized
@@ -2361,6 +2388,7 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
                             chunks_attempted=total_attempted,
                             summaries_written=total_summaries_written,
                             summaries_committed=total_committed,
+                            committed_model=committed_model,
                             work=work,
                             authoritative_chunks=total_authoritative_chunks,
                             missing_chunk_ids=tuple(missing_chunk_ids),
@@ -2378,6 +2406,7 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
                             chunks_attempted=total_attempted,
                             summaries_written=total_summaries_written,
                             summaries_committed=total_committed,
+                            committed_model=committed_model,
                             work=work,
                             authoritative_chunks=total_authoritative_chunks,
                             missing_chunk_ids=tuple(missing_chunk_ids),
@@ -2422,6 +2451,7 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
             chunks_attempted=total_attempted,
             summaries_written=total_summaries_written,
             summaries_committed=total_committed,
+            committed_model=committed_model,
             work=work,
             authoritative_chunks=total_authoritative_chunks,
             missing_chunk_ids=tuple(missing_chunk_ids),

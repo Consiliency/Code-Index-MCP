@@ -1651,7 +1651,7 @@ async def handle_write_summaries(
     task_registry: Any = None,
 ) -> Sequence[types.TextContent] | types.CreateTaskResult:
     from mcp_server.config.settings import Settings
-    from mcp_server.indexing.summarization import ComprehensiveChunkWriter
+    from mcp_server.indexing.summarization import ComprehensiveChunkWriter, merge_committed_model
 
     repository = (arguments or {}).get("repository")
     readiness = _classify_ctx(repo_resolver, repository)
@@ -1775,12 +1775,7 @@ async def handle_write_summaries(
             cancel_check=write_blocked,
         )
         work.add(getattr(summary_result, "work", SummaryWork()))
-        if (
-            summary_result.summaries_written
-            and model_used is None
-            and hasattr(writer, "_get_model_name")
-        ):
-            model_used = writer._get_model_name(cancel_check=lambda: True)
+        model_used = merge_committed_model(model_used, committed, summary_result)
         written += summary_result.summaries_written
         committed += int(getattr(summary_result, "summaries_committed", 0) or 0)
         attempted += summary_result.chunks_attempted
