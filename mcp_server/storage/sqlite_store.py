@@ -3244,6 +3244,44 @@ class SQLiteStore:
         results.sort(key=lambda r: r["score"], reverse=True)
         return results[:limit]
 
+    def find_identifier_chunks(
+        self, file_id: int, identifier: str, excluded: set[tuple[int, int]], limit: int
+    ) -> List[Dict]:
+        """Select distinct matching spans outside the symbol hits, in source order."""
+        if not identifier or limit <= 0:
+            return []
+        pattern = re.compile(rf"(?<!\w){re.escape(identifier)}(?!\w)", re.IGNORECASE)
+        seen = set(excluded)
+        matches = []
+        with self._get_connection() as conn:
+            assert_chunk_scheme_readable(conn)
+            # Host-persisted chunks can lack symbol_id. Only fall back to a
+            # symbol from the same file with the exact selected span.
+            rows = conn.execute(
+                """SELECT c.line_start, c.line_end, c.content, s.name
+                   FROM code_chunks c
+                   LEFT JOIN symbols s ON s.file_id = c.file_id AND
+                       (s.id = c.symbol_id OR (c.symbol_id IS NULL
+                        AND s.line_start = c.line_start AND s.line_end = c.line_end))
+                   WHERE c.file_id = ?
+                   ORDER BY c.line_start, c.line_end, c.id, s.id""",
+                (file_id,),
+            )
+            for start, end, content, symbol in rows:
+                span = (start, end or start)
+                if span in seen or not content:
+                    continue
+                match = pattern.search(content)
+                if match is None:
+                    continue
+                seen.add(span)
+                # Never substitute the file-wide FTS snippet for a different span.
+                snippet = content[max(0, match.start() - 256) : match.end() + 256]
+                matches.append(dict(line=start, line_end=end, snippet=snippet, symbol=symbol))
+                if len(matches) == limit:
+                    break
+        return matches
+
     def find_best_chunk_for_file(self, file_id: int, query_words: List[str]) -> Optional[Dict]:
         """
         Find the best-matching code chunk for a file given query words.

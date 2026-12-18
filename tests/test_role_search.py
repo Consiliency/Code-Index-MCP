@@ -221,6 +221,65 @@ def run_search(
     )
 
 
+async def test_same_file_caller_uses_its_own_span(
+    search: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ast
+
+    query = "make_gadget"
+    path = search.ctx.workspace_root / "together.py"
+    path.write_text(
+        "def make_gadget():\n    return 1\n\n"
+        "def caller():\n    return make_gadget()  # TODO: exercise caller\n\n"
+        "def private_other():\n    return make_gadget_extra()\n"
+    )
+
+    def shard(path: Path, source: str, root: Path) -> dict:
+        return {
+            "symbols": [
+                dict(name=node.name, kind="function", line_start=node.lineno, line_end=node.end_lineno)
+                for node in ast.parse(source).body
+                if isinstance(node, ast.FunctionDef)
+            ]
+        }
+
+    async def predict(state: str) -> dict:
+        slot = json.loads(state)["slots"]["slot_1"]
+        search.calls.append(slot)
+        return {"slot_1": {"relevance": 1.0 if slot["line_start"] == 4 else 0.0}}
+
+    dispatcher = search.dispatcher
+    monkeypatch.setattr(dispatcher, "_build_exact_bounded_python_shard", shard)
+    dispatcher._role_fixture = RoleFixture(ROLE_LAYOUT, {1: 0.9}, predict)
+    indexed = dispatcher.index_file(search.ctx, path, do_semantic=False)
+    assert not indexed.error, indexed
+    store = search.ctx.sqlite_store
+    chunks = store.get_chunks_for_file(store.get_file_id_by_path("together.py"))
+    assert [(c["line_start"], c["line_end"]) for c in chunks] == [(1, 2), (4, 5), (7, 8)]
+    options = {"query": query, "include_source_metadata": True}
+    baseline = run_search(search, None, limit=2, **options)
+    assert len(baseline.results) == 1 and baseline.results[0].line == 1
+    for limit in (1, 2, 3):
+        search.calls.clear()
+        result = run_search(search, "calls", limit=limit, **options)
+        payload = await wire_search(role="calls", limit=limit, **options)
+        assert result.results[-1] == baseline.results[0]
+        lines = [1] if limit == 1 else [4, 1]
+        assert [h.line for h in result.results] == [h["line"] for h in payload["results"]] == lines
+        assert result.rerank["attempted_count"] == payload["rerank"]["attempted_count"] == len(lines)
+        assert [slot["line_start"] for slot in search.calls] == sorted(lines) * 2
+        if limit > 1:
+            hit, raw = result.results[0], payload["results"][0]
+            assert hit.symbol == raw["symbol"] == "caller"
+            assert hit.line_end == raw["line_end"] == 5
+            assert hit.snippet == raw["snippet"] == chunks[1]["content"]
+            assert hit.source_metadata == raw["source_metadata"]
+            assert hit.source_metadata["records"][0]["line"] == 5
+            assert search.calls[1]["snippet"] == search.calls[3]["snippet"] == hit.snippet
+        assert "private_other" not in str(search.calls) + str(payload)
+    assert run_search(search, None, limit=3, **options).results == baseline.results
+
+
 async def test_invalid_roles_never_dispatch(search: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     def fail(*args: Any, **kwargs: Any) -> None:
         pytest.fail("invalid role reached dispatcher")

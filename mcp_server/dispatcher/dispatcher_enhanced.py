@@ -2002,6 +2002,8 @@ class EnhancedDispatcher:
         if len(candidates) >= limit:
             return candidates
         seen = {(hit["file"], hit["line"], hit["line_end"] or hit["line"]) for hit in symbols}
+        symbol_paths = {hit["file"] for hit in symbols}
+        expanded = set()
         for table in ("bm25_content", "fts_code"):
             try:
                 fetch_limit = max(limit * 8, 50)
@@ -2031,6 +2033,27 @@ class EnhancedDispatcher:
                     scored.append((score, path, row))
                 scored.sort(key=lambda t: t[0])
                 for score, path, row in scored:
+                    if path in symbol_paths and row.get("file_id") is not None:
+                        if path in expanded:
+                            continue
+                        expanded.add(path)
+                        try:
+                            matches = sqlite_store.find_identifier_chunks(
+                                int(row["file_id"]),
+                                query,
+                                {(start, end) for file, start, end in seen if file == path},
+                                limit - len(candidates),
+                            )
+                        except Exception as exc:
+                            record_handled_error(__name__, exc)
+                            continue
+                        for match in matches:
+                            candidates.append(
+                                dict(file=path, score=score, language=row.get("language"), **match)
+                            )
+                        if len(candidates) >= limit:
+                            break
+                        continue
                     chunk = None
                     if row.get("file_id") is not None:
                         try:
