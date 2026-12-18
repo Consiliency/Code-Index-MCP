@@ -2470,6 +2470,20 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
         return result.summaries_written
 
 
+# Reserve before launch. Every active lazy generation could outlive its worker,
+# including across restarts and writers running on different event loops.
+_MAX_LAZY_GENERATIONS = 2
+_LAZY_GENERATIONS: set[asyncio.Task[GeneratedSummary | None]] = set()
+_LAZY_GENERATIONS_LOCK = threading.Lock()
+
+
+def _retire_lazy_generation(task: asyncio.Task[GeneratedSummary | None]) -> None:
+    with _LAZY_GENERATIONS_LOCK:
+        _LAZY_GENERATIONS.discard(task)
+    if not task.cancelled():
+        task.exception()  # Observe failures even if cancellation raced completion.
+
+
 class LazyChunkWriter(ChunkWriter):
     """Enqueues chunks seen during search and summarizes them in the background.
 
@@ -2508,7 +2522,8 @@ class LazyChunkWriter(ChunkWriter):
         """Start the background worker task (idempotent)."""
         if self._task is None:
             self._stopped = False
-            self._task = asyncio.create_task(self._worker())
+            # Publish the worker identity before it can launch a provider.
+            self._task = asyncio.create_task(self._worker(), eager_start=False)
 
     async def stop(self) -> None:
         """Cancel and await the owned background task before closing its storage.
@@ -2526,6 +2541,8 @@ class LazyChunkWriter(ChunkWriter):
             if task is not None:
                 task.cancel()
         if task is not None:
+            # Only provider children can outlive shutdown. Always join the
+            # worker through storage cleanup and its one task_done() per item.
             await asyncio.gather(task, return_exceptions=True)
             if self._task is not task:
                 return  # A concurrent stop already settled this worker.
@@ -2563,6 +2580,31 @@ class LazyChunkWriter(ChunkWriter):
             finally:
                 self.queue.task_done()
                 self._in_flight = None
+
+    async def _generate_chunk(self, *args: Any, **kwargs: Any) -> GeneratedSummary | None:
+        """Isolate only provider work. The worker still owns all storage and retries."""
+        if asyncio.current_task() is not self._task:
+            return await super()._generate_chunk(*args, **kwargs)
+
+        tally = _CALL_TALLY.get()
+        assert tally is not None  # _summarize_queued owns one tally per entry.
+        with _LAZY_GENERATIONS_LOCK:
+            if len(_LAZY_GENERATIONS) >= _MAX_LAZY_GENERATIONS:
+                tally.work.fallback("lazy_generation_busy", 1)
+                return None
+            task = asyncio.create_task(super()._generate_chunk(*args, **kwargs), eager_start=False)
+            _LAZY_GENERATIONS.add(task)
+            task.add_done_callback(_retire_lazy_generation)
+
+        try:
+            # Cancelling a direct await would join the provider's cancellation
+            # handler. wait() lets the worker settle this entry independently.
+            await asyncio.wait({task})
+            return task.result()
+        finally:
+            if not task.done():
+                tally.revoked = True
+                task.cancel()
 
     async def _summarize_queued(self, item: Any) -> Optional[str]:
         """Summarize one queued entry against the generation it was found in (#145).
@@ -2602,6 +2644,13 @@ class LazyChunkWriter(ChunkWriter):
             if search_hit and self.decision_fixture is None:
                 self.work.fallback("search_warmup_disabled", 1)
                 return None
+            if not search_hit and entry.pending is None:
+                # Avoid a decision when generation is already saturated. Recheck
+                # at launch since another writer can take the slot meanwhile.
+                with _LAZY_GENERATIONS_LOCK:
+                    if len(_LAZY_GENERATIONS) >= _MAX_LAZY_GENERATIONS:
+                        self.work.fallback("lazy_generation_busy", 1)
+                        return None
             chunk = entry.chunk
             try:
                 with sqlite3.connect(self.db_path) as conn:
@@ -2626,7 +2675,9 @@ class LazyChunkWriter(ChunkWriter):
                     content=chunk["content"],
                     language=row[0] or "unknown",
                     write_fence=entry.fence,
-                    cancel_check=lambda: self._stopped,
+                    # start() clears _stopped. Revocation belongs to this entry
+                    # so late provider failures can never resume fallback.
+                    cancel_check=lambda: tally.revoked or self._stopped,
                     pending=entry.pending,
                     decision_only=search_hit,
                     decision_done=entry.decision_done,

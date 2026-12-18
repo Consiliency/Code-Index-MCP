@@ -2028,6 +2028,204 @@ async def test_lazy_stop_owns_delayed_provider(offline, monkeypatch, mode, busy)
 
 
 @pytest.mark.parametrize("mode", ["off", "enforce"])
+@pytest.mark.parametrize("late_error", [False, True])
+async def test_lazy_shutdown_during_stalled_generation(offline, monkeypatch, mode, late_error):
+    import asyncio
+    from dataclasses import replace
+
+    from mcp_server.indexing import summarization
+
+    store, base, args, requests, calls = offline
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
+    started, caught, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    refused = asyncio.Event()
+
+    async def low(state):
+        requests.append(state)
+        return {"slot_1": {"self_describing": 0.0, "cosmetic_diff": 0.0}}
+
+    async def retry():
+        calls.append("unauthorized retry")
+
+    async def provider(*args, **kwargs):
+        calls.append("send")
+        started.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            caught.set()
+            await release.wait()
+            # Exercise the original request's dispatch check after restart.
+            try:
+                await _dispatch_provider(retry)
+            except summarization._SendStopped:
+                refused.set()
+            if late_error:
+                raise RuntimeError("late failure") from None
+            return "Late.", "fixture"
+        return "Fresh.", "fixture"
+
+    writer = summarization.LazyChunkWriter(
+        store.db_path,
+        None,
+        summarization_config=base.summarization_config,
+        decision_fixture=replace(base.decision_fixture, predict=low),
+    )
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
+    monkeypatch.setattr(writer, "_call_profile_api", bind(_dispatch_provider, provider))
+    first, second = (store.find_chunk_at_line(args["file_path"], i) for i in (1, 2))
+    for item in (first, second):
+        item.pop("metadata")
+        writer.enqueue(item)
+    writer.start()
+    worker = writer._task
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        stop = asyncio.create_task(writer.stop())
+        join = asyncio.create_task(writer.queue.join())
+        await asyncio.wait_for(caught.wait(), 1)
+        _, pending = await asyncio.wait({stop, join}, timeout=0.5)
+        assert not pending
+        await stop
+        assert worker.cancelled() and writer._task is writer._in_flight is None
+        assert writer.queue.empty() and writer._sqlite_store is None
+        assert calls == ["send"] and writer.work.generation_calls == 1
+        assert len(requests) == writer.work.decision_attempts == int(mode == "enforce")
+        assert writer.work.generated_targets == writer.committed_writes == 0
+        (child,) = summarization._LAZY_GENERATIONS
+        assert not child.done()
+
+        writer.start()
+        before = writer.work.to_dict()
+        release.set()
+        await asyncio.wait_for(refused.wait(), 1)
+        done, _ = await asyncio.wait({child}, timeout=1)
+        assert done and not summarization._LAZY_GENERATIONS
+        assert calls == ["send"] and writer.work.to_dict() == before
+        assert writer.committed_writes == writer.busy_writes == writer.fenced_writes == 0
+        assert writer._sqlite_store is None and writer.queue.empty()
+        assert all(store.get_chunk_summary(item["chunk_hash"]) is None for item in (first, second))
+
+        writer.enqueue(second)
+        await asyncio.wait_for(writer.queue.join(), 1)
+        assert calls == ["send", "send"] and writer.committed_writes == 1
+        assert store.get_chunk_summary(second["chunk_hash"])["summary_text"] == "Fresh."
+    finally:
+        release.set()
+        await writer.stop()
+
+
+async def test_lazy_generation_capacity_survives_restart(offline, monkeypatch, caplog):
+    import asyncio
+
+    from mcp_server.indexing import summarization
+
+    store, base, args, requests, calls = offline
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
+    item = store.find_chunk_at_line(args["file_path"], 1)
+    item.pop("metadata")
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def stalled(*args, **kwargs):
+        calls.append("send")
+        started.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            await release.wait()
+            # Unlike ordinary endpoint errors, probe timeouts propagate out of generation.
+            raise summarization._ProbeTimeout from None
+        return "Fresh.", "fixture"
+
+    writer = summarization.LazyChunkWriter(
+        store.db_path,
+        None,
+        summarization_config=base.summarization_config,
+        decision_fixture=base.decision_fixture,
+    )
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
+    monkeypatch.setattr(writer, "_call_profile_api", bind(_dispatch_provider, stalled))
+    limit = summarization._MAX_LAZY_GENERATIONS
+    try:
+        for _ in range(limit):
+            started.clear()
+            writer.start()
+            writer.enqueue(item)
+            await asyncio.wait_for(started.wait(), 1)
+            stop = asyncio.create_task(writer.stop())
+            done, _ = await asyncio.wait({stop}, timeout=0.5)
+            assert done
+            await stop
+            await asyncio.wait_for(writer.queue.join(), 1)
+        monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "enforce")
+        writer.start()
+        for _ in range(3):
+            writer.enqueue(item)
+        await asyncio.wait_for(writer.queue.join(), 1)
+        assert not requests
+        assert writer.work.fallback_reasons == {"lazy_generation_busy": 3}
+        assert len(calls) == writer.work.generation_calls == limit
+        assert len(summarization._LAZY_GENERATIONS) == limit
+        release.set()
+        finished, pending = await asyncio.wait(set(summarization._LAZY_GENERATIONS), timeout=1)
+        assert not pending and not summarization._LAZY_GENERATIONS
+        del finished
+        assert not writer.committed_writes and store.get_chunk_summary("id-1") is None
+        monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
+        writer.enqueue(item)
+        await asyncio.wait_for(writer.queue.join(), 1)
+        assert len(calls) == limit + 1 and writer.committed_writes == 1
+        assert "never retrieved" not in caplog.text
+    finally:
+        release.set()
+        await writer.stop()
+
+
+async def test_lazy_stop_keeps_storage_until_worker_cleanup(offline, monkeypatch):
+    import asyncio
+
+    from mcp_server.indexing.summarization import LazyChunkWriter
+
+    store, _, args, *_ = offline
+    writer = LazyChunkWriter(store.db_path, None)
+    item = store.find_chunk_at_line(args["file_path"], 1)
+    item.pop("metadata")
+    entered, cleaning, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    storage = writer._get_sqlite_store()
+    order = []
+    close = storage.close
+
+    def record_close():
+        order.append("close")
+        close()
+
+    async def summarize(**kwargs):
+        entered.set()
+        try:
+            await release.wait()
+        finally:
+            cleaning.set()
+            await release.wait()
+            order.append("cleanup")
+
+    monkeypatch.setattr(storage, "close", record_close)
+    monkeypatch.setattr(writer, "summarize_chunk", summarize)
+    writer.enqueue(item)
+    writer.start()
+    await asyncio.wait_for(entered.wait(), 1)
+    stops = [asyncio.create_task(writer.stop()) for _ in range(2)]
+    try:
+        await asyncio.wait_for(cleaning.wait(), 1)
+        assert not any(stop.done() for stop in stops)
+        assert writer._sqlite_store is storage and not order
+    finally:
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*stops), 1)
+    await asyncio.wait_for(writer.queue.join(), 1)
+    assert order == ["cleanup", "close"] and writer._sqlite_store is None
+
+
+@pytest.mark.parametrize("mode", ["off", "enforce"])
 @pytest.mark.parametrize("action", ["clean", "replace", "stop", "delay"])
 async def test_profile_dispatch_after_constructor(offline, monkeypatch, mode, action):
     import time
