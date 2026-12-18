@@ -22,8 +22,7 @@ def test_baml_generator_runtime_and_generated_client_match():
     assert runtime == "0.28.0"
     project = tomllib.loads((root / "pyproject.toml").read_text())
     assert f"baml-bridge=={runtime}" in project["project"]["dependencies"]
-    assert f'VERSION = "{runtime}"' in (root / "scripts/generate_baml_sdk.py").read_text()
-    assert (root / "baml.toml").is_file()
+    assert tomllib.loads((root / "baml.toml").read_text())["toolchain"]["version"] == runtime
     assert (
         f"BAML generation and runtime are pinned together at {runtime}"
         in (root / "docs/SUPPORT_MATRIX.md").read_text()
@@ -229,3 +228,17 @@ def test_baml_regeneration_and_formatting_are_reproducible(tmp_path):
         and (path.suffix in {".py", ".pyi"} or path.name in {".gitignore", "py.typed"})
     }
     assert observed == expected
+
+    # A mismatched project pin must fail before removing the generated package.
+    (tmp_path / "baml.toml").write_text('[toolchain]\nversion = "0.28.1-nightly"\n')
+    rejected = subprocess.run(
+        [sys.executable, str(tmp_path / "scripts/generate_baml_sdk.py")],
+        cwd=tmp_path,
+        env={**os.environ, "BAML_TOOLCHAIN": toolchain},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert rejected.returncode != 0
+    assert "BAML toolchain 0.28.1-nightly required" in rejected.stderr
+    assert (tmp_path / "baml_sdk/__init__.py").read_bytes() == expected[Path("__init__.py")]

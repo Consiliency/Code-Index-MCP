@@ -3,11 +3,12 @@
 import os
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SDK = ROOT / "baml_sdk"
-VERSION = "0.28.0"
+VERSION = tomllib.loads((ROOT / "baml.toml").read_text(encoding="utf-8"))["toolchain"]["version"]
 
 # baml-bridge 0.21+ records every call under BAML_HOME (~/.baml/btel) and
 # uploads the recordings to Boundary when BOUNDARY_API_KEY or a saved
