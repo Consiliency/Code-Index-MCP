@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from functools import wraps
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 
 from ..config.env_vars import get_semantic_summary_pass_budget
 from ..config.settings import DecisionMode, reload_settings, role_decision_mode
@@ -60,6 +60,7 @@ from ..storage.sqlite_store import (
     assert_chunk_scheme_readable,
     classify_sqlite_storage_failure,
 )
+from ..storage.store_registry import StoreRegistry
 from ..storage.two_phase import TwoPhaseCommitError, two_phase_commit
 from ..utils.semantic_indexer import SemanticIndexer
 from ..utils.semantic_indexer_registry import SemanticIndexerRegistry
@@ -80,6 +81,24 @@ from .result_aggregator import (
 
 logger = logging.getLogger(__name__)
 _semantic_borrower = ContextVar("dispatcher_semantic_borrower", default=None)
+_incremental_admission: ContextVar[tuple[RepoContext, str] | None] = ContextVar(
+    "incremental_admission", default=None
+)
+
+
+@contextmanager
+def _incremental_mutation(ctx: RepoContext, admitted: str | None) -> Iterator[None]:
+    """Carry the caller's original generation through the direct dispatcher mutation."""
+    token = _incremental_admission.set((ctx, admitted) if admitted and not ctx.staging else None)
+    try:
+        yield
+    finally:
+        _incremental_admission.reset(token)
+
+
+def _incremental_generation(ctx: RepoContext) -> str | None:
+    scope = _incremental_admission.get()
+    return scope[1] if scope and scope[0] is ctx else None
 
 
 def _semantic_operation(method):
@@ -4217,12 +4236,17 @@ class EnhancedDispatcher:
             return
         if sem is None:
             raise RuntimeError("Required semantic deletion did not complete")
+        if admitted is None:
+            admitted = _incremental_generation(ctx)
 
         def check_generation() -> None:
             if admitted is not None:
                 if self._semantic_registry is not None:
                     self._semantic_registry._resolve(ctx.repo_id, ctx)
-                if generation(ctx) != admitted:
+                if generation(ctx) != admitted or (
+                    store.registry_binding is not None
+                    and store.registry_binding != StoreRegistry.binding(ctx.registry_entry)
+                ):
                     raise RuntimeError("Index generation changed during vector cleanup")
 
         def delete(collection: str | None, point_ids: list[Any]) -> None:
@@ -4232,6 +4256,7 @@ class EnhancedDispatcher:
 
         check_generation()
         outcome = store.drain_pending_vector_deletions(delete)
+        check_generation()
         if outcome["rows_remaining"] or outcome["groups_failed"]:
             raise RuntimeError("Required semantic deletion did not complete")
 
@@ -4253,6 +4278,22 @@ class EnhancedDispatcher:
                 None,
                 str(exc),
                 semantic={**(stats or {}), "pending_vector_deletion": True},
+            )
+        # A missing lease can leave no orphan rows (e.g. a rename). The file
+        # still needs its first semantic batch when the registry recovers.
+        if (
+            sem is None
+            and _incremental_generation(ctx) is not None
+            and self._semantic_enabled
+            and (self._semantic_registry is not None or self._is_registered_context(ctx))
+        ):
+            return IndexResult(
+                IndexResultStatus.ERROR,
+                path,
+                None,
+                None,
+                "Semantic indexer unavailable",
+                semantic={"semantic_blocked": 1},
             )
         return None
 

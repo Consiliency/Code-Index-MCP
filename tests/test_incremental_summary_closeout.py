@@ -2,7 +2,8 @@
 
 import json
 import sqlite3
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,7 +32,7 @@ def vector_update(update, monkeypatch) -> tuple[Path, str, SimpleNamespace]:
     store.upsert_semantic_point("fixture", old, 41, "collection")
     generations.clear()
     strict = dispatcher._get_semantic_indexer(ctx).index_files_batch
-    calls = SimpleNamespace(batches=[], deletes=[], failures=0)
+    calls = SimpleNamespace(batches=[], deletes=[], failures=0, switch=False)
 
     def batch(paths: list[Path], **kwargs) -> dict:
         calls.batches.append(paths)
@@ -44,6 +45,8 @@ def vector_update(update, monkeypatch) -> tuple[Path, str, SimpleNamespace]:
         calls.deletes.append((collection, points))
         if len(calls.deletes) <= calls.failures:
             raise RuntimeError("Transient deletion failure")
+        if calls.switch:
+            ctx.registry_entry.index_generation = "g2"
 
     sem = SimpleNamespace(
         semantic_profile=SimpleNamespace(profile_id="fixture"),
@@ -119,6 +122,191 @@ def test_vector_closeout_replay(
     assert len(generations) == int(fence or mode == "off")
 
 
+@pytest.mark.parametrize("mode", ["off", "enforce"])
+@pytest.mark.parametrize("volatile", [False, True])
+def test_revert_during_preflight_outage_rebuilds_replaced_shard(
+    vector_update, update, monkeypatch, mode: str, volatile: bool
+) -> None:
+    from mcp_server.setup import semantic_preflight
+
+    ctx, dispatcher, requests, generations = update
+    store = ctx.sqlite_store
+    path, _, calls = vector_update
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
+    calls.failures = 3
+    a = "def price(x): return x + 1\n"
+    b = "def price(x): return x + 2\n"
+    marker = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)._closeout_marker(
+        path.name
+    )
+    mkdir = Path.mkdir
+
+    def deny_marker(self: Path, *args, **kwargs) -> None:
+        if self == marker:
+            raise PermissionError
+        mkdir(self, *args, **kwargs)
+
+    if volatile:
+        monkeypatch.setattr(Path, "mkdir", deny_marker)
+
+    def replay(expected: tuple[int, int, int], points: list[int]) -> dict:
+        indexer = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
+        stats = indexer.update_from_changes([FileChange(path.name, "modified")])
+        assert (stats.errors, stats.files_indexed, stats.files_skipped) == expected
+        assert indexer._pending_closeout(marker) == bool(stats.errors)
+        assert marker.exists() == (bool(stats.errors) and not volatile)
+        assert store.search_bm25("price")[0]["relative_path"] == path.name
+        assert store.get_symbol("price")[0]["line_start"] == 1
+        current = store.find_chunk_at_line(path.name, 1)["chunk_hash"]
+        assert store.get_semantic_point_ids("fixture", [current]) == points
+        summary = store.get_chunk_summary(current)
+        assert summary["is_authoritative"]
+        return summary
+
+    path.write_text(a)
+    blocked = (1, 0, 0)
+    first = replay(blocked, [42])
+    assert replay(blocked, [42]) == first
+    assert len(calls.batches) == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            semantic_preflight,
+            "run_semantic_preflight",
+            lambda **kw: SimpleNamespace(to_dict=lambda: {"can_write_semantic_vectors": False}),
+        )
+        for source in (b, a):
+            path.write_text(source)
+            committed = replay(blocked, [])
+            assert len(store.get_pending_vector_deletions()) == 2
+        assert replay(blocked, []) == committed
+    assert not committed["audit_metadata"].get("reuse")
+    assert len(generations) == 2 + int(mode == "off")
+    counts = len(requests), len(generations)
+    assert replay(blocked, [42]) == committed
+    assert replay((0, 1, 0), [42]) == committed
+    assert replay((0, 0, 1), [42]) == committed
+    assert (len(requests), len(generations)) == counts
+    assert calls.batches == [[path], [path]]
+    assert calls.deletes == [("collection", [41])] * 4
+    assert not store.get_pending_vector_deletions()
+
+
+def test_failed_phase_invalidation_preserves_original_shard(
+    vector_update, update, monkeypatch
+) -> None:
+    ctx, dispatcher, requests, generations = update
+    store = ctx.sqlite_store
+    path, _, calls = vector_update
+    calls.failures = 1
+    source = "def price(x): return x + 1\n"
+    path.write_text(source)
+    indexer = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
+    assert indexer._index_file(path.name) == "error"
+    current = store.find_chunk_at_line(path.name, 1)["chunk_hash"]
+    summary = store.get_chunk_summary(current)
+    marker = indexer._closeout_marker(path.name)
+    (phase,) = marker.iterdir()
+    rmdir = Path.rmdir
+
+    def refuse(self: Path) -> None:
+        if self == phase:
+            raise PermissionError
+        rmdir(self)
+
+    path.write_text("def price(x): return x + 2\n")
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rmdir", refuse)
+        assert indexer._index_file(path.name) == "error"
+    assert phase.is_dir() and len(store.get_pending_vector_deletions()) == 1
+    assert store.get_semantic_point_ids("fixture", [current]) == [42]
+    assert store.get_chunk_summary(current) == summary
+    path.write_text(source)
+    fresh = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
+    assert fresh._index_file(path.name) == "indexed"
+    assert fresh._index_file(path.name) == "skipped"
+    assert calls.batches == [[path]] and calls.deletes == [("collection", [41])] * 2
+    assert len(requests) == 1 and not generations
+
+
+@pytest.mark.parametrize("mode", ["off", "enforce"])
+@pytest.mark.parametrize(
+    ("action", "fault"),
+    [
+        ("modified", "first"),
+        ("modified", "empty"),
+        ("renamed", "first"),
+        ("renamed", "empty"),
+        ("modified", "retry"),
+    ],
+)
+def test_enabled_lease_loss_requires_completed_batch(
+    vector_update, update, monkeypatch, action: str, fault: str, mode: str
+) -> None:
+    ctx, dispatcher, requests, generations = update
+    store = ctx.sqlite_store
+    path, old, calls = vector_update
+    sem = dispatcher._get_semantic_indexer(ctx)
+    original = store.get_chunk_summary(old)
+    if action == "renamed":
+        if fault == "first":
+            # Retain a genuine pending orphan even before the move.
+            assert store.admit_semantic_point_links([("fixture", old, 43, "collection")], {})
+        target = path.rename(path.with_name("renamed.py"))
+        change = FileChange(target.name, action, path.name)
+    else:
+        if fault == "empty":
+            store.delete_semantic_point_mappings("fixture", [old])
+        target = path
+        path.write_text("def price(x): return x + 1\n")
+        change = FileChange(path.name, action)
+    calls.failures = int(fault == "retry")
+    leases = []
+
+    @contextmanager
+    def lease(repo_id: str, *, ctx) -> Iterator[SimpleNamespace]:
+        leases.append(repo_id)
+        if len(leases) == calls.failures + 1:
+            raise RuntimeError("Lease unavailable")
+        yield sem
+
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
+    monkeypatch.delattr(dispatcher, "_get_semantic_indexer")
+    monkeypatch.setattr(dispatcher, "_semantic_enabled", True)
+    registry = SimpleNamespace(lease=lease, _resolve=lambda *args: None)
+    monkeypatch.setattr(dispatcher, "_semantic_registry", registry)
+    blocked = 1 + calls.failures
+    for attempt in range(blocked + 2):
+        indexer = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
+        stats = indexer.update_from_changes([change])
+        assert stats.errors == (attempt < blocked)
+        assert stats.files_indexed == (action == "modified" and attempt == blocked)
+        assert stats.files_skipped == (action == "modified" and attempt > blocked)
+        assert stats.files_moved == (action == "renamed" and attempt >= blocked)
+        marker = indexer._closeout_marker(target.name)
+        assert marker.is_dir() == (attempt < blocked)
+        assert bool(store.get_pending_vector_deletions()) == (
+            attempt < blocked and fault != "empty"
+        )
+        current = store.find_chunk_at_line(target.name, 1)["chunk_hash"]
+        if attempt < blocked and fault != "retry":
+            assert not list(marker.iterdir()) and not calls.batches
+            continue
+        assert store.get_semantic_point_ids("fixture", [current]) == [42]
+        summary = store.get_chunk_summary(current)
+        assert summary["is_authoritative"]
+        if action == "renamed":
+            assert summary == original
+    assert calls.batches == [[target]]
+    if action == "renamed" and fault == "first":
+        assert calls.deletes == [("collection", [41, 43])]
+    elif action == "modified" and fault == "empty":
+        assert not calls.deletes
+    else:
+        assert calls.deletes == [("collection", [41])] * (1 + calls.failures)
+    assert len(requests) == int(fault == "retry" and mode == "enforce")
+    assert len(generations) == int(action == "modified" and not requests)
+
+
 def test_staged_retry_leaves_old_generation_deletions_deferred(vector_update, update) -> None:
     ctx, dispatcher, requests, generations = update
     ctx = replace(ctx, staging=True)
@@ -165,21 +353,15 @@ def test_deletion_only_retry_requires_current_store(vector_update, update) -> No
     assert calls.batches == [[path]] and len(requests) == 1 and not generations
 
 
-def test_generation_change_during_delete_keeps_ledger(vector_update, update) -> None:
+@pytest.mark.parametrize("failures", [0, 1])
+def test_generation_change_during_delete_keeps_ledger(vector_update, update, failures: int) -> None:
     ctx, dispatcher, requests, generations = update
     store = ctx.sqlite_store
     path, _, calls = vector_update
-    calls.failures = 1
+    calls.failures = failures
     path.write_text("def price(x): return x + 1\n")
-    sem = dispatcher._get_semantic_indexer(ctx)
-    delete = sem.delete_remote_points
-
-    def change_generation(points: list[int], *, collection: str) -> None:
-        delete(points, collection=collection)
-        ctx.registry_entry.index_generation = "g2"
-
-    sem.delete_remote_points = change_generation
-    for expected in [1, 1, 0]:
+    calls.switch = True
+    for expected in [1] * (failures + 1) + [0]:
         indexer = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
         stats = indexer.update_from_changes([FileChange(path.name, "modified")])
         assert (stats.errors, stats.files_indexed) == (expected, 1 - expected)
@@ -187,8 +369,31 @@ def test_generation_change_during_delete_keeps_ledger(vector_update, update) -> 
         assert indexer._closeout_marker(path.name).is_dir() == bool(expected)
     # The first generation's completed batch cannot attest to the replacement.
     assert calls.batches == [[path], [path]]
-    assert calls.deletes == [("collection", [41])] * 3
+    assert calls.deletes == [("collection", [41])] * (failures + 2)
     assert len(requests) == 1 and not generations
+
+
+def test_initial_delete_uses_generation_before_dispatch(vector_update, update, monkeypatch) -> None:
+    ctx, dispatcher, requests, generations = update
+    store = ctx.sqlite_store
+    path, _, calls = vector_update
+    path.write_text("def price(x): return x + 1\n")
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
+    index_file = dispatcher.index_file
+
+    def switched(*args, **kwargs):
+        ctx.registry_entry.index_generation = "g2"
+        return index_file(*args, **kwargs)
+
+    monkeypatch.setattr(dispatcher, "index_file", switched)
+    indexer = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
+    assert indexer._index_file(path.name) == "error"
+    assert not calls.deletes and len(store.get_pending_vector_deletions()) == 1
+    assert not list(indexer._closeout_marker(path.name).iterdir())
+    assert indexer._index_file(path.name) == "indexed"
+    assert indexer._index_file(path.name) == "skipped"
+    assert calls.deletes == [("collection", [41])]
+    assert not requests and len(generations) == 1
 
 
 def test_legacy_move_still_rebuilds_destination(update, monkeypatch) -> None:
@@ -207,36 +412,38 @@ def test_legacy_move_still_rebuilds_destination(update, monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("action", ["renamed", "deleted"])
-@pytest.mark.parametrize("failures", [0, 2])
+@pytest.mark.parametrize(("failures", "switch"), [(0, False), (2, False), (0, True)])
 def test_vector_cleanup_after_path_change(
-    vector_update, update, action: str, failures: int
+    vector_update, update, action: str, failures: int, switch: bool
 ) -> None:
     ctx, dispatcher, requests, generations = update
     store = ctx.sqlite_store
     path, old, calls = vector_update
     before = store.get_chunk_summary(old)
     calls.failures = failures
+    calls.switch = switch
+    blocked = failures + int(switch)
     if action == "renamed":
         target = path.rename(path.with_name("renamed.py"))
         change = FileChange(target.name, action, path.name)
     else:
         path.unlink()
         change = FileChange(path.name, action)
-    for attempt in range(failures + 2):
+    for attempt in range(blocked + 2):
         indexer = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
         stats = indexer.update_from_changes([change])
-        assert stats.errors == (attempt < failures)
-        assert stats.files_moved == (action == "renamed" and attempt >= failures)
-        assert stats.files_removed == (action == "deleted" and attempt >= failures)
-        assert indexer._closeout_marker(change.path).is_dir() == (attempt < failures)
-        assert len(store.get_pending_vector_deletions()) == int(attempt < failures)
+        assert stats.errors == (attempt < blocked)
+        assert stats.files_moved == (action == "renamed" and attempt >= blocked)
+        assert stats.files_removed == (action == "deleted" and attempt >= blocked)
+        assert indexer._closeout_marker(change.path).is_dir() == (attempt < blocked)
+        assert len(store.get_pending_vector_deletions()) == int(attempt < blocked)
         if action == "renamed":
             assert store.get_chunk_summary(old) == before
             assert store.get_semantic_point_ids("fixture", [old]) == [42]
         else:
             assert not store.get_chunk_summary(old) and not store.get_symbol("price")
-    assert calls.deletes == [("collection", [41])] * (failures + 1)
-    assert calls.batches == ([[target]] if action == "renamed" else [])
+    assert calls.deletes == [("collection", [41])] * (blocked + 1)
+    assert calls.batches == ([[target]] * (1 + int(switch)) if action == "renamed" else [])
     assert not requests and not generations
 
 
