@@ -8,7 +8,7 @@ import sqlite3
 import time
 import warnings
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -248,6 +248,8 @@ class _WriteTally:
     work: SummaryWork = field(default_factory=SummaryWork)
     profile_targets: dict[str, str] = field(default_factory=dict)
     pending: tuple[str, str] | None = None
+    decision_done: bool = False
+    batch_send_check: Callable[[], bool] | None = None
 
 
 #: The innermost active call's tally. Each call opens its own, and asyncio
@@ -271,6 +273,58 @@ def _generation_call(targets: int = 1) -> None:
     if tally is not None:
         tally.work.generation_calls += 1
         tally.work.generation_targets += targets
+
+
+def _database_identity(path: str) -> tuple[int, int] | None:
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return stat.st_dev, stat.st_ino
+
+
+class _SummaryGuard:
+    """Bind sends and a later transaction to one admission, without holding a lock over I/O."""
+
+    def __init__(
+        self,
+        writer: "ChunkWriter",
+        fence: Callable[[], ContextManager[Any]] | None,
+        cancel_check: Callable[[], bool] | None,
+        identity: tuple[int, int] | None = None,
+    ) -> None:
+        self.writer = writer
+        self.fence = fence
+        self.cancel_check = cancel_check
+        self.identity = identity or _database_identity(writer.db_path)
+        self.refusal: str | None = None
+
+    def stale(self) -> bool:
+        """Check identity even inside BEGIN IMMEDIATE. Never re-enter the writer lock."""
+        if self.refusal:
+            return True
+        if (
+            self.identity is None
+            or self.identity != _database_identity(self.writer.db_path)
+            or (self.writer.generation_current and not self.writer.generation_current())
+        ):
+            self.writer._record_refusal(WriteGate.FENCED)
+            self.refusal = "write_fenced"
+        return self.refusal is not None
+
+    def stop_reason(self) -> str:
+        return self.refusal or "cancelled"
+
+    def stop(self) -> bool:
+        """A busy or fenced preflight stops this attempt, independently of cancellation."""
+        if _stop_requested(self.cancel_check) or self.stale():
+            return True
+        if self.fence is None:
+            return False
+        with self.writer._fenced_write(self.fence) as gate:
+            if not gate:
+                self.refusal = "writer_busy" if gate is WriteGate.BUSY else "write_fenced"
+        return self.stale()
 
 
 class ChunkWriter:
@@ -298,6 +352,7 @@ class ChunkWriter:
     ):
         self.decision_fixture = decision_fixture
         self.predecessor: Predecessor | None = None
+        self.generation_current: Callable[[], bool] | None = None
         self.db_path = db_path
         self.qdrant_client = qdrant_client
         self.session = session
@@ -327,16 +382,20 @@ class ChunkWriter:
             return
         with fence() as decision:
             gate = WriteGate.of(decision)
-            tally = _CALL_TALLY.get()
-            if gate is WriteGate.FENCED:
-                self.fenced_writes += 1
-                if tally is not None:
-                    tally.fenced += 1
-            elif gate is WriteGate.BUSY:
-                self.busy_writes += 1
-                if tally is not None:
-                    tally.busy += 1
+            if not gate:
+                self._record_refusal(gate)
             yield gate
+
+    def _record_refusal(self, gate: WriteGate) -> None:
+        tally = _CALL_TALLY.get()
+        if gate is WriteGate.FENCED:
+            self.fenced_writes += 1
+            if tally is not None:
+                tally.fenced += 1
+        elif gate is WriteGate.BUSY:
+            self.busy_writes += 1
+            if tally is not None:
+                tally.busy += 1
 
     def _get_sqlite_store(self) -> SQLiteStore:
         if self._sqlite_store is None:
@@ -698,6 +757,8 @@ class ChunkWriter:
         persist: bool = True,
         pending: tuple[str, str] | None = None,
         decision_only: bool = False,
+        decision_done: bool = False,
+        admitted_identity: tuple[int, int] | None = None,
     ) -> Optional[str]:
         """Generate a summary for a code chunk and persist it to SQLite.
 
@@ -723,6 +784,18 @@ class ChunkWriter:
                 "Skipping summary: no sampling capability and no API key",
             )
             return None
+
+        guard = None
+        if admitted_identity or (
+            not is_authoritative
+            and settings.summary_decisions_allowed(settings.summary_decision_mode())
+        ):
+            guard = _SummaryGuard(
+                self, write_fence or self.write_fence, cancel_check, admitted_identity
+            )
+            if guard.stale():
+                return None
+        send_check = guard.stop if guard else cancel_check
 
         # Skip if an authoritative summary already exists.
         with sqlite3.connect(self.db_path) as conn:
@@ -754,8 +827,9 @@ class ChunkWriter:
                 False,
                 write_fence,
                 cancel_check,
+                guard,
             )
-        if not is_authoritative and settings.summary_decisions_allowed(
+        if guard and not decision_done and settings.summary_decisions_allowed(
             settings.summary_decision_mode()
         ):
             target = dict(
@@ -774,10 +848,13 @@ class ChunkWriter:
                     evidence=evidence,
                     work=tally.work if tally else SummaryWork(),
                     deadline=time.monotonic() + 2,
-                    cancel_check=cancel_check,
+                    cancel_check=send_check,
+                    stop_reason=guard.stop_reason,
                     fixture=self.decision_fixture,
                 )
-                if local or _stop_requested(cancel_check):
+                if tally and tally.work.decision_attempts:
+                    tally.decision_done = True
+                if local or _stop_requested(send_check):
                     return None
 
         if decision_only:
@@ -816,7 +893,7 @@ class ChunkWriter:
         model_name: Optional[str] = None
 
         # Path 1: MCP sampling (client performs the inference, no file context)
-        if self._has_sampling_capability() and not _stop_requested(cancel_check):
+        if self._has_sampling_capability() and not _stop_requested(send_check):
             try:
                 # mcp 2.x marks sampling deprecated (SEP-2577) but it still works
                 # on handshake-era connections; the warning is emitted when the
@@ -853,11 +930,13 @@ class ChunkWriter:
             and commercial_egress_allowed()
             and learned_models_allowed()
             and os.environ.get("CEREBRAS_API_KEY")
-            and not _stop_requested(cancel_check)
+            and not _stop_requested(send_check)
         ):
             try:
                 from baml_sdk import SummarizeChunkAlone
 
+                if _stop_requested(send_check):
+                    return None
                 _generation_call()
                 result = await SummarizeChunkAlone(
                     language=language,
@@ -869,7 +948,7 @@ class ChunkWriter:
                     file_context=api_file_context,
                 )
                 summary_text = result.summary
-                model_name = self._get_model_name(**_stop_kwargs(cancel_check))
+                model_name = self._get_model_name(**_stop_kwargs(send_check))
             except Exception as exc:
                 logger.warning(
                     "BAML SummarizeChunkAlone failed (%s), falling back to direct API",
@@ -877,13 +956,13 @@ class ChunkWriter:
                 )
 
         # Path 3: Direct API fallback (Anthropic / OpenAI raw call, or Cerebras raw)
-        if summary_text is None and self._has_direct_api() and not _stop_requested(cancel_check):
+        if summary_text is None and self._has_direct_api() and not _stop_requested(send_check):
             try:
                 summary_text, resolved_model_name = await self._call_direct_api(
-                    _SYSTEM_PROMPT, api_prompt, **_stop_kwargs(cancel_check)
+                    _SYSTEM_PROMPT, api_prompt, **_stop_kwargs(send_check)
                 )
                 model_name = resolved_model_name or self._get_model_name(
-                    **_stop_kwargs(cancel_check)
+                    **_stop_kwargs(send_check)
                 )
             except Exception as exc:
                 logger.warning("Direct API summarization failed (%s)", type(exc).__name__)
@@ -891,6 +970,7 @@ class ChunkWriter:
         if (
             not summary_text
             or not summary_text.strip()
+            or (guard and guard.stale())
             or (not self.finish_in_flight and _stop_requested(cancel_check))
         ):
             return None
@@ -910,6 +990,7 @@ class ChunkWriter:
             is_authoritative,
             write_fence,
             cancel_check,
+            guard,
         )
 
     def _lazy_evidence(
@@ -949,11 +1030,14 @@ class ChunkWriter:
         is_authoritative: bool,
         write_fence: Callable[[], ContextManager[bool]] | None,
         cancel_check: Callable[[], bool] | None,
+        guard: _SummaryGuard | None,
     ) -> str | None:
         audit = self._build_summary_audit_metadata(
-            model_name=model_name, **_stop_kwargs(cancel_check)
+            model_name=model_name, **_stop_kwargs(guard.stop if guard else cancel_check)
         )
-        if _stop_requested(cancel_check):
+        if _stop_requested(cancel_check) or (guard and guard.stale()):
+            if (tally := _CALL_TALLY.get()) and tally.busy:
+                tally.pending = (summary_text, model_name)
             return None
         # The provider call may have taken long enough for a staged rebuild to
         # begin; check at the write itself (#145).
@@ -963,18 +1047,30 @@ class ChunkWriter:
                     tally.pending = (summary_text, model_name)
                 logger.info("Chunk summary not stored: index write %s", allowed.value)
                 return None
-            stored = self._persist_summary(
-                chunk_hash=chunk_hash,
-                file_id=file_id,
-                chunk_start=chunk_start,
-                chunk_end=chunk_end,
-                symbol=symbol,
-                summary_text=summary_text,
-                model_name=model_name or "unknown",
-                is_authoritative=is_authoritative,
-                audit_metadata=audit,
-                **_stop_kwargs(cancel_check),
-            )
+            if guard and guard.stale():
+                return None
+            transaction = self._get_sqlite_store()._get_connection() if guard else nullcontext()
+            with transaction as conn:
+                if conn is not None:
+                    conn.execute("BEGIN IMMEDIATE")
+                if guard and (_stop_requested(cancel_check) or guard.stale()):
+                    return None
+                stored = self._persist_summary(
+                    chunk_hash=chunk_hash,
+                    file_id=file_id,
+                    chunk_start=chunk_start,
+                    chunk_end=chunk_end,
+                    symbol=symbol,
+                    summary_text=summary_text,
+                    model_name=model_name or "unknown",
+                    is_authoritative=is_authoritative,
+                    audit_metadata=audit,
+                    **_stop_kwargs(cancel_check),
+                )
+                if guard and (_stop_requested(cancel_check) or guard.stale()):
+                    assert conn is not None
+                    conn.rollback()
+                    return None
         if not stored:
             return None
         self.committed_writes += 1
@@ -1205,6 +1301,8 @@ class FileBatchSummarizer(ChunkWriter):
                 f"Summarize each chunk below and include every chunk_id exactly once.\n\n"
                 + "\n\n".join(chunk_blocks)
             )
+            if _stop_requested(cancel_check):
+                break
             try:
                 _generation_call(len(batch))
                 response_text, _model_name = await self._call_profile_api(
@@ -1272,6 +1370,9 @@ class FileBatchSummarizer(ChunkWriter):
             for c in chunks
         ]
 
+        # Imports and input construction can outlive the admitted generation.
+        if (tally := _CALL_TALLY.get()) and _stop_requested(tally.batch_send_check):
+            return ()
         _generation_call(len(chunks))
         result = await SummarizeFileChunks(
             language=language,
@@ -1406,6 +1507,20 @@ class FileBatchSummarizer(ChunkWriter):
         if symbol_map is None:
             symbol_map = {}
 
+        mode = settings.summary_decision_mode()
+        guard = None
+        if self.generation_current or settings.summary_decisions_allowed(mode):
+            guard = _SummaryGuard(self, self.write_fence, cancel_check)
+            if guard.stale():
+                return self._blocked_call_result(
+                    reason="write_fenced",
+                    file_path=file_path,
+                    selected_chunks=chunks,
+                    remaining_chunks=chunks,
+                    existing_authoritative=0,
+                )
+        send_check = guard.stop if guard else cancel_check
+
         # Filter already-authoritative chunks.
         with sqlite3.connect(self.db_path) as conn:
             auth_hashes = {
@@ -1473,16 +1588,17 @@ class FileBatchSummarizer(ChunkWriter):
             return call_timeout_seconds is not None and time.monotonic() >= deadline
 
         def stop_generation() -> bool:
-            return expired() or _stop_requested(cancel_check)
+            return expired() or _stop_requested(send_check)
 
         tally = _CALL_TALLY.get()
         assert tally is not None
+        if guard:
+            tally.batch_send_check = stop_generation
         local: tuple[LocalDescription, ...] = ()
         reused: dict[str, Prior] = {}
         evidence: dict[str, Evidence] = {}
-        mode = settings.summary_decision_mode()
         enabled = mode is not settings.DecisionMode.OFF and self.can_summarize()
-        if enabled and not settings.summary_decisions_allowed(mode):
+        if enabled and (not guard or not settings.summary_decisions_allowed(mode)):
             tally.work.fallback("denied", len(active_chunks))
             enabled = False
         if active_chunks and (persist and self.summarization_config.get("base_url") or enabled):
@@ -1499,7 +1615,7 @@ class FileBatchSummarizer(ChunkWriter):
             and settings.summary_decisions_allowed(mode)
             and not stop_generation()
         ):
-            resolution = self._resolve_effective_profile_model(**_stop_kwargs(cancel_check))
+            resolution = self._resolve_effective_profile_model(**_stop_kwargs(send_check))
             if (
                 resolution
                 and resolution.models_probe_verified
@@ -1520,14 +1636,15 @@ class FileBatchSummarizer(ChunkWriter):
                 evidence=evidence,
                 work=tally.work,
                 deadline=deadline,
-                cancel_check=cancel_check,
+                cancel_check=send_check,
+                stop_reason=guard.stop_reason if guard else None,
                 fixture=self.decision_fixture,
                 priors=candidates if persist else None,
             )
         resolved = {d.chunk_id for d in local} | reused.keys()
         unresolved = [c for c in active_chunks if c["chunk_id"] not in resolved]
         summaries = ()
-        if unresolved and not _stop_requested(cancel_check):
+        if unresolved and not _stop_requested(send_check):
             try:
                 remaining = deadline - time.monotonic()
                 if call_timeout_seconds is not None and remaining <= 0:
@@ -1538,7 +1655,7 @@ class FileBatchSummarizer(ChunkWriter):
                     file_content,
                     unresolved,
                     symbol_map,
-                    stop_generation if call_timeout_seconds is not None else cancel_check,
+                    stop_generation if call_timeout_seconds is not None else send_check,
                 )
                 if call_timeout_seconds is None:
                     response = await call
@@ -1567,6 +1684,14 @@ class FileBatchSummarizer(ChunkWriter):
                 existing_authoritative=existing_authoritative,
                 timeout_seconds=call_timeout_seconds,
             )
+        if guard and guard.stale():
+            return self._blocked_call_result(
+                reason=guard.stop_reason(),
+                file_path=file_path,
+                selected_chunks=active_chunks,
+                remaining_chunks=to_summarize,
+                existing_authoritative=existing_authoritative,
+            )
         merged = {s.chunk_id: s for s in summaries}
         merged.update({cid: GeneratedSummary(cid, row.summary) for cid, row in reused.items()})
         summaries = tuple(merged[c["chunk_id"]] for c in active_chunks if c["chunk_id"] in merged)
@@ -1584,6 +1709,7 @@ class FileBatchSummarizer(ChunkWriter):
                     evidence,
                     tally,
                     cancel_check,
+                    guard,
                 )
             except sqlite3.Error:
                 tally.work.fallback("storage_error", len(summaries))
@@ -1606,7 +1732,7 @@ class FileBatchSummarizer(ChunkWriter):
             files_summarized=int(bool(tally.committed)),
             remaining_chunks=len(missing_chunk_ids),
             scope_drained=len(missing_chunk_ids) == 0,
-            summaries=summaries,
+            summaries=() if guard and (tally.fenced or tally.busy) else summaries,
             cancelled=_stop_requested(cancel_check),
             local_descriptions=local,
         )
@@ -1623,11 +1749,15 @@ class FileBatchSummarizer(ChunkWriter):
         evidence: dict[str, Evidence],
         tally: _WriteTally,
         cancel_check: Callable[[], bool] | None,
+        guard: _SummaryGuard | None,
     ) -> set[str]:
         # Resolve all attribution outside the transaction. Only verified profile
         # generations can establish provenance for a later formatting-only edit.
-        model = self._get_model_name(**_stop_kwargs(cancel_check))
-        audit = self._build_summary_audit_metadata(model_name=model, **_stop_kwargs(cancel_check))
+        send_check = guard.stop if guard else cancel_check
+        model = self._get_model_name(**_stop_kwargs(send_check))
+        audit = self._build_summary_audit_metadata(model_name=model, **_stop_kwargs(send_check))
+        if guard and guard.stale():
+            return set()
         resolution = self._profile_model_resolution
         proven = (
             resolution and resolution.models_probe_verified and model in resolution.available_models
@@ -1636,10 +1766,16 @@ class FileBatchSummarizer(ChunkWriter):
         completed: set[str] = set()
         stored: set[str] = set()
         with self._fenced_write() as allowed:
-            if not allowed or (not self.finish_in_flight and _stop_requested(cancel_check)):
+            if (
+                not allowed
+                or (not self.finish_in_flight and _stop_requested(cancel_check))
+                or (guard and guard.stale())
+            ):
                 return completed
             with self._get_sqlite_store()._get_connection() as conn:
                 conn.execute("BEGIN IMMEDIATE")
+                if guard and guard.stale():
+                    return set()
                 if (
                     evidence
                     and verified_evidence(conn, file_id, file_path, file_content, chunks)
@@ -1687,6 +1823,11 @@ class FileBatchSummarizer(ChunkWriter):
                         audit_metadata=metadata,
                     ):
                         stored.add(cid)
+                if guard and (
+                    (not self.finish_in_flight and _stop_requested(cancel_check)) or guard.stale()
+                ):
+                    conn.rollback()
+                    return set()
         # A rolled back transaction contributes nothing to either tally.
         tally.committed += len(stored)
         self.committed_writes += len(stored)
@@ -2208,6 +2349,9 @@ class LazyChunkWriter(ChunkWriter):
         # inherited an active context (or a nested call) never records this
         # entry's BUSY/FENCED outcome into an unrelated caller's tally.
         with _call_tally() as tally:
+            if entry.identity and entry.identity != _database_identity(self.db_path):
+                self._record_refusal(WriteGate.FENCED)
+                return None
             if entry.fence is not None:
                 with self._fenced_write(entry.fence) as gate:
                     pass
@@ -2249,11 +2393,19 @@ class LazyChunkWriter(ChunkWriter):
                     write_fence=entry.fence,
                     pending=entry.pending,
                     decision_only=search_hit,
+                    decision_done=entry.decision_done,
+                    admitted_identity=entry.identity,
                 )
             finally:
                 self.work.add(tally.work)
         if summary is None and tally.busy:
-            self._requeue_busy(replace(entry, pending=tally.pending))
+            self._requeue_busy(
+                replace(
+                    entry,
+                    pending=tally.pending or entry.pending,
+                    decision_done=entry.decision_done or tally.decision_done,
+                )
+            )
         return summary
 
     #: Requeues of one lazy entry while another writer holds the lock.
@@ -2289,7 +2441,17 @@ class LazyChunkWriter(ChunkWriter):
         staged rebuild that begins before it is stored drops it, and a busy
         writer delays it (#145).
         """
-        self.queue.put_nowait(_QueuedSummary(chunk=dict(chunk_data), fence=write_fence))
+        identity = None
+        if (
+            "metadata" not in chunk_data or self.decision_fixture is not None
+        ) and settings.summary_decisions_allowed(settings.summary_decision_mode()):
+            identity = _database_identity(self.db_path)
+            if identity is None:
+                self.fenced_writes += 1
+                return
+        self.queue.put_nowait(
+            _QueuedSummary(chunk=dict(chunk_data), fence=write_fence, identity=identity)
+        )
 
 
 @dataclass(frozen=True)
@@ -2301,3 +2463,5 @@ class _QueuedSummary:
     attempts: int = 0
     not_before: float = 0.0
     pending: tuple[str, str] | None = None
+    decision_done: bool = False
+    identity: tuple[int, int] | None = None

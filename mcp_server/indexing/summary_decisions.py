@@ -430,6 +430,7 @@ async def partition(
     deadline: float,
     cancel_check: Callable[[], bool] | None,
     fixture: SummaryFixture | None,
+    stop_reason: Callable[[], str] | None = None,
     priors: dict[str, Prior] | None = None,
 ) -> tuple[tuple[LocalDescription, ...], dict[str, Prior]]:
     """Decide once per real slot. Ordinary generation owns every unresolved target."""
@@ -440,7 +441,7 @@ async def partition(
         if offset == len(chunks):
             break
         if cancel_check and cancel_check():
-            work.fallback("cancelled", len(chunks) - offset)
+            work.fallback(stop_reason() if stop_reason else "cancelled", len(chunks) - offset)
             return (), {}
         size = 4 if len(chunks) - offset >= 4 else 1
         ids = [c["chunk_id"] for c in chunks[offset : offset + size]]
@@ -473,7 +474,9 @@ async def partition(
             work.decision_attempts += 1
             work.decision_targets += size
         if decision.reason == "cancelled":
-            work.fallback("cancelled", size + len(chunks) - offset)
+            work.fallback(
+                stop_reason() if stop_reason else "cancelled", size + len(chunks) - offset
+            )
             return (), {}
         if decision.reason != "ok" or not decision.thresholds:
             work.fallback("shadow" if decision.reason == "ok" else decision.reason, size)

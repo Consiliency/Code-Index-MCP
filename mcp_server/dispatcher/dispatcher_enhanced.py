@@ -3149,6 +3149,7 @@ class EnhancedDispatcher:
             stats["semantic_skipped"] = len(normalized_paths)
             return stats
 
+        from ..config.settings import summary_decision_mode, summary_decisions_allowed
         from ..indexing.summarization import ComprehensiveChunkWriter
         from ..setup.semantic_preflight import (
             bootstrap_active_profile_collection,
@@ -3156,6 +3157,62 @@ class EnhancedDispatcher:
             summarize_collection_bootstrap,
         )
 
+        def cancelled() -> Dict[str, Any]:
+            missing = self._count_missing_summaries_for_paths(ctx, normalized_paths)
+            stats.update(
+                summary_missing_chunks=missing,
+                summary_remaining_chunks=missing,
+                summary_scope_drained=missing == 0,
+                semantic_stage="cancelled",
+                semantic_blocked=len(normalized_paths),
+                cancelled=True,
+            )
+            emit_progress("cancelled", "semantic_closeout", "summary_call_shutdown")
+            return stats
+
+        def fenced() -> Dict[str, Any]:
+            # Never infer a commit from the replacement's coverage, even when
+            # it contains all the same rows as the admitted generation.
+            if Path(active_store.db_path).is_file():
+                try:
+                    missing = self._count_missing_summaries_for_paths(ctx, normalized_paths)
+                    stats["summary_missing_chunks"] = stats["summary_remaining_chunks"] = missing
+                except (OSError, sqlite3.Error, RuntimeError):
+                    pass
+            stats.update(
+                summary_scope_drained=False,
+                semantic_stage="blocked_summary_generation",
+                semantic_blocked=len(normalized_paths),
+                semantic_error="Index generation changed during semantic closeout",
+            )
+            emit_progress("blocked_summary_generation", "semantic_closeout", "semantic_closeout")
+            return stats
+
+        if predecessor and (
+            len(normalized_paths) != 1 or predecessor.path != str(normalized_paths[0])
+        ):
+            predecessor = None
+        guarded = predecessor is not None or summary_decisions_allowed(summary_decision_mode())
+        admitted = None
+        try:
+            if guarded:
+                admitted = predecessor.generation if predecessor else generation(ctx)
+        except OSError:
+            return fenced()
+
+        def generation_current() -> bool:
+            if admitted is None:
+                return True
+            try:
+                # The context is a snapshot. Revalidate registered ownership too.
+                if self._semantic_registry is not None:
+                    self._semantic_registry._resolve(ctx.repo_id, ctx)
+                return generation(ctx) == admitted
+            except (KeyError, OSError, RuntimeError, ValueError):
+                return False
+
+        if not generation_current():
+            return fenced()
         settings = reload_settings()
         profile_id = settings.get_semantic_default_profile()
         summarization_config = settings.get_profile_summarization_config(profile_id)
@@ -3165,12 +3222,8 @@ class EnhancedDispatcher:
             qdrant_client=None,
             summarization_config=summarization_config,
         )
-        if (
-            predecessor
-            and len(normalized_paths) == 1
-            and predecessor.path == str(normalized_paths[0])
-            and predecessor.generation == generation(ctx)
-        ):
+        if guarded:
+            writer.generation_current = generation_current
             writer.predecessor = predecessor
         semantic_stage_timeout_seconds = max(60, settings.semantic_preflight_timeout_seconds * 12)
         # Keep each summary pass bounded enough to make durable progress inside
@@ -3194,12 +3247,9 @@ class EnhancedDispatcher:
 
         while remaining_missing > 0:
             if cancel_check is not None and cancel_check():
-                stats["summary_missing_chunks"] = remaining_missing
-                stats["semantic_stage"] = "cancelled"
-                stats["semantic_blocked"] = len(normalized_paths)
-                stats["cancelled"] = True
-                emit_progress("cancelled", "semantic_closeout", "summary_call_shutdown")
-                return stats
+                return cancelled()
+            if not generation_current():
+                return fenced()
             try:
                 summary_result = _run_coro_blocking(
                     asyncio.wait_for(
@@ -3213,6 +3263,8 @@ class EnhancedDispatcher:
                     )
                 )
             except TimeoutError:
+                if not generation_current():
+                    return fenced()
                 refreshed_missing = self._count_missing_summaries_for_paths(ctx, normalized_paths)
                 if refreshed_missing < remaining_missing:
                     remaining_missing = refreshed_missing
@@ -3240,6 +3292,10 @@ class EnhancedDispatcher:
             stats["summaries_committed"] += getattr(summary_result, "summaries_committed", 0)
             stats["summaries_written"] += summary_result.summaries_written
             stats["summary_chunks_attempted"] += summary_result.chunks_attempted
+            if getattr(summary_result, "write_fenced", False) or not generation_current():
+                missing = getattr(summary_result, "remaining_chunks", remaining_missing)
+                stats["summary_missing_chunks"] = stats["summary_remaining_chunks"] = missing
+                return fenced()
             if getattr(summary_result, "blocked_call_reason", None) == "timeout":
                 summary_missing_ids.extend(summary_result.missing_chunk_ids)
                 remaining_missing = self._count_missing_summaries_for_paths(ctx, normalized_paths)
@@ -3280,14 +3336,7 @@ class EnhancedDispatcher:
                 )
                 return stats
             if getattr(summary_result, "cancelled", False):
-                stats["summary_missing_chunks"] = self._count_missing_summaries_for_paths(
-                    ctx, normalized_paths
-                )
-                stats["semantic_stage"] = "cancelled"
-                stats["semantic_blocked"] = len(normalized_paths)
-                stats["cancelled"] = True
-                emit_progress("cancelled", "semantic_closeout", "summary_call_shutdown")
-                return stats
+                return cancelled()
             stats["summary_passes"] += 1
             summary_missing_ids.extend(summary_result.missing_chunk_ids)
             remaining_missing = self._count_missing_summaries_for_paths(ctx, normalized_paths)
@@ -3361,6 +3410,10 @@ class EnhancedDispatcher:
             )
             return stats
 
+        if not generation_current():
+            return fenced()
+        if cancel_check is not None and cancel_check():
+            return cancelled()
         if ctx.staging:
             _sem._prepare_for_writes()
             semantic_preflight: Dict[str, Any] = {
@@ -3379,6 +3432,10 @@ class EnhancedDispatcher:
                 settings=settings,
                 strict=False,
             ).to_dict()
+        if not generation_current():
+            return fenced()
+        if cancel_check is not None and cancel_check():
+            return cancelled()
         collection_bootstrap = summarize_collection_bootstrap(semantic_preflight)
         if not semantic_preflight.get("can_write_semantic_vectors", True):
             blocker = semantic_preflight.get("blocker") or {}
@@ -3387,6 +3444,10 @@ class EnhancedDispatcher:
                     settings=settings,
                     profile=profile_id,
                 ).to_dict()
+                if not generation_current():
+                    return fenced()
+                if cancel_check is not None and cancel_check():
+                    return cancelled()
                 semantic_preflight = run_semantic_preflight(
                     settings=settings,
                     strict=False,
@@ -3408,27 +3469,30 @@ class EnhancedDispatcher:
             )
             return stats
         if cancel_check is not None and cancel_check():
-            stats["semantic_stage"] = "cancelled"
-            stats["semantic_blocked"] = len(normalized_paths)
-            stats["cancelled"] = True
-            emit_progress("cancelled", "semantic_closeout", "semantic_closeout")
-            return stats
+            return cancelled()
+
+        def index_batch() -> Dict[str, Any] | None:
+            contract = (
+                self.get_semantic_summary_contract(ctx)
+                if callable(getattr(writer, "_prompt_fingerprint", None))
+                else None
+            )
+            if not generation_current():
+                return None
+            return _sem.index_files_batch(
+                normalized_paths,
+                embed_batch_size=1000,
+                require_summaries=True,
+                semantic_preflight=semantic_preflight,
+                expected_summary_contract=contract,
+            )
 
         try:
             sem_stats = _run_blocking_with_timeout(
-                lambda: _sem.index_files_batch(
-                    normalized_paths,
-                    embed_batch_size=1000,
-                    require_summaries=True,
-                    semantic_preflight=semantic_preflight,
-                    expected_summary_contract=(
-                        self.get_semantic_summary_contract(ctx)
-                        if callable(getattr(writer, "_prompt_fingerprint", None))
-                        else None
-                    ),
-                ),
-                timeout_seconds=semantic_stage_timeout_seconds,
+                index_batch, timeout_seconds=semantic_stage_timeout_seconds
             )
+            if sem_stats is None or not generation_current():
+                return fenced()
         except TimeoutError:
             stats["semantic_stage"] = "blocked_semantic_batch_timeout"
             stats["semantic_blocked"] = len(normalized_paths)

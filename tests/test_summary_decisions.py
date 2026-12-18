@@ -2,13 +2,18 @@
 
 import hashlib
 import json
+import os
 import re
 import socket
+import sqlite3
+from contextlib import closing
+from pathlib import Path
 
 import pytest
 
 from mcp_server.indexing.decision_policy import SUMMARY_LAYOUT, Probabilities, SummaryFixture
 from mcp_server.indexing.summarization import FileBatchSummarizer
+from mcp_server.setup.semantic_preflight import EnrichmentModelResolution
 from mcp_server.storage.sqlite_store import SQLiteStore
 
 TRIVIAL = [
@@ -134,7 +139,6 @@ def update(offline, tmp_path, monkeypatch):
     from mcp_server.core.repo_context import RepoContext
     from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
     from mcp_server.indexing import summarization
-    from mcp_server.setup.semantic_preflight import EnrichmentModelResolution
 
     _, writer, _, requests, generations = offline
     store = SQLiteStore(str(tmp_path / "update.db"), path_resolver=PathResolver(tmp_path))
@@ -296,6 +300,196 @@ def test_mixed_real_update_and_repeat(update):
     assert not requests and not generations and repeated["summaries_committed"] == 0
 
 
+def _replace_database(db_path: str, expected_rows: int = 0) -> None:
+    replacement = Path(db_path).with_suffix(".replacement")
+    with closing(sqlite3.connect(db_path)) as source, closing(sqlite3.connect(replacement)) as copy:
+        source.backup(copy)
+        assert copy.execute("SELECT count(*) FROM chunk_summaries").fetchone()[0] == expected_rows
+    os.replace(replacement, db_path)
+
+
+@pytest.mark.parametrize(
+    "phase",
+    [
+        "unchanged",
+        "admission",
+        "probe",
+        "decision",
+        "low",
+        "generation",
+        "authority",
+        "write",
+        "swap_before_commit",
+        "preflight",
+    ],
+)
+def test_closeout_generation(update, offline, phase, monkeypatch):
+    from dataclasses import replace
+
+    from mcp_server.indexing import summarization
+    from mcp_server.indexing.summary_decisions import generation
+    from mcp_server.setup import semantic_preflight
+
+    ctx, dispatcher, requests, generations = update
+    _, writer, *_ = offline
+    path = ctx.workspace_root / "price.py"
+    path.write_text("def price(x):\n    return x+1\n")
+    assert not dispatcher.index_file(ctx, path).error
+    generations.clear()
+    admitted = generation(ctx)
+    db_path = ctx.sqlite_store.db_path
+    generate = writer._call_profile_api
+
+    async def predict(state):
+        requests.append(state)
+        if phase in ("decision", "low"):
+            _replace_database(db_path)
+        elif phase == "authority":
+            ctx.registry_entry.index_generation = "g2"
+        score = 0.0 if phase in ("low", "generation") else 1.0
+        return {"slot_1": {"self_describing": 1.0, "cosmetic_diff": score}}
+
+    async def generate_and_replace(*args, **kwargs):
+        answer = await generate(*args, **kwargs)
+        _replace_database(db_path)
+        return answer
+
+    if phase == "admission":
+        closeout = dispatcher.rebuild_semantic_for_paths
+
+        def replace_before_admission(*args, **kwargs):
+            assert kwargs["predecessor"].generation == admitted
+            _replace_database(db_path)
+            return closeout(*args, **kwargs)
+
+        monkeypatch.setattr(dispatcher, "rebuild_semantic_for_paths", replace_before_admission)
+    elif phase == "probe":
+        resolve = summarization.resolve_enrichment_model
+
+        def replace_during_resolution(**kwargs):
+            _replace_database(db_path)
+            return resolve(**kwargs)
+
+        monkeypatch.setattr(summarization, "resolve_enrichment_model", replace_during_resolution)
+    elif phase in ("write", "swap_before_commit"):
+        persist = summarization.ChunkWriter._persist_summary
+
+        def change_before_commit(self, **kwargs):
+            stored = persist(self, **kwargs)
+            if phase == "write":
+                ctx.registry_entry.registration_id = "different"
+            else:
+                _replace_database(db_path)
+            return stored
+
+        monkeypatch.setattr(summarization.ChunkWriter, "_persist_summary", change_before_commit)
+    elif phase == "preflight":
+        preflight = semantic_preflight.run_semantic_preflight
+
+        def replace_after_commit(**kwargs):
+            _replace_database(db_path, expected_rows=1)
+            return preflight(**kwargs)
+
+        monkeypatch.setattr(semantic_preflight, "run_semantic_preflight", replace_after_commit)
+
+    if phase != "unchanged":
+        from types import SimpleNamespace
+
+        monkeypatch.setattr(
+            dispatcher,
+            "_get_semantic_indexer",
+            lambda ctx: SimpleNamespace(
+                index_files_batch=lambda *a, **kw: pytest.fail("stale batch")
+            ),
+        )
+
+    writer.decision_fixture = replace(writer.decision_fixture, predict=predict)
+    monkeypatch.setattr(writer, "_call_profile_api", generate_and_replace)
+    path.write_text("def price(x):\n    return x + 1\n")
+    result = dispatcher.index_file(ctx, path)
+    stats = result.semantic
+    ok = phase == "unchanged"
+    assert (generation(ctx) == admitted) is ok
+    with closing(sqlite3.connect(db_path)) as fresh:
+        rows = fresh.execute(
+            "SELECT is_authoritative, audit_metadata FROM chunk_summaries"
+        ).fetchall()
+    committed = int(ok or phase == "preflight")
+    assert len(rows) == stats["summaries_committed"] == committed
+    assert stats["summaries_written"] == stats["summary_work"]["reused_targets"] == committed
+    assert stats["semantic_indexed"] == int(ok) and stats["semantic_blocked"] == int(not ok)
+    assert stats["summary_scope_drained"] is ok
+    assert stats["summary_missing_chunks"] == stats["summary_remaining_chunks"] == 1 - committed
+    assert bool(result.error) is not ok
+    assert len(requests) == stats["summary_work"]["decision_attempts"] == int(
+        phase not in ("admission", "probe")
+    )
+    assert len(generations) == stats["summary_work"]["generation_calls"] == int(
+        phase == "generation"
+    )
+    assert "cancelled" not in stats["summary_work"]["fallback_reasons"]
+    if committed:
+        assert rows[0][0] and json.loads(rows[0][1])["reuse"]["predecessor_digest"]
+
+
+@pytest.mark.parametrize("phase", ["before", "decision", "generation", "preflight"])
+def test_closeout_cancelled_coverage(update, offline, phase, monkeypatch):
+    from dataclasses import replace
+
+    from mcp_server.indexing.summary_decisions import capture_predecessor
+    from mcp_server.setup import semantic_preflight
+
+    ctx, dispatcher, requests, generations = update
+    _, writer, *_ = offline
+    path = ctx.workspace_root / "price.py"
+    path.write_text("def price(x):\n    return x+1\n")
+    assert not dispatcher.index_file(ctx, path).error
+    generations.clear()
+    predecessor = capture_predecessor(ctx, path)
+    assert predecessor
+    path.write_text("def price(x):\n    return x + 1\n")
+    assert not dispatcher.index_file(ctx, path, do_semantic=False).error
+    stopped = phase == "before"
+    generate = writer._call_profile_api
+    preflight = semantic_preflight.run_semantic_preflight
+
+    async def predict(state):
+        nonlocal stopped
+        requests.append(state)
+        stopped = phase == "decision"
+        return {"slot_1": {"cosmetic_diff": 0.0, "self_describing": 0.0}}
+
+    async def generate_and_cancel(*args, **kwargs):
+        nonlocal stopped
+        stopped = phase == "generation"
+        return await generate(*args, **kwargs)
+
+    def cancel_preflight(**kwargs):
+        nonlocal stopped
+        stopped = True
+        return preflight(**kwargs)
+
+    writer.decision_fixture = replace(writer.decision_fixture, predict=predict)
+    monkeypatch.setattr(writer, "_call_profile_api", generate_and_cancel)
+    monkeypatch.setattr(semantic_preflight, "run_semantic_preflight", cancel_preflight)
+    stats = dispatcher.rebuild_semantic_for_paths(
+        ctx, [path], cancel_check=lambda: stopped, predecessor=predecessor
+    )
+    assert stats["cancelled"] and stats["semantic_stage"] == "cancelled"
+    assert not stats["semantic_indexed"] and stats["semantic_blocked"] == 1
+    with closing(sqlite3.connect(ctx.sqlite_store.db_path)) as fresh:
+        committed = fresh.execute("SELECT count(*) FROM chunk_summaries").fetchone()[0]
+    assert stats["summaries_committed"] == stats["summaries_written"] == committed == int(
+        phase == "preflight"
+    )
+    assert stats["summary_remaining_chunks"] == stats["summary_missing_chunks"] == 1 - committed
+    assert stats["summary_scope_drained"] is bool(committed)
+    assert len(requests) == stats["summary_work"]["decision_attempts"] == int(phase != "before")
+    assert len(generations) == stats["summary_work"]["generation_calls"] == int(
+        phase in ("generation", "preflight")
+    )
+
+
 def test_sibling_behavior_change_invalidates_entire_context(update):
     ctx, dispatcher, requests, generations = update
     path = ctx.workspace_root / "siblings.py"
@@ -390,24 +584,22 @@ async def test_preview_over_stdio(offline, monkeypatch, tmp_path, era):
     assert len(requests) == 1 and not generations
 
 
-@pytest.mark.parametrize("case", ["local", "busy", "replaced", "stale"])
+@pytest.mark.parametrize("case", ["local", "busy", "replaced", "stale", "fenced_after_decision"])
 async def test_lazy_worker(offline, case, monkeypatch):
     import asyncio
     from contextlib import contextmanager
     from dataclasses import replace
-    from pathlib import Path
 
     from mcp_server.indexing.lock_registry import WriteGate
     from mcp_server.indexing.summarization import LazyChunkWriter
-    from mcp_server.setup.semantic_preflight import EnrichmentModelResolution
 
     store, batch, args, requests, generations = offline
     item = store.find_chunk_at_line(args["file_path"], 1)
     assert "metadata" in item
-    if case in ("busy", "stale"):
+    if case in ("busy", "stale", "fenced_after_decision"):
         item.pop("metadata")  # Already supported non-search lazy contract.
     fixture = batch.decision_fixture
-    if case == "busy":
+    if case in ("busy", "fenced_after_decision"):
 
         async def low(state):
             requests.append(state)
@@ -424,14 +616,15 @@ async def test_lazy_worker(offline, case, monkeypatch):
     )
     writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
     writer.BUSY_RETRY_BASE_SECONDS = 0
-    gates = []
+    busy_at = []
 
     @contextmanager
     def fence():
-        gates.append(1)
-        if case == "replaced":
+        stage = (len(requests), len(generations))
+        if case == "replaced" or (case == "fenced_after_decision" and requests):
             yield WriteGate.FENCED
-        elif case == "busy" and len(gates) in (1, 3):
+        elif case == "busy" and stage not in busy_at:
+            busy_at.append(stage)
             yield WriteGate.BUSY
         else:
             yield WriteGate.ALLOWED
@@ -448,16 +641,132 @@ async def test_lazy_worker(offline, case, monkeypatch):
         await asyncio.wait_for(writer.queue.join(), 3)
     finally:
         await writer.stop()
-    assert len(requests) == writer.work.decision_attempts == int(case in ("local", "busy"))
+    assert len(requests) == writer.work.decision_attempts == int(
+        case in ("local", "busy", "fenced_after_decision")
+    )
     assert len(generations) == writer.work.generation_calls == int(case in ("busy", "stale"))
     assert writer.work.local_targets == int(case == "local")
+    assert writer.fenced_writes == int(case in ("replaced", "fenced_after_decision"))
     stored = store.get_chunk_summary("id-1")
     if generations:
         assert not stored["is_authoritative"] and stored["summary_text"] == "Synthetic."
     else:
         assert stored is None
     if case == "busy":
-        assert len(gates) == 5 and writer.busy_writes == 2
+        assert busy_at == [(0, 0), (1, 0), (1, 1)] and writer.busy_writes == 3
+
+
+@pytest.mark.parametrize("phase", ["queued", "decision", "generation", "retry"])
+async def test_lazy_identical_replacement(offline, phase, monkeypatch):
+    from contextlib import contextmanager
+    from dataclasses import replace
+
+    from mcp_server.indexing.lock_registry import WriteGate
+    from mcp_server.indexing.summarization import LazyChunkWriter
+
+    store, batch, args, requests, generations = offline
+    chunk = store.find_chunk_at_line(args["file_path"], 1)
+    chunk.pop("metadata")
+    locked = False
+
+    @contextmanager
+    def fence():
+        nonlocal locked
+        assert not locked
+        locked = True
+        try:
+            yield WriteGate.BUSY if phase == "retry" and generations else WriteGate.ALLOWED
+        finally:
+            locked = False
+
+    async def low(state):
+        assert not locked
+        requests.append(state)
+        if phase == "decision":
+            _replace_database(store.db_path)
+        return {"slot_1": {"self_describing": 0.0, "cosmetic_diff": 0.0}}
+
+    async def generate(system, prompt):
+        assert not locked
+        generations.append(1)
+        if phase == "generation":
+            _replace_database(store.db_path)
+        return "Synthetic.", "fixture"
+
+    writer = LazyChunkWriter(
+        store.db_path,
+        None,
+        summarization_config=batch.summarization_config,
+        decision_fixture=replace(batch.decision_fixture, predict=low),
+    )
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
+    monkeypatch.setattr(writer, "_call_profile_api", generate)
+    writer.enqueue(chunk, write_fence=fence)
+    if phase == "queued":
+        _replace_database(store.db_path)
+    assert await writer._summarize_queued(writer.queue.get_nowait()) is None
+    if phase == "retry":
+        assert writer.busy_writes == 1
+        _replace_database(store.db_path)
+        assert await writer._summarize_queued(writer.queue.get_nowait()) is None
+    assert writer.fenced_writes == 1 and writer.queue.empty()
+    assert len(requests) == writer.work.decision_attempts == int(phase != "queued")
+    assert len(generations) == writer.work.generation_calls == int(phase in ("generation", "retry"))
+    with closing(sqlite3.connect(store.db_path)) as fresh:
+        assert fresh.execute("SELECT count(*) FROM chunk_summaries").fetchone()[0] == 0
+    assert not writer.committed_writes
+
+
+async def test_replacement_during_baml_input_preparation(offline, monkeypatch):
+    import baml_sdk
+
+    store, writer, args, requests, generations = offline
+    writer.summarization_config.pop("base_url")
+    monkeypatch.setenv("CEREBRAS_API_KEY", "offline-test")
+    build = baml_sdk.ChunkInput
+
+    def replace_before_send(**kwargs):
+        if kwargs["chunk_id"] == "id-1":
+            _replace_database(store.db_path)
+        return build(**kwargs)
+
+    async def deny(**kwargs):
+        pytest.fail("Stale batch reached generation")
+
+    monkeypatch.setattr(baml_sdk, "ChunkInput", replace_before_send)
+    monkeypatch.setattr(baml_sdk, "SummarizeFileChunks", deny)
+    result = await writer.summarize_file_chunks(**args)
+    assert not requests and not generations and not result.work.generation_calls
+    assert result.write_fenced and not result.summaries_committed
+    assert result.remaining_chunks == 4 and not result.scope_drained
+
+
+@pytest.mark.parametrize("failure", [False, True])
+async def test_replacement_stops_followup_generation(offline, monkeypatch, failure):
+    from mcp_server.indexing import summarization
+
+    store, writer, args, requests, generations = offline
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
+    monkeypatch.setattr(summarization, "_PROFILE_BATCH_CHUNK_COUNT", 1)
+    generate = writer._call_profile_api
+
+    async def replace_after_first(*args, **kwargs):
+        answer = await generate(*args, **kwargs)
+        _replace_database(store.db_path)
+        if failure:
+            raise RuntimeError("Synthetic failure")
+        return answer
+
+    monkeypatch.setattr(writer, "_call_profile_api", replace_after_first)
+    result = await writer.summarize_file_chunks(**args)
+    assert not requests and generations == [["id-1"]]
+    assert result.work.generation_calls == result.work.generation_targets == 1
+    assert result.work.generated_targets == int(not failure)
+    assert result.write_fenced and not result.cancelled and not result.scope_drained
+    assert result.remaining_chunks == 4 and not result.summaries
+    assert result.summaries_committed == result.summaries_written == writer.committed_writes == 0
+    with closing(sqlite3.connect(store.db_path)) as fresh:
+        assert not fresh.execute("SELECT count(*) FROM chunk_summaries").fetchone()[0]
 
 
 @pytest.mark.parametrize(
@@ -515,6 +824,10 @@ async def test_uncertain_decisions(offline, case, monkeypatch):
         writer.decision_fixture = replace(writer.decision_fixture, predict=predict)
         if case == "cancel":
             args["cancel_check"] = lambda: stop
+    if case != "cancel":
+        writer._profile_model_resolution = EnrichmentModelResolution(
+            "fixture", "fixture", "configured"
+        )
     result = await writer.summarize_file_chunks(**args, persist=False)
     assert not result.local_descriptions and not result.summaries_committed
     assert (
@@ -534,7 +847,6 @@ async def test_profile_recovery_preserves_partition_and_persistence(offline, mon
     from dataclasses import replace
 
     from mcp_server.indexing import summarization
-    from mcp_server.setup.semantic_preflight import EnrichmentModelResolution
 
     store, writer, args, requests, generations = offline
     original = writer.decision_fixture.predict
@@ -763,6 +1075,10 @@ async def test_request_and_target_limits(offline, count, sizes, ordinary):
             treesitter_file_id="tree",
         )
         chunks.append(chunk)
+    if ordinary:
+        writer._profile_model_resolution = EnrichmentModelResolution(
+            "fixture", "fixture", "configured"
+        )
     result = await writer.summarize_file_chunks(
         **{**args, "chunks": chunks, "file_content": source}, persist=False
     )
@@ -773,8 +1089,6 @@ async def test_request_and_target_limits(offline, count, sizes, ordinary):
 
 
 async def test_concurrent_completion_is_coverage_not_a_commit(offline, monkeypatch):
-    from mcp_server.setup.semantic_preflight import EnrichmentModelResolution
-
     store, writer, args, requests, _ = offline
     writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
 
@@ -837,6 +1151,7 @@ async def test_near_miss_templates_generate_even_with_high_scores(offline):
                 "UPDATE code_chunks SET content=? WHERE chunk_id=?", (line, chunk["chunk_id"])
             )
     args["file_content"] = source
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
     result = await writer.summarize_file_chunks(**args, persist=False)
     assert len(requests) == 1 and generations == [["id-1", "id-2", "id-3"]]
     assert [d.chunk_id for d in result.local_descriptions] == ["id-4"]
@@ -879,10 +1194,6 @@ async def test_large_file_recovery_only_sends_unresolved_targets(offline, monkey
 
 
 async def test_rollback_preserves_calls_but_claims_no_writes(offline, monkeypatch):
-    import sqlite3
-
-    from mcp_server.setup.semantic_preflight import EnrichmentModelResolution
-
     store, writer, args, requests, generations = offline
     writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
     persist = writer._persist_summary
@@ -903,7 +1214,6 @@ async def test_rollback_preserves_calls_but_claims_no_writes(offline, monkeypatc
 
 async def test_partial_scope_does_not_retry_missing_ids(offline, monkeypatch):
     from mcp_server.indexing.summarization import ComprehensiveChunkWriter
-    from mcp_server.setup.semantic_preflight import EnrichmentModelResolution
 
     store, base, _, requests, generations = offline
     writer = ComprehensiveChunkWriter(
