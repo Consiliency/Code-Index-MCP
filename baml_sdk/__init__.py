@@ -64,6 +64,107 @@ if typing.TYPE_CHECKING:
 from baml_bridge import define_function as _define_function
 
 
+RoleDecisionClient      = _define_function("user.RoleDecisionClient", "async", ["timeout_ms"], binding_name="RoleDecisionClient", binding_qualname="RoleDecisionClient", binding_module=__name__)
+RoleDecisionClient_sync = _define_function("user.RoleDecisionClient", "sync",  ["timeout_ms"], binding_name="RoleDecisionClient_sync", binding_qualname="RoleDecisionClient_sync", binding_module=__name__)
+
+
+class RoleSlot1(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    relevance: float
+
+
+class RoleSlot2(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    relevance: float
+
+
+class RoleSlot3(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    relevance: float
+
+
+class RoleSlot4(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    relevance: float
+
+
+class RoleDecisionOne(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    slot_1: RoleSlot1
+
+
+DecideRoleOne      = _define_function("user.DecideRoleOne", "async", ["state", "jev"], ["on_event"], binding_name="DecideRoleOne", binding_qualname="DecideRoleOne", binding_module=__name__)
+DecideRoleOne.__doc__ = """Raises:
+    CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideRoleOne_sync = _define_function("user.DecideRoleOne", "sync",  ["state", "jev"], ["on_event"], binding_name="DecideRoleOne_sync", binding_qualname="DecideRoleOne_sync", binding_module=__name__)
+DecideRoleOne_sync.__doc__ = """Raises:
+    CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideRoleOne_spec      = _define_function("user.DecideRoleOne@spec", "async", ["state", "jev"], binding_name="DecideRoleOne_spec", binding_qualname="DecideRoleOne_spec", binding_module=__name__)
+DecideRoleOne_spec.__doc__ = """Raises:
+    InvalidArgument, Io, ParseError, InvalidRequest"""
+DecideRoleOne_spec_sync = _define_function("user.DecideRoleOne@spec", "sync",  ["state", "jev"], binding_name="DecideRoleOne_spec_sync", binding_qualname="DecideRoleOne_spec_sync", binding_module=__name__)
+DecideRoleOne_spec_sync.__doc__ = """Raises:
+    InvalidArgument, Io, ParseError, InvalidRequest"""
+DecideRoleOne_stream      = _define_function("user.DecideRoleOne@stream", "async", ["state", "jev"], ["on_event"], binding_name="DecideRoleOne_stream", binding_qualname="DecideRoleOne_stream", binding_module=__name__)
+DecideRoleOne_stream.__doc__ = """Raises:
+    CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideRoleOne_stream_sync = _define_function("user.DecideRoleOne@stream", "sync",  ["state", "jev"], ["on_event"], binding_name="DecideRoleOne_stream_sync", binding_qualname="DecideRoleOne_stream_sync", binding_module=__name__)
+DecideRoleOne_stream_sync.__doc__ = """Raises:
+    CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+
+
+class RoleDecisionFour(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    slot_1: RoleSlot1
+    slot_2: RoleSlot2
+    slot_3: RoleSlot3
+    slot_4: RoleSlot4
+
+
+DecideRoleFour      = _define_function("user.DecideRoleFour", "async", ["state", "jev"], ["on_event"], binding_name="DecideRoleFour", binding_qualname="DecideRoleFour", binding_module=__name__)
+DecideRoleFour.__doc__ = """Raises:
+    CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideRoleFour_sync = _define_function("user.DecideRoleFour", "sync",  ["state", "jev"], ["on_event"], binding_name="DecideRoleFour_sync", binding_qualname="DecideRoleFour_sync", binding_module=__name__)
+DecideRoleFour_sync.__doc__ = """Raises:
+    CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideRoleFour_spec      = _define_function("user.DecideRoleFour@spec", "async", ["state", "jev"], binding_name="DecideRoleFour_spec", binding_qualname="DecideRoleFour_spec", binding_module=__name__)
+DecideRoleFour_spec.__doc__ = """Raises:
+    InvalidArgument, Io, ParseError, InvalidRequest"""
+DecideRoleFour_spec_sync = _define_function("user.DecideRoleFour@spec", "sync",  ["state", "jev"], binding_name="DecideRoleFour_spec_sync", binding_qualname="DecideRoleFour_spec_sync", binding_module=__name__)
+DecideRoleFour_spec_sync.__doc__ = """Raises:
+    InvalidArgument, Io, ParseError, InvalidRequest"""
+DecideRoleFour_stream      = _define_function("user.DecideRoleFour@stream", "async", ["state", "jev"], ["on_event"], binding_name="DecideRoleFour_stream", binding_qualname="DecideRoleFour_stream", binding_module=__name__)
+DecideRoleFour_stream.__doc__ = """Raises:
+    CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideRoleFour_stream_sync = _define_function("user.DecideRoleFour@stream", "sync",  ["state", "jev"], ["on_event"], binding_name="DecideRoleFour_stream_sync", binding_qualname="DecideRoleFour_stream_sync", binding_module=__name__)
+DecideRoleFour_stream_sync.__doc__ = """Raises:
+    CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+
+
 class ChunkInput(pydantic.BaseModel):
     model_config = pydantic.ConfigDict(
         arbitrary_types_allowed=True,
@@ -243,6 +344,26 @@ DecideSummaryFour_stream_sync.__doc__ = """Raises:
 
 
 __all__ = [
+    "RoleDecisionClient",
+    "RoleDecisionClient_sync",
+    "RoleSlot1",
+    "RoleSlot2",
+    "RoleSlot3",
+    "RoleSlot4",
+    "RoleDecisionOne",
+    "DecideRoleOne",
+    "DecideRoleOne_sync",
+    "DecideRoleOne_spec",
+    "DecideRoleOne_spec_sync",
+    "DecideRoleOne_stream",
+    "DecideRoleOne_stream_sync",
+    "RoleDecisionFour",
+    "DecideRoleFour",
+    "DecideRoleFour_sync",
+    "DecideRoleFour_spec",
+    "DecideRoleFour_spec_sync",
+    "DecideRoleFour_stream",
+    "DecideRoleFour_stream_sync",
     "ChunkInput",
     "ChunkSummary",
     "FileSummaryResult",

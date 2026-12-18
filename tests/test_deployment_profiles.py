@@ -488,10 +488,10 @@ def summary_opt_in(monkeypatch):
 @pytest.mark.parametrize(
     "key,value",
     [
-        ("MCP_SUMMARY_DECISIONS", None),
-        ("MCP_SUMMARY_DECISIONS", "off"),
-        ("MCP_SUMMARY_DECISIONS", "unknown"),
-        ("MCP_SUMMARY_DECISION_PROVIDER", "openai"),
+        ("MCP_{feature}_DECISIONS", None),
+        ("MCP_{feature}_DECISIONS", "off"),
+        ("MCP_{feature}_DECISIONS", "unknown"),
+        ("MCP_{feature}_DECISION_PROVIDER", "openai"),
         ("MCP_DEPLOYMENT_PROFILE", None),
         ("MCP_DEPLOYMENT_PROFILE", "unknown"),
         ("MCP_DEPLOYMENT_PROFILE", "lexical_only"),
@@ -504,8 +504,9 @@ def summary_opt_in(monkeypatch):
         ("learned_models_allowed", False),
     ],
 )
-async def test_denied_summary_never_accesses_provider(
-    summary_opt_in, monkeypatch, key, value, mode
+@pytest.mark.parametrize("feature", ["SUMMARY", "ROLE"])
+async def test_denied_decision_never_accesses_provider(
+    summary_opt_in, monkeypatch, key, value, mode, feature
 ):
     import builtins
     import os
@@ -514,7 +515,10 @@ async def test_denied_summary_never_accesses_provider(
     from mcp_server.config import settings
     from mcp_server.indexing import decision_policy as policy
 
-    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
+    monkeypatch.setenv("MCP_ROLE_DECISION_PROVIDER", "typesafeai")
+    monkeypatch.setenv("MCP_ROLE_DECISIONS", "shadow")
+    monkeypatch.setenv(f"MCP_{feature}_DECISIONS", mode)
+    key = key.format(feature=feature)
     if value is None:
         monkeypatch.delenv(key)
     elif value is False:
@@ -540,16 +544,23 @@ async def test_denied_summary_never_accesses_provider(
 
     monkeypatch.setattr(builtins, "__import__", guard_import)
     monkeypatch.setattr(os.environ, "get", guard_get)
-    fixture = policy.SummaryFixture(
-        policy.SUMMARY_LAYOUT, {1: policy.Probabilities(0.98, 0.99)}, predict
-    )
-    for injection in [None, fixture]:
-        decision = await policy.decide_summary(
+    if feature == "SUMMARY":
+        decide = policy.decide_summary
+        fixture = policy.SummaryFixture(
+            policy.SUMMARY_LAYOUT, {1: policy.Probabilities(0.98, 0.99)}, predict
+        )
+        kwargs = dict(
             language="python",
             file_content="X = 1",
             slots=[policy.SummarySlot("local", "X", 1, 1)],
-            deadline=time.monotonic() + 1,
-            fixture=injection,
         )
-        assert decision.reason == ("off" if key == "MCP_SUMMARY_DECISIONS" else "denied")
+    else:
+        decide = policy.decide_role
+        fixture = policy.RoleFixture(policy.ROLE_LAYOUT, {1: 0.99}, predict)
+        kwargs = dict(
+            query="X", role="defines", slots=[policy.RoleSlot("local", 0, "a.py", "X = 1")]
+        )
+    for injection in [None, fixture]:
+        decision = await decide(**kwargs, deadline=time.monotonic() + 1, fixture=injection)
+        assert decision.reason == ("off" if key == f"MCP_{feature}_DECISIONS" else "denied")
         assert not decision.attempted and not decision.scores and not decision.can_enforce

@@ -1,4 +1,4 @@
-"""Opt-in Jev decisions for one verified file window. No generation or writes."""
+"""Opt-in Jev decisions for verified file windows and selected search evidence."""
 
 import asyncio
 import json
@@ -7,11 +7,16 @@ import os
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import PureWindowsPath
+from typing import Literal, get_args
 
 from mcp_server.config import settings
 from mcp_server.config.settings import DecisionMode
 
 SUMMARY_LAYOUT = "jev-latest/summary-v1"
+ROLE_LAYOUT = "jev-latest/role-v1"
+type Role = Literal["defines", "calls", "tests", "config"]
+ROLES = get_args(Role.__value__)
 _MAX_STATE_BYTES = 64 * 1024
 _MAX_SECONDS = 2.0
 
@@ -143,25 +148,9 @@ async def decide_summary(
     if not math.isfinite(deadline):
         return SummaryDecision("timeout")
     deadline = min(deadline, time.monotonic() + _MAX_SECONDS)
-    attempted = False
-
-    def stopped() -> SummaryDecision | None:
-        if cancel_check is not None and cancel_check():
-            return SummaryDecision("cancelled", attempted)
-        if not settings.summary_decisions_allowed(mode):
-            return SummaryDecision("denied", attempted)
-        if deadline - time.monotonic() < 0.001:
-            return SummaryDecision("timeout", attempted)
-        return None
-
-    def remaining_ms() -> int:
-        ms = int((deadline - time.monotonic()) * 1000)
-        if ms < 1:
-            raise TimeoutError
-        return ms
-
-    if stop := stopped():
-        return stop
+    request = _JevRequest(SUMMARY_LAYOUT, mode, deadline, cancel_check)
+    if reason := request.stop_reason():
+        return SummaryDecision(reason)
     if len(slots) not in (1, 4):
         return SummaryDecision("invalid_context")
     frozen = tuple(slots)
@@ -177,60 +166,278 @@ async def decide_summary(
     except TypeError, ValueError, AttributeError:
         return SummaryDecision("invalid_context")
 
+    reply = await request.ask(state, len(frozen), fixture)
+    if reply.reason != "ok":
+        return SummaryDecision(reply.reason, request.attempted)
     try:
-        async with asyncio.timeout(deadline - time.monotonic()):
-            if stop := stopped():
-                return stop
-            answers: Answers
-            if fixture is None:
-                if not os.environ.get("TYPESAFE_API_KEY", "").strip():
-                    return SummaryDecision("missing_credential")
-                if stop := stopped():
-                    return stop
-                from baml_bridge import BamlError
-
-                import baml_sdk
-
-                if stop := stopped():
-                    return stop
-                ms = remaining_ms()
-                client = await baml_sdk.SummaryDecisionClient(ms, _baml={"timeout_ms": ms})
-                invoke = (
-                    baml_sdk.DecideSummaryOne if len(frozen) == 1 else baml_sdk.DecideSummaryFour
-                )
-
-                if stop := stopped():
-                    return stop
-                ms = remaining_ms()
-                attempted = True
-                try:
-                    result = await invoke(state, client, _baml={"timeout_ms": ms})
-                except BamlError as exc:
-                    if stop := stopped():
-                        return stop
-                    if isinstance(
-                        exc.value,
-                        (baml_sdk.ai.errors.InvalidResponse, baml_sdk.ai.errors.ParseFailed),
-                    ):
-                        return SummaryDecision("invalid_response", attempted)
-                    if isinstance(exc.value, baml_sdk.baml.errors.Timeout):
-                        return SummaryDecision("timeout", attempted)
-                    return SummaryDecision("unavailable", attempted)
-                answers = result.model_dump()
-            else:
-                attempted = True
-                answers = await fixture.predict(state)
-            if stop := stopped():
-                return stop
-            try:
-                scores = _project(answers, frozen)
-            except KeyError, TypeError, ValueError:
-                return SummaryDecision("invalid_response", attempted)
-            return SummaryDecision(
-                "ok", attempted, scores, thresholds, mode is DecisionMode.ENFORCE
-            )
+        scores = _project(reply.answers, frozen)
+    except KeyError, TypeError, ValueError:
+        return SummaryDecision("invalid_response", attempted=True)
     except TimeoutError:
-        return SummaryDecision("timeout", attempted)
+        return SummaryDecision("timeout", attempted=True)
     except Exception:
-        # Bridge errors may include the prompt, source, credential or response.
-        return SummaryDecision("unavailable", attempted)
+        return SummaryDecision("unavailable", attempted=True)
+    return SummaryDecision("ok", True, scores, thresholds, mode is DecisionMode.ENFORCE)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class RoleSlot:
+    """Selected snippet with an optional one-based inclusive span.
+
+    The unique candidate ID and zero-based baseline position stay local.
+    """
+
+    candidate_id: str
+    position: int
+    relative_path: str
+    snippet: str
+    line_start: int | None = None
+    line_end: int | None = None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class RoleScore:
+    """A probability bound to its original hit, independent of the remote response order."""
+
+    candidate_id: str
+    position: int
+    relevance: float
+
+    def __post_init__(self) -> None:
+        if type(self.relevance) is not float or not 0.0 <= self.relevance <= 1.0:
+            raise ValueError("invalid_probability")
+
+
+@dataclass(frozen=True)
+class RoleFixture:
+    """Offline predictor and minimum relevance by batch size for this exact rubric."""
+
+    layout: str
+    thresholds: Mapping[int, float]
+    predict: Callable[[str], Awaitable[Answers]] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class RoleDecision:
+    """All scores in input order or none. Shadow scores never authorize reordering."""
+
+    reason: str
+    attempted: bool = False
+    scores: tuple[RoleScore, ...] = field(default=(), repr=False)
+    threshold: float | None = None
+    can_enforce: bool = False
+
+
+def _role_state(query: str, role: Role, slots: tuple[RoleSlot, ...]) -> str:
+    if (
+        type(role) is not str
+        or role not in ROLES
+        or type(query) is not str
+        or len(query) > _MAX_STATE_BYTES
+        or not query.strip()
+        or len(slots) not in (1, 4)
+    ):
+        raise ValueError("invalid_context")
+    evidence = {}
+    ids = set()
+    positions = set()
+    for i, slot in enumerate(slots, 1):
+        if (
+            not isinstance(slot, RoleSlot)
+            or any(
+                type(text) is not str or len(text) > _MAX_STATE_BYTES or not text.strip()
+                for text in (slot.candidate_id, slot.relative_path, slot.snippet)
+            )
+            or slot.candidate_id in ids
+            or type(slot.position) is not int
+            or slot.position < 0
+            or slot.position in positions
+        ):
+            raise ValueError("invalid_slot")
+        path = PureWindowsPath(slot.relative_path)
+        if path.anchor or not path.parts or ".." in path.parts or "\x00" in slot.relative_path:
+            raise ValueError("invalid_path")
+        ids.add(slot.candidate_id)
+        positions.add(slot.position)
+        row: dict[str, str | int] = {"relative_path": slot.relative_path, "snippet": slot.snippet}
+        if slot.line_start is not None or slot.line_end is not None:
+            if (
+                type(slot.line_start) is not int
+                or type(slot.line_end) is not int
+                or not 1 <= slot.line_start <= slot.line_end <= 2**63 - 1
+            ):
+                raise ValueError("invalid_span")
+            row.update(line_start=slot.line_start, line_end=slot.line_end)
+        evidence[f"slot_{i}"] = row
+    state = json.dumps(
+        {"query": query, "role": role, "slots": evidence},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    if len(state.encode()) > _MAX_STATE_BYTES:
+        raise ValueError("oversized_context")
+    return state
+
+
+async def decide_role(
+    *,
+    query: str,
+    role: Role,
+    slots: Sequence[RoleSlot],
+    deadline: float,
+    cancel_check: Callable[[], bool] | None = None,
+    fixture: RoleFixture | None = None,
+    expected_mode: DecisionMode | None = None,
+) -> RoleDecision:
+    """Score one batch of one or four selected hits without filtering or caching.
+
+    The consumer freezes the mode and one absolute time.monotonic() deadline
+    across all batches and fallback, reserving time for generation checks and
+    return. Pass both unchanged to every batch. The per-call cap cannot extend
+    that budget. Discard partial rankings on any failure or cancellation. Only
+    an injected offline fixture can authorize a permutation.
+    """
+    mode = settings.role_decision_mode()
+    if mode is DecisionMode.OFF:
+        return RoleDecision("off")
+    if expected_mode is not None and expected_mode is not mode:
+        return RoleDecision("denied")
+    if not math.isfinite(deadline):
+        return RoleDecision("timeout")
+    deadline = min(deadline, time.monotonic() + _MAX_SECONDS)
+    request = _JevRequest(ROLE_LAYOUT, mode, deadline, cancel_check)
+    if reason := request.stop_reason():
+        return RoleDecision(reason)
+    if len(slots) not in (1, 4):
+        return RoleDecision("invalid_context")
+    frozen = tuple(slots)
+    threshold = None
+    if fixture is not None:
+        threshold = fixture.thresholds.get(len(frozen))
+        if (
+            fixture.layout != ROLE_LAYOUT
+            or type(threshold) is not float
+            or not 0.0 <= threshold <= 1.0
+            or not callable(fixture.predict)
+        ):
+            return RoleDecision("uncalibrated")
+    elif mode is DecisionMode.ENFORCE:
+        return RoleDecision("uncalibrated")
+    try:
+        state = _role_state(query, role, frozen)
+    except TypeError, ValueError:
+        return RoleDecision("invalid_context")
+
+    reply = await request.ask(state, len(frozen), fixture)
+    if reply.reason != "ok":
+        return RoleDecision(reply.reason, request.attempted)
+    try:
+        scores = tuple(
+            RoleScore(slot.candidate_id, slot.position, reply.answers[f"slot_{i}"]["relevance"])
+            for i, slot in enumerate(frozen, 1)
+        )
+    except KeyError, TypeError, ValueError:
+        return RoleDecision("invalid_response", attempted=True)
+    except TimeoutError:
+        return RoleDecision("timeout", attempted=True)
+    except Exception:
+        return RoleDecision("unavailable", attempted=True)
+    return RoleDecision("ok", True, scores, threshold, mode is DecisionMode.ENFORCE)
+
+
+@dataclass(frozen=True)
+class _JevReply:
+    reason: str
+    answers: Answers = field(default_factory=dict, repr=False)
+
+
+@dataclass
+class _JevRequest:
+    """One guarded invocation. Clients, credentials and answers are never cached."""
+
+    layout: str
+    mode: DecisionMode
+    deadline: float
+    cancel_check: Callable[[], bool] | None
+    attempted: bool = field(default=False, init=False)
+
+    def stop_reason(self) -> str | None:
+        if self.cancel_check is not None and self.cancel_check():
+            return "cancelled"
+        if self.layout == SUMMARY_LAYOUT:
+            allowed = settings.summary_decisions_allowed(self.mode)
+        else:
+            allowed = self.layout == ROLE_LAYOUT and settings.role_decisions_allowed(self.mode)
+        if not allowed:
+            return "denied"
+        if self.deadline - time.monotonic() < 0.001:
+            return "timeout"
+        return None
+
+    def remaining_ms(self) -> int:
+        ms = int((self.deadline - time.monotonic()) * 1000)
+        if ms < 1:
+            raise TimeoutError
+        return ms
+
+    async def ask(
+        self, state: str, count: int, fixture: SummaryFixture | RoleFixture | None
+    ) -> _JevReply:
+        try:
+            async with asyncio.timeout(self.deadline - time.monotonic()):
+                if reason := self.stop_reason():
+                    return _JevReply(reason)
+                if fixture is not None:
+                    self.attempted = True
+                    reply = _JevReply("ok", await fixture.predict(state))
+                else:
+                    reply = await self._send_shadow(state, count)
+                if reply.reason == "ok" and (reason := self.stop_reason()):
+                    return _JevReply(reason)
+                return reply
+        except TimeoutError:
+            return _JevReply("timeout")
+        except Exception:
+            # Bridge errors may include the prompt, source, credential or response.
+            return _JevReply("unavailable")
+
+    async def _send_shadow(self, state: str, count: int) -> _JevReply:
+        if self.mode is not DecisionMode.SHADOW:
+            return _JevReply("uncalibrated")
+        if not os.environ.get("TYPESAFE_API_KEY", "").strip():
+            return _JevReply("missing_credential")
+        if reason := self.stop_reason():
+            return _JevReply(reason)
+        from baml_bridge import BamlError
+
+        import baml_sdk
+
+        if reason := self.stop_reason():
+            return _JevReply(reason)
+        if self.layout == SUMMARY_LAYOUT:
+            construct = baml_sdk.SummaryDecisionClient
+            invoke = baml_sdk.DecideSummaryOne if count == 1 else baml_sdk.DecideSummaryFour
+        else:
+            construct = baml_sdk.RoleDecisionClient
+            invoke = baml_sdk.DecideRoleOne if count == 1 else baml_sdk.DecideRoleFour
+        ms = self.remaining_ms()
+        client = await construct(ms, _baml={"timeout_ms": ms})
+        if reason := self.stop_reason():
+            return _JevReply(reason)
+        ms = self.remaining_ms()
+        self.attempted = True
+        try:
+            result = await invoke(state, client, _baml={"timeout_ms": ms})
+            answers = result.model_dump()
+        except BamlError as exc:
+            if reason := self.stop_reason():
+                return _JevReply(reason)
+            if isinstance(
+                exc.value,
+                (baml_sdk.ai.errors.InvalidResponse, baml_sdk.ai.errors.ParseFailed),
+            ):
+                return _JevReply("invalid_response")
+            if isinstance(exc.value, baml_sdk.baml.errors.Timeout):
+                return _JevReply("timeout")
+            return _JevReply("unavailable")
+        return _JevReply("ok", answers)

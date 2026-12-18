@@ -24,6 +24,26 @@ from __future__ import annotations
 _SDK_PACKAGE = __name__.rpartition(".")[0]
 
 FUNCTIONS: dict[str, dict[str, object]] = {
+    "user.DecideRoleFour": {
+        "module": _SDK_PACKAGE,
+        "type_params": (),
+        "direct": "DecideRoleFour",
+        "direct_sync": "DecideRoleFour_sync",
+        "spec": "DecideRoleFour_spec",
+        "spec_sync": "DecideRoleFour_spec_sync",
+        "stream": "DecideRoleFour_stream",
+        "stream_sync": "DecideRoleFour_stream_sync",
+    },
+    "user.DecideRoleOne": {
+        "module": _SDK_PACKAGE,
+        "type_params": (),
+        "direct": "DecideRoleOne",
+        "direct_sync": "DecideRoleOne_sync",
+        "spec": "DecideRoleOne_spec",
+        "spec_sync": "DecideRoleOne_spec_sync",
+        "stream": "DecideRoleOne_stream",
+        "stream_sync": "DecideRoleOne_stream_sync",
+    },
     "user.DecideSummaryFour": {
         "module": _SDK_PACKAGE,
         "type_params": (),

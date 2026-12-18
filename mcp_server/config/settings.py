@@ -1166,12 +1166,31 @@ class DecisionMode(str, Enum):
     ENFORCE = "enforce"
 
 
-def summary_decision_mode() -> DecisionMode:
-    """Read the opt-in on each use so a running worker observes revocation."""
+def _decision_mode(variable: str) -> DecisionMode:
     try:
-        return DecisionMode(os.environ.get("MCP_SUMMARY_DECISIONS", "off"))
+        return DecisionMode(os.environ.get(variable, "off"))
     except ValueError:
         return DecisionMode.OFF
+
+
+def summary_decision_mode() -> DecisionMode:
+    """Read the opt-in on each use so a running worker observes revocation."""
+    return _decision_mode("MCP_SUMMARY_DECISIONS")
+
+
+def role_decision_mode() -> DecisionMode:
+    """Read the independent, default-off role ranking opt-in."""
+    return _decision_mode("MCP_ROLE_DECISIONS")
+
+
+def _jev_allowed(provider_variable: str) -> bool:
+    return (
+        os.environ.get(provider_variable, "typesafeai") == "typesafeai"
+        and os.environ.get(ACTIVE_PROFILE_ENV) == DeploymentProfile.COMMERCIAL.value
+        and os.environ.get(ALLOW_COMMERCIAL_EGRESS_ENV) == "1"
+        and commercial_egress_allowed()
+        and learned_models_allowed()
+    )
 
 
 def summary_decisions_allowed(mode: DecisionMode) -> bool:
@@ -1179,11 +1198,16 @@ def summary_decisions_allowed(mode: DecisionMode) -> bool:
     return (
         mode is not DecisionMode.OFF
         and summary_decision_mode() is mode
-        and os.environ.get("MCP_SUMMARY_DECISION_PROVIDER", "typesafeai") == "typesafeai"
-        and os.environ.get(ACTIVE_PROFILE_ENV) == DeploymentProfile.COMMERCIAL.value
-        and os.environ.get(ALLOW_COMMERCIAL_EGRESS_ENV) == "1"
-        and commercial_egress_allowed()
-        and learned_models_allowed()
+        and _jev_allowed("MCP_SUMMARY_DECISION_PROVIDER")
+    )
+
+
+def role_decisions_allowed(mode: DecisionMode) -> bool:
+    """Recheck the requested mode and all egress gates, including in shadow."""
+    return (
+        mode is not DecisionMode.OFF
+        and role_decision_mode() is mode
+        and _jev_allowed("MCP_ROLE_DECISION_PROVIDER")
     )
 
 

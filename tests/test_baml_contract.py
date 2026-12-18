@@ -54,6 +54,9 @@ from baml_sdk import (
     SummaryDecisionClient_sync,
     DecideSummaryOne_spec_sync,
     DecideSummaryFour_spec_sync,
+    RoleDecisionClient_sync,
+    DecideRoleOne_spec_sync,
+    DecideRoleFour_spec_sync,
 )
 
 import mcp_server.indexing.summarization  # noqa: F401
@@ -74,6 +77,11 @@ client = SummaryDecisionClient_sync(200)
 assert client.capture_wire is False
 for render in (DecideSummaryOne_spec_sync, DecideSummaryFour_spec_sync):
     request = render("synthetic evidence", client).build_request_sync()
+    assert request.url == "https://api.typesafe.ai/v1/systemone"
+client = RoleDecisionClient_sync(200)
+assert client.capture_wire is False and client.long_context is False
+for render in (DecideRoleOne_spec_sync, DecideRoleFour_spec_sync):
+    request = render("synthetic role evidence", client).build_request_sync()
     assert request.url == "https://api.typesafe.ai/v1/systemone"
 """
 
@@ -326,12 +334,24 @@ def shadow_request(monkeypatch):
         (1, "timeout"),
     ],
 )
+@pytest.mark.parametrize("feature", ["summary", "role"])
 async def test_jev_loopback_decodes_atomically(
-    shadow_request, monkeypatch, count, case, caplog, capfd
+    shadow_request, role_request, monkeypatch, count, case, feature, caplog, capfd
 ):
     import baml_sdk as sdk
-    from mcp_server.indexing.decision_policy import Probabilities, decide_summary
+    from mcp_server.indexing.decision_policy import (
+        Probabilities,
+        RoleScore,
+        decide_role,
+        decide_summary,
+    )
 
+    if feature == "summary":
+        kwargs, decide, client_name = shadow_request, decide_summary, "SummaryDecisionClient"
+        first, last = "self_describing", "cosmetic_diff"
+    else:
+        kwargs, decide, client_name = role_request, decide_role, "RoleDecisionClient"
+        first = last = "relevance"
     requests = []
     done = asyncio.Event()
 
@@ -353,13 +373,13 @@ async def test_jev_loopback_decodes_atomically(
                 for i, key in enumerate(body["questions"])
             }
             # An extra answer cannot supply a missing slot or create a target.
-            answers["slot_9.self_describing"] = {"type": "noul", "noul": 1.0}
+            answers[f"slot_9.{first}"] = {"type": "noul", "noul": 1.0}
             if case == "missing":
-                del answers["slot_4.cosmetic_diff"]
+                del answers[f"slot_4.{last}"]
             if case == "wrong_type":
-                answers["slot_2.cosmetic_diff"] = {"type": "choice", "choice": "yes"}
+                answers[f"slot_2.{last}"] = {"type": "choice", "choice": "yes"}
             if case in ("range", "boolean"):
-                answers["slot_1.self_describing"]["noul"] = 1.01 if case == "range" else True
+                answers[f"slot_1.{first}"]["noul"] = 1.01 if case == "range" else True
             data = json.dumps({"answers": answers}).encode()
             if case in ("malformed", "unavailable"):
                 data = b"PRIVATE_RAW_ERROR"
@@ -373,21 +393,21 @@ async def test_jev_loopback_decodes_atomically(
             writer.close()
             done.set()
 
-    construct = sdk.SummaryDecisionClient
+    construct = getattr(sdk, client_name)
     async with await asyncio.start_server(respond, "127.0.0.1", 0) as server:
         port = server.sockets[0].getsockname()[1]
 
         async def loopback(ms, *, _baml):
             assert 0 < ms <= 2000 and _baml["timeout_ms"] == ms
             client = await construct(ms, _baml=_baml)
-            assert not client.capture_wire
+            assert not client.capture_wire and not client.long_context
             return client.model_copy(update={"base_url": f"http://127.0.0.1:{port}/v1"})
 
-        monkeypatch.setattr(sdk, "SummaryDecisionClient", loopback)
-        shadow_request["slots"] = shadow_request["slots"][:count]
+        monkeypatch.setattr(sdk, client_name, loopback)
+        kwargs["slots"] = kwargs["slots"][:count]
         if case == "timeout":
-            shadow_request["deadline"] = time.monotonic() + 0.25
-        decision = await asyncio.wait_for(decide_summary(**shadow_request), 3)
+            kwargs["deadline"] = time.monotonic() + 0.25
+        decision = await asyncio.wait_for(decide(**kwargs), 3)
         assert decision.attempted
         await asyncio.wait_for(done.wait(), 1)
 
@@ -395,27 +415,44 @@ async def test_jev_loopback_decodes_atomically(
     path, body = requests[0]
     assert path == b"POST /v1/systemone HTTP/1.1"
     state = json.loads(body["state"])
-    assert state["file_content"] == shadow_request["file_content"]
     assert "private-id" not in body["state"]
     assert len(state["slots"]) == count
-    if count == 4:
-        assert state["slots"]["slot_2"] == dict(
-            symbol="B", line_start=2, line_end=2, parent="container", prior_diff="prior"
+    if feature == "role":
+        assert state == {
+            "query": "PRIVATE_QUERY",
+            "role": "calls",
+            "slots": {
+                f"slot_{i}": dict(
+                    relative_path="private.py",
+                    snippet=f"PRIVATE_CODE_{i}",
+                    line_start=i,
+                    line_end=i,
+                )
+                for i in range(1, count + 1)
+            },
+        }
+        expected = tuple(RoleScore(f"private-id-{i}", i + 3, i / 10) for i in range(1, count + 1))
+    else:
+        assert state["file_content"] == shadow_request["file_content"]
+        if count == 4:
+            assert state["slots"]["slot_2"] == dict(
+                symbol="B", line_start=2, line_end=2, parent="container", prior_diff="prior"
+            )
+        expected = tuple(
+            (f"private-id-{i}", Probabilities((2 * i - 1) / 10, 2 * i / 10))
+            for i in range(1, count + 1)
         )
     assert not decision.can_enforce
     if case == "ok":
         assert decision.reason == "ok"
-        assert decision.scores == tuple(
-            (f"private-id-{i}", Probabilities((2 * i - 1) / 10, 2 * i / 10))
-            for i in range(1, count + 1)
-        )
+        assert decision.scores == expected
     else:
         assert not decision.scores
         assert decision.reason == (
             case if case in {"timeout", "unavailable"} else "invalid_response"
         )
     out, err = capfd.readouterr()
-    for private in ("SYNTHETIC_PRIVATE", "offline-only", "PRIVATE_RAW_ERROR", "private-id"):
+    for private in ("SYNTHETIC_PRIVATE", "offline-only", "PRIVATE_", "private-id", "private.py"):
         assert private not in repr(decision) + caplog.text + out + err
 
 
@@ -618,3 +655,356 @@ async def test_jev_pending_decision_discards_late_scores(shadow_request, monkeyp
     else:
         reason = "cancelled" if case == "cancel_check" else "denied"
         assert await pending == policy.SummaryDecision(reason, attempted=True)
+
+
+@pytest.fixture
+def role_request(monkeypatch):
+    from mcp_server.indexing.decision_policy import RoleSlot
+
+    monkeypatch.setenv("MCP_ROLE_DECISIONS", "shadow")
+    monkeypatch.setenv("MCP_ROLE_DECISION_PROVIDER", "typesafeai")
+    monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "commercial")
+    monkeypatch.setenv("MCP_ALLOW_COMMERCIAL_EGRESS", "1")
+    monkeypatch.setenv("TYPESAFE_API_KEY", "offline-only")
+    return dict(
+        query="PRIVATE_QUERY",
+        role="calls",
+        slots=[
+            RoleSlot(f"private-id-{i}", i + 3, "private.py", f"PRIVATE_CODE_{i}", i, i)
+            for i in range(1, 5)
+        ],
+        deadline=time.monotonic() + 5,
+    )
+
+
+@pytest.mark.parametrize("count", [1, 4])
+def test_jev_rendered_role_contract(role_request, count):
+    import baml_sdk as sdk
+    from mcp_server.indexing.decision_policy import _role_state
+
+    client = sdk.RoleDecisionClient_sync(427)
+    assert client.capture_wire is False and client.long_context is False
+    assert client.timeout.to_milliseconds_sync() == 427
+    assert client.headers is None
+    assert client.api_key.name == "TYPESAFE_API_KEY"
+    render = sdk.DecideRoleOne_spec_sync if count == 1 else sdk.DecideRoleFour_spec_sync
+    state = _role_state(
+        role_request["query"], role_request["role"], tuple(role_request["slots"][:count])
+    )
+    request = render(state, client).build_request_sync()
+    assert request.method == "POST"
+    assert request.url == "https://api.typesafe.ai/v1/systemone"
+    assert request.body.count("PRIVATE_QUERY") == 1
+    assert "private-id" not in request.body and "position" not in request.body
+    body = json.loads(request.body)
+    assert body["model"] == "jev-latest" and body["state"] == state
+    assert list(body["questions"]) == [f"slot_{i}.relevance" for i in range(1, count + 1)]
+    for i, (key, question) in enumerate(body["questions"].items(), 1):
+        assert request.body.count(f"PRIVATE_CODE_{i}") == 1
+        assert question["type"] == "noul"
+        assert (
+            f"{key}: Is slot_{i} relevant to the query in the requested role"
+            in question["instructions"]
+        )
+
+
+@pytest.mark.parametrize("mode", ["shadow", "enforce"])
+async def test_role_fixture_is_request_scoped_and_binds_local_slots(
+    role_request, monkeypatch, mode
+):
+    from mcp_server.indexing import decision_policy as policy
+
+    monkeypatch.setenv("MCP_ROLE_DECISIONS", mode)
+    monkeypatch.delenv("TYPESAFE_API_KEY")
+    roles = ("defines", "calls", "tests", "config")
+    assert policy.ROLES == roles
+    calls = []
+    batches = {
+        role: [
+            policy.RoleSlot(f"local-{role}-{j}", 7 - j, "a.py", f"selected-{j}")
+            for j in range(count)
+        ]
+        for role, count in zip(roles, (1, 4, 4, 1), strict=True)
+    }
+    frozen = {key: tuple(value) for key, value in batches.items()}
+
+    async def predict(state):
+        data = json.loads(state)
+        role = data["role"]
+        calls.append(role)
+        assert data["query"] == "same query"
+        assert "local-" not in state
+        batches[role].clear()
+        await asyncio.sleep(0)
+        return {
+            key: {"relevance": (roles.index(role) * 4 + i) / 16, "position": -1}
+            for i, key in reversed(list(enumerate(data["slots"])))
+        }
+
+    thresholds = {1: 0.91, 4: 0.97}
+    fixture = policy.RoleFixture(policy.ROLE_LAYOUT, thresholds, predict)
+    decisions = await asyncio.gather(
+        *(
+            policy.decide_role(
+                query="same query",
+                role=role,
+                slots=batches[role],
+                deadline=role_request["deadline"],
+                fixture=fixture,
+            )
+            for role in roles
+        )
+    )
+    assert sorted(calls) == sorted(roles)
+    for i, (role, decision) in enumerate(zip(roles, decisions, strict=True)):
+        assert decision.reason == "ok" and decision.attempted
+        assert decision.can_enforce is (mode == "enforce")
+        assert decision.threshold == thresholds[len(frozen[role])]
+        assert decision.scores == tuple(
+            policy.RoleScore(slot.candidate_id, slot.position, (i * 4 + j) / 16)
+            for j, slot in enumerate(frozen[role])
+        )
+        assert "local-" not in repr(decision)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -0.1, 1.01, False, 1, "0.97", None])
+async def test_role_rejects_whole_invalid_batch(role_request, monkeypatch, bad):
+    from mcp_server.indexing import decision_policy as policy
+
+    monkeypatch.setenv("MCP_ROLE_DECISIONS", "enforce")
+
+    async def predict(state):
+        return {
+            key: {"relevance": bad if key == "slot_4" else 0.999}
+            for key in json.loads(state)["slots"]
+        }
+
+    fixture = policy.RoleFixture(policy.ROLE_LAYOUT, {4: 0.98}, predict)
+    decision = await policy.decide_role(**role_request, fixture=fixture)
+    assert decision == policy.RoleDecision("invalid_response", attempted=True)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"candidate_id": "private-id-1"},
+        {"position": 4},
+        {"position": -1},
+        {"relative_path": "/private/file"},
+        {"relative_path": "a/../private/file"},
+        {"relative_path": r"C:\private\file"},
+        {"relative_path": ""},
+        {"line_start": 0},
+        {"line_start": 5},
+        {"line_end": None},
+        {"snippet": ""},
+        {"snippet": "é" * 32768},
+        {"snippet": "\n" * 32768},
+    ],
+)
+async def test_role_skips_invalid_evidence(role_request, monkeypatch, change):
+    from dataclasses import replace
+
+    import baml_sdk
+    from mcp_server.indexing import decision_policy as policy
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("constructed a client for invalid evidence")
+
+    monkeypatch.setattr(baml_sdk, "RoleDecisionClient", forbidden)
+    slots = role_request["slots"]
+    slots[-1] = replace(slots[-1], **change)
+    assert await policy.decide_role(**role_request) == policy.RoleDecision("invalid_context")
+
+
+@pytest.mark.parametrize(
+    "case,reason",
+    [
+        ("missing_credential", "missing_credential"),
+        ("cancelled", "cancelled"),
+        ("expired", "timeout"),
+        ("infinite", "timeout"),
+        ("uncalibrated", "uncalibrated"),
+        ("wrong_layout", "uncalibrated"),
+        ("wrong_shape", "uncalibrated"),
+        ("bad_threshold", "uncalibrated"),
+        ("invalid_role", "invalid_context"),
+        ("empty_query", "invalid_context"),
+        ("oversized_query", "invalid_context"),
+        ("tail", "invalid_context"),
+    ],
+)
+async def test_role_preflight(role_request, monkeypatch, case, reason):
+    import baml_sdk
+    from mcp_server.indexing import decision_policy as policy
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("unexpected construction or invocation")
+
+    monkeypatch.setattr(baml_sdk, "RoleDecisionClient", forbidden)
+    if case == "missing_credential":
+        monkeypatch.setenv("TYPESAFE_API_KEY", " ")
+    elif case == "cancelled":
+        role_request["cancel_check"] = lambda: True
+    elif case == "expired":
+        role_request["deadline"] = time.monotonic()
+    elif case == "infinite":
+        role_request["deadline"] = float("inf")
+    elif reason == "uncalibrated":
+        monkeypatch.setenv("MCP_ROLE_DECISIONS", "enforce")
+        if case != "uncalibrated":
+            role_request["fixture"] = policy.RoleFixture(
+                "old" if case == "wrong_layout" else policy.ROLE_LAYOUT,
+                {
+                    1 if case == "wrong_shape" else 4: (
+                        float("nan") if case == "bad_threshold" else 0.99
+                    )
+                },
+                forbidden,
+            )
+    elif case == "invalid_role":
+        role_request["role"] = "Calls"
+    elif case == "empty_query":
+        role_request["query"] = " "
+    elif case == "oversized_query":
+        role_request["query"] = "é" * 32768
+    else:
+        role_request["slots"].pop()
+    assert await policy.decide_role(**role_request) == policy.RoleDecision(reason)
+
+
+@pytest.mark.parametrize("case", ["credential", "profile", "provider", "mode", "cancelled"])
+async def test_role_revocation_prevents_send(role_request, monkeypatch, case):
+    import baml_sdk
+    from mcp_server.indexing import decision_policy as policy
+
+    cancelled = False
+    original = os.environ.get
+
+    def get(name, *args):
+        if name == "TYPESAFE_API_KEY" and case == "credential":
+            monkeypatch.delenv("MCP_ALLOW_COMMERCIAL_EGRESS")
+        return original(name, *args)
+
+    async def construct(*args, **kwargs):
+        nonlocal cancelled
+        if case == "credential":
+            pytest.fail("constructed after credential lookup revoked access")
+        elif case == "profile":
+            monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "lexical_only")
+        elif case == "provider":
+            monkeypatch.setenv("MCP_ROLE_DECISION_PROVIDER", "other")
+        elif case == "mode":
+            monkeypatch.setenv("MCP_ROLE_DECISIONS", "enforce")
+        else:
+            cancelled = True
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("unexpected send")
+
+    monkeypatch.setattr(os.environ, "get", get)
+    monkeypatch.setattr(baml_sdk, "RoleDecisionClient", construct)
+    monkeypatch.setattr(baml_sdk, "DecideRoleFour", forbidden)
+    decision = await policy.decide_role(**role_request, cancel_check=lambda: cancelled)
+    assert decision == policy.RoleDecision("cancelled" if case == "cancelled" else "denied")
+
+
+@pytest.mark.parametrize("case", ["cancelled", "denied", "caller_cancel", "timeout"])
+async def test_role_discards_late_scores(role_request, monkeypatch, case):
+    from mcp_server.indexing import decision_policy as policy
+
+    cancelled = False
+    started = asyncio.Event()
+
+    async def predict(state):
+        nonlocal cancelled
+        started.set()
+        await asyncio.sleep(0)
+        if case == "cancelled":
+            cancelled = True
+        elif case == "denied":
+            monkeypatch.delenv("MCP_ALLOW_COMMERCIAL_EGRESS")
+        else:
+            await asyncio.Event().wait()
+        return {key: {"relevance": 1.0} for key in json.loads(state)["slots"]}
+
+    if case == "timeout":
+        role_request["deadline"] = time.monotonic() + 0.05
+    fixture = policy.RoleFixture(policy.ROLE_LAYOUT, {4: 0.98}, predict)
+    pending = asyncio.create_task(
+        policy.decide_role(**role_request, fixture=fixture, cancel_check=lambda: cancelled)
+    )
+    if case == "caller_cancel":
+        await asyncio.wait_for(started.wait(), 1)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    else:
+        assert await pending == policy.RoleDecision(case, attempted=True)
+
+
+async def test_role_batches_share_deadline_and_mode(role_request, monkeypatch):
+    from types import SimpleNamespace
+
+    import baml_sdk
+    from mcp_server.config.settings import DecisionMode
+    from mcp_server.indexing import decision_policy as policy
+
+    now = 100.0
+    monkeypatch.setattr(policy, "time", SimpleNamespace(monotonic=lambda: now))
+    role_request.update(deadline=101.0, expected_mode=DecisionMode.SHADOW)
+    budgets = []
+
+    async def construct(ms, *, _baml):
+        nonlocal now
+        assert ms == _baml["timeout_ms"]
+        budgets.append(ms)
+        now += 0.125
+
+    async def send(state, client, *, _baml):
+        nonlocal now
+        budgets.append(_baml["timeout_ms"])
+        now += 0.25
+        return SimpleNamespace(
+            model_dump=lambda: {key: {"relevance": 1.0} for key in json.loads(state)["slots"]}
+        )
+
+    monkeypatch.setattr(baml_sdk, "RoleDecisionClient", construct)
+    monkeypatch.setattr(baml_sdk, "DecideRoleFour", send)
+    monkeypatch.setattr(baml_sdk, "DecideRoleOne", send)
+    assert (await policy.decide_role(**role_request)).reason == "ok"
+    role_request["slots"] = [policy.RoleSlot("next", 8, "other.py", "f()")]
+    assert (await policy.decide_role(**role_request)).reason == "ok"
+    monkeypatch.setenv("MCP_ROLE_DECISIONS", "enforce")
+    assert await policy.decide_role(**role_request) == policy.RoleDecision("denied")
+    monkeypatch.setenv("MCP_ROLE_DECISIONS", "shadow")
+    now = role_request["deadline"]
+    assert await policy.decide_role(**role_request) == policy.RoleDecision("timeout")
+    assert budgets == [1000, 875, 625, 500]
+
+
+@pytest.mark.parametrize("feature", ["summary", "role"])
+async def test_jev_answer_lookup_errors_are_private(
+    feature, shadow_request, role_request, caplog, capfd
+):
+    from mcp_server.indexing import decision_policy as policy
+
+    class BrokenAnswers(dict):
+        def __getitem__(self, key):
+            raise RuntimeError("PRIVATE_ANSWER_FAILURE")
+
+    async def predict(state):
+        return BrokenAnswers()
+
+    if feature == "summary":
+        fixture = policy.SummaryFixture(
+            policy.SUMMARY_LAYOUT, {4: policy.Probabilities(0.98, 0.99)}, predict
+        )
+        decision = await policy.decide_summary(**shadow_request, fixture=fixture)
+    else:
+        fixture = policy.RoleFixture(policy.ROLE_LAYOUT, {4: 0.99}, predict)
+        decision = await policy.decide_role(**role_request, fixture=fixture)
+    assert decision.reason == "unavailable" and decision.attempted
+    assert not decision.scores and not decision.can_enforce
+    out, err = capfd.readouterr()
+    assert "PRIVATE_ANSWER_FAILURE" not in repr(decision) + caplog.text + out + err

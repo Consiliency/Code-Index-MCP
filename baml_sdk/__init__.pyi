@@ -47,6 +47,77 @@ if typing.TYPE_CHECKING:
 from ._invocation_types import BamlOptions as _BamlOptions
 
 
+async def RoleDecisionClient(timeout_ms: int, *, _baml: _BamlOptions | None = None) -> vendor.typesafeai.Client: ...
+def RoleDecisionClient_sync(timeout_ms: int, *, _baml: _BamlOptions | None = None) -> vendor.typesafeai.Client: ...
+
+
+class RoleSlot1(pydantic.BaseModel):
+    relevance: float
+
+
+class RoleSlot2(pydantic.BaseModel):
+    relevance: float
+
+
+class RoleSlot3(pydantic.BaseModel):
+    relevance: float
+
+
+class RoleSlot4(pydantic.BaseModel):
+    relevance: float
+
+
+class RoleDecisionOne(pydantic.BaseModel):
+    slot_1: RoleSlot1
+
+
+async def DecideRoleOne(state: str, jev: vendor.typesafeai.Client, *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> RoleDecisionOne:
+    """Raises:
+        CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+def DecideRoleOne_sync(state: str, jev: vendor.typesafeai.Client, *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> RoleDecisionOne:
+    """Raises:
+        CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+async def DecideRoleOne_spec(state: str, jev: vendor.typesafeai.Client, *, _baml: _BamlOptions | None = None) -> ai.FunctionSpec[RoleDecisionOne]:
+    """Raises:
+        InvalidArgument, Io, ParseError, InvalidRequest"""
+def DecideRoleOne_spec_sync(state: str, jev: vendor.typesafeai.Client, *, _baml: _BamlOptions | None = None) -> ai.FunctionSpec[RoleDecisionOne]:
+    """Raises:
+        InvalidArgument, Io, ParseError, InvalidRequest"""
+async def DecideRoleOne_stream(state: str, jev: vendor.typesafeai.Client, *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> _BamlStream[typing.Union[RoleDecisionOne, _BamlStreamDone], RoleDecisionOne, RoleDecisionOne]:
+    """Raises:
+        CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+def DecideRoleOne_stream_sync(state: str, jev: vendor.typesafeai.Client, *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> _BamlStream[typing.Union[RoleDecisionOne, _BamlStreamDone], RoleDecisionOne, RoleDecisionOne]:
+    """Raises:
+        CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+
+
+class RoleDecisionFour(pydantic.BaseModel):
+    slot_1: RoleSlot1
+    slot_2: RoleSlot2
+    slot_3: RoleSlot3
+    slot_4: RoleSlot4
+
+
+async def DecideRoleFour(state: str, jev: vendor.typesafeai.Client, *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> RoleDecisionFour:
+    """Raises:
+        CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+def DecideRoleFour_sync(state: str, jev: vendor.typesafeai.Client, *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> RoleDecisionFour:
+    """Raises:
+        CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+async def DecideRoleFour_spec(state: str, jev: vendor.typesafeai.Client, *, _baml: _BamlOptions | None = None) -> ai.FunctionSpec[RoleDecisionFour]:
+    """Raises:
+        InvalidArgument, Io, ParseError, InvalidRequest"""
+def DecideRoleFour_spec_sync(state: str, jev: vendor.typesafeai.Client, *, _baml: _BamlOptions | None = None) -> ai.FunctionSpec[RoleDecisionFour]:
+    """Raises:
+        InvalidArgument, Io, ParseError, InvalidRequest"""
+async def DecideRoleFour_stream(state: str, jev: vendor.typesafeai.Client, *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> _BamlStream[typing.Union[RoleDecisionFour, _BamlStreamDone], RoleDecisionFour, RoleDecisionFour]:
+    """Raises:
+        CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+def DecideRoleFour_stream_sync(state: str, jev: vendor.typesafeai.Client, *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> _BamlStream[typing.Union[RoleDecisionFour, _BamlStreamDone], RoleDecisionFour, RoleDecisionFour]:
+    """Raises:
+        CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+
+
 class ChunkInput(pydantic.BaseModel):
     chunk_id: str
     symbol: str
@@ -181,6 +252,26 @@ def DecideSummaryFour_stream_sync(state: str, jev: vendor.typesafeai.Client, *, 
 
 
 __all__ = [
+    "RoleDecisionClient",
+    "RoleDecisionClient_sync",
+    "RoleSlot1",
+    "RoleSlot2",
+    "RoleSlot3",
+    "RoleSlot4",
+    "RoleDecisionOne",
+    "DecideRoleOne",
+    "DecideRoleOne_sync",
+    "DecideRoleOne_spec",
+    "DecideRoleOne_spec_sync",
+    "DecideRoleOne_stream",
+    "DecideRoleOne_stream_sync",
+    "RoleDecisionFour",
+    "DecideRoleFour",
+    "DecideRoleFour_sync",
+    "DecideRoleFour_spec",
+    "DecideRoleFour_spec_sync",
+    "DecideRoleFour_stream",
+    "DecideRoleFour_stream_sync",
     "ChunkInput",
     "ChunkSummary",
     "FileSummaryResult",
