@@ -7,7 +7,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable
 
 import pytest
 from jsonschema import validate
@@ -21,7 +21,7 @@ from mcp_server.dispatcher.protocol import RoleRequest
 from mcp_server.indexing.decision_policy import ROLE_LAYOUT, RoleFixture
 from mcp_server.plugins.plugin_set_registry import PluginSetRegistry
 from mcp_server.storage.sqlite_store import SQLiteStore
-from tests.test_mcp2_stdio_wire import _connected
+from tests.test_mcp2_stdio_wire import MODERN_META, _connected
 
 QUERY = "make_widget"
 FILES = {
@@ -133,10 +133,13 @@ async def test_wire_orders_roles(search: Any, monkeypatch: pytest.MonkeyPatch) -
         assert len(search.calls) == 5
 
 
-async def wire_search(**kwargs: Any) -> dict:
-    async with _connected(raw_stdio=True) as (wire, _):
+async def wire_search(*, modern: bool = False, **kwargs: Any) -> dict:
+    meta = {"_meta": MODERN_META} if modern else {}
+    async with _connected(None if modern else "2025-11-25", raw_stdio=True) as (wire, _):
+        if modern:
+            await wire.result("server/discover", meta)
         reply = await wire.result(
-            "tools/call", {"name": "search_code", "arguments": {"query": QUERY, **kwargs}}
+            "tools/call", {**meta, "name": "search_code", "arguments": {"query": QUERY, **kwargs}}
         )
         assert not reply.get("isError"), reply
         return reply["structuredContent"]
@@ -221,40 +224,51 @@ def run_search(
     )
 
 
-async def test_same_file_caller_uses_its_own_span(
-    search: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.fixture
+def index_python(search: Any, monkeypatch: pytest.MonkeyPatch) -> Callable[[str, str], None]:
     import ast
-
-    query = "make_gadget"
-    path = search.ctx.workspace_root / "together.py"
-    path.write_text(
-        "def make_gadget():\n    return 1\n\n"
-        "def caller():\n    return make_gadget()  # TODO: exercise caller\n\n"
-        "def private_other():\n    return make_gadget_extra()\n"
-    )
 
     def shard(path: Path, source: str, root: Path) -> dict:
         return {
             "symbols": [
                 dict(
-                    name=node.name, kind="function", line_start=node.lineno, line_end=node.end_lineno
+                    name=node.name,
+                    kind="function",
+                    line_start=node.lineno,
+                    line_end=node.end_lineno,
                 )
                 for node in ast.parse(source).body
                 if isinstance(node, ast.FunctionDef)
             ]
         }
 
+    def index(name: str, source: str) -> None:
+        path = search.ctx.workspace_root / name
+        path.write_text(source)
+        indexed = search.dispatcher.index_file(search.ctx, path, do_semantic=False)
+        assert not indexed.error, indexed
+
+    monkeypatch.setattr(search.dispatcher, "_build_exact_bounded_python_shard", shard)
+    return index
+
+
+async def test_same_file_caller_uses_its_own_span(
+    search: Any, index_python: Callable[[str, str], None]
+) -> None:
+    query = "make_gadget"
+    index_python(
+        "together.py",
+        "def make_gadget():\n    return 1\n\n"
+        "def caller():\n    return make_gadget()  # TODO: exercise caller\n\n"
+        "def private_other():\n    return make_gadget_extra()\n",
+    )
+
     async def predict(state: str) -> dict:
         slot = json.loads(state)["slots"]["slot_1"]
         search.calls.append(slot)
         return {"slot_1": {"relevance": 1.0 if slot["line_start"] == 4 else 0.0}}
 
-    dispatcher = search.dispatcher
-    monkeypatch.setattr(dispatcher, "_build_exact_bounded_python_shard", shard)
-    dispatcher._role_fixture = RoleFixture(ROLE_LAYOUT, {1: 0.9}, predict)
-    indexed = dispatcher.index_file(search.ctx, path, do_semantic=False)
-    assert not indexed.error, indexed
+    search.dispatcher._role_fixture = RoleFixture(ROLE_LAYOUT, {1: 0.9}, predict)
     store = search.ctx.sqlite_store
     chunks = store.get_chunks_for_file(store.get_file_id_by_path("together.py"))
     assert [(c["line_start"], c["line_end"]) for c in chunks] == [(1, 2), (4, 5), (7, 8)]
@@ -281,6 +295,87 @@ async def test_same_file_caller_uses_its_own_span(
             assert search.calls[1]["snippet"] == search.calls[3]["snippet"] == hit.snippet
         assert "private_other" not in str(search.calls) + str(payload)
     assert run_search(search, None, limit=3, **options).results == baseline.results
+
+
+@pytest.mark.parametrize("modern", [False, True])
+@pytest.mark.parametrize("callers", [0, 1, 2])
+async def test_cross_file_identifier_spans(
+    search: Any, index_python: Callable[[str, str], None], modern: bool, callers: int
+) -> None:
+    index_python("libchart.py", "def build_chart():\n    return 123\n")
+    miss = "def draw_extra():\n    return build_chart_extra()  # TODO: legacy"
+    spans = [
+        "def draw():\n    return build_chart()  # TODO: current",
+        "def redraw():\n    return build_chart()  # TODO: refresh",
+    ][:callers]
+    index_python("display.py", "\n\n".join([miss, *spans]) + "\n")
+
+    async def predict(state: str) -> dict:
+        slot = json.loads(state)["slots"]["slot_1"]
+        search.calls.append(slot)
+        return {"slot_1": {"relevance": float("return build_chart()" in slot["snippet"])}}
+
+    search.dispatcher._role_fixture = RoleFixture(ROLE_LAYOUT, {1: 0.9}, predict)
+    opts = dict(query="build_chart", include_source_metadata=True)
+    baseline = run_search(search, None, limit=4, **opts).results
+    raw_base = (await wire_search(modern=modern, limit=4, **opts))["results"]
+    assert len(baseline) == len(raw_base) == 1 and not search.calls
+    for limit in (1, 2, 4):
+        search.calls.clear()
+        hits = run_search(search, "calls", limit=limit, **opts).results
+        raw = (await wire_search(modern=modern, role="calls", limit=limit, **opts))["results"]
+        selected = spans[: limit - 1]
+        assert len(hits) == len(raw) == 1 + len(selected)
+        assert hits[-1:] == baseline and raw[-1:] == raw_base
+        assert "legacy" not in str(search.calls) + str(hits) + str(raw)
+        assert len(search.calls) == 2 * len(hits)
+        for i, snippet in enumerate(selected):
+            start = 4 + 3 * i
+            hit, item = hits[i], raw[i]
+            assert hit.line == item["line"] == start
+            assert hit.line_end == item["line_end"] == start + 1
+            assert hit.snippet == item["snippet"] == snippet
+            assert hit.source_metadata == item["source_metadata"]
+            assert hit.source_metadata["records"][0]["line"] == start + 1
+            for slot in search.calls[i + 1 :: len(hits)]:
+                assert slot == dict(
+                    relative_path="display.py",
+                    snippet=snippet,
+                    line_start=start,
+                    line_end=start + 1,
+                )
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+@pytest.mark.parametrize("legacy_path", [False, True])
+async def test_identifier_fallback_requires_absent_chunks_and_exact_text(
+    search: Any, index_python: Callable[[str, str], None], chunked: bool, legacy_path: bool
+) -> None:
+    index_python("libchart.py", "def build_chart():\n    return 123\n")
+    store = search.ctx.sqlite_store
+    repo = store.get_repository(str(search.ctx.workspace_root))["id"]
+    for name, content in [
+        ("draw.py", "private_line()\nbuild_chart()\n"),
+        ("near.py", "build_chart_extra()\n"),
+    ]:
+        file_id = store.store_file(repo, search.ctx.workspace_root / name, name, language="python")
+        if chunked:
+            # Stale FTS text cannot replace a nonmatching indexed span.
+            store.store_chunk(file_id, "unrelated()", 0, 11, 1, 1, name, name, name)
+        with store._get_connection() as conn:
+            conn.execute(
+                "INSERT INTO fts_code(content, file_id) VALUES (?, ?)",
+                (content, name if legacy_path else file_id),
+            )
+    opts = dict(query="build_chart", limit=4)
+    hits = run_search(search, "calls", **opts).results
+    raw = (await wire_search(role="calls", **opts))["results"]
+    assert len(hits) == len(raw) == (1 if chunked else 2)
+    if not chunked:
+        assert hits[1].line == raw[1]["line"] == 2
+        assert hits[1].snippet == raw[1]["snippet"] == "build_chart()"
+    for value in ("private_line", "unrelated", "build_chart_extra"):
+        assert value not in str(search.calls) + str(hits) + str(raw)
 
 
 async def test_invalid_roles_never_dispatch(search: Any, monkeypatch: pytest.MonkeyPatch) -> None:

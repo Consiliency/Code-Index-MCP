@@ -2006,8 +2006,11 @@ class EnhancedDispatcher:
         candidates = list(symbols)
         if len(candidates) >= limit:
             return candidates
-        seen = {(hit["file"], hit["line"], hit["line_end"] or hit["line"]) for hit in symbols}
-        symbol_paths = {hit["file"] for hit in symbols}
+        excluded: Dict[str, set[tuple[int, int]]] = {}
+        for hit in symbols:
+            excluded.setdefault(hit["file"], set()).add(
+                (hit["line"], hit["line_end"] or hit["line"])
+            )
         expanded = set()
         for table in ("bm25_content", "fts_code"):
             if stopped and stopped():
@@ -2044,16 +2047,20 @@ class EnhancedDispatcher:
                 for score, path, row in scored:
                     if stopped and stopped():
                         return candidates
-                    if path in symbol_paths and row.get("file_id") is not None:
-                        if path in expanded:
+                    if symbols:
+                        # BM25 ranks files. Only exact identifier spans can fill spare slots.
+                        if not path or path in expanded:
                             continue
                         expanded.add(path)
                         try:
+                            file_id = row.get("file_id")
                             matches = sqlite_store.find_identifier_chunks(
-                                int(row["file_id"]),
+                                int(file_id) if str(file_id).isdecimal() else path,
                                 query,
-                                {(start, end) for file, start, end in seen if file == path},
+                                excluded.get(path, set()),
                                 limit - len(candidates),
+                                unchunked_content=row.get("content"),
+                                stopped=stopped,
                             )
                         except Exception as exc:
                             record_handled_error(__name__, exc)
@@ -2075,11 +2082,6 @@ class EnhancedDispatcher:
                             record_handled_error(__name__, exc)
                     line = chunk["line_start"] if chunk else row.get("line", 1)
                     end = chunk["line_end"] if chunk else None
-                    if symbols:
-                        identity = (path, line, end or line)
-                        if identity in seen:
-                            continue
-                        seen.add(identity)
                     candidates.append(
                         {
                             "file": path,

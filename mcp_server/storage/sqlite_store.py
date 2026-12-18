@@ -3245,16 +3245,38 @@ class SQLiteStore:
         return results[:limit]
 
     def find_identifier_chunks(
-        self, file_id: int, identifier: str, excluded: set[tuple[int, int]], limit: int
+        self,
+        file_id: int | str,
+        identifier: str,
+        excluded: set[tuple[int, int]],
+        limit: int,
+        *,
+        unchunked_content: str | None = None,
+        stopped: Callable[[], bool] | None = None,
     ) -> List[Dict]:
-        """Select distinct matching spans outside the symbol hits, in source order."""
-        if not identifier or limit <= 0:
+        """Select distinct identifier spans, using FTS text only for files without chunks."""
+        if not identifier or limit <= 0 or (stopped and stopped()):
             return []
         pattern = re.compile(rf"(?<!\w){re.escape(identifier)}(?!\w)", re.IGNORECASE)
         seen = set(excluded)
         matches = []
+        has_chunks = False
         with self._get_connection() as conn:
             assert_chunk_scheme_readable(conn)
+            if isinstance(file_id, str):
+                # Legacy FTS rows can carry a path instead of a numeric file id.
+                # A suffix match could select evidence from a different file.
+                files = conn.execute(
+                    "SELECT id FROM files WHERE path = ? OR relative_path = ? LIMIT 2",
+                    (file_id, file_id),
+                ).fetchall()
+                if len(files) > 1:
+                    return []
+                resolved_id = files[0][0] if files else None
+            else:
+                resolved_id = file_id
+            if stopped and stopped():
+                return []
             # Host-persisted chunks can lack symbol_id. Only fall back to a
             # symbol from the same file with the exact selected span.
             rows = conn.execute(
@@ -3265,9 +3287,12 @@ class SQLiteStore:
                         AND s.line_start = c.line_start AND s.line_end = c.line_end))
                    WHERE c.file_id = ?
                    ORDER BY c.line_start, c.line_end, c.id, s.id""",
-                (file_id,),
+                (resolved_id,),
             )
             for start, end, content, symbol in rows:
+                if stopped and stopped():
+                    return []
+                has_chunks = True
                 span = (start, end or start)
                 if span in seen or not content:
                     continue
@@ -3280,7 +3305,18 @@ class SQLiteStore:
                 matches.append(dict(line=start, line_end=end, snippet=snippet, symbol=symbol))
                 if len(matches) == limit:
                     break
-        return matches
+        # A nonmatching chunk (or an already selected definition) must never
+        # fall through to a file-wide snippet. Keep one exact line for FTS-only files.
+        if has_chunks or excluded or not unchunked_content or (stopped and stopped()):
+            return matches
+        match = pattern.search(unchunked_content)
+        if match is None:
+            return []
+        line = 1 + unchunked_content.count("\n", 0, match.start())
+        start = max(0, match.start() - 256)
+        start = max(start, unchunked_content.rfind("\n", start, match.start()) + 1)
+        snippet = unchunked_content[start : match.end() + 256].split("\n", 1)[0]
+        return [dict(line=line, line_end=line, snippet=snippet, symbol=None)]
 
     def find_best_chunk_for_file(self, file_id: int, query_words: List[str]) -> Optional[Dict]:
         """
