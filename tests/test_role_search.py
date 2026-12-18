@@ -237,7 +237,9 @@ async def test_same_file_caller_uses_its_own_span(
     def shard(path: Path, source: str, root: Path) -> dict:
         return {
             "symbols": [
-                dict(name=node.name, kind="function", line_start=node.lineno, line_end=node.end_lineno)
+                dict(
+                    name=node.name, kind="function", line_start=node.lineno, line_end=node.end_lineno
+                )
                 for node in ast.parse(source).body
                 if isinstance(node, ast.FunctionDef)
             ]
@@ -266,7 +268,8 @@ async def test_same_file_caller_uses_its_own_span(
         assert result.results[-1] == baseline.results[0]
         lines = [1] if limit == 1 else [4, 1]
         assert [h.line for h in result.results] == [h["line"] for h in payload["results"]] == lines
-        assert result.rerank["attempted_count"] == payload["rerank"]["attempted_count"] == len(lines)
+        assert result.rerank["attempted_count"] == len(lines)
+        assert payload["rerank"]["attempted_count"] == len(lines)
         assert [slot["line_start"] for slot in search.calls] == sorted(lines) * 2
         if limit > 1:
             hit, raw = result.results[0], payload["results"][0]
@@ -715,6 +718,94 @@ def test_discard_partial(search: Any, monkeypatch: pytest.MonkeyPatch, case: str
         "mode": "denied",
         "provider_cancel": "cancelled",
     }.get(case, case)
+
+
+@pytest.mark.parametrize("stop", ["timeout", "cancelled", "denied", "shadow"])
+async def test_skip_optional_reads_without_budget_or_permission(
+    search: Any, monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    store = search.ctx.sqlite_store
+    reads = []
+    original = store.search_bm25
+
+    def observe(*args: Any, **kwargs: Any) -> list:
+        reads.append(kwargs["table"])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(store, "search_bm25", observe)
+    if stop == "timeout":
+        monkeypatch.setenv("MCP_RERANK_TIMEOUT_S", "0")
+    elif stop == "denied":
+        monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "lexical_only")
+    elif stop == "shadow":
+        monkeypatch.setenv("MCP_ROLE_DECISIONS", "shadow")
+        monkeypatch.delenv("MCP_ALLOW_COMMERCIAL_EGRESS")
+    baseline = run_search(search, None)
+    result = run_search(search, request=RoleRequest(cancel_check=lambda: stop == "cancelled"))
+    assert result.results == baseline.results
+    assert result.rerank["error"] == ("denied" if stop == "shadow" else stop)
+    if stop != "cancelled":
+        payload = await wire_search(role="calls", limit=4)
+        assert payload["results"] == (await wire_search(limit=4))["results"]
+        assert payload["rerank"]["attempted_count"] == 0
+    assert not reads and not search.calls
+    # Without symbols the BM25 reads are essential to the baseline.
+    result = run_search(search, query="widget", request=RoleRequest(deadline=0))
+    assert reads and result.results == run_search(search, None, query="widget").results
+
+
+@pytest.mark.parametrize("stop", ["timeout", "cancelled", "wire_timeout"])
+async def test_blocked_optional_read_cannot_resume_enrichment(
+    search: Any, monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    from mcp_server.indexer import reranker
+
+    baseline = run_search(search, None)
+    entered, release, cancel = threading.Event(), threading.Event(), threading.Event()
+    reads = []
+    workers = []
+
+    def blocked(*args: Any, **kwargs: Any) -> list:
+        reads.append(kwargs["table"])
+        workers.append(threading.current_thread())
+        entered.set()
+        release.wait(2)
+        return []
+
+    monkeypatch.setattr(search.ctx.sqlite_store, "search_bm25", blocked)
+    monkeypatch.setattr(reranker, "_deadline_workers", threading.BoundedSemaphore(1))
+    monkeypatch.setenv("MCP_RERANK_TIMEOUT_S", "1" if stop == "cancelled" else "0.15")
+    try:
+        if stop == "wire_timeout":
+            task = asyncio.create_task(wire_search(role="calls", limit=4))
+        else:
+            request = RoleRequest(cancel_check=cancel.is_set)
+            task = asyncio.create_task(asyncio.to_thread(run_search, search, request=request))
+        assert await asyncio.to_thread(entered.wait, 1)
+        if stop == "cancelled":
+            cancel.set()
+            release.set()
+        result = await asyncio.wait_for(task, timeout=0.7)
+        if stop == "wire_timeout":
+            assert result["results"] == (await wire_search(limit=4))["results"]
+            diag = result["rerank"]
+        else:
+            assert result.results == baseline.results
+            diag = result.rerank
+        assert diag["error"] == stop.removeprefix("wire_")
+        assert diag["attempted_count"] == 0 and not diag["reordered"]
+        if stop == "timeout":
+            assert not reranker._deadline_workers.acquire(blocking=False)
+            payload = await wire_search(role="calls", limit=4)
+            assert payload["results"] == (await wire_search(limit=4))["results"]
+            assert payload["rerank"]["error"] == "timeout"
+    finally:
+        release.set()
+    await asyncio.to_thread(workers[0].join, 1)
+    assert not workers[0].is_alive()
+    assert reads == ["bm25_content"] and not search.calls
+    assert reranker._deadline_workers.acquire(blocking=False)
+    reranker._deadline_workers.release()
 
 
 def test_zero_budget_and_prior_cancellation(search: Any, monkeypatch: pytest.MonkeyPatch) -> None:

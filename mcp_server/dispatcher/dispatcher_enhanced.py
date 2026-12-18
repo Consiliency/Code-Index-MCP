@@ -34,7 +34,7 @@ from ..graph import (
     GraphNode,
     XRefAdapter,
 )
-from ..indexer.reranker import ROLE_PREFIX_LIMIT, RoleRanking
+from ..indexer.reranker import ROLE_PREFIX_LIMIT, RoleRanking, run_role_read
 from ..indexer.reranker import SearchResult as RankedHit
 from ..indexing.admission import EXACT_BOUNDED_PYTHON_PATHS as _EXACT_BOUNDED_PYTHON_PATHS
 from ..indexing.admission import EXACT_BOUNDED_SHELL_PATHS as _EXACT_BOUNDED_SHELL_PATHS
@@ -54,7 +54,6 @@ from ..plugins.plugin_factory import PluginFactory, PluginUnavailableError
 from ..plugins.plugin_set_registry import PluginSetRegistry
 from ..storage.multi_repo_manager import MultiRepositoryManager
 from ..storage.sqlite_store import (
-    ChunkSchemeMismatchError,
     SQLiteStore,
     _merge_chunk_source_metadata,
     assert_chunk_scheme_readable,
@@ -1988,14 +1987,20 @@ class EnhancedDispatcher:
         try:
             chunk = sqlite_store.find_chunk_at_line(item["file"], int(item.get("line") or 1))
             metadata = extract_matching_source_metadata(chunk.get("metadata") if chunk else None)
-        except (sqlite3.Error, ChunkSchemeMismatchError, TypeError, ValueError, AttributeError) as exc:
+        except Exception as exc:
+            # This covers only enrichment. Cancellation and the service's
+            # independent generation recheck still govern the entire query.
             record_handled_error(__name__, exc)
             return item
         return {**item, "source_metadata": metadata} if metadata is not None else item
 
     @staticmethod
     def _bm25_hits(
-        sqlite_store: SQLiteStore, query: str, limit: int, symbols: List[Dict]
+        sqlite_store: SQLiteStore,
+        query: str,
+        limit: int,
+        symbols: List[Dict],
+        stopped: Callable[[], bool] | None = None,
     ) -> List[Dict]:
         """Retain the lexical cutoff, filling only unused symbol slots by span."""
         candidates = list(symbols)
@@ -2005,12 +2010,16 @@ class EnhancedDispatcher:
         symbol_paths = {hit["file"] for hit in symbols}
         expanded = set()
         for table in ("bm25_content", "fts_code"):
+            if stopped and stopped():
+                return candidates
             try:
                 fetch_limit = max(limit * 8, 50)
                 results = sqlite_store.search_bm25(query, table=table, limit=fetch_limit)
                 if len(results) < fetch_limit:
                     or_query = " OR ".join(t for t in query.split() if re.match(r"[a-zA-Z0-9_]", t))
                     if or_query != query:
+                        if stopped and stopped():
+                            return candidates
                         or_results = sqlite_store.search_bm25(
                             or_query, table=table, limit=fetch_limit
                         )
@@ -2033,6 +2042,8 @@ class EnhancedDispatcher:
                     scored.append((score, path, row))
                 scored.sort(key=lambda t: t[0])
                 for score, path, row in scored:
+                    if stopped and stopped():
+                        return candidates
                     if path in symbol_paths and row.get("file_id") is not None:
                         if path in expanded:
                             continue
@@ -2087,6 +2098,44 @@ class EnhancedDispatcher:
             except Exception as exc:
                 logger.debug("Lexical search in table '%s' failed: %s", table, type(exc).__name__)
         return candidates
+
+    def _expand_role_symbols(
+        self,
+        store: SQLiteStore,
+        identifier: str,
+        limit: int,
+        symbols: List[Dict],
+        ranking: RoleRanking,
+        include_source_metadata: bool,
+    ) -> tuple[List[Dict], str | None]:
+        """Keep all optional reads off the caller and discard unfinished expansion."""
+        # Ineligible requests must not queue behind a saturated worker pool.
+        reason: str | None = None
+
+        def stopped() -> bool:
+            nonlocal reason
+            reason = reason or ranking.enrichment_stop_reason()
+            return reason is not None
+
+        def expand() -> List[Dict]:
+            hits = self._bm25_hits(store, identifier, limit, symbols, stopped)
+            if include_source_metadata and ranking.mode is DecisionMode.ENFORCE:
+                for i in range(len(symbols), len(hits)):
+                    if stopped():
+                        break
+                    hits[i] = self._with_source_metadata(store, hits[i])
+            return hits
+
+        try:
+            if stopped():
+                return symbols, reason
+            hits = run_role_read(expand, ranking.deadline)
+        except TimeoutError:
+            return symbols, "timeout"
+        except Exception as exc:
+            record_handled_error(__name__, exc)
+            return symbols, "unavailable"
+        return (symbols, reason) if reason else (hits, None)
 
     @_semantic_operation
     def search(
@@ -2264,9 +2313,20 @@ class EnhancedDispatcher:
                             self._operation_stats["total_time"] += time.time() - start_time
                             return
 
-                candidates = self._bm25_hits(
-                    sqlite_store, sym_name if symbols else query, limit, symbols
-                )
+                if symbols and ranking is not None and role_request and len(symbols) < limit:
+                    candidates, stopped = self._expand_role_symbols(
+                        sqlite_store, sym_name, limit, symbols, ranking, include_source_metadata
+                    )
+                    if stopped:
+                        role_request.skip(stopped)
+                        if role_request.diagnostics is not None:
+                            role_request.diagnostics["returned_count"] = len(symbols)
+                        yield from symbols
+                        self._operation_stats["searches"] += 1
+                        self._operation_stats["total_time"] += time.time() - start_time
+                        return
+                else:
+                    candidates = symbols or self._bm25_hits(sqlite_store, query, limit, [])
                 if candidates:
                     if ranking is not None and role_request is not None:
                         candidates = self._rank_role_hits(
@@ -2274,9 +2334,8 @@ class EnhancedDispatcher:
                         )
                     else:
                         candidates = self._apply_reranker(sqlite_store, query, candidates, limit)
-                    symbol_ids = {id(item) for item in symbols}
                     for item in candidates:
-                        if include_source_metadata and id(item) not in symbol_ids:
+                        if include_source_metadata and not symbols:
                             item = self._with_source_metadata(sqlite_store, item)
                         yield {
                             k: v

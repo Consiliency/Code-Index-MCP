@@ -714,6 +714,26 @@ class RoleRanking:
     cancel_check: Callable[[], bool] | None = None
     fixture: RoleFixture | None = None
 
+    def stop_reason(self) -> str | None:
+        """Check caller cancellation and the shared deadline before optional work."""
+        if self.cancel_check and self.cancel_check():
+            return "cancelled"
+        if time.monotonic() >= self.deadline:
+            return "timeout"
+        if settings.role_decision_mode() is not self.mode:
+            return "denied"
+        return None
+
+    def enrichment_stop_reason(self) -> str | None:
+        """Only expand symbols when a cloud or local ranker may use the result."""
+        if reason := self.stop_reason():
+            return reason
+        if settings.role_decisions_allowed(self.mode):
+            return None
+        if self.mode is settings.DecisionMode.ENFORCE and settings.learned_models_allowed():
+            return None
+        return "denied"
+
 
 class RoleDecisionReranker(BaseReranker):
     """Rank a bounded prefix without caching, dropping or replacing hits."""
@@ -733,7 +753,7 @@ class RoleDecisionReranker(BaseReranker):
         # Never invoke caller code while holding the deadline fence.
         # The callback can revoke any grant. Recheck the full cloud policy
         # after it returns, separately from eligibility for local fallback.
-        self._attempt_veto = self._stop_reason()
+        self._attempt_veto = self.ranking.stop_reason()
         if not self._attempt_veto and not settings.role_decisions_allowed(self.ranking.mode):
             self._attempt_veto = "denied"
         if self._attempt_veto:
@@ -750,16 +770,6 @@ class RoleDecisionReranker(BaseReranker):
             self._closed = True
             return self._attempts
 
-    def _stop_reason(self) -> str | None:
-        cfg = self.ranking
-        if cfg.cancel_check and cfg.cancel_check():
-            return "cancelled"
-        if time.monotonic() >= cfg.deadline:
-            return "timeout"
-        if settings.role_decision_mode() is not cfg.mode:
-            return "denied"
-        return None
-
     async def _local(self, query: str, results: list[SearchResult]) -> list[RerankItem] | None:
         # The isolated adapter also bounds synchronous sklearn imports.
         local = TFIDFReranker({"private": True})
@@ -767,7 +777,7 @@ class RoleDecisionReranker(BaseReranker):
         if (
             not ready.is_success
             or not local.initialized
-            or self._stop_reason()
+            or self.ranking.stop_reason()
             or not settings.learned_models_allowed()
         ):
             return None
@@ -796,7 +806,7 @@ class RoleDecisionReranker(BaseReranker):
         confident: dict[int, float] = {}
         start = 0
         while start < len(slots):
-            if reason := self._stop_reason():
+            if reason := cfg.stop_reason():
                 return {}, reason
             if not settings.role_decisions_allowed(cfg.mode):
                 return {}, "denied"
@@ -857,13 +867,13 @@ class RoleDecisionReranker(BaseReranker):
             cfg.mode is settings.DecisionMode.ENFORCE
             and prefix
             and reason != "cancelled"
-            and not self._stop_reason()
+            and not cfg.stop_reason()
             and settings.learned_models_allowed()
         ):
             try:
                 async with asyncio.timeout(cfg.deadline - time.monotonic()):
                     local = await self._local(query, prefix)
-                if local is not None and not self._stop_reason():
+                if local is not None and not cfg.stop_reason():
                     ranked = local + baseline[len(prefix) :]
                     diag.outcome = RerankOutcome.FALLBACK_APPLIED
                     diag.fallback_provider = diag.provider = "tfidf"
@@ -873,7 +883,7 @@ class RoleDecisionReranker(BaseReranker):
                 reason = "timeout"
             except Exception:
                 diag.fallback_error = "unavailable"
-        if stopped := self._stop_reason():
+        if stopped := cfg.stop_reason():
             ranked = baseline
             reason = stopped
             diag.fallback_provider = None
@@ -1251,22 +1261,15 @@ def run_coroutine_sync(coro: Awaitable[_T], *, timeout: Optional[float] = None) 
 _deadline_workers = threading.BoundedSemaphore(2)
 
 
-def _run_until_deadline(start: Callable[[], Awaitable[_T]], deadline: float) -> _T:
-    """Return on deadline while an isolated loop owns cancellation and cleanup."""
+def _run_role_worker(work: Callable[[Future[_T]], None], deadline: float) -> _T:
+    """Bound optional reads and scoring with the same worker slots and deadline."""
     outcome: Future[_T] = Future()
 
     def worker() -> None:
         try:
-            with asyncio.Runner() as runner:
-                # Observe failures during detached provider teardown without
-                # logging an exception, task repr, request or provider response.
-                runner.get_loop().set_exception_handler(
-                    lambda loop, context: logger.warning("Role worker cleanup failed")
-                )
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError
-                outcome.set_result(runner.run(asyncio.wait_for(start(), remaining)))
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            work(outcome)
         except BaseException as exc:
             if not outcome.done():
                 outcome.set_exception(exc)
@@ -1282,6 +1285,29 @@ def _run_until_deadline(start: Callable[[], Awaitable[_T]], deadline: float) -> 
         _deadline_workers.release()
         raise
     return outcome.result(timeout=max(0.0, deadline - time.monotonic()))
+
+
+def run_role_read(read: Callable[[], _T], deadline: float) -> _T:
+    """Leave a blocked SQLite read in its worker until the connection is released."""
+    return _run_role_worker(lambda outcome: outcome.set_result(read()), deadline)
+
+
+def _run_until_deadline(start: Callable[[], Awaitable[_T]], deadline: float) -> _T:
+    """Return on deadline while an isolated loop owns cancellation and cleanup."""
+
+    def run(outcome: Future[_T]) -> None:
+        with asyncio.Runner() as runner:
+            # Keep teardown errors private even after a caller timed out.
+            runner.get_loop().set_exception_handler(
+                lambda loop, context: logger.warning("Role worker cleanup failed")
+            )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            # Publish before Runner waits for cancellation-resistant finalizers.
+            outcome.set_result(runner.run(asyncio.wait_for(start(), remaining)))
+
+    return _run_role_worker(run, deadline)
 
 
 class SyncRerankerAdapter:
