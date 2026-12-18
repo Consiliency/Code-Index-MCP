@@ -54,6 +54,7 @@ from ..plugins.plugin_factory import PluginFactory, PluginUnavailableError
 from ..plugins.plugin_set_registry import PluginSetRegistry
 from ..storage.multi_repo_manager import MultiRepositoryManager
 from ..storage.sqlite_store import (
+    ChunkSchemeMismatchError,
     SQLiteStore,
     _merge_chunk_source_metadata,
     assert_chunk_scheme_readable,
@@ -1982,6 +1983,17 @@ class EnhancedDispatcher:
         return output
 
     @staticmethod
+    def _with_source_metadata(sqlite_store: SQLiteStore, item: Dict) -> Dict:
+        """A failed optional read must preserve the hit and the rest of the ranking."""
+        try:
+            chunk = sqlite_store.find_chunk_at_line(item["file"], int(item.get("line") or 1))
+            metadata = extract_matching_source_metadata(chunk.get("metadata") if chunk else None)
+        except (sqlite3.Error, ChunkSchemeMismatchError, TypeError, ValueError, AttributeError) as exc:
+            record_handled_error(__name__, exc)
+            return item
+        return {**item, "source_metadata": metadata} if metadata is not None else item
+
+    @staticmethod
     def _bm25_hits(
         sqlite_store: SQLiteStore, query: str, limit: int, symbols: List[Dict]
     ) -> List[Dict]:
@@ -2242,15 +2254,7 @@ class EnhancedDispatcher:
                     symbol_ids = {id(item) for item in symbols}
                     for item in candidates:
                         if include_source_metadata and id(item) not in symbol_ids:
-                            chunk_info = sqlite_store.find_chunk_at_line(
-                                item["file"], int(item.get("line", 1) or 1)
-                            )
-                            if chunk_info:
-                                source_metadata = extract_matching_source_metadata(
-                                    chunk_info.get("metadata")
-                                )
-                                if source_metadata is not None:
-                                    item = {**item, "source_metadata": source_metadata}
+                            item = self._with_source_metadata(sqlite_store, item)
                         yield {
                             k: v
                             for k, v in item.items()

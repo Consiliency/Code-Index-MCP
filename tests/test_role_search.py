@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -130,6 +131,78 @@ async def test_wire_orders_roles(search: Any, monkeypatch: pytest.MonkeyPatch) -
         assert (await call(role="tests"))["results"] == baseline["results"]
         assert await call() == baseline
         assert len(search.calls) == 5
+
+
+async def wire_search(**kwargs: Any) -> dict:
+    async with _connected(raw_stdio=True) as (wire, _):
+        reply = await wire.result(
+            "tools/call", {"name": "search_code", "arguments": {"query": QUERY, **kwargs}}
+        )
+        assert not reply.get("isError"), reply
+        return reply["structuredContent"]
+
+
+@pytest.mark.parametrize("failure", [0, 2, "incompatible"])
+async def test_optional_metadata_preserves_ranked_hits(
+    search: Any, monkeypatch: pytest.MonkeyPatch, caplog: Any, failure: int | str
+) -> None:
+    from mcp_server.indexing.source_metadata import build_source_metadata
+    from mcp_server.storage.sqlite_store import CHUNK_SCHEME_MARKER_KEY
+
+    store = search.ctx.sqlite_store
+    options = {"limit": 4, "include_source_metadata": True}
+    metadata = build_source_metadata(
+        [dict(source_type="friction", category="todo", line=1, description="check", pattern="TODO")]
+    )
+    with store._get_connection() as conn:
+        conn.execute(
+            "UPDATE code_chunks SET metadata = ?",
+            (json.dumps({"source_metadata": metadata, "other": "private-unselected"}),),
+        )
+        if failure == "incompatible":
+            store._set_config(conn, CHUNK_SCHEME_MARKER_KEY, "incompatible")
+    baseline = run_search(search, None, **options)
+    assert len(baseline.results) == 1
+    if isinstance(failure, int):
+        expected = run_search(search, limit=4).results
+        assert len(expected) == 4 and expected[1] == baseline.results[0]
+        original = store.find_chunk_at_line
+
+        def lookup(file: str, line: int) -> Any:
+            if file == expected[failure].file:
+                raise sqlite3.OperationalError("database is locked: private-lock-detail")
+            return original(file, line)
+
+        monkeypatch.setattr(store, "find_chunk_at_line", lookup)
+
+    result = run_search(search, **options)
+    payload = await wire_search(role="tests", **options)
+    assert baseline.results[0] in result.results
+    assert [(h["file"], h["line"]) for h in payload["results"]] == [
+        (h.file, h.line) for h in result.results
+    ]
+    assert result.rerank["returned_count"] == payload["rerank"]["returned_count"] == len(
+        result.results
+    )
+    if isinstance(failure, int):
+        assert [(h.file, h.line) for h in result.results] == [(h.file, h.line) for h in expected]
+        for diag in (result.rerank, payload["rerank"]):
+            assert diag["returned_count"] == diag["candidate_count"] == 4
+            assert diag["reordered"] and diag["attempted_count"] == 1
+    for i, (hit, raw) in enumerate(zip(result.results, payload["results"], strict=True)):
+        wanted = metadata if isinstance(failure, int) and i not in (1, failure) else None
+        assert hit.source_metadata == raw.get("source_metadata") == wanted
+    for value in ("private-lock-detail", "private-unselected"):
+        assert value not in caplog.text + str(result) + str(payload) + str(search.calls)
+
+
+def test_metadata_cancellation_propagates(search: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    def cancel(file: str, line: int) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(search.ctx.sqlite_store, "find_chunk_at_line", cancel)
+    with pytest.raises(asyncio.CancelledError):
+        run_search(search, include_source_metadata=True)
 
 
 def run_search(
