@@ -376,6 +376,7 @@ class ChunkWriter:
         self.predecessor: Predecessor | None = None
         self.generation_current: Callable[[], bool] | None = None
         self.db_path = db_path
+        self._admitted_identity = _database_identity(db_path)
         self.qdrant_client = qdrant_client
         self.session = session
         self.client_name = client_name
@@ -1548,6 +1549,7 @@ class FileBatchSummarizer(ChunkWriter):
         max_chunks: Optional[int] = None,
         call_timeout_seconds: Optional[float] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
+        deadline: float | None = None,
     ) -> SummaryGenerationResult:
         """Summarize all chunks of a file; see ``_summarize_file_chunks``.
 
@@ -1564,6 +1566,7 @@ class FileBatchSummarizer(ChunkWriter):
                 persist=persist,
                 max_chunks=max_chunks,
                 call_timeout_seconds=call_timeout_seconds,
+                deadline=deadline,
                 cancel_check=cancel_check,
             )
         return replace(
@@ -1585,6 +1588,7 @@ class FileBatchSummarizer(ChunkWriter):
         max_chunks: Optional[int] = None,
         call_timeout_seconds: Optional[float] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
+        deadline: float | None = None,
     ) -> SummaryGenerationResult:
         """Summarize all chunks of a file, preferring the batch API path.
 
@@ -1596,28 +1600,31 @@ class FileBatchSummarizer(ChunkWriter):
 
         Returns one ``SummaryGenerationResult`` for every outcome.
         """
-        deadline = time.monotonic() + (
+        started = time.monotonic()
+        call_timeout_seconds = (
             call_timeout_seconds
             if call_timeout_seconds is not None
             else self._repo_scope_call_timeout_seconds()
         )
 
+        if deadline is not None:
+            call_timeout_seconds = min(call_timeout_seconds, max(0.0, deadline - started))
+        deadline = started + call_timeout_seconds
+
         if symbol_map is None:
             symbol_map = {}
 
         mode = settings.summary_decision_mode()
-        guard = None
-        if self.generation_current or settings.summary_decisions_allowed(mode):
-            guard = _SummaryGuard(self, self.write_fence, cancel_check)
-            if guard.stale():
-                return self._blocked_call_result(
-                    reason="write_fenced",
-                    file_path=file_path,
-                    selected_chunks=chunks,
-                    remaining_chunks=chunks,
-                    existing_authoritative=0,
-                )
-        send_check = guard.stop if guard else cancel_check
+        guard = _SummaryGuard(self, self.write_fence, cancel_check, self._admitted_identity)
+        if guard.stale():
+            return self._blocked_call_result(
+                reason="write_fenced",
+                file_path=file_path,
+                selected_chunks=chunks,
+                remaining_chunks=chunks,
+                existing_authoritative=0,
+            )
+        send_check = guard.stop
 
         # Filter already-authoritative chunks.
         with sqlite3.connect(self.db_path) as conn:
@@ -1688,22 +1695,21 @@ class FileBatchSummarizer(ChunkWriter):
             )
 
         def expired() -> bool:
-            return call_timeout_seconds is not None and time.monotonic() >= deadline
+            return time.monotonic() >= deadline
 
         tally = _CALL_TALLY.get()
         assert tally is not None
         tally.deadline = deadline
 
         def stop_generation() -> bool:
-            return tally.revoked or expired() or _stop_requested(send_check)
+            return tally.revoked or expired() or send_check() or expired()
 
-        if guard or call_timeout_seconds is not None:
-            tally.batch_send_check = stop_generation
+        tally.batch_send_check = stop_generation
         local: tuple[LocalDescription, ...] = ()
         reused: dict[str, Prior] = {}
         evidence: dict[str, Evidence] = {}
         enabled = mode is not settings.DecisionMode.OFF and self.can_summarize()
-        if enabled and (not guard or not settings.summary_decisions_allowed(mode)):
+        if enabled and not settings.summary_decisions_allowed(mode):
             tally.work.fallback("denied", len(active_chunks))
             enabled = False
         if active_chunks and (persist and self.summarization_config.get("base_url") or enabled):
@@ -1721,7 +1727,7 @@ class FileBatchSummarizer(ChunkWriter):
             and not stop_generation()
         ):
             try:
-                resolution = await self._profile_resolution(send_check)
+                resolution = await self._profile_resolution(stop_generation)
             except _ProbeTimeout as exc:
                 return blocked(exc)
             if (
@@ -1744,18 +1750,18 @@ class FileBatchSummarizer(ChunkWriter):
                 evidence=evidence,
                 work=tally.work,
                 deadline=deadline,
-                cancel_check=send_check,
-                stop_reason=guard.stop_reason if guard else None,
+                cancel_check=stop_generation,
+                stop_reason=guard.stop_reason,
                 fixture=self.decision_fixture,
                 priors=candidates if persist else None,
             )
         resolved = {d.chunk_id for d in local} | reused.keys()
         unresolved = [c for c in active_chunks if c["chunk_id"] not in resolved]
         summaries = ()
-        if unresolved and not _stop_requested(send_check):
+        if unresolved and not stop_generation():
             try:
                 remaining = deadline - time.monotonic()
-                if call_timeout_seconds is not None and remaining <= 0:
+                if remaining <= 0:
                     raise TimeoutError
                 call = self._generate(
                     file_id,
@@ -1763,14 +1769,11 @@ class FileBatchSummarizer(ChunkWriter):
                     file_content,
                     unresolved,
                     symbol_map,
-                    stop_generation if call_timeout_seconds is not None else send_check,
+                    stop_generation,
                 )
-                if call_timeout_seconds is None:
-                    response = await call
-                else:
-                    response = await self._await_summary_call_with_timeout(
-                        call, timeout_seconds=remaining
-                    )
+                response = await self._await_summary_call_with_timeout(
+                    call, timeout_seconds=remaining
+                )
                 summaries = _accepted_summaries(response, unresolved)
                 tally.work.generated_targets += len(summaries)
             except TimeoutError as exc:
@@ -1778,7 +1781,7 @@ class FileBatchSummarizer(ChunkWriter):
 
         if expired():
             return blocked()
-        if guard and guard.stale():
+        if guard.stale():
             return self._blocked_call_result(
                 reason=guard.stop_reason(),
                 file_path=file_path,
@@ -1840,7 +1843,7 @@ class FileBatchSummarizer(ChunkWriter):
             files_summarized=int(bool(tally.committed)),
             remaining_chunks=len(missing_chunk_ids),
             scope_drained=len(missing_chunk_ids) == 0,
-            summaries=() if guard and (tally.fenced or tally.busy) else summaries,
+            summaries=() if tally.fenced or tally.busy else summaries,
             cancelled=_stop_requested(cancel_check),
             local_descriptions=local,
         )
@@ -1857,7 +1860,7 @@ class FileBatchSummarizer(ChunkWriter):
         evidence: dict[str, Evidence],
         tally: _WriteTally,
         cancel_check: Callable[[], bool] | None,
-        guard: _SummaryGuard | None,
+        guard: _SummaryGuard,
         expired: Callable[[], bool],
     ) -> set[str]:
         resolution = self._profile_model_resolution
@@ -1881,16 +1884,22 @@ class FileBatchSummarizer(ChunkWriter):
         lookup = {c["chunk_id"]: c for c in chunks}
         completed: set[str] = set()
         stored: set[str] = set()
+
+        def stopped() -> bool:
+            # Soft prefill interrupts may finish the current send. A deadline
+            # or lost generation always revokes the transaction.
+            if guard.stale() or (not self.finish_in_flight and _stop_requested(cancel_check)):
+                return True
+            if expired():
+                raise TimeoutError
+            return False
+
         with self._fenced_write() as allowed:
-            if (
-                not allowed
-                or (not self.finish_in_flight and _stop_requested(cancel_check))
-                or (guard and guard.stale())
-            ):
+            if not allowed or stopped():
                 return completed
             with self._get_sqlite_store()._get_connection() as conn:
                 conn.execute("BEGIN IMMEDIATE")
-                if guard and guard.stale():
+                if stopped():
                     return set()
                 if (
                     evidence
@@ -1935,8 +1944,9 @@ class FileBatchSummarizer(ChunkWriter):
                         metadata["summary_evidence"] = evidence[cid].audit(
                             summary.summary, metadata
                         )
-                    if expired():
-                        raise TimeoutError
+                    if stopped():
+                        conn.rollback()
+                        return set()
                     if self._persist_summary(
                         chunk_hash=cid,
                         file_id=file_id,
@@ -1949,11 +1959,7 @@ class FileBatchSummarizer(ChunkWriter):
                         audit_metadata=metadata,
                     ):
                         stored.add(cid)
-                if expired():
-                    raise TimeoutError
-                if guard and (
-                    (not self.finish_in_flight and _stop_requested(cancel_check)) or guard.stale()
-                ):
+                if stopped():
                     conn.rollback()
                     return set()
         # A rolled back transaction contributes nothing to either tally.
@@ -2125,6 +2131,7 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
         target_paths: Optional[Sequence[Path]] = None,
         max_batches: Optional[int] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
+        deadline: float | None = None,
     ) -> SummaryGenerationResult:
         """Generate summaries for unsummarized chunks within an optional file scope."""
         if not self.can_summarize():
@@ -2272,6 +2279,7 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
                         persist=True,
                         max_chunks=file_chunk_window,
                         call_timeout_seconds=call_timeout_seconds,
+                        deadline=deadline,
                         cancel_check=cancel_check,
                     )
                     work.add(getattr(file_result, "work", SummaryWork()))

@@ -560,7 +560,10 @@ async def test_file_batch_summarizer_uses_profile_batch_recovery_before_topologi
     async def _raise_large(*_args, **_kwargs):
         raise importlib.import_module("mcp_server.indexing.summarization").FileTooLargeError("big")
 
-    async def _fake_profile_batch(file_id, file_path, file_content, chunks, symbol_map):
+    async def _fake_profile_batch(
+        file_id, file_path, file_content, chunks, symbol_map, *, cancel_check
+    ):
+        assert not cancel_check()
         del file_id, file_path, file_content, symbol_map
         profile_attempts["count"] += 1
         if profile_attempts["count"] == 1:
@@ -1211,7 +1214,10 @@ async def test_process_scope_retries_large_file_profile_recovery_until_backlog_i
     call_index = {"value": 0}
     seen_batches: list[list[str]] = []
 
-    async def _fake_profile_batch(file_id, file_path, file_content, chunks, symbol_map):
+    async def _fake_profile_batch(
+        file_id, file_path, file_content, chunks, symbol_map, *, cancel_check
+    ):
+        assert not cancel_check()
         del file_path, file_content, symbol_map
         call_index["value"] += 1
         chunk_ids = [chunk["chunk_id"] for chunk in chunks]
@@ -1664,7 +1670,10 @@ async def test_summarize_file_chunks_bounds_repo_scope_doc_like_backlog_and_repo
     )
     seen_batches: list[list[str]] = []
 
-    async def _fake_profile_batch(file_id, file_path, file_content, chunks, symbol_map):
+    async def _fake_profile_batch(
+        file_id, file_path, file_content, chunks, symbol_map, *, cancel_check
+    ):
+        assert not cancel_check()
         del file_id, file_path, file_content, symbol_map
         seen_batches.append([chunk["chunk_id"] for chunk in chunks])
         return [SimpleNamespace(chunk_id=chunks[0]["chunk_id"], summary="Only one summary")]

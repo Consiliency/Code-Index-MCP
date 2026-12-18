@@ -404,6 +404,9 @@ def _run_coro_blocking(coro: Any) -> Any:
             finished.wait()
         except BaseException as exc:
             interrupted = exc
+    # Let a clean loop release its slot before the next sequential pass.
+    # A cancelled provider or executor can still drain under the same cap.
+    thread.join(timeout=0.005)
     if interrupted is not None:
         raise interrupted
     if error is not None:
@@ -3412,7 +3415,6 @@ class EnhancedDispatcher:
             stats["semantic_skipped"] = len(normalized_paths)
             return stats
 
-        from ..config.settings import summary_decision_mode, summary_decisions_allowed
         from ..indexing.summarization import ComprehensiveChunkWriter
         from ..setup.semantic_preflight import (
             bootstrap_active_profile_collection,
@@ -3455,7 +3457,8 @@ class EnhancedDispatcher:
             len(normalized_paths) != 1 or predecessor.path != str(normalized_paths[0])
         ):
             predecessor = None
-        guarded = predecessor is not None or summary_decisions_allowed(summary_decision_mode())
+        # Bind every file-backed closeout, even when decisions are disabled.
+        guarded = predecessor is not None or Path(active_store.db_path).is_file()
         admitted = None
         try:
             if guarded:
@@ -3489,8 +3492,8 @@ class EnhancedDispatcher:
             writer.generation_current = generation_current
             writer.predecessor = predecessor
         semantic_stage_timeout_seconds = max(60, settings.semantic_preflight_timeout_seconds * 12)
-        # Keep each summary pass bounded enough to make durable progress inside
-        # the per-pass timeout instead of attempting the entire repo backlog at once.
+        deadline = time.monotonic() + semantic_stage_timeout_seconds
+        # Passes and recovery share one budget, including time outside the writer.
         summary_limit = min(512, max(64, len(normalized_paths)))
         min_summary_limit = 1
         # SEMANTIC_SUMMARY_PASS_BUDGET: None (env 0) lets a large first build drain.
@@ -3508,17 +3511,40 @@ class EnhancedDispatcher:
                 "summary_call_shutdown",
             )
 
+        def expired() -> bool:
+            return time.monotonic() >= deadline
+
+        def stage_timeout() -> Dict[str, Any]:
+            missing = self._count_missing_summaries_for_paths(ctx, normalized_paths)
+            stats.update(
+                summary_missing_chunks=missing,
+                summary_remaining_chunks=missing,
+                summary_scope_drained=missing == 0,
+                summary_call_timed_out=True,
+                summary_call_timeout_seconds=semantic_stage_timeout_seconds,
+                semantic_stage="blocked_summary_timeout",
+                semantic_blocked=len(normalized_paths),
+                semantic_error="Summary deadline expired before strict semantic indexing",
+            )
+            if summary_missing_ids:
+                stats["summary_missing_chunk_ids"] = sorted(set(summary_missing_ids))
+            emit_progress("blocked_summary_timeout", "semantic_closeout", "summary_call_shutdown")
+            return stats
+
         async def summary_pass() -> Any:
-            # Construct the nested coroutine only after the loop is admitted.
-            async with asyncio.timeout(semantic_stage_timeout_seconds):
-                return await writer.process_scope(
-                    limit=summary_limit,
-                    target_paths=normalized_paths,
-                    max_batches=1,
-                    cancel_check=cancel_check,
-                )
+            # Let the owner report its tally and settle any transaction. Only
+            # the generation child can be abandoned at the absolute deadline.
+            return await writer.process_scope(
+                limit=summary_limit,
+                target_paths=normalized_paths,
+                max_batches=1,
+                cancel_check=cancel_check,
+                deadline=deadline,
+            )
 
         while remaining_missing > 0:
+            if expired():
+                return stage_timeout()
             if cancel_check is not None and cancel_check():
                 return cancelled()
             if not generation_current():
@@ -3543,6 +3569,8 @@ class EnhancedDispatcher:
             except TimeoutError:
                 if not generation_current():
                     return fenced()
+                if expired():
+                    return stage_timeout()
                 refreshed_missing = self._count_missing_summaries_for_paths(ctx, normalized_paths)
                 if refreshed_missing < remaining_missing:
                     remaining_missing = refreshed_missing
@@ -3551,20 +3579,7 @@ class EnhancedDispatcher:
                 if summary_limit > min_summary_limit:
                     summary_limit = max(min_summary_limit, summary_limit // 2)
                     continue
-                stats["summary_missing_chunks"] = remaining_missing
-                stats["semantic_stage"] = "blocked_summary_timeout"
-                stats["semantic_blocked"] = len(normalized_paths)
-                stats["semantic_error"] = (
-                    "Summary generation timed out before strict semantic indexing could start"
-                )
-                if summary_missing_ids:
-                    stats["summary_missing_chunk_ids"] = sorted(set(summary_missing_ids))
-                emit_progress(
-                    "blocked_summary_timeout",
-                    "semantic_closeout",
-                    "summary_call_shutdown",
-                )
-                return stats
+                return stage_timeout()
             work.add(getattr(summary_result, "work", SummaryWork()))
             stats["summary_work"] = work.to_dict()
             stats["summaries_committed"] += getattr(summary_result, "summaries_committed", 0)
@@ -3613,6 +3628,8 @@ class EnhancedDispatcher:
                     "summary_call_shutdown",
                 )
                 return stats
+            if expired():
+                return stage_timeout()
             if getattr(summary_result, "cancelled", False):
                 return cancelled()
             stats["summary_passes"] += 1
@@ -3692,6 +3709,8 @@ class EnhancedDispatcher:
             return fenced()
         if cancel_check is not None and cancel_check():
             return cancelled()
+        if expired():
+            return stage_timeout()
         if ctx.staging:
             _sem._prepare_for_writes()
             semantic_preflight: Dict[str, Any] = {
@@ -3714,6 +3733,8 @@ class EnhancedDispatcher:
             return fenced()
         if cancel_check is not None and cancel_check():
             return cancelled()
+        if expired():
+            return stage_timeout()
         collection_bootstrap = summarize_collection_bootstrap(semantic_preflight)
         if not semantic_preflight.get("can_write_semantic_vectors", True):
             blocker = semantic_preflight.get("blocker") or {}
@@ -3726,6 +3747,8 @@ class EnhancedDispatcher:
                     return fenced()
                 if cancel_check is not None and cancel_check():
                     return cancelled()
+                if expired():
+                    return stage_timeout()
                 semantic_preflight = run_semantic_preflight(
                     settings=settings,
                     strict=False,
@@ -3749,13 +3772,20 @@ class EnhancedDispatcher:
         if cancel_check is not None and cancel_check():
             return cancelled()
 
+        if expired():
+            return stage_timeout()
+
         def index_batch() -> Dict[str, Any] | None:
             contract = (
                 self.get_semantic_summary_contract(ctx)
                 if callable(getattr(writer, "_prompt_fingerprint", None))
                 else None
             )
-            if not generation_current():
+            if (
+                not generation_current()
+                or (cancel_check is not None and cancel_check())
+                or expired()
+            ):
                 return None
             return _sem.index_files_batch(
                 normalized_paths,
@@ -3767,10 +3797,12 @@ class EnhancedDispatcher:
 
         try:
             sem_stats = _run_blocking_with_timeout(
-                index_batch, timeout_seconds=semantic_stage_timeout_seconds
+                index_batch, timeout_seconds=max(0.0, deadline - time.monotonic())
             )
-            if sem_stats is None or not generation_current():
+            if not generation_current():
                 return fenced()
+            if sem_stats is None:
+                return stage_timeout() if expired() else cancelled()
         except TimeoutError:
             stats["semantic_stage"] = "blocked_semantic_batch_timeout"
             stats["semantic_blocked"] = len(normalized_paths)

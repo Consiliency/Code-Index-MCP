@@ -106,6 +106,7 @@ def offline(tmp_path, monkeypatch):
 
 async def test_four_target_preview(offline, monkeypatch):
     store, writer, args, requests, generations = offline
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
     monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
     control = await writer.summarize_file_chunks(**args, persist=False)
     ids = [c["chunk_id"] for c in args["chunks"]]
@@ -1395,6 +1396,7 @@ async def test_preview_models_across_files(offline, tmp_path, monkeypatch, model
 
     store, writer, args, _, calls = offline
     monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(tmp_path))
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
     monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
     paths = [args["file_path"]]
     if len(models) > 1:
@@ -1823,3 +1825,100 @@ async def test_cancelled_generation_never_resumes_recovery(offline, monkeypatch)
     assert calls == ["batch", "batch"]
     assert all(store.get_chunk_summary(c["chunk_id"]) is None for c in args["chunks"])
     assert not summarization._STOPPED_GENERATIONS
+
+
+@pytest.mark.parametrize("mode", ["off", "enforce"])
+@pytest.mark.parametrize("running_loop", [False, True])
+@pytest.mark.parametrize("outcome", ["cancel", "answer", "error", "replace"])
+def test_single_path_stage_stop(update, offline, monkeypatch, mode, running_loop, outcome):
+    import asyncio
+    import threading
+    import time
+
+    from mcp_server.dispatcher import dispatcher_enhanced
+
+    ctx, dispatcher, _, calls = update
+    _, writer, *_ = offline
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
+    path = ctx.workspace_root / "single.py"
+    path.write_text("def single(x): return x + 2\n")
+    assert not dispatcher.index_file(ctx, path, do_semantic=False).error
+    if outcome != "replace":
+        # Reduce only the actual dispatcher stage timer, leaving file budgets intact.
+        monkeypatch.setattr(
+            dispatcher_enhanced,
+            "max",
+            lambda *a, **kw: 0.03 if a == (60, 60) else max(*a, **kw),
+            raising=False,
+        )
+    settled = threading.Event()
+
+    async def provider(system, prompt, **kwargs):
+        calls.append(prompt)
+        if "chunk_id:" not in prompt:
+            return "Late fallback.", "fixture"
+        cid = re.search("^chunk_id: (.+)$", prompt, re.M)[1]
+        try:
+            if outcome == "replace":
+                _replace_database(ctx.sqlite_store.db_path)
+            else:
+                try:
+                    await asyncio.sleep(2)
+                except asyncio.CancelledError:
+                    if outcome == "cancel":
+                        raise
+                    await asyncio.sleep(0.055)
+                    if outcome == "error":
+                        raise RuntimeError("late error")
+            return json.dumps({"summaries": [{"chunk_id": cid, "summary": "Late."}]}), "fixture"
+        finally:
+            settled.set()
+
+    async def inside_loop():
+        return dispatcher.rebuild_semantic_for_paths(ctx, [path])
+
+    monkeypatch.setattr(writer, "_call_profile_api", provider)
+    start = time.monotonic()
+    stats = (
+        asyncio.run(inside_loop())
+        if running_loop
+        else dispatcher.rebuild_semantic_for_paths(ctx, [path])
+    )
+    elapsed = time.monotonic() - start
+    assert settled.wait(1)
+    with closing(sqlite3.connect(ctx.sqlite_store.db_path)) as reader:
+        rows = reader.execute("SELECT count(*) FROM chunk_summaries").fetchone()[0]
+    assert rows == stats["summaries_committed"] == stats["semantic_indexed"] == 0, stats
+    assert len(calls) == stats["summary_work"]["generation_calls"] == 1
+    assert stats["summary_chunks_attempted"] == 1
+    assert stats["summary_missing_chunks"] == stats["summary_remaining_chunks"] == 1
+    assert not stats["summary_scope_drained"] and stats["semantic_blocked"] == 1
+    assert stats["summary_call_timed_out"] is (outcome != "replace")
+    assert elapsed < 0.18
+
+
+@pytest.mark.parametrize("mode", ["off", "enforce"])
+async def test_unset_file_timeout_still_revokes_generation(offline, monkeypatch, mode):
+    import asyncio
+
+    store, writer, args, _, calls = offline
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
+    monkeypatch.setattr(writer, "_repo_scope_call_timeout_seconds", lambda: 0.03)
+    settled = asyncio.Event()
+
+    async def resistant(*args, **kwargs):
+        calls.append("batch")
+        try:
+            await asyncio.sleep(2)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.02)
+            settled.set()
+            raise RuntimeError("late failure") from None
+
+    monkeypatch.setattr(writer, "_call_profile_api", resistant)
+    result = await writer.summarize_file_chunks(**args)
+    await asyncio.wait_for(settled.wait(), 1)
+    assert result.blocked_call_reason == "timeout"
+    assert result.work.generation_calls == len(calls) == 1
+    assert not result.summaries_committed and not store.get_chunk_summary("id-1")
