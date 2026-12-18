@@ -724,13 +724,19 @@ class RoleDecisionReranker(BaseReranker):
         self._gate = threading.Lock()
         self._closed = False
         self._attempts = 0
+        self._attempt_veto: str | None = None
         self.diagnostics = RerankDiagnostics(
             RerankOutcome.SKIPPED_POLICY, policy=ROLE_LAYOUT, attempted_count=0
         )
 
     def _begin_attempt(self) -> bool:
         # Never invoke caller code while holding the deadline fence.
-        if self._stop_reason():
+        # The callback can revoke any grant. Recheck the full cloud policy
+        # after it returns, separately from eligibility for local fallback.
+        self._attempt_veto = self._stop_reason()
+        if not self._attempt_veto and not settings.role_decisions_allowed(self.ranking.mode):
+            self._attempt_veto = "denied"
+        if self._attempt_veto:
             return False
         with self._gate:
             if self._closed or time.monotonic() >= self.ranking.deadline:
@@ -807,7 +813,8 @@ class RoleDecisionReranker(BaseReranker):
                 begin_attempt=self._begin_attempt,
             )
             if decision.reason != "ok":
-                return {}, decision.reason
+                # The policy maps a bare False from the hook to timeout.
+                return {}, self._attempt_veto or decision.reason
             if cfg.mode is settings.DecisionMode.ENFORCE:
                 if not decision.can_enforce or decision.threshold is None:
                     return {}, "uncalibrated"

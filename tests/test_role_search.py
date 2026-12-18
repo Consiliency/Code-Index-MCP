@@ -280,6 +280,74 @@ def test_denied_before_setup(search: Any, monkeypatch: pytest.MonkeyPatch, denia
         assert run_search(search).results == baseline
 
 
+@pytest.mark.parametrize("backend", ["sdk", "fixture"])
+@pytest.mark.parametrize("stop", ["profile", "opt_in", "egress", "learned", "provider", "cancel"])
+def test_revocation_at_attempt_admission(
+    search: Any, monkeypatch: pytest.MonkeyPatch, caplog: Any, backend: str, stop: str
+) -> None:
+    import baml_sdk
+    from mcp_server.config import settings
+    from mcp_server.indexing import decision_policy
+
+    monkeypatch.setenv("MCP_ROLE_DECISIONS", "shadow")
+    monkeypatch.setenv("TYPESAFE_API_KEY", "private-fixture-key")
+    ready = False
+    checks = 0
+    sends = []
+
+    async def construct(*args: Any, **kwargs: Any) -> object:
+        nonlocal ready
+        ready = True
+        return object()
+
+    async def send(*args: Any, **kwargs: Any) -> None:
+        sends.append(1)
+
+    if backend == "sdk":
+        search.dispatcher._role_fixture = None
+        monkeypatch.setattr(baml_sdk, "RoleDecisionClient", construct)
+        monkeypatch.setattr(baml_sdk, "DecideRoleFour", send)
+    else:
+        run = decision_policy._JevRequest._run
+
+        async def start(*args: Any, **kwargs: Any) -> Any:
+            nonlocal ready
+            ready = True
+            return await run(*args, **kwargs)
+
+        monkeypatch.setattr(decision_policy._JevRequest, "_run", start)
+
+    def check() -> bool:
+        nonlocal checks
+        if not ready:
+            return False
+        checks += 1
+        # The policy has checked once. Revoke in the adapter's final callback.
+        if checks == 2:
+            if stop == "opt_in":
+                monkeypatch.delenv("MCP_ALLOW_COMMERCIAL_EGRESS")
+            elif stop == "egress":
+                monkeypatch.setattr(settings, "commercial_egress_allowed", lambda: False)
+            elif stop == "learned":
+                monkeypatch.setattr(settings, "learned_models_allowed", lambda: False)
+            elif stop == "provider":
+                monkeypatch.setenv("MCP_ROLE_DECISION_PROVIDER", "unknown")
+            else:
+                monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "lexical_only")
+            return stop == "cancel"
+        return False
+
+    baseline = run_search(search, None, limit=4)
+    result = run_search(search, limit=4, request=RoleRequest(cancel_check=check))
+    assert checks >= 2
+    assert (len(sends), len(search.calls), result.rerank["attempted_count"]) == (0, 0, 0)
+    assert result.results == baseline.results and not result.rerank["reordered"]
+    assert result.rerank["error"] == ("cancelled" if stop == "cancel" else "denied")
+    assert result.rerank["provider"] is None
+    for private in ("private-fixture-key", QUERY, "lib.py", "relative_path"):
+        assert private not in caplog.text and private not in str(result.rerank)
+
+
 def test_initialized_local_only_fallback(search: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     from mcp_server.indexer.reranker import Result, TFIDFReranker
 
