@@ -390,6 +390,7 @@ class ChunkWriter:
     """
 
     finish_in_flight = False
+    finish_started_transaction = False
 
     def __init__(
         self,
@@ -1939,7 +1940,8 @@ class FileBatchSummarizer(ChunkWriter):
         def stopped() -> bool:
             # Soft prefill interrupts may finish the current send. A deadline
             # or lost generation always revokes the transaction.
-            if guard.stale() or (not self.finish_in_flight and _stop_requested(cancel_check)):
+            draining = self.finish_in_flight or (self.finish_started_transaction and bool(stored))
+            if guard.stale() or (not draining and _stop_requested(cancel_check)):
                 return True
             if expired():
                 raise TimeoutError

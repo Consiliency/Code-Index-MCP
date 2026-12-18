@@ -130,6 +130,9 @@ async def run_write_summaries_task(
             },
             write_fence=write_fence,
         )
+        # A task cancellation drains an atomic batch once its first row is
+        # stored. Deadlines and generation loss still force a rollback.
+        writer.finish_started_transaction = True
     except SafeTaskProtocolError:
         raise
     except Exception as exc:
