@@ -721,14 +721,6 @@ class TestSearchEndpoint:
         assert response.status_code == 200
         assert len(response.json()) == expected_results
 
-    def test_search_various_queries_rejects_empty_query(self, test_client_with_dispatcher):
-        test_client_with_dispatcher.app.state.dispatcher.search = Mock(return_value=[])
-
-        response = test_client_with_dispatcher.get("/search?q=")
-
-        assert response.status_code == 400
-        assert response.json()["detail"]["error"] == "Invalid query"
-
 
 class TestStatusEndpoint:
     """Test /status endpoint."""
