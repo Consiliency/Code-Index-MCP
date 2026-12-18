@@ -421,6 +421,46 @@ def test_revocation_at_attempt_admission(
         assert private not in caplog.text and private not in str(result.rerank)
 
 
+async def test_wire_revoke_egress_before_dispatch(
+    search: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import baml_sdk
+    from mcp_server.indexer.reranker import RoleDecisionReranker
+
+    monkeypatch.setenv("MCP_ROLE_DECISIONS", "shadow")
+    monkeypatch.setenv("TYPESAFE_API_KEY", "offline-only")
+    search.dispatcher._role_fixture = None
+    entered, release = threading.Event(), threading.Event()
+    begin = RoleDecisionReranker._begin_attempt
+    sends = []
+
+    def barrier(ranker: RoleDecisionReranker) -> bool:
+        entered.set()
+        assert release.wait(2)
+        return begin(ranker)
+
+    async def construct(*args: Any, **kwargs: Any) -> object:
+        return object()
+
+    async def send(*args: Any, **kwargs: Any) -> None:
+        sends.append(1)
+
+    monkeypatch.setattr(RoleDecisionReranker, "_begin_attempt", barrier)
+    monkeypatch.setattr(baml_sdk, "RoleDecisionClient", construct)
+    monkeypatch.setattr(baml_sdk, "DecideRoleFour", send)
+    baseline = await wire_search(limit=4)
+    task = asyncio.create_task(wire_search(role="tests", limit=4))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        monkeypatch.setenv("MCP_ALLOW_COMMERCIAL_EGRESS", "0")
+    finally:
+        release.set()
+    payload = await task
+    assert payload["results"] == baseline["results"]
+    assert not sends and payload["rerank"]["attempted_count"] == 0
+    assert payload["rerank"]["error"] == "denied"
+
+
 def test_initialized_local_only_fallback(search: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     from mcp_server.indexer.reranker import Result, TFIDFReranker
 
