@@ -11,6 +11,7 @@ import subprocess
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -50,7 +51,9 @@ from scripts.protocol_receipts import (
     load,
     projection_digest,
     publish,
-    verify_tools_injected_effect,
+    read_tools_injected_effect,
+    tools_case_projection,
+    verify_historical_tools_injected_effect,
     verify_tools_installed_summary_refusal,
     verify_tools_output_schema,
     verify_tools_readiness_witness,
@@ -2074,7 +2077,7 @@ async def test_sample_sanitizes_an_individual_failure_in_a_mixed_result(tmp_path
     [
         ("summarize_sample", False, False, False),
         ("summarize_sample", True, False, True),
-        ("summarize_sample", False, True, True),
+        ("summarize_sample", False, True, False),
         ("write_summaries", True, False, True),
         ("search_code", False, False, False),
     ],
@@ -2089,6 +2092,7 @@ async def test_injected_summary_overwrite_witness(
 ):
     """Exercise real fallback and persistence with deterministic provider responses."""
     secret = "fixture-writer-secret"
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
     monkeypatch.setenv("MCP_CLIENT_SECRET", secret)
     monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "standalone_local")
     monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(tmp_path))
@@ -2161,16 +2165,26 @@ async def test_injected_summary_overwrite_witness(
 
         def snapshot():
             with closing(sqlite3.connect(Path(store.db_path).as_uri() + "?mode=ro", uri=True)) as reader:
-                row = reader.execute(
+                [row] = reader.execute(
                     "SELECT summary_text, prompt_fingerprint FROM chunk_summaries WHERE chunk_hash = ?",
                     (chunk_id,),
-                ).fetchone()
-                mapping = reader.execute(
+                ).fetchall()
+                mappings = reader.execute(
                     "SELECT point_id FROM semantic_points WHERE chunk_id = ?", (chunk_id,),
-                ).fetchone()
-                return row, mapping
+                ).fetchall()
+                assert len(mappings) <= 1
+                return row, mappings[0] if mappings else None
 
         before, mapping_before = snapshot()
+        assert before == ("Synthetic obsolete summary.", "old-fingerprint")
+        writes = []
+        store_summary = SQLiteStore.store_chunk_summary
+
+        def record_write(self: SQLiteStore, chunk_hash: str, *args: Any, **kwargs: Any) -> bool:
+            writes.append(chunk_hash)
+            return store_summary(self, chunk_hash, *args, **kwargs)
+
+        monkeypatch.setattr(SQLiteStore, "store_chunk_summary", record_write)
         arguments = {
             "summarize_sample": {"paths": [str(source)], "persist": persist},
             "write_summaries": {"repository": str(repo), "limit": 1},
@@ -2178,6 +2192,8 @@ async def test_injected_summary_overwrite_witness(
         }[name]
         expected_calls = ["batch", "per_chunk"] if batch_fails else ["batch"]
         writer = None
+        enqueued = []
+        settled = []
         if name == "search_code":
             expected_calls = []
             assert store.find_chunk_at_line(str(source), 1)["chunk_hash"] == chunk_id
@@ -2191,15 +2207,25 @@ async def test_injected_summary_overwrite_witness(
             )
             monkeypatch.setattr(stdio_runner, "sqlite_store", store)
             monkeypatch.setattr(stdio_runner, "_lazy_summarizer", writer)
-            enqueued = []
             enqueue = writer.enqueue
+            summarize_queued = writer._summarize_queued
 
             def record_enqueue(chunk, *, write_fence=None):
                 assert "metadata" in chunk
                 enqueued.append(chunk["chunk_hash"])
                 enqueue(chunk, write_fence=write_fence)
 
+            async def record_settlement(item: Any) -> str | None:
+                result = await summarize_queued(item)
+                settled.append({
+                    "chunk_id": item.chunk["chunk_hash"],
+                    "metadata_present": "metadata" in item.chunk,
+                    "returned_summary": result is not None,
+                })
+                return result
+
             monkeypatch.setattr(writer, "enqueue", record_enqueue)
+            monkeypatch.setattr(writer, "_summarize_queued", record_settlement)
             writer.start()
         zero_work_cases = {}
         try:
@@ -2235,7 +2261,11 @@ async def test_injected_summary_overwrite_witness(
                 if writer is not None:
                     assert enqueued == [chunk_id]
                     await asyncio.wait_for(writer.queue.join(), 5)
-                    assert "Error summarizing chunk (TypeError)" in caplog.messages
+                    assert settled == [{
+                        "chunk_id": chunk_id, "metadata_present": True, "returned_summary": False,
+                    }]
+                    assert writer.work.fallback_reasons == {"search_warmup_disabled": 1}
+                    assert not any("Error summarizing chunk" in message for message in caplog.messages)
         finally:
             if writer is not None:
                 await writer.stop()
@@ -2280,9 +2310,10 @@ async def test_injected_summary_overwrite_witness(
             with pytest.raises(ReceiptError, match="^tools_blanket_schema$"):
                 verify_tools_output_schema(modified["outputSchema"], body, malformed=malformed)
         after, mapping_after = snapshot()
+        assert writes == ([chunk_id] if overwrites else [])
         assert mapping_before == (42,)
         if overwrites:
-            assert before != after and after[0] == summary and after[1] != "old-fingerprint"
+            assert before != after and after[0] == summary and after[1] and after[1] != "old-fingerprint"
             assert mapping_after is None
         else:
             assert after == before and mapping_after == mapping_before
@@ -2295,15 +2326,18 @@ async def test_injected_summary_overwrite_witness(
         ("search_code", False, False): "queued_unchanged",
     }[(name, persist, batch_fails)]
     outcome = {
-        "schema": "mcp_protocol_tools_injected_effect.v1",
+        "schema": "mcp_protocol_tools_injected_effect.v2",
         "case_id": f"tools.{name}.sync.{variant}",
         "protocol": era,
         "fixture": "resolved_sqlite_writer",
         "evidence_kind": "injected_handler",
         "injections": ["provider", "runner_dependencies"],
         "provider_requests": dict(Counter(provider_calls)),
-        "enqueued": len(enqueued) if writer is not None else 0,
+        "enqueued": len(enqueued),
         "queue_drained": writer is not None and writer.queue.empty(),
+        "queue_settlements": settled,
+        "queue_work": writer.work.to_dict() if writer is not None else None,
+        "summary_write_attempts": len(writes),
         "summary_overwritten": before != after,
         "semantic_mapping_removed": mapping_before is not None and mapping_after is None,
         "persist_argument": persist,
@@ -2317,40 +2351,156 @@ async def test_injected_summary_overwrite_witness(
             "updated_summary": before[0] == summary,
             "old_fingerprint": before[1] == "old-fingerprint",
             "mapping_present": mapping_before is not None,
+            "point_id": mapping_before[0],
         },
         "storage_after": {
             "obsolete_summary": after[0] == "Synthetic obsolete summary.",
             "updated_summary": after[0] == summary,
             "old_fingerprint": after[1] == "old-fingerprint",
             "mapping_present": mapping_after is not None,
+            "point_id": mapping_after[0] if mapping_after is not None else None,
         },
     }
     if name == "write_summaries":
         outcome["zero_work_cases"] = zero_work_cases
     outcome["projection_sha256"] = projection_digest(outcome)
-    schema = tool["outputSchema"]
-    verify_tools_injected_effect(outcome, name, variant, era, schema)
-    wrong_branch = {
-        **outcome,
-        "payload": project_payload(schema, denial["structuredContent"]),
-    }
-    del wrong_branch["projection_sha256"]
-    wrong_branch["projection_sha256"] = projection_digest(wrong_branch)
-    with pytest.raises(ReceiptError, match="^tools_injected_success$"):
-        verify_tools_injected_effect(wrong_branch, name, variant, era, schema)
-    if name == "summarize_sample":
-        wrong_persist = {**outcome, "payload": {**outcome["payload"], "persisted": not persist}}
-        del wrong_persist["projection_sha256"]
-        wrong_persist["projection_sha256"] = projection_digest(wrong_persist)
-        with pytest.raises(ReceiptError, match="^tools_injected_success$"):
-            verify_tools_injected_effect(wrong_persist, name, variant, era, schema)
-    wrong_schema = {**outcome, "output_schema": {"oneOf": [{"type": "object"}]}}
-    del wrong_schema["projection_sha256"]
-    wrong_schema["projection_sha256"] = projection_digest(wrong_schema)
-    with pytest.raises(ReceiptError, match="^tools_listed_schema_identity$"):
-        verify_tools_injected_effect(wrong_schema, name, variant, era, schema)
+    _check_injected_effect_controls(
+        tmp_path, outcome, name, variant, era, tool["outputSchema"], denial["structuredContent"],
+    )
     if tools_matrix_invocation():
         publish(
             Path(os.environ["MCP_PROTOCOL_EVIDENCE_ROOT"]) / f"tools-injected-{era}-{name}-{variant}.json",
             outcome,
         )
+
+
+def _check_injected_effect_controls(
+    tmp_path: Path, outcome: dict, name: str, variant: str, era: str, schema: dict, denial: dict,
+) -> None:
+    """Challenge the matrix reader with independently resealed private copies."""
+    filename = f"tools-injected-{era}-{name}-{variant}.json"
+    frame_fields = (
+        "session", "request_id", "response_id", "result_present", "rpc_error_code",
+        "structured_present", "is_error", "payload", "code", "text_matches",
+    )
+
+    def write_copy(label: str, observation: dict) -> Path:
+        root = tmp_path.resolve() / label
+        root.mkdir(mode=0o700)
+        copy = {key: value for key, value in observation.items() if key != "projection_sha256"}
+        copy["frame_sha256"] = projection_digest({key: copy[key] for key in frame_fields})
+        copy["projection_sha256"] = projection_digest(copy)
+        publish(root / filename, copy)
+        return root
+
+    def read_current(root: Path) -> dict:
+        return read_tools_injected_effect(root, name, variant, era, schema)
+
+    def reject(label: str, reason: str, **changes: object) -> None:
+        root = write_copy(label, {**outcome, **changes})
+        with pytest.raises(ReceiptError, match=f"^{reason}$"):
+            read_current(root)
+
+    original = write_copy("positive", outcome)
+    checked = read_current(original)
+    assert checked == outcome
+    row = tools_case_projection(
+        f"tools.{name}.sync.{variant}", checked, checked, schema, omit_legacy_injected_rpc=True,
+    )
+    assert row["schema_branch"] == {"summarize_sample": 9, "write_summaries": 8, "search_code": 6}[name]
+    reject("denial", "tools_injected_success", payload=project_payload(schema, denial))
+    reject("schema", "tools_listed_schema_identity", output_schema={"oneOf": [{"type": "object"}]})
+    reject("downgrade", "tools_injected_identity", schema="mcp_protocol_tools_injected_effect.v1")
+    reject("wrong-case", "tools_injected_identity", case_id="tools.search_code.sync.other")
+    reject("persist-argument", "tools_injected_storage", persist_argument=not outcome["persist_argument"])
+    reject("writes", "tools_injected_writes", summary_write_attempts=1 - outcome["summary_write_attempts"])
+    reject("provider", "tools_injected_storage", provider_requests={"batch": 2})
+    reject("overwrite", "tools_injected_storage", summary_overwritten=not outcome["summary_overwritten"])
+    reject("mapping", "tools_injected_storage", semantic_mapping_removed=not outcome["semantic_mapping_removed"])
+    after = outcome["storage_after"]
+    for key in ("obsolete_summary", "updated_summary", "old_fingerprint", "mapping_present"):
+        reject(key, "tools_injected_storage", storage_after={**after, key: not after[key]})
+    reject("point", "tools_injected_storage", storage_after={**after, "point_id": 43})
+
+    payload = outcome["payload"]
+    if name == "search_code":
+        reject("no-enqueue", "tools_injected_storage", enqueued=0)
+        reject("no-drain", "tools_injected_storage", queue_drained=False)
+        reject("provider-once", "tools_injected_storage", provider_requests={"per_chunk": 1})
+        reject("no-settlement", "tools_injected_queue", queue_settlements=[])
+        entry = outcome["queue_settlements"][0]
+        for key, value in (("chunk_id", "other"), ("metadata_present", False), ("returned_summary", True)):
+            reject(key, "tools_injected_queue", queue_settlements=[{**entry, key: value}])
+        reject("no-warmup", "tools_injected_queue", queue_work={**outcome["queue_work"], "fallback_reasons": {}})
+    else:
+        reject("persisted", "tools_injected_success", payload={**payload, "persisted": not payload["persisted"]})
+    if name == "write_summaries":
+        cases = outcome["zero_work_cases"]
+        for case_id, case in cases.items():
+            zero = case["payload"]
+            reject(case_id, "tools_injected_zero_work", zero_work_cases={
+                **cases, case_id: {**case, "payload": {**zero, "persisted": not zero["persisted"]}},
+            })
+    if name == "summarize_sample":
+        file = payload["files"][0]
+
+        def reject_file(label: str, reason: str, **changes: object) -> None:
+            reject(label, reason, payload={**payload, "files": [{**file, **changes}]})
+
+        reject("total", "tools_injected_success", payload={**payload, "total_chunks": 0})
+        reject_file("chunk-count", "tools_injected_targets", chunk_count=0)
+        reject_file("authority", "tools_injected_targets", authoritative_chunks=2)
+        reject_file("written", "tools_injected_success", summaries_written=0)
+        reject_file("returned", "tools_injected_success", summaries=[])
+        work = file["summary_work"]
+        for key in ("generation_calls", "generation_targets", "generated_targets", "summaries_committed"):
+            reject_file(key, "tools_injected_work", summary_work={**work, key: work[key] + 1})
+        reject_file("local", "tools_injected_targets", local_descriptions=[{
+            "chunk_id": "fixture", "description": "fixture", "origin": "local_syntax",
+            "template_revision": "fixture",
+        }])
+    if variant == "fallback_overwrite":
+        reject("no-recovery", "tools_injected_storage", provider_requests={"batch": 1})
+        overwritten = {
+            "summary_overwritten": True, "semantic_mapping_removed": True,
+            "storage_after": {
+                "obsolete_summary": False, "updated_summary": True, "old_fingerprint": False,
+                "mapping_present": False, "point_id": None,
+            },
+        }
+        reject("old-effect", "tools_injected_storage", **overwritten)
+        reject("old-write", "tools_injected_writes", **overwritten, summary_write_attempts=1)
+        # Synthetic v1 control only. Keep the old wire shape and effect together.
+        legacy = deepcopy({**outcome, **overwritten, "schema": "mcp_protocol_tools_injected_effect.v1"})
+        for key in ("queue_work", "queue_settlements", "summary_write_attempts"):
+            del legacy[key]
+        for key in ("storage_before", "storage_after"):
+            del legacy[key]["point_id"]
+        for key in ("local_descriptions", "summary_work"):
+            del legacy["payload"]["files"][0][key]
+
+        def read_historical(root: Path) -> dict:
+            witness = load(root / filename)
+            verify_historical_tools_injected_effect(witness, name, variant, era, schema)
+            return witness
+
+        old = write_copy("historical", legacy)
+        historical = read_historical(old)
+        assert tools_case_projection(
+            row["case_id"], historical, historical, schema, omit_legacy_injected_rpc=True,
+        ) == row
+        with pytest.raises(ReceiptError, match="^tools_injected_identity$"):
+            read_current(old)
+        substituted = write_copy("historical-unchanged", {
+            **legacy, "summary_overwritten": False, "semantic_mapping_removed": False,
+            "storage_after": legacy["storage_before"],
+        })
+        with pytest.raises(ReceiptError, match="^tools_injected_storage$"):
+            read_historical(substituted)
+        restored = write_copy("historical-restored", historical)
+        assert (old / filename).read_bytes() == (restored / filename).read_bytes()
+        assert read_historical(restored) == historical
+
+    restored = write_copy("restored", checked)
+    assert (original / filename).read_bytes() == (restored / filename).read_bytes()
+    assert read_current(restored) == checked
