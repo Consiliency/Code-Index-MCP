@@ -1587,3 +1587,239 @@ async def test_expiry_during_transaction_rolls_back_all_rows(offline, monkeypatc
     assert result.summaries_committed == result.summaries_written == 0
     assert result.work.generated_targets == result.remaining_chunks == 4
     assert all(store.get_chunk_summary(c["chunk_id"]) is None for c in args["chunks"])
+
+
+@pytest.mark.parametrize("running_loop", [False, True])
+def test_closeout_drains_stopped_decision(
+    update, offline, monkeypatch, running_loop, caplog, record_property
+):
+    import asyncio
+    import threading
+    import time
+    from dataclasses import replace
+
+    from mcp_server.dispatcher import dispatcher_enhanced
+    from mcp_server.indexing import decision_policy
+
+    ctx, dispatcher, requests, generations = update
+    _, writer, *_ = offline
+    path = ctx.workspace_root / "price.py"
+    path.write_text("def price(x):\n    return x+1\n")
+    assert not dispatcher.index_file(ctx, path).error
+    generations.clear()
+    release, drained = threading.Event(), threading.Event()
+    loops, durations = [], []
+    run = dispatcher_enhanced._run_coro_blocking
+    summarize = FileBatchSummarizer.summarize_file_chunks
+
+    async def timed(self, **kwargs):
+        return await summarize(self, **{**kwargs, "call_timeout_seconds": 0.03})
+
+    def measured(coro):
+        start = time.monotonic()
+        result = run(coro)
+        durations.append(time.monotonic() - start)
+        return result
+
+    async def resistant(state):
+        requests.append(state)
+        loops.append(asyncio.get_running_loop())
+        end = time.monotonic() + 0.2
+        try:
+            while not release.is_set() and time.monotonic() < end:
+                try:
+                    await asyncio.sleep(0.002)
+                except asyncio.CancelledError:
+                    pass
+            raise RuntimeError("late failure")
+        finally:
+            drained.set()
+
+    async def index_inside_loop():
+        return dispatcher.index_file(ctx, path)
+
+    monkeypatch.setattr(FileBatchSummarizer, "summarize_file_chunks", timed)
+    monkeypatch.setattr(dispatcher_enhanced, "_run_coro_blocking", measured)
+    writer.decision_fixture = replace(writer.decision_fixture, predict=resistant)
+    path.write_text("def price(x):\n    return x + 1\n")
+    try:
+        result = (
+            asyncio.run(index_inside_loop()) if running_loop else dispatcher.index_file(ctx, path)
+        )
+        stats = result.semantic
+        assert stats["semantic_stage"] == "blocked_summary_call_timeout", stats
+        assert stats["summaries_committed"] == 0 and not stats["summary_scope_drained"]
+        assert stats["summary_work"]["decision_attempts"] == len(requests) == 1
+        assert stats["summary_work"]["generation_calls"] == len(generations) == 0
+        assert len(durations) == 1
+        record_property("elapsed_ms", round(durations[0] * 1000, 2))
+        assert durations[0] < 0.14, durations
+        assert not drained.is_set() and not loops[0].is_closed()
+    finally:
+        release.set()
+    assert drained.wait(1)
+    until = time.monotonic() + 1
+    while not loops[0].is_closed() and time.monotonic() < until:
+        time.sleep(0.002)
+    assert loops[0].is_closed()
+    assert not any(task.get_loop() is loops[0] for task in decision_policy._pending)
+    assert "Task was destroyed" not in caplog.text and "never retrieved" not in caplog.text
+    assert dispatcher._count_missing_summaries_for_paths(ctx, [path]) == 1
+    assert not generations
+    retry = dispatcher.rebuild_semantic_for_paths(ctx, [path])
+    assert retry["summaries_committed"] == retry["semantic_indexed"] == len(generations) == 1
+
+
+def test_closeout_capacity_and_late_generation(update, offline, monkeypatch, caplog):
+    import asyncio
+    import threading
+    import time
+
+    from mcp_server.dispatcher.dispatcher_enhanced import _run_coro_blocking
+    from mcp_server.indexing import summarization
+
+    ctx, dispatcher, _, _ = update
+    store, writer, args, _, calls = offline
+    path = ctx.workspace_root / "capacity.py"
+    path.write_text("def capacity(x): return x + 2\n")
+    assert not dispatcher.index_file(ctx, path, do_semantic=False).error
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
+    release = threading.Event()
+    loops, cancelled, completed = [], [], []
+    generate = writer._call_profile_api
+
+    async def resistant(*pos, **kwargs):
+        calls.append("batch")
+        loops.append(asyncio.get_running_loop())
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            async with asyncio.timeout(2):
+                while not release.is_set():
+                    await asyncio.sleep(0.002)
+        completed.append(True)
+        raise RuntimeError("late failure must not trigger recovery")
+
+    monkeypatch.setattr(writer, "_call_profile_api", resistant)
+    try:
+        for _ in range(2):
+            outcome = _run_coro_blocking(
+                writer.summarize_file_chunks(**args, max_chunks=1, call_timeout_seconds=0.03)
+            )
+            assert outcome.blocked_call_reason == "timeout" and not outcome.summaries_committed
+            assert outcome.work.generation_calls == 1
+        for _ in range(3):
+            blocked = dispatcher.rebuild_semantic_for_paths(ctx, [path])
+            assert blocked["semantic_stage"] == "blocked_summary_generation"
+            assert "busy" in blocked["semantic_error"]
+            assert blocked["summary_missing_chunks"] == 1 and not blocked["summary_scope_drained"]
+            assert (
+                blocked["summary_work"]["generation_calls"] == blocked["summaries_committed"] == 0
+            )
+        assert len(loops) == 2 and all(not loop.is_closed() for loop in loops)
+        assert not completed and len(cancelled) == 2
+    finally:
+        release.set()
+    until = time.monotonic() + 1
+    while not all(loop.is_closed() for loop in loops) and time.monotonic() < until:
+        time.sleep(0.002)
+    assert all(loop.is_closed() for loop in loops)
+    assert len(completed) == 2 and calls == ["batch", "batch"]
+    assert not summarization._STOPPED_GENERATIONS
+    assert "Task was destroyed" not in caplog.text and "never retrieved" not in caplog.text
+    assert store.get_chunk_summary("id-1") is None
+    monkeypatch.setattr(writer, "_call_profile_api", generate)
+    retry = dispatcher.rebuild_semantic_for_paths(ctx, [path])
+    assert retry["summaries_committed"] == retry["semantic_indexed"] == 1
+
+
+def test_blocking_wait_keeps_writer_until_rollback(offline, monkeypatch):
+    import threading
+    from contextlib import contextmanager
+
+    from mcp_server.dispatcher.dispatcher_enhanced import _run_coro_blocking
+
+    store, writer, args, _, _ = offline
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
+    persist = writer._persist_summary
+    inside, release, returned = threading.Event(), threading.Event(), threading.Event()
+    fenced = threading.Event()
+    results = []
+
+    @contextmanager
+    def fence():
+        fenced.set()
+        try:
+            yield True
+        finally:
+            fenced.clear()
+
+    def paused(**fields):
+        stored = persist(**fields)
+        inside.set()
+        assert release.wait(2)
+        return stored
+
+    def owner():
+        results.append(
+            _run_coro_blocking(
+                writer.summarize_file_chunks(**args, max_chunks=1, call_timeout_seconds=0.05)
+            )
+        )
+        returned.set()
+
+    monkeypatch.setattr(writer, "_persist_summary", paused)
+    writer.write_fence = fence
+    thread = threading.Thread(target=owner)
+    thread.start()
+    try:
+        assert inside.wait(1)
+        assert not returned.wait(0.08)
+        assert fenced.is_set() and thread.is_alive()
+    finally:
+        release.set()
+        thread.join(2)
+    assert returned.is_set() and not fenced.is_set()
+    assert results[0].blocked_call_reason == "timeout" and not results[0].summaries_committed
+    assert store.get_chunk_summary("id-1") is None
+
+
+async def test_cancelled_generation_never_resumes_recovery(offline, monkeypatch):
+    import asyncio
+
+    from mcp_server.indexing import summarization
+
+    store, writer, args, _, calls = offline
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
+    entered, release, done = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    monkeypatch.setattr(summarization, "_PROFILE_BATCH_CHUNK_COUNT", 1)
+
+    async def resistant(*pos, **kwargs):
+        calls.append("batch")
+        if len(calls) == 1:
+            return json.dumps({"summaries": [{"chunk_id": "id-1", "summary": "OK."}]}), "fixture"
+        entered.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            await release.wait()
+        finally:
+            done.set()
+        raise RuntimeError("late error")
+
+    monkeypatch.setattr(writer, "_call_profile_api", resistant)
+    owner = asyncio.create_task(writer.summarize_file_chunks(**args, call_timeout_seconds=1))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        owner.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await owner
+        assert not done.is_set()
+    finally:
+        release.set()
+    await asyncio.wait_for(done.wait(), 1)
+    await asyncio.sleep(0)
+    assert calls == ["batch", "batch"]
+    assert all(store.get_chunk_summary(c["chunk_id"]) is None for c in args["chunks"])
+    assert not summarization._STOPPED_GENERATIONS

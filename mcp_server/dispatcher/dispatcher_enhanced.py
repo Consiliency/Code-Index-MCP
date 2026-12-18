@@ -333,28 +333,82 @@ def _filename_token_boost(query: str, file_path: str) -> float:
     return -min(overlap, 3) * 0.6
 
 
+# Reserve before starting the writer. A stopped provider may still need its
+# private loop indefinitely, so neither requests nor cleanup can queue workers.
+_SUMMARY_LOOP_SLOTS = threading.BoundedSemaphore(2)
+
+
+class _SummaryLoopBusy(RuntimeError):
+    """Every isolated summary loop is running or draining."""
+
+
 def _run_coro_blocking(coro: Any) -> Any:
-    """Run an async coroutine from sync code, even when an event loop is active."""
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coro)
+    """Keep ownership through writer completion, then drain stopped providers.
 
-    result: dict[str, Any] = {}
-    error: dict[str, BaseException] = {}
+    The caller holds the writer fence. Only the outer coroutine owns persistence.
+    It must finish (including rollback) before returning control to the caller.
+    Runner shutdown, on the other hand, may wait for a cancelled predictor.
+    """
+    from contextvars import copy_context
 
-    def _runner() -> None:
+    if not _SUMMARY_LOOP_SLOTS.acquire(blocking=False):
+        coro.close()
+        raise _SummaryLoopBusy
+
+    finished = threading.Event()
+    value: Any = None
+    error: BaseException | None = None
+
+    def run_writer() -> None:
+        nonlocal value, error
         try:
-            result["value"] = asyncio.run(coro)
-        except BaseException as exc:  # pragma: no cover - propagated to caller
-            error["value"] = exc
+            with asyncio.Runner() as runner:
+                try:
+                    value = runner.run(coro)
+                except BaseException as exc:
+                    error = exc
+                # Even with no live tasks, Runner.close() may still have to
+                # join the default executor used by a cancelled provider.
+                finished.set()
+                pending = asyncio.all_tasks(runner.get_loop())
+                if pending:
+                    # Do not interrupt a provider's cancellation handler with
+                    # a second cancel from Runner.close(). Keep its loop alive.
+                    for task in pending:
+                        if not task.cancelling():
+                            task.cancel()
+                    runner.run(asyncio.wait(pending))
+        except BaseException as exc:
+            if finished.is_set():
+                logger.warning("Summary loop cleanup failed (%s)", type(exc).__name__)
+            else:
+                error = exc
+        finally:
+            _SUMMARY_LOOP_SLOTS.release()
+            finished.set()
 
-    thread = threading.Thread(target=_runner, daemon=True)
-    thread.start()
-    thread.join()
-    if "value" in error:
-        raise error["value"]
-    return result.get("value")
+    try:
+        thread = threading.Thread(
+            target=copy_context().run, args=(run_writer,), name="summary-closeout", daemon=True
+        )
+        thread.start()
+    except BaseException:
+        _SUMMARY_LOOP_SLOTS.release()
+        coro.close()
+        raise
+
+    # A signal during the wait must not let the caller drop the writer fence.
+    interrupted: BaseException | None = None
+    while not finished.is_set():
+        try:
+            finished.wait()
+        except BaseException as exc:
+            interrupted = exc
+    if interrupted is not None:
+        raise interrupted
+    if error is not None:
+        raise error
+    return value
 
 
 def _run_blocking_with_timeout(func: Any, *, timeout_seconds: float) -> Any:
@@ -3366,23 +3420,38 @@ class EnhancedDispatcher:
                 "summary_call_shutdown",
             )
 
+        async def summary_pass() -> Any:
+            # Construct the nested coroutine only after the loop is admitted.
+            async with asyncio.timeout(semantic_stage_timeout_seconds):
+                return await writer.process_scope(
+                    limit=summary_limit,
+                    target_paths=normalized_paths,
+                    max_batches=1,
+                    cancel_check=cancel_check,
+                )
+
         while remaining_missing > 0:
             if cancel_check is not None and cancel_check():
                 return cancelled()
             if not generation_current():
                 return fenced()
             try:
-                summary_result = _run_coro_blocking(
-                    asyncio.wait_for(
-                        writer.process_scope(
-                            limit=summary_limit,
-                            target_paths=normalized_paths,
-                            max_batches=1,
-                            cancel_check=cancel_check,
-                        ),
-                        timeout=semantic_stage_timeout_seconds,
-                    )
+                summary_result = _run_coro_blocking(summary_pass())
+            except _SummaryLoopBusy:
+                if not generation_current():
+                    return fenced()
+                stats.update(
+                    summary_scope_drained=False,
+                    summary_missing_chunks=remaining_missing,
+                    summary_remaining_chunks=remaining_missing,
+                    semantic_stage="blocked_summary_generation",
+                    semantic_blocked=len(normalized_paths),
+                    semantic_error="Summary workers are busy. Retry after active calls drain.",
                 )
+                emit_progress(
+                    "blocked_summary_generation", "semantic_closeout", "summary_call_shutdown"
+                )
+                return stats
             except TimeoutError:
                 if not generation_current():
                     return fenced()

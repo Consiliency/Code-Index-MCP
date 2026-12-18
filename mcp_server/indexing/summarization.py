@@ -75,7 +75,8 @@ _REPO_SCOPE_DOC_PROCESS_SCOPE_CHUNK_LIMIT = 4
 _REPO_SCOPE_DOC_FILE_CHUNK_WINDOW = 1
 _REPO_SCOPE_FILE_LIMIT = 1
 _DOC_TOPOLOGICAL_RECOVERY_CHUNK_LIMIT = 4
-_SUMMARY_CALL_CANCEL_SETTLE_SECONDS = 1.0
+# Keep stopped, provider-only children alive until their cancellation handlers finish.
+_STOPPED_GENERATIONS: set[asyncio.Task] = set()
 
 # Files larger than this (in characters) skip the single-batch API call and fall back
 # to the topological per-chunk path.
@@ -267,6 +268,7 @@ class _WriteTally:
     work: SummaryWork = field(default_factory=SummaryWork)
     concurrent: set[str] = field(default_factory=set)
     deadline: float | None = None
+    revoked: bool = False
     pending: GeneratedSummary | None = None
     decision_done: bool = False
     batch_send_check: Callable[[], bool] | None = None
@@ -1204,24 +1206,24 @@ class FileBatchSummarizer(ChunkWriter):
         task = asyncio.create_task(summary_call)
 
         def consume_late_result(finished: asyncio.Task) -> None:
+            _STOPPED_GENERATIONS.discard(finished)
             if not finished.cancelled():
                 finished.exception()
 
         try:
-            done, _pending = await asyncio.wait({task}, timeout=timeout_seconds)
-        except asyncio.CancelledError:
-            task.cancel()
-            task.add_done_callback(consume_late_result)
-            raise
-        if done:
-            return cast(Sequence[Any], await task)
-
-        task.cancel()
-        task.add_done_callback(consume_late_result)
-        # wait_for(gather(...)) can itself wait forever if a provider ignores
-        # cancellation. This task never owns persistence.
-        await asyncio.wait({task}, timeout=_SUMMARY_CALL_CANCEL_SETTLE_SECONDS)
-        raise TimeoutError
+            done, _ = await asyncio.wait({task}, timeout=timeout_seconds)
+            if not done:
+                raise TimeoutError
+            return cast(Sequence[Any], task.result())
+        finally:
+            if not task.done():
+                # No generation child owns persistence. Revoke follow-up sends
+                # before cancellation, even on external cancellation before expiry.
+                if tally := _CALL_TALLY.get():
+                    tally.revoked = True
+                _STOPPED_GENERATIONS.add(task)
+                task.add_done_callback(consume_late_result)
+                task.cancel()
 
     async def _recover_with_profile_or_topological(
         self,
@@ -1381,10 +1383,14 @@ class FileBatchSummarizer(ChunkWriter):
                 response_text, _model_name = await self._call_profile_api(
                     system, prompt, max_tokens=min(8000, max(600, len(batch) * 80))
                 )
+                if (tally := _CALL_TALLY.get()) and tally.revoked:
+                    return []
                 parsed = self._parse_profile_batch_response(response_text)
             except TimeoutError:
                 raise
             except Exception:
+                if (tally := _CALL_TALLY.get()) and tally.revoked:
+                    return []
                 if not offset:
                     raise
                 if tally := _CALL_TALLY.get():
@@ -1684,12 +1690,13 @@ class FileBatchSummarizer(ChunkWriter):
         def expired() -> bool:
             return call_timeout_seconds is not None and time.monotonic() >= deadline
 
-        def stop_generation() -> bool:
-            return expired() or _stop_requested(send_check)
-
         tally = _CALL_TALLY.get()
         assert tally is not None
         tally.deadline = deadline
+
+        def stop_generation() -> bool:
+            return tally.revoked or expired() or _stop_requested(send_check)
+
         if guard or call_timeout_seconds is not None:
             tally.batch_send_check = stop_generation
         local: tuple[LocalDescription, ...] = ()
