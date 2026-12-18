@@ -1158,6 +1158,35 @@ def learned_models_allowed(env: Optional[Mapping[str, str]] = None) -> bool:
     return profile is not DeploymentProfile.LEXICAL_ONLY
 
 
+class DecisionMode(str, Enum):
+    """Requested behavior, independent of permission and calibration."""
+
+    OFF = "off"
+    SHADOW = "shadow"
+    ENFORCE = "enforce"
+
+
+def summary_decision_mode() -> DecisionMode:
+    """Read the opt-in on each use so a running worker observes revocation."""
+    try:
+        return DecisionMode(os.environ.get("MCP_SUMMARY_DECISIONS", "off"))
+    except ValueError:
+        return DecisionMode.OFF
+
+
+def summary_decisions_allowed(mode: DecisionMode) -> bool:
+    """Require unchanged mode and explicit permission even for shadow traffic."""
+    return (
+        mode is not DecisionMode.OFF
+        and summary_decision_mode() is mode
+        and os.environ.get("MCP_SUMMARY_DECISION_PROVIDER", "typesafeai") == "typesafeai"
+        and os.environ.get(ACTIVE_PROFILE_ENV) == DeploymentProfile.COMMERCIAL.value
+        and os.environ.get(ALLOW_COMMERCIAL_EGRESS_ENV) == "1"
+        and commercial_egress_allowed()
+        and learned_models_allowed()
+    )
+
+
 @dataclass(frozen=True)
 class DegradationDiagnostic:
     """Structured diagnostic describing the ACTUAL path a resolution took.

@@ -473,3 +473,83 @@ def test_enforcement_explicit_fleet_local_allows_local_forbids_commercial(monkey
     ix._enforce_commercial_egress_policy("openai_compatible")  # local learned: allowed
     with pytest.raises(RuntimeError, match="egress"):
         ix._enforce_commercial_egress_policy("voyage")  # commercial egress refused
+
+
+@pytest.fixture
+def summary_opt_in(monkeypatch):
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "shadow")
+    monkeypatch.setenv("MCP_SUMMARY_DECISION_PROVIDER", "typesafeai")
+    monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "commercial")
+    monkeypatch.setenv("MCP_ALLOW_COMMERCIAL_EGRESS", "1")
+    monkeypatch.setenv("TYPESAFE_API_KEY", "offline-only")
+
+
+@pytest.mark.parametrize("mode", ["shadow", "enforce"])
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("MCP_SUMMARY_DECISIONS", None),
+        ("MCP_SUMMARY_DECISIONS", "off"),
+        ("MCP_SUMMARY_DECISIONS", "unknown"),
+        ("MCP_SUMMARY_DECISION_PROVIDER", "openai"),
+        ("MCP_DEPLOYMENT_PROFILE", None),
+        ("MCP_DEPLOYMENT_PROFILE", "unknown"),
+        ("MCP_DEPLOYMENT_PROFILE", "lexical_only"),
+        ("MCP_DEPLOYMENT_PROFILE", "standalone_local"),
+        ("MCP_DEPLOYMENT_PROFILE", "fleet_local"),
+        ("MCP_ALLOW_COMMERCIAL_EGRESS", None),
+        ("MCP_ALLOW_COMMERCIAL_EGRESS", "0"),
+        ("MCP_ALLOW_COMMERCIAL_EGRESS", "true"),
+        ("commercial_egress_allowed", False),
+        ("learned_models_allowed", False),
+    ],
+)
+async def test_denied_summary_never_accesses_provider(
+    summary_opt_in, monkeypatch, key, value, mode
+):
+    import builtins
+    import os
+    import time
+
+    from mcp_server.config import settings
+    from mcp_server.indexing import decision_policy as policy
+
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
+    if value is None:
+        monkeypatch.delenv(key)
+    elif value is False:
+        monkeypatch.setattr(settings, key, lambda: False)
+    else:
+        monkeypatch.setenv(key, value)
+
+    original_import = builtins.__import__
+    original_get = os.environ.get
+
+    def guard_import(name, *args, **kwargs):
+        if name in ("baml_sdk", "baml_bridge"):
+            pytest.fail("SDK accessed while denied")
+        return original_import(name, *args, **kwargs)
+
+    def guard_get(name, *args, **kwargs):
+        if name == "TYPESAFE_API_KEY":
+            pytest.fail("credential accessed while denied")
+        return original_get(name, *args, **kwargs)
+
+    async def predict(state):
+        pytest.fail("fixture invoked while denied")
+
+    monkeypatch.setattr(builtins, "__import__", guard_import)
+    monkeypatch.setattr(os.environ, "get", guard_get)
+    fixture = policy.SummaryFixture(
+        policy.SUMMARY_LAYOUT, {1: policy.Probabilities(0.98, 0.99)}, predict
+    )
+    for injection in [None, fixture]:
+        decision = await policy.decide_summary(
+            language="python",
+            file_content="X = 1",
+            slots=[policy.SummarySlot("local", "X", 1, 1)],
+            deadline=time.monotonic() + 1,
+            fixture=injection,
+        )
+        assert decision.reason == ("off" if key == "MCP_SUMMARY_DECISIONS" else "denied")
+        assert not decision.attempted and not decision.scores and not decision.can_enforce

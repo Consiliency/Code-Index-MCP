@@ -59,6 +59,7 @@ import pydantic
 
 if typing.TYPE_CHECKING:
     from . import ai
+    from . import vendor
 
 from baml_bridge import define_function as _define_function
 
@@ -136,6 +137,111 @@ SummarizeChunkAlone_stream_sync.__doc__ = """Raises:
     CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
 
 
+SummaryDecisionClient      = _define_function("user.SummaryDecisionClient", "async", ["timeout_ms"], binding_name="SummaryDecisionClient", binding_qualname="SummaryDecisionClient", binding_module=__name__)
+SummaryDecisionClient_sync = _define_function("user.SummaryDecisionClient", "sync",  ["timeout_ms"], binding_name="SummaryDecisionClient_sync", binding_qualname="SummaryDecisionClient_sync", binding_module=__name__)
+
+
+class SummarySlot1(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    self_describing: float
+    cosmetic_diff: float
+
+
+class SummarySlot2(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    self_describing: float
+    cosmetic_diff: float
+
+
+class SummarySlot3(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    self_describing: float
+    cosmetic_diff: float
+
+
+class SummarySlot4(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    self_describing: float
+    cosmetic_diff: float
+
+
+class SummaryDecisionOne(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    slot_1: SummarySlot1
+
+
+DecideSummaryOne      = _define_function("user.DecideSummaryOne", "async", ["state", "jev"], ["on_event"], binding_name="DecideSummaryOne", binding_qualname="DecideSummaryOne", binding_module=__name__)
+DecideSummaryOne.__doc__ = """Raises:
+    CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideSummaryOne_sync = _define_function("user.DecideSummaryOne", "sync",  ["state", "jev"], ["on_event"], binding_name="DecideSummaryOne_sync", binding_qualname="DecideSummaryOne_sync", binding_module=__name__)
+DecideSummaryOne_sync.__doc__ = """Raises:
+    CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideSummaryOne_spec      = _define_function("user.DecideSummaryOne@spec", "async", ["state", "jev"], binding_name="DecideSummaryOne_spec", binding_qualname="DecideSummaryOne_spec", binding_module=__name__)
+DecideSummaryOne_spec.__doc__ = """Raises:
+    InvalidArgument, Io, ParseError, InvalidRequest"""
+DecideSummaryOne_spec_sync = _define_function("user.DecideSummaryOne@spec", "sync",  ["state", "jev"], binding_name="DecideSummaryOne_spec_sync", binding_qualname="DecideSummaryOne_spec_sync", binding_module=__name__)
+DecideSummaryOne_spec_sync.__doc__ = """Raises:
+    InvalidArgument, Io, ParseError, InvalidRequest"""
+DecideSummaryOne_stream      = _define_function("user.DecideSummaryOne@stream", "async", ["state", "jev"], ["on_event"], binding_name="DecideSummaryOne_stream", binding_qualname="DecideSummaryOne_stream", binding_module=__name__)
+DecideSummaryOne_stream.__doc__ = """Raises:
+    CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideSummaryOne_stream_sync = _define_function("user.DecideSummaryOne@stream", "sync",  ["state", "jev"], ["on_event"], binding_name="DecideSummaryOne_stream_sync", binding_qualname="DecideSummaryOne_stream_sync", binding_module=__name__)
+DecideSummaryOne_stream_sync.__doc__ = """Raises:
+    CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+
+
+class SummaryDecisionFour(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    slot_1: SummarySlot1
+    slot_2: SummarySlot2
+    slot_3: SummarySlot3
+    slot_4: SummarySlot4
+
+
+DecideSummaryFour      = _define_function("user.DecideSummaryFour", "async", ["state", "jev"], ["on_event"], binding_name="DecideSummaryFour", binding_qualname="DecideSummaryFour", binding_module=__name__)
+DecideSummaryFour.__doc__ = """Raises:
+    CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideSummaryFour_sync = _define_function("user.DecideSummaryFour", "sync",  ["state", "jev"], ["on_event"], binding_name="DecideSummaryFour_sync", binding_qualname="DecideSummaryFour_sync", binding_module=__name__)
+DecideSummaryFour_sync.__doc__ = """Raises:
+    CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideSummaryFour_spec      = _define_function("user.DecideSummaryFour@spec", "async", ["state", "jev"], binding_name="DecideSummaryFour_spec", binding_qualname="DecideSummaryFour_spec", binding_module=__name__)
+DecideSummaryFour_spec.__doc__ = """Raises:
+    InvalidArgument, Io, ParseError, InvalidRequest"""
+DecideSummaryFour_spec_sync = _define_function("user.DecideSummaryFour@spec", "sync",  ["state", "jev"], binding_name="DecideSummaryFour_spec_sync", binding_qualname="DecideSummaryFour_spec_sync", binding_module=__name__)
+DecideSummaryFour_spec_sync.__doc__ = """Raises:
+    InvalidArgument, Io, ParseError, InvalidRequest"""
+DecideSummaryFour_stream      = _define_function("user.DecideSummaryFour@stream", "async", ["state", "jev"], ["on_event"], binding_name="DecideSummaryFour_stream", binding_qualname="DecideSummaryFour_stream", binding_module=__name__)
+DecideSummaryFour_stream.__doc__ = """Raises:
+    CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideSummaryFour_stream_sync = _define_function("user.DecideSummaryFour@stream", "sync",  ["state", "jev"], ["on_event"], binding_name="DecideSummaryFour_stream_sync", binding_qualname="DecideSummaryFour_stream_sync", binding_module=__name__)
+DecideSummaryFour_stream_sync.__doc__ = """Raises:
+    CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+
+
 __all__ = [
     "ChunkInput",
     "ChunkSummary",
@@ -152,6 +258,26 @@ __all__ = [
     "SummarizeChunkAlone_spec_sync",
     "SummarizeChunkAlone_stream",
     "SummarizeChunkAlone_stream_sync",
+    "SummaryDecisionClient",
+    "SummaryDecisionClient_sync",
+    "SummarySlot1",
+    "SummarySlot2",
+    "SummarySlot3",
+    "SummarySlot4",
+    "SummaryDecisionOne",
+    "DecideSummaryOne",
+    "DecideSummaryOne_sync",
+    "DecideSummaryOne_spec",
+    "DecideSummaryOne_spec_sync",
+    "DecideSummaryOne_stream",
+    "DecideSummaryOne_stream_sync",
+    "SummaryDecisionFour",
+    "DecideSummaryFour",
+    "DecideSummaryFour_sync",
+    "DecideSummaryFour_spec",
+    "DecideSummaryFour_spec_sync",
+    "DecideSummaryFour_stream",
+    "DecideSummaryFour_stream_sync",
 ]
 
 # BEP-066 host reflection surface.

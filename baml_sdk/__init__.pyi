@@ -41,6 +41,7 @@ import pydantic
 
 if typing.TYPE_CHECKING:
     from . import ai
+    from . import vendor
     from .baml import UNSET as UNSET
 
 from ._invocation_types import BamlOptions as _BamlOptions
@@ -104,6 +105,81 @@ def SummarizeChunkAlone_stream_sync(language: str, symbol: str, line_start: int,
         CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
 
 
+async def SummaryDecisionClient(timeout_ms: int, *, _baml: _BamlOptions | None = None) -> vendor.typesafeai.Client: ...
+def SummaryDecisionClient_sync(timeout_ms: int, *, _baml: _BamlOptions | None = None) -> vendor.typesafeai.Client: ...
+
+
+class SummarySlot1(pydantic.BaseModel):
+    self_describing: float
+    cosmetic_diff: float
+
+
+class SummarySlot2(pydantic.BaseModel):
+    self_describing: float
+    cosmetic_diff: float
+
+
+class SummarySlot3(pydantic.BaseModel):
+    self_describing: float
+    cosmetic_diff: float
+
+
+class SummarySlot4(pydantic.BaseModel):
+    self_describing: float
+    cosmetic_diff: float
+
+
+class SummaryDecisionOne(pydantic.BaseModel):
+    slot_1: SummarySlot1
+
+
+async def DecideSummaryOne(state: str, jev: vendor.typesafeai.Client, *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> SummaryDecisionOne:
+    """Raises:
+        CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+def DecideSummaryOne_sync(state: str, jev: vendor.typesafeai.Client, *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> SummaryDecisionOne:
+    """Raises:
+        CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+async def DecideSummaryOne_spec(state: str, jev: vendor.typesafeai.Client, *, _baml: _BamlOptions | None = None) -> ai.FunctionSpec[SummaryDecisionOne]:
+    """Raises:
+        InvalidArgument, Io, ParseError, InvalidRequest"""
+def DecideSummaryOne_spec_sync(state: str, jev: vendor.typesafeai.Client, *, _baml: _BamlOptions | None = None) -> ai.FunctionSpec[SummaryDecisionOne]:
+    """Raises:
+        InvalidArgument, Io, ParseError, InvalidRequest"""
+async def DecideSummaryOne_stream(state: str, jev: vendor.typesafeai.Client, *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> _BamlStream[typing.Union[SummaryDecisionOne, _BamlStreamDone], SummaryDecisionOne, SummaryDecisionOne]:
+    """Raises:
+        CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+def DecideSummaryOne_stream_sync(state: str, jev: vendor.typesafeai.Client, *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> _BamlStream[typing.Union[SummaryDecisionOne, _BamlStreamDone], SummaryDecisionOne, SummaryDecisionOne]:
+    """Raises:
+        CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+
+
+class SummaryDecisionFour(pydantic.BaseModel):
+    slot_1: SummarySlot1
+    slot_2: SummarySlot2
+    slot_3: SummarySlot3
+    slot_4: SummarySlot4
+
+
+async def DecideSummaryFour(state: str, jev: vendor.typesafeai.Client, *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> SummaryDecisionFour:
+    """Raises:
+        CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+def DecideSummaryFour_sync(state: str, jev: vendor.typesafeai.Client, *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> SummaryDecisionFour:
+    """Raises:
+        CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+async def DecideSummaryFour_spec(state: str, jev: vendor.typesafeai.Client, *, _baml: _BamlOptions | None = None) -> ai.FunctionSpec[SummaryDecisionFour]:
+    """Raises:
+        InvalidArgument, Io, ParseError, InvalidRequest"""
+def DecideSummaryFour_spec_sync(state: str, jev: vendor.typesafeai.Client, *, _baml: _BamlOptions | None = None) -> ai.FunctionSpec[SummaryDecisionFour]:
+    """Raises:
+        InvalidArgument, Io, ParseError, InvalidRequest"""
+async def DecideSummaryFour_stream(state: str, jev: vendor.typesafeai.Client, *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> _BamlStream[typing.Union[SummaryDecisionFour, _BamlStreamDone], SummaryDecisionFour, SummaryDecisionFour]:
+    """Raises:
+        CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+def DecideSummaryFour_stream_sync(state: str, jev: vendor.typesafeai.Client, *, on_event: typing.Union[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]], None, UNSET] = None, _baml: _BamlOptions | None = None) -> _BamlStream[typing.Union[SummaryDecisionFour, _BamlStreamDone], SummaryDecisionFour, SummaryDecisionFour]:
+    """Raises:
+        CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+
+
 __all__ = [
     "ChunkInput",
     "ChunkSummary",
@@ -120,6 +196,26 @@ __all__ = [
     "SummarizeChunkAlone_spec_sync",
     "SummarizeChunkAlone_stream",
     "SummarizeChunkAlone_stream_sync",
+    "SummaryDecisionClient",
+    "SummaryDecisionClient_sync",
+    "SummarySlot1",
+    "SummarySlot2",
+    "SummarySlot3",
+    "SummarySlot4",
+    "SummaryDecisionOne",
+    "DecideSummaryOne",
+    "DecideSummaryOne_sync",
+    "DecideSummaryOne_spec",
+    "DecideSummaryOne_spec_sync",
+    "DecideSummaryOne_stream",
+    "DecideSummaryOne_stream_sync",
+    "SummaryDecisionFour",
+    "DecideSummaryFour",
+    "DecideSummaryFour_sync",
+    "DecideSummaryFour_spec",
+    "DecideSummaryFour_spec_sync",
+    "DecideSummaryFour_stream",
+    "DecideSummaryFour_stream_sync",
 ]
 
 from . import reflect as reflect

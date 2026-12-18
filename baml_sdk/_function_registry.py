@@ -24,6 +24,26 @@ from __future__ import annotations
 _SDK_PACKAGE = __name__.rpartition(".")[0]
 
 FUNCTIONS: dict[str, dict[str, object]] = {
+    "user.DecideSummaryFour": {
+        "module": _SDK_PACKAGE,
+        "type_params": (),
+        "direct": "DecideSummaryFour",
+        "direct_sync": "DecideSummaryFour_sync",
+        "spec": "DecideSummaryFour_spec",
+        "spec_sync": "DecideSummaryFour_spec_sync",
+        "stream": "DecideSummaryFour_stream",
+        "stream_sync": "DecideSummaryFour_stream_sync",
+    },
+    "user.DecideSummaryOne": {
+        "module": _SDK_PACKAGE,
+        "type_params": (),
+        "direct": "DecideSummaryOne",
+        "direct_sync": "DecideSummaryOne_sync",
+        "spec": "DecideSummaryOne_spec",
+        "spec_sync": "DecideSummaryOne_spec_sync",
+        "stream": "DecideSummaryOne_stream",
+        "stream_sync": "DecideSummaryOne_stream_sync",
+    },
     "user.SummarizeChunkAlone": {
         "module": _SDK_PACKAGE,
         "type_params": (),
