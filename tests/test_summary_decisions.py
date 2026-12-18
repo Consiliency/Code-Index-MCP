@@ -1457,3 +1457,133 @@ async def test_preview_models_across_files(offline, tmp_path, monkeypatch, model
     for file in payload["files"]:
         assert file["summary_work"]["summaries_committed"] == 0
         assert all(set(item) == {"symbol", "lines", "summary"} for item in file["summaries"])
+
+
+@pytest.mark.parametrize("stage", ["prior", "batch", "recovery", "audit"])
+async def test_probe_budget(offline, monkeypatch, stage, record_property):
+    import asyncio
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from mcp_server.indexing import summarization
+    from mcp_server.indexing.summary_decisions import Predecessor
+
+    store, writer, args, requests, calls = offline
+    probes = []
+    released, done = threading.Event(), threading.Event()
+
+    def slow_probe(**kwargs):
+        probes.append(kwargs["timeout_s"])
+        try:
+            released.wait(0.16)
+            return EnrichmentModelResolution("fixture", "late-model", "configured")
+        finally:
+            done.set()
+
+    async def batch(*pos, **kwargs):
+        if stage == "audit":
+            return [SimpleNamespace(chunk_id="id-1", summary="Already generated.")]
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(summarization, "resolve_enrichment_model", slow_probe)
+    if stage == "prior":
+        writer.predecessor = Predecessor("generation", args["file_path"], ())
+    else:
+        monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
+    if stage in {"audit", "recovery"}:
+        monkeypatch.setattr(writer, "_call_profile_batch_api", batch)
+    started = time.monotonic()
+    try:
+        result = await writer.summarize_file_chunks(**args, max_chunks=1, call_timeout_seconds=0.03)
+        elapsed = time.monotonic() - started
+        record_property("elapsed_ms", round(elapsed * 1000, 2))
+        assert elapsed < 0.12, elapsed
+        assert not requests and not calls and not done.is_set()
+        if stage == "audit":
+            assert not probes and result.summaries_committed == 1
+            return
+        assert len(probes) == 1 and 0 < probes[0] <= 0.03
+        assert result.blocked_call_reason == "timeout"
+        assert result.work.generation_calls == result.summaries_committed == 0
+    finally:
+        released.set()
+    assert await asyncio.to_thread(done.wait, 1)
+    await asyncio.sleep(0)
+    assert writer._profile_model_resolution is None
+    assert not calls and not requests and store.get_chunk_summary("id-1") is None
+
+
+async def test_probe_capacity_and_late_cancellation(offline, monkeypatch):
+    import asyncio
+    import threading
+
+    from mcp_server.indexing import summarization
+
+    store, writer, args, requests, calls = offline
+    started = []
+    release = threading.Event()
+
+    def probe(**kwargs):
+        started.append(threading.get_ident())
+        release.wait(2)
+        return EnrichmentModelResolution("fixture", "stale-model", "configured")
+
+    def submit():
+        return writer.summarize_file_chunks(**args, max_chunks=1, call_timeout_seconds=1)
+
+    monkeypatch.setattr(summarization, "resolve_enrichment_model", probe)
+    owners = [asyncio.create_task(submit()) for _ in range(summarization._PROBE_WORKERS)]
+    try:
+        async with asyncio.timeout(1):
+            while len(started) < len(owners):
+                await asyncio.sleep(0.002)
+        for owner in owners:
+            owner.cancel()
+        assert all(
+            isinstance(item, asyncio.CancelledError)
+            for item in (await asyncio.gather(*owners, return_exceptions=True))
+        )
+        for _ in range(3):
+            refused = await submit()
+            assert refused.blocked_call_reason == "probe_busy"
+            assert refused.work.generation_calls == refused.summaries_committed == 0
+        assert len(set(started)) == len(started) == 2
+        assert not calls and not requests
+        # A permitted cached profile remains independently usable while probes drain.
+        current = EnrichmentModelResolution("fixture", "fixture", "configured")
+        writer._profile_model_resolution = current
+        assert (await submit()).summaries_committed == 1
+    finally:
+        release.set()
+    # Barrier on both workers proves cancelled jobs have relinquished their slots.
+    barrier = threading.Barrier(2)
+    await asyncio.gather(
+        *(asyncio.wrap_future(summarization._PROBE_POOL.submit(barrier.wait, 1)) for _ in owners)
+    )
+    assert len(started) == 2 and writer._profile_model_resolution is current
+    assert calls == [["id-1"]]
+    assert store.get_chunk_summary("id-1")["llm_model"] == "fixture"
+
+
+async def test_expiry_during_transaction_rolls_back_all_rows(offline, monkeypatch):
+    import time
+
+    store, writer, args, _, calls = offline
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
+    persist = writer._persist_summary
+    writes = []
+
+    def delayed(**fields):
+        writes.append(fields["chunk_hash"])
+        result = persist(**fields)
+        time.sleep(0.07)
+        return result
+
+    monkeypatch.setattr(writer, "_persist_summary", delayed)
+    result = await writer.summarize_file_chunks(**args, call_timeout_seconds=0.04)
+    assert writes == ["id-1"] and len(calls) == 1
+    assert result.blocked_call_reason == "timeout"
+    assert result.summaries_committed == result.summaries_written == 0
+    assert result.work.generated_targets == result.remaining_chunks == 4
+    assert all(store.get_chunk_summary(c["chunk_id"]) is None for c in args["chunks"])

@@ -5,9 +5,11 @@ import logging
 import os
 import re
 import sqlite3
+import threading
 import time
 import warnings
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -79,6 +81,20 @@ _SUMMARY_CALL_CANCEL_SETTLE_SECONDS = 1.0
 # to the topological per-chunk path.
 _BATCH_FILE_SIZE_THRESHOLD = 400_000
 _PROFILE_BATCH_CHUNK_COUNT = 64
+
+# A blocking /models request can outlive the operation even with a socket
+# timeout. Reserve before submitting so there is no backlog of stale probes.
+_PROBE_WORKERS = 2
+_PROBE_POOL = ThreadPoolExecutor(max_workers=_PROBE_WORKERS, thread_name_prefix="summary-probe")
+_PROBE_SLOTS = threading.BoundedSemaphore(_PROBE_WORKERS)
+
+
+class _ProbeTimeout(TimeoutError):
+    """Resolution did not complete in time to authorize a profile send."""
+
+
+class _ProbeBusy(_ProbeTimeout):
+    """All resolver slots are still occupied."""
 
 
 class FileTooLargeError(Exception):
@@ -250,6 +266,7 @@ class _WriteTally:
     busy: int = 0
     work: SummaryWork = field(default_factory=SummaryWork)
     concurrent: set[str] = field(default_factory=set)
+    deadline: float | None = None
     pending: GeneratedSummary | None = None
     decision_done: bool = False
     batch_send_check: Callable[[], bool] | None = None
@@ -418,27 +435,56 @@ class ChunkWriter:
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
     def _resolve_effective_profile_model(
-        self, *, cancel_check: Optional[Callable[[], bool]] = None
-    ) -> Optional[EnrichmentModelResolution]:
-        """Resolve (once) which served model the profile endpoint runs.
+        self, *, deadline: float | None = None
+    ) -> EnrichmentModelResolution:
+        """Probe only. The background worker never publishes a cache entry."""
+        cfg = self.summarization_config
+        timeout = float(cfg.get("timeout_s", 10.0))
+        if deadline is not None:
+            timeout = min(timeout, deadline - time.monotonic())
+            if timeout <= 0:
+                raise _ProbeTimeout
+        return resolve_enrichment_model(
+            base_url=str(cfg["base_url"]),
+            configured_model=str(cfg.get("model_name", "gpt-4o-mini")),
+            api_key_env=str(cfg.get("api_key_env", "OPENAI_API_KEY")),
+            timeout_s=timeout,
+        )
 
-        The first resolution probes ``GET /models``. Once ``cancel_check``
-        reports a stop, no uncached probe starts: ``None`` is returned (and not
-        cached), so callers fall back to the configured model name.
-        """
-        if not self.summarization_config.get("base_url"):
+    async def _profile_resolution(
+        self, cancel_check: Callable[[], bool] | None = None
+    ) -> EnrichmentModelResolution | None:
+        """Only the active owner can accept a result, after checking admission again."""
+        if not self.summarization_config.get("base_url") or not learned_models_allowed():
             return None
-        if self._profile_model_resolution is None:
-            if _stop_requested(cancel_check):
-                return None
-            cfg = self.summarization_config
-            self._profile_model_resolution = resolve_enrichment_model(
-                base_url=str(cfg["base_url"]),
-                configured_model=str(cfg.get("model_name", "gpt-4o-mini")),
-                api_key_env=str(cfg.get("api_key_env", "OPENAI_API_KEY")),
-                timeout_s=float(cfg.get("timeout_s", 10.0)),
-            )
-        return self._profile_model_resolution
+        if self._profile_model_resolution is not None or _stop_requested(cancel_check):
+            return self._profile_model_resolution
+
+        tally = _CALL_TALLY.get()
+        deadline = tally.deadline if tally else None
+        if deadline is not None and time.monotonic() >= deadline:
+            raise _ProbeTimeout
+        if not _PROBE_SLOTS.acquire(blocking=False):
+            raise _ProbeBusy
+        try:
+            kwargs = {} if deadline is None else {"deadline": deadline}
+            probe = _PROBE_POOL.submit(self._resolve_effective_profile_model, **kwargs)
+        except BaseException:
+            _PROBE_SLOTS.release()
+            raise
+        probe.add_done_callback(lambda _: _PROBE_SLOTS.release())
+        try:
+            remaining = None if deadline is None else deadline - time.monotonic()
+            async with asyncio.timeout(remaining):
+                resolution = await asyncio.wrap_future(probe)
+        except TimeoutError as exc:
+            raise _ProbeTimeout from exc
+        if _stop_requested(cancel_check) or not learned_models_allowed():
+            return None
+        if deadline is not None and time.monotonic() >= deadline:
+            raise _ProbeTimeout
+        self._profile_model_resolution = resolution
+        return resolution
 
     def _build_summary_audit_metadata(
         self, *, model_name: str, provider_name: str, origin: str | None
@@ -599,7 +645,9 @@ class ChunkWriter:
         )
         return str(response.choices[0].message.content or "")
 
-    def _profile_stop_after_resolution(self, cancel_check: Optional[Callable[[], bool]]) -> bool:
+    async def _profile_stop_after_resolution(
+        self, cancel_check: Optional[Callable[[], bool]]
+    ) -> bool:
         """Resolve the profile model first, then report whether a stop is set.
 
         ``_call_profile_api`` resolves the model before its completion call. Doing
@@ -611,8 +659,8 @@ class ChunkWriter:
             return False
         if _stop_requested(cancel_check):
             return True
-        self._resolve_effective_profile_model(cancel_check=cancel_check)
-        return _stop_requested(cancel_check)
+        await self._profile_resolution(cancel_check)
+        return _stop_requested(cancel_check) or not learned_models_allowed()
 
     async def _call_profile_api(
         self, system: str, prompt: str, *, max_tokens: int = 150
@@ -624,7 +672,7 @@ class ChunkWriter:
 
         cfg = self.summarization_config
         base_url = cfg["base_url"]
-        resolution = self._resolve_effective_profile_model()
+        resolution = await self._profile_resolution()
         model = (
             resolution.effective_model
             if resolution is not None
@@ -668,10 +716,12 @@ class ChunkWriter:
             try:
                 # Resolve inside the try: a failed probe is handled like a failed
                 # call, as it was when only _call_profile_api resolved the model.
-                if self._profile_stop_after_resolution(cancel_check):
+                if await self._profile_stop_after_resolution(cancel_check):
                     return None, None
                 _generation_call()
                 return await self._call_profile_api(system, prompt)
+            except _ProbeTimeout:
+                raise
             except Exception as exc:
                 logger.warning(
                     "Profile summarization endpoint failed (%s)",
@@ -692,7 +742,7 @@ class ChunkWriter:
 
     def _get_model_name(self, *, cancel_check: Optional[Callable[[], bool]] = None) -> str:
         if self.summarization_config.get("model_name"):
-            resolution = self._resolve_effective_profile_model(**_stop_kwargs(cancel_check))
+            resolution = self._profile_model_resolution
             if resolution is not None:
                 return str(resolution.effective_model)
             return str(self.summarization_config["model_name"])
@@ -1004,6 +1054,8 @@ class ChunkWriter:
                 else:
                     provider, model_name = self._commercial_model()
                     origin = "direct"
+            except _ProbeTimeout:
+                raise
             except Exception as exc:
                 logger.warning("Direct API summarization failed (%s)", type(exc).__name__)
 
@@ -1291,7 +1343,9 @@ class FileBatchSummarizer(ChunkWriter):
         summaries: list[GeneratedSummary] = []
 
         for offset in range(0, len(chunks), _PROFILE_BATCH_CHUNK_COUNT):
-            if not learned_models_allowed() or self._profile_stop_after_resolution(cancel_check):
+            if not learned_models_allowed() or await self._profile_stop_after_resolution(
+                cancel_check
+            ):
                 break
             batch = chunks[offset : offset + _PROFILE_BATCH_CHUNK_COUNT]
             chunk_blocks = []
@@ -1470,6 +1524,8 @@ class FileBatchSummarizer(ChunkWriter):
                 if answer:
                     stored_summaries[chunk_id] = answer.summary
                     results.append(answer)
+            except _ProbeTimeout:
+                raise
             except Exception as exc:
                 logger.error("Failed to summarize chunk (%s)", type(exc).__name__)
 
@@ -1534,6 +1590,12 @@ class FileBatchSummarizer(ChunkWriter):
 
         Returns one ``SummaryGenerationResult`` for every outcome.
         """
+        deadline = time.monotonic() + (
+            call_timeout_seconds
+            if call_timeout_seconds is not None
+            else self._repo_scope_call_timeout_seconds()
+        )
+
         if symbol_map is None:
             symbol_map = {}
 
@@ -1608,11 +1670,16 @@ class FileBatchSummarizer(ChunkWriter):
                 cancelled=True,
             )
 
-        deadline = time.monotonic() + (
-            call_timeout_seconds
-            if call_timeout_seconds is not None
-            else self._repo_scope_call_timeout_seconds()
-        )
+        def blocked(error: TimeoutError | None = None) -> SummaryGenerationResult:
+            busy = isinstance(error, _ProbeBusy)
+            return self._blocked_call_result(
+                reason="probe_busy" if busy else "timeout",
+                file_path=file_path,
+                selected_chunks=active_chunks,
+                remaining_chunks=to_summarize,
+                existing_authoritative=existing_authoritative,
+                timeout_seconds=None if busy else call_timeout_seconds,
+            )
 
         def expired() -> bool:
             return call_timeout_seconds is not None and time.monotonic() >= deadline
@@ -1622,7 +1689,8 @@ class FileBatchSummarizer(ChunkWriter):
 
         tally = _CALL_TALLY.get()
         assert tally is not None
-        if guard:
+        tally.deadline = deadline
+        if guard or call_timeout_seconds is not None:
             tally.batch_send_check = stop_generation
         local: tuple[LocalDescription, ...] = ()
         reused: dict[str, Prior] = {}
@@ -1645,7 +1713,10 @@ class FileBatchSummarizer(ChunkWriter):
             and settings.summary_decisions_allowed(mode)
             and not stop_generation()
         ):
-            resolution = self._resolve_effective_profile_model(**_stop_kwargs(send_check))
+            try:
+                resolution = await self._profile_resolution(send_check)
+            except _ProbeTimeout as exc:
+                return blocked(exc)
             if (
                 resolution
                 and resolution.models_probe_verified
@@ -1695,25 +1766,11 @@ class FileBatchSummarizer(ChunkWriter):
                     )
                 summaries = _accepted_summaries(response, unresolved)
                 tally.work.generated_targets += len(summaries)
-            except TimeoutError:
-                return self._blocked_call_result(
-                    reason="timeout",
-                    file_path=file_path,
-                    selected_chunks=active_chunks,
-                    remaining_chunks=to_summarize,
-                    existing_authoritative=existing_authoritative,
-                    timeout_seconds=call_timeout_seconds,
-                )
+            except TimeoutError as exc:
+                return blocked(exc)
 
         if expired():
-            return self._blocked_call_result(
-                reason="timeout",
-                file_path=file_path,
-                selected_chunks=active_chunks,
-                remaining_chunks=to_summarize,
-                existing_authoritative=existing_authoritative,
-                timeout_seconds=call_timeout_seconds,
-            )
+            return blocked()
         if guard and guard.stale():
             return self._blocked_call_result(
                 reason=guard.stop_reason(),
@@ -1747,7 +1804,10 @@ class FileBatchSummarizer(ChunkWriter):
                     tally,
                     cancel_check,
                     guard,
+                    expired,
                 )
+            except TimeoutError:
+                return blocked()
             except sqlite3.Error:
                 tally.work.fallback("storage_error", len(summaries))
                 return self._blocked_call_result(
@@ -1791,6 +1851,7 @@ class FileBatchSummarizer(ChunkWriter):
         tally: _WriteTally,
         cancel_check: Callable[[], bool] | None,
         guard: _SummaryGuard | None,
+        expired: Callable[[], bool],
     ) -> set[str]:
         resolution = self._profile_model_resolution
         audits = {}
@@ -1867,6 +1928,8 @@ class FileBatchSummarizer(ChunkWriter):
                         metadata["summary_evidence"] = evidence[cid].audit(
                             summary.summary, metadata
                         )
+                    if expired():
+                        raise TimeoutError
                     if self._persist_summary(
                         chunk_hash=cid,
                         file_id=file_id,
@@ -1879,6 +1942,8 @@ class FileBatchSummarizer(ChunkWriter):
                         audit_metadata=metadata,
                     ):
                         stored.add(cid)
+                if expired():
+                    raise TimeoutError
                 if guard and (
                     (not self.finish_in_flight and _stop_requested(cancel_check)) or guard.stale()
                 ):
