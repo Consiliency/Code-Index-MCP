@@ -7,7 +7,9 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 from ..core.errors import record_handled_error
 from ..core.repo_context import RepoContext
 from ..graph import GraphCutResult
+from ..indexing.decision_policy import Role
 from ..plugin_base import IPlugin, SearchResult, SymbolDef
+from .protocol import RoleRequest
 
 logger = logging.getLogger(__name__)
 
@@ -66,8 +68,12 @@ class SimpleDispatcher:
         semantic: bool = False,
         fuzzy: bool = False,
         limit: int = 10,
+        role: Role | None = None,
+        role_request: RoleRequest | None = None,
     ) -> Iterable[SearchResult]:
         """Search using direct BM25 via ctx.sqlite_store."""
+        if role is not None and role_request is not None:
+            role_request.skip("unsupported_role")
         if not ctx.sqlite_store:
             logger.warning("No SQLite store available for search")
             return

@@ -6,6 +6,7 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -20,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 from ..config.env_vars import get_semantic_summary_pass_budget
-from ..config.settings import reload_settings
+from ..config.settings import DecisionMode, reload_settings, role_decision_mode
 from ..core.errors import IndexingError, TransientArtifactError, record_handled_error
 from ..core.ignore_patterns import EXCLUDED_DIR_PARTS as _INDEX_EXCLUDED_DIRS
 from ..core.ignore_patterns import build_walker_filter
@@ -33,11 +34,14 @@ from ..graph import (
     GraphNode,
     XRefAdapter,
 )
+from ..indexer.reranker import ROLE_PREFIX_LIMIT, RoleRanking
+from ..indexer.reranker import SearchResult as RankedHit
 from ..indexing.admission import EXACT_BOUNDED_PYTHON_PATHS as _EXACT_BOUNDED_PYTHON_PATHS
 from ..indexing.admission import EXACT_BOUNDED_SHELL_PATHS as _EXACT_BOUNDED_SHELL_PATHS
 from ..indexing.admission import index_admission_reason as _index_admission_reason
 from ..indexing.admission import is_plugin_admission_reason
 from ..indexing.admission import plugin_admission_reason as _plugin_admission_reason
+from ..indexing.decision_policy import Role, RoleFixture
 from ..indexing.source_metadata import extract_matching_source_metadata
 from ..indexing.summary_decisions import Predecessor, SummaryWork, capture_predecessor, generation
 from ..plugin_base import IPlugin, SearchResult, SymbolDef
@@ -64,6 +68,7 @@ from .cross_repo_coordinator import (
 )
 from .fallback import run_gated_fallback
 from .plugin_router import FileTypeMatcher, PluginCapability, PluginRouter
+from .protocol import RoleRequest
 from .query_intent import QueryIntent
 from .query_intent import classify as classify_query_intent
 from .result_aggregator import (
@@ -537,6 +542,7 @@ class EnhancedDispatcher:
         semantic_indexer_registry: Optional[SemanticIndexerRegistry] = None,
         endpoint_rerank_transport: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
         registry_path: Optional[Path] = None,
+        role_fixture: RoleFixture | None = None,
     ):
         """Initialize the enhanced dispatcher.
 
@@ -550,7 +556,8 @@ class EnhancedDispatcher:
                 search disabled.
             memory_aware: Whether to use memory-aware plugin management
             multi_repo_enabled: Whether to enable multi-repository support (None = auto from env)
-            reranker_type: Reranker to use — "voyage", "flashrank", "cross-encoder", or "none"
+            reranker_type: Reranker selection, including the opt-in "role-decision" policy.
+            role_fixture: Offline-only predictor and calibration for role tests.
         """
         self._memory_aware = memory_aware
         self._multi_repo_enabled = multi_repo_enabled
@@ -615,9 +622,11 @@ class EnhancedDispatcher:
         # Retain the configured reranker type so the outcome vocabulary can name
         # the policy identity (e.g. on the semantic-skip path) truthfully.
         self._reranker_type = reranker_type
+        self._role_fixture = role_fixture
         # Structured diagnostics for the most recent _apply_reranker call.
         self._last_rerank_diagnostics = None  # type: Optional[Any]
-        if reranker_type and reranker_type != "none":
+        # Role ranking is constructed per request, never as the shared default.
+        if reranker_type and reranker_type not in {"none", "role-decision"}:
             try:
                 self._reranker = self._build_reranker(
                     reranker_type, endpoint_rerank_transport=endpoint_rerank_transport
@@ -1844,6 +1853,152 @@ class EnhancedDispatcher:
             return False
         return True
 
+    @staticmethod
+    def _role_hit(root: Path, item: Dict) -> RankedHit:
+        """Project selected evidence only. Never open paths or fetch a file's first chunk."""
+        path = Path(item["file"])
+        if path.is_absolute():
+            path = path.relative_to(root)
+        line = item.get("line") or 1
+        return RankedHit(
+            file_path=path.as_posix(),
+            start_line=line,
+            end_line=item.get("line_end") or line,
+            column=0,
+            snippet=item.get("snippet") or item.get("symbol") or "",
+            match_type="exact",
+            score=item.get("score", 0.0),
+            context=path.as_posix(),
+        )
+
+    def _rank_role_hits(
+        self,
+        ctx: RepoContext,
+        query: str,
+        candidates: List[Dict],
+        baseline: List[Dict],
+        ranking: RoleRanking,
+        request: RoleRequest,
+    ) -> List[Dict]:
+        """Map a complete permutation back to original dictionaries, preserving the tail."""
+        from ..indexer.reranker import RerankOutcome, RoleDecisionReranker, SyncRerankerAdapter
+
+        started = time.monotonic()
+        # Leave room to return a policy timeout and snapshot the attempted count.
+        margin = min(0.005, max(0.0, ranking.deadline - started) / 10)
+        ranker = RoleDecisionReranker(replace(ranking, deadline=ranking.deadline - margin))
+        output = baseline
+        try:
+            hits = [
+                self._role_hit(ctx.workspace_root, item) for item in candidates[:ROLE_PREFIX_LIMIT]
+            ]
+            if time.monotonic() >= ranking.deadline:
+                raise TimeoutError
+            adapter = SyncRerankerAdapter(ranker, deadline=ranking.deadline)
+            result = adapter.rerank(query, hits, len(hits))
+            diag = ranker.diagnostics
+            if time.monotonic() >= ranking.deadline:
+                raise TimeoutError
+            indices = [item.original_rank for item in result.data.results]
+            if sorted(indices) != list(range(len(hits))):
+                raise ValueError("invalid_permutation")
+            if ranking.mode is DecisionMode.ENFORCE and (not diag.error or diag.fallback_provider):
+                output = [candidates[i] for i in indices] + candidates[len(hits) :]
+        except (Exception, asyncio.CancelledError) as exc:
+            # The isolated worker may still be unwinding a cancellation. Publish
+            # a separate snapshot and forbid it from starting another batch.
+            attempts = ranker.close_attempts()
+            diag = replace(
+                ranker.diagnostics,
+                attempted_count=attempts,
+                provider="jev" if attempts else None,
+                failed_provider="jev" if attempts else None,
+                fallback_provider=None,
+            )
+            if isinstance(exc, asyncio.CancelledError):
+                diag.error = "cancelled"
+            else:
+                diag.error = "timeout" if isinstance(exc, TimeoutError) else "unavailable"
+            diag.outcome = RerankOutcome.FAILED
+            diag.reordered = False
+        diag.returned_count = len(output)
+        diag.duration_ms = round((time.monotonic() - started) * 1000, 2)
+        request.diagnostics = diag.to_dict()
+        self._record_rerank_diagnostics(diag)
+        return output
+
+    @staticmethod
+    def _bm25_hits(
+        sqlite_store: SQLiteStore, query: str, limit: int, symbols: List[Dict]
+    ) -> List[Dict]:
+        """Retain the lexical cutoff, filling only unused symbol slots by span."""
+        candidates = list(symbols)
+        if len(candidates) >= limit:
+            return candidates
+        seen = {(hit["file"], hit["line"], hit["line_end"] or hit["line"]) for hit in symbols}
+        for table in ("bm25_content", "fts_code"):
+            try:
+                fetch_limit = max(limit * 8, 50)
+                results = sqlite_store.search_bm25(query, table=table, limit=fetch_limit)
+                if len(results) < fetch_limit:
+                    or_query = " OR ".join(t for t in query.split() if re.match(r"[a-zA-Z0-9_]", t))
+                    if or_query != query:
+                        or_results = sqlite_store.search_bm25(
+                            or_query, table=table, limit=fetch_limit
+                        )
+                        and_paths = {r.get("filepath") or r.get("file_path", "") for r in results}
+                        for row in or_results:
+                            if (row.get("filepath") or row.get("file_path", "")) not in and_paths:
+                                results.append(row)
+                if not results:
+                    continue
+
+                # FTS5 scores are negative. Retain the baseline path adjustments and stable ties.
+                scored = []
+                for row in results:
+                    path = row.get("filepath") or row.get("file_path", "")
+                    score = (
+                        row.get("score", 0.0)
+                        + _path_score_penalty(path)
+                        + _filename_token_boost(query, path)
+                    )
+                    scored.append((score, path, row))
+                scored.sort(key=lambda t: t[0])
+                for score, path, row in scored:
+                    chunk = None
+                    if row.get("file_id") is not None:
+                        try:
+                            chunk = sqlite_store.find_best_chunk_for_file(
+                                int(row["file_id"]), query.split()
+                            )
+                        except Exception as exc:
+                            record_handled_error(__name__, exc)
+                    line = chunk["line_start"] if chunk else row.get("line", 1)
+                    end = chunk["line_end"] if chunk else None
+                    if symbols:
+                        identity = (path, line, end or line)
+                        if identity in seen:
+                            continue
+                        seen.add(identity)
+                    candidates.append(
+                        {
+                            "file": path,
+                            "line": line,
+                            "line_end": end,
+                            "symbol": chunk["symbol"] if chunk else None,
+                            "snippet": row.get("snippet", ""),
+                            "score": score,
+                            "language": row.get("language", "unknown"),
+                        }
+                    )
+                    if len(candidates) >= limit:
+                        break
+                if not symbols or len(candidates) >= limit:
+                    break
+            except Exception as exc:
+                logger.debug("Lexical search in table '%s' failed: %s", table, type(exc).__name__)
+        return candidates
+
     @_semantic_operation
     def search(
         self,
@@ -1857,11 +2012,46 @@ class EnhancedDispatcher:
         history_labels: Optional[List[str]] = None,
         history_repos: Optional[List[str]] = None,
         include_source_metadata: bool = False,
+        role: Role | None = None,
+        role_request: RoleRequest | None = None,
     ) -> Iterable[SearchResult]:
         """Search for code and documentation scoped to ctx.repo_id."""
         _hp_t0 = time.perf_counter()
         start_time = time.time()
         sqlite_store = ctx.sqlite_store
+        ranking = None
+        if role is not None:
+            role_request = role_request or RoleRequest()
+            mode = role_decision_mode()
+            if (
+                semantic
+                or fuzzy
+                or source_type
+                or friction_categories
+                or history_labels
+                or history_repos
+                or not sqlite_store
+                or self._reranker_type != "role-decision"
+            ):
+                role_request.skip("unsupported_role")
+            elif mode is DecisionMode.OFF:
+                role_request.skip("off")
+            else:
+                try:
+                    seconds = float(
+                        os.getenv("MCP_RERANK_TIMEOUT_S", str(_DEFAULT_RERANK_TIMEOUT_S))
+                    )
+                except ValueError:
+                    seconds = _DEFAULT_RERANK_TIMEOUT_S
+                if not math.isfinite(seconds):
+                    seconds = 0.0
+                ranking = RoleRanking(
+                    role,
+                    mode,
+                    min(role_request.deadline, time.monotonic() + seconds),
+                    role_request.cancel_check,
+                    self._role_fixture,
+                )
         _semantic_indexer = self._get_semantic_indexer(ctx)
         strict_semantic_route = semantic and self._is_registered_context(ctx)
         repo_plugins = self._plugin_set_registry.plugins_for(ctx.repo_id)
@@ -1969,124 +2159,55 @@ class EnhancedDispatcher:
             if sqlite_store and (
                 not semantic or (_semantic_indexer is None and not strict_semantic_route)
             ):
-                # Symbol routing: bypass BM25 for explicit symbol-pattern queries.
                 intent, sym_name, kind_hint = classify_query_intent(query)
+                symbols = []
                 if intent == QueryIntent.SYMBOL:
-                    sym_results = self._symbol_route(sqlite_store, sym_name, kind_hint, limit)
-                    if sym_results:
+                    symbols = self._symbol_route(sqlite_store, sym_name, kind_hint, limit)
+                    if symbols:
                         logger.info(
                             "Symbol route hit (query_chars=%d, results=%d)",
                             len(query or ""),
-                            len(sym_results),
+                            len(symbols),
                         )
-                        yield from sym_results
-                        self._operation_stats["searches"] += 1
-                        self._operation_stats["total_time"] += time.time() - start_time
-                        return
+                        if ranking is None:
+                            yield from symbols
+                            self._operation_stats["searches"] += 1
+                            self._operation_stats["total_time"] += time.time() - start_time
+                            return
 
-                logger.info("Using direct lexical search (query_chars=%d)", len(query or ""))
-                try:
-                    tables_to_try = ["bm25_content", "fts_code"]
+                candidates = self._bm25_hits(
+                    sqlite_store, sym_name if symbols else query, limit, symbols
+                )
+                if candidates:
+                    if ranking is not None and role_request is not None:
+                        candidates = self._rank_role_hits(
+                            ctx, query, candidates, symbols or candidates, ranking, role_request
+                        )
+                    else:
+                        candidates = self._apply_reranker(sqlite_store, query, candidates, limit)
+                    symbol_ids = {id(item) for item in symbols}
+                    for item in candidates:
+                        if include_source_metadata and id(item) not in symbol_ids:
+                            chunk_info = sqlite_store.find_chunk_at_line(
+                                item["file"], int(item.get("line", 1) or 1)
+                            )
+                            if chunk_info:
+                                source_metadata = extract_matching_source_metadata(
+                                    chunk_info.get("metadata")
+                                )
+                                if source_metadata is not None:
+                                    item = {**item, "source_metadata": source_metadata}
+                        yield {
+                            k: v
+                            for k, v in item.items()
+                            if k not in {"_rerank_doc", "_rerank_generation"}
+                        }
+                    self._operation_stats["searches"] += 1
+                    self._operation_stats["total_time"] += time.time() - start_time
+                    return
 
-                    for table in tables_to_try:
-                        try:
-                            # Fetch an oversampled set so path-based penalties can
-                            # surface results that BM25 ranked below the cutoff.
-                            fetch_limit = max(limit * 8, 50)
-                            results = sqlite_store.search_bm25(
-                                query, table=table, limit=fetch_limit
-                            )
-                            if len(results) < fetch_limit:
-                                or_query = " OR ".join(
-                                    t for t in query.split() if re.match(r"[a-zA-Z0-9_]", t)
-                                )
-                                if or_query != query:
-                                    or_results = sqlite_store.search_bm25(
-                                        or_query, table=table, limit=fetch_limit
-                                    )
-                                    and_paths = {
-                                        r.get("filepath") or r.get("file_path", "") for r in results
-                                    }
-                                    for r in or_results:
-                                        fp = r.get("filepath") or r.get("file_path", "")
-                                        if fp not in and_paths:
-                                            results.append(r)
-                            if results:
-                                # Apply path-based score penalty and filename token
-                                # boost, re-sort, truncate.
-                                # FTS5 bm25() scores are negative; adding a positive
-                                # penalty degrades rank for non-source paths; a
-                                # negative boost from _filename_token_boost improves it.
-                                scored = []
-                                for result in results:
-                                    file_path = result.get("filepath") or result.get(
-                                        "file_path", ""
-                                    )
-                                    raw = result.get("score", 0.0)
-                                    adjusted = (
-                                        raw
-                                        + _path_score_penalty(file_path)
-                                        + _filename_token_boost(query, file_path)
-                                    )
-                                    scored.append((adjusted, file_path, result))
-                                scored.sort(key=lambda t: t[0])
-                                bm25_candidates = []
-                                for adjusted, file_path, result in scored[:limit]:
-                                    chunk = None
-                                    file_id = result.get("file_id")
-                                    if file_id is not None:
-                                        try:
-                                            chunk = sqlite_store.find_best_chunk_for_file(
-                                                int(file_id), query.split()
-                                            )
-                                        except Exception as exc:
-                                            record_handled_error(__name__, exc)
-                                            chunk = None
-                                    bm25_candidates.append(
-                                        {
-                                            "file": file_path,
-                                            "line": (
-                                                chunk["line_start"]
-                                                if chunk
-                                                else result.get("line", 1)
-                                            ),
-                                            "line_end": chunk["line_end"] if chunk else None,
-                                            "symbol": chunk["symbol"] if chunk else None,
-                                            "snippet": result.get("snippet", ""),
-                                            "score": adjusted,
-                                            "language": result.get("language", "unknown"),
-                                        }
-                                    )
-                                bm25_candidates = self._apply_reranker(
-                                    sqlite_store, query, bm25_candidates, limit
-                                )
-                                for item in bm25_candidates:
-                                    if include_source_metadata:
-                                        chunk_info = sqlite_store.find_chunk_at_line(
-                                            item["file"],
-                                            int(item.get("line", 1) or 1),
-                                        )
-                                        if chunk_info:
-                                            source_metadata = extract_matching_source_metadata(
-                                                chunk_info.get("metadata")
-                                            )
-                                            if source_metadata is not None:
-                                                item = {**item, "source_metadata": source_metadata}
-                                    yield {
-                                        k: v
-                                        for k, v in item.items()
-                                        if k not in {"_rerank_doc", "_rerank_generation"}
-                                    }
-                                self._operation_stats["searches"] += 1
-                                self._operation_stats["total_time"] += time.time() - start_time
-                                return
-                        except Exception as e:
-                            logger.debug(
-                                f"Lexical search in table '{table}' failed: {type(e).__name__}"
-                            )
-                            continue
-                except Exception as e:
-                    logger.warning(f"Direct lexical search failed: {type(e).__name__}")
+                if ranking is not None and role_request is not None:
+                    role_request.skip("unsupported_role")
 
             # Semantic queries go directly to the vector index — plugins explicitly
             # return [] for semantic=True, so bypassing them is correct.

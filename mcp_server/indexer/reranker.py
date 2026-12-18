@@ -45,14 +45,25 @@ import logging
 import os
 import re as _re
 import threading
+import time
 import uuid
 
 # Define interfaces inline for now
 from abc import ABC, abstractmethod
+from concurrent.futures import Future
 from dataclasses import asdict
 from dataclasses import dataclass as dc
 from enum import Enum
 from typing import Any, Awaitable, Callable, Dict, List, Optional, TypeVar, cast
+
+from mcp_server.config import settings
+from mcp_server.indexing.decision_policy import (
+    ROLE_LAYOUT,
+    Role,
+    RoleFixture,
+    RoleSlot,
+    decide_role,
+)
 
 
 # Define SearchResult inline
@@ -191,6 +202,8 @@ class RerankDiagnostics:
     duration_ms: Optional[float] = None
     error: Optional[str] = None
     policy: Optional[str] = None
+    attempted_count: int | None = None
+    fallback_error: str | None = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -204,6 +217,12 @@ class RerankDiagnostics:
             "duration_ms": self.duration_ms,
             "error": self.error,
             "policy": self.policy,
+            **({"fallback_error": self.fallback_error} if self.fallback_error else {}),
+            **(
+                {"attempted_count": self.attempted_count}
+                if self.attempted_count is not None
+                else {}
+            ),
         }
 
 
@@ -574,7 +593,10 @@ class TFIDFReranker(BaseReranker):
                 "Scikit-learn not installed. Install with: pip install scikit-learn"
             )
         except Exception as e:
-            logger.error("Failed to initialize TF-IDF reranker: %s", _redact_error(e))
+            logger.error(
+                "Failed to initialize TF-IDF reranker: %s",
+                type(e).__name__ if self.config.get("private") else _redact_error(e),
+            )
             return Result.error(f"Initialization failed: {str(e)}")
 
     async def shutdown(self) -> Result:
@@ -661,7 +683,10 @@ class TFIDFReranker(BaseReranker):
             return Result.ok(rerank_result)
 
         except Exception as e:
-            logger.error("TF-IDF reranking failed: %s", _redact_error(e))
+            logger.error(
+                "TF-IDF reranking failed: %s",
+                type(e).__name__ if self.config.get("private") else _redact_error(e),
+            )
             return Result.error(f"Reranking failed: {str(e)}")
 
     def get_capabilities(self) -> Dict[str, Any]:
@@ -674,6 +699,189 @@ class TFIDFReranker(BaseReranker):
             "requires_api_key": False,
             "initialized": self.initialized,
         }
+
+
+ROLE_PREFIX_LIMIT = 8
+
+
+@dc(frozen=True)
+class RoleRanking:
+    """Immutable request configuration. Only tests supply a calibrated fixture."""
+
+    role: Role
+    mode: settings.DecisionMode
+    deadline: float
+    cancel_check: Callable[[], bool] | None = None
+    fixture: RoleFixture | None = None
+
+
+class RoleDecisionReranker(BaseReranker):
+    """Rank a bounded prefix without caching, dropping or replacing hits."""
+
+    def __init__(self, ranking: RoleRanking) -> None:
+        super().__init__({})
+        self.ranking = ranking
+        self._gate = threading.Lock()
+        self._closed = False
+        self._attempts = 0
+        self.diagnostics = RerankDiagnostics(
+            RerankOutcome.SKIPPED_POLICY, policy=ROLE_LAYOUT, attempted_count=0
+        )
+
+    def _begin_attempt(self) -> bool:
+        # Never invoke caller code while holding the deadline fence.
+        if self._stop_reason():
+            return False
+        with self._gate:
+            if self._closed or time.monotonic() >= self.ranking.deadline:
+                return False
+            self._attempts += 1
+            return True
+
+    def close_attempts(self) -> int:
+        """Fence late launches and snapshot even an in-flight provider call."""
+        with self._gate:
+            self._closed = True
+            return self._attempts
+
+    def _stop_reason(self) -> str | None:
+        cfg = self.ranking
+        if cfg.cancel_check and cfg.cancel_check():
+            return "cancelled"
+        if time.monotonic() >= cfg.deadline:
+            return "timeout"
+        if settings.role_decision_mode() is not cfg.mode:
+            return "denied"
+        return None
+
+    async def _local(self, query: str, results: list[SearchResult]) -> list[RerankItem] | None:
+        # The isolated adapter also bounds synchronous sklearn imports.
+        local = TFIDFReranker({"private": True})
+        ready = await local.initialize({})
+        if (
+            not ready.is_success
+            or not local.initialized
+            or self._stop_reason()
+            or not settings.learned_models_allowed()
+        ):
+            return None
+        cues = {
+            "defines": "def class function definition",
+            "calls": "call invoke usage",
+            "tests": "test tests assert pytest",
+            "config": "config settings yaml toml",
+        }
+        reply = await local.rerank(f"{query} {cues[self.ranking.role]}", results, len(results))
+        if reply.is_success and settings.learned_models_allowed():
+            return reply.data.results
+        return None
+
+    async def _score(
+        self, query: str, prefix: list[SearchResult]
+    ) -> tuple[dict[int, float], str | None]:
+        """Return confident matches only when every required batch succeeded."""
+        cfg = self.ranking
+        if not prefix or cfg.mode is settings.DecisionMode.OFF:
+            return {}, "off" if prefix else "empty"
+        slots = [
+            RoleSlot(str(i), i, hit.file_path, hit.snippet, hit.start_line, hit.end_line)
+            for i, hit in enumerate(prefix)
+        ]
+        confident: dict[int, float] = {}
+        start = 0
+        while start < len(slots):
+            if reason := self._stop_reason():
+                return {}, reason
+            if not settings.role_decisions_allowed(cfg.mode):
+                return {}, "denied"
+            size = 4 if len(slots) - start >= 4 else 1
+            batch = slots[start : start + size]
+            decision = await decide_role(
+                query=query,
+                role=cfg.role,
+                slots=batch,
+                deadline=cfg.deadline,
+                expected_mode=cfg.mode,
+                cancel_check=cfg.cancel_check,
+                fixture=cfg.fixture,
+                begin_attempt=self._begin_attempt,
+            )
+            if decision.reason != "ok":
+                return {}, decision.reason
+            if cfg.mode is settings.DecisionMode.ENFORCE:
+                if not decision.can_enforce or decision.threshold is None:
+                    return {}, "uncalibrated"
+                for slot, score in zip(batch, decision.scores, strict=True):
+                    if (score.position, score.candidate_id) != (slot.position, slot.candidate_id):
+                        return {}, "invalid_response"
+                    if score.relevance >= decision.threshold:
+                        confident[slot.position] = score.relevance
+            start += size
+        return confident, None
+
+    async def rerank(
+        self, query: str, results: list[SearchResult], top_k: int | None = 10
+    ) -> Result:
+        """Commit a permutation only after the entire prefix has succeeded."""
+        cfg = self.ranking
+        diag = self.diagnostics
+        selected = results[:top_k]
+        prefix = selected[:ROLE_PREFIX_LIMIT]
+        diag.candidate_count = len(prefix)
+        baseline = [RerankItem(hit, 0.0, i, i) for i, hit in enumerate(selected)]
+        ranked = baseline
+        try:
+            confident, reason = await self._score(query, prefix)
+        except Exception:
+            confident, reason = {}, "invalid_response"
+
+        diag.attempted_count = self.close_attempts()
+        if diag.attempted_count:
+            diag.provider = "jev"
+        if not reason:
+            diag.outcome = RerankOutcome.ATTEMPTED
+            if cfg.mode is settings.DecisionMode.ENFORCE:
+                order = sorted(range(len(selected)), key=lambda i: -confident.get(i, -1))
+                ranked = [
+                    RerankItem(selected[i], confident.get(i, 0.0), i, rank)
+                    for rank, i in enumerate(order)
+                ]
+        elif (
+            cfg.mode is settings.DecisionMode.ENFORCE
+            and prefix
+            and reason != "cancelled"
+            and not self._stop_reason()
+            and settings.learned_models_allowed()
+        ):
+            try:
+                async with asyncio.timeout(cfg.deadline - time.monotonic()):
+                    local = await self._local(query, prefix)
+                if local is not None and not self._stop_reason():
+                    ranked = local + baseline[len(prefix) :]
+                    diag.outcome = RerankOutcome.FALLBACK_APPLIED
+                    diag.fallback_provider = diag.provider = "tfidf"
+                else:
+                    diag.fallback_error = "unavailable"
+            except TimeoutError:
+                reason = "timeout"
+            except Exception:
+                diag.fallback_error = "unavailable"
+        if stopped := self._stop_reason():
+            ranked = baseline
+            reason = stopped
+            diag.fallback_provider = None
+            diag.provider = "jev" if diag.attempted_count else None
+            diag.outcome = RerankOutcome.SKIPPED_POLICY
+        if reason and diag.attempted_count:
+            diag.failed_provider = "jev"
+            if not diag.fallback_provider:
+                diag.outcome = RerankOutcome.FAILED
+        diag.error = reason
+        diag.reordered = any(item.original_rank != i for i, item in enumerate(ranked))
+        if diag.reordered and not diag.fallback_provider:
+            diag.outcome = RerankOutcome.SUCCEEDED
+        diag.returned_count = len(ranked)
+        return Result.ok(RerankResult(ranked, {"diagnostics": diag.to_dict()}))
 
 
 class HybridReranker(BaseReranker):
@@ -1031,11 +1239,51 @@ def run_coroutine_sync(coro: Awaitable[_T], *, timeout: Optional[float] = None) 
     return cast(_T, box["value"])
 
 
+# A slow cancellation must not retain an unbounded number of private loops.
+# The worker owns its slot through finalizers, even after a caller timed out.
+_deadline_workers = threading.BoundedSemaphore(2)
+
+
+def _run_until_deadline(start: Callable[[], Awaitable[_T]], deadline: float) -> _T:
+    """Return on deadline while an isolated loop owns cancellation and cleanup."""
+    outcome: Future[_T] = Future()
+
+    def worker() -> None:
+        try:
+            with asyncio.Runner() as runner:
+                # Observe failures during detached provider teardown without
+                # logging an exception, task repr, request or provider response.
+                runner.get_loop().set_exception_handler(
+                    lambda loop, context: logger.warning("Role worker cleanup failed")
+                )
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                outcome.set_result(runner.run(asyncio.wait_for(start(), remaining)))
+        except BaseException as exc:
+            if not outcome.done():
+                outcome.set_exception(exc)
+        finally:
+            _deadline_workers.release()
+
+    remaining = deadline - time.monotonic()
+    if remaining <= 0 or not _deadline_workers.acquire(timeout=remaining):
+        raise TimeoutError
+    try:
+        threading.Thread(target=worker, name="role-rerank", daemon=True).start()
+    except BaseException:
+        _deadline_workers.release()
+        raise
+    return outcome.result(timeout=max(0.0, deadline - time.monotonic()))
+
+
 class SyncRerankerAdapter:
     """Thin synchronous facade over an async :class:`IReranker`.
 
     Lets synchronous call sites drive an async reranker through
-    :func:`run_coroutine_sync` without managing an event loop themselves. It is
+    :func:`run_coroutine_sync` without managing an event loop themselves. An
+    absolute monotonic deadline opts into an isolated, bounded worker even
+    on a synchronous thread, so delayed cancellation cannot stall search. It is
     intentionally minimal: it forwards ``(query, results, top_k)`` straight to
     the async ``rerank`` and returns whatever that returns (a
     ``Result[RerankResult]`` for canonical implementations). Any dispatcher-side
@@ -1043,11 +1291,22 @@ class SyncRerankerAdapter:
     concern and deliberately NOT baked in here.
     """
 
-    def __init__(self, async_reranker: "IReranker", *, timeout: Optional[float] = None):
+    def __init__(
+        self,
+        async_reranker: "IReranker",
+        *,
+        timeout: Optional[float] = None,
+        deadline: float | None = None,
+    ):
+        self._deadline = deadline
         self._reranker = async_reranker
         self._timeout = timeout
 
     def rerank(self, query: str, results: List[SearchResult], top_k: Optional[int] = None) -> Any:
+        if self._deadline is not None:
+            return _run_until_deadline(
+                lambda: self._reranker.rerank(query, results, top_k), self._deadline
+            )
         return run_coroutine_sync(
             self._reranker.rerank(query, results, top_k), timeout=self._timeout
         )

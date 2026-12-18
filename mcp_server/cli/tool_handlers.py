@@ -11,6 +11,7 @@ import functools
 import json
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, Sequence
@@ -42,7 +43,7 @@ from mcp_server.core.repo_resolver import (
     run_repository_mutation,
 )
 from mcp_server.dispatcher.dispatcher_enhanced import SemanticSearchFailure
-from mcp_server.dispatcher.protocol import DispatcherProtocol
+from mcp_server.dispatcher.protocol import DispatcherProtocol, RoleRequest
 from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadiness,
@@ -605,6 +606,9 @@ async def handle_search_code(
         ]
 
     repository = (arguments or {}).get("repository")
+    # Reserve 250 ms for the fresh generation check and response serialization.
+    search_timeout = 10.0
+    role_deadline = time.monotonic() + search_timeout - 0.25
     # One git observation per checkout for admission and context creation,
     # carried into the executor thread; the service rechecks once, fresh,
     # after the query (#145).
@@ -631,7 +635,10 @@ async def handle_search_code(
             ]
 
     try:
+        if "role" in arguments and arguments["role"] is None:
+            raise ClientValidationError("Invalid query", "Invalid search role")
         options = build_search_options(
+            role=arguments.get("role"),
             query=query,
             repository=repository,
             semantic=(arguments or {}).get("semantic", False),
@@ -666,18 +673,21 @@ async def handle_search_code(
         lazy_ctx = request_context.run(_resolve_ctx, repo_resolver, repository)
         sqlite_store = lazy_ctx.sqlite_store if lazy_ctx else None
 
+    cancel = threading.Event()
+    role_request = RoleRequest(role_deadline, cancel.is_set)
     try:
         result = await asyncio.wait_for(
             asyncio.get_event_loop().run_in_executor(
                 None,
                 lambda: request_context.run(
                     execute_search_service,
+                    **({"role_request": role_request} if options.role is not None else {}),
                     dispatcher=dispatcher,
                     repo_resolver=repo_resolver,
                     options=options,
                 ),
             ),
-            timeout=10.0,
+            timeout=search_timeout,
         )
     except asyncio.TimeoutError:
         return [
@@ -705,6 +715,8 @@ async def handle_search_code(
                 ),
             )
         ]
+    finally:
+        cancel.set()
 
     logger.info(f"Search completed with {len(result.results)} results")
 
@@ -738,8 +750,15 @@ async def handle_search_code(
         else getattr(semantic_readiness, "collection_name", None)
     )
 
+    def search_response_text(payload: Any) -> list[types.TextContent]:
+        # The legacy DEBUG path prints a response excerpt. Role evidence and
+        # the query must never enter diagnostics.
+        if options.role is not None:
+            return [types.TextContent(type="text", text=json.dumps(payload, indent=2))]
+        return _json_text_response(payload)
+
     if result.index_unavailable is not None:
-        return _json_text_response(
+        return search_response_text(
             {
                 "error": "Index unavailable",
                 "code": result.index_unavailable.code,
@@ -751,13 +770,15 @@ async def handle_search_code(
                 "query": query,
             }
         )
+    rerank = getattr(result, "rerank", None) if options.role is not None else None
     if result.code == "semantic_not_ready":
-        return _json_text_response(
+        return search_response_text(
             {
                 "results": [],
                 "code": "semantic_not_ready",
                 "query": query,
                 "semantic_requested": True,
+                **({"rerank": rerank} if rerank is not None else {}),
                 "semantic_source": "semantic",
                 "semantic_profile_id": result.semantic_profile_id,
                 "semantic_collection_name": result.semantic_collection_name,
@@ -770,12 +791,13 @@ async def handle_search_code(
             }
         )
     if result.code == "semantic_search_failed":
-        return _json_text_response(
+        return search_response_text(
             {
                 "results": [],
                 "code": "semantic_search_failed",
                 "query": query,
                 "semantic_requested": True,
+                **({"rerank": rerank} if rerank is not None else {}),
                 "semantic_source": "semantic",
                 "semantic_profile_id": result.semantic_profile_id,
                 "semantic_collection_name": result.semantic_collection_name,
@@ -870,11 +892,13 @@ async def handle_search_code(
             or include_source_metadata
         )
         search_response: dict[str, Any] | list[dict[str, Any]]
-        if semantic or filtered_or_enriched:
+        if semantic or filtered_or_enriched or rerank is not None:
             search_response = {
                 "results": results_data,
                 "query": query,
             }
+            if rerank is not None:
+                search_response["rerank"] = rerank
             if semantic:
                 search_response["semantic_requested"] = True
                 search_response["semantic_source"] = "semantic"
@@ -921,7 +945,7 @@ async def handle_search_code(
             search_response["note"] = (
                 f"{search_response['note']}; {note}" if search_response.get("note") else note
             )
-        return [types.TextContent(type="text", text=_ensure_response(search_response))]
+        return search_response_text(search_response)
     else:
         response_data: dict = {
             "results": [],
@@ -932,6 +956,8 @@ async def handle_search_code(
                 else (result.message or "No results found in index")
             ),
         }
+        if rerank is not None:
+            response_data["rerank"] = rerank
         if semantic:
             response_data["semantic_requested"] = True
             response_data["semantic_source"] = "semantic"
@@ -962,7 +988,7 @@ async def handle_search_code(
             response_data["note"] = (
                 f"{response_data['note']}; {note}" if response_data.get("note") else note
             )
-        return [types.TextContent(type="text", text=_ensure_response(response_data))]
+        return search_response_text(response_data)
 
 
 def _build_repositories(repo_resolver: Any, dispatcher: Any = None) -> list:

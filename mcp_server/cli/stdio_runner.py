@@ -46,6 +46,7 @@ from mcp_server.cli.task_runtime import (
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
 from mcp_server.dispatcher.simple_dispatcher import SimpleDispatcher
 from mcp_server.health.repository_readiness import ReadinessClassifier, RepositoryReadinessState
+from mcp_server.indexing.decision_policy import ROLES
 from mcp_server.metrics.prometheus_exporter import (
     PrometheusExporter,
     get_prometheus_exporter,
@@ -201,6 +202,7 @@ _SEMANTIC_REFUSAL_SCHEMA: dict[str, Any] = {
         "code": {"enum": ["semantic_not_ready", "semantic_search_failed"]},
         "query": {"type": "string"},
         "semantic_requested": {"const": True},
+        "rerank": {"type": "object"},
         "semantic_source": {"const": "semantic"},
         "semantic_profile_id": {"type": ["string", "null"]},
         "semantic_collection_name": {"type": ["string", "null"]},
@@ -642,11 +644,17 @@ def _build_tool_list() -> list[types.Tool]:
                 "inside MCP_ALLOWED_ROOTS. Semantic search can send the query to a configured "
                 "embedding provider. With an active summary writer and store, search hits can "
                 "queue up to five chunks. Search warmup drains these entries without provider "
-                "calls or writes."
+                "calls or writes. Optional role ranking in commercial shadow mode can send "
+                "the query, relative paths and selected code snippets to TypeSafe AI."
             ),
             input_schema=_object_schema(
                 {
                     "query": {"type": "string", "description": "The search query"},
+                    "role": {
+                        "type": "string",
+                        "enum": list(ROLES),
+                        "description": "Prefer definitions, calls, tests or configuration in lexical search.",
+                    },
                     "repository": {
                         "type": "string",
                         "description": _REPOSITORY_DESCRIPTION,
@@ -763,6 +771,7 @@ def _build_tool_list() -> list[types.Tool]:
                             "message": {"type": "string"},
                             "readiness": {"type": "object"},
                             "coverage": {"type": "object"},
+                            "rerank": {"type": "object"},
                             "indexing_in_progress": {"type": "boolean"},
                             "note": {"type": "string"},
                             "semantic_requested": {"type": "boolean"},

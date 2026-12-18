@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from mcp_server.indexing.decision_policy import ROLES, Role
 from mcp_server.indexing.source_metadata import normalize_friction_category
 
 
@@ -39,8 +40,11 @@ class ClientSearchOptions:
     history_labels: tuple[str, ...] = field(default_factory=tuple)
     history_repos: tuple[str, ...] = field(default_factory=tuple)
     include_source_metadata: bool = False
+    role: Role | None = None
 
     def __post_init__(self) -> None:
+        if self.role is not None and (type(self.role) is not str or self.role not in ROLES):
+            raise ValueError("role must be defines, calls, tests or config")
         if not self.query.strip():
             raise ValueError("'query' parameter is required")
         if self.limit < 1:
@@ -103,6 +107,7 @@ class ClientSearchResult:
     #: Readiness ``coverage`` when the published generation left languages
     #: out (Consiliency/Code-Index-MCP#117); None while coverage is complete.
     coverage: dict[str, Any] | None = None
+    rerank: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)

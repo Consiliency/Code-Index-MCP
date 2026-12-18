@@ -452,6 +452,42 @@ file and save no calls.
   `chunks_summarized` counts committed rows. Zero work keeps the legacy
   synchronous `persisted=true` and task `persisted=false` distinction.
 
+### C1 role search (offline validation only)
+
+Python `ClientSearchOptions(query="make_widget", role="calls")` and STDIO
+`search_code` accept `defines`, `calls`, `tests` or `config`. Select
+`RERANKER_TYPE=role-decision` explicitly on the enhanced dispatcher.
+`MCP_ROLE_DECISIONS` defaults to `off`. Missing roles and disabled or unknown
+modes keep ordinary search ordering. Simple, semantic, fuzzy, history and
+friction searches keep their existing retrieval and report `unsupported_role`
+on successful role requests.
+
+**Shadow can send code.** The `shadow` mode sends the query, requested role,
+relative paths, selected snippets and spans to TypeSafe AI Jev only with
+`MCP_DEPLOYMENT_PROFILE=commercial`, `MCP_ALLOW_COMMERCIAL_EGRESS=1`,
+both commercial and learned-model permissions, the approved `typesafeai`
+provider and a configured credential. It returns the original results in
+their original order. No live threshold is calibrated. In `enforce` mode
+only injected offline fixtures can authorize a Jev permutation. No live
+accuracy, cost or latency claim follows from these tests.
+
+Role ranking retains the baseline top K. A symbol query can fill spare
+slots with BM25 matches for the identifier. A full K cannot gain new hits.
+Only the first eight candidates are scored, four at a time followed by
+singletons. A failed batch discards all decision scores. When learned
+models are permitted, enforce can fall back to local TF-IDF using an
+already installed scikit-learn. It downloads nothing. An unavailable local
+scorer, lexical-only or unknown profile, cancellation or exhausted budget
+keeps the baseline. `MCP_RERANK_TIMEOUT_S` covers all batches and fallback
+together, with a shorter cap when needed to finish the STDIO request.
+At most two role workers run at once per process. Waiting for a slot
+uses the same budget. A timed-out worker retains its slot through cleanup.
+
+The optional `rerank` diagnostics report provider, `attempted_count`
+(Jev requests), fallback provider, reason in `error`, and whether the order
+changed. They contain no decision evidence or probabilities. HTTP and
+cross-repository ranking are unchanged.
+
 ## V13 Verification Boundary
 
 Published tiers above are unchanged. The `>=3.14` package requirement (from
