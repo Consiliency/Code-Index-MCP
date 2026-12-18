@@ -748,3 +748,14 @@ def test_window_closing_during_a_failed_batch_starts_no_per_chunk_calls(prefill)
     assert payload["stop_reason"] == "max_seconds"
     assert len(ctx["summarizer"].calls) == 1
     assert payload["written"] == 0
+
+
+def test_duplicate_generation_ids_never_consume_the_prefill_budget(prefill):
+    ctx = prefill
+    ctx["summarizer"].answer = lambda ids: [ids[0], ids[0], "foreign"]
+    result, payload = _summarize(ctx, "--limit", "2")
+    assert result.exit_code == 1
+    assert payload["stop_reason"] == "no_progress"
+    assert payload["written"] == 0
+    assert _summaries(ctx) == {}
+    assert len(ctx["summarizer"].calls) == 1

@@ -410,6 +410,48 @@ as `SummarizeFileChunks_spec_sync` and `requested_model_sync()`. The latter
 returns the bare model name (`gpt-oss-120b`). The default `schema_attempts = 1`
 means BAML does not ask the provider again to repair a malformed response.
 
+### C2 summary decisions (offline validation only)
+
+`MCP_SUMMARY_DECISIONS` defaults to `off`. Unknown values disable decisions.
+Live `enforce` is uncalibrated and cannot save generation. Only injected
+offline fixtures can enforce a decision. No live accuracy, savings, provider
+entitlement or deployment qualification has been measured.
+
+**Shadow sends source.** It requires an explicitly selected
+`MCP_DEPLOYMENT_PROFILE=commercial`, `MCP_ALLOW_COMMERCIAL_EGRESS=1`,
+permission for both commercial egress and learned models, and the approved
+`typesafeai` decision provider. An eligible request can send the whole
+verified Python file, symbol spans and previous chunk text to Typesafe AI.
+Allow up to four requests per selected file window, in groups of four real
+targets followed by singletons. Each request is limited to 64 KiB of encoded
+state and at most two seconds within the available window. Shadow leaves
+generation unchanged. A mixed generation batch may still include the whole
+file and save no calls.
+
+- A verified field getter or setter, explicit re-export, literal constant or
+  generated identity wrapper can yield a preview-only `local_descriptions`
+  entry. The entry never supplies a stored summary, an embedding or strict
+  coverage. Search warmup continues to drain metadata-bearing entries without
+  live inference or storage. The separate lazy writer remains non-authoritative.
+- Reuse needs a unique authoritative profile generation with a verified model
+  and matching prompt fingerprint. A versioned audit digest binds the output
+  to the indexed source and Python syntax. Even a changed sibling body or
+  directive invalidates the whole file. Single-file replacement can carry up
+  to 16 predecessor rows and 64 KiB in memory for that operation. Missing or
+  ambiguous evidence, unsupported code and staged rebuilds use normal
+  generation. No historical source or vectors are restored.
+- `summarize_sample` with `persist=false` never writes, including during
+  recovery. Its legacy `summaries_written` counts returned generated summaries
+  in previews. For actual writes use the per-file
+  `summary_work.summaries_committed`. Local descriptions are excluded from
+  both counts. Missing IDs and drain status describe authoritative coverage.
+- `summary_work` separates decision attempts, requested targets, generation
+  calls (including failed attempts and recovery), accepted generations, local
+  descriptions, committed reuse and fallback reasons. Calls count provider
+  invocations above SDK-internal retries. For successful `write_summaries`,
+  `chunks_summarized` counts committed rows. Zero work keeps the legacy
+  synchronous `persisted=true` and task `persisted=false` distinction.
+
 ## V13 Verification Boundary
 
 Published tiers above are unchanged. The `>=3.14` package requirement (from

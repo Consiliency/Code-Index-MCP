@@ -761,7 +761,9 @@ async def test_file_batch_summarizer_falls_back_to_topological_path_when_large_f
 
     assert topological_called["value"] is True
     assert profile_attempts["count"] == 1
-    assert result.summaries_written == 2
+    assert result.summaries_written == result.summaries_committed == 0
+    assert len(result.summaries) == result.work.generated_targets == 2
+    assert result.remaining_chunks == 2 and not result.scope_drained
 
 
 @pytest.mark.asyncio
@@ -1257,7 +1259,7 @@ async def test_process_scope_retries_large_file_profile_recovery_until_backlog_i
     assert result.summaries_written == 3
     assert result.authoritative_chunks == 3
     assert result.chunks_attempted == 5
-    assert result.missing_chunk_ids == ("chunk-2", "chunk-3")
+    assert result.missing_chunk_ids == () and result.scope_drained
 
 
 @pytest.mark.asyncio
@@ -2244,7 +2246,7 @@ async def test_stop_during_profile_recovery_starts_no_next_batch(tmp_path, monke
 async def test_stop_before_model_resolution_never_starts_the_models_probe(
     tmp_path, monkeypatch, stop_set
 ):
-    """A call that succeeds after a stop records the model without probing /models."""
+    """A stop while a generation runs prevents both probing and storage."""
     from mcp_server.indexing import summarization
 
     store, file_id = _seed_chunk_summary_tables(tmp_path / "probe.db", tmp_path)
@@ -2292,23 +2294,19 @@ async def test_stop_before_model_resolution_never_starts_the_models_probe(
         cancel_check=(lambda: stop["requested"]) if stop_set else None,
     )
 
-    assert summary == "Summary from BAML. It is synthetic."
     with sqlite3.connect(tmp_path / "probe.db") as conn:
-        llm_model, audit = conn.execute(
+        row = conn.execute(
             "SELECT llm_model, audit_metadata FROM chunk_summaries WHERE chunk_hash = ?",
             ("chunk-probe",),
         ).fetchone()
-    audit = json.loads(audit)
     if stop_set:
-        assert probes == []  # no uncached GET /models after the stop
-        assert llm_model == "chat"
-        assert audit["configured_model_name"] == "chat"
-        assert audit["model_resolution_strategy"] == "unresolved_stop_requested"
-        assert "effective_model_name" not in audit
+        assert summary is None and row is None
+        assert probes == []
     else:
-        # Default (no stop check): resolved once, then cached, as before.
+        assert summary == "Summary from BAML. It is synthetic."
         assert probes == ["http://127.0.0.1:9/v1"]
-        assert llm_model == "served-model"
+        assert row[0] == "served-model"
+        audit = json.loads(row[1])
         assert audit["effective_model_name"] == "served-model"
         assert audit["model_resolution_strategy"] == "single_served_model"
 

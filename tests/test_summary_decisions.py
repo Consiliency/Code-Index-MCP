@@ -1,0 +1,931 @@
+"""C2 mechanics with real SQLite rows and injected offline providers only."""
+
+import hashlib
+import json
+import re
+import socket
+
+import pytest
+
+from mcp_server.indexing.decision_policy import SUMMARY_LAYOUT, Probabilities, SummaryFixture
+from mcp_server.indexing.summarization import FileBatchSummarizer
+from mcp_server.storage.sqlite_store import SQLiteStore
+
+TRIVIAL = [
+    "def name(self): return self.name",
+    "def set_age(self, age): self.age = age",
+    "from api import Client as Client",
+    "LIMIT = 10",
+]
+
+
+@pytest.fixture
+def offline(tmp_path, monkeypatch):
+    def deny(*args, **kwargs):
+        pytest.fail("Unexpected network or model probe")
+
+    monkeypatch.setattr(socket.socket, "connect", deny)
+    monkeypatch.setattr("mcp_server.indexing.summarization.resolve_enrichment_model", deny)
+    monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "commercial")
+    monkeypatch.setenv("MCP_ALLOW_COMMERCIAL_EGRESS", "1")
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "enforce")
+    monkeypatch.delenv("CEREBRAS_API_KEY", raising=False)
+    requests, generations = [], []
+
+    async def predict(state):
+        data = json.loads(state)
+        requests.append(data)
+        return {key: {"self_describing": 1.0, "cosmetic_diff": 1.0} for key in data["slots"]}
+
+    async def generate(system, prompt, **kwargs):
+        ids = re.findall("^chunk_id: (.+)$", prompt, re.M)
+        generations.append(ids)
+        return (
+            json.dumps(
+                {
+                    "summaries": [
+                        {"chunk_id": cid, "summary": f"Generated {cid}."} for cid in reversed(ids)
+                    ]
+                }
+            ),
+            "fixture",
+        )
+
+    fixture = SummaryFixture(
+        SUMMARY_LAYOUT, {n: Probabilities(0.99, 0.99) for n in (1, 4)}, predict
+    )
+    store = SQLiteStore(str(tmp_path / "sample.db"))
+    repo = store.ensure_repository_row(tmp_path)
+    path = tmp_path / "sample.py"
+    source = "\n".join(TRIVIAL) + "\n"
+    path.write_text(source)
+    file_id = store.store_file(
+        repo,
+        path=path,
+        relative_path=path.name,
+        language="python",
+        size=len(source),
+        content_hash=hashlib.sha256(source.encode()).hexdigest(),
+    )
+    chunks = []
+    for i, content in enumerate(TRIVIAL, 1):
+        chunk = dict(
+            chunk_id=f"id-{i}", line_start=i, line_end=i, content=content, language="python"
+        )
+        start = source.index(content)
+        store.store_chunk(
+            **chunk,
+            file_id=file_id,
+            content_start=start,
+            content_end=start + len(content),
+            node_id=f"node-{i}",
+            treesitter_file_id="tree",
+        )
+        chunks.append(chunk)
+    writer = FileBatchSummarizer(
+        str(store.db_path),
+        None,
+        summarization_config={
+            "base_url": "http://127.0.0.1:9",
+            "model_name": "fixture",
+            "profile_id": "fixture",
+        },
+        decision_fixture=fixture,
+    )
+    monkeypatch.setattr(writer, "_call_profile_api", generate)
+    yield store, writer, dict(
+        file_id=file_id, file_path=str(path), file_content=source, chunks=chunks
+    ), requests, generations
+    store.close()
+
+
+async def test_four_target_preview(offline, monkeypatch):
+    store, writer, args, requests, generations = offline
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
+    control = await writer.summarize_file_chunks(**args, persist=False)
+    ids = [c["chunk_id"] for c in args["chunks"]]
+    assert generations == [ids] and requests == []
+    assert [s.chunk_id for s in control.summaries] == ids
+    assert control.work.generation_calls == 1 and control.work.generation_targets == 4
+    assert control.summaries_written == control.summaries_committed == 0
+
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "enforce")
+    generations.clear()
+    result = await writer.summarize_file_chunks(**args, persist=False)
+    assert len(requests) == 1 and len(requests[0]["slots"]) == 4 and generations == []
+    assert result.work.decision_attempts == 1 and result.work.decision_targets == 4
+    assert result.work.generation_calls == result.work.generation_targets == 0
+    assert [d.chunk_id for d in result.local_descriptions] == ids
+    assert result.summaries == ()
+    assert (
+        result.summaries_written == result.summaries_committed == result.authoritative_chunks == 0
+    )
+    assert result.remaining_chunks == 4 and result.missing_chunk_ids == tuple(ids)
+    assert not result.scope_drained
+    assert all(store.get_chunk_summary(cid) is None for cid in ids)
+
+
+@pytest.fixture
+def update(offline, tmp_path, monkeypatch):
+    import ast
+    from types import SimpleNamespace
+
+    from mcp_server.core.path_resolver import PathResolver
+    from mcp_server.core.repo_context import RepoContext
+    from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
+    from mcp_server.indexing import summarization
+    from mcp_server.setup.semantic_preflight import EnrichmentModelResolution
+
+    _, writer, _, requests, generations = offline
+    store = SQLiteStore(str(tmp_path / "update.db"), path_resolver=PathResolver(tmp_path))
+    ctx = RepoContext(
+        "fixture", store, tmp_path, "main", SimpleNamespace(path=tmp_path, index_generation="g1")
+    )
+    dispatcher = EnhancedDispatcher(
+        plugins=[],
+        enable_advanced_features=False,
+        use_plugin_factory=False,
+        semantic_search_enabled=False,
+        memory_aware=False,
+        multi_repo_enabled=False,
+    )
+
+    def shard(path, source, root):
+        return {
+            "symbols": [
+                {
+                    "name": node.name,
+                    "kind": "function",
+                    "line_start": node.lineno,
+                    "line_end": node.end_lineno,
+                }
+                for node in ast.parse(source).body
+                if hasattr(node, "name")
+            ]
+        }
+
+    def strict_batch(paths, **kwargs):
+        # Exercise the real strict semantic input builder without constructing
+        # an embedding client or writing vectors.
+        from mcp_server.utils.semantic_indexer import SemanticIndexer
+
+        indexer = object.__new__(SemanticIndexer)
+        indexer.path_resolver = PathResolver(tmp_path)
+        indexer.sqlite_store = store
+        indexer.staging = True
+        for path in paths:
+            prepared = indexer._prepare_file_for_indexing(path, kwargs["expected_summary_contract"])
+            assert prepared and not prepared["missing_summary_chunk_ids"]
+            assert prepared["summary_snapshot"]
+            for summary in prepared["summary_snapshot"].values():
+                assert (
+                    summary
+                    and summary[1]
+                    and any(summary[0] in text for text in prepared["embedding_inputs"])
+                )
+        assert kwargs["require_summaries"]
+        assert kwargs["expected_summary_contract"] == dispatcher.get_semantic_summary_contract(ctx)
+        assert dispatcher._count_missing_summaries_for_paths(ctx, paths) == 0
+        return {"files_indexed": len(paths)}
+
+    monkeypatch.setattr(dispatcher, "_build_exact_bounded_python_shard", shard)
+    monkeypatch.setattr(
+        dispatcher,
+        "_get_semantic_indexer",
+        lambda ctx: SimpleNamespace(index_files_batch=strict_batch),
+    )
+    monkeypatch.setattr(
+        "mcp_server.setup.semantic_preflight.run_semantic_preflight",
+        lambda **kw: SimpleNamespace(to_dict=lambda: {"can_write_semantic_vectors": True}),
+    )
+    monkeypatch.setattr(
+        "mcp_server.dispatcher.dispatcher_enhanced.reload_settings",
+        lambda: SimpleNamespace(
+            get_semantic_default_profile=lambda: "fixture",
+            semantic_preflight_timeout_seconds=5,
+            get_profile_summarization_config=lambda profile: dict(writer.summarization_config),
+        ),
+    )
+    monkeypatch.setattr(
+        summarization,
+        "resolve_enrichment_model",
+        lambda **kw: EnrichmentModelResolution(
+            "fixture", "fixture", "configured_model_served", ["fixture"], True
+        ),
+    )
+    monkeypatch.setattr(
+        summarization.ChunkWriter,
+        "_call_profile_api",
+        lambda self, *args, **kw: writer._call_profile_api(*args, **kw),
+    )
+    original = summarization.ComprehensiveChunkWriter
+    monkeypatch.setattr(
+        summarization,
+        "ComprehensiveChunkWriter",
+        lambda **kw: original(**kw, decision_fixture=writer.decision_fixture),
+    )
+    yield ctx, dispatcher, requests, generations
+    dispatcher.shutdown()
+    store.close()
+
+
+def test_mixed_real_update_and_repeat(update):
+    ctx, dispatcher, requests, generations = update
+    store = ctx.sqlite_store
+
+    def index(name, body, semantic=True):
+        path = ctx.workspace_root / f"{name}.py"
+        path.write_text(f"def {name}(self):\n    {body}\n")
+        result = dispatcher.index_file(ctx, path, do_semantic=semantic)
+        assert result.error is None, result
+        if semantic:
+            assert result.semantic["semantic_indexed"] == 1
+        return result.semantic
+
+    def retrieval():
+        return [
+            (store.search_bm25(name)[0]["relative_path"], store.get_symbol(name)[0]["line_start"])
+            for name in ("price", "name", "total", "tax")
+        ]
+
+    index("price", "return 1+2")
+    index("name", "return self.old", False)
+    index("total", "return 10")
+    index("tax", "return 3")
+    before = retrieval()
+    assert not requests and len(generations) == 3
+    old_id = generations[0][0]
+    prior = store.get_chunk_summary(old_id)
+    assert prior["audit_metadata"]["summary_evidence"]
+    generations.clear()
+    mixed = [
+        index("price", "return 1 + 2"),
+        index("name", "return self.name"),
+        index("total", "return 11"),
+        index("tax", "if self.due: return 3"),
+    ]
+    assert retrieval() == before
+    assert sum(r["summaries_committed"] for r in mixed) == 4
+    assert sum(r["summary_work"]["generated_targets"] for r in mixed) == 3
+    assert sum(r["summary_work"]["reused_targets"] for r in mixed) == 1
+    assert all(r["summary_scope_drained"] and not r["summary_remaining_chunks"] for r in mixed)
+    assert len(requests) == 1 and len(generations) == 3
+    assert store.get_chunk_summary(old_id) is None
+    with store._get_connection() as conn:
+        rows = conn.execute(
+            "SELECT chunk_hash FROM chunk_summaries WHERE is_authoritative=1"
+        ).fetchall()
+        assert len(rows) == 4
+        new_id = conn.execute(
+            "SELECT c.chunk_id FROM code_chunks c JOIN files f ON f.id=c.file_id "
+            "WHERE f.relative_path='price.py'"
+        ).fetchone()[0]
+    reused = store.get_chunk_summary(new_id)
+    assert reused["summary_text"] == prior["summary_text"]
+    assert reused["audit_metadata"]["reuse"]["predecessor_digest"]
+    assert reused["prompt_fingerprint"] == prior["prompt_fingerprint"]
+    requests.clear()
+    generations.clear()
+    cosmetic = index("price", "return 1  +  2")
+    assert cosmetic["summary_work"]["reused_targets"] == 1
+    assert len(requests) == 1 and not generations
+    requests.clear()
+    repeated = dispatcher.rebuild_semantic_for_paths(
+        ctx, [ctx.workspace_root / f"{name}.py" for name in ("price", "name", "total", "tax")]
+    )
+    assert not requests and not generations and repeated["summaries_committed"] == 0
+
+
+def test_sibling_behavior_change_invalidates_entire_context(update):
+    ctx, dispatcher, requests, generations = update
+    path = ctx.workspace_root / "siblings.py"
+    for value in (1, 2):
+        path.write_text(
+            "def unchanged():\n    return 3 + 4\n\n" + f"def changed():\n    return {value}\n"
+        )
+        result = dispatcher.index_file(ctx, path)
+        assert not result.error and result.semantic["summary_work"]["generated_targets"] == 2
+    assert not requests and [len(call) for call in generations] == [2, 2]
+
+
+@pytest.mark.parametrize("era", ["2025-11-25", "2026-07-28"])
+async def test_preview_over_stdio(offline, monkeypatch, tmp_path, era):
+    from copy import deepcopy
+
+    from jsonschema import Draft202012Validator
+
+    from mcp_server.cli import stdio_runner
+    from mcp_server.cli.handshake import HandshakeGate
+    from tests.test_mcp2_stdio_wire import MODERN_META, _connected
+
+    store, writer, args, requests, generations = offline
+    monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(tmp_path))
+    monkeypatch.setattr(
+        "mcp_server.indexing.summarization.FileBatchSummarizer", lambda **kw: writer
+    )
+    from mcp_server.indexing.summarization import LazyChunkWriter
+
+    lazy = LazyChunkWriter(store.db_path, None, summarization_config=writer.summarization_config)
+    for name, value in {
+        "_lazy_summarizer": lazy,
+        "_repo_resolver": None,
+        "sqlite_store": store,
+        "_gate": HandshakeGate(secret=""),
+        "dispatcher": object(),
+    }.items():
+        monkeypatch.setattr(stdio_runner, name, value)
+    discovery = era == "2026-07-28"
+    meta = {"_meta": MODERN_META} if discovery else {}
+    async with _connected(None if discovery else era, raw_stdio=True) as (wire, _):
+        if discovery:
+            assert era in (await wire.result("server/discover", meta))["supportedVersions"]
+        listed = (await wire.result("tools/list", meta))["tools"]
+        schemas = {t["name"]: Draft202012Validator(t["outputSchema"]) for t in listed}
+        response = await wire.request(
+            "tools/call",
+            {**meta, "name": "summarize_sample", "arguments": {"paths": [args["file_path"]]}},
+        )
+    result = response["result"]
+    assert not result["isError"], result
+    payload = result["structuredContent"]
+    assert payload == json.loads(result["content"][0]["text"])
+    assert payload["model_used"] == "local_syntax" and not payload["persisted"]
+    item = payload["files"][0]
+    assert [d["chunk_id"] for d in item["local_descriptions"]] == [
+        c["chunk_id"] for c in args["chunks"]
+    ]
+    assert item["summaries"] == [] and not item["scope_drained"]
+    assert item["summary_work"]["summaries_committed"] == item["summaries_written"] == 0
+    preview = schemas["summarize_sample"]
+    preview.validate(payload)
+    legacy = deepcopy(payload)
+    legacy["files"][0].pop("summary_work")
+    legacy["files"][0].pop("local_descriptions")
+    preview.validate(legacy)
+    write = schemas["write_summaries"]
+    success = dict(
+        chunks_summarized=0,
+        limit=4,
+        persisted=True,
+        semantic_vectors_written=False,
+        summary_chunks_attempted=4,
+        summary_missing_chunks=4,
+        summary_work=item["summary_work"],
+    )
+    write.validate(success)
+    for field, invalid in (
+        ("generation_calls", -1),
+        ("decision_attempts", "1"),
+        ("fallback_reasons", {"timeout": False}),
+        ("summaries_committed", 0.5),
+    ):
+        malformed = deepcopy(payload)
+        work = malformed["files"][0]["summary_work"]
+        work[field] = invalid
+        assert not preview.is_valid(malformed)
+        assert not write.is_valid({**success, "summary_work": work})
+    malformed = deepcopy(payload)
+    malformed["files"][0]["local_descriptions"][0]["origin"] = "generated"
+    assert not preview.is_valid(malformed)
+    assert len(requests) == 1 and not generations
+
+
+@pytest.mark.parametrize("case", ["local", "busy", "replaced", "stale"])
+async def test_lazy_worker(offline, case, monkeypatch):
+    import asyncio
+    from contextlib import contextmanager
+    from dataclasses import replace
+    from pathlib import Path
+
+    from mcp_server.indexing.lock_registry import WriteGate
+    from mcp_server.indexing.summarization import LazyChunkWriter
+    from mcp_server.setup.semantic_preflight import EnrichmentModelResolution
+
+    store, batch, args, requests, generations = offline
+    item = store.find_chunk_at_line(args["file_path"], 1)
+    assert "metadata" in item
+    if case in ("busy", "stale"):
+        item.pop("metadata")  # Already supported non-search lazy contract.
+    fixture = batch.decision_fixture
+    if case == "busy":
+
+        async def low(state):
+            requests.append(state)
+            return {"slot_1": {"self_describing": 0.0, "cosmetic_diff": 1.0}}
+
+        fixture = replace(fixture, predict=low)
+    if case == "stale":
+        Path(args["file_path"]).write_text("secret_unindexed_change()")
+    writer = LazyChunkWriter(
+        store.db_path,
+        None,
+        summarization_config=batch.summarization_config,
+        decision_fixture=fixture,
+    )
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
+    writer.BUSY_RETRY_BASE_SECONDS = 0
+    gates = []
+
+    @contextmanager
+    def fence():
+        gates.append(1)
+        if case == "replaced":
+            yield WriteGate.FENCED
+        elif case == "busy" and len(gates) in (1, 3):
+            yield WriteGate.BUSY
+        else:
+            yield WriteGate.ALLOWED
+
+    async def generate(system, prompt):
+        assert "secret_unindexed_change" not in prompt
+        generations.append(1)
+        return "Synthetic.", "fixture"
+
+    monkeypatch.setattr(writer, "_call_profile_api", generate)
+    writer.enqueue(item, write_fence=fence)
+    writer.start()
+    try:
+        await asyncio.wait_for(writer.queue.join(), 3)
+    finally:
+        await writer.stop()
+    assert len(requests) == writer.work.decision_attempts == int(case in ("local", "busy"))
+    assert len(generations) == writer.work.generation_calls == int(case in ("busy", "stale"))
+    assert writer.work.local_targets == int(case == "local")
+    stored = store.get_chunk_summary("id-1")
+    if generations:
+        assert not stored["is_authoritative"] and stored["summary_text"] == "Synthetic."
+    else:
+        assert stored is None
+    if case == "busy":
+        assert len(gates) == 5 and writer.busy_writes == 2
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "denied",
+        "shadow",
+        "uncalibrated",
+        "malformed",
+        "low",
+        "timeout",
+        "stale",
+        "overlap",
+        "different_content",
+        "wrong_language",
+        "cancel",
+    ],
+)
+async def test_uncertain_decisions(offline, case, monkeypatch):
+    from dataclasses import replace
+
+    store, writer, args, requests, generations = offline
+    stop = False
+    if case == "denied":
+        monkeypatch.setenv("MCP_ALLOW_COMMERCIAL_EGRESS", "0")
+    elif case == "shadow":
+        monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "shadow")
+    elif case == "uncalibrated":
+        writer.decision_fixture = None
+    elif case == "stale":
+        args["file_content"] += "# unindexed"
+    elif case == "different_content":
+        args["chunks"][0]["content"] = "other"
+    elif case == "wrong_language":
+        args["chunks"][0]["language"] = "javascript"
+    elif case == "overlap":
+        with store._get_connection() as conn:
+            conn.execute("UPDATE code_chunks SET line_end=2 WHERE chunk_id='id-1'")
+    else:
+
+        async def predict(state):
+            nonlocal stop
+            requests.append(state)
+            if case == "cancel":
+                stop = True
+            if case == "timeout":
+                raise TimeoutError
+            if case == "malformed":
+                return {}
+            return {
+                key: {"self_describing": 0.1, "cosmetic_diff": 1.0}
+                for key in json.loads(state)["slots"]
+            }
+
+        writer.decision_fixture = replace(writer.decision_fixture, predict=predict)
+        if case == "cancel":
+            args["cancel_check"] = lambda: stop
+    result = await writer.summarize_file_chunks(**args, persist=False)
+    assert not result.local_descriptions and not result.summaries_committed
+    assert (
+        len(requests)
+        == result.work.decision_attempts
+        == int(case in ("low", "shadow", "timeout", "malformed", "cancel"))
+    )
+    assert len(generations) == result.work.generation_calls == int(case != "cancel")
+    assert result.cancelled is stop
+    assert result.work.fallback_reasons
+    if case == "shadow":
+        assert result.work.fallback_reasons == {"shadow_local": 4}
+
+
+@pytest.mark.parametrize("persist", [False, True])
+async def test_profile_recovery_preserves_partition_and_persistence(offline, monkeypatch, persist):
+    from dataclasses import replace
+
+    from mcp_server.indexing import summarization
+    from mcp_server.setup.semantic_preflight import EnrichmentModelResolution
+
+    store, writer, args, requests, generations = offline
+    original = writer.decision_fixture.predict
+
+    async def mixed(state):
+        answer = await original(state)
+        for key in ("slot_2", "slot_3", "slot_4"):
+            answer[key]["self_describing"] = 0.0
+        return answer
+
+    writer.decision_fixture = replace(writer.decision_fixture, predict=mixed)
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
+    monkeypatch.setattr(summarization, "_PROFILE_BATCH_CHUNK_COUNT", 1)
+
+    async def provider(system, prompt, **kw):
+        if "chunk_id:" in prompt:
+            cid = re.search("^chunk_id: (.+)$", prompt, re.M)[1]
+            generations.append(cid)
+            if cid == "id-3":
+                raise RuntimeError("synthetic")
+            return json.dumps({"summaries": [{"chunk_id": cid, "summary": "Batch."}]}), "fixture"
+        assert "lines 3-3" in prompt or "lines 4-4" in prompt
+        generations.append("single")
+        return "Single.", "fixture"
+
+    monkeypatch.setattr(writer, "_call_profile_api", provider)
+    result = await writer.summarize_file_chunks(**args, persist=persist)
+    assert generations == (["id-1"] if persist else []) + ["id-2", "id-3", "single", "single"]
+    assert len(requests) == int(not persist)
+    assert result.work.generation_calls == result.work.generation_targets == len(generations)
+    assert result.summaries_committed == result.summaries_written == (4 if persist else 0)
+    assert result.work.generated_targets == (4 if persist else 3)
+    assert writer.committed_writes == result.summaries_committed
+    with store._get_connection() as conn:
+        assert (
+            conn.execute("SELECT count(*) FROM chunk_summaries").fetchone()[0]
+            == result.summaries_committed
+        )
+
+
+@pytest.mark.parametrize("case", ["off", "local", "low", "replaced"])
+async def test_search_to_worker_never_activates_a_write(offline, case, monkeypatch, tmp_path):
+    import asyncio
+    from dataclasses import replace
+
+    from mcp_server.cli.tool_handlers import handle_search_code
+    from mcp_server.indexing.summarization import LazyChunkWriter
+    from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
+
+    _, batch, _, requests, generations = offline
+    source = "def alpha_token(self): return self.name"
+    path, repo = build_temp_repo(tmp_path, "search", seed_files={"alpha.py": source})
+    fixture = batch.decision_fixture
+    if case == "low":
+
+        async def low(state):
+            requests.append(state)
+            return {"slot_1": {"self_describing": 0.01, "cosmetic_diff": 0.99}}
+
+        fixture = replace(fixture, predict=low)
+    if case == "off":
+        monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
+        fixture = None
+    with boot_test_server(tmp_path, [path]) as server:
+        store = server.store_registry.get(repo)
+        with store._get_connection() as conn:
+            file_id = conn.execute(
+                "SELECT id FROM files WHERE relative_path='alpha.py'"
+            ).fetchone()[0]
+        store.store_chunk(
+            file_id=file_id,
+            chunk_id="search",
+            content=source,
+            language="python",
+            line_start=1,
+            line_end=1,
+            content_start=0,
+            content_end=len(source),
+            node_id="node",
+            treesitter_file_id="tree",
+        )
+        writer = LazyChunkWriter(
+            store.db_path,
+            None,
+            summarization_config=batch.summarization_config,
+            decision_fixture=fixture,
+        )
+        monkeypatch.setattr(writer, "_call_profile_api", batch._call_profile_api)
+        result = await handle_search_code(
+            arguments={"query": "alpha_token", "repository": str(path)},
+            dispatcher=server.dispatcher,
+            repo_resolver=server.repo_resolver,
+            sqlite_store=store,
+            lazy_summarizer=writer,
+        )
+        assert "alpha.py" in result[0].text and writer.queue.qsize() == 1
+        if case == "replaced":
+            info = server.registry.get(repo)
+            server.registry.begin_generation_mutation(
+                repo,
+                expected_registration_id=info.registration_id,
+                expected_generation=info.index_generation,
+            )
+        writer.start()
+        try:
+            await asyncio.wait_for(writer.queue.join(), 3)
+        finally:
+            await writer.stop()
+        assert len(requests) == int(case in ("local", "low"))
+        assert writer.work.local_targets == int(case == "local")
+        assert not generations and not writer.work.generation_calls
+        assert store.get_chunk_summary("search") is None
+        assert writer.fenced_writes == int(case == "replaced")
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "stale",
+        "missing",
+        "wrong_model",
+        "wrong_profile",
+        "edited",
+        "directive",
+        "import",
+        "ambiguous",
+        "low",
+        "malformed",
+        "rename",
+    ],
+)
+def test_reuse_requires_unambiguous_proof(update, offline, case):
+    from dataclasses import replace
+
+    ctx, dispatcher, requests, generations = update
+    _, writer, *_ = offline
+    path = ctx.workspace_root / "target.py"
+    source = "def original(value):\n    return value+2\n"
+    if case == "import":
+        source = "from api import Item\n" + source
+    if case == "ambiguous":
+        source += "\n" + source
+    path.write_text(source)
+    assert not dispatcher.index_file(ctx, path).error
+    if case in ("stale", "missing", "wrong_model", "wrong_profile", "edited"):
+        update_field = {
+            "stale": "summary_text='tampered'",
+            "missing": "audit_metadata=NULL",
+            "wrong_model": "llm_model='other'",
+            "wrong_profile": "profile_id='other'",
+            "edited": "is_authoritative=0",
+        }[case]
+        with ctx.sqlite_store._get_connection() as conn:
+            conn.execute("UPDATE chunk_summaries SET " + update_field)
+    if case in ("low", "malformed"):
+
+        async def predict(state):
+            requests.append(state)
+            if case == "malformed":
+                return {}
+            return {"slot_1": {"cosmetic_diff": 0.1, "self_describing": 1.0}}
+
+        writer.decision_fixture = replace(writer.decision_fixture, predict=predict)
+    current = source.replace("value+2", "value + 2")
+    if case == "directive":
+        current = "# type: ignore\n" + current
+    elif case == "import":
+        current = current.replace("from api", "from other")
+    elif case == "rename":
+        current = current.replace("original", "replacement")
+    generations.clear()
+    path.write_text(current)
+    result = dispatcher.index_file(ctx, path)
+    assert not result.error
+    assert len(requests) == int(case in ("low", "malformed"))
+    assert len(generations) == 1 and not result.semantic["summary_work"]["reused_targets"]
+
+
+def test_incremental_removal_preserves_only_operation_local_proof(update, monkeypatch):
+    from mcp_server.indexing.incremental_indexer import IncrementalIndexer
+
+    ctx, dispatcher, requests, generations = update
+    path = ctx.workspace_root / "target.py"
+    path.write_text("def original(x):\n    return x+2\n")
+    assert not dispatcher.index_file(ctx, path).error
+    store = ctx.sqlite_store
+    indexer = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
+    repo_id = store.ensure_repository_row(ctx.workspace_root)
+    monkeypatch.setattr(indexer, "_get_repository_id", lambda: repo_id)
+    removed = []
+    remove = store.remove_file
+
+    def record_remove(*args):
+        removed.append(remove(*args))
+        return removed[-1]
+
+    monkeypatch.setattr(store, "remove_file", record_remove)
+    path.write_text("def original(x):\n    return x + 2\n")
+    generations.clear()
+    assert indexer._index_file(path.name) == "indexed"
+    assert removed == [True] and len(requests) == 1 and not generations
+    assert dispatcher._count_missing_summaries_for_paths(ctx, [path]) == 0
+
+
+@pytest.mark.parametrize(("count", "sizes", "ordinary"), [(7, [4, 1, 1, 1], 0), (19, [4] * 4, 3)])
+async def test_request_and_target_limits(offline, count, sizes, ordinary):
+    store, writer, args, requests, generations = offline
+    file_id = args["file_id"]
+    lines = [f"FIELD_{index} = {index}" for index in range(count)]
+    source = "\n".join(lines)
+    with store._get_connection() as conn:
+        conn.execute("DELETE FROM code_chunks")
+        conn.execute(
+            "UPDATE files SET content_hash=?", (hashlib.sha256(source.encode()).hexdigest(),)
+        )
+    chunks = []
+    for i, line in enumerate(lines, 1):
+        chunk = dict(chunk_id=f"c{i}", line_start=i, line_end=i, content=line, language="python")
+        start = source.index(line)
+        store.store_chunk(
+            **chunk,
+            file_id=file_id,
+            content_start=start,
+            content_end=start + len(line),
+            node_id=f"node-{i}",
+            treesitter_file_id="tree",
+        )
+        chunks.append(chunk)
+    result = await writer.summarize_file_chunks(
+        **{**args, "chunks": chunks, "file_content": source}, persist=False
+    )
+    assert [len(r["slots"]) for r in requests] == sizes
+    assert result.work.generation_targets == ordinary
+    assert result.work.local_targets == sum(sizes)
+    assert len(generations) == int(ordinary > 0)
+
+
+async def test_concurrent_completion_is_coverage_not_a_commit(offline, monkeypatch):
+    from mcp_server.setup.semantic_preflight import EnrichmentModelResolution
+
+    store, writer, args, requests, _ = offline
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
+
+    async def concurrent(*args_, **kwargs):
+        store.store_chunk_summary(
+            "id-1",
+            args["file_id"],
+            1,
+            1,
+            "Concurrent.",
+            "fixture",
+            is_authoritative=True,
+            profile_id="fixture",
+            prompt_fingerprint=writer._prompt_fingerprint(),
+        )
+        return json.dumps({"summaries": [{"chunk_id": "id-1", "summary": "Mine."}]}), "fixture"
+
+    monkeypatch.setattr(writer, "_call_profile_api", concurrent)
+    result = await writer.summarize_file_chunks(**args, max_chunks=1)
+    assert not requests
+    assert result.work.generation_calls == result.work.generated_targets == 1
+    assert result.summaries_committed == result.summaries_written == 0
+    assert result.authoritative_chunks == 1 and result.remaining_chunks == 3
+    assert store.get_chunk_summary("id-1")["summary_text"] == "Concurrent."
+
+
+async def test_decision_exhausting_deadline_never_starts_generation(offline):
+    import asyncio
+    from dataclasses import replace
+
+    _, writer, args, requests, generations = offline
+
+    async def slow(state):
+        requests.append(state)
+        await asyncio.sleep(5)
+
+    writer.decision_fixture = replace(writer.decision_fixture, predict=slow)
+    result = await writer.summarize_file_chunks(**args, call_timeout_seconds=0.05, persist=False)
+    assert result.blocked_call_reason == "timeout"
+    assert len(requests) == 1 and not generations
+    assert not result.summaries_committed and result.remaining_chunks == 4
+
+
+async def test_near_miss_templates_generate_even_with_high_scores(offline):
+    store, writer, args, requests, generations = offline
+    lines = [
+        "def dynamic(self): return getattr(self, 'name')",
+        "def run(self): return self.io()",
+        "def guard(self, age): assert age; self.age = age",
+        "LIMIT = 10",
+    ]
+    source = "\n".join(lines)
+    with store._get_connection() as conn:
+        conn.execute(
+            "UPDATE files SET content_hash=?", (hashlib.sha256(source.encode()).hexdigest(),)
+        )
+        for chunk, line in zip(args["chunks"], lines, strict=True):
+            chunk["content"] = line
+            conn.execute(
+                "UPDATE code_chunks SET content=? WHERE chunk_id=?", (line, chunk["chunk_id"])
+            )
+    args["file_content"] = source
+    result = await writer.summarize_file_chunks(**args, persist=False)
+    assert len(requests) == 1 and generations == [["id-1", "id-2", "id-3"]]
+    assert [d.chunk_id for d in result.local_descriptions] == ["id-4"]
+    assert [s.chunk_id for s in result.summaries] == generations[0]
+    assert not result.summaries_committed and not result.scope_drained
+
+
+async def test_large_file_recovery_only_sends_unresolved_targets(offline, monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from mcp_server.indexing import summarization
+
+    store, writer, args, requests, generations = offline
+    predict = writer.decision_fixture.predict
+
+    async def mixed(state):
+        answer = await predict(state)
+        for slot in ("slot_1", "slot_3"):
+            answer[slot]["self_describing"] = 0.0
+        return answer
+
+    async def single(*, line_start, **kwargs):
+        generations.append(line_start)
+        return SimpleNamespace(summary=f"Generated line {line_start}.")
+
+    writer.decision_fixture = replace(writer.decision_fixture, predict=mixed)
+    writer.summarization_config.pop("base_url")
+    monkeypatch.setenv("CEREBRAS_API_KEY", "offline-test")
+    monkeypatch.setattr("baml_sdk.SummarizeChunkAlone", single)
+    monkeypatch.setattr(summarization, "_BATCH_FILE_SIZE_THRESHOLD", 1)
+    result = await writer.summarize_file_chunks(**args, persist=False)
+    assert len(requests) == 1 and sorted(generations) == [1, 3]
+    assert [s.chunk_id for s in result.summaries] == ["id-1", "id-3"]
+    assert result.work.generation_calls == result.work.generation_targets == 2
+    assert result.work.fallback_reasons["large_file"] == 2
+    assert not result.summaries_committed and result.remaining_chunks == 4
+    with store._get_connection() as conn:
+        assert not conn.execute("SELECT count(*) FROM chunk_summaries").fetchone()[0]
+
+
+async def test_rollback_preserves_calls_but_claims_no_writes(offline, monkeypatch):
+    import sqlite3
+
+    from mcp_server.setup.semantic_preflight import EnrichmentModelResolution
+
+    store, writer, args, requests, generations = offline
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
+    persist = writer._persist_summary
+
+    def reject_second(**kwargs):
+        if kwargs["chunk_hash"] == "id-2":
+            raise sqlite3.OperationalError("synthetic rollback")
+        return persist(**kwargs)
+
+    monkeypatch.setattr(writer, "_persist_summary", reject_second)
+    result = await writer.summarize_file_chunks(**args)
+    assert not requests and len(generations) == result.work.generation_calls == 1
+    assert result.work.generated_targets == 4
+    assert result.blocked_call_reason == "storage_error" and result.remaining_chunks == 4
+    assert result.summaries_committed == writer.committed_writes == result.summaries_written == 0
+    assert all(store.get_chunk_summary(chunk["chunk_id"]) is None for chunk in args["chunks"])
+
+
+async def test_partial_scope_does_not_retry_missing_ids(offline, monkeypatch):
+    from mcp_server.indexing.summarization import ComprehensiveChunkWriter
+    from mcp_server.setup.semantic_preflight import EnrichmentModelResolution
+
+    store, base, _, requests, generations = offline
+    writer = ComprehensiveChunkWriter(
+        str(store.db_path),
+        None,
+        summarization_config=base.summarization_config,
+        decision_fixture=base.decision_fixture,
+    )
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
+
+    async def partial(*args, **kwargs):
+        generations.append(1)
+        return json.dumps({"summaries": [{"chunk_id": "id-1", "summary": "Only one."}]}), "fixture"
+
+    monkeypatch.setattr(writer, "_call_profile_api", partial)
+    result = await writer.process_scope(max_batches=1)
+    assert result.blocked_call_reason == "incomplete_attempt"
+    assert not requests and len(generations) == result.work.generation_calls == 1
+    assert result.work.generation_targets == 4
+    assert (
+        result.summaries_committed == result.summaries_written == result.work.generated_targets == 1
+    )
+    assert (
+        result.remaining_chunks == len(result.missing_chunk_ids) == 3 and not result.scope_drained
+    )

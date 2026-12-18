@@ -54,6 +54,7 @@ from mcp_server.health.repository_readiness import (
     readiness_snapshot_context,
 )
 from mcp_server.indexing.source_metadata import normalize_friction_category
+from mcp_server.indexing.summary_decisions import SummaryWork
 
 if TYPE_CHECKING:
     from mcp_server.storage.git_index_manager import GitAwareIndexManager, IndexSyncResult
@@ -656,6 +657,15 @@ async def handle_search_code(
             }
         )
 
+    # Bind the optional queue to the same admitted store as the search.
+    # Its process-wide writer may have been created for a different repository.
+    from mcp_server.indexing.summarization import LazyChunkWriter
+
+    lazy_ctx = None
+    if isinstance(lazy_summarizer, LazyChunkWriter) and isinstance(repo_resolver, RepoResolver):
+        lazy_ctx = request_context.run(_resolve_ctx, repo_resolver, repository)
+        sqlite_store = lazy_ctx.sqlite_store if lazy_ctx else None
+
     try:
         result = await asyncio.wait_for(
             asyncio.get_event_loop().run_in_executor(
@@ -804,7 +814,17 @@ async def handle_search_code(
         # Lazy summarization enqueue. Skipped while a staged rebuild runs: the
         # summaries would land in the generation it is about to replace (#145).
         rebuilding = isinstance(readiness, dict) and bool(readiness.get("rebuild"))
-        lazy_allowed, lazy_fence = _lazy_write_fence(repo_resolver, readiness)
+        if lazy_ctx is not None:
+            lazy_allowed = (
+                isinstance(readiness, dict)
+                and readiness.get("repository_id") == lazy_ctx.repo_id
+                and Path(lazy_ctx.sqlite_store.db_path).resolve()
+                == Path(lazy_summarizer.db_path).resolve()
+                and repo_resolver.accepts_writes(lazy_ctx)
+            )
+            lazy_fence = repo_resolver.write_fence(lazy_ctx)
+        else:
+            lazy_allowed, lazy_fence = _lazy_write_fence(repo_resolver, readiness)
         if (
             lazy_summarizer
             and lazy_summarizer.can_summarize()
@@ -826,12 +846,17 @@ async def handle_search_code(
             except Exception:
                 scheme_readable = False
             if scheme_readable:
+                enqueued = set()
                 for item in result.results[:5]:
                     raw_file = item.file
                     raw_line = item.line or 1
                     if raw_file and raw_line:
                         chunk_info = sqlite_store.find_chunk_at_line(raw_file, int(raw_line))
                         if chunk_info:
+                            identity = chunk_info.get("chunk_hash")
+                            if identity and identity in enqueued:
+                                continue
+                            enqueued.add(identity)
                             if lazy_fence is None:
                                 lazy_summarizer.enqueue(chunk_info)
                             else:
@@ -1661,7 +1686,8 @@ async def handle_write_summaries(
 
     db_path = active_store.db_path
     limit_arg = int((arguments or {}).get("limit", 500))
-    model_used = lazy_summarizer._get_model_name()
+    model_used = None
+    work = SummaryWork()
 
     # Recheck right before writing: a rebuild that started since admission
     # refuses now, and one that starts mid-run stops it at the next batch.
@@ -1722,6 +1748,13 @@ async def handle_write_summaries(
             max_batches=1,
             cancel_check=write_blocked,
         )
+        work.add(getattr(summary_result, "work", SummaryWork()))
+        if (
+            summary_result.summaries_written
+            and model_used is None
+            and hasattr(writer, "_get_model_name")
+        ):
+            model_used = writer._get_model_name(cancel_check=lambda: True)
         written += summary_result.summaries_written
         committed += int(getattr(summary_result, "summaries_committed", 0) or 0)
         attempted += summary_result.chunks_attempted
@@ -1730,7 +1763,11 @@ async def handle_write_summaries(
         busy = bool(getattr(summary_result, "write_busy", False))
         if fenced or busy or getattr(summary_result, "cancelled", False):
             break
-        if summary_result.summaries_written == 0 or summary_result.remaining_chunks == 0:
+        if (
+            summary_result.missing_chunk_ids
+            or summary_result.summaries_written == 0
+            or summary_result.remaining_chunks == 0
+        ):
             break
     partial = dict(
         committed=committed,
@@ -1739,6 +1776,7 @@ async def handle_write_summaries(
         model_used=model_used,
         summary_chunks_attempted=attempted,
         summary_missing_chunks=missing,
+        summary_work=work.to_dict(),
     )
     if fenced or write_blocked():
         return _rebuild_in_progress_response(
@@ -1757,7 +1795,9 @@ async def handle_write_summaries(
                     "chunks_summarized": written,
                     "limit": limit_arg,
                     "model_used": model_used,
+                    # Legacy sync flag indicates the requested mode, including zero work.
                     "persisted": True,
+                    "summary_work": work.to_dict(),
                     "semantic_vectors_written": False,
                     "summary_chunks_attempted": attempted,
                     "summary_missing_chunks": missing,
@@ -1911,7 +1951,7 @@ async def handle_summarize_sample(
         ]
 
     db_path = active_store.db_path
-    model_used = lazy_summarizer._get_model_name()
+    model_used = None
 
     with _sqlite3.connect(db_path) as _conn:
         if paths_arg:
@@ -2006,7 +2046,13 @@ async def handle_summarize_sample(
             file_results.append({"file_path": file_path, "error": "Could not summarize file"})
             continue
 
+        file_work = getattr(summary_result, "work", SummaryWork())
+        descriptions = getattr(summary_result, "local_descriptions", ())
         summaries = summary_result.summaries
+        if summaries and model_used in (None, "local_syntax"):
+            model_used = summarizer._get_model_name(cancel_check=lambda: True)
+        elif descriptions and model_used is None:
+            model_used = "local_syntax"
         chunk_meta = {c["chunk_id"]: c for c in chunks}
         summary_list = []
         for s in summaries:
@@ -2020,7 +2066,7 @@ async def handle_summarize_sample(
                 }
             )
 
-        total_chunks += summary_result.summaries_written
+        total_chunks += len(summaries) if not persist_flag else summary_result.summaries_written
         committed = int(getattr(summary_result, "summaries_committed", 0) or 0)
         total_committed += committed
         file_results.append(
@@ -2028,13 +2074,18 @@ async def handle_summarize_sample(
                 "file_path": file_path,
                 "chunk_count": len(summaries),
                 "chunks_attempted": summary_result.chunks_attempted,
-                "summaries_written": summary_result.summaries_written,
+                # Legacy preview counts returned summaries. Only commits mutate SQLite.
+                "summaries_written": (
+                    summary_result.summaries_written if persist_flag else len(summaries)
+                ),
                 "authoritative_chunks": summary_result.authoritative_chunks,
                 "missing_chunk_ids": list(summary_result.missing_chunk_ids),
                 "remaining_chunks": summary_result.remaining_chunks,
                 "scope_drained": summary_result.scope_drained,
                 "blocked_call_reason": summary_result.blocked_call_reason,
                 "summaries": summary_list,
+                "local_descriptions": [vars(d) for d in descriptions],
+                "summary_work": {**file_work.to_dict(), "summaries_committed": committed},
             }
         )
         if persist_flag and (

@@ -29,6 +29,7 @@ from .checkpoint import clear as _clear_ckpt
 from .checkpoint import load as _load_ckpt
 from .checkpoint import save as _save_ckpt
 from .lock_registry import lock_registry
+from .summary_decisions import capture_predecessor
 
 logger = logging.getLogger(__name__)
 
@@ -516,7 +517,10 @@ class IncrementalIndexer:
                 logger.debug(f"File unchanged, skipping: {path}")
                 return "skipped"
 
+            predecessor = None
             if stored_file is not None:
+                if self.dispatcher and self.ctx and self.ctx.sqlite_store is self.store:
+                    predecessor = capture_predecessor(self.ctx, full_path.resolve())
                 invalidation = self._plan_semantic_invalidation(path)
                 self._cleanup_semantic_invalidation(invalidation)
                 self.store.remove_file(relative_path, repo_id)
@@ -524,7 +528,9 @@ class IncrementalIndexer:
             if self.dispatcher:
                 # Use dispatcher if available
                 ctx = self._dispatcher_ctx()
-                self.dispatcher.index_file(ctx, full_path)
+                self.dispatcher.index_file(
+                    ctx, full_path, **({"predecessor": predecessor} if predecessor else {})
+                )
             else:
                 # Direct indexing would go here
                 logger.warning(f"No dispatcher available to index {path}")

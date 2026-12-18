@@ -1468,6 +1468,9 @@ class _PublishedCommitChunkWriter(ComprehensiveChunkWriter):
     checkouts during a window therefore cannot leak into a stored summary.
     """
 
+    # The first interrupt or elapsed window drains only the generation in flight.
+    finish_in_flight = True
+
     def __init__(self, *args: Any, repo_path: Path, commit: str, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._repo_path = Path(repo_path).resolve()
@@ -1630,10 +1633,8 @@ async def _run_summary_prefill(
 ) -> dict[str, Any]:
     """Summarize in passes, counting progress from durable missing counts.
 
-    ``SummaryGenerationResult.summaries_written`` counts what the provider
-    returned, including chunk IDs that were never stored, so progress, the
-    ``--limit`` budget and stall detection use the drop in chunks still
-    missing a current summary instead.
+    The writer reports its own committed rows. Keep measuring the published
+    backlog directly for progress, the ``--limit`` budget and stall detection.
     """
     import time
 

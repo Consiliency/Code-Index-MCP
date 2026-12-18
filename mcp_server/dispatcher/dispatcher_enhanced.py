@@ -39,6 +39,7 @@ from ..indexing.admission import index_admission_reason as _index_admission_reas
 from ..indexing.admission import is_plugin_admission_reason
 from ..indexing.admission import plugin_admission_reason as _plugin_admission_reason
 from ..indexing.source_metadata import extract_matching_source_metadata
+from ..indexing.summary_decisions import Predecessor, SummaryWork, capture_predecessor, generation
 from ..plugin_base import IPlugin, SearchResult, SymbolDef
 from ..plugins.generic_treesitter_plugin import GenericTreeSitterPlugin
 from ..plugins.language_registry import (
@@ -2504,7 +2505,14 @@ class EnhancedDispatcher:
                 pass
 
     @_semantic_operation
-    def index_file(self, ctx: RepoContext, path: Path, do_semantic: bool = True) -> IndexResult:
+    def index_file(
+        self,
+        ctx: RepoContext,
+        path: Path,
+        do_semantic: bool = True,
+        *,
+        predecessor: Predecessor | None = None,
+    ) -> IndexResult:
         """Index a single file if it has changed."""
         path = self._input_path(ctx, path)
         if build_walker_filter(ctx.workspace_root)(path):
@@ -2550,6 +2558,8 @@ class EnhancedDispatcher:
                     actual_hash=None,
                 )
 
+            if do_semantic and predecessor is None:
+                predecessor = capture_predecessor(ctx, path)
             bounded_python_shard = self._build_exact_bounded_python_shard(
                 path, content, ctx.workspace_root
             )
@@ -2652,7 +2662,9 @@ class EnhancedDispatcher:
             _sem = self._get_semantic_indexer(ctx)
             if do_semantic and _sem:
                 try:
-                    semantic_stats = self.rebuild_semantic_for_paths(ctx, [path])
+                    semantic_stats = self.rebuild_semantic_for_paths(
+                        ctx, [path], **({"predecessor": predecessor} if predecessor else {})
+                    )
                 except Exception as e:
                     logger.warning(f"Semantic indexing failed for {path}: {type(e).__name__}")
                     raise RuntimeError("Semantic indexing did not complete") from e
@@ -3080,9 +3092,14 @@ class EnhancedDispatcher:
         paths: List[Path],
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
+        *,
+        predecessor: Predecessor | None = None,
     ) -> Dict[str, Any]:
         """Run the summary-first strict semantic pipeline for selected files."""
+        work = SummaryWork()
         stats: Dict[str, Any] = {
+            "summary_work": work.to_dict(),
+            "summaries_committed": 0,
             "summaries_written": 0,
             "summary_chunks_attempted": 0,
             "summary_missing_chunks": 0,
@@ -3111,6 +3128,8 @@ class EnhancedDispatcher:
             progress_callback(
                 {
                     "stage": stage,
+                    "summary_work": work.to_dict(),
+                    "summaries_committed": stats["summaries_committed"],
                     "stage_family": stage_family,
                     "blocker_source": blocker_source,
                     "semantic_stage": stats.get("semantic_stage"),
@@ -3146,6 +3165,13 @@ class EnhancedDispatcher:
             qdrant_client=None,
             summarization_config=summarization_config,
         )
+        if (
+            predecessor
+            and len(normalized_paths) == 1
+            and predecessor.path == str(normalized_paths[0])
+            and predecessor.generation == generation(ctx)
+        ):
+            writer.predecessor = predecessor
         semantic_stage_timeout_seconds = max(60, settings.semantic_preflight_timeout_seconds * 12)
         # Keep each summary pass bounded enough to make durable progress inside
         # the per-pass timeout instead of attempting the entire repo backlog at once.
@@ -3174,7 +3200,6 @@ class EnhancedDispatcher:
                 stats["cancelled"] = True
                 emit_progress("cancelled", "semantic_closeout", "summary_call_shutdown")
                 return stats
-            missing_before_pass = remaining_missing
             try:
                 summary_result = _run_coro_blocking(
                     asyncio.wait_for(
@@ -3210,6 +3235,11 @@ class EnhancedDispatcher:
                     "summary_call_shutdown",
                 )
                 return stats
+            work.add(getattr(summary_result, "work", SummaryWork()))
+            stats["summary_work"] = work.to_dict()
+            stats["summaries_committed"] += getattr(summary_result, "summaries_committed", 0)
+            stats["summaries_written"] += summary_result.summaries_written
+            stats["summary_chunks_attempted"] += summary_result.chunks_attempted
             if getattr(summary_result, "blocked_call_reason", None) == "timeout":
                 summary_missing_ids.extend(summary_result.missing_chunk_ids)
                 remaining_missing = self._count_missing_summaries_for_paths(ctx, normalized_paths)
@@ -3259,8 +3289,6 @@ class EnhancedDispatcher:
                 emit_progress("cancelled", "semantic_closeout", "summary_call_shutdown")
                 return stats
             stats["summary_passes"] += 1
-            stats["summaries_written"] += summary_result.summaries_written
-            stats["summary_chunks_attempted"] += summary_result.chunks_attempted
             summary_missing_ids.extend(summary_result.missing_chunk_ids)
             remaining_missing = self._count_missing_summaries_for_paths(ctx, normalized_paths)
             stats["summary_remaining_chunks"] = remaining_missing
@@ -3285,10 +3313,8 @@ class EnhancedDispatcher:
                             "semantic_closeout",
                         )
                         return stats
-            # A bounded budget caps every completed pass while summaries remain,
-            # including zero-progress passes that would otherwise retry with a
-            # smaller summary_limit. Unbounded runs (None) still end through the
-            # size-one no-progress guard below.
+            # A bounded budget caps every completed pass while summaries remain.
+            # A partial failure must not reselect the same targets in this run.
             if (
                 remaining_missing > 0
                 and max_summary_passes is not None
@@ -3311,10 +3337,9 @@ class EnhancedDispatcher:
                     "semantic_closeout",
                 )
                 return stats
-            if summary_result.summaries_written == 0:
-                if remaining_missing >= missing_before_pass and summary_limit > min_summary_limit:
-                    summary_limit = max(min_summary_limit, summary_limit // 2)
-                    continue
+            if summary_result.summaries_written == 0 or getattr(
+                summary_result, "blocked_call_reason", None
+            ):
                 break
             previous_missing = remaining_missing
 
