@@ -61,6 +61,7 @@ from scripts.protocol_receipts import (
     verify_tools_scope_refusals,
     verify_tools_search_refusals,
     verify_tools_shared_dispatch_witness,
+    verify_tools_summary_zero_work,
     verify_tools_worker_shapes,
 )
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo, git, git_head
@@ -2383,12 +2384,21 @@ def _check_injected_effect_controls(
         "session", "request_id", "response_id", "result_present", "rpc_error_code",
         "structured_present", "is_error", "payload", "code", "text_matches",
     )
+    sync_id = "tools.write_summaries.sync.zero_work"
 
-    def write_copy(label: str, observation: dict) -> Path:
+    def frame_digest(frame: dict) -> str:
+        return projection_digest({key: frame[key] for key in frame_fields if key in frame})
+
+    def write_copy(label: str, observation: dict, *, bad_nested_digest: bool = False) -> Path:
         root = tmp_path.resolve() / label
         root.mkdir(mode=0o700)
         copy = {key: value for key, value in observation.items() if key != "projection_sha256"}
-        copy["frame_sha256"] = projection_digest({key: copy[key] for key in frame_fields})
+        if "zero_work_cases" in copy:
+            cases = copy["zero_work_cases"]
+            sync = cases[sync_id]
+            nested_digest = "0" * 64 if bad_nested_digest else frame_digest(sync)
+            copy["zero_work_cases"] = {**cases, sync_id: {**sync, "frame_sha256": nested_digest}}
+        copy["frame_sha256"] = frame_digest(copy)
         copy["projection_sha256"] = projection_digest(copy)
         publish(root / filename, copy)
         return root
@@ -2396,8 +2406,8 @@ def _check_injected_effect_controls(
     def read_current(root: Path) -> dict:
         return read_tools_injected_effect(root, name, variant, era, schema)
 
-    def reject(label: str, reason: str, **changes: object) -> None:
-        root = write_copy(label, {**outcome, **changes})
+    def reject(label: str, reason: str, *, bad_nested_digest: bool = False, **changes: object) -> None:
+        root = write_copy(label, {**outcome, **changes}, bad_nested_digest=bad_nested_digest)
         with pytest.raises(ReceiptError, match=f"^{reason}$"):
             read_current(root)
 
@@ -2414,6 +2424,7 @@ def _check_injected_effect_controls(
     reject("wrong-case", "tools_injected_identity", case_id="tools.search_code.sync.other")
     reject("persist-argument", "tools_injected_storage", persist_argument=not outcome["persist_argument"])
     reject("writes", "tools_injected_writes", summary_write_attempts=1 - outcome["summary_write_attempts"])
+    reject("write-type", "tools_injected_writes", summary_write_attempts=bool(outcome["summary_write_attempts"]))
     reject("provider", "tools_injected_storage", provider_requests={"batch": 2})
     reject("overwrite", "tools_injected_storage", summary_overwritten=not outcome["summary_overwritten"])
     reject("mapping", "tools_injected_storage", semantic_mapping_removed=not outcome["semantic_mapping_removed"])
@@ -2435,12 +2446,85 @@ def _check_injected_effect_controls(
     else:
         reject("persisted", "tools_injected_success", payload={**payload, "persisted": not payload["persisted"]})
     if name == "write_summaries":
+        reject("provider-type", "tools_injected_storage", provider_requests={"batch": True})
+        reject("cancelled-overwrite", "tools_injected_write_payload", payload={
+            **payload, "summary_chunks_attempted": 0, "summary_missing_chunks": 1, "cancelled": True,
+        })
+        for key, value in (
+            ("summary_chunks_attempted", 0), ("summary_missing_chunks", 1), ("cancelled", True),
+            ("limit", 2), ("model_used", None),
+        ):
+            reject(key, "tools_injected_write_payload", payload={**payload, key: value})
+        for key in ("summary_chunks_attempted", "summary_missing_chunks", "limit"):
+            reject(f"{key}-type", "tools_injected_write_payload", payload={**payload, key: float(payload[key])})
+        reject("summarized-type", "tools_injected_success", payload={**payload, "chunks_summarized": 1.0})
+
+        def work_changes(body: dict) -> dict:
+            work = body["summary_work"]
+            return {
+                **{key: {**work, key: value + 1} for key, value in work.items() if type(value) is int},
+                "fallback": {**work, "fallback_reasons": {"batch_failure": 1}},
+                "committed": {**work, "summaries_committed": 1},
+                "type": {**work, "generation_calls": float(work["generation_calls"])},
+            }
+
+        for label, work in work_changes(payload).items():
+            reject(f"work-{label}", "tools_injected_work", payload={**payload, "summary_work": work})
+        reject("no-work", "tools_injected_work", payload={k: v for k, v in payload.items() if k != "summary_work"})
         cases = outcome["zero_work_cases"]
         for case_id, case in cases.items():
             zero = case["payload"]
-            reject(case_id, "tools_injected_zero_work", zero_work_cases={
-                **cases, case_id: {**case, "payload": {**zero, "persisted": not zero["persisted"]}},
+
+            def reject_case(label: str, reason: str, **changes: object) -> None:
+                reject(f"{case_id}-{label}", reason, zero_work_cases={**cases, case_id: {**case, **changes}})
+
+            for key, value in (
+                ("persisted", not zero["persisted"]), ("chunks_summarized", 1),
+                ("semantic_vectors_written", True), ("cancelled", not zero.get("cancelled", False)),
+            ):
+                reject_case(key, "tools_injected_zero_work", payload={**zero, key: value})
+            if "cancelled" in zero:
+                reject_case("no-cancel", "tools_injected_zero_work",
+                            payload={k: v for k, v in zero.items() if k != "cancelled"})
+            else:
+                reject_case("false-cancel", "tools_injected_write_payload", payload={**zero, "cancelled": False})
+            for key in ("summary_chunks_attempted", "summary_missing_chunks", "limit"):
+                reject_case(key, "tools_injected_write_payload", payload={**zero, key: zero[key] + 1})
+                reject_case(f"{key}-type", "tools_injected_write_payload", payload={**zero, key: float(zero[key])})
+            for label, work in work_changes(zero).items():
+                reject_case(f"work-{label}", "tools_injected_work", payload={**zero, "summary_work": work})
+            reject_case("generated-and-committed", "tools_injected_work", payload={
+                **zero, "summary_work": {
+                    **zero["summary_work"], "generation_calls": 1, "generation_targets": 1,
+                    "generated_targets": 1, "summaries_committed": 1,
+                },
             })
+            reject_case("no-work", "tools_injected_work",
+                        payload={k: v for k, v in zero.items() if k != "summary_work"})
+            for label, value in (("one", 1), ("bool", False), ("float", 0.0)):
+                reject_case(f"provider-{label}", "tools_injected_zero_work", provider_requests=value)
+            reject_case("storage", "tools_injected_zero_work", storage_unchanged=False)
+            reject_case("storage-type", "tools_injected_zero_work", storage_unchanged=1)
+            reject_case("error", "tools_injected_zero_work", is_error=True)
+            reject_case("text", "tools_injected_zero_work", text_matches=False)
+            if case_id != sync_id:
+                reject_case("wire", "tools_summary_zero_work_worker_fields", session="source")
+                continue
+            for key, value in (("result_present", False), ("structured_present", False), ("rpc_error_code", -32601)):
+                reject_case(key, "tools_case_envelope", **{key: value})
+            reject_case("code", "tools_injected_frame", code="cancelled")
+            reject("missing-code", "tools_summary_zero_work_frame", zero_work_cases={
+                **cases, sync_id: {k: v for k, v in case.items() if k != "code"},
+            })
+            reject_case("session", "tools_injected_frame", session="other")
+            reject_case("response", "tools_request_correlation", response_id=7)
+            reject_case("gap", "tools_injected_frame", request_id=7, response_id=7)
+            reject_case("repeated", "tools_injected_frame", request_id=5, response_id=5)
+            reject_case("request-type", "tools_request_correlation", request_id=6.0)
+        reject("bad-nested-digest", "tools_injected_frame", bad_nested_digest=True)
+        reject("shifted-pair", "tools_injected_frame", request_id=15, response_id=15, zero_work_cases={
+            **cases, sync_id: {**cases[sync_id], "request_id": 16, "response_id": 16},
+        })
     if name == "summarize_sample":
         file = payload["files"][0]
 
@@ -2449,6 +2533,8 @@ def _check_injected_effect_controls(
 
         reject("total", "tools_injected_success", payload={**payload, "total_chunks": 0})
         reject_file("chunk-count", "tools_injected_targets", chunk_count=0)
+        reject_file("attempted-type", "tools_injected_targets", chunks_attempted=1.0)
+        reject_file("blocked", "tools_injected_targets", blocked_call_reason="fixture")
         reject_file("authority", "tools_injected_targets", authoritative_chunks=2)
         reject_file("written", "tools_injected_success", summaries_written=0)
         reject_file("returned", "tools_injected_success", summaries=[])
@@ -2459,36 +2545,53 @@ def _check_injected_effect_controls(
             "chunk_id": "fixture", "description": "fixture", "origin": "local_syntax",
             "template_revision": "fixture",
         }])
-    if variant == "fallback_overwrite":
-        reject("no-recovery", "tools_injected_storage", provider_requests={"batch": 1})
-        overwritten = {
-            "summary_overwritten": True, "semantic_mapping_removed": True,
-            "storage_after": {
-                "obsolete_summary": False, "updated_summary": True, "old_fingerprint": False,
-                "mapping_present": False, "point_id": None,
-            },
-        }
-        reject("old-effect", "tools_injected_storage", **overwritten)
-        reject("old-write", "tools_injected_writes", **overwritten, summary_write_attempts=1)
+    if variant == "fallback_overwrite" or name == "write_summaries":
         # Synthetic v1 control only. Keep the old wire shape and effect together.
-        legacy = deepcopy({**outcome, **overwritten, "schema": "mcp_protocol_tools_injected_effect.v1"})
+        legacy = deepcopy({**outcome, "schema": "mcp_protocol_tools_injected_effect.v1"})
+        legacy_schema = legacy["output_schema"]
+        if variant == "fallback_overwrite":
+            reject("no-recovery", "tools_injected_storage", provider_requests={"batch": 1})
+            overwritten = {
+                "summary_overwritten": True, "semantic_mapping_removed": True,
+                "storage_after": {
+                    "obsolete_summary": False, "updated_summary": True, "old_fingerprint": False,
+                    "mapping_present": False, "point_id": None,
+                },
+            }
+            reject("old-effect", "tools_injected_storage", **overwritten)
+            reject("old-write", "tools_injected_writes", **overwritten, summary_write_attempts=1)
+            legacy.update(overwritten)
+            for key in ("local_descriptions", "summary_work"):
+                del legacy["payload"]["files"][0][key]
+        else:
+            del legacy_schema["oneOf"][8]["properties"]["summary_work"]
+            del legacy["payload"]["summary_work"]
+            for case in legacy["zero_work_cases"].values():
+                del case["payload"]["summary_work"]
         for key in ("queue_work", "queue_settlements", "summary_write_attempts"):
             del legacy[key]
         for key in ("storage_before", "storage_after"):
             del legacy[key]["point_id"]
-        for key in ("local_descriptions", "summary_work"):
-            del legacy["payload"]["files"][0][key]
 
         def read_historical(root: Path) -> dict:
             witness = load(root / filename)
-            verify_historical_tools_injected_effect(witness, name, variant, era, schema)
+            verify_historical_tools_injected_effect(witness, name, variant, era, legacy_schema)
             return witness
 
         old = write_copy("historical", legacy)
         historical = read_historical(old)
         assert tools_case_projection(
-            row["case_id"], historical, historical, schema, omit_legacy_injected_rpc=True,
+            row["case_id"], historical, historical, legacy_schema, omit_legacy_injected_rpc=True,
         ) == row
+        if name == "write_summaries":
+            rows = verify_tools_summary_zero_work(checked, schema)
+            assert rows == verify_tools_summary_zero_work(historical, legacy_schema, historical=True)
+            for projected in rows:
+                if projected["case_id"] == sync_id:
+                    assert projected["exclusion"] is None and projected["result_present"] is True
+                else:
+                    assert projected["exclusion"] == "shape_only_no_task_retrieval"
+                    assert projected["fixture"] == "direct_summary_worker" and "result_present" not in projected
         with pytest.raises(ReceiptError, match="^tools_injected_identity$"):
             read_current(old)
         substituted = write_copy("historical-unchanged", {
