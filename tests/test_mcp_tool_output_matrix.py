@@ -2130,7 +2130,12 @@ async def test_injected_summary_overwrite_witness(
         provider_calls.append("per_chunk")
         return summary, "fixture"
 
-    monkeypatch.setattr(ChunkWriter, "_call_profile_api", provider)
+    from mcp_server.indexing.summarization import _dispatch_provider
+
+    monkeypatch.setattr(
+        ChunkWriter, "_call_profile_api",
+        lambda self, *args, **kwargs: _dispatch_provider(provider, self, *args, **kwargs),
+    )
     repo, _ = build_temp_repo(tmp_path, "fixture", seed_files={"sample.py": "value = 42\n"})
     source = repo / "sample.py"
     chunk_id = "tools-receipt-sample"

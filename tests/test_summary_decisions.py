@@ -7,12 +7,13 @@ import re
 import socket
 import sqlite3
 from contextlib import closing
+from functools import partial as bind
 from pathlib import Path
 
 import pytest
 
 from mcp_server.indexing.decision_policy import SUMMARY_LAYOUT, Probabilities, SummaryFixture
-from mcp_server.indexing.summarization import FileBatchSummarizer
+from mcp_server.indexing.summarization import FileBatchSummarizer, _dispatch_provider
 from mcp_server.setup.semantic_preflight import EnrichmentModelResolution
 from mcp_server.storage.sqlite_store import SQLiteStore
 
@@ -22,6 +23,24 @@ TRIVIAL = [
     "from api import Client as Client",
     "LIMIT = 10",
 ]
+
+
+def _profile_response(generations):
+    async def generate(system, prompt, **kwargs):
+        ids = re.findall("^chunk_id: (.+)$", prompt, re.M)
+        generations.append(ids)
+        return (
+            json.dumps(
+                {
+                    "summaries": [
+                        {"chunk_id": cid, "summary": f"Generated {cid}."} for cid in reversed(ids)
+                    ]
+                }
+            ),
+            "fixture",
+        )
+
+    return generate
 
 
 @pytest.fixture
@@ -41,20 +60,6 @@ def offline(tmp_path, monkeypatch):
         data = json.loads(state)
         requests.append(data)
         return {key: {"self_describing": 1.0, "cosmetic_diff": 1.0} for key in data["slots"]}
-
-    async def generate(system, prompt, **kwargs):
-        ids = re.findall("^chunk_id: (.+)$", prompt, re.M)
-        generations.append(ids)
-        return (
-            json.dumps(
-                {
-                    "summaries": [
-                        {"chunk_id": cid, "summary": f"Generated {cid}."} for cid in reversed(ids)
-                    ]
-                }
-            ),
-            "fixture",
-        )
 
     fixture = SummaryFixture(
         SUMMARY_LAYOUT, {n: Probabilities(0.99, 0.99) for n in (1, 4)}, predict
@@ -97,7 +102,9 @@ def offline(tmp_path, monkeypatch):
         },
         decision_fixture=fixture,
     )
-    monkeypatch.setattr(writer, "_call_profile_api", generate)
+    monkeypatch.setattr(
+        writer, "_call_profile_api", bind(_dispatch_provider, _profile_response(generations))
+    )
     yield store, writer, dict(
         file_id=file_id, file_path=str(path), file_content=source, chunks=chunks
     ), requests, generations
@@ -218,10 +225,13 @@ def update(offline, tmp_path, monkeypatch):
             "fixture", "fixture", "configured_model_served", ["fixture"], True
         ),
     )
+    # The closeout constructs its own writer. Route its real dispatch through
+    # the replaceable offline transport, including cancellation-resistant fakes.
+    monkeypatch.setattr(writer, "_call_profile_api", _profile_response(generations))
     monkeypatch.setattr(
         summarization.ChunkWriter,
         "_call_profile_api",
-        lambda self, *args, **kw: writer._call_profile_api(*args, **kw),
+        lambda self, *args, **kw: _dispatch_provider(writer._call_profile_api, *args, **kw),
     )
     original = summarization.ComprehensiveChunkWriter
     monkeypatch.setattr(
@@ -635,7 +645,7 @@ async def test_lazy_worker(offline, case, monkeypatch):
         generations.append(1)
         return "Synthetic.", "fixture"
 
-    monkeypatch.setattr(writer, "_call_profile_api", generate)
+    monkeypatch.setattr(writer, "_call_profile_api", bind(_dispatch_provider, generate))
     writer.enqueue(item, write_fence=fence)
     writer.start()
     try:
@@ -701,7 +711,7 @@ async def test_lazy_identical_replacement(offline, phase, monkeypatch):
         decision_fixture=replace(batch.decision_fixture, predict=low),
     )
     writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
-    monkeypatch.setattr(writer, "_call_profile_api", generate)
+    monkeypatch.setattr(writer, "_call_profile_api", bind(_dispatch_provider, generate))
     writer.enqueue(chunk, write_fence=fence)
     if phase == "queued":
         _replace_database(store.db_path)
@@ -873,7 +883,7 @@ async def test_profile_recovery_preserves_partition_and_persistence(offline, mon
         generations.append("single")
         return "Single.", "fixture"
 
-    monkeypatch.setattr(writer, "_call_profile_api", provider)
+    monkeypatch.setattr(writer, "_call_profile_api", bind(_dispatch_provider, provider))
     result = await writer.summarize_file_chunks(**args, persist=persist)
     assert generations == (["id-1"] if persist else []) + ["id-2", "id-3", "single", "single"]
     assert len(requests) == int(not persist)
@@ -1107,7 +1117,7 @@ async def test_concurrent_completion_is_coverage_not_a_commit(offline, monkeypat
         )
         return json.dumps({"summaries": [{"chunk_id": "id-1", "summary": "Mine."}]}), "fixture"
 
-    monkeypatch.setattr(writer, "_call_profile_api", concurrent)
+    monkeypatch.setattr(writer, "_call_profile_api", bind(_dispatch_provider, concurrent))
     result = await writer.summarize_file_chunks(**args, max_chunks=1)
     assert not requests
     assert result.work.generation_calls == result.work.generated_targets == 1
@@ -1229,7 +1239,7 @@ async def test_partial_scope_does_not_retry_missing_ids(offline, monkeypatch):
         generations.append(1)
         return json.dumps({"summaries": [{"chunk_id": "id-1", "summary": "Only one."}]}), "fixture"
 
-    monkeypatch.setattr(writer, "_call_profile_api", partial)
+    monkeypatch.setattr(writer, "_call_profile_api", bind(_dispatch_provider, partial))
     result = await writer.process_scope(max_batches=1)
     assert result.blocked_call_reason == "incomplete_attempt"
     assert not requests and len(generations) == result.work.generation_calls == 1
@@ -1316,7 +1326,7 @@ async def test_recovery_origin(offline, monkeypatch, mode, persist, case):
                 )
         raise RuntimeError("batch unavailable")
 
-    monkeypatch.setattr(writer, "_call_profile_api", profile)
+    monkeypatch.setattr(writer, "_call_profile_api", bind(_dispatch_provider, profile))
     result = await writer.summarize_file_chunks(**args, persist=persist)
     expected = {
         "sample": [("id-1", "mcp_sampling", "sampling-model")],
@@ -1441,7 +1451,7 @@ async def test_preview_models_across_files(offline, tmp_path, monkeypatch, model
         client_params=SimpleNamespace(capabilities=SimpleNamespace(sampling=True)),
         create_message=sample,
     )
-    monkeypatch.setattr(writer, "_call_profile_api", provider)
+    monkeypatch.setattr(writer, "_call_profile_api", bind(_dispatch_provider, provider))
     monkeypatch.setattr(
         "mcp_server.indexing.summarization.FileBatchSummarizer", lambda **kw: writer
     )
@@ -1703,7 +1713,7 @@ def test_closeout_capacity_and_late_generation(update, offline, monkeypatch, cap
         completed.append(True)
         raise RuntimeError("late failure must not trigger recovery")
 
-    monkeypatch.setattr(writer, "_call_profile_api", resistant)
+    monkeypatch.setattr(writer, "_call_profile_api", bind(_dispatch_provider, resistant))
     try:
         for _ in range(2):
             outcome = _run_coro_blocking(
@@ -1810,7 +1820,7 @@ async def test_cancelled_generation_never_resumes_recovery(offline, monkeypatch)
             done.set()
         raise RuntimeError("late error")
 
-    monkeypatch.setattr(writer, "_call_profile_api", resistant)
+    monkeypatch.setattr(writer, "_call_profile_api", bind(_dispatch_provider, resistant))
     owner = asyncio.create_task(writer.summarize_file_chunks(**args, call_timeout_seconds=1))
     try:
         await asyncio.wait_for(entered.wait(), 1)
@@ -1916,7 +1926,7 @@ async def test_unset_file_timeout_still_revokes_generation(offline, monkeypatch,
             settled.set()
             raise RuntimeError("late failure") from None
 
-    monkeypatch.setattr(writer, "_call_profile_api", resistant)
+    monkeypatch.setattr(writer, "_call_profile_api", bind(_dispatch_provider, resistant))
     result = await writer.summarize_file_chunks(**args)
     await asyncio.wait_for(settled.wait(), 1)
     assert result.blocked_call_reason == "timeout"
@@ -1965,7 +1975,7 @@ async def test_lazy_stop_owns_delayed_provider(offline, monkeypatch, mode, busy)
         decision_fixture=replace(base.decision_fixture, predict=low),
     )
     writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
-    monkeypatch.setattr(writer, "_call_profile_api", provider)
+    monkeypatch.setattr(writer, "_call_profile_api", bind(_dispatch_provider, provider))
     writer.enqueue(item, fence)
     writer.enqueue(item, fence)
     writer.start()
@@ -1995,3 +2005,109 @@ async def test_lazy_stop_owns_delayed_provider(offline, monkeypatch, mode, busy)
         assert writer.committed_writes == 1 and len(calls) == 2
     finally:
         await writer.stop()
+
+
+@pytest.mark.parametrize("mode", ["off", "enforce"])
+@pytest.mark.parametrize("action", ["clean", "replace", "stop", "delay"])
+async def test_profile_dispatch_after_constructor(offline, monkeypatch, mode, action):
+    import time
+    from types import SimpleNamespace
+
+    import openai
+
+    store, base, args, _, calls = offline
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
+    writer = FileBatchSummarizer(
+        store.db_path, None, summarization_config=base.summarization_config
+    )
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
+    stopped = False
+    closed = []
+
+    class Client:
+        def __init__(self, **kwargs):
+            nonlocal stopped
+            self.chat = SimpleNamespace(completions=self)
+            if action == "replace":
+                _replace_database(store.db_path)
+            elif action == "stop":
+                stopped = True
+            elif action == "delay":
+                time.sleep(0.055)
+
+        async def create(self, **kwargs):
+            calls.append(kwargs["model"])
+            answer = json.dumps({"summaries": [{"chunk_id": "id-1", "summary": "Clean."}]})
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=answer))]
+            )
+
+        async def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(openai, "AsyncOpenAI", Client)
+    result = await writer.summarize_file_chunks(
+        **args, max_chunks=1, call_timeout_seconds=0.03, cancel_check=lambda: stopped
+    )
+    assert closed == [True]
+    assert (
+        len(calls)
+        == result.work.generation_calls
+        == result.work.generation_targets
+        == int(action == "clean")
+    )
+    assert result.summaries_committed == int(action == "clean")
+    assert result.write_fenced is (action == "replace")
+    assert result.cancelled is (action == "stop")
+    assert (result.blocked_call_reason == "timeout") is (action == "delay")
+    with closing(sqlite3.connect(store.db_path)) as reader:
+        assert reader.execute("SELECT count(*) FROM chunk_summaries").fetchone()[0] == int(
+            action == "clean"
+        )
+
+
+@pytest.mark.parametrize("endpoint", ["OPENAI", "CEREBRAS", "ANTHROPIC"])
+async def test_direct_provider_stopped_during_construction(offline, monkeypatch, endpoint):
+    from types import SimpleNamespace
+
+    import httpx
+    import openai
+
+    from mcp_server.indexing.summarization import ChunkWriter, _call_tally
+
+    store, _, _, _, calls = offline
+    for key in ("OPENAI", "CEREBRAS", "ANTHROPIC"):
+        monkeypatch.delenv(f"{key}_API_KEY", raising=False)
+    monkeypatch.setenv(f"{endpoint}_API_KEY", "offline")
+    stopped = False
+
+    class Client:
+        def __init__(self, **kwargs):
+            nonlocal stopped
+            stopped = True
+            self.chat = SimpleNamespace(completions=self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            await self.close()
+
+        async def close(self):
+            calls.append("closed")
+
+        async def create(self, *args, **kwargs):
+            pytest.fail("provider dispatched after stop")
+
+        post = create
+
+    monkeypatch.setattr(openai, "AsyncOpenAI", Client)
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
+    writer = ChunkWriter(store.db_path, None)
+    with _call_tally() as tally:
+        assert await writer._call_direct_api("system", "prompt", cancel_check=lambda: stopped) == (
+            None,
+            None,
+        )
+    assert calls == ["closed"]
+    assert tally.work.generation_calls == tally.work.generation_targets == 0

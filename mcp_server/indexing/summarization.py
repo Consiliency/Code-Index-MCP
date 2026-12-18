@@ -297,6 +297,35 @@ def _generation_call(targets: int = 1) -> None:
         tally.work.generation_targets += targets
 
 
+# Only the transport knows when client and request preparation has completed.
+# Keep admission and target count local to this invocation, including nested calls.
+_PROVIDER_REQUEST: ContextVar[tuple[Callable[[], bool] | None, int]] = ContextVar(
+    "summary_provider_request", default=(None, 1)
+)
+
+
+@contextmanager
+def _provider_request(check: Callable[[], bool] | None, targets: int = 1) -> Iterator[None]:
+    token = _PROVIDER_REQUEST.set((check, targets))
+    try:
+        yield
+    finally:
+        _PROVIDER_REQUEST.reset(token)
+
+
+async def _dispatch_provider(send: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+    """Recheck admission and count only a send that actually starts."""
+    check, targets = _PROVIDER_REQUEST.get()
+    if _stop_requested(check):
+        raise _SendStopped
+    _generation_call(targets)
+    return await send(*args, **kwargs)
+
+
+class _SendStopped(Exception):
+    """A prepared provider request lost admission before dispatch."""
+
+
 def _database_identity(path: str) -> tuple[int, int] | None:
     try:
         stat = os.stat(path)
@@ -596,15 +625,19 @@ class ChunkWriter:
             api_key=os.environ["CEREBRAS_API_KEY"],
             base_url="https://api.cerebras.ai/v1",
         )
-        response = await client.chat.completions.create(
-            model=model,
-            max_tokens=150,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": prompt},
-            ],
-        )
-        return str(response.choices[0].message.content or "")
+        try:
+            response = await _dispatch_provider(
+                client.chat.completions.create,
+                model=model,
+                max_tokens=150,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": prompt},
+                ],
+            )
+            return str(response.choices[0].message.content or "")
+        finally:
+            await client.close()
 
     async def _call_anthropic_api(self, system: str, prompt: str) -> str:
         """Call Anthropic API directly via httpx (no SDK required)."""
@@ -612,7 +645,8 @@ class ChunkWriter:
 
         api_key = os.environ["ANTHROPIC_API_KEY"]
         async with httpx.AsyncClient() as client:
-            resp = await client.post(
+            resp = await _dispatch_provider(
+                client.post,
                 "https://api.anthropic.com/v1/messages",
                 headers={
                     "x-api-key": api_key,
@@ -638,15 +672,19 @@ class ChunkWriter:
         from openai import AsyncOpenAI
 
         client = AsyncOpenAI(api_key=os.environ["OPENAI_API_KEY"])
-        response = await client.chat.completions.create(
-            model=self.summarization_config.get("openai_model", "gpt-5.4-nano"),
-            max_tokens=150,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": prompt},
-            ],
-        )
-        return str(response.choices[0].message.content or "")
+        try:
+            response = await _dispatch_provider(
+                client.chat.completions.create,
+                model=self.summarization_config.get("openai_model", "gpt-5.4-nano"),
+                max_tokens=150,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": prompt},
+                ],
+            )
+            return str(response.choices[0].message.content or "")
+        finally:
+            await client.close()
 
     async def _profile_stop_after_resolution(
         self, cancel_check: Optional[Callable[[], bool]]
@@ -675,7 +713,12 @@ class ChunkWriter:
 
         cfg = self.summarization_config
         base_url = cfg["base_url"]
-        resolution = await self._profile_resolution()
+        check, _ = _PROVIDER_REQUEST.get()
+        if _stop_requested(check):
+            raise _SendStopped
+        resolution = await self._profile_resolution(check)
+        if _stop_requested(check):
+            raise _SendStopped
         model = (
             resolution.effective_model
             if resolution is not None
@@ -686,7 +729,8 @@ class ChunkWriter:
         request_timeout = max(10.0, float(cfg.get("timeout_s", 10.0)) * 3)
         client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=request_timeout)
         try:
-            response = await client.chat.completions.create(
+            response = await _dispatch_provider(
+                client.chat.completions.create,
                 model=model,
                 max_tokens=max_tokens,
                 messages=[
@@ -721,8 +765,10 @@ class ChunkWriter:
                 # call, as it was when only _call_profile_api resolved the model.
                 if await self._profile_stop_after_resolution(cancel_check):
                     return None, None
-                _generation_call()
-                return await self._call_profile_api(system, prompt)
+                with _provider_request(cancel_check):
+                    return await self._call_profile_api(system, prompt)
+            except _SendStopped:
+                return None, None
             except _ProbeTimeout:
                 raise
             except Exception as exc:
@@ -732,15 +778,16 @@ class ChunkWriter:
                 )
         if not commercial_egress_allowed() or _stop_requested(cancel_check):
             return None, None
-        if os.environ.get("CEREBRAS_API_KEY"):
-            _generation_call()
-            return await self._call_cerebras_api(system, prompt), None
-        elif os.environ.get("ANTHROPIC_API_KEY"):
-            _generation_call()
-            return await self._call_anthropic_api(system, prompt), None
-        elif os.environ.get("OPENAI_API_KEY"):
-            _generation_call()
-            return await self._call_openai_api(system, prompt), None
+        try:
+            with _provider_request(cancel_check):
+                if os.environ.get("CEREBRAS_API_KEY"):
+                    return await self._call_cerebras_api(system, prompt), None
+                if os.environ.get("ANTHROPIC_API_KEY"):
+                    return await self._call_anthropic_api(system, prompt), None
+                if os.environ.get("OPENAI_API_KEY"):
+                    return await self._call_openai_api(system, prompt), None
+        except _SendStopped:
+            return None, None
         return None, None
 
     def _get_model_name(self, *, cancel_check: Optional[Callable[[], bool]] = None) -> str:
@@ -987,16 +1034,18 @@ class ChunkWriter:
                 # coroutine is created, so silence it only for that call.
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", MCPDeprecationWarning)
+                    messages = [
+                        types.SamplingMessage(
+                            role="user",
+                            content=types.TextContent(type="text", text=sampling_prompt),
+                        )
+                    ]
+                    create_message = self.session.create_message
+                    if _stop_requested(send_check):
+                        return None
                     _generation_call()
-                    sampling_call = self.session.create_message(
-                        messages=[
-                            types.SamplingMessage(
-                                role="user",
-                                content=types.TextContent(type="text", text=sampling_prompt),
-                            )
-                        ],
-                        system_prompt=_SYSTEM_PROMPT,
-                        max_tokens=150,
+                    sampling_call = create_message(
+                        messages=messages, system_prompt=_SYSTEM_PROMPT, max_tokens=150
                     )
                 result = await sampling_call
                 content_block = result.content
@@ -1380,13 +1429,15 @@ class FileBatchSummarizer(ChunkWriter):
             if _stop_requested(cancel_check):
                 break
             try:
-                _generation_call(len(batch))
-                response_text, _model_name = await self._call_profile_api(
-                    system, prompt, max_tokens=min(8000, max(600, len(batch) * 80))
-                )
+                with _provider_request(cancel_check, len(batch)):
+                    response_text, _model_name = await self._call_profile_api(
+                        system, prompt, max_tokens=min(8000, max(600, len(batch) * 80))
+                    )
                 if (tally := _CALL_TALLY.get()) and tally.revoked:
                     return []
                 parsed = self._parse_profile_batch_response(response_text)
+            except _SendStopped:
+                break
             except TimeoutError:
                 raise
             except Exception:
