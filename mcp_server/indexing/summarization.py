@@ -2419,10 +2419,12 @@ class LazyChunkWriter(ChunkWriter):
         self.queue: asyncio.Queue = asyncio.Queue()
         self._task: Optional[asyncio.Task] = None
         self._in_flight: Any = None
+        self._stopped = False
 
     def start(self) -> None:
         """Start the background worker task (idempotent)."""
         if self._task is None:
+            self._stopped = False
             self._task = asyncio.create_task(self._worker())
 
     async def stop(self) -> None:
@@ -2431,11 +2433,23 @@ class LazyChunkWriter(ChunkWriter):
         Queued and in-flight (including backing-off) entries are dropped; one
         line records how many, so a shutdown that loses lazy work is visible.
         """
-        if self._task is not None:
-            task, self._task = self._task, None
-            task.cancel()
+        task = self._task
+        dropped = self.queue.qsize() + int(self._in_flight is not None)
+        if not self._stopped:
+            # Revoke authority before cancellation. A provider may catch it
+            # and return a perfectly valid answer. Keep start() idempotent
+            # until the old worker has relinquished the queue and store.
+            self._stopped = True
+            if task is not None:
+                task.cancel()
+        if task is not None:
             await asyncio.gather(task, return_exceptions=True)
-        dropped = self.queue.qsize() + (1 if self._in_flight is not None else 0)
+            if self._task is not task:
+                return  # A concurrent stop already settled this worker.
+            self._task = None
+        while not self.queue.empty():
+            self.queue.get_nowait()
+            self.queue.task_done()
         self._in_flight = None
         logger.info("Lazy summary writer stopped; %d pending entries dropped", dropped)
         if self._sqlite_store is not None:
@@ -2451,7 +2465,7 @@ class LazyChunkWriter(ChunkWriter):
         self.session = session
 
     async def _worker(self) -> None:
-        while True:
+        while not self._stopped:
             item = await self.queue.get()
             self._in_flight = item
             try:
@@ -2459,13 +2473,13 @@ class LazyChunkWriter(ChunkWriter):
                     delay = item.not_before - time.monotonic()
                     if delay > 0:
                         await asyncio.sleep(delay)
-                await self._summarize_queued(item)
+                if not self._stopped:
+                    await self._summarize_queued(item)
             except Exception as exc:
                 logger.error("Error summarizing chunk (%s)", type(exc).__name__)
             finally:
                 self.queue.task_done()
-            # Not reached on cancellation, so stop() still counts the entry.
-            self._in_flight = None
+                self._in_flight = None
 
     async def _summarize_queued(self, item: Any) -> Optional[str]:
         """Summarize one queued entry against the generation it was found in (#145).
@@ -2475,6 +2489,8 @@ class LazyChunkWriter(ChunkWriter):
         provider call, or at the write). When another writer only holds the
         lock, it is requeued with backoff, up to ``MAX_BUSY_RETRIES`` times.
         """
+        if self._stopped:
+            return None
         if isinstance(item, _QueuedSummary):
             entry = item
         elif isinstance(item, tuple):
@@ -2527,6 +2543,7 @@ class LazyChunkWriter(ChunkWriter):
                     content=chunk["content"],
                     language=row[0] or "unknown",
                     write_fence=entry.fence,
+                    cancel_check=lambda: self._stopped,
                     pending=entry.pending,
                     decision_only=search_hit,
                     decision_done=entry.decision_done,
@@ -2534,7 +2551,7 @@ class LazyChunkWriter(ChunkWriter):
                 )
             finally:
                 self.work.add(tally.work)
-        if summary is None and tally.busy:
+        if summary is None and tally.busy and not self._stopped:
             self._requeue_busy(
                 replace(
                     entry,
@@ -2551,6 +2568,8 @@ class LazyChunkWriter(ChunkWriter):
     BUSY_RETRY_MAX_SECONDS = 60.0
 
     def _requeue_busy(self, entry: "_QueuedSummary") -> None:
+        if self._stopped:
+            return
         if entry.attempts >= self.MAX_BUSY_RETRIES:
             logger.warning(
                 "Queued chunk summary dropped after %d retries: the index writer stayed busy",
@@ -2577,12 +2596,15 @@ class LazyChunkWriter(ChunkWriter):
         staged rebuild that begins before it is stored drops it, and a busy
         writer delays it (#145).
         """
+
+        if self._stopped:
+            return
         identity = None
-        if (
-            "metadata" not in chunk_data or self.decision_fixture is not None
-        ) and settings.summary_decisions_allowed(settings.summary_decision_mode()):
+        if "metadata" not in chunk_data or self.decision_fixture is not None:
             identity = _database_identity(self.db_path)
-            if identity is None:
+            if identity is None and settings.summary_decisions_allowed(
+                settings.summary_decision_mode()
+            ):
                 self.fenced_writes += 1
                 return
         self.queue.put_nowait(

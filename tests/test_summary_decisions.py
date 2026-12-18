@@ -1922,3 +1922,76 @@ async def test_unset_file_timeout_still_revokes_generation(offline, monkeypatch,
     assert result.blocked_call_reason == "timeout"
     assert result.work.generation_calls == len(calls) == 1
     assert not result.summaries_committed and not store.get_chunk_summary("id-1")
+
+
+@pytest.mark.parametrize("mode", ["off", "enforce"])
+@pytest.mark.parametrize("busy", [False, True])
+async def test_lazy_stop_owns_delayed_provider(offline, monkeypatch, mode, busy):
+    import asyncio
+    from contextlib import contextmanager
+    from dataclasses import replace
+
+    from mcp_server.indexing.lock_registry import WriteGate
+    from mcp_server.indexing.summarization import LazyChunkWriter
+
+    store, base, args, _, calls = offline
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
+    item = store.find_chunk_at_line(args["file_path"], 1)
+    item.pop("metadata")
+    started = asyncio.Event()
+    closing_writer = False
+
+    async def low(state):
+        return {"slot_1": {"self_describing": 0.0, "cosmetic_diff": 0.0}}
+
+    @contextmanager
+    def fence():
+        yield WriteGate.BUSY if busy and closing_writer else WriteGate.ALLOWED
+
+    async def provider(*args, **kwargs):
+        calls.append("send")
+        if len(calls) == 1:
+            started.set()
+            try:
+                await asyncio.sleep(3)
+            except asyncio.CancelledError:
+                await asyncio.sleep(0.02)
+        return "Generated.", "fixture"
+
+    writer = LazyChunkWriter(
+        store.db_path,
+        None,
+        summarization_config=base.summarization_config,
+        decision_fixture=replace(base.decision_fixture, predict=low),
+    )
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
+    monkeypatch.setattr(writer, "_call_profile_api", provider)
+    writer.enqueue(item, fence)
+    writer.enqueue(item, fence)
+    writer.start()
+    worker = writer._task
+    await asyncio.wait_for(started.wait(), 1)
+    closing_writer = True
+    stop = asyncio.create_task(writer.stop())
+    await asyncio.sleep(0)
+    writer.start()
+    writer.enqueue(item, fence)
+    done, _ = await asyncio.wait({stop}, timeout=0.3)
+    if not done:
+        worker.cancel()
+        await stop
+        await writer.stop()
+    with closing(sqlite3.connect(store.db_path)) as reader:
+        assert reader.execute("SELECT count(*) FROM chunk_summaries").fetchone()[0] == 0
+    assert done and worker.done() and writer._task is None and writer._in_flight is None
+    assert writer.queue.empty() and not writer.busy_writes and not writer.committed_writes
+    await asyncio.wait_for(writer.queue.join(), 0.2)
+    assert calls == ["send"]
+    closing_writer = False
+    writer.start()
+    try:
+        writer.enqueue(item, fence)
+        await asyncio.wait_for(writer.queue.join(), 1)
+        assert writer.committed_writes == 1 and len(calls) == 2
+    finally:
+        await writer.stop()
