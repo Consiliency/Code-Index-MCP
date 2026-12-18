@@ -1588,27 +1588,13 @@ async def test_process_scope_bounds_doc_like_topological_recovery_after_batch_fa
     async def _raise_batch(*_args, **_kwargs):
         raise RuntimeError("Request timed out.")
 
-    async def _fake_summarize_chunk(**kwargs):
-        chunk_id = kwargs["chunk_hash"]
-        summarized.append(chunk_id)
-        store.store_chunk_summary(
-            chunk_hash=chunk_id,
-            file_id=file_id,
-            chunk_start=kwargs["chunk_start"],
-            chunk_end=kwargs["chunk_end"],
-            summary_text=f"summary for {chunk_id}",
-            llm_model="chat",
-            is_authoritative=True,
-            symbol=kwargs["symbol"],
-            provider_name="openai_compatible",
-            profile_id="oss_high",
-            prompt_fingerprint="test-fingerprint",
-            audit_metadata={"provider_name": "openai_compatible"},
-        )
-        return f"summary for {chunk_id}"
+    async def _fake_profile(system: str, prompt: str) -> tuple[str, str]:
+        line = re.search(r"lines (\d+)-", prompt)[1]
+        summarized.append(f"chunk-{line}")
+        return f"summary for chunk-{line}", "chat"
 
     monkeypatch.setattr(writer, "_call_profile_batch_api", _raise_batch)
-    monkeypatch.setattr(writer, "summarize_chunk", _fake_summarize_chunk)
+    monkeypatch.setattr(writer, "_call_profile_api", _fake_profile)
 
     result = await writer.process_scope(limit=16, target_paths=[target], max_batches=1)
 
@@ -2304,11 +2290,13 @@ async def test_stop_before_model_resolution_never_starts_the_models_probe(
         assert probes == []
     else:
         assert summary == "Summary from BAML. It is synthetic."
-        assert probes == ["http://127.0.0.1:9/v1"]
-        assert row[0] == "served-model"
+        # BAML owns this answer. A configured profile endpoint was never involved.
+        assert probes == []
+        assert row[0] == "gpt-oss-120b"
         audit = json.loads(row[1])
-        assert audit["effective_model_name"] == "served-model"
-        assert audit["model_resolution_strategy"] == "single_served_model"
+        assert audit["provider_name"] == "cerebras"
+        assert audit["origin"] == "baml_single"
+        assert "effective_model_name" not in audit
 
 
 @pytest.mark.asyncio

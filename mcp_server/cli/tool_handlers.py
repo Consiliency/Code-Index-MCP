@@ -1977,7 +1977,7 @@ async def handle_summarize_sample(
         ]
 
     db_path = active_store.db_path
-    model_used = None
+    origins: set[tuple[str | None, str | None]] = set()
 
     with _sqlite3.connect(db_path) as _conn:
         if paths_arg:
@@ -2075,10 +2075,11 @@ async def handle_summarize_sample(
         file_work = getattr(summary_result, "work", SummaryWork())
         descriptions = getattr(summary_result, "local_descriptions", ())
         summaries = summary_result.summaries
-        if summaries and model_used in (None, "local_syntax"):
-            model_used = summarizer._get_model_name(cancel_check=lambda: True)
-        elif descriptions and model_used is None:
-            model_used = "local_syntax"
+        if descriptions:
+            origins.add(("local_syntax", "local_syntax"))
+        origins.update(
+            (getattr(s, "provider_name", None), getattr(s, "llm_model", None)) for s in summaries
+        )
         chunk_meta = {c["chunk_id"]: c for c in chunks}
         summary_list = []
         for s in summaries:
@@ -2140,7 +2141,7 @@ async def handle_summarize_sample(
                 {
                     "files_processed": len(file_results),
                     "total_chunks": total_chunks,
-                    "model_used": model_used,
+                    "model_used": next(iter(origins))[1] if len(origins) == 1 else None,
                     "persisted": persist_flag,
                     "files": file_results,
                 }

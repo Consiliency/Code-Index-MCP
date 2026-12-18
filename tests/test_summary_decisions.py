@@ -1239,3 +1239,221 @@ async def test_partial_scope_does_not_retry_missing_ids(offline, monkeypatch):
     assert (
         result.remaining_chunks == len(result.missing_chunk_ids) == 3 and not result.scope_drained
     )
+
+
+@pytest.mark.parametrize("mode", ["off", "enforce"])
+@pytest.mark.parametrize("persist", [False, True])
+@pytest.mark.parametrize("case", ["sample", "concurrent", "mixed"])
+async def test_recovery_origin(offline, monkeypatch, mode, persist, case):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from mcp_server.indexing import summarization
+
+    store, writer, args, requests, calls = offline
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
+    monkeypatch.setattr(summarization, "_PROFILE_BATCH_CHUNK_COUNT", 1)
+    writer._profile_model_resolution = EnrichmentModelResolution(
+        "fixture", "fixture", "configured", ["fixture"], True
+    )
+    args["chunks"] = args["chunks"][: 4 if case == "mixed" else 1]
+
+    async def unavailable(state):
+        requests.append(state)
+        raise RuntimeError("offline")
+
+    writer.decision_fixture = replace(writer.decision_fixture, predict=unavailable)
+
+    async def sample(**kwargs):
+        calls.append("sampling")
+        if calls.count("sampling") > 1:
+            raise RuntimeError("offline")
+        return SimpleNamespace(content=SimpleNamespace(text="Sampled."), model="sampling-model")
+
+    writer.session = SimpleNamespace(
+        client_params=SimpleNamespace(capabilities=SimpleNamespace(sampling=True)),
+        create_message=sample,
+    )
+    writes = []
+    original = SQLiteStore.store_chunk_summary
+
+    def record(self, *pos, **kw):
+        writes.append(kw["chunk_hash"])
+        return original(self, *pos, **kw)
+
+    monkeypatch.setattr(SQLiteStore, "store_chunk_summary", record)
+
+    async def profile(system, prompt, **kwargs):
+        if "chunk_id:" not in prompt:
+            calls.append("single")
+            return "Single.", "single-model"
+        cid = re.search("^chunk_id: (.+)$", prompt, re.M)[1]
+        calls.append(cid)
+        if case == "mixed" and cid == "id-1":
+            return json.dumps({"summaries": [{"chunk_id": cid, "summary": "Batch."}]}), "fixture"
+        if case != "sample":
+            line = int(cid[-1])
+            original(
+                store,
+                cid,
+                args["file_id"],
+                line,
+                line,
+                "Concurrent.",
+                "other",
+                is_authoritative=True,
+                profile_id="fixture",
+                provider_name="competitor",
+                prompt_fingerprint=writer._prompt_fingerprint(),
+                audit_metadata={"owner": "other"},
+            )
+            with store._get_connection() as conn:
+                conn.execute(
+                    "INSERT INTO semantic_points(profile_id, chunk_id, point_id, collection) "
+                    "VALUES ('fixture', ?, 42, 'fixture')",
+                    (cid,),
+                )
+        raise RuntimeError("batch unavailable")
+
+    monkeypatch.setattr(writer, "_call_profile_api", profile)
+    result = await writer.summarize_file_chunks(**args, persist=persist)
+    expected = {
+        "sample": [("id-1", "mcp_sampling", "sampling-model")],
+        "concurrent": [],
+        "mixed": [
+            ("id-1", "openai_compatible", "fixture"),
+            ("id-3", "mcp_sampling", "sampling-model"),
+            ("id-4", "openai_compatible", "single-model"),
+        ],
+    }[case]
+    assert (
+        calls
+        == {
+            "sample": ["id-1", "sampling"],
+            "concurrent": ["id-1"],
+            "mixed": ["id-1", "id-2", "sampling", "sampling", "single"],
+        }[case]
+    )
+    assert len(requests) == int(mode == "enforce" and not persist)
+    assert result.work.generation_calls == result.work.generation_targets == len(calls)
+    assert result.work.generated_targets == len(expected)
+    assert writes == ([cid for cid, _, _ in expected] if persist else [])
+    assert result.summaries_committed == result.summaries_written == len(writes)
+    assert result.authoritative_chunks == len(writes) + int(case != "sample")
+    assert result.remaining_chunks == len(args["chunks"]) - result.authoritative_chunks
+    assert result.scope_drained == (result.remaining_chunks == 0)
+    with closing(sqlite3.connect(store.db_path)) as reader:
+        assert reader.execute("SELECT count(*) FROM chunk_summaries").fetchone()[0] == (
+            result.authoritative_chunks
+        )
+        assert reader.execute("SELECT point_id FROM semantic_points").fetchall() == (
+            [] if case == "sample" else [(42,)]
+        )
+        assert reader.execute("SELECT count(*) FROM pending_vector_deletions").fetchone() == (0,)
+        if case != "sample":
+            assert reader.execute(
+                "SELECT summary_text, audit_metadata FROM chunk_summaries WHERE llm_model='other'"
+            ).fetchone() == ("Concurrent.", json.dumps({"owner": "other"}))
+        for cid, provider, model in expected if persist else ():
+            row = reader.execute(
+                "SELECT llm_model, provider_name, audit_metadata, profile_id, prompt_fingerprint "
+                "FROM chunk_summaries WHERE chunk_hash=?",
+                (cid,),
+            ).fetchone()
+            assert row[:2] == (model, provider)
+            audit = json.loads(row[2])
+            assert (audit["llm_model"], audit["provider_name"]) == row[:2]
+            assert row[3:] == ("fixture", writer._prompt_fingerprint())
+            assert (audit["profile_id"], audit["prompt_fingerprint"]) == row[3:]
+            assert (
+                audit["origin"]
+                == {
+                    "sampling-model": "sampling",
+                    "fixture": "profile_batch",
+                    "single-model": "profile_single",
+                }[model]
+            )
+            if provider == "mcp_sampling":
+                assert not audit.get("base_url") and "effective_model_name" not in audit
+                assert "summary_evidence" not in audit
+    assert [(s.chunk_id, s.provider_name, s.llm_model) for s in result.summaries] == expected
+
+
+@pytest.mark.parametrize(
+    ("models", "expected"),
+    [
+        (("actual",), "actual"),
+        (("actual", "actual"), "actual"),
+        (("actual", "other"), None),
+        (("actual", None), None),
+    ],
+)
+async def test_preview_models_across_files(offline, tmp_path, monkeypatch, models, expected):
+    from types import SimpleNamespace
+
+    from mcp_server.cli.tool_handlers import handle_summarize_sample
+
+    store, writer, args, _, calls = offline
+    monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(tmp_path))
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
+    paths = [args["file_path"]]
+    if len(models) > 1:
+        other = tmp_path / "second.py"
+        other.write_text("value = 2\n")
+        paths.append(str(other))
+        file_id = store.store_file(
+            store.ensure_repository_row(tmp_path),
+            path=other,
+            relative_path=other.name,
+            language="python",
+            size=other.stat().st_size,
+            content_hash="hash",
+        )
+        store.store_chunk(
+            file_id=file_id,
+            chunk_id="second",
+            line_start=1,
+            line_end=1,
+            content="value = 2",
+            language="python",
+            node_id="second",
+            treesitter_file_id="tree",
+            content_start=0,
+            content_end=9,
+        )
+
+    async def provider(system, prompt, **kwargs):
+        calls.append("batch")
+        if "second" in prompt and not models[-1]:
+            raise RuntimeError("offline")
+        ids = re.findall("^chunk_id: (.+)$", prompt, re.M)
+        return json.dumps({"summaries": [{"chunk_id": cid, "summary": "OK."} for cid in ids]}), (
+            models[-1] if "second" in prompt else models[0]
+        )
+
+    async def sample(**kwargs):
+        calls.append("sample")
+        return SimpleNamespace(content=SimpleNamespace(text="Sampled."), model=None)
+
+    writer.session = SimpleNamespace(
+        client_params=SimpleNamespace(capabilities=SimpleNamespace(sampling=True)),
+        create_message=sample,
+    )
+    monkeypatch.setattr(writer, "_call_profile_api", provider)
+    monkeypatch.setattr(
+        "mcp_server.indexing.summarization.FileBatchSummarizer", lambda **kw: writer
+    )
+    response = await handle_summarize_sample(
+        arguments={"paths": paths},
+        dispatcher=object(),
+        repo_resolver=None,
+        sqlite_store=store,
+        lazy_summarizer=writer,
+    )
+    payload = json.loads(response[0].text)
+    assert payload["model_used"] == expected
+    assert calls.count("batch") == len(models) and calls.count("sample") == models.count(None)
+    assert payload["total_chunks"] == 3 + len(models)
+    for file in payload["files"]:
+        assert file["summary_work"]["summaries_committed"] == 0
+        assert all(set(item) == {"symbol", "lines", "summary"} for item in file["summaries"])

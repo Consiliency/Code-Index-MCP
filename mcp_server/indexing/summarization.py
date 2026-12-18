@@ -100,6 +100,9 @@ class GeneratedSummary:
 
     chunk_id: str
     summary: str
+    provider_name: str | None = None
+    llm_model: str | None = None
+    origin: str | None = None
 
 
 def _normalize_generated_summaries(items: Sequence[Any]) -> Tuple[GeneratedSummary, ...]:
@@ -246,8 +249,8 @@ class _WriteTally:
     fenced: int = 0
     busy: int = 0
     work: SummaryWork = field(default_factory=SummaryWork)
-    profile_targets: dict[str, str] = field(default_factory=dict)
-    pending: tuple[str, str] | None = None
+    concurrent: set[str] = field(default_factory=set)
+    pending: GeneratedSummary | None = None
     decision_done: bool = False
     batch_send_check: Callable[[], bool] | None = None
 
@@ -438,40 +441,25 @@ class ChunkWriter:
         return self._profile_model_resolution
 
     def _build_summary_audit_metadata(
-        self, *, model_name: str, cancel_check: Optional[Callable[[], bool]] = None
+        self, *, model_name: str, provider_name: str, origin: str | None
     ) -> Dict[str, Any]:
-        base_url = self.summarization_config.get("base_url")
-        if base_url:
-            provider_name = "openai_compatible"
-        elif os.environ.get("CEREBRAS_API_KEY"):
-            provider_name = "cerebras"
-        elif os.environ.get("ANTHROPIC_API_KEY"):
-            provider_name = "anthropic"
-        elif os.environ.get("OPENAI_API_KEY"):
-            provider_name = "openai"
-        else:
-            provider_name = "mcp_sampling"
-
+        # Attribution must never start a probe, especially under a writer fence.
+        profile = provider_name == "openai_compatible"
+        base_url = self.summarization_config.get("base_url") if profile else None
         audit_metadata = {
             "provider_name": provider_name,
+            "origin": origin,
             "llm_model": model_name,
             "profile_id": self.summarization_config.get("profile_id"),
             "base_url": base_url,
             "prompt_fingerprint": self._prompt_fingerprint(),
         }
-        resolution = self._resolve_effective_profile_model(**_stop_kwargs(cancel_check))
-        if resolution is not None:
+        resolution = self._profile_model_resolution
+        if profile and resolution and resolution.effective_model == model_name:
             audit_metadata["configured_model_name"] = resolution.configured_model
             audit_metadata["effective_model_name"] = resolution.effective_model
             audit_metadata["model_resolution_strategy"] = resolution.resolution_strategy
             audit_metadata["considered_model_ids"] = list(resolution.available_models)
-        elif base_url:
-            # A stop arrived before the endpoint's model was ever resolved; the
-            # /models probe is not started, so record the model as unresolved.
-            audit_metadata["configured_model_name"] = str(
-                self.summarization_config.get("model_name", "gpt-4o-mini")
-            )
-            audit_metadata["model_resolution_strategy"] = "unresolved_stop_requested"
         return audit_metadata
 
     def _persist_summary(
@@ -485,12 +473,8 @@ class ChunkWriter:
         summary_text: str,
         model_name: str,
         is_authoritative: bool,
-        audit_metadata: dict[str, Any] | None = None,
-        cancel_check: Optional[Callable[[], bool]] = None,
+        audit_metadata: dict[str, Any],
     ) -> bool:
-        audit_metadata = audit_metadata or self._build_summary_audit_metadata(
-            model_name=model_name, **_stop_kwargs(cancel_check)
-        )
         stored = bool(
             self._get_sqlite_store().store_chunk_summary(
                 chunk_hash=chunk_hash,
@@ -712,13 +696,15 @@ class ChunkWriter:
             if resolution is not None:
                 return str(resolution.effective_model)
             return str(self.summarization_config["model_name"])
+        return self._commercial_model()[1]
+
+    def _commercial_model(self) -> tuple[str, str]:
+        cfg = self.summarization_config
         if os.environ.get("CEREBRAS_API_KEY"):
-            return str(self.summarization_config.get("cerebras_model", "llama3.1-8b"))
+            return "cerebras", str(cfg.get("cerebras_model", "llama3.1-8b"))
         if os.environ.get("ANTHROPIC_API_KEY"):
-            return str(
-                self.summarization_config.get("anthropic_model", "claude-haiku-4-5-20251001")
-            )
-        return str(self.summarization_config.get("openai_model", "gpt-5.4-nano"))
+            return "anthropic", str(cfg.get("anthropic_model", "claude-haiku-4-5-20251001"))
+        return "openai", str(cfg.get("openai_model", "gpt-5.4-nano"))
 
     def _build_api_file_context(
         self, *, language: str, file_content: str, chunk_content: str
@@ -740,6 +726,19 @@ class ChunkWriter:
             f"Now summarize only the following chunk from that file:\n\n"
         )
 
+    def _authoritative_text(self, chunk_hash: str) -> str | None:
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT summary_text FROM chunk_summaries WHERE chunk_hash=? AND is_authoritative=1 "
+                "AND profile_id IS ? AND prompt_fingerprint=?",
+                (
+                    chunk_hash,
+                    self.summarization_config.get("profile_id"),
+                    self._prompt_fingerprint(),
+                ),
+            ).fetchone()
+        return str(row[0]) if row else None
+
     async def summarize_chunk(
         self,
         chunk_hash: str,
@@ -755,7 +754,7 @@ class ChunkWriter:
         cancel_check: Optional[Callable[[], bool]] = None,
         write_fence: Optional[Callable[[], ContextManager[bool]]] = None,
         persist: bool = True,
-        pending: tuple[str, str] | None = None,
+        pending: GeneratedSummary | None = None,
         decision_only: bool = False,
         decision_done: bool = False,
         admitted_identity: tuple[int, int] | None = None,
@@ -797,21 +796,8 @@ class ChunkWriter:
                 return None
         send_check = guard.stop if guard else cancel_check
 
-        # Skip if an authoritative summary already exists.
-        with sqlite3.connect(self.db_path) as conn:
-            cursor = conn.execute(
-                "SELECT is_authoritative, summary_text, profile_id, prompt_fingerprint "
-                "FROM chunk_summaries WHERE chunk_hash = ?",
-                (chunk_hash,),
-            )
-            row = cursor.fetchone()
-            if (
-                row
-                and row[0]
-                and row[2] == self.summarization_config.get("profile_id")
-                and row[3] == self._prompt_fingerprint()
-            ):
-                return str(row[1])
+        if (existing := self._authoritative_text(chunk_hash)) is not None:
+            return existing
 
         if _stop_requested(cancel_check):
             return None
@@ -822,8 +808,7 @@ class ChunkWriter:
                 chunk_start,
                 chunk_end,
                 symbol,
-                pending[0],
-                pending[1],
+                pending,
                 False,
                 write_fence,
                 cancel_check,
@@ -860,6 +845,54 @@ class ChunkWriter:
         if decision_only:
             return None
 
+        answer = await self._generate_chunk(
+            chunk_hash,
+            chunk_start,
+            chunk_end,
+            symbol,
+            content,
+            language,
+            parent_context,
+            file_content,
+            send_check,
+        )
+        if (
+            answer is None
+            or (guard and guard.stale())
+            or (not self.finish_in_flight and _stop_requested(cancel_check))
+        ):
+            return None
+        if not persist:
+            return answer.summary
+
+        if tally := _CALL_TALLY.get():
+            tally.work.generated_targets += 1
+        return self._store_single(
+            chunk_hash,
+            file_id,
+            chunk_start,
+            chunk_end,
+            symbol,
+            answer,
+            is_authoritative,
+            write_fence,
+            cancel_check,
+            guard,
+        )
+
+    async def _generate_chunk(
+        self,
+        chunk_hash: str,
+        chunk_start: int,
+        chunk_end: int,
+        symbol: str,
+        content: str,
+        language: str,
+        parent_context: str,
+        file_content: str,
+        send_check: Callable[[], bool] | None,
+    ) -> GeneratedSummary | None:
+        """Generate without reading or writing a summary, retaining the actual route."""
         # Prompt without file context — used by MCP sampling (tight token budget).
         sampling_prompt = _USER_PROMPT_TEMPLATE.format(
             language=language,
@@ -891,6 +924,7 @@ class ChunkWriter:
 
         summary_text: Optional[str] = None
         model_name: Optional[str] = None
+        provider, origin = "mcp_sampling", "sampling"
 
         # Path 1: MCP sampling (client performs the inference, no file context)
         if self._has_sampling_capability() and not _stop_requested(send_check):
@@ -920,7 +954,7 @@ class ChunkWriter:
                     summary_text = getattr(first, "text", str(first))
                 else:
                     summary_text = str(content_block)
-                model_name = result.model or "mcp-sampling"
+                model_name = result.model or None
             except Exception as exc:
                 logger.warning("MCP sampling failed (%s)", type(exc).__name__)
 
@@ -948,7 +982,7 @@ class ChunkWriter:
                     file_context=api_file_context,
                 )
                 summary_text = result.summary
-                model_name = self._get_model_name(**_stop_kwargs(send_check))
+                provider, model_name, origin = "cerebras", "gpt-oss-120b", "baml_single"
             except Exception as exc:
                 logger.warning(
                     "BAML SummarizeChunkAlone failed (%s), falling back to direct API",
@@ -961,37 +995,21 @@ class ChunkWriter:
                 summary_text, resolved_model_name = await self._call_direct_api(
                     _SYSTEM_PROMPT, api_prompt, **_stop_kwargs(send_check)
                 )
-                model_name = resolved_model_name or self._get_model_name(
-                    **_stop_kwargs(send_check)
-                )
+                if resolved_model_name:
+                    provider, model_name, origin = (
+                        "openai_compatible",
+                        resolved_model_name,
+                        "profile_single",
+                    )
+                else:
+                    provider, model_name = self._commercial_model()
+                    origin = "direct"
             except Exception as exc:
                 logger.warning("Direct API summarization failed (%s)", type(exc).__name__)
 
-        if (
-            not summary_text
-            or not summary_text.strip()
-            or (guard and guard.stale())
-            or (not self.finish_in_flight and _stop_requested(cancel_check))
-        ):
+        if not summary_text or not summary_text.strip():
             return None
-        if not persist:
-            return summary_text
-
-        if tally := _CALL_TALLY.get():
-            tally.work.generated_targets += 1
-        return self._store_single(
-            chunk_hash,
-            file_id,
-            chunk_start,
-            chunk_end,
-            symbol,
-            summary_text,
-            model_name or "unknown",
-            is_authoritative,
-            write_fence,
-            cancel_check,
-            guard,
-        )
+        return GeneratedSummary(chunk_hash, summary_text, provider, model_name, origin)
 
     def _lazy_evidence(
         self, file_id: int, chunk: dict[str, Any]
@@ -1025,26 +1043,28 @@ class ChunkWriter:
         chunk_start: int,
         chunk_end: int,
         symbol: str,
-        summary_text: str,
-        model_name: str,
+        answer: GeneratedSummary,
         is_authoritative: bool,
         write_fence: Callable[[], ContextManager[bool]] | None,
         cancel_check: Callable[[], bool] | None,
         guard: _SummaryGuard | None,
     ) -> str | None:
+        summary_text, model_name = answer.summary, answer.llm_model or "unknown"
         audit = self._build_summary_audit_metadata(
-            model_name=model_name, **_stop_kwargs(guard.stop if guard else cancel_check)
+            model_name=model_name,
+            provider_name=answer.provider_name or "unknown",
+            origin=answer.origin,
         )
         if _stop_requested(cancel_check) or (guard and guard.stale()):
             if (tally := _CALL_TALLY.get()) and tally.busy:
-                tally.pending = (summary_text, model_name)
+                tally.pending = answer
             return None
         # The provider call may have taken long enough for a staged rebuild to
         # begin; check at the write itself (#145).
         with self._fenced_write(write_fence) as allowed:
             if not allowed:
                 if allowed is WriteGate.BUSY and (tally := _CALL_TALLY.get()):
-                    tally.pending = (summary_text, model_name)
+                    tally.pending = answer
                 logger.info("Chunk summary not stored: index write %s", allowed.value)
                 return None
             if guard and guard.stale():
@@ -1065,7 +1085,6 @@ class ChunkWriter:
                     model_name=model_name or "unknown",
                     is_authoritative=is_authoritative,
                     audit_metadata=audit,
-                    **_stop_kwargs(cancel_check),
                 )
                 if guard and (_stop_requested(cancel_check) or guard.stale()):
                     assert conn is not None
@@ -1328,9 +1347,15 @@ class FileBatchSummarizer(ChunkWriter):
                 )
                 return [*summaries, *tail]
             accepted = _accepted_summaries(parsed, batch)
-            summaries.extend(accepted)
-            if tally := _CALL_TALLY.get():
-                tally.profile_targets.update({item.chunk_id: _model_name for item in accepted})
+            summaries.extend(
+                replace(
+                    item,
+                    provider_name="openai_compatible",
+                    llm_model=_model_name,
+                    origin="profile_batch",
+                )
+                for item in accepted
+            )
 
         return summaries
 
@@ -1380,7 +1405,10 @@ class FileBatchSummarizer(ChunkWriter):
             file_content=file_content,
             chunks=chunk_inputs,
         )
-        return cast(Sequence[Any], result.summaries)
+        return tuple(
+            replace(item, provider_name="cerebras", llm_model="gpt-oss-120b", origin="baml_batch")
+            for item in _normalize_generated_summaries(result.summaries)
+        )
 
     async def _summarize_topological(
         self,
@@ -1423,23 +1451,25 @@ class FileBatchSummarizer(ChunkWriter):
                 )
 
             try:
-                summary_text = await self.summarize_chunk(
-                    chunk_hash=chunk_id,
-                    file_id=file_id,
-                    chunk_start=c.get("line_start") or 1,
-                    chunk_end=c.get("line_end") or 1,
-                    symbol=symbol,
-                    content=c.get("content") or "",
-                    language=c.get("language") or "unknown",
-                    parent_context=parent_context,
-                    file_content=file_content,
-                    is_authoritative=True,
-                    persist=False,
-                    **_stop_kwargs(cancel_check),
+                if (existing := self._authoritative_text(chunk_id)) is not None:
+                    stored_summaries[chunk_id] = existing
+                    if tally := _CALL_TALLY.get():
+                        tally.concurrent.add(chunk_id)
+                    continue
+                answer = await self._generate_chunk(
+                    chunk_id,
+                    c.get("line_start") or 1,
+                    c.get("line_end") or 1,
+                    symbol,
+                    c.get("content") or "",
+                    c.get("language") or "unknown",
+                    parent_context,
+                    file_content,
+                    cancel_check,
                 )
-                if summary_text:
-                    stored_summaries[chunk_id] = summary_text
-                    results.append(GeneratedSummary(chunk_id=chunk_id, summary=summary_text))
+                if answer:
+                    stored_summaries[chunk_id] = answer.summary
+                    results.append(answer)
             except Exception as exc:
                 logger.error("Failed to summarize chunk (%s)", type(exc).__name__)
 
@@ -1693,7 +1723,14 @@ class FileBatchSummarizer(ChunkWriter):
                 existing_authoritative=existing_authoritative,
             )
         merged = {s.chunk_id: s for s in summaries}
-        merged.update({cid: GeneratedSummary(cid, row.summary) for cid, row in reused.items()})
+        merged.update(
+            {
+                cid: GeneratedSummary(
+                    cid, row.summary, row.audit["provider_name"], row.audit["llm_model"], "reuse"
+                )
+                for cid, row in reused.items()
+            }
+        )
         summaries = tuple(merged[c["chunk_id"]] for c in active_chunks if c["chunk_id"] in merged)
         summarized_chunk_ids: set[str] = set()
         if persist and summaries:
@@ -1720,6 +1757,10 @@ class FileBatchSummarizer(ChunkWriter):
                     remaining_chunks=to_summarize,
                     existing_authoritative=existing_authoritative,
                 )
+        # A concurrent winner can disappear while other targets are being recovered.
+        summarized_chunk_ids.update(
+            cid for cid in tally.concurrent if self._authoritative_text(cid) is not None
+        )
         missing_chunk_ids = [
             c["chunk_id"] for c in to_summarize if c["chunk_id"] not in summarized_chunk_ids
         ]
@@ -1751,17 +1792,24 @@ class FileBatchSummarizer(ChunkWriter):
         cancel_check: Callable[[], bool] | None,
         guard: _SummaryGuard | None,
     ) -> set[str]:
-        # Resolve all attribution outside the transaction. Only verified profile
-        # generations can establish provenance for a later formatting-only edit.
-        send_check = guard.stop if guard else cancel_check
-        model = self._get_model_name(**_stop_kwargs(send_check))
-        audit = self._build_summary_audit_metadata(model_name=model, **_stop_kwargs(send_check))
-        if guard and guard.stale():
-            return set()
         resolution = self._profile_model_resolution
-        proven = (
-            resolution and resolution.models_probe_verified and model in resolution.available_models
-        )
+        audits = {}
+        for item in summaries:
+            if item.chunk_id in reused:
+                continue
+            provider = item.provider_name or (
+                "openai_compatible" if self.summarization_config.get("base_url") else "unknown"
+            )
+            model = item.llm_model
+            if provider == "openai_compatible" and not model:
+                model = (
+                    resolution.effective_model
+                    if resolution
+                    else self.summarization_config.get("model_name")
+                )
+            audits[item.chunk_id] = self._build_summary_audit_metadata(
+                model_name=model or "unknown", provider_name=provider, origin=item.origin
+            )
         lookup = {c["chunk_id"]: c for c in chunks}
         completed: set[str] = set()
         stored: set[str] = set()
@@ -1797,7 +1845,6 @@ class FileBatchSummarizer(ChunkWriter):
                     ).fetchone():
                         completed.add(cid)
                         continue
-                    metadata = audit.copy()
                     if cid in reused:
                         prior = reused[cid]
                         metadata = prior.audit.copy()
@@ -1805,8 +1852,17 @@ class FileBatchSummarizer(ChunkWriter):
                             "revision": "cosmetic-v1",
                             "predecessor_digest": prior.digest,
                         }
+                    else:
+                        metadata = audits[cid]
                     if cid in evidence and (
-                        cid in reused or (proven and tally.profile_targets.get(cid) == model)
+                        cid in reused
+                        or (
+                            summary.origin == "profile_batch"
+                            and resolution
+                            and resolution.models_probe_verified
+                            and summary.llm_model == resolution.effective_model
+                            and summary.llm_model in resolution.available_models
+                        )
                     ):
                         metadata["summary_evidence"] = evidence[cid].audit(
                             summary.summary, metadata
@@ -2462,6 +2518,6 @@ class _QueuedSummary:
     fence: Optional[Callable[[], ContextManager[Any]]]
     attempts: int = 0
     not_before: float = 0.0
-    pending: tuple[str, str] | None = None
+    pending: GeneratedSummary | None = None
     decision_done: bool = False
     identity: tuple[int, int] | None = None
