@@ -505,6 +505,46 @@ def test_role_symbol_expansion_uses_the_matching_rendering(search: Any) -> None:
     assert "stale source" not in json.dumps(search.calls)
 
 
+@pytest.mark.parametrize("match", ["note", "source", "both"])
+def test_shared_path_keeps_role_evidence_on_its_own_rendering(search: Any, match: str) -> None:
+    store = search.ctx.sqlite_store
+    root = search.ctx.workspace_root
+    name = "shared.py"
+    file_id = store.store_file(store.get_repository(str(root))["id"], root / name, name)
+    note = "unrelated note" if match == "source" else "make_widget()"
+    store.store_chunk(
+        file_id, note, 0, len(note), 1, 1, "note", "note", name, chunk_type="document"
+    )
+    source = "header\nmake_widget()  # source"
+    if match == "note":
+        source = "def private_other(): pass"
+        symbol = store.store_symbol(file_id, "private_other", "function", 1, 1)
+        store.store_chunk(
+            file_id, source, 0, len(source), 1, 1, "src", "src", name, symbol_id=symbol
+        )
+    store._refresh_fts_code_for_file(file_id, source=source)
+
+    results = run_search(search, "calls", limit=6).results
+    hits = [hit for hit in results if Path(hit.file).name == name]
+    expected = []
+    if match != "source":
+        expected.append((1, note))
+    if match != "note":
+        expected.append((2, "make_widget()  # source"))
+    assert sorted((hit.line, hit.snippet) for hit in hits) == expected
+    assert all(hit.symbol is None for hit in hits)
+    assert "private_other" not in str(search.calls)
+
+
+def test_unchunked_identifier_skips_only_the_selected_definition(search: Any) -> None:
+    store = search.ctx.sqlite_store
+    content = "def make_widget():\n    return make_widget()\nmake_widget()"
+    (hit,) = store.find_identifier_chunks(
+        "standalone.py", QUERY, {(1, 2)}, 1, unchunked_content=content
+    )
+    assert (hit["line"], hit["snippet"]) == (3, "make_widget()")
+
+
 def test_numeric_fts_reference_cannot_expand_under_another_path(search: Any) -> None:
     store = search.ctx.sqlite_store
     root = search.ctx.workspace_root
@@ -599,6 +639,44 @@ def test_unsupported(search: Any, kwargs: dict) -> None:
     actual = run_search(search, **kwargs)
     assert actual.results == run_search(search, None, **kwargs).results
     assert actual.rerank["error"] == "unsupported_role" and not search.calls
+
+
+async def test_semantic_role_commit_refusal_reports_no_hits(
+    search: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mcp_server.health.repository_readiness import (
+        ReadinessClassifier,
+        SemanticReadiness,
+        SemanticReadinessState,
+    )
+
+    def dispatch(ctx, query, **kwargs):
+        with ctx.sqlite_store._get_connection() as conn:
+            conn.execute("UPDATE files SET size=COALESCE(size, 0)+1")
+        return [{"file": "discarded.py", "semantic_source": "semantic"}]
+
+    monkeypatch.setattr(
+        ReadinessClassifier,
+        "classify_semantic_registered",
+        lambda *args: SemanticReadiness(SemanticReadinessState.READY),
+    )
+    monkeypatch.setattr(search.dispatcher, "search", dispatch)
+    result = run_search(search, "calls", semantic=True)
+    async with _connected(raw_stdio=True) as (wire, _):
+        reply = await wire.result(
+            "tools/call",
+            {
+                "name": "search_code",
+                "arguments": {"query": QUERY, "role": "calls", "semantic": True},
+            },
+        )
+    assert reply["isError"]
+    payload = reply["structuredContent"]
+    assert result.code == payload["code"] == "semantic_not_ready"
+    assert not result.results and not payload["results"]
+    for diag in (result.rerank, payload["rerank"]):
+        assert diag["error"] == "unsupported_role"
+        assert diag["returned_count"] == 0
 
 
 def test_simple_and_semantic_skip(search: Any, monkeypatch: pytest.MonkeyPatch) -> None:

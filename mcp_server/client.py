@@ -382,6 +382,7 @@ def _execute_search_service(
     return replace(
         result,
         results=(),
+        rerank={**result.rerank, "returned_count": 0} if result.rerank is not None else None,
         code="semantic_not_ready",
         semantic_readiness=current.to_dict(),
         message="Index changed during semantic search. Retry the query.",

@@ -3917,7 +3917,7 @@ class SQLiteStore:
         matched_rowid: int | None = None,
         stopped: Callable[[], bool] | None = None,
     ) -> List[Dict]:
-        """Select distinct identifier spans, using FTS text only for files without chunks."""
+        """Select distinct identifier spans, using FTS text only for unchunked renderings."""
         if not identifier or limit <= 0 or (stopped and stopped()):
             return []
         pattern = re.compile(rf"(?<!\w){re.escape(identifier)}(?!\w)", re.IGNORECASE)
@@ -3956,14 +3956,11 @@ class SQLiteStore:
                 if resolved_id is not None
                 else None
             )
-            # Host-persisted chunks can lack symbol_id. Only fall back to a
-            # symbol from the same file with the exact selected span.
+            # A retained document can overlap a source symbol at the same lines.
             rows = conn.execute(
                 """SELECT c.file_id, c.chunk_id, c.line_start, c.line_end, c.content, s.name
                    FROM code_chunks c
-                   LEFT JOIN symbols s ON s.file_id = c.file_id AND
-                       (s.id = c.symbol_id OR (c.symbol_id IS NULL
-                        AND s.line_start = c.line_start AND s.line_end = c.line_end))
+                   LEFT JOIN symbols s ON s.file_id = c.file_id AND s.id = c.symbol_id
                    WHERE c.file_id = ?
                      AND (? IS NULL OR
                           COALESCE(c.chunk_type = ? OR c.chunk_id LIKE 'history:%', 0) = ?)
@@ -3996,16 +3993,21 @@ class SQLiteStore:
                     if len(matches) == limit:
                         break
                 return matches
-            if rendering is not None:
-                return []
         # A nonmatching chunk (or an already selected definition) must never
-        # fall through to a file-wide snippet. Keep one exact line for FTS-only files.
-        if excluded or not unchunked_content or (stopped and stopped()):
+        # fall through to a file-wide snippet. Keep one exact line for FTS-only renderings.
+        if not unchunked_content or (stopped and stopped()):
             return []
-        match = pattern.search(unchunked_content)
-        if match is None:
+        line = 1
+        offset = 0
+        for match in pattern.finditer(unchunked_content):
+            if stopped and stopped():
+                return []
+            line += unchunked_content.count("\n", offset, match.start())
+            if not any(start <= line <= end for start, end in excluded):
+                break
+            offset = match.end()
+        else:
             return []
-        line = 1 + unchunked_content.count("\n", 0, match.start())
         start = max(0, match.start() - 256)
         start = max(start, unchunked_content.rfind("\n", start, match.start()) + 1)
         snippet = unchunked_content[start : match.end() + 256].split("\n", 1)[0]
