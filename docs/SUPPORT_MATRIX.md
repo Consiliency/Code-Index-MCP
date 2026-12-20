@@ -398,11 +398,11 @@ default, so the default holds no matter which code imports `baml_sdk` first.
 
 **LLM call timeouts.** Since baml-bridge 0.21, each LLM call has a 5 minute total
 timeout and a 10 second connect timeout; 0.20.1 had no limit. Repository-scope
-summarization also applies its own per-call timeout (`call_timeout_s`, default
-three times `timeout_s`, at least 15 seconds). The single-file
-`summarize_file_chunks` path has no such limit. There, a provider that accepts
-the connection but never answers can cost up to 5 minutes for the batch call,
-then up to 5 minutes for each chunk in the per-chunk fallback.
+summarization also applies its own per-call timeout (three times
+`call_timeout_s` when configured or three times `timeout_s` otherwise, with a
+15-second minimum). The single-file `summarize_file_chunks` path uses that
+budget by default, or an explicit timeout when supplied. The batch and
+fallback share the file's budget, which is capped by any caller deadline.
 
 **SDK API.** In 0.28.0, await `SummarizeFileChunks` and `SummarizeChunkAlone`
 directly. Synchronous calls use the `_sync` suffix, including spec helpers such

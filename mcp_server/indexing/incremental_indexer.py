@@ -495,6 +495,17 @@ class IncrementalIndexer:
                             return False
                     self._clear_closeout(self._closeout_marker(old_path))
                     return True
+                source = self._stored_file(self.path_resolver.normalize_path(old_full_path))
+                if (
+                    not ctx.staging
+                    and source
+                    and source["content_hash"]
+                    and not self._matches_indexed_content(
+                        new_full_path, source["content_hash"], content_hash
+                    )
+                ):
+                    logger.error("Rename destination differs from indexed source: %s", new_path)
+                    return False
                 if self._pending_closeout(marker) and not self._stored_file(
                     self.path_resolver.normalize_path(new_full_path)
                 ):
@@ -566,7 +577,7 @@ class IncrementalIndexer:
         if self._stored_file(old):
             return False
         destination = self._stored_file(new)
-        if not destination or destination["content_hash"] != content_hash:
+        if not destination:
             return False
         with self.store._get_connection() as conn:
             move = conn.execute(
@@ -575,7 +586,11 @@ class IncrementalIndexer:
                 "ORDER BY id DESC LIMIT 1",
                 (destination["repository_id"], new),
             ).fetchone()
-        return move is not None and tuple(move) == (old, content_hash)
+        return (
+            move is not None
+            and tuple(move) == (old, content_hash)
+            and self._matches_indexed_content(new_path, destination["content_hash"], content_hash)
+        )
 
     def _closeout_marker(self, path: str) -> Path:
         # Keep only a retry hint outside the replaceable database and the crash
@@ -704,10 +719,20 @@ class IncrementalIndexer:
             if (
                 stats.get("semantic_blocked")
                 or stats.get("semantic_failed")
-                or stats.get("semantic_indexed", 0) <= 0
+                or stats.get("semantic_error")
                 or generation(ctx) != admitted
             ):
                 return "blocked"
+            if stats.get("semantic_indexed", 0) <= 0:
+                # A missing lease reports a skip too, but never reports batch units.
+                if stats.get("semantic_skipped") != 1 or stats.get("total_embedding_units") != 0:
+                    return "blocked"
+                source = path.read_bytes()
+                if (
+                    hashlib.sha256(source).hexdigest() != content_hash
+                    or self._decode_indexed_text(source).strip()
+                ):
+                    return "blocked"
             self._mark_deletions(marker, admitted, content_hash)
         self._drain_closeout(admitted)
         self._clear_closeout(marker)
@@ -747,12 +772,11 @@ class IncrementalIndexer:
 
             stored_file = self._stored_file(relative_path)
             if admitted is not None:
-                if stored_file and stored_file.get("content_hash") == self._compute_file_hash(
-                    full_path
+                content_hash = self._compute_file_hash(full_path)
+                if stored_file and self._matches_indexed_content(
+                    full_path, stored_file["content_hash"], content_hash
                 ):
-                    return self._retry_closeout(
-                        full_path, marker, admitted, stored_file["content_hash"]
-                    )
+                    return self._retry_closeout(full_path, marker, admitted, content_hash)
                 if generation(self._dispatcher_ctx()) != admitted:
                     return "blocked"
             elif stored_file and not self._needs_reindex(full_path, stored_file=stored_file):
@@ -763,6 +787,7 @@ class IncrementalIndexer:
                 logger.warning(f"No dispatcher available to index {path}")
                 return "error"
             ctx = self._dispatcher_ctx()
+            content_hash = self._compute_file_hash(full_path)
             if admitted is None:
                 admitted = self._mutation_generation()
             if retry:
@@ -795,8 +820,10 @@ class IncrementalIndexer:
                     self._mark_closeout(marker)
                     if admitted and result.semantic and self._deletion_only(result.semantic):
                         current = self._stored_file(relative_path)
-                        if current and current.get("content_hash"):
-                            self._mark_deletions(marker, admitted, current["content_hash"])
+                        if current and self._matches_indexed_content(
+                            full_path, current["content_hash"], content_hash
+                        ):
+                            self._mark_deletions(marker, admitted, content_hash)
                     return "blocked"
                 return "error"
             if retry:
@@ -836,7 +863,10 @@ class IncrementalIndexer:
                 return True
 
             # Compare hashes
-            if current_hash != stored_hash:
+            if current_hash != stored_hash and (
+                not self.dispatcher
+                or not self._matches_indexed_content(file_path, stored_hash, current_hash)
+            ):
                 return True
 
             if self.semantic_indexer is None:
@@ -860,6 +890,25 @@ class IncrementalIndexer:
             logger.error(f"Error checking if file needs reindex: {e}")
             # On error, assume it needs reindexing
             return True
+
+    @staticmethod
+    def _decode_indexed_text(source: bytes) -> str:
+        try:
+            return source.decode("utf-8")
+        except UnicodeDecodeError:
+            return source.decode("latin-1")
+
+    def _matches_indexed_content(self, path: Path, stored_hash: str | None, raw_hash: str) -> bool:
+        if stored_hash == raw_hash:
+            return True
+        if not stored_hash:
+            return False
+        # Dispatcher shards hash universal-newline text. Move records hash raw bytes.
+        source = path.read_bytes()
+        if hashlib.sha256(source).hexdigest() != raw_hash:
+            return False
+        text = self._decode_indexed_text(source).replace("\r\n", "\n").replace("\r", "\n")
+        return hashlib.sha256(text.encode("utf-8")).hexdigest() == stored_hash
 
     def _compute_file_hash(self, file_path: Path) -> str:
         """Compute SHA-256 hash of file content.

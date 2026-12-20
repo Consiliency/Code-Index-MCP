@@ -22,11 +22,11 @@ def _rows(db_path: str) -> list[tuple]:
 
 
 @pytest.fixture
-def vector_update(update, monkeypatch) -> tuple[Path, str, SimpleNamespace]:
+def vector_update(update, monkeypatch, request) -> tuple[Path, str, SimpleNamespace]:
     ctx, dispatcher, _, generations = update
     store = ctx.sqlite_store
     path = ctx.workspace_root / "price.py"
-    path.write_text("def price(x): return x+1\n")
+    path.write_bytes(b"def price(x): return x+1" + getattr(request, "param", b"\n"))
     assert not dispatcher.index_file(ctx, path).error
     old = store.find_chunk_at_line(path.name, 1)["chunk_hash"]
     store.upsert_semantic_point("fixture", old, 41, "collection")
@@ -447,7 +447,8 @@ def test_vector_cleanup_after_path_change(
     assert not requests and not generations
 
 
-@pytest.mark.parametrize("fault", ["fence", "exception", "clean"])
+@pytest.mark.parametrize("vector_update", [b"\n", b"\r\n"], indirect=True, ids=["lf", "crlf"])
+@pytest.mark.parametrize("fault", ["fence", "exception", "deletion", "clean"])
 def test_rename_replay_after_sqlite_move(vector_update, update, monkeypatch, fault: str) -> None:
     from mcp_server.setup import semantic_preflight
 
@@ -459,6 +460,7 @@ def test_rename_replay_after_sqlite_move(vector_update, update, monkeypatch, fau
     change = FileChange(target.name, "renamed", path.name)
     original = semantic_preflight.run_semantic_preflight
     preflights = []
+    calls.failures = int(fault == "deletion")
 
     def preflight(**kwargs) -> SimpleNamespace:
         preflights.append(1)
@@ -477,14 +479,119 @@ def test_rename_replay_after_sqlite_move(vector_update, update, monkeypatch, fau
         assert indexer._closeout_marker(target.name).is_dir() == blocked
         assert store.get_chunk_summary(old) == before
         assert not store.get_file_by_path(path.name) and store.get_file_by_path(target.name)
-    assert len(preflights) == 1 + int(fault != "clean")
-    assert calls.batches == [[target]] and calls.deletes == [("collection", [41])]
+        if not blocked:
+            assert store.get_semantic_point_ids("fixture", [old]) == [42]
+            assert not store.get_pending_vector_deletions()
+    assert len(preflights) == 1 + int(fault in ("fence", "exception"))
+    assert calls.batches == [[target]]
+    assert calls.deletes == [("collection", [41])] * (calls.failures + 1)
     assert not requests and not generations
     with closing(sqlite3.connect(store.db_path)) as db:
         assert db.execute("SELECT COUNT(*) FROM file_moves").fetchone() == (1,)
     # A coincidentally matching destination is not proof of a different move.
     other = FileChange(target.name, "renamed", "other.py")
     assert indexer.update_from_changes([other]).errors == 1
+
+
+@pytest.mark.parametrize("edited_before_move", [False, True])
+@pytest.mark.parametrize("vector_update", [b"\r\n"], indirect=True)
+def test_changed_rename_fails_closed(vector_update, update, edited_before_move: bool) -> None:
+    ctx, dispatcher, _, _ = update
+    store = ctx.sqlite_store
+    source, old, calls = vector_update
+    target = source.rename(source.with_name("renamed.py"))
+    change = FileChange(target.name, "renamed", source.name)
+    indexer = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
+    marker = indexer._closeout_marker(target.name)
+    if not edited_before_move:
+        calls.failures = 1
+        assert indexer.update_from_changes([change]).errors == 1
+        assert marker.is_dir()
+
+    target.write_bytes(b"def edited(x): return x-1\r\n")
+    stats = indexer.update_from_changes([change])
+    assert (stats.errors, stats.files_moved) == (1, 0)
+    assert bool(store.get_file_by_path(source.name)) == edited_before_move
+    assert bool(store.get_file_by_path(target.name)) != edited_before_move
+    assert marker.is_dir() != edited_before_move
+    assert store.get_chunk_summary(old)["is_authoritative"]
+    assert bool(store.get_pending_vector_deletions()) != edited_before_move
+    assert calls.batches == ([] if edited_before_move else [[target]])
+    assert calls.deletes == ([] if edited_before_move else [("collection", [41])])
+
+
+@pytest.mark.parametrize("content", ["", " \t\n", " \t\r\n", "def price(x): return x+1\n"])
+def test_retry_requires_live_batch_and_proven_empty_input(
+    update, monkeypatch, content: str
+) -> None:
+    from mcp_server.setup import semantic_preflight
+    from mcp_server.utils.semantic_indexer import SemanticIndexer
+
+    ctx, dispatcher, _, _ = update
+    store = ctx.sqlite_store
+    path = ctx.workspace_root / "added.py"
+    path.write_bytes(content.encode("utf-8"))
+    original = semantic_preflight.run_semantic_preflight
+    outage = True
+    lease_available = True
+    batches = []
+    sem = object.__new__(SemanticIndexer)
+    sem._qdrant_available = True
+    sem.path_resolver = store.path_resolver
+    sem.sqlite_store = store
+    sem.staging = True
+
+    def batch(paths: list[Path], **kwargs) -> dict:
+        batches.extend(paths)
+        if content.strip():
+            # A skip alone is ambiguous, even with a live lease.
+            return {"files_skipped": 1, "total_embedding_units": 0}
+        return SemanticIndexer.index_files_batch(sem, paths, **kwargs)
+
+    @contextmanager
+    def lease(repo_id: str, *, ctx) -> Iterator[SemanticIndexer]:
+        if not lease_available:
+            raise RuntimeError("Lease unavailable")
+        yield sem
+
+    def preflight(**kwargs) -> SimpleNamespace:
+        if outage:
+            raise RuntimeError("Preflight unavailable")
+        return original(**kwargs)
+
+    monkeypatch.setattr(sem, "index_files_batch", batch)
+    monkeypatch.setattr(semantic_preflight, "run_semantic_preflight", preflight)
+    monkeypatch.delattr(dispatcher, "_get_semantic_indexer")
+    monkeypatch.setattr(dispatcher, "_semantic_enabled", True)
+    monkeypatch.setattr(
+        dispatcher, "_semantic_registry", SimpleNamespace(lease=lease, _resolve=lambda *args: None)
+    )
+    change = FileChange(path.name, "added")
+    indexer = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
+    marker = indexer._closeout_marker(path.name)
+    assert indexer.update_from_changes([change]).errors == 1
+    lexical = store.get_file_by_path(path.name)
+    assert lexical and marker.is_dir()
+
+    outage = False
+    lease_available = False
+    indexer = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
+    assert indexer.update_from_changes([change]).errors == 1
+    assert marker.is_dir() and not batches
+
+    lease_available = True
+    stats = indexer.update_from_changes([change])
+    assert batches == [path]
+    assert store.get_file_by_path(path.name) == lexical
+    if content.strip():
+        assert (stats.errors, stats.files_indexed) == (1, 0)
+        assert marker.is_dir()
+    else:
+        assert (stats.errors, stats.files_indexed) == (0, 1)
+        assert not marker.exists()
+        stats = indexer.update_from_changes([change])
+        assert (stats.errors, stats.files_skipped) == (0, 1)
+        assert batches == [path]
 
 
 @pytest.mark.parametrize("phase", ["unchanged", "replace", "registration"])
