@@ -12,7 +12,7 @@ import pytest
 
 from mcp_server.dispatcher.dispatcher_enhanced import IndexResultStatus
 from mcp_server.indexing.change_detector import FileChange
-from mcp_server.indexing.incremental_indexer import IncrementalIndexer
+from mcp_server.indexing.incremental_indexer import IncrementalIndexer, IncrementalStats
 from tests.test_summary_decisions import _replace_database, offline, update  # noqa: F401
 
 
@@ -822,6 +822,138 @@ def test_live_strict_semantics_preserve_foreign_summary_and_points(
         assert result["summaries_written"] == 1 and generations == [[chunk]]
         updated = store.get_chunk_summary(chunk)
         assert updated["file_id"] == tax_id and updated["prompt_fingerprint"] == "new-fingerprint"
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("refresh", [False, True], ids=["same-prompt", "changed-prompt"])
+@pytest.mark.parametrize("fault", ["clean", "legacy-path", "rollback"])
+def test_live_strict_rename_with_shared_chunk(
+    update, monkeypatch, newline: bytes, refresh: bool, fault: str
+) -> None:
+    from mcp_server.indexing.summarization import FileBatchSummarizer
+    from mcp_server.plugins.python_plugin.plugin import Plugin
+    from mcp_server.utils.semantic_indexer import SemanticIndexer
+
+    ctx, dispatcher, _, generations = update
+    store = ctx.sqlite_store
+    tax = ctx.workspace_root / "tax.py"
+    vat = ctx.workspace_root / "vat.py"
+    tax.write_bytes(newline.join([b"from A import rate", b"def price(x): return x*rate", b""]))
+    vat.write_bytes(newline.join([b"from B import rate", b"def price(x): return x*rate", b""]))
+    plugin = Plugin(preindex=False)
+    plugin.bind(ctx)
+    monkeypatch.delattr(dispatcher, "_build_exact_bounded_python_shard")
+    monkeypatch.setattr(dispatcher, "_match_plugin", lambda *args: plugin)
+
+    sem = object.__new__(SemanticIndexer)
+    sem._qdrant_available = True
+    sem.sqlite_store = store
+    sem.path_resolver = store.path_resolver
+    sem.staging = False
+    sem.semantic_profile = SimpleNamespace(profile_id="fixture")
+    sem.collection = "active"
+    sem._prepare_for_writes = lambda: None
+    sem._invalidate_collection_provenance = lambda **kwargs: None
+    sem._embed_texts = lambda texts, **kwargs: [[1.0] for _ in texts]
+    active = {}
+    sem._upsert_points_batched = lambda path, points: active.update(
+        (point.id, point.payload) for point in points
+    )
+
+    def delete_points(ids: list, collection: str) -> int:
+        assert collection == sem.collection
+        for point_id in ids:
+            active.pop(point_id, None)
+        return len(ids)
+
+    sem.delete_remote_points = delete_points
+
+    @contextmanager
+    def lease(repo_id: str, *, ctx) -> Iterator[SemanticIndexer]:
+        yield sem
+
+    monkeypatch.delattr(dispatcher, "_get_semantic_indexer")
+    monkeypatch.setattr(dispatcher, "_semantic_enabled", True)
+    monkeypatch.setattr(
+        dispatcher, "_semantic_registry", SimpleNamespace(lease=lease, _resolve=lambda *args: None)
+    )
+
+    assert dispatcher.index_file(ctx, tax).status == IndexResultStatus.INDEXED
+    prior = store.get_file_by_path(tax)
+    chunk = store.find_chunk_at_line(tax.name, 2)["chunk_hash"]
+    summary = store.get_chunk_summary(chunk)
+    if refresh:
+        monkeypatch.setattr(
+            FileBatchSummarizer, "_prompt_fingerprint", lambda self: "new-fingerprint"
+        )
+    assert dispatcher.index_file(ctx, vat).status == IndexResultStatus.ERROR
+    assert store.find_chunk_at_line(vat.name, 2)["chunk_hash"] == chunk
+    assert store.get_chunk_summary(chunk) == summary
+    generations.clear()
+    target = tax.rename(tax.with_name("moved.py"))
+    change = FileChange(target.name, "renamed", tax.name)
+
+    def replay() -> tuple[IncrementalStats, bool]:
+        indexer = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
+        stats = indexer.update_from_changes([change])
+        return stats, indexer._pending_closeout(indexer._closeout_marker(target.name))
+
+    def stored_path() -> str:
+        with closing(sqlite3.connect(store.db_path)) as db:
+            return db.execute("SELECT path FROM files WHERE id=?", (prior["id"],)).fetchone()[0]
+
+    if fault == "legacy-path":
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                dispatcher,
+                "rebuild_semantic_for_paths",
+                lambda *args: {"semantic_blocked": 1},
+            )
+            stats, pending = replay()
+        assert (stats.errors, stats.files_moved, pending) == (1, 0, True)
+        assert store.get_chunk_summary(chunk) == (None if refresh else summary)
+        with closing(sqlite3.connect(store.db_path)) as db, db:
+            db.execute("UPDATE files SET path=relative_path WHERE id=?", (prior["id"],))
+        foreign_repo = store.ensure_repository_row(ctx.workspace_root / "other")
+        foreign_id = store.store_file(
+            foreign_repo, relative_path=target.name, content_hash=prior["content_hash"]
+        )
+    elif fault == "rollback":
+
+        def fail_cleanup(**kwargs) -> dict:
+            raise RuntimeError("Transient semantic cleanup failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sem, "cleanup_stale_semantic_artifacts", fail_cleanup)
+            stats, pending = replay()
+        assert (stats.errors, stats.files_moved, pending) == (1, 0, False)
+        assert stored_path() == str(tax)
+        assert store.get_chunk_summary(chunk) == summary
+
+    attempts = [replay(), replay()]
+    assert [(s.errors, s.files_moved, pending) for s, pending in attempts] == [(0, 1, False)] * 2
+    assert stored_path() == str(target)
+    if fault == "legacy-path":
+        with closing(sqlite3.connect(store.db_path)) as db:
+            assert db.execute("SELECT path FROM files WHERE id=?", (foreign_id,)).fetchone() == (
+                target.name,
+            )
+    assert store.get_file_by_path(tax, prior["repository_id"]) is None
+    moved = store.get_file_by_path(target, prior["repository_id"])
+    for key in ("id", "repository_id", "hash", "content_hash"):
+        assert moved[key] == prior[key]
+    assert store.find_chunk_at_line(target.name, 2)["chunk_hash"] == chunk
+    updated = store.get_chunk_summary(chunk)
+    assert updated["file_id"] == prior["id"] and updated["is_authoritative"]
+    if refresh:
+        assert updated["prompt_fingerprint"] == "new-fingerprint"
+        assert len(generations) == 1
+    else:
+        assert updated == summary and not generations
+    (point,) = store.get_semantic_point_ids("fixture", [chunk])
+    assert active[point]["file"] == str(target)
+    assert updated["summary_text"] in active[point]["embedding_text"]
+    assert not store.get_pending_vector_deletions()
 
 
 def test_summary_refresh_refuses_owner_changed_after_selection(offline, tmp_path) -> None:

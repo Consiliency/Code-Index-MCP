@@ -4162,12 +4162,17 @@ class SQLiteStore:
         file can drop exactly that record (:meth:`delete_file_move`, #117).
         """
         with self._get_connection() as conn:
-            # Update the file path
+            repository = conn.execute(
+                "SELECT path FROM repositories WHERE id = ?", (repository_id,)
+            ).fetchone()
+            if repository is None:
+                return False
+            absolute_path = (Path(repository["path"]) / new_path).resolve().as_posix()
             cursor = conn.execute(
                 """UPDATE files 
                    SET relative_path = ?, path = ?
                    WHERE relative_path = ? AND repository_id = ?""",
-                (new_path, new_path, old_path, repository_id),
+                (new_path, absolute_path, old_path, repository_id),
             )
             if cursor.rowcount <= 0:
                 logger.warning("File not found for move: %s", old_path)
@@ -4185,6 +4190,29 @@ class SQLiteStore:
 
             logger.info(f"Recorded file move: {old_path} -> {new_path}")
             return True
+
+    def repair_moved_file_path(self, destination: Dict[str, Any], absolute_path: Path) -> bool:
+        """Accept the verified destination or repair its legacy relative stored path."""
+        self._require_writable()
+        relative_path = destination["relative_path"]
+        canonical_path = absolute_path.as_posix()
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                """UPDATE files SET path = ?
+                   WHERE id = ? AND repository_id = ? AND relative_path = ?
+                   AND is_deleted = FALSE AND path IN (?, ?)
+                   AND COALESCE(NULLIF(content_hash, ''), hash) IS ?""",
+                (
+                    canonical_path,
+                    destination["id"],
+                    destination["repository_id"],
+                    relative_path,
+                    relative_path,
+                    canonical_path,
+                    destination["content_hash"],
+                ),
+            )
+            return cursor.rowcount == 1
 
     def delete_file_move(self, move_id: int) -> bool:
         """Delete one ``file_moves`` record by id; True when it existed."""

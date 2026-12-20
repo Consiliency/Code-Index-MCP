@@ -487,13 +487,19 @@ class IncrementalIndexer:
                 old_full_path = self.repo_path / old_path
                 ctx = self._dispatcher_ctx()
                 marker = self._closeout_marker(new_path)
-                if self._already_moved(old_full_path, new_full_path, content_hash):
+                destination = self._moved_destination(old_full_path, new_full_path, content_hash)
+                if destination is not None:
                     if self._pending_closeout(marker):
-                        if (
-                            not admitted
-                            or self._retry_closeout(new_full_path, marker, admitted, content_hash)
-                            != "indexed"
+                        if not admitted or self._admit_closeout() != admitted:
+                            return False
+                        if not ctx.staging and not self.store.repair_moved_file_path(
+                            destination, new_full_path.resolve()
                         ):
+                            return False
+                        outcome = self._retry_closeout(
+                            new_full_path, marker, admitted, content_hash
+                        )
+                        if outcome != "indexed":
                             return False
                     self._clear_closeout(self._closeout_marker(old_path))
                     return True
@@ -573,15 +579,17 @@ class IncrementalIndexer:
             logger.error(f"Failed to move file {old_path} -> {new_path}: {e}")
             return False
 
-    def _already_moved(self, old_path: Path, new_path: Path, content_hash: str) -> bool:
+    def _moved_destination(
+        self, old_path: Path, new_path: Path, content_hash: str
+    ) -> Optional[Dict]:
         """Recognize only a recorded move to this exact indexed destination."""
         old = self.path_resolver.normalize_path(old_path)
         new = self.path_resolver.normalize_path(new_path)
         if self._stored_file(old):
-            return False
+            return None
         destination = self._stored_file(new)
         if not destination:
-            return False
+            return None
         with self.store._get_connection() as conn:
             move = conn.execute(
                 "SELECT old_relative_path, content_hash FROM file_moves "
@@ -589,11 +597,13 @@ class IncrementalIndexer:
                 "ORDER BY id DESC LIMIT 1",
                 (destination["repository_id"], new),
             ).fetchone()
-        return (
+        if (
             move is not None
             and tuple(move) == (old, content_hash)
             and self._matches_indexed_content(new_path, destination["content_hash"], content_hash)
-        )
+        ):
+            return destination
+        return None
 
     def _closeout_marker(self, path: str) -> Path:
         # Keep only a retry hint outside the replaceable database and the crash
