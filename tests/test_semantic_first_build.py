@@ -25,6 +25,7 @@ from mcp_server.config.env_vars import (
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher as Dispatcher
 from mcp_server.indexing.summarization import ComprehensiveChunkWriter, SummaryGenerationResult
+from mcp_server.indexing.summary_decisions import SummaryWork
 from mcp_server.plugin_base import IPlugin, SearchOpts, SearchResult, construct_plugin
 from mcp_server.plugin_base_enhanced import PluginWithSemanticSearch
 from mcp_server.plugins import plugin_factory
@@ -426,6 +427,38 @@ class TestSummaryPassBudgetRebuild:
             store.close()
 
         assert limits == [64, 32, 16, 8, 4, 2, 1]
+        assert result["semantic_stage"] == "blocked_missing_summaries"
+        assert result["summary_remaining_chunks"] == FIXTURE_FILES
+        assert loopback_semantic.indexer.batches == []
+
+    @pytest.mark.parametrize(
+        "outcome",
+        [
+            {"blocked_call_reason": "incomplete_attempt"},
+            {"write_busy": True},
+            {"missing_chunk_ids": ("chunk-00",)},
+            {"work": SummaryWork(decision_attempts=1)},
+            {"work": SummaryWork(generation_calls=1)},
+        ],
+    )
+    def test_unbounded_budget_does_not_repeat_blocked_or_provider_work(
+        self, tmp_path, monkeypatch, loopback_semantic, outcome
+    ):
+        monkeypatch.setenv("SEMANTIC_SUMMARY_PASS_BUDGET", "0")
+        limits = []
+
+        async def process_scope(self, **kwargs):
+            limits.append(kwargs["limit"])
+            return SummaryGenerationResult(chunks_attempted=1, **outcome)
+
+        monkeypatch.setattr(ComprehensiveChunkWriter, "process_scope", process_scope)
+        ctx, store, paths = _build_fixture_repo(tmp_path)
+        try:
+            result = Dispatcher([]).rebuild_semantic_for_paths(ctx, paths)
+        finally:
+            store.close()
+
+        assert limits == [64]
         assert result["semantic_stage"] == "blocked_missing_summaries"
         assert result["summary_remaining_chunks"] == FIXTURE_FILES
         assert loopback_semantic.indexer.batches == []

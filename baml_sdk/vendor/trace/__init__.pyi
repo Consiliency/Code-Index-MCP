@@ -32,7 +32,7 @@ if typing.TYPE_CHECKING:
 
 from ..._invocation_types import BamlOptions as _BamlOptions
 
-from baml_bridge import BamlPyHandle as _BamlPyHandle
+from baml_bridge import BamlOpaque as _BamlOpaque
 
 
 E = typing.TypeVar("E")
@@ -67,109 +67,121 @@ class ContextOptions(pydantic.BaseModel):
     metadata: typing.Dict[str, typing.Union[str, int, float, bool, None]]
 
 
-class SpanId(pydantic.BaseModel):
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
+class SpanId(_BamlOpaque):
+    ...
 
 
-class Options(pydantic.BaseModel):
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    def context(self, *, metadata: typing.Union[typing.Dict[str, typing.Union[str, int, float, bool, None]], UNSET] = {}, distinct_id: typing.Union[str, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Options:
+class Options(_BamlOpaque):
+    async def context(self, *, metadata: typing.Union[typing.Dict[str, typing.Union[str, int, float, bool, None]], UNSET] = {}, distinct_id: typing.Union[str, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Options:
         """Compose a shallow patch without reading ambient context."""
-    async def context_async(self, *, metadata: typing.Union[typing.Dict[str, typing.Union[str, int, float, bool, None]], UNSET] = {}, distinct_id: typing.Union[str, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Options:
+    def context_sync(self, *, metadata: typing.Union[typing.Dict[str, typing.Union[str, int, float, bool, None]], UNSET] = {}, distinct_id: typing.Union[str, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Options:
         """Compose a shallow patch without reading ambient context."""
-    def mode(self, mode: typing.Optional[Mode], *, _baml: _BamlOptions | None = None) -> Options:
+    async def _context(self, metadata: typing.Dict[str, typing.Union[str, int, float, bool, None]], distinct_id: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> Options:
+        """(internal) The native backing `context`; every argument is materialized."""
+    def _context_sync(self, metadata: typing.Dict[str, typing.Union[str, int, float, bool, None]], distinct_id: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> Options:
+        """(internal) The native backing `context`; every argument is materialized."""
+    async def mode(self, mode: typing.Optional[Mode], *, _baml: _BamlOptions | None = None) -> Options:
         """Change only mode. Null restores the function's default mode."""
-    async def mode_async(self, mode: typing.Optional[Mode], *, _baml: _BamlOptions | None = None) -> Options:
+    def mode_sync(self, mode: typing.Optional[Mode], *, _baml: _BamlOptions | None = None) -> Options:
         """Change only mode. Null restores the function's default mode."""
-    def span(self, *, inputs: typing.Union[bool, None, UNSET] = None, output: typing.Union[bool, None, UNSET] = True, error: typing.Union[bool, None, UNSET] = True, _baml: _BamlOptions | None = None) -> Options:
-        """Select Span mode and replace all three capture requests.
-        Capture outputs and errors by default; inputs require an explicit request."""
-    async def span_async(self, *, inputs: typing.Union[bool, None, UNSET] = None, output: typing.Union[bool, None, UNSET] = True, error: typing.Union[bool, None, UNSET] = True, _baml: _BamlOptions | None = None) -> Options:
-        """Select Span mode and replace all three capture requests.
-        Capture outputs and errors by default; inputs require an explicit request."""
-    def empty_span(self, *, _baml: _BamlOptions | None = None) -> Options:
-        """Select Span mode without requesting value capture.
+    async def span(self, *, inputs: typing.Union[bool, None, UNSET] = True, output: typing.Union[bool, None, UNSET] = True, error: typing.Union[bool, None, UNSET] = True, _baml: _BamlOptions | None = None) -> Options:
+        """Select Span mode and replace all three capture requests, by default
+        with requests for inputs, output and error, as `trace.span` does."""
+    def span_sync(self, *, inputs: typing.Union[bool, None, UNSET] = True, output: typing.Union[bool, None, UNSET] = True, error: typing.Union[bool, None, UNSET] = True, _baml: _BamlOptions | None = None) -> Options:
+        """Select Span mode and replace all three capture requests, by default
+        with requests for inputs, output and error, as `trace.span` does."""
+    async def empty_span(self, *, _baml: _BamlOptions | None = None) -> Options:
+        """Select Span mode without requesting value capture: the span records
+        no inputs, no output and no error.
         Applicable function-policy requests still capture values."""
-    async def empty_span_async(self, *, _baml: _BamlOptions | None = None) -> Options:
-        """Select Span mode without requesting value capture.
+    def empty_span_sync(self, *, _baml: _BamlOptions | None = None) -> Options:
+        """Select Span mode without requesting value capture: the span records
+        no inputs, no output and no error.
         Applicable function-policy requests still capture values."""
-    def _span_(self, inputs: typing.Optional[bool], output: typing.Optional[bool], error: typing.Optional[bool], *, _baml: _BamlOptions | None = None) -> Options: ...
-    async def _span__async(self, inputs: typing.Optional[bool], output: typing.Optional[bool], error: typing.Optional[bool], *, _baml: _BamlOptions | None = None) -> Options: ...
-    def inspect(self, *, _baml: _BamlOptions | None = None) -> Settings:
+    async def _span(self, inputs: typing.Optional[bool], output: typing.Optional[bool], error: typing.Optional[bool], *, _baml: _BamlOptions | None = None) -> Options: ...
+    def _span_sync(self, inputs: typing.Optional[bool], output: typing.Optional[bool], error: typing.Optional[bool], *, _baml: _BamlOptions | None = None) -> Options: ...
+    async def inspect(self, *, _baml: _BamlOptions | None = None) -> Settings:
         """Return a detached snapshot. Mutating it does not change these options."""
-    async def inspect_async(self, *, _baml: _BamlOptions | None = None) -> Settings:
+    def inspect_sync(self, *, _baml: _BamlOptions | None = None) -> Settings:
         """Return a detached snapshot. Mutating it does not change these options."""
-    def reserve(self, *, _baml: _BamlOptions | None = None) -> ReservedSpan:
+    async def reserve(self, *, _baml: _BamlOptions | None = None) -> ReservedSpan:
         """Snapshot these options, select Span mode, and reserve one invocation's ID.
         The reservation can cross threads within this runtime, not into another runtime.
         Reattaching the same reservation, including through an alias, is an error."""
-    async def reserve_async(self, *, _baml: _BamlOptions | None = None) -> ReservedSpan:
+    def reserve_sync(self, *, _baml: _BamlOptions | None = None) -> ReservedSpan:
         """Snapshot these options, select Span mode, and reserve one invocation's ID.
         The reservation can cross threads within this runtime, not into another runtime.
         Reattaching the same reservation, including through an alias, is an error."""
 
 
-class ReservedSpan(pydantic.BaseModel):
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    def id(self, *, _baml: _BamlOptions | None = None) -> SpanId: ...
-    async def id_async(self, *, _baml: _BamlOptions | None = None) -> SpanId: ...
-    def inspect(self, *, _baml: _BamlOptions | None = None) -> Settings:
+class ReservedSpan(_BamlOpaque):
+    async def id(self, *, _baml: _BamlOptions | None = None) -> SpanId: ...
+    def id_sync(self, *, _baml: _BamlOptions | None = None) -> SpanId: ...
+    async def inspect(self, *, _baml: _BamlOptions | None = None) -> Settings:
         """Return a detached snapshot of the reserved configuration."""
-    async def inspect_async(self, *, _baml: _BamlOptions | None = None) -> Settings:
+    def inspect_sync(self, *, _baml: _BamlOptions | None = None) -> Settings:
         """Return a detached snapshot of the reserved configuration."""
 
 
-def options(*, mode: typing.Union[Mode, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Options: ...
-async def options_async(*, mode: typing.Union[Mode, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Options: ...
+async def options(*, mode: typing.Union[Mode, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Options: ...
+def options_sync(*, mode: typing.Union[Mode, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Options: ...
 
 
-def _options(mode: typing.Optional[Mode], *, _baml: _BamlOptions | None = None) -> Options: ...
-async def _options_async(mode: typing.Optional[Mode], *, _baml: _BamlOptions | None = None) -> Options: ...
+async def _options(mode: typing.Optional[Mode], *, _baml: _BamlOptions | None = None) -> Options: ...
+def _options_sync(mode: typing.Optional[Mode], *, _baml: _BamlOptions | None = None) -> Options: ...
 
 
-def hidden(*, _baml: _BamlOptions | None = None) -> Options:
+async def hidden(*, _baml: _BamlOptions | None = None) -> Options:
     """Omit this invocation. Descendants can still be traced."""
-async def hidden_async(*, _baml: _BamlOptions | None = None) -> Options:
+def hidden_sync(*, _baml: _BamlOptions | None = None) -> Options:
     """Omit this invocation. Descendants can still be traced."""
 
 
-def timing(*, _baml: _BamlOptions | None = None) -> Options:
+async def timing(*, _baml: _BamlOptions | None = None) -> Options:
     """Collect timing and outcome statistics without forcing an individual span."""
-async def timing_async(*, _baml: _BamlOptions | None = None) -> Options:
+def timing_sync(*, _baml: _BamlOptions | None = None) -> Options:
     """Collect timing and outcome statistics without forcing an individual span."""
 
 
-def span(*, inputs: typing.Union[bool, None, UNSET] = None, output: typing.Union[bool, None, UNSET] = True, error: typing.Union[bool, None, UNSET] = True, _baml: _BamlOptions | None = None) -> Options:
-    """Record this invocation individually, capturing outputs and errors by default.
-    Inputs require an explicit request."""
-async def span_async(*, inputs: typing.Union[bool, None, UNSET] = None, output: typing.Union[bool, None, UNSET] = True, error: typing.Union[bool, None, UNSET] = True, _baml: _BamlOptions | None = None) -> Options:
-    """Record this invocation individually, capturing outputs and errors by default.
-    Inputs require an explicit request."""
+async def span(*, inputs: typing.Union[bool, None, UNSET] = True, output: typing.Union[bool, None, UNSET] = True, error: typing.Union[bool, None, UNSET] = True, _baml: _BamlOptions | None = None) -> Options:
+    """Record this invocation individually, capturing its inputs, output and error
+    by default: a span asked for by name shows what went in and what came out.
+    Pass `inputs = false`, `output = false` or `error = false` to leave one
+    out, or use `empty_span` to record the invocation alone. A value that must
+    never be recorded is withheld with `@trace.redact` wherever it is captured."""
+def span_sync(*, inputs: typing.Union[bool, None, UNSET] = True, output: typing.Union[bool, None, UNSET] = True, error: typing.Union[bool, None, UNSET] = True, _baml: _BamlOptions | None = None) -> Options:
+    """Record this invocation individually, capturing its inputs, output and error
+    by default: a span asked for by name shows what went in and what came out.
+    Pass `inputs = false`, `output = false` or `error = false` to leave one
+    out, or use `empty_span` to record the invocation alone. A value that must
+    never be recorded is withheld with `@trace.redact` wherever it is captured."""
 
 
-def empty_span(*, _baml: _BamlOptions | None = None) -> Options:
-    """Record this invocation individually without requesting value capture.
+async def empty_span(*, _baml: _BamlOptions | None = None) -> Options:
+    """Record this invocation individually without requesting value capture:
+    the span records no inputs, no output and no error.
     Applicable function-policy requests still capture values."""
-async def empty_span_async(*, _baml: _BamlOptions | None = None) -> Options:
-    """Record this invocation individually without requesting value capture.
+def empty_span_sync(*, _baml: _BamlOptions | None = None) -> Options:
+    """Record this invocation individually without requesting value capture:
+    the span records no inputs, no output and no error.
     Applicable function-policy requests still capture values."""
 
 
-def _span(inputs: typing.Optional[bool], output: typing.Optional[bool], error: typing.Optional[bool], *, _baml: _BamlOptions | None = None) -> Options: ...
-async def _span_async(inputs: typing.Optional[bool], output: typing.Optional[bool], error: typing.Optional[bool], *, _baml: _BamlOptions | None = None) -> Options: ...
+async def _span(inputs: typing.Optional[bool], output: typing.Optional[bool], error: typing.Optional[bool], *, _baml: _BamlOptions | None = None) -> Options: ...
+def _span_sync(inputs: typing.Optional[bool], output: typing.Optional[bool], error: typing.Optional[bool], *, _baml: _BamlOptions | None = None) -> Options: ...
 
 
-def current_span_id(*, _baml: _BamlOptions | None = None) -> typing.Optional[SpanId]:
+async def current_span_id(*, _baml: _BamlOptions | None = None) -> typing.Optional[SpanId]:
     """Return this invocation's own span ID, never an ancestor's.
     Hidden, timing-only, and tracing-disabled invocations return null.
     Reading the ID does not create or promote a span."""
-async def current_span_id_async(*, _baml: _BamlOptions | None = None) -> typing.Optional[SpanId]:
+def current_span_id_sync(*, _baml: _BamlOptions | None = None) -> typing.Optional[SpanId]:
     """Return this invocation's own span ID, never an ancestor's.
     Hidden, timing-only, and tracing-disabled invocations return null.
     Reading the ID does not create or promote a span."""
 
 
-def context(*, metadata: typing.Union[typing.Dict[str, typing.Union[str, int, float, bool, None]], UNSET] = {}, distinct_id: typing.Union[str, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Options:
+async def context(*, metadata: typing.Union[typing.Dict[str, typing.Union[str, int, float, bool, None]], UNSET] = {}, distinct_id: typing.Union[str, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Options:
     """Apply a context patch to a call. Use an IIFE for a smaller scope:
 
     ```baml
@@ -177,7 +189,7 @@ def context(*, metadata: typing.Union[typing.Dict[str, typing.Union[str, int, fl
         log.info("Processing payment")
     })($trace = trace.context(metadata = { "phase": "payment" }))
     ```"""
-async def context_async(*, metadata: typing.Union[typing.Dict[str, typing.Union[str, int, float, bool, None]], UNSET] = {}, distinct_id: typing.Union[str, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Options:
+def context_sync(*, metadata: typing.Union[typing.Dict[str, typing.Union[str, int, float, bool, None]], UNSET] = {}, distinct_id: typing.Union[str, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Options:
     """Apply a context patch to a call. Use an IIFE for a smaller scope:
 
     ```baml
@@ -187,9 +199,15 @@ async def context_async(*, metadata: typing.Union[typing.Dict[str, typing.Union[
     ```"""
 
 
-def current_context() -> Context:
+async def _context(metadata: typing.Dict[str, typing.Union[str, int, float, bool, None]], distinct_id: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> Options:
+    """(internal) The native backing `context`; every argument is materialized."""
+def _context_sync(metadata: typing.Dict[str, typing.Union[str, int, float, bool, None]], distinct_id: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> Options:
+    """(internal) The native backing `context`; every argument is materialized."""
+
+
+async def current_context() -> Context:
     """Read a detached snapshot of the current invocation, even with tracing off."""
-async def current_context_async() -> Context:
+def current_context_sync() -> Context:
     """Read a detached snapshot of the current invocation, even with tracing off."""
 
 
@@ -197,45 +215,44 @@ class SpanError(pydantic.BaseModel):
     message: str
 
 
-class Span(pydantic.BaseModel):
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    def id(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[SpanId]: ...
-    async def id_async(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[SpanId]: ...
-    def is_closed(self, *, _baml: _BamlOptions | None = None) -> bool: ...
-    async def is_closed_async(self, *, _baml: _BamlOptions | None = None) -> bool: ...
-    def finish(self, value: T, *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> None:
+class Span(_BamlOpaque):
+    async def id(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[SpanId]: ...
+    def id_sync(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[SpanId]: ...
+    async def is_closed(self, *, _baml: _BamlOptions | None = None) -> bool: ...
+    def is_closed_sync(self, *, _baml: _BamlOptions | None = None) -> bool: ...
+    async def finish(self, value: T, *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> None:
         """Record a successful output and end the operation."""
-    async def finish_async(self, value: T, *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> None:
+    def finish_sync(self, value: T, *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> None:
         """Record a successful output and end the operation."""
-    def fail(self, error: E, *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> None:
+    async def fail(self, error: E, *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> None:
         """Record an error value and end the operation. Does not throw that value."""
-    async def fail_async(self, error: E, *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> None:
+    def fail_sync(self, error: E, *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> None:
         """Record an error value and end the operation. Does not throw that value."""
-    def fail_with_context(self, error: E, context: baml.errors.Context, *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> None:
+    async def fail_with_context(self, error: E, context: baml.errors.Context, *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> None:
         """Record an error with its existing baml.errors.Context and end the operation."""
-    async def fail_with_context_async(self, error: E, context: baml.errors.Context, *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> None:
+    def fail_with_context_sync(self, error: E, context: baml.errors.Context, *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> None:
         """Record an error with its existing baml.errors.Context and end the operation."""
-    def close(self, *, _baml: _BamlOptions | None = None) -> None:
+    async def close(self, *, _baml: _BamlOptions | None = None) -> None:
         """End without asserting success, failure, or cancellation."""
-    async def close_async(self, *, _baml: _BamlOptions | None = None) -> None:
+    def close_sync(self, *, _baml: _BamlOptions | None = None) -> None:
         """End without asserting success, failure, or cancellation."""
-    def run(self, body: typing.Callable[[], T], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+    async def run(self, body: typing.Callable[[], typing.Union[T, typing.Coroutine[typing.Any, typing.Any, T]]], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
         """Execute with this operation as the parent, using its context without completing it.
 
         Raises:
             SpanError"""
-    async def run_async(self, body: typing.Callable[[], T], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+    def run_sync(self, body: typing.Callable[[], typing.Union[T, typing.Coroutine[typing.Any, typing.Any, T]]], *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
         """Execute with this operation as the parent, using its context without completing it.
 
         Raises:
             SpanError"""
-    def _activate_(self, *, _baml: _BamlOptions | None = None) -> None:
+    async def _activate(self, *, _baml: _BamlOptions | None = None) -> None:
         """(internal) Make this operation the active span for the rest of the
         calling frame, which `run` scopes to its body.
 
         Raises:
             SpanError"""
-    async def _activate__async(self, *, _baml: _BamlOptions | None = None) -> None:
+    def _activate_sync(self, *, _baml: _BamlOptions | None = None) -> None:
         """(internal) Make this operation the active span for the rest of the
         calling frame, which `run` scopes to its body.
 
@@ -243,13 +260,13 @@ class Span(pydantic.BaseModel):
             SpanError"""
 
 
-def start_span(target: typing.Union[str, typing.Any], *, inputs: typing.Union[typing.Dict[str, typing.Any], None, UNSET] = None, parent: typing.Union[Span, None, UNSET] = None, metadata: typing.Union[typing.Dict[str, typing.Union[str, int, float, bool, None]], UNSET] = {}, distinct_id: typing.Union[str, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Span:
+async def start_span(target: typing.Union[str, typing.Any], *, inputs: typing.Union[typing.Dict[str, typing.Any], None, UNSET] = None, parent: typing.Union[Span, None, UNSET] = None, metadata: typing.Union[typing.Dict[str, typing.Union[str, int, float, bool, None]], UNSET] = {}, distinct_id: typing.Union[str, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Span:
     """Start an operation associated with a name or an existing function value.
     Creating it does not invoke the function or change the caller's active span.
 
     Raises:
         SpanError"""
-async def start_span_async(target: typing.Union[str, typing.Any], *, inputs: typing.Union[typing.Dict[str, typing.Any], None, UNSET] = None, parent: typing.Union[Span, None, UNSET] = None, metadata: typing.Union[typing.Dict[str, typing.Union[str, int, float, bool, None]], UNSET] = {}, distinct_id: typing.Union[str, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Span:
+def start_span_sync(target: typing.Union[str, typing.Any], *, inputs: typing.Union[typing.Dict[str, typing.Any], None, UNSET] = None, parent: typing.Union[Span, None, UNSET] = None, metadata: typing.Union[typing.Dict[str, typing.Union[str, int, float, bool, None]], UNSET] = {}, distinct_id: typing.Union[str, None, UNSET] = None, _baml: _BamlOptions | None = None) -> Span:
     """Start an operation associated with a name or an existing function value.
     Creating it does not invoke the function or change the caller's active span.
 
@@ -257,18 +274,34 @@ async def start_span_async(target: typing.Union[str, typing.Any], *, inputs: typ
         SpanError"""
 
 
-def _passthrough(*, _baml: _BamlOptions | None = None) -> typing.Union[Options, ReservedSpan]:
+async def _start_span(target: typing.Union[str, typing.Any], inputs: typing.Optional[typing.Dict[str, typing.Any]], parent: typing.Optional[Span], metadata: typing.Dict[str, typing.Union[str, int, float, bool, None]], distinct_id: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> Span:
+    """(internal) The native backing `start_span`; every argument is
+    materialized. The pass-through wrapper adds no span of its own, so the
+    operation nests under the caller's active span, in the caller's context.
+
+    Raises:
+        SpanError"""
+def _start_span_sync(target: typing.Union[str, typing.Any], inputs: typing.Optional[typing.Dict[str, typing.Any]], parent: typing.Optional[Span], metadata: typing.Dict[str, typing.Union[str, int, float, bool, None]], distinct_id: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> Span:
+    """(internal) The native backing `start_span`; every argument is
+    materialized. The pass-through wrapper adds no span of its own, so the
+    operation nests under the caller's active span, in the caller's context.
+
+    Raises:
+        SpanError"""
+
+
+async def _passthrough(*, _baml: _BamlOptions | None = None) -> typing.Union[Options, ReservedSpan]:
     """Internal: read this pass-through invocation's effective tracing controls."""
-async def _passthrough_async(*, _baml: _BamlOptions | None = None) -> typing.Union[Options, ReservedSpan]:
+def _passthrough_sync(*, _baml: _BamlOptions | None = None) -> typing.Union[Options, ReservedSpan]:
     """Internal: read this pass-through invocation's effective tracing controls."""
 
 
-def _create_span(target: typing.Union[str, typing.Any], inputs: typing.Dict[str, typing.Any], config: typing.Union[Options, ReservedSpan], *, _baml: _BamlOptions | None = None) -> Span:
+async def _create_span(target: typing.Union[str, typing.Any], inputs: typing.Dict[str, typing.Any], config: typing.Union[Options, ReservedSpan], *, _baml: _BamlOptions | None = None) -> Span:
     """Internal: create the operation using an already-claimed reservation, if any.
 
     Raises:
         SpanError"""
-async def _create_span_async(target: typing.Union[str, typing.Any], inputs: typing.Dict[str, typing.Any], config: typing.Union[Options, ReservedSpan], *, _baml: _BamlOptions | None = None) -> Span:
+def _create_span_sync(target: typing.Union[str, typing.Any], inputs: typing.Dict[str, typing.Any], config: typing.Union[Options, ReservedSpan], *, _baml: _BamlOptions | None = None) -> Span:
     """Internal: create the operation using an already-claimed reservation, if any.
 
     Raises:
@@ -285,25 +318,25 @@ __all__ = [
     "Options",
     "ReservedSpan",
     "options",
-    "options_async",
+    "options_sync",
     "hidden",
-    "hidden_async",
+    "hidden_sync",
     "timing",
-    "timing_async",
+    "timing_sync",
     "span",
-    "span_async",
+    "span_sync",
     "empty_span",
-    "empty_span_async",
+    "empty_span_sync",
     "current_span_id",
-    "current_span_id_async",
+    "current_span_id_sync",
     "context",
-    "context_async",
+    "context_sync",
     "current_context",
-    "current_context_async",
+    "current_context_sync",
     "SpanError",
     "Span",
     "start_span",
-    "start_span_async",
+    "start_span_sync",
 ]
 
 from ...baml.spawn import CancelToken as _CancelToken

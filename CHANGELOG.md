@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BAML 0.28.0.** The Python bridge, generator and checked-in SDK now use
+  0.28.0. Generated summarization functions are async by default. Run recording
+  remains off unless explicitly enabled through `MCP_BAML_TELEMETRY`.
 - **Per-language degradation when a tree-sitter grammar is unavailable**
   (Consiliency/Code-Index-MCP#117). Staged full and incremental builds leave a
   language whose grammar cannot load offline out of the generation whole and

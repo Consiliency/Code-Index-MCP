@@ -27,13 +27,12 @@ import pydantic
 
 from ..._invocation_types import BamlOptions as _BamlOptions
 
-from baml_bridge import BamlPyHandle as _BamlPyHandle
+from baml_bridge import BamlOpaque as _BamlOpaque
 
 
-class Aes256GcmSiv(pydantic.BaseModel):
-    field_cipher: _BamlPyHandle = pydantic.Field(alias="_cipher")
+class Aes256GcmSiv(_BamlOpaque):
     @staticmethod
-    def new(key: bytes, *, _baml: _BamlOptions | None = None) -> Aes256GcmSiv:
+    async def new(key: bytes, *, _baml: _BamlOptions | None = None) -> Aes256GcmSiv:
         """Creates a cipher from a 32-byte (256-bit) key.
 
         ## Throws
@@ -43,7 +42,7 @@ class Aes256GcmSiv(pydantic.BaseModel):
         Raises:
             InvalidArgument"""
     @staticmethod
-    async def new_async(key: bytes, *, _baml: _BamlOptions | None = None) -> Aes256GcmSiv:
+    def new_sync(key: bytes, *, _baml: _BamlOptions | None = None) -> Aes256GcmSiv:
         """Creates a cipher from a 32-byte (256-bit) key.
 
         ## Throws
@@ -54,10 +53,9 @@ class Aes256GcmSiv(pydantic.BaseModel):
             InvalidArgument"""
 
 
-class Aes128GcmSiv(pydantic.BaseModel):
-    field_cipher: _BamlPyHandle = pydantic.Field(alias="_cipher")
+class Aes128GcmSiv(_BamlOpaque):
     @staticmethod
-    def new(key: bytes, *, _baml: _BamlOptions | None = None) -> Aes128GcmSiv:
+    async def new(key: bytes, *, _baml: _BamlOptions | None = None) -> Aes128GcmSiv:
         """Creates a cipher from a 16-byte (128-bit) key.
 
         ## Throws
@@ -67,7 +65,7 @@ class Aes128GcmSiv(pydantic.BaseModel):
         Raises:
             InvalidArgument"""
     @staticmethod
-    async def new_async(key: bytes, *, _baml: _BamlOptions | None = None) -> Aes128GcmSiv:
+    def new_sync(key: bytes, *, _baml: _BamlOptions | None = None) -> Aes128GcmSiv:
         """Creates a cipher from a 16-byte (128-bit) key.
 
         ## Throws
@@ -78,10 +76,9 @@ class Aes128GcmSiv(pydantic.BaseModel):
             InvalidArgument"""
 
 
-class ChaCha20Poly1305(pydantic.BaseModel):
-    field_cipher: _BamlPyHandle = pydantic.Field(alias="_cipher")
+class ChaCha20Poly1305(_BamlOpaque):
     @staticmethod
-    def new(key: bytes, *, _baml: _BamlOptions | None = None) -> ChaCha20Poly1305:
+    async def new(key: bytes, *, _baml: _BamlOptions | None = None) -> ChaCha20Poly1305:
         """Creates a cipher from a 32-byte (256-bit) key.
 
         ## Throws
@@ -91,7 +88,7 @@ class ChaCha20Poly1305(pydantic.BaseModel):
         Raises:
             InvalidArgument"""
     @staticmethod
-    async def new_async(key: bytes, *, _baml: _BamlOptions | None = None) -> ChaCha20Poly1305:
+    def new_sync(key: bytes, *, _baml: _BamlOptions | None = None) -> ChaCha20Poly1305:
         """Creates a cipher from a 32-byte (256-bit) key.
 
         ## Throws
@@ -102,10 +99,9 @@ class ChaCha20Poly1305(pydantic.BaseModel):
             InvalidArgument"""
 
 
-class XChaCha20Poly1305(pydantic.BaseModel):
-    field_cipher: _BamlPyHandle = pydantic.Field(alias="_cipher")
+class XChaCha20Poly1305(_BamlOpaque):
     @staticmethod
-    def new(key: bytes, *, _baml: _BamlOptions | None = None) -> XChaCha20Poly1305:
+    async def new(key: bytes, *, _baml: _BamlOptions | None = None) -> XChaCha20Poly1305:
         """Creates a cipher from a 32-byte (256-bit) key.
 
         ## Throws
@@ -115,7 +111,7 @@ class XChaCha20Poly1305(pydantic.BaseModel):
         Raises:
             InvalidArgument"""
     @staticmethod
-    async def new_async(key: bytes, *, _baml: _BamlOptions | None = None) -> XChaCha20Poly1305:
+    def new_sync(key: bytes, *, _baml: _BamlOptions | None = None) -> XChaCha20Poly1305:
         """Creates a cipher from a 32-byte (256-bit) key.
 
         ## Throws
@@ -131,14 +127,13 @@ class DecryptionFailure(pydantic.BaseModel):
     reason: str
 
 
-class Sha256(pydantic.BaseModel):
-    field_state: _BamlPyHandle = pydantic.Field(alias="_state")
+class Sha256(_BamlOpaque):
     @staticmethod
-    def new(*, _baml: _BamlOptions | None = None) -> Sha256:
+    async def new(*, _baml: _BamlOptions | None = None) -> Sha256:
         """Creates a hasher with no data fed into it yet. Calling `finish` on it
         immediately returns the digest of the empty message."""
     @staticmethod
-    async def new_async(*, _baml: _BamlOptions | None = None) -> Sha256:
+    def new_sync(*, _baml: _BamlOptions | None = None) -> Sha256:
         """Creates a hasher with no data fed into it yet. Calling `finish` on it
         immediately returns the digest of the empty message."""
 

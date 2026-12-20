@@ -1171,6 +1171,59 @@ def learned_models_allowed(env: Optional[Mapping[str, str]] = None) -> bool:
     return profile is not DeploymentProfile.LEXICAL_ONLY
 
 
+class DecisionMode(str, Enum):
+    """Requested behavior, independent of permission and calibration."""
+
+    OFF = "off"
+    SHADOW = "shadow"
+    ENFORCE = "enforce"
+
+
+def _decision_mode(variable: str) -> DecisionMode:
+    try:
+        return DecisionMode(os.environ.get(variable, "off"))
+    except ValueError:
+        return DecisionMode.OFF
+
+
+def summary_decision_mode() -> DecisionMode:
+    """Read the opt-in on each use so a running worker observes revocation."""
+    return _decision_mode("MCP_SUMMARY_DECISIONS")
+
+
+def role_decision_mode() -> DecisionMode:
+    """Read the independent, default-off role ranking opt-in."""
+    return _decision_mode("MCP_ROLE_DECISIONS")
+
+
+def _jev_allowed(provider_variable: str) -> bool:
+    return (
+        os.environ.get(provider_variable, "typesafeai") == "typesafeai"
+        and os.environ.get(ACTIVE_PROFILE_ENV) == DeploymentProfile.COMMERCIAL.value
+        and os.environ.get(ALLOW_COMMERCIAL_EGRESS_ENV) == "1"
+        and commercial_egress_allowed()
+        and learned_models_allowed()
+    )
+
+
+def summary_decisions_allowed(mode: DecisionMode) -> bool:
+    """Require unchanged mode and explicit permission even for shadow traffic."""
+    return (
+        mode is not DecisionMode.OFF
+        and summary_decision_mode() is mode
+        and _jev_allowed("MCP_SUMMARY_DECISION_PROVIDER")
+    )
+
+
+def role_decisions_allowed(mode: DecisionMode) -> bool:
+    """Recheck the requested mode and all egress gates, including in shadow."""
+    return (
+        mode is not DecisionMode.OFF
+        and role_decision_mode() is mode
+        and _jev_allowed("MCP_ROLE_DECISION_PROVIDER")
+    )
+
+
 @dataclass(frozen=True)
 class InferencePolicy:
     """Effective startup flags. An unspecified reranker preserves each caller's default."""

@@ -38,7 +38,7 @@ E = typing.TypeVar("E")
 T = typing.TypeVar("T")
 
 
-resolve       = _define_function("ai.clients.resolve", "sync",  ["selector", "providers", "prefixes"], binding_name="resolve", binding_qualname="resolve", binding_module=__name__)
+resolve      = _define_function("ai.clients.resolve", "async", ["selector", "providers", "prefixes"], binding_name="resolve", binding_qualname="resolve", binding_module=__name__)
 resolve.__doc__ = """Resolve a `Selector` to the client to call, at CALL time.
 
   * a `ai.Client` is returned unchanged (identity);
@@ -63,8 +63,8 @@ nothing about the selection is decided until the call happens.
 
 Raises:
     Io, ParseError, InvalidRequest"""
-resolve_async = _define_function("ai.clients.resolve", "async", ["selector", "providers", "prefixes"], binding_name="resolve_async", binding_qualname="resolve_async", binding_module=__name__)
-resolve_async.__doc__ = """Resolve a `Selector` to the client to call, at CALL time.
+resolve_sync = _define_function("ai.clients.resolve", "sync",  ["selector", "providers", "prefixes"], binding_name="resolve_sync", binding_qualname="resolve_sync", binding_module=__name__)
+resolve_sync.__doc__ = """Resolve a `Selector` to the client to call, at CALL time.
 
   * a `ai.Client` is returned unchanged (identity);
   * a string is the `"provider/model"` shorthand, constructed through
@@ -90,16 +90,16 @@ Raises:
     Io, ParseError, InvalidRequest"""
 
 
-_may_try_again       = _define_function("ai.clients._may_try_again", "sync",  ["cause"], binding_name="_may_try_again", binding_qualname="_may_try_again", binding_module=__name__)
-_may_try_again_async = _define_function("ai.clients._may_try_again", "async", ["cause"], binding_name="_may_try_again_async", binding_qualname="_may_try_again_async", binding_module=__name__)
+_may_try_again      = _define_function("ai.clients._may_try_again", "async", ["cause"], binding_name="_may_try_again", binding_qualname="_may_try_again", binding_module=__name__)
+_may_try_again_sync = _define_function("ai.clients._may_try_again", "sync",  ["cause"], binding_name="_may_try_again_sync", binding_qualname="_may_try_again_sync", binding_module=__name__)
 
 
-default_retry_judgment       = _define_function("ai.clients.default_retry_judgment", "sync",  ["f"], binding_name="default_retry_judgment", binding_qualname="default_retry_judgment", binding_module=__name__)
-default_retry_judgment_async = _define_function("ai.clients.default_retry_judgment", "async", ["f"], binding_name="default_retry_judgment_async", binding_qualname="default_retry_judgment_async", binding_module=__name__)
+default_retry_judgment      = _define_function("ai.clients.default_retry_judgment", "async", ["f"], binding_name="default_retry_judgment", binding_qualname="default_retry_judgment", binding_module=__name__)
+default_retry_judgment_sync = _define_function("ai.clients.default_retry_judgment", "sync",  ["f"], binding_name="default_retry_judgment_sync", binding_qualname="default_retry_judgment_sync", binding_module=__name__)
 
 
-_provider_error_retryable       = _define_function("ai.clients._provider_error_retryable", "sync",  ["error"], binding_name="_provider_error_retryable", binding_qualname="_provider_error_retryable", binding_module=__name__)
-_provider_error_retryable_async = _define_function("ai.clients._provider_error_retryable", "async", ["error"], binding_name="_provider_error_retryable_async", binding_qualname="_provider_error_retryable_async", binding_module=__name__)
+_provider_error_retryable      = _define_function("ai.clients._provider_error_retryable", "async", ["error"], binding_name="_provider_error_retryable", binding_qualname="_provider_error_retryable", binding_module=__name__)
+_provider_error_retryable_sync = _define_function("ai.clients._provider_error_retryable", "sync",  ["error"], binding_name="_provider_error_retryable_sync", binding_qualname="_provider_error_retryable_sync", binding_module=__name__)
 
 
 class Backoff(pydantic.BaseModel):
@@ -111,30 +111,30 @@ class Backoff(pydantic.BaseModel):
     initial_ms: int
     multiplier: int
     max_ms: int
-    new       = staticmethod(_define_function("ai.clients.Backoff.new", "sync",  [], ["initial_ms", "multiplier", "max_ms"], binding_name="new", binding_qualname="Backoff.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("ai.clients.Backoff.new", "async", [], ["initial_ms", "multiplier", "max_ms"], binding_name="new_async", binding_qualname="Backoff.new_async", binding_module=__name__))
-    delay_ms       = _define_function("ai.clients.Backoff.delay_ms", "sync",  ["self", "attempt", "f"], binding_name="delay_ms", binding_qualname="Backoff.delay_ms", binding_module=__name__)
-    delay_ms_async = _define_function("ai.clients.Backoff.delay_ms", "async", ["self", "attempt", "f"], binding_name="delay_ms_async", binding_qualname="Backoff.delay_ms_async", binding_module=__name__)
+    new      = staticmethod(_define_function("ai.clients.Backoff.new", "async", [], ["initial_ms", "multiplier", "max_ms"], binding_name="new", binding_qualname="Backoff.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("ai.clients.Backoff.new", "sync",  [], ["initial_ms", "multiplier", "max_ms"], binding_name="new_sync", binding_qualname="Backoff.new_sync", binding_module=__name__))
+    delay_ms      = _define_function("ai.clients.Backoff.delay_ms", "async", ["self", "attempt", "f"], binding_name="delay_ms", binding_qualname="Backoff.delay_ms", binding_module=__name__)
+    delay_ms_sync = _define_function("ai.clients.Backoff.delay_ms", "sync",  ["self", "attempt", "f"], binding_name="delay_ms_sync", binding_qualname="Backoff.delay_ms_sync", binding_module=__name__)
 
 
-_failed_attempt       = _define_function("ai.clients._failed_attempt", "sync",  ["member", "f"], binding_name="_failed_attempt", binding_qualname="_failed_attempt", binding_module=__name__)
-_failed_attempt_async = _define_function("ai.clients._failed_attempt", "async", ["member", "f"], binding_name="_failed_attempt_async", binding_qualname="_failed_attempt_async", binding_module=__name__)
+_failed_attempt      = _define_function("ai.clients._failed_attempt", "async", ["member", "f"], binding_name="_failed_attempt", binding_qualname="_failed_attempt", binding_module=__name__)
+_failed_attempt_sync = _define_function("ai.clients._failed_attempt", "sync",  ["member", "f"], binding_name="_failed_attempt_sync", binding_qualname="_failed_attempt_sync", binding_module=__name__)
 
 
-_wrapper_turn       = _define_function("ai.clients._wrapper_turn", "sync",  ["attempts"], binding_name="_wrapper_turn", binding_qualname="_wrapper_turn", binding_module=__name__)
-_wrapper_turn_async = _define_function("ai.clients._wrapper_turn", "async", ["attempts"], binding_name="_wrapper_turn_async", binding_qualname="_wrapper_turn_async", binding_module=__name__)
+_wrapper_turn      = _define_function("ai.clients._wrapper_turn", "async", ["attempts"], binding_name="_wrapper_turn", binding_qualname="_wrapper_turn", binding_module=__name__)
+_wrapper_turn_sync = _define_function("ai.clients._wrapper_turn", "sync",  ["attempts"], binding_name="_wrapper_turn_sync", binding_qualname="_wrapper_turn_sync", binding_module=__name__)
 
 
-retry_attempt       = _define_function("ai.clients.retry_attempt", "sync",  ["attempt", "client", "body"], binding_name="retry_attempt", binding_qualname="retry_attempt", binding_module=__name__, type_params=["T", "E"])
-retry_attempt_async = _define_function("ai.clients.retry_attempt", "async", ["attempt", "client", "body"], binding_name="retry_attempt_async", binding_qualname="retry_attempt_async", binding_module=__name__, type_params=["T", "E"])
+retry_attempt      = _define_function("ai.clients.retry_attempt", "async", ["attempt", "client", "body"], binding_name="retry_attempt", binding_qualname="retry_attempt", binding_module=__name__, type_params=["T", "E"])
+retry_attempt_sync = _define_function("ai.clients.retry_attempt", "sync",  ["attempt", "client", "body"], binding_name="retry_attempt_sync", binding_qualname="retry_attempt_sync", binding_module=__name__, type_params=["T", "E"])
 
 
-fallback_attempt       = _define_function("ai.clients.fallback_attempt", "sync",  ["member", "client", "body"], binding_name="fallback_attempt", binding_qualname="fallback_attempt", binding_module=__name__, type_params=["T", "E"])
-fallback_attempt_async = _define_function("ai.clients.fallback_attempt", "async", ["member", "client", "body"], binding_name="fallback_attempt_async", binding_qualname="fallback_attempt_async", binding_module=__name__, type_params=["T", "E"])
+fallback_attempt      = _define_function("ai.clients.fallback_attempt", "async", ["member", "client", "body"], binding_name="fallback_attempt", binding_qualname="fallback_attempt", binding_module=__name__, type_params=["T", "E"])
+fallback_attempt_sync = _define_function("ai.clients.fallback_attempt", "sync",  ["member", "client", "body"], binding_name="fallback_attempt_sync", binding_qualname="fallback_attempt_sync", binding_module=__name__, type_params=["T", "E"])
 
 
-_attempt_trace       = _define_function("ai.clients._attempt_trace", "sync",  [], binding_name="_attempt_trace", binding_qualname="_attempt_trace", binding_module=__name__)
-_attempt_trace_async = _define_function("ai.clients._attempt_trace", "async", [], binding_name="_attempt_trace_async", binding_qualname="_attempt_trace_async", binding_module=__name__)
+_attempt_trace      = _define_function("ai.clients._attempt_trace", "async", [], binding_name="_attempt_trace", binding_qualname="_attempt_trace", binding_module=__name__)
+_attempt_trace_sync = _define_function("ai.clients._attempt_trace", "sync",  [], binding_name="_attempt_trace_sync", binding_qualname="_attempt_trace_sync", binding_module=__name__)
 
 
 class RetryCause(pydantic.BaseModel):
@@ -158,14 +158,14 @@ class Retry(pydantic.BaseModel):
     )
     inner: typing.Any
     max_attempts: int
-    retry_if: typing.Callable[[typing.Any], bool]
+    retry_if: typing.Callable[[typing.Any], typing.Union[bool, typing.Coroutine[typing.Any, typing.Any, bool]]]
     backoff: Backoff
-    new       = staticmethod(_define_function("ai.clients.Retry.new", "sync",  ["inner"], ["max_attempts", "retry_if", "backoff"], binding_name="new", binding_qualname="Retry.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("ai.clients.Retry.new", "async", ["inner"], ["max_attempts", "retry_if", "backoff"], binding_name="new_async", binding_qualname="Retry.new_async", binding_module=__name__))
-    _attempt_       = _define_function("ai.clients.Retry._attempt", "sync",  ["self", "input", "remaining", "attempts"], binding_name="_attempt_", binding_qualname="Retry._attempt_", binding_module=__name__)
-    _attempt__async = _define_function("ai.clients.Retry._attempt", "async", ["self", "input", "remaining", "attempts"], binding_name="_attempt__async", binding_qualname="Retry._attempt__async", binding_module=__name__)
-    _wants_retry_       = _define_function("ai.clients.Retry._wants_retry", "sync",  ["self", "cause"], binding_name="_wants_retry_", binding_qualname="Retry._wants_retry_", binding_module=__name__)
-    _wants_retry__async = _define_function("ai.clients.Retry._wants_retry", "async", ["self", "cause"], binding_name="_wants_retry__async", binding_qualname="Retry._wants_retry__async", binding_module=__name__)
+    new      = staticmethod(_define_function("ai.clients.Retry.new", "async", ["inner"], ["max_attempts", "retry_if", "backoff"], binding_name="new", binding_qualname="Retry.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("ai.clients.Retry.new", "sync",  ["inner"], ["max_attempts", "retry_if", "backoff"], binding_name="new_sync", binding_qualname="Retry.new_sync", binding_module=__name__))
+    _attempt_      = _define_function("ai.clients.Retry._attempt", "async", ["self", "input", "remaining", "attempts"], binding_name="_attempt_", binding_qualname="Retry._attempt_", binding_module=__name__)
+    _attempt__sync = _define_function("ai.clients.Retry._attempt", "sync",  ["self", "input", "remaining", "attempts"], binding_name="_attempt__sync", binding_qualname="Retry._attempt__sync", binding_module=__name__)
+    _wants_retry_      = _define_function("ai.clients.Retry._wants_retry", "async", ["self", "cause"], binding_name="_wants_retry_", binding_qualname="Retry._wants_retry_", binding_module=__name__)
+    _wants_retry__sync = _define_function("ai.clients.Retry._wants_retry", "sync",  ["self", "cause"], binding_name="_wants_retry__sync", binding_qualname="Retry._wants_retry__sync", binding_module=__name__)
 
 
 class RoundRobin(pydantic.BaseModel):
@@ -184,8 +184,8 @@ class RoundRobin(pydantic.BaseModel):
     )
     members: typing.List[typing.Any]
     counter: int
-    new       = staticmethod(_define_function("ai.clients.RoundRobin.new", "sync",  ["members"], binding_name="new", binding_qualname="RoundRobin.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("ai.clients.RoundRobin.new", "async", ["members"], binding_name="new_async", binding_qualname="RoundRobin.new_async", binding_module=__name__))
+    new      = staticmethod(_define_function("ai.clients.RoundRobin.new", "async", ["members"], binding_name="new", binding_qualname="RoundRobin.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("ai.clients.RoundRobin.new", "sync",  ["members"], binding_name="new_sync", binding_qualname="RoundRobin.new_sync", binding_module=__name__))
 
 
 class Fallback(pydantic.BaseModel):
@@ -200,12 +200,12 @@ class Fallback(pydantic.BaseModel):
         populate_by_name=True,
     )
     members: typing.List[typing.Any]
-    _try_       = _define_function("ai.clients.Fallback._try", "sync",  ["self", "input", "index", "attempts"], binding_name="_try_", binding_qualname="Fallback._try_", binding_module=__name__)
-    _try__async = _define_function("ai.clients.Fallback._try", "async", ["self", "input", "index", "attempts"], binding_name="_try__async", binding_qualname="Fallback._try__async", binding_module=__name__)
+    _try_      = _define_function("ai.clients.Fallback._try", "async", ["self", "input", "index", "attempts"], binding_name="_try_", binding_qualname="Fallback._try_", binding_module=__name__)
+    _try__sync = _define_function("ai.clients.Fallback._try", "sync",  ["self", "input", "index", "attempts"], binding_name="_try__sync", binding_qualname="Fallback._try__sync", binding_module=__name__)
 
 
-_relayed       = _define_function("ai.clients._relayed", "sync",  ["stream", "member"], binding_name="_relayed", binding_qualname="_relayed", binding_module=__name__)
-_relayed_async = _define_function("ai.clients._relayed", "async", ["stream", "member"], binding_name="_relayed_async", binding_qualname="_relayed_async", binding_module=__name__)
+_relayed      = _define_function("ai.clients._relayed", "async", ["stream", "member"], binding_name="_relayed", binding_qualname="_relayed", binding_module=__name__)
+_relayed_sync = _define_function("ai.clients._relayed", "sync",  ["stream", "member"], binding_name="_relayed_sync", binding_qualname="_relayed_sync", binding_module=__name__)
 
 
 class StreamRelay(pydantic.BaseModel):
@@ -221,23 +221,19 @@ class StreamRelay(pydantic.BaseModel):
         extra="ignore",
         populate_by_name=True,
     )
-    open: typing.Callable[[], ai.stream.TurnStream]
-    retry: typing.Callable[[Retryable], bool]
-    member: typing.Callable[[], typing.Any]
+    open: typing.Callable[[], typing.Union[ai.stream.TurnStream, typing.Coroutine[typing.Any, typing.Any, ai.stream.TurnStream]]]
+    retry: typing.Callable[[Retryable], typing.Union[bool, typing.Coroutine[typing.Any, typing.Any, bool]]]
+    member: typing.Callable[[], typing.Union[typing.Any, typing.Coroutine[typing.Any, typing.Any, typing.Any]]]
     current: typing.Optional[ai.stream.TurnStream] = None
     emitted: bool
-    pending_text: typing.List[str]
-    pending_cursor: int
-    terminal: typing.List[ai.stream.Event]
-    terminal_cursor: int
     finished: bool
     child_turns: typing.List[ai.ModelTurn]
-    close_current       = _define_function("ai.clients.StreamRelay.close_current", "sync",  ["self"], binding_name="close_current", binding_qualname="StreamRelay.close_current", binding_module=__name__)
-    close_current_async = _define_function("ai.clients.StreamRelay.close_current", "async", ["self"], binding_name="close_current_async", binding_qualname="StreamRelay.close_current_async", binding_module=__name__)
-    recover       = _define_function("ai.clients.StreamRelay.recover", "sync",  ["self", "error"], binding_name="recover", binding_qualname="StreamRelay.recover", binding_module=__name__)
-    recover_async = _define_function("ai.clients.StreamRelay.recover", "async", ["self", "error"], binding_name="recover_async", binding_qualname="StreamRelay.recover_async", binding_module=__name__)
-    next_event       = _define_function("ai.clients.StreamRelay.next_event", "sync",  ["self"], binding_name="next_event", binding_qualname="StreamRelay.next_event", binding_module=__name__)
-    next_event_async = _define_function("ai.clients.StreamRelay.next_event", "async", ["self"], binding_name="next_event_async", binding_qualname="StreamRelay.next_event_async", binding_module=__name__)
+    close_current      = _define_function("ai.clients.StreamRelay.close_current", "async", ["self"], binding_name="close_current", binding_qualname="StreamRelay.close_current", binding_module=__name__)
+    close_current_sync = _define_function("ai.clients.StreamRelay.close_current", "sync",  ["self"], binding_name="close_current_sync", binding_qualname="StreamRelay.close_current_sync", binding_module=__name__)
+    recover      = _define_function("ai.clients.StreamRelay.recover", "async", ["self", "error"], binding_name="recover", binding_qualname="StreamRelay.recover", binding_module=__name__)
+    recover_sync = _define_function("ai.clients.StreamRelay.recover", "sync",  ["self", "error"], binding_name="recover_sync", binding_qualname="StreamRelay.recover_sync", binding_module=__name__)
+    next_event      = _define_function("ai.clients.StreamRelay.next_event", "async", ["self"], binding_name="next_event", binding_qualname="StreamRelay.next_event", binding_module=__name__)
+    next_event_sync = _define_function("ai.clients.StreamRelay.next_event", "sync",  ["self"], binding_name="next_event_sync", binding_qualname="StreamRelay.next_event_sync", binding_module=__name__)
 
 
 class StreamRelayError(pydantic.BaseModel):
@@ -257,14 +253,14 @@ Retryable: typing.TypeAlias = typing.Union[typing.Any, baml.errors.Timeout]
 
 __all__ = [
     "resolve",
-    "resolve_async",
+    "resolve_sync",
     "default_retry_judgment",
-    "default_retry_judgment_async",
+    "default_retry_judgment_sync",
     "Backoff",
     "retry_attempt",
-    "retry_attempt_async",
+    "retry_attempt_sync",
     "fallback_attempt",
-    "fallback_attempt_async",
+    "fallback_attempt_sync",
     "RetryCause",
     "Retry",
     "RoundRobin",

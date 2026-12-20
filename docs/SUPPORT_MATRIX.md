@@ -370,7 +370,7 @@ tiers above are unchanged by the upgrade.
 ## Summarization runtime (BAML)
 
 Chunk summarization calls its LLM through the generated `baml_sdk` and the
-`baml-bridge` 0.23.0 runtime. Summarization prompts contain the indexed
+`baml-bridge` 0.28.0 runtime. Summarization prompts contain the indexed
 repository's source code.
 
 **Run recording and Boundary upload are off by default.** baml-bridge 0.21+
@@ -400,15 +400,95 @@ default, so the default holds no matter which code imports `baml_sdk` first.
 
 **LLM call timeouts.** Since baml-bridge 0.21, each LLM call has a 5 minute total
 timeout and a 10 second connect timeout; 0.20.1 had no limit. Repository-scope
-summarization also applies its own per-call timeout (`call_timeout_s`, default
-three times `timeout_s`, at least 15 seconds). The single-file
-`summarize_file_chunks` path has no such limit. There, a provider that accepts
-the connection but never answers can cost up to 5 minutes for the batch call,
-then up to 5 minutes for each chunk in the per-chunk fallback.
+summarization also applies its own per-call timeout (three times
+`call_timeout_s` when configured or three times `timeout_s` otherwise, with a
+15-second minimum). The single-file `summarize_file_chunks` path uses that
+budget by default, or an explicit timeout when supplied. The batch and
+fallback share the file's budget, which is capped by any caller deadline.
 
-**SDK API.** `FunctionSpec.client_id()` became `requested_model()`, which returns
-the bare model name (`gpt-oss-120b`, not `openai-generic/gpt-oss-120b`).
-Production summaries record the configured model name and are unaffected.
+**SDK API.** In 0.28.0, await `SummarizeFileChunks` and `SummarizeChunkAlone`
+directly. Synchronous calls use the `_sync` suffix, including spec helpers such
+as `SummarizeFileChunks_spec_sync` and `requested_model_sync()`. The latter
+returns the bare model name (`gpt-oss-120b`). The default `schema_attempts = 1`
+means BAML does not ask the provider again to repair a malformed response.
+
+### C2 summary decisions (offline validation only)
+
+`MCP_SUMMARY_DECISIONS` defaults to `off`. Unknown values disable decisions.
+Live `enforce` is uncalibrated and cannot save generation. Only injected
+offline fixtures can enforce a decision. No live accuracy, savings, provider
+entitlement or deployment qualification has been measured.
+
+**Shadow sends source.** It requires an explicitly selected
+`MCP_DEPLOYMENT_PROFILE=commercial`, `MCP_ALLOW_COMMERCIAL_EGRESS=1`,
+permission for both commercial egress and learned models, and the approved
+`typesafeai` decision provider. An eligible request can send the whole
+verified Python file, symbol spans and previous chunk text to Typesafe AI.
+Allow up to four requests per selected file window, in groups of four real
+targets followed by singletons. Each request is limited to 64 KiB of encoded
+state and at most two seconds within the available window. Shadow leaves
+generation unchanged. A mixed generation batch may still include the whole
+file and save no calls.
+
+- A verified field getter or setter, explicit re-export, literal constant or
+  generated identity wrapper can yield a preview-only `local_descriptions`
+  entry. The entry never supplies a stored summary, an embedding or strict
+  coverage. Search warmup continues to drain metadata-bearing entries without
+  live inference or storage. The separate lazy writer remains non-authoritative.
+- Reuse needs a unique authoritative profile generation with a verified model
+  and matching prompt fingerprint. A versioned audit digest binds the output
+  to the indexed source and Python syntax. Even a changed sibling body or
+  directive invalidates the whole file. Single-file replacement can carry up
+  to 16 predecessor rows and 64 KiB in memory for that operation. Missing or
+  ambiguous evidence, unsupported code and staged rebuilds use normal
+  generation. No historical source or vectors are restored.
+- `summarize_sample` with `persist=false` never writes, including during
+  recovery. Its legacy `summaries_written` counts returned generated summaries
+  in previews. For actual writes use the per-file
+  `summary_work.summaries_committed`. Local descriptions are excluded from
+  both counts. Missing IDs and drain status describe authoritative coverage.
+- `summary_work` separates decision attempts, requested targets, generation
+  calls (including failed attempts and recovery), accepted generations, local
+  descriptions, committed reuse and fallback reasons. Calls count provider
+  invocations above SDK-internal retries. For successful `write_summaries`,
+  `chunks_summarized` counts committed rows. Zero work keeps the legacy
+  synchronous `persisted=true` and task `persisted=false` distinction.
+
+### C1 role search (offline validation only)
+
+Python `ClientSearchOptions(query="make_widget", role="calls")` and STDIO
+`search_code` accept `defines`, `calls`, `tests` or `config`. Select
+`RERANKER_TYPE=role-decision` explicitly on the enhanced dispatcher.
+`MCP_ROLE_DECISIONS` defaults to `off`. Missing roles and disabled or unknown
+modes keep ordinary search ordering. Simple, semantic, fuzzy, history and
+friction searches keep their existing retrieval and report `unsupported_role`
+on successful role requests.
+
+**Shadow can send code.** The `shadow` mode sends the query, requested role,
+relative paths, selected snippets and spans to TypeSafe AI Jev only with
+`MCP_DEPLOYMENT_PROFILE=commercial`, `MCP_ALLOW_COMMERCIAL_EGRESS=1`,
+both commercial and learned-model permissions, the approved `typesafeai`
+provider and a configured credential. It returns the original results in
+their original order. No live threshold is calibrated. In `enforce` mode
+only injected offline fixtures can authorize a Jev permutation. No live
+accuracy, cost or latency claim follows from these tests.
+
+Role ranking retains the baseline top K. A symbol query can fill spare
+slots with BM25 matches for the identifier. A full K cannot gain new hits.
+Only the first eight candidates are scored, four at a time followed by
+singletons. A failed batch discards all decision scores. When learned
+models are permitted, enforce can fall back to local TF-IDF using an
+already installed scikit-learn. It downloads nothing. An unavailable local
+scorer, lexical-only or unknown profile, cancellation or exhausted budget
+keeps the baseline. `MCP_RERANK_TIMEOUT_S` covers all batches and fallback
+together, with a shorter cap when needed to finish the STDIO request.
+At most two role workers run at once per process. Waiting for a slot
+uses the same budget. A timed-out worker retains its slot through cleanup.
+
+The optional `rerank` diagnostics report provider, `attempted_count`
+(Jev requests), fallback provider, reason in `error`, and whether the order
+changed. They contain no decision evidence or probabilities. HTTP and
+cross-repository ranking are unchanged.
 
 ## V13 Verification Boundary
 
@@ -426,7 +506,7 @@ registered Git indexing, real SDK queries/refusals and a second STDIO session.
 The container smoke exercises the configured non-root HTTP startup and mounted
 Git fixture, not only health. A failing node blocks distribution acceptance;
 actual results belong in `docs/validation/v13/DIST.json`, not this description.
-BAML generation and runtime are pinned together at 0.23.0; regeneration is
+BAML generation and runtime are pinned together at 0.28.0; regeneration is
 offline and does not call the inference client declared in the source contract.
 BAML run recording (local `BAML_HOME` files and Boundary upload) is off by
 default on every path; see "Summarization runtime (BAML)" for the opt-in.

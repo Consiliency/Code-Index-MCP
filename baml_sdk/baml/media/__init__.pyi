@@ -30,16 +30,127 @@ import typing
 import typing_extensions
 import pydantic
 
+if typing.TYPE_CHECKING:
+    from ... import baml
+
 from ..._invocation_types import BamlOptions as _BamlOptions
 
-from baml_bridge import BamlPyHandle as _BamlPyHandle
+
+async def _fetch(url: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> bytes:
+    """The content at `url`. A `data:` URL is decoded in place; any other URL is
+    fetched with a 30 second deadline.
+
+    Raises:
+        Io, Timeout, InvalidArgument"""
+def _fetch_sync(url: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> bytes:
+    """The content at `url`. A `data:` URL is decoded in place; any other URL is
+    fetched with a 30 second deadline.
+
+    Raises:
+        Io, Timeout, InvalidArgument"""
 
 
+async def mime_for(source: str, fallback: str, *, _baml: _BamlOptions | None = None) -> str:
+    """The MIME type that `source`, a file name or URL, implies by its extension,
+    or `fallback` when the extension says nothing. A URL's query and fragment
+    are not part of its extension. Containers that hold audio or video (webm,
+    mp4, mkv) go by `fallback`: audio when it is an `audio/` type.
+
+    Host media constructors run without the engine and keep a copy of this
+    table, `mime_for` in `crates/bex_vm_types/src/media.rs`; change both."""
+def mime_for_sync(source: str, fallback: str, *, _baml: _BamlOptions | None = None) -> str:
+    """The MIME type that `source`, a file name or URL, implies by its extension,
+    or `fallback` when the extension says nothing. A URL's query and fragment
+    are not part of its extension. Containers that hold audio or video (webm,
+    mp4, mkv) go by `fallback`: audio when it is an `audio/` type.
+
+    Host media constructors run without the engine and keep a copy of this
+    table, `mime_for` in `crates/bex_vm_types/src/media.rs`; change both."""
+
+
+async def _file_name(path: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+    """The last segment of `path`, or `null` when it has none."""
+def _file_name_sync(path: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+    """The last segment of `path`, or `null` when it has none."""
+
+
+async def _same(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> bool:
+    """The MIME types are equal, and either both have a URL and the URLs are
+    equal, or neither has a URL and the content is equal. Nothing is fetched;
+    the name is not compared."""
+def _same_sync(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> bool:
+    """The MIME types are equal, and either both have a URL and the URLs are
+    equal, or neither has a URL and the content is equal. Nothing is fetched;
+    the name is not compared."""
+
+
+async def _hash(m: typing.Any, state: typing.Any, *, _baml: _BamlOptions | None = None) -> None:
+    """Hashes what `_same` compares: the URL if there is one, else the content."""
+def _hash_sync(m: typing.Any, state: typing.Any, *, _baml: _BamlOptions | None = None) -> None:
+    """Hashes what `_same` compares: the URL if there is one, else the content."""
+
+
+async def _held_bytes(m: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Optional[bytes]:
+    """The content without fetching: the held bytes, else the base64 text decoded.
+    `null` when neither is held or the text is not valid base64."""
+def _held_bytes_sync(m: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Optional[bytes]:
+    """The content without fetching: the held bytes, else the base64 text decoded.
+    `null` when neither is held or the text is not valid base64."""
+
+
+async def _to_json(m: typing.Any, kind: str, *, _baml: _BamlOptions | None = None) -> baml.json.json:
+    """The JSON form of `m`, a media value of `kind` (`image`, `audio`, `video` or
+    `pdf`): `{"kind", "source", "value", "mime"}`, and `"name"` when it has one.
+    `source` is `url` when it has a URL, whose text is `value`; else `base64`,
+    with the content as base64 text (empty when it holds none)."""
+def _to_json_sync(m: typing.Any, kind: str, *, _baml: _BamlOptions | None = None) -> baml.json.json:
+    """The JSON form of `m`, a media value of `kind` (`image`, `audio`, `video` or
+    `pdf`): `{"kind", "source", "value", "mime"}`, and `"name"` when it has one.
+    `source` is `url` when it has a URL, whose text is `value`; else `base64`,
+    with the content as base64 text (empty when it holds none)."""
+
+
+class _Envelope(pydantic.BaseModel):
+    url: typing.Optional[str] = None
+    base64: typing.Optional[str] = None
+    mime: typing.Optional[str] = None
+    name: typing.Optional[str] = None
+
+
+async def _from_json(j: baml.json.json, kind: str, *, _baml: _BamlOptions | None = None) -> _Envelope:
+    """Reads the JSON form `_to_json` writes, for a value of `kind`. `inline` is
+    another spelling of the `base64` source; a `file` source is refused, since
+    reading a path out of data would let any JSON name a file to read. A key
+    that is not a string reads as absent.
+
+    Raises:
+        DecodeError"""
+def _from_json_sync(j: baml.json.json, kind: str, *, _baml: _BamlOptions | None = None) -> _Envelope:
+    """Reads the JSON form `_to_json` writes, for a value of `kind`. `inline` is
+    another spelling of the `base64` source; a `file` source is refused, since
+    reading a path out of data would let any JSON name a file to read. A key
+    that is not a string reads as absent.
+
+    Raises:
+        DecodeError"""
 
 
 __all__ = [
+    "mime_for",
+    "mime_for_sync",
     "Pdf",
     "Audio",
     "Video",
     "Image",
 ]
+
+class Media:
+    __baml_interface_fqn__: str
+
+    def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn: ...
+
+    @classmethod
+    def __class_getitem__(cls, args: typing.Any) -> typing.Any: ...
+
+
+__all__ += ["Media"]

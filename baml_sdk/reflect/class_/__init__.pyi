@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import enum
 import typing
 import typing_extensions
 import pydantic
@@ -31,7 +32,7 @@ if typing.TYPE_CHECKING:
 
 from ..._invocation_types import BamlOptions as _BamlOptions
 
-from baml_bridge import BamlPyHandle as _BamlPyHandle
+from baml_bridge import BamlOpaque as _BamlOpaque
 
 
 T = typing.TypeVar("T")
@@ -42,30 +43,41 @@ class Field(pydantic.BaseModel):
     type: typing.Any
     meta: reflect.Meta
     field_owner: typing.Optional[typing.Any] = pydantic.Field(default=None, alias="_owner")
-    def metadata(self, *, _baml: _BamlOptions | None = None) -> reflect.Meta:
+    async def metadata(self, *, _baml: _BamlOptions | None = None) -> reflect.Meta:
         """This field's schema metadata. Same value as the `meta` field."""
-    async def metadata_async(self, *, _baml: _BamlOptions | None = None) -> reflect.Meta:
+    def metadata_sync(self, *, _baml: _BamlOptions | None = None) -> reflect.Meta:
         """This field's schema metadata. Same value as the `meta` field."""
-    def value(self, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> typing.Optional[T]:
+    async def value(self, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> typing.Optional[T]:
         """Read this field from its bound owner. An ownerless type-side descriptor
         returns `null`.
 
         Raises:
             TypeMismatch"""
-    async def value_async(self, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> typing.Optional[T]:
+    def value_sync(self, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> typing.Optional[T]:
         """Read this field from its bound owner. An ownerless type-side descriptor
         returns `null`.
 
         Raises:
             TypeMismatch"""
+
+
+class _BuilderState(_BamlOpaque):
+    ...
+
+
+class _PendingOp(str, enum.Enum):
+    Direct = "Direct"
+    Array = "Array"
+    Optional = "Optional"
+    Union = "Union"
 
 
 class Builder(pydantic.BaseModel):
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
+    field_state: _BuilderState = pydantic.Field(alias="_state")
     field_roots: typing.List[typing.Any] = pydantic.Field(alias="_roots")
     field_neighbors: typing.List[Builder] = pydantic.Field(alias="_neighbors")
     field_resolved: typing.Optional[typing.Any] = pydantic.Field(default=None, alias="_resolved")
-    def field(self, name: str, ty: typing.Union[typing.Any, reflect.WithMeta[typing.Any], PendingType, reflect.WithMeta[PendingType]], *, _baml: _BamlOptions | None = None) -> Builder:
+    async def field(self, name: str, ty: typing.Union[typing.Any, reflect.WithMeta[typing.Any], PendingType, reflect.WithMeta[PendingType]], *, _baml: _BamlOptions | None = None) -> Builder:
         """Append one field in definition order.
 
         A recursive field carries metadata the same way a resolved one does:
@@ -74,7 +86,7 @@ class Builder(pydantic.BaseModel):
 
         Raises:
             CompilationError"""
-    async def field_async(self, name: str, ty: typing.Union[typing.Any, reflect.WithMeta[typing.Any], PendingType, reflect.WithMeta[PendingType]], *, _baml: _BamlOptions | None = None) -> Builder:
+    def field_sync(self, name: str, ty: typing.Union[typing.Any, reflect.WithMeta[typing.Any], PendingType, reflect.WithMeta[PendingType]], *, _baml: _BamlOptions | None = None) -> Builder:
         """Append one field in definition order.
 
         A recursive field carries metadata the same way a resolved one does:
@@ -83,19 +95,19 @@ class Builder(pydantic.BaseModel):
 
         Raises:
             CompilationError"""
-    def _field_(self, name: str, ty: typing.Union[typing.Any, reflect.WithMeta[typing.Any], PendingType, reflect.WithMeta[PendingType]], *, _baml: _BamlOptions | None = None) -> Builder:
+    async def _field_(self, name: str, ty: typing.Union[typing.Any, reflect.WithMeta[typing.Any], PendingType, reflect.WithMeta[PendingType]], *, _baml: _BamlOptions | None = None) -> Builder:
         """(internal) Internal native backing `field`; a field type that is not
         pending is a `type` value.
 
         Raises:
             CompilationError"""
-    async def _field__async(self, name: str, ty: typing.Union[typing.Any, reflect.WithMeta[typing.Any], PendingType, reflect.WithMeta[PendingType]], *, _baml: _BamlOptions | None = None) -> Builder:
+    def _field__sync(self, name: str, ty: typing.Union[typing.Any, reflect.WithMeta[typing.Any], PendingType, reflect.WithMeta[PendingType]], *, _baml: _BamlOptions | None = None) -> Builder:
         """(internal) Internal native backing `field`; a field type that is not
         pending is a `type` value.
 
         Raises:
             CompilationError"""
-    def fields_from(self, some_class: reflect.Class, *, _baml: _BamlOptions | None = None) -> Builder:
+    async def fields_from(self, some_class: reflect.Class, *, _baml: _BamlOptions | None = None) -> Builder:
         """Append every field of `some_class`, in declaration order, with all of
         its metadata: alias, description, docstring, other and skip.
 
@@ -104,7 +116,7 @@ class Builder(pydantic.BaseModel):
 
         Raises:
             CompilationError"""
-    async def fields_from_async(self, some_class: reflect.Class, *, _baml: _BamlOptions | None = None) -> Builder:
+    def fields_from_sync(self, some_class: reflect.Class, *, _baml: _BamlOptions | None = None) -> Builder:
         """Append every field of `some_class`, in declaration order, with all of
         its metadata: alias, description, docstring, other and skip.
 
@@ -113,26 +125,26 @@ class Builder(pydantic.BaseModel):
 
         Raises:
             CompilationError"""
-    def type(self, *, _baml: _BamlOptions | None = None) -> PendingType:
+    async def type(self, *, _baml: _BamlOptions | None = None) -> PendingType:
         """A statically-distinct reference to this builder's eventual class type."""
-    async def type_async(self, *, _baml: _BamlOptions | None = None) -> PendingType:
+    def type_sync(self, *, _baml: _BamlOptions | None = None) -> PendingType:
         """A statically-distinct reference to this builder's eventual class type."""
-    def build(self, *, implementations: typing.Union[typing.List[reflect.interface.Implementation], UNSET] = [], _baml: _BamlOptions | None = None) -> reflect.Class:
+    async def build(self, *, implementations: typing.Union[typing.List[reflect.interface.Implementation], UNSET] = [], _baml: _BamlOptions | None = None) -> reflect.Class:
         """Validate and freeze this builder's complete connected recursive group.
 
         Raises:
             CompilationError"""
-    async def build_async(self, *, implementations: typing.Union[typing.List[reflect.interface.Implementation], UNSET] = [], _baml: _BamlOptions | None = None) -> reflect.Class:
+    def build_sync(self, *, implementations: typing.Union[typing.List[reflect.interface.Implementation], UNSET] = [], _baml: _BamlOptions | None = None) -> reflect.Class:
         """Validate and freeze this builder's complete connected recursive group.
 
         Raises:
             CompilationError"""
-    def _build_(self, implementations: typing.List[reflect.interface.Implementation], *, _baml: _BamlOptions | None = None) -> reflect.Class:
+    async def _build_(self, implementations: typing.List[reflect.interface.Implementation], *, _baml: _BamlOptions | None = None) -> reflect.Class:
         """(internal) Internal native backing `build`; all arguments have been materialized.
 
         Raises:
             CompilationError"""
-    async def _build__async(self, implementations: typing.List[reflect.interface.Implementation], *, _baml: _BamlOptions | None = None) -> reflect.Class:
+    def _build__sync(self, implementations: typing.List[reflect.interface.Implementation], *, _baml: _BamlOptions | None = None) -> reflect.Class:
         """(internal) Internal native backing `build`; all arguments have been materialized.
 
         Raises:
@@ -140,37 +152,41 @@ class Builder(pydantic.BaseModel):
 
 
 class PendingType(pydantic.BaseModel):
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
+    field_op: _PendingOp = pydantic.Field(alias="_op")
     field_roots: typing.List[typing.Any] = pydantic.Field(alias="_roots")
     field_resolved: typing.Optional[typing.Any] = pydantic.Field(default=None, alias="_resolved")
-    def array(self, *, _baml: _BamlOptions | None = None) -> PendingType:
+    async def array(self, *, _baml: _BamlOptions | None = None) -> PendingType:
         """Construct an array over this pending type."""
-    async def array_async(self, *, _baml: _BamlOptions | None = None) -> PendingType:
+    def array_sync(self, *, _baml: _BamlOptions | None = None) -> PendingType:
         """Construct an array over this pending type."""
-    def optional(self, *, _baml: _BamlOptions | None = None) -> PendingType:
+    async def optional(self, *, _baml: _BamlOptions | None = None) -> PendingType:
         """Construct the canonical union of this pending type and null."""
-    async def optional_async(self, *, _baml: _BamlOptions | None = None) -> PendingType:
+    def optional_sync(self, *, _baml: _BamlOptions | None = None) -> PendingType:
         """Construct the canonical union of this pending type and null."""
-    def union(self, others: typing.List[typing.Union[typing.Any, PendingType]], *, _baml: _BamlOptions | None = None) -> PendingType:
+    async def union(self, others: typing.List[typing.Union[typing.Any, PendingType]], *, _baml: _BamlOptions | None = None) -> PendingType:
         """Construct a union containing this pending type and `others`."""
-    async def union_async(self, others: typing.List[typing.Union[typing.Any, PendingType]], *, _baml: _BamlOptions | None = None) -> PendingType:
+    def union_sync(self, others: typing.List[typing.Union[typing.Any, PendingType]], *, _baml: _BamlOptions | None = None) -> PendingType:
         """Construct a union containing this pending type and `others`."""
-    def _union_(self, others: typing.List[typing.Union[typing.Any, PendingType]], *, _baml: _BamlOptions | None = None) -> PendingType:
+    async def _union_(self, others: typing.List[typing.Union[typing.Any, PendingType]], *, _baml: _BamlOptions | None = None) -> PendingType:
         """(internal) Internal native backing `union`; a member that is not
         pending is a `type` value."""
-    async def _union__async(self, others: typing.List[typing.Union[typing.Any, PendingType]], *, _baml: _BamlOptions | None = None) -> PendingType:
+    def _union__sync(self, others: typing.List[typing.Union[typing.Any, PendingType]], *, _baml: _BamlOptions | None = None) -> PendingType:
         """(internal) Internal native backing `union`; a member that is not
         pending is a `type` value."""
-    def resolved(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[typing.Any]:
+    async def resolved(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[typing.Any]:
         """Return the frozen type, or null while any referenced builder is pending."""
-    async def resolved_async(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[typing.Any]:
+    def resolved_sync(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[typing.Any]:
         """Return the frozen type, or null while any referenced builder is pending."""
-    def meta(self, *, alias: typing.Union[str, None, UNSET] = None, description: typing.Union[str, None, UNSET] = None, docstring: typing.Union[str, None, UNSET] = None, other: typing.Union[typing.Dict[str, str], None, UNSET] = None, _baml: _BamlOptions | None = None) -> reflect.WithMeta[PendingType]:
+    async def meta(self, *, alias: typing.Union[str, None, UNSET] = None, description: typing.Union[str, None, UNSET] = None, docstring: typing.Union[str, None, UNSET] = None, other: typing.Union[typing.Dict[str, str], None, UNSET] = None, _baml: _BamlOptions | None = None) -> reflect.WithMeta[PendingType]:
         """Pair this pending reference with schema metadata, mirroring `reflect.Type.meta`.
         Only `Builder.field` accepts the result."""
-    async def meta_async(self, *, alias: typing.Union[str, None, UNSET] = None, description: typing.Union[str, None, UNSET] = None, docstring: typing.Union[str, None, UNSET] = None, other: typing.Union[typing.Dict[str, str], None, UNSET] = None, _baml: _BamlOptions | None = None) -> reflect.WithMeta[PendingType]:
+    def meta_sync(self, *, alias: typing.Union[str, None, UNSET] = None, description: typing.Union[str, None, UNSET] = None, docstring: typing.Union[str, None, UNSET] = None, other: typing.Union[typing.Dict[str, str], None, UNSET] = None, _baml: _BamlOptions | None = None) -> reflect.WithMeta[PendingType]:
         """Pair this pending reference with schema metadata, mirroring `reflect.Type.meta`.
         Only `Builder.field` accepts the result."""
+    async def _meta_(self, alias: typing.Optional[str], description: typing.Optional[str], docstring: typing.Optional[str], other: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> reflect.WithMeta[PendingType]:
+        """(internal) The native backing `meta`; every argument is materialized."""
+    def _meta__sync(self, alias: typing.Optional[str], description: typing.Optional[str], docstring: typing.Optional[str], other: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> reflect.WithMeta[PendingType]:
+        """(internal) The native backing `meta`; every argument is materialized."""
 
 
 __all__ = [

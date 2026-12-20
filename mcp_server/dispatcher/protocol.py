@@ -18,12 +18,45 @@ Consumers should import ``DispatcherProtocol`` from ``mcp_server.dispatcher``.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Protocol, Tuple, Union, runtime_checkable
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Protocol,
+    Tuple,
+    Union,
+    runtime_checkable,
+)
 
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.graph import GraphCutResult
+from mcp_server.indexing.decision_policy import Role
 from mcp_server.plugin_base import IPlugin, SearchResult, SymbolDef
+
+
+@dataclass
+class RoleRequest:
+    """Per-call deadline, cancellation signal and diagnostic return channel."""
+
+    deadline: float = float("inf")
+    cancel_check: Callable[[], bool] | None = None
+    diagnostics: dict[str, Any] | None = None
+
+    def skip(self, reason: str) -> None:
+        """Record a policy skip without retaining any request evidence."""
+        from mcp_server.indexer.reranker import RerankDiagnostics, RerankOutcome
+
+        self.diagnostics = RerankDiagnostics(
+            RerankOutcome.SKIPPED_POLICY,
+            policy="role-decision",
+            error=reason,
+            attempted_count=0,
+        ).to_dict()
 
 
 @runtime_checkable
@@ -67,6 +100,8 @@ class DispatcherProtocol(Protocol):
         history_labels: Optional[List[str]] = None,
         history_repos: Optional[List[str]] = None,
         include_source_metadata: bool = False,
+        role: Role | None = None,
+        role_request: RoleRequest | None = None,
     ) -> Iterable[SearchResult]:
         """Code search scoped to ``ctx.repo_id``."""
         ...

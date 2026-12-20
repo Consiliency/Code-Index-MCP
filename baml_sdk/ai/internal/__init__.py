@@ -34,7 +34,7 @@ if typing.TYPE_CHECKING:
 from baml_bridge import define_function as _define_function
 
 
-_gcp_access_token       = _define_function("ai.internal._gcp_access_token", "sync",  ["credentials_json", "scope"], binding_name="_gcp_access_token", binding_qualname="_gcp_access_token", binding_module=__name__)
+_gcp_access_token      = _define_function("ai.internal._gcp_access_token", "async", ["credentials_json", "scope"], binding_name="_gcp_access_token", binding_qualname="_gcp_access_token", binding_module=__name__)
 _gcp_access_token.__doc__ = """(internal) Mints a Google Cloud OAuth2 access token for `scope`, returning the bare
 token (the caller builds the `Bearer` header).
 
@@ -51,8 +51,8 @@ calls with the same credentials and scope do not re-mint.
 
 Raises:
     Io, AccessError"""
-_gcp_access_token_async = _define_function("ai.internal._gcp_access_token", "async", ["credentials_json", "scope"], binding_name="_gcp_access_token_async", binding_qualname="_gcp_access_token_async", binding_module=__name__)
-_gcp_access_token_async.__doc__ = """(internal) Mints a Google Cloud OAuth2 access token for `scope`, returning the bare
+_gcp_access_token_sync = _define_function("ai.internal._gcp_access_token", "sync",  ["credentials_json", "scope"], binding_name="_gcp_access_token_sync", binding_qualname="_gcp_access_token_sync", binding_module=__name__)
+_gcp_access_token_sync.__doc__ = """(internal) Mints a Google Cloud OAuth2 access token for `scope`, returning the bare
 token (the caller builds the `Bearer` header).
 
 `credentials_json` is an inline credential JSON document — service account,
@@ -70,15 +70,57 @@ Raises:
     Io, AccessError"""
 
 
-_gcp_project_id       = _define_function("ai.internal._gcp_project_id", "sync",  ["credentials_json"], binding_name="_gcp_project_id", binding_qualname="_gcp_project_id", binding_module=__name__)
-_gcp_project_id_async = _define_function("ai.internal._gcp_project_id", "async", ["credentials_json"], binding_name="_gcp_project_id_async", binding_qualname="_gcp_project_id_async", binding_module=__name__)
+_describe_unreadable_credential_file      = _define_function("ai.internal._describe_unreadable_credential_file", "async", ["setting", "value", "read_error", "document_option"], binding_name="_describe_unreadable_credential_file", binding_qualname="_describe_unreadable_credential_file", binding_module=__name__)
+_describe_unreadable_credential_file_sync = _define_function("ai.internal._describe_unreadable_credential_file", "sync",  ["setting", "value", "read_error", "document_option"], binding_name="_describe_unreadable_credential_file_sync", binding_qualname="_describe_unreadable_credential_file_sync", binding_module=__name__)
 
 
-_gcp_quota_project_id       = _define_function("ai.internal._gcp_quota_project_id", "sync",  ["credentials_json"], binding_name="_gcp_quota_project_id", binding_qualname="_gcp_quota_project_id", binding_module=__name__)
-_gcp_quota_project_id_async = _define_function("ai.internal._gcp_quota_project_id", "async", ["credentials_json"], binding_name="_gcp_quota_project_id_async", binding_qualname="_gcp_quota_project_id_async", binding_module=__name__)
+_gcp_project_id      = _define_function("ai.internal._gcp_project_id", "async", ["credentials_json"], binding_name="_gcp_project_id", binding_qualname="_gcp_project_id", binding_module=__name__)
+_gcp_project_id.__doc__ = """(internal) Resolves the Google Cloud project id from `credentials_json`
+when it carries one, else from the google-auth chain
+(`GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT`, the ADC and gcloud config
+files, the metadata server). With `credentials_json`, the ADC credential
+files are skipped: they hold other identities, whose project is not the
+token's.
+
+An absent source is skipped. A source that cannot be used (a document that
+is not one, an unreadable `GOOGLE_APPLICATION_CREDENTIALS`) raises the
+error `_gcp_access_token` would, rather than being skipped for another
+source's project.
+
+# Returns
+
+The project id, or `null` when it is not discoverable — the caller decides
+whether that is fatal.
+
+Raises:
+    Io, AccessError"""
+_gcp_project_id_sync = _define_function("ai.internal._gcp_project_id", "sync",  ["credentials_json"], binding_name="_gcp_project_id_sync", binding_qualname="_gcp_project_id_sync", binding_module=__name__)
+_gcp_project_id_sync.__doc__ = """(internal) Resolves the Google Cloud project id from `credentials_json`
+when it carries one, else from the google-auth chain
+(`GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT`, the ADC and gcloud config
+files, the metadata server). With `credentials_json`, the ADC credential
+files are skipped: they hold other identities, whose project is not the
+token's.
+
+An absent source is skipped. A source that cannot be used (a document that
+is not one, an unreadable `GOOGLE_APPLICATION_CREDENTIALS`) raises the
+error `_gcp_access_token` would, rather than being skipped for another
+source's project.
+
+# Returns
+
+The project id, or `null` when it is not discoverable — the caller decides
+whether that is fatal.
+
+Raises:
+    Io, AccessError"""
 
 
-_aws_sign_request       = _define_function("ai.internal._aws_sign_request", "sync",  ["request", "service", "region", "profile", "access_key_id", "secret_access_key", "session_token"], binding_name="_aws_sign_request", binding_qualname="_aws_sign_request", binding_module=__name__)
+_gcp_quota_project_id      = _define_function("ai.internal._gcp_quota_project_id", "async", ["credentials_json"], binding_name="_gcp_quota_project_id", binding_qualname="_gcp_quota_project_id", binding_module=__name__)
+_gcp_quota_project_id_sync = _define_function("ai.internal._gcp_quota_project_id", "sync",  ["credentials_json"], binding_name="_gcp_quota_project_id_sync", binding_qualname="_gcp_quota_project_id_sync", binding_module=__name__)
+
+
+_aws_sign_request      = _define_function("ai.internal._aws_sign_request", "async", ["request", "service", "region", "profile", "access_key_id", "secret_access_key", "session_token"], binding_name="_aws_sign_request", binding_qualname="_aws_sign_request", binding_module=__name__)
 _aws_sign_request.__doc__ = """(internal) SigV4-signs `request` for `service` and returns it with the signature
 headers applied (`authorization`, `x-amz-date`, and `x-amz-security-token`
 for session credentials).
@@ -88,14 +130,16 @@ must be the LAST mutation of the request — anything added afterwards
 invalidates it.
 
 Credentials come from `access_key_id` + `secret_access_key` (+ optional
-`session_token`) when both halves are present, else from the AWS provider
+`session_token`), else, when none of them is set, from the AWS provider
 chain: environment, shared config/credentials files (static keys,
-`credential_process`, SSO cache), the container endpoint, then EC2 IMDS.
+`credential_process`, SSO cache), the container endpoint, then EC2 IMDS. A
+key pair missing a half, or a session token without one, raises
+`AccessError`.
 
 Raises:
     Io, AccessError"""
-_aws_sign_request_async = _define_function("ai.internal._aws_sign_request", "async", ["request", "service", "region", "profile", "access_key_id", "secret_access_key", "session_token"], binding_name="_aws_sign_request_async", binding_qualname="_aws_sign_request_async", binding_module=__name__)
-_aws_sign_request_async.__doc__ = """(internal) SigV4-signs `request` for `service` and returns it with the signature
+_aws_sign_request_sync = _define_function("ai.internal._aws_sign_request", "sync",  ["request", "service", "region", "profile", "access_key_id", "secret_access_key", "session_token"], binding_name="_aws_sign_request_sync", binding_qualname="_aws_sign_request_sync", binding_module=__name__)
+_aws_sign_request_sync.__doc__ = """(internal) SigV4-signs `request` for `service` and returns it with the signature
 headers applied (`authorization`, `x-amz-date`, and `x-amz-security-token`
 for session credentials).
 
@@ -104,19 +148,21 @@ must be the LAST mutation of the request — anything added afterwards
 invalidates it.
 
 Credentials come from `access_key_id` + `secret_access_key` (+ optional
-`session_token`) when both halves are present, else from the AWS provider
+`session_token`), else, when none of them is set, from the AWS provider
 chain: environment, shared config/credentials files (static keys,
-`credential_process`, SSO cache), the container endpoint, then EC2 IMDS.
+`credential_process`, SSO cache), the container endpoint, then EC2 IMDS. A
+key pair missing a half, or a session token without one, raises
+`AccessError`.
 
 Raises:
     Io, AccessError"""
 
 
-_aws_resolve_region       = _define_function("ai.internal._aws_resolve_region", "sync",  ["region", "profile"], binding_name="_aws_resolve_region", binding_qualname="_aws_resolve_region", binding_module=__name__)
-_aws_resolve_region_async = _define_function("ai.internal._aws_resolve_region", "async", ["region", "profile"], binding_name="_aws_resolve_region_async", binding_qualname="_aws_resolve_region_async", binding_module=__name__)
+_aws_resolve_region      = _define_function("ai.internal._aws_resolve_region", "async", ["region", "profile"], binding_name="_aws_resolve_region", binding_qualname="_aws_resolve_region", binding_module=__name__)
+_aws_resolve_region_sync = _define_function("ai.internal._aws_resolve_region", "sync",  ["region", "profile"], binding_name="_aws_resolve_region_sync", binding_qualname="_aws_resolve_region_sync", binding_module=__name__)
 
 
-_from_shorthand       = _define_function("ai.internal._from_shorthand", "sync",  ["shorthand", "providers", "prefixes"], binding_name="_from_shorthand", binding_qualname="_from_shorthand", binding_module=__name__)
+_from_shorthand      = _define_function("ai.internal._from_shorthand", "async", ["shorthand", "providers", "prefixes"], binding_name="_from_shorthand", binding_qualname="_from_shorthand", binding_module=__name__)
 _from_shorthand.__doc__ = """(internal) Construct the client a `"provider/model"` shorthand names.
 
 `providers` maps a prefix and model to the constructed client, or `null`
@@ -129,8 +175,8 @@ literal `client "provider/model"` lowers through) at each
 
 Raises:
     InvalidRequest"""
-_from_shorthand_async = _define_function("ai.internal._from_shorthand", "async", ["shorthand", "providers", "prefixes"], binding_name="_from_shorthand_async", binding_qualname="_from_shorthand_async", binding_module=__name__)
-_from_shorthand_async.__doc__ = """(internal) Construct the client a `"provider/model"` shorthand names.
+_from_shorthand_sync = _define_function("ai.internal._from_shorthand", "sync",  ["shorthand", "providers", "prefixes"], binding_name="_from_shorthand_sync", binding_qualname="_from_shorthand_sync", binding_module=__name__)
+_from_shorthand_sync.__doc__ = """(internal) Construct the client a `"provider/model"` shorthand names.
 
 `providers` maps a prefix and model to the constructed client, or `null`
 for an unknown prefix, and `prefixes` lists every prefix it knows (for
@@ -144,7 +190,77 @@ Raises:
     InvalidRequest"""
 
 
-_schema_for_signature       = _define_function("ai.internal._schema_for_signature", "sync",  ["handler"], binding_name="_schema_for_signature", binding_qualname="_schema_for_signature", binding_module=__name__)
+harness_parts      = _define_function("ai.internal.harness_parts", "async", ["prompt", "suffix"], binding_name="harness_parts", binding_qualname="harness_parts", binding_module=__name__)
+harness_parts_sync = _define_function("ai.internal.harness_parts", "sync",  ["prompt", "suffix"], binding_name="harness_parts_sync", binding_qualname="harness_parts_sync", binding_module=__name__)
+
+
+transcript      = _define_function("ai.internal.transcript", "async", ["j"], binding_name="transcript", binding_qualname="transcript", binding_module=__name__)
+transcript.__doc__ = """(internal) The journal as labeled conversation text, for a CLI that takes
+one prompt. Media a tool returned or the runner appended stays in place,
+so the client attaches it the same way as prompt media. The CLI's own
+session state is unused.
+
+Raises:
+    SerializationError"""
+transcript_sync = _define_function("ai.internal.transcript", "sync",  ["j"], binding_name="transcript_sync", binding_qualname="transcript_sync", binding_module=__name__)
+transcript_sync.__doc__ = """(internal) The journal as labeled conversation text, for a CLI that takes
+one prompt. Media a tool returned or the runner appended stays in place,
+so the client attaches it the same way as prompt media. The CLI's own
+session state is unused.
+
+Raises:
+    SerializationError"""
+
+
+_labeled      = _define_function("ai.internal._labeled", "async", ["label", "content"], binding_name="_labeled", binding_qualname="_labeled", binding_module=__name__)
+_labeled_sync = _define_function("ai.internal._labeled", "sync",  ["label", "content"], binding_name="_labeled_sync", binding_qualname="_labeled_sync", binding_module=__name__)
+
+
+preview      = _define_function("ai.internal.preview", "async", ["text"], binding_name="preview", binding_qualname="preview", binding_module=__name__)
+preview_sync = _define_function("ai.internal.preview", "sync",  ["text"], binding_name="preview_sync", binding_qualname="preview_sync", binding_module=__name__)
+
+
+make_input_dir      = _define_function("ai.internal.make_input_dir", "async", ["provider"], binding_name="make_input_dir", binding_qualname="make_input_dir", binding_module=__name__)
+make_input_dir.__doc__ = """(internal) A private directory for one CLI run's input files.
+
+Raises:
+    NetworkFailure"""
+make_input_dir_sync = _define_function("ai.internal.make_input_dir", "sync",  ["provider"], binding_name="make_input_dir_sync", binding_qualname="make_input_dir_sync", binding_module=__name__)
+make_input_dir_sync.__doc__ = """(internal) A private directory for one CLI run's input files.
+
+Raises:
+    NetworkFailure"""
+
+
+remove_input_dir      = _define_function("ai.internal.remove_input_dir", "async", ["dir"], binding_name="remove_input_dir", binding_qualname="remove_input_dir", binding_module=__name__)
+remove_input_dir_sync = _define_function("ai.internal.remove_input_dir", "sync",  ["dir"], binding_name="remove_input_dir_sync", binding_qualname="remove_input_dir_sync", binding_module=__name__)
+
+
+reap      = _define_function("ai.internal.reap", "async", ["p"], binding_name="reap", binding_qualname="reap", binding_module=__name__)
+reap_sync = _define_function("ai.internal.reap", "sync",  ["p"], binding_name="reap_sync", binding_qualname="reap_sync", binding_module=__name__)
+
+
+tool_protocol      = _define_function("ai.internal.tool_protocol", "async", ["tb", "final_form", "call_form"], binding_name="tool_protocol", binding_qualname="tool_protocol", binding_module=__name__)
+tool_protocol.__doc__ = """(internal) The envelope protocol, appended to the prompt when BAML tools
+are active. `final_form` names how outcome holds the final result, and
+`call_form` is the literal shape of a tool request. The guidance about
+never repeating a successful call is load-bearing: each invoke is a fresh
+CLI process, and the conversation text is the only memory it has.
+
+Raises:
+    SerializationError"""
+tool_protocol_sync = _define_function("ai.internal.tool_protocol", "sync",  ["tb", "final_form", "call_form"], binding_name="tool_protocol_sync", binding_qualname="tool_protocol_sync", binding_module=__name__)
+tool_protocol_sync.__doc__ = """(internal) The envelope protocol, appended to the prompt when BAML tools
+are active. `final_form` names how outcome holds the final result, and
+`call_form` is the literal shape of a tool request. The guidance about
+never repeating a successful call is load-bearing: each invoke is a fresh
+CLI process, and the conversation text is the only memory it has.
+
+Raises:
+    SerializationError"""
+
+
+_schema_for_signature      = _define_function("ai.internal._schema_for_signature", "async", ["handler"], binding_name="_schema_for_signature", binding_qualname="_schema_for_signature", binding_module=__name__)
 _schema_for_signature.__doc__ = """(internal) One JSON Schema object for a function's parameters, derived from the
 signature: every parameter typed via baml.json.schema, under the aliased
 names `baml.sap.coerce` reads the arguments by (`ai.tools._typed_arguments`).
@@ -163,8 +279,8 @@ reached by different parameters can have the same display name.
 
 Raises:
     Unsupported, DecodeError"""
-_schema_for_signature_async = _define_function("ai.internal._schema_for_signature", "async", ["handler"], binding_name="_schema_for_signature_async", binding_qualname="_schema_for_signature_async", binding_module=__name__)
-_schema_for_signature_async.__doc__ = """(internal) One JSON Schema object for a function's parameters, derived from the
+_schema_for_signature_sync = _define_function("ai.internal._schema_for_signature", "sync",  ["handler"], binding_name="_schema_for_signature_sync", binding_qualname="_schema_for_signature_sync", binding_module=__name__)
+_schema_for_signature_sync.__doc__ = """(internal) One JSON Schema object for a function's parameters, derived from the
 signature: every parameter typed via baml.json.schema, under the aliased
 names `baml.sap.coerce` reads the arguments by (`ai.tools._typed_arguments`).
 
@@ -184,8 +300,8 @@ Raises:
     Unsupported, DecodeError"""
 
 
-_scope_schema_refs       = _define_function("ai.internal._scope_schema_refs", "sync",  ["schema", "prefix"], binding_name="_scope_schema_refs", binding_qualname="_scope_schema_refs", binding_module=__name__)
-_scope_schema_refs_async = _define_function("ai.internal._scope_schema_refs", "async", ["schema", "prefix"], binding_name="_scope_schema_refs_async", binding_qualname="_scope_schema_refs_async", binding_module=__name__)
+_scope_schema_refs      = _define_function("ai.internal._scope_schema_refs", "async", ["schema", "prefix"], binding_name="_scope_schema_refs", binding_qualname="_scope_schema_refs", binding_module=__name__)
+_scope_schema_refs_sync = _define_function("ai.internal._scope_schema_refs", "sync",  ["schema", "prefix"], binding_name="_scope_schema_refs_sync", binding_qualname="_scope_schema_refs_sync", binding_module=__name__)
 
 
 class SpecCtx(pydantic.BaseModel):
@@ -199,85 +315,85 @@ class SpecCtx(pydantic.BaseModel):
         populate_by_name=True,
     )
     field_output_format: ai.OutputFormat = pydantic.Field(alias="_output_format")
-    output_format       = _define_function("ai.internal.SpecCtx.output_format", "sync",  ["self"], ["prefix", "or_splitter", "enum_value_prefix", "hoisted_class_prefix", "always_hoist_enums", "quote_class_fields", "hoist_classes", "map_style", "render_null_as"], binding_name="output_format", binding_qualname="SpecCtx.output_format", binding_module=__name__)
-    output_format_async = _define_function("ai.internal.SpecCtx.output_format", "async", ["self"], ["prefix", "or_splitter", "enum_value_prefix", "hoisted_class_prefix", "always_hoist_enums", "quote_class_fields", "hoist_classes", "map_style", "render_null_as"], binding_name="output_format_async", binding_qualname="SpecCtx.output_format_async", binding_module=__name__)
+    output_format      = _define_function("ai.internal.SpecCtx.output_format", "async", ["self"], ["prefix", "or_splitter", "enum_value_prefix", "hoisted_class_prefix", "always_hoist_enums", "quote_class_fields", "hoist_classes", "map_style", "render_null_as"], binding_name="output_format", binding_qualname="SpecCtx.output_format", binding_module=__name__)
+    output_format_sync = _define_function("ai.internal.SpecCtx.output_format", "sync",  ["self"], ["prefix", "or_splitter", "enum_value_prefix", "hoisted_class_prefix", "always_hoist_enums", "quote_class_fields", "hoist_classes", "map_style", "render_null_as"], binding_name="output_format_sync", binding_qualname="SpecCtx.output_format_sync", binding_module=__name__)
 
 
-assemble_prompt       = _define_function("ai.internal.assemble_prompt", "sync",  ["parts", "values"], binding_name="assemble_prompt", binding_qualname="assemble_prompt", binding_module=__name__)
-assemble_prompt_async = _define_function("ai.internal.assemble_prompt", "async", ["parts", "values"], binding_name="assemble_prompt_async", binding_qualname="assemble_prompt_async", binding_module=__name__)
+assemble_prompt      = _define_function("ai.internal.assemble_prompt", "async", ["parts", "values"], binding_name="assemble_prompt", binding_qualname="assemble_prompt", binding_module=__name__)
+assemble_prompt_sync = _define_function("ai.internal.assemble_prompt", "sync",  ["parts", "values"], binding_name="assemble_prompt_sync", binding_qualname="assemble_prompt_sync", binding_module=__name__)
 
 
-assemble_llm_prompt       = _define_function("ai.internal.assemble_llm_prompt", "sync",  ["parts", "values"], binding_name="assemble_llm_prompt", binding_qualname="assemble_llm_prompt", binding_module=__name__)
-assemble_llm_prompt_async = _define_function("ai.internal.assemble_llm_prompt", "async", ["parts", "values"], binding_name="assemble_llm_prompt_async", binding_qualname="assemble_llm_prompt_async", binding_module=__name__)
+assemble_llm_prompt      = _define_function("ai.internal.assemble_llm_prompt", "async", ["parts", "values"], binding_name="assemble_llm_prompt", binding_qualname="assemble_llm_prompt", binding_module=__name__)
+assemble_llm_prompt_sync = _define_function("ai.internal.assemble_llm_prompt", "sync",  ["parts", "values"], binding_name="assemble_llm_prompt_sync", binding_qualname="assemble_llm_prompt_sync", binding_module=__name__)
 
 
-total_input_tokens       = _define_function("ai.internal.total_input_tokens", "sync",  ["uncached", "cached", "cache_write"], binding_name="total_input_tokens", binding_qualname="total_input_tokens", binding_module=__name__)
-total_input_tokens_async = _define_function("ai.internal.total_input_tokens", "async", ["uncached", "cached", "cache_write"], binding_name="total_input_tokens_async", binding_qualname="total_input_tokens_async", binding_module=__name__)
+total_input_tokens      = _define_function("ai.internal.total_input_tokens", "async", ["uncached", "cached", "cache_write"], binding_name="total_input_tokens", binding_qualname="total_input_tokens", binding_module=__name__)
+total_input_tokens_sync = _define_function("ai.internal.total_input_tokens", "sync",  ["uncached", "cached", "cache_write"], binding_name="total_input_tokens_sync", binding_qualname="total_input_tokens_sync", binding_module=__name__)
 
 
-uncached_input_tokens       = _define_function("ai.internal.uncached_input_tokens", "sync",  ["total", "cached"], ["cache_write"], binding_name="uncached_input_tokens", binding_qualname="uncached_input_tokens", binding_module=__name__)
-uncached_input_tokens_async = _define_function("ai.internal.uncached_input_tokens", "async", ["total", "cached"], ["cache_write"], binding_name="uncached_input_tokens_async", binding_qualname="uncached_input_tokens_async", binding_module=__name__)
+uncached_input_tokens      = _define_function("ai.internal.uncached_input_tokens", "async", ["total", "cached"], ["cache_write"], binding_name="uncached_input_tokens", binding_qualname="uncached_input_tokens", binding_module=__name__)
+uncached_input_tokens_sync = _define_function("ai.internal.uncached_input_tokens", "sync",  ["total", "cached"], ["cache_write"], binding_name="uncached_input_tokens_sync", binding_qualname="uncached_input_tokens_sync", binding_module=__name__)
 
 
-with_own_call       = _define_function("ai.internal.with_own_call", "sync",  ["turn", "call", "usage", "requested_model", "resolved_model"], binding_name="with_own_call", binding_qualname="with_own_call", binding_module=__name__)
-with_own_call_async = _define_function("ai.internal.with_own_call", "async", ["turn", "call", "usage", "requested_model", "resolved_model"], binding_name="with_own_call_async", binding_qualname="with_own_call_async", binding_module=__name__)
+with_own_call      = _define_function("ai.internal.with_own_call", "async", ["turn", "call", "usage", "requested_model", "resolved_model"], binding_name="with_own_call", binding_qualname="with_own_call", binding_module=__name__)
+with_own_call_sync = _define_function("ai.internal.with_own_call", "sync",  ["turn", "call", "usage", "requested_model", "resolved_model"], binding_name="with_own_call_sync", binding_qualname="with_own_call_sync", binding_module=__name__)
 
 
-_header       = _define_function("ai.internal._header", "sync",  ["headers", "lower", "canonical"], binding_name="_header", binding_qualname="_header", binding_module=__name__)
-_header_async = _define_function("ai.internal._header", "async", ["headers", "lower", "canonical"], binding_name="_header_async", binding_qualname="_header_async", binding_module=__name__)
+_header      = _define_function("ai.internal._header", "async", ["headers", "lower", "canonical"], binding_name="_header", binding_qualname="_header", binding_module=__name__)
+_header_sync = _define_function("ai.internal._header", "sync",  ["headers", "lower", "canonical"], binding_name="_header_sync", binding_qualname="_header_sync", binding_module=__name__)
 
 
-_int_header       = _define_function("ai.internal._int_header", "sync",  ["headers", "lower", "canonical"], binding_name="_int_header", binding_qualname="_int_header", binding_module=__name__)
-_int_header_async = _define_function("ai.internal._int_header", "async", ["headers", "lower", "canonical"], binding_name="_int_header_async", binding_qualname="_int_header_async", binding_module=__name__)
+_int_header      = _define_function("ai.internal._int_header", "async", ["headers", "lower", "canonical"], binding_name="_int_header", binding_qualname="_int_header", binding_module=__name__)
+_int_header_sync = _define_function("ai.internal._int_header", "sync",  ["headers", "lower", "canonical"], binding_name="_int_header_sync", binding_qualname="_int_header_sync", binding_module=__name__)
 
 
-_retry_after_ms       = _define_function("ai.internal._retry_after_ms", "sync",  ["headers"], binding_name="_retry_after_ms", binding_qualname="_retry_after_ms", binding_module=__name__)
-_retry_after_ms_async = _define_function("ai.internal._retry_after_ms", "async", ["headers"], binding_name="_retry_after_ms_async", binding_qualname="_retry_after_ms_async", binding_module=__name__)
+_retry_after_ms      = _define_function("ai.internal._retry_after_ms", "async", ["headers"], binding_name="_retry_after_ms", binding_qualname="_retry_after_ms", binding_module=__name__)
+_retry_after_ms_sync = _define_function("ai.internal._retry_after_ms", "sync",  ["headers"], binding_name="_retry_after_ms_sync", binding_qualname="_retry_after_ms_sync", binding_module=__name__)
 
 
-_proxy       = _define_function("ai.internal._proxy", "sync",  ["conn", "name"], binding_name="_proxy", binding_qualname="_proxy", binding_module=__name__)
-_proxy_async = _define_function("ai.internal._proxy", "async", ["conn", "name"], binding_name="_proxy_async", binding_qualname="_proxy_async", binding_module=__name__)
+_proxy      = _define_function("ai.internal._proxy", "async", ["conn", "name"], binding_name="_proxy", binding_qualname="_proxy", binding_module=__name__)
+_proxy_sync = _define_function("ai.internal._proxy", "sync",  ["conn", "name"], binding_name="_proxy_sync", binding_qualname="_proxy_sync", binding_module=__name__)
 
 
-_media_shape       = _define_function("ai.internal._media_shape", "sync",  ["t"], binding_name="_media_shape", binding_qualname="_media_shape", binding_module=__name__)
-_media_shape_async = _define_function("ai.internal._media_shape", "async", ["t"], binding_name="_media_shape_async", binding_qualname="_media_shape_async", binding_module=__name__)
+_media_shape      = _define_function("ai.internal._media_shape", "async", ["t"], binding_name="_media_shape", binding_qualname="_media_shape", binding_module=__name__)
+_media_shape_sync = _define_function("ai.internal._media_shape", "sync",  ["t"], binding_name="_media_shape_sync", binding_qualname="_media_shape_sync", binding_module=__name__)
 
 
-_media_envelope       = _define_function("ai.internal._media_envelope", "sync",  ["m"], binding_name="_media_envelope", binding_qualname="_media_envelope", binding_module=__name__)
+_media_envelope      = _define_function("ai.internal._media_envelope", "async", ["m"], binding_name="_media_envelope", binding_qualname="_media_envelope", binding_module=__name__)
 _media_envelope.__doc__ = """(internal) A media block's payload as its BEP-038 `{kind, source, value, mime}`
 envelope — the form `baml.json.to<Out>` decodes media back from.
 
 Raises:
     UnknownError"""
-_media_envelope_async = _define_function("ai.internal._media_envelope", "async", ["m"], binding_name="_media_envelope_async", binding_qualname="_media_envelope_async", binding_module=__name__)
-_media_envelope_async.__doc__ = """(internal) A media block's payload as its BEP-038 `{kind, source, value, mime}`
+_media_envelope_sync = _define_function("ai.internal._media_envelope", "sync",  ["m"], binding_name="_media_envelope_sync", binding_qualname="_media_envelope_sync", binding_module=__name__)
+_media_envelope_sync.__doc__ = """(internal) A media block's payload as its BEP-038 `{kind, source, value, mime}`
 envelope — the form `baml.json.to<Out>` decodes media back from.
 
 Raises:
     UnknownError"""
 
 
-_media_of_kind       = _define_function("ai.internal._media_of_kind", "sync",  ["turn", "kind"], binding_name="_media_of_kind", binding_qualname="_media_of_kind", binding_module=__name__)
+_media_of_kind      = _define_function("ai.internal._media_of_kind", "async", ["turn", "kind"], binding_name="_media_of_kind", binding_qualname="_media_of_kind", binding_module=__name__)
 _media_of_kind.__doc__ = """(internal) The turn's media payloads of `kind`, in order (sys_llm's `media_parts`).
 
 Raises:
     UnknownError"""
-_media_of_kind_async = _define_function("ai.internal._media_of_kind", "async", ["turn", "kind"], binding_name="_media_of_kind_async", binding_qualname="_media_of_kind_async", binding_module=__name__)
-_media_of_kind_async.__doc__ = """(internal) The turn's media payloads of `kind`, in order (sys_llm's `media_parts`).
+_media_of_kind_sync = _define_function("ai.internal._media_of_kind", "sync",  ["turn", "kind"], binding_name="_media_of_kind_sync", binding_qualname="_media_of_kind_sync", binding_module=__name__)
+_media_of_kind_sync.__doc__ = """(internal) The turn's media payloads of `kind`, in order (sys_llm's `media_parts`).
 
 Raises:
     UnknownError"""
 
 
-_media_mixed_parts       = _define_function("ai.internal._media_mixed_parts", "sync",  ["turn"], binding_name="_media_mixed_parts", binding_qualname="_media_mixed_parts", binding_module=__name__)
+_media_mixed_parts      = _define_function("ai.internal._media_mixed_parts", "async", ["turn"], binding_name="_media_mixed_parts", binding_qualname="_media_mixed_parts", binding_module=__name__)
 _media_mixed_parts.__doc__ = """(internal) The turn's non-blank text and image payloads, in document order
 (sys_llm's `mixed_text_image_parts`). Blank text is dropped, as are
 reasoning and tool-use blocks, which were never output parts.
 
 Raises:
     UnknownError"""
-_media_mixed_parts_async = _define_function("ai.internal._media_mixed_parts", "async", ["turn"], binding_name="_media_mixed_parts_async", binding_qualname="_media_mixed_parts_async", binding_module=__name__)
-_media_mixed_parts_async.__doc__ = """(internal) The turn's non-blank text and image payloads, in document order
+_media_mixed_parts_sync = _define_function("ai.internal._media_mixed_parts", "sync",  ["turn"], binding_name="_media_mixed_parts_sync", binding_qualname="_media_mixed_parts_sync", binding_module=__name__)
+_media_mixed_parts_sync.__doc__ = """(internal) The turn's non-blank text and image payloads, in document order
 (sys_llm's `mixed_text_image_parts`). Blank text is dropped, as are
 reasoning and tool-use blocks, which were never output parts.
 
@@ -285,69 +401,77 @@ Raises:
     UnknownError"""
 
 
-_media_all_text       = _define_function("ai.internal._media_all_text", "sync",  ["items"], binding_name="_media_all_text", binding_qualname="_media_all_text", binding_module=__name__)
-_media_all_text_async = _define_function("ai.internal._media_all_text", "async", ["items"], binding_name="_media_all_text_async", binding_qualname="_media_all_text_async", binding_module=__name__)
+_media_all_text      = _define_function("ai.internal._media_all_text", "async", ["items"], binding_name="_media_all_text", binding_qualname="_media_all_text", binding_module=__name__)
+_media_all_text_sync = _define_function("ai.internal._media_all_text", "sync",  ["items"], binding_name="_media_all_text_sync", binding_qualname="_media_all_text_sync", binding_module=__name__)
 
 
-_media_join_text       = _define_function("ai.internal._media_join_text", "sync",  ["items"], binding_name="_media_join_text", binding_qualname="_media_join_text", binding_module=__name__)
-_media_join_text_async = _define_function("ai.internal._media_join_text", "async", ["items"], binding_name="_media_join_text_async", binding_qualname="_media_join_text_async", binding_module=__name__)
+_media_join_text      = _define_function("ai.internal._media_join_text", "async", ["items"], binding_name="_media_join_text", binding_qualname="_media_join_text", binding_module=__name__)
+_media_join_text_sync = _define_function("ai.internal._media_join_text", "sync",  ["items"], binding_name="_media_join_text_sync", binding_qualname="_media_join_text_sync", binding_module=__name__)
 
 
-_media_reject_mixed       = _define_function("ai.internal._media_reject_mixed", "sync",  ["turn", "kind", "provider"], binding_name="_media_reject_mixed", binding_qualname="_media_reject_mixed", binding_module=__name__)
+_media_reject_mixed      = _define_function("ai.internal._media_reject_mixed", "async", ["turn", "kind", "provider"], binding_name="_media_reject_mixed", binding_qualname="_media_reject_mixed", binding_module=__name__)
 _media_reject_mixed.__doc__ = """(internal) sys_llm's `reject_mixed_media_only_output`: a media-only output type refuses
 to silently drop whatever else the model said.
 
 Raises:
     ParseFailed"""
-_media_reject_mixed_async = _define_function("ai.internal._media_reject_mixed", "async", ["turn", "kind", "provider"], binding_name="_media_reject_mixed_async", binding_qualname="_media_reject_mixed_async", binding_module=__name__)
-_media_reject_mixed_async.__doc__ = """(internal) sys_llm's `reject_mixed_media_only_output`: a media-only output type refuses
+_media_reject_mixed_sync = _define_function("ai.internal._media_reject_mixed", "sync",  ["turn", "kind", "provider"], binding_name="_media_reject_mixed_sync", binding_qualname="_media_reject_mixed_sync", binding_module=__name__)
+_media_reject_mixed_sync.__doc__ = """(internal) sys_llm's `reject_mixed_media_only_output`: a media-only output type refuses
 to silently drop whatever else the model said.
 
 Raises:
     ParseFailed"""
 
 
-_resolve_media_content       = _define_function("ai.internal._resolve_media_content", "sync",  ["url", "inline", "mime", "fetch_url"], binding_name="_resolve_media_content", binding_qualname="_resolve_media_content", binding_module=__name__)
+_held_base64      = _define_function("ai.internal._held_base64", "async", ["media", "fetch_url"], binding_name="_held_base64", binding_qualname="_held_base64", binding_module=__name__)
+_held_base64_sync = _define_function("ai.internal._held_base64", "sync",  ["media", "fetch_url"], binding_name="_held_base64_sync", binding_qualname="_held_base64_sync", binding_module=__name__)
+
+
+_resolve_media_content      = _define_function("ai.internal._resolve_media_content", "async", ["url", "inline", "mime", "fetch_url"], binding_name="_resolve_media_content", binding_qualname="_resolve_media_content", binding_module=__name__)
 _resolve_media_content.__doc__ = """Raises:
     InvalidArgument, Timeout, NetworkFailure"""
-_resolve_media_content_async = _define_function("ai.internal._resolve_media_content", "async", ["url", "inline", "mime", "fetch_url"], binding_name="_resolve_media_content_async", binding_qualname="_resolve_media_content_async", binding_module=__name__)
-_resolve_media_content_async.__doc__ = """Raises:
+_resolve_media_content_sync = _define_function("ai.internal._resolve_media_content", "sync",  ["url", "inline", "mime", "fetch_url"], binding_name="_resolve_media_content_sync", binding_qualname="_resolve_media_content_sync", binding_module=__name__)
+_resolve_media_content_sync.__doc__ = """Raises:
     InvalidArgument, Timeout, NetworkFailure"""
 
 
-_resolve_media_preview_content       = _define_function("ai.internal._resolve_media_preview_content", "sync",  ["url", "inline", "mime"], binding_name="_resolve_media_preview_content", binding_qualname="_resolve_media_preview_content", binding_module=__name__)
+_resolve_media_preview_content      = _define_function("ai.internal._resolve_media_preview_content", "async", ["url", "inline", "mime"], binding_name="_resolve_media_preview_content", binding_qualname="_resolve_media_preview_content", binding_module=__name__)
 _resolve_media_preview_content.__doc__ = """(internal) Preview-only counterpart to `_resolve_media_content`. Ordinary URLs
 remain references rather than being passed to `baml.http.fetch`.
 
 Raises:
     PreviewUnsupported"""
-_resolve_media_preview_content_async = _define_function("ai.internal._resolve_media_preview_content", "async", ["url", "inline", "mime"], binding_name="_resolve_media_preview_content_async", binding_qualname="_resolve_media_preview_content_async", binding_module=__name__)
-_resolve_media_preview_content_async.__doc__ = """(internal) Preview-only counterpart to `_resolve_media_content`. Ordinary URLs
+_resolve_media_preview_content_sync = _define_function("ai.internal._resolve_media_preview_content", "sync",  ["url", "inline", "mime"], binding_name="_resolve_media_preview_content_sync", binding_qualname="_resolve_media_preview_content_sync", binding_module=__name__)
+_resolve_media_preview_content_sync.__doc__ = """(internal) Preview-only counterpart to `_resolve_media_content`. Ordinary URLs
 remain references rather than being passed to `baml.http.fetch`.
 
 Raises:
     PreviewUnsupported"""
 
 
-validate_output_type       = _define_function("ai.internal.validate_output_type", "sync",  ["return_type"], binding_name="validate_output_type", binding_qualname="validate_output_type", binding_module=__name__)
+modality      = _define_function("ai.internal.modality", "async", ["media"], binding_name="modality", binding_qualname="modality", binding_module=__name__)
+modality_sync = _define_function("ai.internal.modality", "sync",  ["media"], binding_name="modality_sync", binding_qualname="modality_sync", binding_module=__name__)
+
+
+validate_output_type      = _define_function("ai.internal.validate_output_type", "async", ["return_type"], binding_name="validate_output_type", binding_qualname="validate_output_type", binding_module=__name__)
 validate_output_type.__doc__ = """Reject output types that cannot be represented faithfully at the shared
 LLM render boundary. Both prompt preview and execution call this guard.
 
 Raises:
     CompilationError"""
-validate_output_type_async = _define_function("ai.internal.validate_output_type", "async", ["return_type"], binding_name="validate_output_type_async", binding_qualname="validate_output_type_async", binding_module=__name__)
-validate_output_type_async.__doc__ = """Reject output types that cannot be represented faithfully at the shared
+validate_output_type_sync = _define_function("ai.internal.validate_output_type", "sync",  ["return_type"], binding_name="validate_output_type_sync", binding_qualname="validate_output_type_sync", binding_module=__name__)
+validate_output_type_sync.__doc__ = """Reject output types that cannot be represented faithfully at the shared
 LLM render boundary. Both prompt preview and execution call this guard.
 
 Raises:
     CompilationError"""
 
 
-render_output_format       = _define_function("ai.internal.render_output_format", "sync",  ["return_type"], binding_name="render_output_format", binding_qualname="render_output_format", binding_module=__name__)
-render_output_format_async = _define_function("ai.internal.render_output_format", "async", ["return_type"], binding_name="render_output_format_async", binding_qualname="render_output_format_async", binding_module=__name__)
+render_output_format      = _define_function("ai.internal.render_output_format", "async", ["return_type"], binding_name="render_output_format", binding_qualname="render_output_format", binding_module=__name__)
+render_output_format_sync = _define_function("ai.internal.render_output_format", "sync",  ["return_type"], binding_name="render_output_format_sync", binding_qualname="render_output_format_sync", binding_module=__name__)
 
 
-reaches_media       = _define_function("ai.internal.reaches_media", "sync",  ["t"], binding_name="reaches_media", binding_qualname="reaches_media", binding_module=__name__)
+reaches_media      = _define_function("ai.internal.reaches_media", "async", ["t"], binding_name="reaches_media", binding_qualname="reaches_media", binding_module=__name__)
 reaches_media.__doc__ = """Whether a value of `t` can hold media anywhere a model's JSON answer fills:
 in a union member, a list element, a map value, a class field that is not
 `@skip`, or behind a recursive alias. A `@skip` field is not in the JSON, so
@@ -358,8 +482,8 @@ holds the answer to a JSON Schema rejects an output type that can.
 
 Raises:
     Unsupported"""
-reaches_media_async = _define_function("ai.internal.reaches_media", "async", ["t"], binding_name="reaches_media_async", binding_qualname="reaches_media_async", binding_module=__name__)
-reaches_media_async.__doc__ = """Whether a value of `t` can hold media anywhere a model's JSON answer fills:
+reaches_media_sync = _define_function("ai.internal.reaches_media", "sync",  ["t"], binding_name="reaches_media_sync", binding_qualname="reaches_media_sync", binding_module=__name__)
+reaches_media_sync.__doc__ = """Whether a value of `t` can hold media anywhere a model's JSON answer fills:
 in a union member, a list element, a map value, a class field that is not
 `@skip`, or behind a recursive alias. A `@skip` field is not in the JSON, so
 its value never comes from the model, and neither is a union member with
@@ -371,8 +495,8 @@ Raises:
     Unsupported"""
 
 
-build_output_format       = _define_function("ai.internal.build_output_format", "sync",  ["return_type"], binding_name="build_output_format", binding_qualname="build_output_format", binding_module=__name__)
-build_output_format_async = _define_function("ai.internal.build_output_format", "async", ["return_type"], binding_name="build_output_format_async", binding_qualname="build_output_format_async", binding_module=__name__)
+build_output_format      = _define_function("ai.internal.build_output_format", "async", ["return_type"], binding_name="build_output_format", binding_qualname="build_output_format", binding_module=__name__)
+build_output_format_sync = _define_function("ai.internal.build_output_format", "sync",  ["return_type"], binding_name="build_output_format_sync", binding_qualname="build_output_format_sync", binding_module=__name__)
 
 
 class OutputFormatDefault(str, enum.Enum):
@@ -383,85 +507,105 @@ class OutputFormatDefault(str, enum.Enum):
     Auto = "Auto"
 
 
-make_role       = _define_function("ai.internal.make_role", "sync",  ["name"], ["metadata"], binding_name="make_role", binding_qualname="make_role", binding_module=__name__)
-make_role_async = _define_function("ai.internal.make_role", "async", ["name"], ["metadata"], binding_name="make_role_async", binding_qualname="make_role_async", binding_module=__name__)
+make_role      = _define_function("ai.internal.make_role", "async", ["name"], ["metadata"], binding_name="make_role", binding_qualname="make_role", binding_module=__name__)
+make_role_sync = _define_function("ai.internal.make_role", "sync",  ["name"], ["metadata"], binding_name="make_role_sync", binding_qualname="make_role_sync", binding_module=__name__)
 
 
-make_cache       = _define_function("ai.internal.make_cache", "sync",  [], ["args"], binding_name="make_cache", binding_qualname="make_cache", binding_module=__name__)
-make_cache_async = _define_function("ai.internal.make_cache", "async", [], ["args"], binding_name="make_cache_async", binding_qualname="make_cache_async", binding_module=__name__)
+make_cache      = _define_function("ai.internal.make_cache", "async", [], ["args"], binding_name="make_cache", binding_qualname="make_cache", binding_module=__name__)
+make_cache_sync = _define_function("ai.internal.make_cache", "sync",  [], ["args"], binding_name="make_cache_sync", binding_qualname="make_cache_sync", binding_module=__name__)
 
 
-get_return_type       = _define_function("ai.internal.get_return_type", "sync",  ["function_name"], binding_name="get_return_type", binding_qualname="get_return_type", binding_module=__name__)
+get_return_type      = _define_function("ai.internal.get_return_type", "async", ["function_name"], binding_name="get_return_type", binding_qualname="get_return_type", binding_module=__name__)
 get_return_type.__doc__ = """Look up an LLM function's declared return type. Retained for type-reflection
 compatibility; the `ai.Agent` path uses lexical type arguments instead.
 
 Raises:
     InvalidArgument"""
-get_return_type_async = _define_function("ai.internal.get_return_type", "async", ["function_name"], binding_name="get_return_type_async", binding_qualname="get_return_type_async", binding_module=__name__)
-get_return_type_async.__doc__ = """Look up an LLM function's declared return type. Retained for type-reflection
+get_return_type_sync = _define_function("ai.internal.get_return_type", "sync",  ["function_name"], binding_name="get_return_type_sync", binding_qualname="get_return_type_sync", binding_module=__name__)
+get_return_type_sync.__doc__ = """Look up an LLM function's declared return type. Retained for type-reflection
 compatibility; the `ai.Agent` path uses lexical type arguments instead.
 
 Raises:
     InvalidArgument"""
 
 
-_configured       = _define_function("ai.internal._configured", "sync",  ["value"], binding_name="_configured", binding_qualname="_configured", binding_module=__name__)
-_configured_async = _define_function("ai.internal._configured", "async", ["value"], binding_name="_configured_async", binding_qualname="_configured_async", binding_module=__name__)
+_configured      = _define_function("ai.internal._configured", "async", ["value"], binding_name="_configured", binding_qualname="_configured", binding_module=__name__)
+_configured_sync = _define_function("ai.internal._configured", "sync",  ["value"], binding_name="_configured_sync", binding_qualname="_configured_sync", binding_module=__name__)
 
 
-_redact_after       = _define_function("ai.internal._redact_after", "sync",  ["text", "marker"], binding_name="_redact_after", binding_qualname="_redact_after", binding_module=__name__)
-_redact_after_async = _define_function("ai.internal._redact_after", "async", ["text", "marker"], binding_name="_redact_after_async", binding_qualname="_redact_after_async", binding_module=__name__)
+_sanitize_text      = _define_function("ai.internal._sanitize_text", "async", ["text"], binding_name="_sanitize_text", binding_qualname="_sanitize_text", binding_module=__name__)
+_sanitize_text_sync = _define_function("ai.internal._sanitize_text", "sync",  ["text"], binding_name="_sanitize_text_sync", binding_qualname="_sanitize_text_sync", binding_module=__name__)
 
 
-_redact_value_end       = _define_function("ai.internal._redact_value_end", "sync",  ["tail"], binding_name="_redact_value_end", binding_qualname="_redact_value_end", binding_module=__name__)
-_redact_value_end_async = _define_function("ai.internal._redact_value_end", "async", ["tail"], binding_name="_redact_value_end_async", binding_qualname="_redact_value_end_async", binding_module=__name__)
+_sanitize_request_header      = _define_function("ai.internal._sanitize_request_header", "async", ["name", "value"], binding_name="_sanitize_request_header", binding_qualname="_sanitize_request_header", binding_module=__name__)
+_sanitize_request_header_sync = _define_function("ai.internal._sanitize_request_header", "sync",  ["name", "value"], binding_name="_sanitize_request_header_sync", binding_qualname="_sanitize_request_header_sync", binding_module=__name__)
 
 
-_merge_json       = _define_function("ai.internal._merge_json", "sync",  ["base", "patch"], binding_name="_merge_json", binding_qualname="_merge_json", binding_module=__name__)
-_merge_json_async = _define_function("ai.internal._merge_json", "async", ["base", "patch"], binding_name="_merge_json_async", binding_qualname="_merge_json_async", binding_module=__name__)
+_merge_json      = _define_function("ai.internal._merge_json", "async", ["base", "patch"], binding_name="_merge_json", binding_qualname="_merge_json", binding_module=__name__)
+_merge_json_sync = _define_function("ai.internal._merge_json", "sync",  ["base", "patch"], binding_name="_merge_json_sync", binding_qualname="_merge_json_sync", binding_module=__name__)
 
 
-_wire_blocks       = _define_function("ai.internal._wire_blocks", "sync",  ["content", "keep_reasoning"], binding_name="_wire_blocks", binding_qualname="_wire_blocks", binding_module=__name__)
-_wire_blocks_async = _define_function("ai.internal._wire_blocks", "async", ["content", "keep_reasoning"], binding_name="_wire_blocks_async", binding_qualname="_wire_blocks_async", binding_module=__name__)
+_wire_blocks      = _define_function("ai.internal._wire_blocks", "async", ["content", "keep_reasoning"], binding_name="_wire_blocks", binding_qualname="_wire_blocks", binding_module=__name__)
+_wire_blocks_sync = _define_function("ai.internal._wire_blocks", "sync",  ["content", "keep_reasoning"], binding_name="_wire_blocks_sync", binding_qualname="_wire_blocks_sync", binding_module=__name__)
 
 
-_flush_orphaned_calls       = _define_function("ai.internal._flush_orphaned_calls", "sync",  ["out", "pending"], binding_name="_flush_orphaned_calls", binding_qualname="_flush_orphaned_calls", binding_module=__name__)
-_flush_orphaned_calls_async = _define_function("ai.internal._flush_orphaned_calls", "async", ["out", "pending"], binding_name="_flush_orphaned_calls_async", binding_qualname="_flush_orphaned_calls_async", binding_module=__name__)
+_flush_orphaned_calls      = _define_function("ai.internal._flush_orphaned_calls", "async", ["out", "pending"], binding_name="_flush_orphaned_calls", binding_qualname="_flush_orphaned_calls", binding_module=__name__)
+_flush_orphaned_calls_sync = _define_function("ai.internal._flush_orphaned_calls", "sync",  ["out", "pending"], binding_name="_flush_orphaned_calls_sync", binding_qualname="_flush_orphaned_calls_sync", binding_module=__name__)
 
 
-_resolve_pending_call       = _define_function("ai.internal._resolve_pending_call", "sync",  ["pending", "id"], binding_name="_resolve_pending_call", binding_qualname="_resolve_pending_call", binding_module=__name__)
-_resolve_pending_call_async = _define_function("ai.internal._resolve_pending_call", "async", ["pending", "id"], binding_name="_resolve_pending_call_async", binding_qualname="_resolve_pending_call_async", binding_module=__name__)
+_resolve_pending_call      = _define_function("ai.internal._resolve_pending_call", "async", ["pending", "id"], binding_name="_resolve_pending_call", binding_qualname="_resolve_pending_call", binding_module=__name__)
+_resolve_pending_call_sync = _define_function("ai.internal._resolve_pending_call", "sync",  ["pending", "id"], binding_name="_resolve_pending_call_sync", binding_qualname="_resolve_pending_call_sync", binding_module=__name__)
+
+
+HarnessPart: typing.TypeAlias = typing.Union[str, ai.MediaPart]
 
 
 OutputFormat: typing.TypeAlias = ai.OutputFormat
 
 
 __all__ = [
+    "harness_parts",
+    "harness_parts_sync",
+    "transcript",
+    "transcript_sync",
+    "preview",
+    "preview_sync",
+    "make_input_dir",
+    "make_input_dir_sync",
+    "remove_input_dir",
+    "remove_input_dir_sync",
+    "reap",
+    "reap_sync",
+    "tool_protocol",
+    "tool_protocol_sync",
     "SpecCtx",
     "assemble_prompt",
-    "assemble_prompt_async",
+    "assemble_prompt_sync",
     "assemble_llm_prompt",
-    "assemble_llm_prompt_async",
+    "assemble_llm_prompt_sync",
     "total_input_tokens",
-    "total_input_tokens_async",
+    "total_input_tokens_sync",
     "uncached_input_tokens",
-    "uncached_input_tokens_async",
+    "uncached_input_tokens_sync",
     "with_own_call",
-    "with_own_call_async",
+    "with_own_call_sync",
+    "modality",
+    "modality_sync",
     "validate_output_type",
-    "validate_output_type_async",
+    "validate_output_type_sync",
     "render_output_format",
-    "render_output_format_async",
+    "render_output_format_sync",
     "reaches_media",
-    "reaches_media_async",
+    "reaches_media_sync",
     "build_output_format",
-    "build_output_format_async",
+    "build_output_format_sync",
     "OutputFormatDefault",
     "make_role",
-    "make_role_async",
+    "make_role_sync",
     "make_cache",
-    "make_cache_async",
+    "make_cache_sync",
     "get_return_type",
-    "get_return_type_async",
+    "get_return_type_sync",
+    "HarnessPart",
     "OutputFormat",
 ]

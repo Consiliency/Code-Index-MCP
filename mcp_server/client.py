@@ -13,7 +13,7 @@ from mcp_server.config.env_vars import get_index_git_timeout_seconds
 from mcp_server.core.ignore_patterns import build_walker_filter
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.core.repo_resolver import RepoResolver, run_repository_mutation
-from mcp_server.dispatcher.protocol import DispatcherProtocol
+from mcp_server.dispatcher.protocol import DispatcherProtocol, RoleRequest
 from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadiness,
@@ -22,6 +22,7 @@ from mcp_server.health.repository_readiness import (
     readiness_queryable,
     readiness_snapshot,
 )
+from mcp_server.indexing.decision_policy import ROLES, Role
 from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.storage.store_registry import StoreRegistry
 
@@ -66,10 +67,12 @@ def build_search_options(
     history_labels: Sequence[str] | str | None = None,
     history_repos: Sequence[str] | str | None = None,
     include_source_metadata: bool = False,
+    role: Role | None = None,
 ) -> ClientSearchOptions:
     try:
         return ClientSearchOptions(
             query=query,
+            role=role,
             repository=str(repository) if repository is not None else None,
             semantic=semantic,
             fuzzy=fuzzy,
@@ -81,6 +84,8 @@ def build_search_options(
             include_source_metadata=include_source_metadata,
         )
     except ValueError as exc:
+        if str(exc).startswith("role must"):
+            raise ClientValidationError("Invalid query", str(exc)) from exc
         if str(exc) == "'query' parameter is required":
             raise ClientValidationError(
                 "Invalid query",
@@ -198,12 +203,18 @@ def _resolve_ctx(
         return None
 
 
-def _search_kwargs(options: ClientSearchOptions) -> dict[str, Any]:
+def _search_kwargs(
+    options: ClientSearchOptions, role_request: RoleRequest | None = None
+) -> dict[str, Any]:
     kwargs: dict[str, Any] = {
         "semantic": options.semantic,
         "fuzzy": options.fuzzy,
         "limit": options.limit,
     }
+    if options.role is not None:
+        kwargs["role"] = options.role
+        if role_request is not None:
+            kwargs["role_request"] = role_request
     if (
         options.source_type is not None
         or options.friction_categories
@@ -276,7 +287,17 @@ def execute_search_service(
     options: ClientSearchOptions,
     workspace_root: Path | None = None,
     ctx: RepoContext | None = None,
+    role_request: RoleRequest | None = None,
 ) -> ClientSearchResult:
+    if options.role is not None:
+        if type(options.role) is not str or options.role not in ROLES:
+            raise ClientValidationError("Invalid query", "Invalid search role")
+        role_request = role_request or RoleRequest()
+        if options.semantic:
+            # Readiness can refuse a semantic request before dispatch.
+            role_request.skip("unsupported_role")
+    else:
+        role_request = None
     try:
         validate_search_mode(
             semantic=options.semantic,
@@ -299,6 +320,7 @@ def execute_search_service(
             options=options,
             workspace_root=workspace_root,
             ctx=ctx,
+            role_request=role_request,
         )
 
 
@@ -309,6 +331,7 @@ def _execute_search_service(
     options: ClientSearchOptions,
     workspace_root: Path | None,
     ctx: RepoContext | None,
+    role_request: RoleRequest | None,
 ) -> ClientSearchResult:
     readiness = (
         _resolve_readiness(repo_resolver, options.repository, workspace_root=workspace_root)
@@ -330,7 +353,9 @@ def _execute_search_service(
         raise RuntimeError("Repository context could not be resolved")
 
     def dispatch() -> ClientSearchResult:
-        return _search_in_generation(dispatcher, repo_resolver, options, ctx, readiness)
+        return _search_in_generation(
+            dispatcher, repo_resolver, options, ctx, readiness, role_request
+        )
 
     if not options.semantic or not isinstance(ctx.sqlite_store, SQLiteStore):
         return dispatch()
@@ -357,6 +382,7 @@ def _execute_search_service(
     return replace(
         result,
         results=(),
+        rerank={**result.rerank, "returned_count": 0} if result.rerank is not None else None,
         code="semantic_not_ready",
         semantic_readiness=current.to_dict(),
         message="Index changed during semantic search. Retry the query.",
@@ -370,6 +396,7 @@ def _search_in_generation(
     options: ClientSearchOptions,
     ctx: RepoContext,
     readiness: RepositoryReadiness | None,
+    role_request: RoleRequest | None,
 ) -> ClientSearchResult:
     semantic_readiness: SemanticReadiness | None = None
     if options.semantic:
@@ -383,6 +410,7 @@ def _search_in_generation(
                 message="Semantic search requested, but enriched semantic vectors are not ready.",
                 code="semantic_not_ready",
                 semantic_requested=True,
+                rerank=role_request.diagnostics if role_request else None,
                 semantic_source="semantic",
                 semantic_profile_id=semantic_readiness.profile_id,
                 semantic_collection_name=semantic_readiness.collection_name,
@@ -397,10 +425,8 @@ def _search_in_generation(
             )
 
     try:
-        matches = tuple(
-            _search_match_from_raw(item)
-            for item in dispatcher.search(ctx, options.query, **_search_kwargs(options))
-        )
+        hits = dispatcher.search(ctx, options.query, **_search_kwargs(options, role_request))
+        matches = tuple(_search_match_from_raw(item) for item in hits)
         if semantic_readiness is not None:
             for match in matches:
                 if (
@@ -422,6 +448,7 @@ def _search_in_generation(
                 message="Semantic search failed at runtime; lexical fallback was not used.",
                 code="semantic_search_failed",
                 semantic_requested=True,
+                rerank=role_request.diagnostics if role_request else None,
                 semantic_source="semantic",
                 semantic_profile_id=getattr(semantic_readiness, "profile_id", None),
                 semantic_collection_name=getattr(semantic_readiness, "collection_name", None),
@@ -446,6 +473,9 @@ def _search_in_generation(
     readiness, unavailable = _check_query_generation(repo_resolver, ctx, readiness, fresh=True)
     if unavailable is not None:
         return _unavailable_search(options, unavailable)
+    rerank = role_request.diagnostics if role_request else None
+    if rerank is not None:
+        rerank = {**rerank, "returned_count": len(matches)}
     return ClientSearchResult(
         query=options.query,
         results=matches,
@@ -465,6 +495,7 @@ def _search_in_generation(
         history_repos=options.history_repos,
         include_source_metadata=options.include_source_metadata,
         coverage=_degraded_coverage(readiness),
+        rerank=rerank,
     )
 
 

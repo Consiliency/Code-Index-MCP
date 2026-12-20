@@ -8,6 +8,7 @@ from ..client_types import SearchRequestError, validate_search_mode
 from ..core.errors import record_handled_error
 from ..core.repo_context import RepoContext
 from ..graph import GraphCutResult
+from ..indexing.decision_policy import Role
 from ..plugin_base import IPlugin, SearchResult, SymbolDef
 from ..storage.search_readers import (
     legacy_symbol_table_missing,
@@ -15,6 +16,7 @@ from ..storage.search_readers import (
     lexical_rows,
     lexical_terms,
 )
+from .protocol import RoleRequest
 
 
 class SimpleDispatcher:
@@ -78,8 +80,12 @@ class SimpleDispatcher:
         history_labels: Optional[List[str]] = None,
         history_repos: Optional[List[str]] = None,
         include_source_metadata: bool = False,
+        role: Role | None = None,
+        role_request: RoleRequest | None = None,
     ) -> Iterable[SearchResult]:
         """Return normalized lexical hits or explicitly refuse unsupported options."""
+        if role is not None and role_request is not None:
+            role_request.skip("unsupported_role")
         filtered = bool(source_type or friction_categories or history_labels or history_repos)
         validate_search_mode(semantic=semantic, fuzzy=fuzzy, filtered=filtered)
         if semantic or fuzzy:

@@ -844,12 +844,12 @@ from importlib.metadata import version
 import os
 from unittest.mock import patch
 
-from baml_sdk import ChunkInput, SummarizeChunkAlone_spec, SummarizeFileChunks_spec
+from baml_sdk import ChunkInput, SummarizeChunkAlone_spec_sync, SummarizeFileChunks_spec_sync
 
-assert version("baml-bridge") == "0.23.0"
+assert version("baml-bridge") == "0.28.0"
 assert os.environ["MCP_BAML_TELEMETRY"] == ""
 with patch("socket.socket.connect", side_effect=AssertionError("BAML smoke must stay offline")):
-    batch = SummarizeFileChunks_spec(
+    batch = SummarizeFileChunks_spec_sync(
         language="python",
         file_path="smoke.py",
         file_content="def alpha(): return 1",
@@ -862,9 +862,9 @@ with patch("socket.socket.connect", side_effect=AssertionError("BAML smoke must 
             content="return 1",
         )],
     )
-    assert batch.build_request().url == "https://api.cerebras.ai/v1/chat/completions"
-    assert "chunk_id: smoke-1" in batch.prompt().messages()[1].content
-    single = SummarizeChunkAlone_spec(
+    assert batch.build_request_sync().url == "https://api.cerebras.ai/v1/chat/completions"
+    assert "chunk_id: smoke-1" in batch.prompt_sync().messages_sync()[1].content
+    single = SummarizeChunkAlone_spec_sync(
         language="python",
         symbol="alpha",
         line_start=1,
@@ -873,8 +873,8 @@ with patch("socket.socket.connect", side_effect=AssertionError("BAML smoke must 
         parent_context="",
         file_context="smoke.py",
     )
-    assert single.build_request().url == "https://api.cerebras.ai/v1/chat/completions"
-    assert 'Set chunk_id to "alpha"' in single.prompt().messages()[1].content
+    assert single.build_request_sync().url == "https://api.cerebras.ai/v1/chat/completions"
+    assert 'Set chunk_id to "alpha"' in single.prompt_sync().messages_sync()[1].content
 '''
 home = Path(tempfile.mkdtemp(prefix="baml-smoke-home-"))
 env = {

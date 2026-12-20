@@ -26,6 +26,26 @@ import enum
 from baml_bridge import define_function as _define_function
 
 
+__union_bit_and      = _define_function("baml.ops.__union_bit_and", "async", ["a", "b"], binding_name="__union_bit_and", binding_qualname="__union_bit_and", binding_module=__name__)
+__union_bit_and_sync = _define_function("baml.ops.__union_bit_and", "sync",  ["a", "b"], binding_name="__union_bit_and_sync", binding_qualname="__union_bit_and_sync", binding_module=__name__)
+
+
+__union_bit_or      = _define_function("baml.ops.__union_bit_or", "async", ["a", "b"], binding_name="__union_bit_or", binding_qualname="__union_bit_or", binding_module=__name__)
+__union_bit_or_sync = _define_function("baml.ops.__union_bit_or", "sync",  ["a", "b"], binding_name="__union_bit_or_sync", binding_qualname="__union_bit_or_sync", binding_module=__name__)
+
+
+__union_bit_xor      = _define_function("baml.ops.__union_bit_xor", "async", ["a", "b"], binding_name="__union_bit_xor", binding_qualname="__union_bit_xor", binding_module=__name__)
+__union_bit_xor_sync = _define_function("baml.ops.__union_bit_xor", "sync",  ["a", "b"], binding_name="__union_bit_xor_sync", binding_qualname="__union_bit_xor_sync", binding_module=__name__)
+
+
+__union_shl      = _define_function("baml.ops.__union_shl", "async", ["a", "b"], binding_name="__union_shl", binding_qualname="__union_shl", binding_module=__name__)
+__union_shl_sync = _define_function("baml.ops.__union_shl", "sync",  ["a", "b"], binding_name="__union_shl_sync", binding_qualname="__union_shl_sync", binding_module=__name__)
+
+
+__union_shr      = _define_function("baml.ops.__union_shr", "async", ["a", "b"], binding_name="__union_shr", binding_qualname="__union_shr", binding_module=__name__)
+__union_shr_sync = _define_function("baml.ops.__union_shr", "sync",  ["a", "b"], binding_name="__union_shr_sync", binding_qualname="__union_shr_sync", binding_module=__name__)
+
+
 class Ordering(str, enum.Enum):
     """Represents the result of a comparison between two values."""
     Less = "Less"
@@ -33,36 +53,36 @@ class Ordering(str, enum.Enum):
     Greater = "Greater"
 
 
-equals_equals       = _define_function("baml.ops.equals_equals", "sync",  ["a", "b"], binding_name="equals_equals", binding_qualname="equals_equals", binding_module=__name__)
-equals_equals_async = _define_function("baml.ops.equals_equals", "async", ["a", "b"], binding_name="equals_equals_async", binding_qualname="equals_equals_async", binding_module=__name__)
+equals_equals      = _define_function("baml.ops.equals_equals", "async", ["a", "b"], binding_name="equals_equals", binding_qualname="equals_equals", binding_module=__name__)
+equals_equals_sync = _define_function("baml.ops.equals_equals", "sync",  ["a", "b"], binding_name="equals_equals_sync", binding_qualname="equals_equals_sync", binding_module=__name__)
 
 
-__union_add       = _define_function("baml.ops.__union_add", "sync",  ["a", "b"], binding_name="__union_add", binding_qualname="__union_add", binding_module=__name__)
-__union_add_async = _define_function("baml.ops.__union_add", "async", ["a", "b"], binding_name="__union_add_async", binding_qualname="__union_add_async", binding_module=__name__)
+__union_add      = _define_function("baml.ops.__union_add", "async", ["a", "b"], binding_name="__union_add", binding_qualname="__union_add", binding_module=__name__)
+__union_add_sync = _define_function("baml.ops.__union_add", "sync",  ["a", "b"], binding_name="__union_add_sync", binding_qualname="__union_add_sync", binding_module=__name__)
 
 
-__union_sub       = _define_function("baml.ops.__union_sub", "sync",  ["a", "b"], binding_name="__union_sub", binding_qualname="__union_sub", binding_module=__name__)
-__union_sub_async = _define_function("baml.ops.__union_sub", "async", ["a", "b"], binding_name="__union_sub_async", binding_qualname="__union_sub_async", binding_module=__name__)
+__union_sub      = _define_function("baml.ops.__union_sub", "async", ["a", "b"], binding_name="__union_sub", binding_qualname="__union_sub", binding_module=__name__)
+__union_sub_sync = _define_function("baml.ops.__union_sub", "sync",  ["a", "b"], binding_name="__union_sub_sync", binding_qualname="__union_sub_sync", binding_module=__name__)
 
 
-__union_mul       = _define_function("baml.ops.__union_mul", "sync",  ["a", "b"], binding_name="__union_mul", binding_qualname="__union_mul", binding_module=__name__)
-__union_mul_async = _define_function("baml.ops.__union_mul", "async", ["a", "b"], binding_name="__union_mul_async", binding_qualname="__union_mul_async", binding_module=__name__)
+__union_mul      = _define_function("baml.ops.__union_mul", "async", ["a", "b"], binding_name="__union_mul", binding_qualname="__union_mul", binding_module=__name__)
+__union_mul_sync = _define_function("baml.ops.__union_mul", "sync",  ["a", "b"], binding_name="__union_mul_sync", binding_qualname="__union_mul_sync", binding_module=__name__)
 
 
-__union_div       = _define_function("baml.ops.__union_div", "sync",  ["a", "b"], binding_name="__union_div", binding_qualname="__union_div", binding_module=__name__)
-__union_div_async = _define_function("baml.ops.__union_div", "async", ["a", "b"], binding_name="__union_div_async", binding_qualname="__union_div_async", binding_module=__name__)
+__union_div      = _define_function("baml.ops.__union_div", "async", ["a", "b"], binding_name="__union_div", binding_qualname="__union_div", binding_module=__name__)
+__union_div_sync = _define_function("baml.ops.__union_div", "sync",  ["a", "b"], binding_name="__union_div_sync", binding_qualname="__union_div_sync", binding_module=__name__)
 
 
-__union_rem       = _define_function("baml.ops.__union_rem", "sync",  ["a", "b"], binding_name="__union_rem", binding_qualname="__union_rem", binding_module=__name__)
-__union_rem_async = _define_function("baml.ops.__union_rem", "async", ["a", "b"], binding_name="__union_rem_async", binding_qualname="__union_rem_async", binding_module=__name__)
+__union_rem      = _define_function("baml.ops.__union_rem", "async", ["a", "b"], binding_name="__union_rem", binding_qualname="__union_rem", binding_module=__name__)
+__union_rem_sync = _define_function("baml.ops.__union_rem", "sync",  ["a", "b"], binding_name="__union_rem_sync", binding_qualname="__union_rem_sync", binding_module=__name__)
 
 
-__union_neg       = _define_function("baml.ops.__union_neg", "sync",  ["a"], binding_name="__union_neg", binding_qualname="__union_neg", binding_module=__name__)
-__union_neg_async = _define_function("baml.ops.__union_neg", "async", ["a"], binding_name="__union_neg_async", binding_qualname="__union_neg_async", binding_module=__name__)
+__union_neg      = _define_function("baml.ops.__union_neg", "async", ["a"], binding_name="__union_neg", binding_qualname="__union_neg", binding_module=__name__)
+__union_neg_sync = _define_function("baml.ops.__union_neg", "sync",  ["a"], binding_name="__union_neg_sync", binding_qualname="__union_neg_sync", binding_module=__name__)
 
 
 __all__ = [
     "Ordering",
     "equals_equals",
-    "equals_equals_async",
+    "equals_equals_sync",
 ]

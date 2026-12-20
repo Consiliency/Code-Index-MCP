@@ -24,7 +24,7 @@ from __future__ import annotations
 from baml_bridge import define_function as _define_function
 
 
-input       = _define_function("baml.io.input", "sync",  ["prompt"], binding_name="input", binding_qualname="input", binding_module=__name__)
+input      = _define_function("baml.io.input", "async", ["prompt"], binding_name="input", binding_qualname="input", binding_module=__name__)
 input.__doc__ = """Reads a line of text from stdin. If `prompt` is provided, it is printed first (without a newline).
 
 The trailing newline is stripped; end-of-input reads as `""`.
@@ -40,8 +40,8 @@ value.
 
 Raises:
     Io"""
-input_async = _define_function("baml.io.input", "async", ["prompt"], binding_name="input_async", binding_qualname="input_async", binding_module=__name__)
-input_async.__doc__ = """Reads a line of text from stdin. If `prompt` is provided, it is printed first (without a newline).
+input_sync = _define_function("baml.io.input", "sync",  ["prompt"], binding_name="input_sync", binding_qualname="input_sync", binding_module=__name__)
+input_sync.__doc__ = """Reads a line of text from stdin. If `prompt` is provided, it is printed first (without a newline).
 
 The trailing newline is stripped; end-of-input reads as `""`.
 
@@ -58,31 +58,31 @@ Raises:
     Io"""
 
 
-print       = _define_function("baml.io.print", "sync",  ["s"], binding_name="print", binding_qualname="print", binding_module=__name__)
-print_async = _define_function("baml.io.print", "async", ["s"], binding_name="print_async", binding_qualname="print_async", binding_module=__name__)
+print      = _define_function("baml.io.print", "async", ["s"], binding_name="print", binding_qualname="print", binding_module=__name__)
+print_sync = _define_function("baml.io.print", "sync",  ["s"], binding_name="print_sync", binding_qualname="print_sync", binding_module=__name__)
 
 
-println       = _define_function("baml.io.println", "sync",  ["s"], binding_name="println", binding_qualname="println", binding_module=__name__)
-println_async = _define_function("baml.io.println", "async", ["s"], binding_name="println_async", binding_qualname="println_async", binding_module=__name__)
+println      = _define_function("baml.io.println", "async", ["s"], binding_name="println", binding_qualname="println", binding_module=__name__)
+println_sync = _define_function("baml.io.println", "sync",  ["s"], binding_name="println_sync", binding_qualname="println_sync", binding_module=__name__)
 
 
-eprint       = _define_function("baml.io.eprint", "sync",  ["s"], binding_name="eprint", binding_qualname="eprint", binding_module=__name__)
-eprint_async = _define_function("baml.io.eprint", "async", ["s"], binding_name="eprint_async", binding_qualname="eprint_async", binding_module=__name__)
+eprint      = _define_function("baml.io.eprint", "async", ["s"], binding_name="eprint", binding_qualname="eprint", binding_module=__name__)
+eprint_sync = _define_function("baml.io.eprint", "sync",  ["s"], binding_name="eprint_sync", binding_qualname="eprint_sync", binding_module=__name__)
 
 
-eprintln       = _define_function("baml.io.eprintln", "sync",  ["s"], binding_name="eprintln", binding_qualname="eprintln", binding_module=__name__)
-eprintln_async = _define_function("baml.io.eprintln", "async", ["s"], binding_name="eprintln_async", binding_qualname="eprintln_async", binding_module=__name__)
+eprintln      = _define_function("baml.io.eprintln", "async", ["s"], binding_name="eprintln", binding_qualname="eprintln", binding_module=__name__)
+eprintln_sync = _define_function("baml.io.eprintln", "sync",  ["s"], binding_name="eprintln_sync", binding_qualname="eprintln_sync", binding_module=__name__)
 
 
 __all__ = [
     "input",
-    "input_async",
+    "input_sync",
     "print",
-    "print_async",
+    "print_sync",
     "println",
-    "println_async",
+    "println_sync",
     "eprint",
-    "eprint_async",
+    "eprint_sync",
     "eprintln",
-    "eprintln_async",
+    "eprintln_sync",
 ]

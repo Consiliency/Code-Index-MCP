@@ -2983,13 +2983,67 @@ def verify_tools_injected_observation(observation: dict) -> None:
     verify_tools_output_schema(observation["output_schema"], observation["payload"])
 
 
+def read_tools_injected_effect(
+    root: Path, name: str, variant: str, era: str, listed_schema: dict,
+) -> dict:
+    """Load a fresh matrix witness using the selector and installed catalog."""
+    observation = load(root / f"tools-injected-{era}-{name}-{variant}.json")
+    verify_tools_injected_effect(observation, name, variant, era, listed_schema)
+    return observation
+
+
 def verify_tools_injected_effect(
     observation: dict, name: str, variant: str, era: str, listed_schema: dict,
 ) -> None:
+    """Admit only current effects, including for the frozen fallback_overwrite ID."""
+    _verify_injected_effect(observation, name, variant, era, listed_schema, historical=False)
+
+
+def verify_historical_tools_injected_effect(
+    observation: dict, name: str, variant: str, era: str, listed_schema: dict,
+) -> None:
+    """Check the original TOOLS export, whose failed preview batch really wrote."""
+    _verify_injected_effect(observation, name, variant, era, listed_schema, historical=True)
+
+
+_INJECTED_FRAME_FIELDS = {
+    "session", "request_id", "response_id", "result_present", "rpc_error_code",
+    "structured_present", "is_error", "payload", "code", "text_matches",
+}
+
+
+def _verify_injected_frame(case_id: str, case: dict, request_id: int) -> None:
+    """Bind a successful source call to its place in the v2 fixture transcript."""
+    verify_tools_case_envelope(case_id, case)
+    require(
+        _INJECTED_FRAME_FIELDS <= case.keys()
+        and case["session"] == "source" and case["code"] is None
+        and verify_tools_request(case["request_id"], case["response_id"]) == request_id
+        and case.get("frame_sha256") == projection_digest({key: case[key] for key in _INJECTED_FRAME_FIELDS}),
+        "tools_injected_frame",
+    )
+
+
+def _verify_injected_effect(
+    observation: dict, name: str, variant: str, era: str, listed_schema: dict, *, historical: bool,
+) -> None:
     verify_tools_projection(observation)
-    require(observation["output_schema"] == listed_schema, "tools_listed_schema_identity")
+    version = "v1" if historical else "v2"
+    require(
+        (name, variant) in TOOLS_INJECTED_CASES.values() and era in (PMCP_PROTOCOL, JULY)
+        and observation.get("schema") == f"mcp_protocol_tools_injected_effect.{version}"
+        and observation.get("protocol") == era
+        and observation.get("case_id") == f"tools.{name}.sync.{variant}",
+        "tools_injected_identity",
+    )
+    require(projection_digest(observation.get("output_schema")) == projection_digest(listed_schema),
+            "tools_listed_schema_identity")
+    if not historical:
+        # Both eras send initialize/discover, tools/list, denial and handshake first.
+        _verify_injected_frame(observation["case_id"], observation, 5)
     verify_tools_injected_observation(observation)
-    changed = variant in {"overwrite", "fallback_overwrite"}
+    fallback = variant == "fallback_overwrite"
+    changed = variant == "overwrite" or (historical and fallback)
     queued = variant == "queued_unchanged"
     payload = observation["payload"]
     require("error" not in payload and "code" not in payload, "tools_injected_success")
@@ -3013,33 +3067,113 @@ def verify_tools_injected_effect(
     else:
         require(len(payload.get("results", [])) == 1, "tools_injected_success")
     calls = {} if queued else {"batch": 1}
-    if variant == "fallback_overwrite":
+    if fallback:
         calls["per_chunk"] = 1
-    initial = {
+    initial: dict[str, Any] = {
         "obsolete_summary": True, "updated_summary": False, "old_fingerprint": True,
         "mapping_present": True,
     }
+    replaced: dict[str, Any] = {**dict.fromkeys(initial, False), "updated_summary": True}
+    if not historical:
+        initial["point_id"] = 42
+        replaced["point_id"] = None
+        require(
+            type(observation.get("summary_write_attempts")) is int
+            and observation["summary_write_attempts"] == int(changed),
+            "tools_injected_writes",
+        )
+        _verify_injected_work(observation, name, variant, sum(calls.values()))
     require(
-        observation["schema"] == "mcp_protocol_tools_injected_effect.v1"
-        and observation["protocol"] == era
-        and observation["case_id"] == f"tools.{name}.sync.{variant}"
-        and observation["fixture"] == "resolved_sqlite_writer"
-        and observation["injections"] == ["provider", "runner_dependencies"]
-        and observation["persist_argument"] is (variant == "overwrite")
-        and observation["is_error"] is False
-        and observation["summary_overwritten"] is changed
-        and observation["semantic_mapping_removed"] is changed
-        and observation["provider_requests"] == calls
-        and type(observation["enqueued"]) is int and observation["enqueued"] == int(queued)
-        and observation["queue_drained"] is queued
-        and observation["storage_before"] == initial
-        and observation["storage_after"] == (initial if not changed else {
-            **dict.fromkeys(initial, False), "updated_summary": True,
-        }),
+        observation.get("fixture") == "resolved_sqlite_writer"
+        and observation.get("injections") == ["provider", "runner_dependencies"]
+        and observation.get("persist_argument") is (variant == "overwrite")
+        and observation.get("is_error") is False
+        and observation.get("summary_overwritten") is changed
+        and observation.get("semantic_mapping_removed") is changed
+        and projection_digest(observation.get("provider_requests")) == projection_digest(calls)
+        and type(observation.get("enqueued")) is int and observation["enqueued"] == int(queued)
+        and observation.get("queue_drained") is queued
+        and projection_digest(observation.get("storage_before")) == projection_digest(initial)
+        and projection_digest(observation.get("storage_after"))
+            == projection_digest(replaced if changed else initial),
         "tools_injected_storage",
     )
     if name == "write_summaries":
-        verify_tools_summary_zero_work(observation, listed_schema)
+        verify_tools_summary_zero_work(observation, listed_schema, historical=historical)
+
+
+def _injected_work(variant: str, attempts: int) -> dict:
+    """One fixture chunk can take two attempts but yield at most one generated summary."""
+    reasons = {
+        "queued_unchanged": {"search_warmup_disabled": 1},
+        "fallback_overwrite": {"batch_failure": 1},
+    }
+    return {
+        "decision_attempts": 0, "decision_targets": 0,
+        "generation_calls": attempts, "generation_targets": attempts,
+        "generated_targets": int(attempts > 0), "reused_targets": 0, "local_targets": 0,
+        "fallback_reasons": reasons.get(variant, {}),
+    }
+
+
+def _verify_injected_write_payload(
+    payload: dict, *, written: int, persisted: bool, cancelled: bool,
+) -> None:
+    """Match the exact one-chunk write or empty replay, including JSON number types."""
+    expected = {
+        "chunks_summarized": written, "limit": 1, "persisted": persisted,
+        "model_used": None if persisted and not written else "fixture",
+        "semantic_vectors_written": False, "summary_chunks_attempted": written,
+        "summary_missing_chunks": 0,
+        **({"cancelled": True} if cancelled else {}),
+    }
+    require(
+        projection_digest({k: v for k, v in payload.items() if k != "summary_work"})
+        == projection_digest(expected),
+        "tools_injected_write_payload",
+    )
+
+
+def _verify_injected_work(observation: dict, name: str, variant: str, attempts: int) -> None:
+    queued = name == "search_code"
+    work = _injected_work(variant, attempts)
+    settlements = [{
+        "chunk_id": "tools-receipt-sample", "metadata_present": True, "returned_summary": False,
+    }] if queued else []
+    require(
+        projection_digest(observation.get("queue_settlements")) == projection_digest(settlements)
+        and "queue_work" in observation
+        and projection_digest(observation["queue_work"]) == projection_digest(work if queued else None),
+        "tools_injected_queue",
+    )
+    if queued:
+        return
+    target = observation["payload"]
+    if name == "write_summaries":
+        _verify_injected_write_payload(target, written=1, persisted=True, cancelled=False)
+    else:
+        persisted = variant == "overwrite"
+        verify_mixed_sample_payload(target, {"persist": persisted})
+        require(
+            type(target["files_processed"]) is int and type(target["total_chunks"]) is int,
+            "tools_injected_targets",
+        )
+        target = target["files"][0]
+        require(
+            all(type(target.get(key)) is int for key in (
+                "chunk_count", "chunks_attempted", "summaries_written", "authoritative_chunks", "remaining_chunks",
+            ))
+            and target.get("chunk_count") == target.get("chunks_attempted") == 1
+            and target.get("authoritative_chunks") == int(persisted)
+            and target.get("remaining_chunks") == len(target["missing_chunk_ids"]) == int(not persisted)
+            and target.get("scope_drained") is persisted
+            and target["blocked_call_reason"] is None
+            and target.get("local_descriptions") == [],
+            "tools_injected_targets",
+        )
+        work["summaries_committed"] = int(persisted)
+    require(projection_digest(target.get("summary_work")) == projection_digest(work),
+            "tools_injected_work")
 
 
 TOOLS_SUMMARY_ZERO_WORK_CASES = {
@@ -3049,23 +3183,37 @@ TOOLS_SUMMARY_ZERO_WORK_CASES = {
 }
 
 
-def verify_tools_summary_zero_work(observation: dict, schema: dict) -> list[dict]:
-    cases = observation["zero_work_cases"]
+def verify_tools_summary_zero_work(
+    observation: dict, schema: dict, *, historical: bool = False,
+) -> list[dict]:
+    cases = observation.get("zero_work_cases")
     keys(cases, TOOLS_SUMMARY_ZERO_WORK_CASES.keys(), "tools_injected_zero_work_cases")
     rows = []
     for case_id, (persisted, cancelled) in TOOLS_SUMMARY_ZERO_WORK_CASES.items():
         case = cases[case_id]
+        require(type(case) is dict and type(case.get("payload")) is dict, "tools_injected_zero_work")
         payload = case["payload"]
         require(
-            payload["persisted"] is persisted and payload.get("cancelled", False) is cancelled
-            and type(payload["chunks_summarized"]) is int and payload["chunks_summarized"] == 0
-            and payload["semantic_vectors_written"] is False and "error" not in payload and "code" not in payload
-            and case["is_error"] is False and case["text_matches"] is True
-            and case["storage_unchanged"] is True and case["provider_requests"] == 0,
+            payload.get("persisted") is persisted and payload.get("cancelled", False) is cancelled
+            and type(payload.get("chunks_summarized")) is int and payload["chunks_summarized"] == 0
+            and payload.get("semantic_vectors_written") is False and "error" not in payload and "code" not in payload
+            and case.get("is_error") is False and case.get("text_matches") is True
+            and case.get("storage_unchanged") is True and type(case.get("provider_requests")) is int
+            and case["provider_requests"] == 0,
             "tools_injected_zero_work",
         )
+        if not historical:
+            _verify_injected_write_payload(payload, written=0, persisted=persisted, cancelled=cancelled)
+            require(
+                projection_digest(payload.get("summary_work")) == projection_digest(_injected_work("zero_work", 0)),
+                "tools_injected_work",
+            )
         origin = dict(observation)
-        if persisted:
+        if persisted and not historical:
+            keys(case, _INJECTED_FRAME_FIELDS | {"frame_sha256", "storage_unchanged", "provider_requests"},
+                 "tools_summary_zero_work_frame")
+            _verify_injected_frame(case_id, case, observation["request_id"] + 1)
+        elif persisted:
             require(
                 case["session"] == "source" and is_digest(case["frame_sha256"])
                 and verify_tools_request(case["request_id"], case["response_id"])
@@ -4881,8 +5029,7 @@ def verify_tools_matrix(root: Path, candidate: dict, expected: dict) -> list[dic
             cases = verify_tools_nested_failure(observation, era, slug)
             retain(observation, cases, catalog)
         for name, variant in TOOLS_INJECTED_CASES.values():
-            observation = load(root / f"tools-injected-{era}-{name}-{variant}.json")
-            verify_tools_injected_effect(observation, name, variant, era, catalog[name])
+            observation = read_tools_injected_effect(root, name, variant, era, catalog[name])
             injected[era, name, variant] = observation
             case_index.append(tools_case_projection(
                 f"tools.{name}.sync.{variant}", observation, observation, catalog[name],
@@ -7199,6 +7346,19 @@ def claims_tools(base: Path, before_path: str | None) -> tuple[dict, list[str]]:
         else:
             require(digest(private(path)) == expected, "claims_tools_witness_digest")
             checked.add(name)
+    # Only original, digest-bound exports use v1. A replay always enters
+    # verify_tools_matrix and must supply v2, even for these same case IDs.
+    for era in (PMCP_PROTOCOL, JULY):
+        installed = f"tools-installed-{era}.json"
+        if installed not in checked:
+            continue
+        catalog = load(export / installed)["sessions"]["ready"]["catalog"]
+        for tool, variant in TOOLS_INJECTED_CASES.values():
+            filename = f"tools-injected-{era}-{tool}-{variant}.json"
+            if filename in checked:
+                verify_historical_tools_injected_effect(
+                    load(export / filename), tool, variant, era, catalog[tool],
+                )
     checkpoints = {}
     for name, checkpoint in ((before_name, "before"), ("pmcp-after-tools.json", "after-tools")):
         path, expected = witnesses[name]

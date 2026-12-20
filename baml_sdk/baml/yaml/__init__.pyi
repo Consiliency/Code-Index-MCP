@@ -38,7 +38,7 @@ class ParseError(pydantic.BaseModel):
     message: str
 
 
-def parse(s: str, *, _baml: _BamlOptions | None = None) -> baml.json.json:
+async def parse(s: str, *, _baml: _BamlOptions | None = None) -> baml.json.json:
     """Parses a single YAML document into JSON-compatible BAML values.
 
     YAML features outside `baml.json.json` are rejected rather than converted
@@ -61,7 +61,7 @@ def parse(s: str, *, _baml: _BamlOptions | None = None) -> baml.json.json:
 
     Raises:
         ParseError"""
-async def parse_async(s: str, *, _baml: _BamlOptions | None = None) -> baml.json.json:
+def parse_sync(s: str, *, _baml: _BamlOptions | None = None) -> baml.json.json:
     """Parses a single YAML document into JSON-compatible BAML values.
 
     YAML features outside `baml.json.json` are rejected rather than converted
@@ -86,7 +86,7 @@ async def parse_async(s: str, *, _baml: _BamlOptions | None = None) -> baml.json
         ParseError"""
 
 
-def decode(s: str, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+async def decode(s: str, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
     """Parses YAML text and decodes it into `T`, honoring `baml.FromJson`
     overrides. The YAML counterpart of `baml.json.decode<T>`.
 
@@ -102,7 +102,7 @@ def decode(s: str, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None 
 
     Raises:
         ParseError, DecodeError"""
-async def decode_async(s: str, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+def decode_sync(s: str, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
     """Parses YAML text and decodes it into `T`, honoring `baml.FromJson`
     overrides. The YAML counterpart of `baml.json.decode<T>`.
 
@@ -123,7 +123,7 @@ async def decode_async(s: str, *, _types: dict[str, typing.Any], _baml: _BamlOpt
 __all__ = [
     "ParseError",
     "parse",
-    "parse_async",
+    "parse_sync",
     "decode",
-    "decode_async",
+    "decode_sync",
 ]

@@ -7,6 +7,7 @@ for efficient full-text search capabilities.
 
 import functools
 import hashlib
+import heapq
 import json
 import logging
 import re
@@ -19,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from importlib.resources import files
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple, Union
 
 from ..config.env_vars import get_index_snapshot_stall_seconds
 from ..core.errors import TransientArtifactError
@@ -125,6 +126,47 @@ def _merge_chunk_source_metadata(
     if not records:
         return dict(metadata or {})
     return merge_source_metadata(metadata, records)
+
+
+def _identifier_matches(
+    rows: sqlite3.Cursor,
+    first: sqlite3.Row,
+    pattern: re.Pattern[str],
+    stopped: Callable[[], bool] | None,
+) -> Iterator[tuple[sqlite3.Row, re.Match[str]]]:
+    """Merge overlapping chunks in source order, preferring the shortest match per line."""
+    # Queue only the next matching line of each active chunk. Once the next
+    # chunk starts past that line, no later row can provide a tighter match.
+    pending: list[tuple[int, int, int, sqlite3.Row, re.Match[str]]] = []
+    row: sqlite3.Row | None = first
+    order = 0
+    previous_line = None
+    while row is not None or pending:
+        if stopped and stopped():
+            return
+        if row is not None and (not pending or row["line_start"] <= pending[0][0]):
+            chunk = row
+            order += 1
+            index = order
+            line = chunk["line_start"]
+            offset = 0
+            row = rows.fetchone()
+        else:
+            line, _, index, chunk, match = heapq.heappop(pending)
+            if line != previous_line:
+                previous_line = line
+                yield chunk, match
+            if line >= chunk["line_end"]:
+                continue
+            offset = chunk["content"].find("\n", match.end()) + 1
+            if not offset:
+                continue
+            line += 1
+        content = chunk["content"]
+        if found := pattern.search(content, offset):
+            line += content.count("\n", offset, found.start())
+            width = chunk["line_end"] - chunk["line_start"]
+            heapq.heappush(pending, (line, width, index, chunk, found))
 
 
 _HISTORY_PATH = re.compile(
@@ -3070,22 +3112,54 @@ class SQLiteStore:
                 )
             return cursor.rowcount > 0
 
+    @staticmethod
+    def _chunks_with_summary_owners(conn: sqlite3.Connection, file_id: int) -> List[sqlite3.Row]:
+        return conn.execute(
+            """SELECT c.chunk_id, c.chunk_type, s.file_id AS summary_file_id
+               FROM code_chunks c
+               LEFT JOIN chunk_summaries s ON s.chunk_hash=c.chunk_id
+               WHERE c.file_id=?
+               ORDER BY c.chunk_index, c.line_start""",
+            (file_id,),
+        ).fetchall()
+
+    def _retire_chunk_points(self, conn: sqlite3.Connection, stale_ids: set[str]) -> None:
+        identifiers = sorted(stale_ids)
+        points = {}
+        for start in range(0, len(identifiers), 64):
+            batch = identifiers[start : start + 64]
+            clause = " OR ".join("chunk_id=? OR chunk_id LIKE ? ESCAPE '\\'" for _ in batch)
+            parameters = [value for key in batch for value in (key, _escape_like(key) + ":part:%")]
+            for point in conn.execute(
+                f"SELECT profile_id, chunk_id, point_id, collection FROM semantic_points WHERE {clause}",
+                parameters,
+            ).fetchall():
+                points[(point["profile_id"], point["chunk_id"])] = dict(point)
+        self._record_pending_vector_deletions(conn, list(points.values()))
+        conn.executemany(
+            "DELETE FROM semantic_points WHERE profile_id=? AND chunk_id=?", list(points)
+        )
+
     def delete_chunks_for_file(
         self, file_id: int, *, preserve_imported: bool = False, preserve_summaries: bool = False
     ) -> int:
         """Invalidate owned chunks, persisting vector debt before removing mappings."""
         with self._get_connection() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
             self._assert_chunk_scheme_deletable(conn)
-            chunks = conn.execute(
-                "SELECT chunk_id, chunk_type FROM code_chunks WHERE file_id=?", (file_id,)
-            ).fetchall()
+            chunks = self._chunks_with_summary_owners(conn, file_id)
             retained = {
                 row[0]
                 for row in chunks
                 if preserve_imported
                 and (row[1] == PRESERVED_CHUNK_TYPE or row[0].startswith("history:"))
             }
-            stale_ids = {row[0] for row in chunks if row[0] not in retained}
+            stale_ids = {
+                row["chunk_id"]
+                for row in chunks
+                if row["chunk_id"] not in retained and row["summary_file_id"] in (None, file_id)
+            }
             summaries = conn.execute(
                 "SELECT chunk_hash FROM chunk_summaries WHERE file_id=?", (file_id,)
             ).fetchall()
@@ -3098,23 +3172,7 @@ class SQLiteStore:
             file = conn.execute("SELECT relative_path FROM files WHERE id=?", (file_id,)).fetchone()
             if file and file[0]:
                 stale_ids.add(f"{file[0]}:file-summary")
-            identifiers = sorted(stale_ids)
-            points = {}
-            for start in range(0, len(identifiers), 64):
-                batch = identifiers[start : start + 64]
-                clause = " OR ".join("chunk_id=? OR chunk_id LIKE ? ESCAPE '\\'" for _ in batch)
-                parameters = [
-                    value for key in batch for value in (key, _escape_like(key) + ":part:%")
-                ]
-                for point in conn.execute(
-                    f"SELECT profile_id, chunk_id, point_id, collection FROM semantic_points WHERE {clause}",
-                    parameters,
-                ).fetchall():
-                    points[(point["profile_id"], point["chunk_id"])] = dict(point)
-            self._record_pending_vector_deletions(conn, list(points.values()))
-            conn.executemany(
-                "DELETE FROM semantic_points WHERE profile_id=? AND chunk_id=?", list(points)
-            )
+            self._retire_chunk_points(conn, stale_ids)
             if not preserve_summaries:
                 conn.executemany(
                     "DELETE FROM chunk_summaries WHERE chunk_hash=?",
@@ -3153,8 +3211,10 @@ class SQLiteStore:
         self,
         links: List[Tuple[str, str, int, str]],
         expected_summaries: Dict[str, Optional[Tuple[str, bool, Optional[str], Optional[str]]]],
+        *,
+        expected_file_id: Optional[int] = None,
     ) -> bool:
-        """Link written vectors only while their source summaries still match."""
+        """Link written vectors while their summaries and any verified owner still match."""
         with self._get_connection() as conn:
             if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
@@ -3164,12 +3224,14 @@ class SQLiteStore:
             self._assert_chunk_scheme_writable(conn, chunk_type="code")
             for chunk_id, expected in expected_summaries.items():
                 row = conn.execute(
-                    """SELECT summary_text, is_authoritative, profile_id, prompt_fingerprint
+                    """SELECT summary_text, is_authoritative, profile_id, prompt_fingerprint, file_id
                        FROM chunk_summaries WHERE chunk_hash = ?""",
                     (chunk_id,),
                 ).fetchone()
                 actual = (row[0], bool(row[1]), row[2], row[3]) if row is not None else None
-                if actual != expected:
+                if actual != expected or (
+                    expected_file_id is not None and (row is None or row[4] != expected_file_id)
+                ):
                     self._record_pending_vector_deletions(
                         conn,
                         [
@@ -3843,6 +3905,114 @@ class SQLiteStore:
         results.sort(key=lambda r: r["score"], reverse=True)
         return results[:limit]
 
+    def find_identifier_chunks(
+        self,
+        file_id: int | str,
+        identifier: str,
+        excluded: set[tuple[int, int]],
+        limit: int,
+        *,
+        file_path: str | None = None,
+        unchunked_content: str | None = None,
+        matched_rowid: int | None = None,
+        stopped: Callable[[], bool] | None = None,
+    ) -> List[Dict]:
+        """Select distinct identifier spans, using FTS text only for unchunked renderings."""
+        if not identifier or limit <= 0 or (stopped and stopped()):
+            return []
+        pattern = re.compile(rf"(?<!\w){re.escape(identifier)}(?!\w)", re.IGNORECASE)
+        seen = set(excluded)
+        matches = []
+        with self._get_connection() as conn:
+            assert_chunk_scheme_readable(conn)
+            if isinstance(file_id, str):
+                # Legacy FTS rows can carry a path instead of a numeric file id.
+                # A suffix match could select evidence from a different file.
+                files = conn.execute(
+                    "SELECT id, path, relative_path FROM files WHERE path = ? OR relative_path = ? LIMIT 2",
+                    (file_id, file_id),
+                ).fetchall()
+                if len(files) > 1:
+                    return []
+                owner = files[0] if files else None
+            else:
+                owner = conn.execute(
+                    "SELECT id, path, relative_path FROM files WHERE id = ?", (file_id,)
+                ).fetchone()
+            # The legacy FTS join can also match a numeric filename. Check the
+            # displayed path against the actual owner before using any evidence.
+            if file_path is not None:
+                if owner is None and file_path != file_id:
+                    return []
+                if owner is not None and file_path not in (owner["path"], owner["relative_path"]):
+                    return []
+            resolved_id = owner["id"] if owner is not None else None
+            if stopped and stopped():
+                return []
+            rendering = (
+                self._lexical_rendering(
+                    conn, resolved_id, unchunked_content, matched_rowid, file_id
+                )
+                if resolved_id is not None
+                else None
+            )
+            # A retained document can overlap a source symbol at the same lines.
+            rows = conn.execute(
+                """SELECT c.file_id, c.chunk_id, c.line_start, c.line_end, c.content, s.name
+                   FROM code_chunks c
+                   LEFT JOIN symbols s ON s.file_id = c.file_id AND s.id = c.symbol_id
+                   WHERE c.file_id = ?
+                     AND (? IS NULL OR
+                          COALESCE(c.chunk_type = ? OR c.chunk_id LIKE 'history:%', 0) = ?)
+                   ORDER BY c.line_start, c.line_end, c.id, s.id""",
+                (resolved_id, rendering, PRESERVED_CHUNK_TYPE, rendering),
+            )
+            first = rows.fetchone()
+            if first is not None:
+                for chunk, match in _identifier_matches(rows, first, pattern, stopped):
+                    span = (chunk["line_start"], chunk["line_end"])
+                    # Excluded definitions still own their occurrences. Never
+                    # reintroduce them through an enclosing class or function.
+                    if span in seen:
+                        continue
+                    seen.add(span)
+                    body = chunk["content"]
+                    start = max(0, match.start() - 256)
+                    snippet = body[start : match.end() + 256]
+                    snippet_line = span[0] + body.count("\n", 0, start)
+                    matches.append(
+                        dict(
+                            line=span[0],
+                            line_end=span[1],
+                            snippet=snippet,
+                            symbol=chunk["name"],
+                            _selected_chunk=(chunk["file_id"], chunk["chunk_id"]),
+                            **({"_snippet_line": snippet_line} if snippet_line != span[0] else {}),
+                        )
+                    )
+                    if len(matches) == limit:
+                        break
+                return matches
+        # A nonmatching chunk (or an already selected definition) must never
+        # fall through to a file-wide snippet. Keep one exact line for FTS-only renderings.
+        if not unchunked_content or (stopped and stopped()):
+            return []
+        line = 1
+        offset = 0
+        for match in pattern.finditer(unchunked_content):
+            if stopped and stopped():
+                return []
+            line += unchunked_content.count("\n", offset, match.start())
+            if not any(start <= line <= end for start, end in excluded):
+                break
+            offset = match.end()
+        else:
+            return []
+        start = max(0, match.start() - 256)
+        start = max(start, unchunked_content.rfind("\n", start, match.start()) + 1)
+        snippet = unchunked_content[start : match.end() + 256].split("\n", 1)[0]
+        return [dict(line=line, line_end=line, snippet=snippet, symbol=None)]
+
     @staticmethod
     def _lexical_metadata(raw: Optional[str]) -> Dict[str, Any]:
         """Decode optional evidence without substituting metadata from another hit."""
@@ -3861,6 +4031,40 @@ class SQLiteStore:
                 (file_id, symbol_id),
             ).fetchall()
         return self._lexical_metadata(rows[0][0]) if len(rows) == 1 else None
+
+    def _lexical_rendering(
+        self,
+        conn: sqlite3.Connection,
+        file_id: int,
+        matched_content: str | None,
+        matched_rowid: int | None,
+        fts_owner: int | str,
+    ) -> bool | None:
+        """Select the retained or active source when a file has two FTS renderings."""
+        if matched_content is None:
+            return None
+        if conn.execute(
+            "SELECT 1 FROM code_chunks WHERE file_id=? "
+            "AND (chunk_type=? OR chunk_id LIKE 'history:%') LIMIT 1",
+            (file_id, PRESERVED_CHUNK_TYPE),
+        ).fetchone() is None:
+            return None
+        if matched_content == self._chunk_text(conn, file_id, retained_only=True):
+            # Reserve the first identical rendering for the retained document.
+            if matched_rowid is None:
+                return True
+            if self._fts_owner_index(conn):
+                lookup = "SELECT 1 FROM fts_code_content WHERE c1=? AND c0=?"
+            else:
+                lookup = "SELECT 1 FROM fts_code WHERE file_id=? AND content=?"
+            return conn.execute(
+                lookup + " AND rowid < ? LIMIT 1",
+                (fts_owner, matched_content, matched_rowid),
+            ).fetchone() is None
+        # A legacy combined rendering can legitimately use both.
+        if matched_content != self._chunk_text(conn, file_id, retained_only=False):
+            return False
+        return None
 
     def find_best_chunk_for_file(
         self,
@@ -3901,27 +4105,12 @@ class SQLiteStore:
                 (PRESERVED_CHUNK_TYPE, file_id),
             )
             chunks = cursor.fetchall()
-            if matched_content is not None and any(c["retained"] for c in chunks):
-                if matched_content == self._chunk_text(conn, file_id, retained_only=True):
-                    # As in source_inventory, reserve one identical copy for the
-                    # document. Look across the owner even on a one-row page.
-                    retained = True
-                    if matched_rowid is not None:
-                        if self._fts_owner_index(conn):
-                            lookup = "SELECT 1 FROM fts_code_content WHERE c1=? AND c0=?"
-                        else:
-                            lookup = "SELECT 1 FROM fts_code WHERE file_id=? AND content=?"
-                        retained = (
-                            conn.execute(
-                                lookup + " AND rowid < ? LIMIT 1",
-                                (file_id, matched_content, matched_rowid),
-                            ).fetchone()
-                            is None
-                        )
-                    chunks = [c for c in chunks if bool(c["retained"]) == retained]
-                elif matched_content != self._chunk_text(conn, file_id, retained_only=False):
-                    # A legacy combined rendering can legitimately use both.
-                    chunks = [c for c in chunks if not c["retained"]]
+            if any(c["retained"] for c in chunks):
+                rendering = self._lexical_rendering(
+                    conn, file_id, matched_content, matched_rowid, file_id
+                )
+                if rendering is not None:
+                    chunks = [c for c in chunks if bool(c["retained"]) == rendering]
 
         if not chunks:
             return None
@@ -4714,6 +4903,8 @@ class SQLiteStore:
         repository_id: int,
         content_hash: str,
         move_record: Optional[Dict[str, Any]] = None,
+        *,
+        defer_vector_cleanup: bool = False,
     ) -> bool:
         """Record a file move operation.
 
@@ -4722,6 +4913,13 @@ class SQLiteStore:
         file can drop exactly that record (:meth:`delete_file_move`, #117).
         """
         with self._get_connection() as conn:
+            repository = conn.execute(
+                "SELECT path FROM repositories WHERE id = ?", (repository_id,)
+            ).fetchone()
+            if repository is None:
+                return False
+            absolute_path = (Path(repository["path"]) / new_path).resolve().as_posix()
+
             # An integer owner follows the rename automatically. Convert legacy
             # text keys before the old stored path is lost.
             if not conn.in_transaction:
@@ -4737,11 +4935,26 @@ class SQLiteStore:
                 """UPDATE files 
                    SET relative_path = ?, path = ?
                    WHERE relative_path = ? AND repository_id = ?""",
-                (new_path, new_path, old_path, repository_id),
+                (new_path, absolute_path, old_path, repository_id),
             )
             if cursor.rowcount <= 0:
                 logger.warning("File not found for move: %s", old_path)
                 return False
+
+            if defer_vector_cleanup:
+                # The missing lease leaves no shadow to retire old path and split links.
+                self._assert_chunk_scheme_deletable(conn)
+                file_id = conn.execute(
+                    "SELECT id FROM files WHERE repository_id=? AND relative_path=?",
+                    (repository_id, new_path),
+                ).fetchone()[0]
+                stale_ids = {
+                    row["chunk_id"]
+                    for row in self._chunks_with_summary_owners(conn, file_id)
+                    if row["summary_file_id"] in (None, file_id)
+                }
+                stale_ids.add(f"{old_path}:file-summary")
+                self._retire_chunk_points(conn, stale_ids)
 
             # Record the move
             cursor = conn.execute(
@@ -4755,6 +4968,29 @@ class SQLiteStore:
 
             logger.info(f"Recorded file move: {old_path} -> {new_path}")
             return True
+
+    def repair_moved_file_path(self, destination: Dict[str, Any], absolute_path: Path) -> bool:
+        """Accept the verified destination or repair its legacy relative stored path."""
+        self._require_writable()
+        relative_path = destination["relative_path"]
+        canonical_path = absolute_path.as_posix()
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                """UPDATE files SET path = ?
+                   WHERE id = ? AND repository_id = ? AND relative_path = ?
+                   AND is_deleted = FALSE AND path IN (?, ?)
+                   AND COALESCE(NULLIF(content_hash, ''), hash) IS ?""",
+                (
+                    canonical_path,
+                    destination["id"],
+                    destination["repository_id"],
+                    relative_path,
+                    relative_path,
+                    canonical_path,
+                    destination["content_hash"],
+                ),
+            )
+            return cursor.rowcount == 1
 
     def delete_file_move(self, move_id: int) -> bool:
         """Delete one ``file_moves`` record by id; True when it existed."""
@@ -4808,13 +5044,15 @@ class SQLiteStore:
         with self._get_connection() as conn:
             if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
-            # Check if authoritative summary exists
+            # Check ownership before invalidating any linked vectors.
             cursor = conn.execute(
                 """SELECT is_authoritative, summary_text, profile_id,
-                          prompt_fingerprint FROM chunk_summaries WHERE chunk_hash = ?""",
+                          prompt_fingerprint, file_id FROM chunk_summaries WHERE chunk_hash = ?""",
                 (chunk_hash,),
             )
             row = cursor.fetchone()
+            if row and row[4] != file_id:
+                return False
             if row and row[0] and not is_authoritative:
                 return False  # Cannot overwrite authoritative summary with non-authoritative
 
@@ -4870,6 +5108,31 @@ class SQLiteStore:
             )
             return True
 
+    def has_foreign_chunk_summary(self, paths: List[Path]) -> bool:
+        """Check whether any selected file's chunks resolve to another file's summary."""
+        with self._get_connection() as conn:
+            assert_chunk_scheme_readable(conn)
+            for start in range(0, len(paths), 400):
+                batch = paths[start : start + 400]
+                relative_paths = []
+                for path in batch:
+                    try:
+                        relative_paths.append(self.path_resolver.normalize_path(path))
+                    except ValueError:
+                        relative_paths.append(path.as_posix())
+                placeholders = ", ".join("?" for _ in batch)
+                if conn.execute(
+                    f"""SELECT 1 FROM files f
+                        JOIN code_chunks c ON c.file_id=f.id
+                        JOIN chunk_summaries s ON s.chunk_hash=c.chunk_id
+                        WHERE f.relative_path IN ({placeholders})
+                          AND f.path IN ({placeholders}) AND s.file_id!=c.file_id
+                        LIMIT 1""",
+                    [*relative_paths, *(path.as_posix() for path in batch)],
+                ).fetchone():
+                    return True
+        return False
+
     def get_chunk_summary(self, chunk_hash: str) -> Optional[Dict[str, Any]]:
         """Get a specific chunk summary."""
         with self._get_connection() as conn:
@@ -4917,6 +5180,7 @@ class SQLiteStore:
         preserve_matching_summaries: bool = False,
         expected_summary_profile_id: Optional[str] = None,
         expected_prompt_fingerprint: Optional[str] = None,
+        capture_move_points: bool = False,
     ) -> Dict[str, Any]:
         """Plan summary/vector invalidation for a file mutation without mutating state."""
         result: Dict[str, Any] = {
@@ -4944,11 +5208,17 @@ class SQLiteStore:
         file_id = int(file_row["id"])
         result["file_id"] = file_id
 
-        chunks = self.get_chunks_for_file(file_id)
-        source_chunk_ids = [str(chunk["chunk_id"]) for chunk in chunks]
-        result["source_chunk_ids"] = source_chunk_ids
-
         with self._get_connection() as conn:
+            if capture_move_points and not conn.in_transaction:
+                conn.execute("BEGIN")
+            assert_chunk_scheme_readable(conn)
+            chunks = self._chunks_with_summary_owners(conn, file_id)
+            result["source_chunk_ids"] = [str(chunk["chunk_id"]) for chunk in chunks]
+            owned_chunk_ids = [
+                str(chunk["chunk_id"])
+                for chunk in chunks
+                if chunk["summary_file_id"] in (None, file_id)
+            ]
             summary_rows = conn.execute(
                 """SELECT chunk_hash, is_authoritative, profile_id, prompt_fingerprint
                    FROM chunk_summaries
@@ -4956,21 +5226,21 @@ class SQLiteStore:
                 (file_id,),
             ).fetchall()
 
-            vector_chunk_ids: List[str] = list(source_chunk_ids)
+            vector_chunk_ids: List[str] = list(owned_chunk_ids)
             if profile_id:
-                if source_chunk_ids:
+                if owned_chunk_ids:
                     like_clauses = " OR ".join(
-                        ["chunk_id = ? OR chunk_id LIKE ? ESCAPE '\\'"] * len(source_chunk_ids)
+                        ["chunk_id = ? OR chunk_id LIKE ? ESCAPE '\\'"] * len(owned_chunk_ids)
                     )
                     params: List[Any] = [profile_id]
-                    for chunk_id in source_chunk_ids:
+                    for chunk_id in owned_chunk_ids:
                         # Escape LIKE metacharacters: a collision-free (v4) chunk_id
                         # may legitimately contain %/_ which would otherwise make the
                         # ':part:%' sub-chunk match hit unrelated rows (I2).
                         params.extend([chunk_id, f"{_escape_like(chunk_id)}:part:%"])
                     params.append(result["file_summary_chunk_id"])
                     vector_rows = conn.execute(
-                        f"""SELECT chunk_id
+                        f"""SELECT chunk_id, point_id, collection
                             FROM semantic_points
                             WHERE profile_id = ?
                               AND (({like_clauses}) OR chunk_id = ?)""",
@@ -4978,13 +5248,15 @@ class SQLiteStore:
                     ).fetchall()
                 else:
                     vector_rows = conn.execute(
-                        """SELECT chunk_id
+                        """SELECT chunk_id, point_id, collection
                            FROM semantic_points
                            WHERE profile_id = ?
                              AND chunk_id = ?""",
                         (profile_id, result["file_summary_chunk_id"]),
                     ).fetchall()
                 vector_chunk_ids.extend(str(row[0]) for row in vector_rows)
+                if capture_move_points:
+                    result["move_points"] = [dict(row) for row in vector_rows]
 
         preserved: List[str] = []
         deleted: List[str] = []
@@ -5019,6 +5291,42 @@ class SQLiteStore:
             deleted or result["requires_file_summary_regeneration"]
         )
         return result
+
+    def retire_moved_semantics(self, profile_id: str, plan: Mapping[str, Any]) -> Tuple[int, int]:
+        """Retire only the old mappings recorded before the move, under the writer lock."""
+        with self._get_connection() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            self._assert_chunk_scheme_deletable(conn)
+            file_id = plan["file_id"]
+            owned = {
+                row["chunk_id"]
+                for row in self._chunks_with_summary_owners(conn, file_id)
+                if row["summary_file_id"] in (None, file_id)
+            }
+            if not conn.execute(
+                "SELECT 1 FROM files WHERE relative_path=? AND is_deleted=FALSE",
+                (plan["relative_path"],),
+            ).fetchone():
+                owned.add(plan["file_summary_chunk_id"])
+            retired = []
+            for point in plan["move_points"]:
+                key = point["chunk_id"]
+                if key not in owned and key.rpartition(":part:")[0] not in owned:
+                    continue
+                removed = conn.execute(
+                    """DELETE FROM semantic_points
+                       WHERE profile_id=? AND chunk_id=? AND point_id=? AND collection IS ?""",
+                    (profile_id, point["chunk_id"], point["point_id"], point["collection"]),
+                )
+                if removed.rowcount:
+                    retired.append({**point, "profile_id": profile_id})
+            self._record_pending_vector_deletions(conn, retired)
+            summaries = conn.executemany(
+                "DELETE FROM chunk_summaries WHERE file_id=? AND chunk_hash=?",
+                [(file_id, key) for key in plan["summary_chunk_ids_to_delete"]],
+            )
+            return len(retired), summaries.rowcount
 
     def get_missing_summaries(self, limit: int = 100) -> List[Dict[str, Any]]:
         """Find chunks that don't have summaries yet."""
@@ -5076,7 +5384,8 @@ class SQLiteStore:
             if expected_prompt_fingerprint is None:
                 missing_summaries = int(conn.execute("""SELECT COUNT(*)
                            FROM code_chunks c
-                           LEFT JOIN chunk_summaries cs ON c.chunk_id = cs.chunk_hash
+                           LEFT JOIN chunk_summaries cs
+                             ON c.chunk_id = cs.chunk_hash AND c.file_id = cs.file_id
                            WHERE cs.chunk_hash IS NULL""").fetchone()[0])
                 summary_count = int(
                     conn.execute(
@@ -5088,7 +5397,8 @@ class SQLiteStore:
                     conn.execute(
                         """SELECT COUNT(*)
                            FROM code_chunks c
-                           LEFT JOIN chunk_summaries cs ON c.chunk_id = cs.chunk_hash
+                           LEFT JOIN chunk_summaries cs
+                             ON c.chunk_id = cs.chunk_hash AND c.file_id = cs.file_id
                            WHERE cs.chunk_hash IS NULL OR cs.is_authoritative IS NOT 1
                               OR cs.profile_id IS NOT ? OR cs.prompt_fingerprint IS NOT ?""",
                         (profile_id, expected_prompt_fingerprint),
@@ -5111,7 +5421,8 @@ class SQLiteStore:
                        LEFT JOIN semantic_points sp
                          ON c.chunk_id = sp.chunk_id
                         AND sp.profile_id = ?
-                       WHERE sp.chunk_id IS NULL""",
+                       LEFT JOIN chunk_summaries cs ON c.chunk_id = cs.chunk_hash
+                       WHERE sp.chunk_id IS NULL OR cs.file_id != c.file_id""",
                     (profile_id,),
                 ).fetchone()[0]
             )
@@ -5150,9 +5461,13 @@ class SQLiteStore:
                 "collection_mismatches": collection_mismatches,
             }
 
-    def find_chunk_at_line(self, file_path: str, line: int) -> Optional[Dict[str, Any]]:
+    def find_chunk_at_line(
+        self, file_path: str, line: int, *, selected: tuple[int, str] | None = None
+    ) -> Optional[Dict[str, Any]]:
         """Return the tightest code chunk that covers *line* in *file_path*.
 
+        With a selected (file id, chunk id), require that exact chunk and
+        literal path. Other callers retain the existing suffix lookup.
         Returns ``None`` when no matching chunk is found.  The dict keys
         match the kwargs expected by ``ChunkWriter.summarize_chunk``:
         ``chunk_hash``, ``file_id``, ``chunk_start``, ``chunk_end``,
@@ -5160,18 +5475,25 @@ class SQLiteStore:
         """
         with self._get_connection() as conn:
             assert_chunk_scheme_readable(conn)
+            params: tuple[Any, ...]
+            if selected is None:
+                owner = "(f.path = ? OR f.path LIKE ?)"
+                params = (file_path, f"%{file_path}")
+            else:
+                owner = "c.file_id = ? AND c.chunk_id = ? AND (f.path = ? OR f.relative_path = ?)"
+                params = (*selected, file_path, file_path)
             cursor = conn.execute(
-                """SELECT c.chunk_id, c.file_id, c.line_start, c.line_end,
+                f"""SELECT c.chunk_id, c.file_id, c.line_start, c.line_end,
                           c.content, s.name AS symbol, c.metadata
                    FROM code_chunks c
                    JOIN files f ON c.file_id = f.id
                    LEFT JOIN symbols s ON c.symbol_id = s.id
-                   WHERE (f.path = ? OR f.path LIKE ?)
+                   WHERE {owner}
                      AND c.line_start <= ?
                      AND c.line_end   >= ?
                    ORDER BY (c.line_end - c.line_start) ASC
                    LIMIT 1""",
-                (file_path, f"%{file_path}", line, line),
+                (*params, line, line),
             )
             row = cursor.fetchone()
             if row is None:

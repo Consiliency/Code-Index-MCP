@@ -39,16 +39,16 @@ class SignOptions(pydantic.BaseModel):
     Credential and region inputs for `sign_request` / `resolve_region`.
 
     Each field mirrors a client option. Everything except `service` is optional;
-    unset fields fall through to the AWS provider chain.
+    an unset region, profile or set of credentials is resolved by the AWS
+    provider chain.
 
     Attributes:
         region: Explicit region; `null` resolves from `AWS_REGION`, `AWS_DEFAULT_REGION`,
             or the active profile.
         profile: Named profile to read from the shared config/credentials files;
             `null` uses `AWS_PROFILE`, else `default`.
-        access_key_id: Explicit access key. Only used together with `secret_access_key` — a
-            lone key id falls through to the chain rather than signing with half an
-            identity.
+        access_key_id: Explicit access key, set together with `secret_access_key`: half a key
+            pair raises rather than signing as the chain's identity.
         secret_access_key
         session_token: Session token for temporary credentials (STS/SSO), sent as
             `x-amz-security-token`.
@@ -67,7 +67,7 @@ class SignOptions(pydantic.BaseModel):
     service: str
 
 
-sign_request       = _define_function("aws.internal.sign_request", "sync",  ["req", "opts"], binding_name="sign_request", binding_qualname="sign_request", binding_module=__name__)
+sign_request      = _define_function("aws.internal.sign_request", "async", ["req", "opts"], binding_name="sign_request", binding_qualname="sign_request", binding_module=__name__)
 sign_request.__doc__ = """SigV4-signs `req` and returns it with the signature headers applied
 (`authorization`, `x-amz-date`, and `x-amz-security-token` for session
 credentials). Raises if no credentials or no region can be resolved.
@@ -77,15 +77,16 @@ MUST be the last mutation of the request — a header or body change made
 afterwards invalidates it and the call is rejected with a 403.
 
 Credentials come from `opts.access_key_id` + `opts.secret_access_key` (+
-optional `opts.session_token`) when both halves are present, else from the
+optional `opts.session_token`), else, when none of them is set, from the
 AWS provider chain: environment, the shared config/credentials files (static
 keys, `credential_process`, SSO cache), the container endpoint, then EC2
-IMDS.
+IMDS. A key pair missing a half, or a session token without one, raises
+rather than signing as the chain's identity.
 
 Raises:
     AccessError, Io"""
-sign_request_async = _define_function("aws.internal.sign_request", "async", ["req", "opts"], binding_name="sign_request_async", binding_qualname="sign_request_async", binding_module=__name__)
-sign_request_async.__doc__ = """SigV4-signs `req` and returns it with the signature headers applied
+sign_request_sync = _define_function("aws.internal.sign_request", "sync",  ["req", "opts"], binding_name="sign_request_sync", binding_qualname="sign_request_sync", binding_module=__name__)
+sign_request_sync.__doc__ = """SigV4-signs `req` and returns it with the signature headers applied
 (`authorization`, `x-amz-date`, and `x-amz-security-token` for session
 credentials). Raises if no credentials or no region can be resolved.
 
@@ -94,24 +95,25 @@ MUST be the last mutation of the request — a header or body change made
 afterwards invalidates it and the call is rejected with a 403.
 
 Credentials come from `opts.access_key_id` + `opts.secret_access_key` (+
-optional `opts.session_token`) when both halves are present, else from the
+optional `opts.session_token`), else, when none of them is set, from the
 AWS provider chain: environment, the shared config/credentials files (static
 keys, `credential_process`, SSO cache), the container endpoint, then EC2
-IMDS.
+IMDS. A key pair missing a half, or a session token without one, raises
+rather than signing as the chain's identity.
 
 Raises:
     AccessError, Io"""
 
 
-resolve_region       = _define_function("aws.internal.resolve_region", "sync",  ["region", "profile"], binding_name="resolve_region", binding_qualname="resolve_region", binding_module=__name__)
-resolve_region_async = _define_function("aws.internal.resolve_region", "async", ["region", "profile"], binding_name="resolve_region_async", binding_qualname="resolve_region_async", binding_module=__name__)
+resolve_region      = _define_function("aws.internal.resolve_region", "async", ["region", "profile"], binding_name="resolve_region", binding_qualname="resolve_region", binding_module=__name__)
+resolve_region_sync = _define_function("aws.internal.resolve_region", "sync",  ["region", "profile"], binding_name="resolve_region_sync", binding_qualname="resolve_region_sync", binding_module=__name__)
 
 
-_is_unreserved_byte       = _define_function("aws.internal._is_unreserved_byte", "sync",  ["byte"], binding_name="_is_unreserved_byte", binding_qualname="_is_unreserved_byte", binding_module=__name__)
-_is_unreserved_byte_async = _define_function("aws.internal._is_unreserved_byte", "async", ["byte"], binding_name="_is_unreserved_byte_async", binding_qualname="_is_unreserved_byte_async", binding_module=__name__)
+_is_unreserved_byte      = _define_function("aws.internal._is_unreserved_byte", "async", ["byte"], binding_name="_is_unreserved_byte", binding_qualname="_is_unreserved_byte", binding_module=__name__)
+_is_unreserved_byte_sync = _define_function("aws.internal._is_unreserved_byte", "sync",  ["byte"], binding_name="_is_unreserved_byte_sync", binding_qualname="_is_unreserved_byte_sync", binding_module=__name__)
 
 
-encode_path_label       = _define_function("aws.internal.encode_path_label", "sync",  ["value"], binding_name="encode_path_label", binding_qualname="encode_path_label", binding_module=__name__)
+encode_path_label      = _define_function("aws.internal.encode_path_label", "async", ["value"], binding_name="encode_path_label", binding_qualname="encode_path_label", binding_module=__name__)
 encode_path_label.__doc__ = """Percent-encode `value` as a single URI path label: `/` becomes `%2F` and
 `:` becomes `%3A`, so a Bedrock ARN or inference-profile id survives as one
 path segment. Also used for query-parameter keys and values, whose SigV4
@@ -119,8 +121,8 @@ canonical form re-encodes with the same unreserved set.
 
 Raises:
     InvalidArgument"""
-encode_path_label_async = _define_function("aws.internal.encode_path_label", "async", ["value"], binding_name="encode_path_label_async", binding_qualname="encode_path_label_async", binding_module=__name__)
-encode_path_label_async.__doc__ = """Percent-encode `value` as a single URI path label: `/` becomes `%2F` and
+encode_path_label_sync = _define_function("aws.internal.encode_path_label", "sync",  ["value"], binding_name="encode_path_label_sync", binding_qualname="encode_path_label_sync", binding_module=__name__)
+encode_path_label_sync.__doc__ = """Percent-encode `value` as a single URI path label: `/` becomes `%2F` and
 `:` becomes `%3A`, so a Bedrock ARN or inference-profile id survives as one
 path segment. Also used for query-parameter keys and values, whose SigV4
 canonical form re-encodes with the same unreserved set.
@@ -129,14 +131,14 @@ Raises:
     InvalidArgument"""
 
 
-converse_model_path       = _define_function("aws.internal.converse_model_path", "sync",  ["model_id"], ["stream"], binding_name="converse_model_path", binding_qualname="converse_model_path", binding_module=__name__)
+converse_model_path      = _define_function("aws.internal.converse_model_path", "async", ["model_id"], ["stream"], binding_name="converse_model_path", binding_qualname="converse_model_path", binding_module=__name__)
 converse_model_path.__doc__ = """The Converse request path for a model id, inference-profile id, or ARN;
 with `stream`, the ConverseStream path.
 
 Raises:
     InvalidArgument"""
-converse_model_path_async = _define_function("aws.internal.converse_model_path", "async", ["model_id"], ["stream"], binding_name="converse_model_path_async", binding_qualname="converse_model_path_async", binding_module=__name__)
-converse_model_path_async.__doc__ = """The Converse request path for a model id, inference-profile id, or ARN;
+converse_model_path_sync = _define_function("aws.internal.converse_model_path", "sync",  ["model_id"], ["stream"], binding_name="converse_model_path_sync", binding_qualname="converse_model_path_sync", binding_module=__name__)
+converse_model_path_sync.__doc__ = """The Converse request path for a model id, inference-profile id, or ARN;
 with `stream`, the ConverseStream path.
 
 Raises:
@@ -230,8 +232,8 @@ class CachePointBlock(pydantic.BaseModel):
     type: str
 
 
-_default_cache_point       = _define_function("aws.internal._default_cache_point", "sync",  [], binding_name="_default_cache_point", binding_qualname="_default_cache_point", binding_module=__name__)
-_default_cache_point_async = _define_function("aws.internal._default_cache_point", "async", [], binding_name="_default_cache_point_async", binding_qualname="_default_cache_point_async", binding_module=__name__)
+_default_cache_point      = _define_function("aws.internal._default_cache_point", "async", [], binding_name="_default_cache_point", binding_qualname="_default_cache_point", binding_module=__name__)
+_default_cache_point_sync = _define_function("aws.internal._default_cache_point", "sync",  [], binding_name="_default_cache_point_sync", binding_qualname="_default_cache_point_sync", binding_module=__name__)
 
 
 class ToolUseBlock(pydantic.BaseModel):
@@ -279,26 +281,26 @@ class ContentBlock(pydantic.BaseModel):
     toolUse: typing.Optional[ToolUseBlock] = None
     toolResult: typing.Optional[ToolResultBlock] = None
     cachePoint: typing.Optional[baml.json.json] = None
-    of_text       = staticmethod(_define_function("aws.internal.ContentBlock.of_text", "sync",  ["text"], binding_name="of_text", binding_qualname="ContentBlock.of_text", binding_module=__name__))
-    of_text_async = staticmethod(_define_function("aws.internal.ContentBlock.of_text", "async", ["text"], binding_name="of_text_async", binding_qualname="ContentBlock.of_text_async", binding_module=__name__))
-    of_image       = staticmethod(_define_function("aws.internal.ContentBlock.of_image", "sync",  ["image"], binding_name="of_image", binding_qualname="ContentBlock.of_image", binding_module=__name__))
-    of_image_async = staticmethod(_define_function("aws.internal.ContentBlock.of_image", "async", ["image"], binding_name="of_image_async", binding_qualname="ContentBlock.of_image_async", binding_module=__name__))
-    of_video       = staticmethod(_define_function("aws.internal.ContentBlock.of_video", "sync",  ["video"], binding_name="of_video", binding_qualname="ContentBlock.of_video", binding_module=__name__))
-    of_video_async = staticmethod(_define_function("aws.internal.ContentBlock.of_video", "async", ["video"], binding_name="of_video_async", binding_qualname="ContentBlock.of_video_async", binding_module=__name__))
-    of_document       = staticmethod(_define_function("aws.internal.ContentBlock.of_document", "sync",  ["document"], binding_name="of_document", binding_qualname="ContentBlock.of_document", binding_module=__name__))
-    of_document_async = staticmethod(_define_function("aws.internal.ContentBlock.of_document", "async", ["document"], binding_name="of_document_async", binding_qualname="ContentBlock.of_document_async", binding_module=__name__))
-    of_audio       = staticmethod(_define_function("aws.internal.ContentBlock.of_audio", "sync",  ["audio"], binding_name="of_audio", binding_qualname="ContentBlock.of_audio", binding_module=__name__))
-    of_audio_async = staticmethod(_define_function("aws.internal.ContentBlock.of_audio", "async", ["audio"], binding_name="of_audio_async", binding_qualname="ContentBlock.of_audio_async", binding_module=__name__))
-    of_tool_use       = staticmethod(_define_function("aws.internal.ContentBlock.of_tool_use", "sync",  ["tool_use"], binding_name="of_tool_use", binding_qualname="ContentBlock.of_tool_use", binding_module=__name__))
-    of_tool_use_async = staticmethod(_define_function("aws.internal.ContentBlock.of_tool_use", "async", ["tool_use"], binding_name="of_tool_use_async", binding_qualname="ContentBlock.of_tool_use_async", binding_module=__name__))
-    of_tool_result       = staticmethod(_define_function("aws.internal.ContentBlock.of_tool_result", "sync",  ["tool_result"], binding_name="of_tool_result", binding_qualname="ContentBlock.of_tool_result", binding_module=__name__))
-    of_tool_result_async = staticmethod(_define_function("aws.internal.ContentBlock.of_tool_result", "async", ["tool_result"], binding_name="of_tool_result_async", binding_qualname="ContentBlock.of_tool_result_async", binding_module=__name__))
-    of_cache_delimiter       = staticmethod(_define_function("aws.internal.ContentBlock.of_cache_delimiter", "sync",  ["args"], binding_name="of_cache_delimiter", binding_qualname="ContentBlock.of_cache_delimiter", binding_module=__name__))
-    of_cache_delimiter_async = staticmethod(_define_function("aws.internal.ContentBlock.of_cache_delimiter", "async", ["args"], binding_name="of_cache_delimiter_async", binding_qualname="ContentBlock.of_cache_delimiter_async", binding_module=__name__))
+    of_text      = staticmethod(_define_function("aws.internal.ContentBlock.of_text", "async", ["text"], binding_name="of_text", binding_qualname="ContentBlock.of_text", binding_module=__name__))
+    of_text_sync = staticmethod(_define_function("aws.internal.ContentBlock.of_text", "sync",  ["text"], binding_name="of_text_sync", binding_qualname="ContentBlock.of_text_sync", binding_module=__name__))
+    of_image      = staticmethod(_define_function("aws.internal.ContentBlock.of_image", "async", ["image"], binding_name="of_image", binding_qualname="ContentBlock.of_image", binding_module=__name__))
+    of_image_sync = staticmethod(_define_function("aws.internal.ContentBlock.of_image", "sync",  ["image"], binding_name="of_image_sync", binding_qualname="ContentBlock.of_image_sync", binding_module=__name__))
+    of_video      = staticmethod(_define_function("aws.internal.ContentBlock.of_video", "async", ["video"], binding_name="of_video", binding_qualname="ContentBlock.of_video", binding_module=__name__))
+    of_video_sync = staticmethod(_define_function("aws.internal.ContentBlock.of_video", "sync",  ["video"], binding_name="of_video_sync", binding_qualname="ContentBlock.of_video_sync", binding_module=__name__))
+    of_document      = staticmethod(_define_function("aws.internal.ContentBlock.of_document", "async", ["document"], binding_name="of_document", binding_qualname="ContentBlock.of_document", binding_module=__name__))
+    of_document_sync = staticmethod(_define_function("aws.internal.ContentBlock.of_document", "sync",  ["document"], binding_name="of_document_sync", binding_qualname="ContentBlock.of_document_sync", binding_module=__name__))
+    of_audio      = staticmethod(_define_function("aws.internal.ContentBlock.of_audio", "async", ["audio"], binding_name="of_audio", binding_qualname="ContentBlock.of_audio", binding_module=__name__))
+    of_audio_sync = staticmethod(_define_function("aws.internal.ContentBlock.of_audio", "sync",  ["audio"], binding_name="of_audio_sync", binding_qualname="ContentBlock.of_audio_sync", binding_module=__name__))
+    of_tool_use      = staticmethod(_define_function("aws.internal.ContentBlock.of_tool_use", "async", ["tool_use"], binding_name="of_tool_use", binding_qualname="ContentBlock.of_tool_use", binding_module=__name__))
+    of_tool_use_sync = staticmethod(_define_function("aws.internal.ContentBlock.of_tool_use", "sync",  ["tool_use"], binding_name="of_tool_use_sync", binding_qualname="ContentBlock.of_tool_use_sync", binding_module=__name__))
+    of_tool_result      = staticmethod(_define_function("aws.internal.ContentBlock.of_tool_result", "async", ["tool_result"], binding_name="of_tool_result", binding_qualname="ContentBlock.of_tool_result", binding_module=__name__))
+    of_tool_result_sync = staticmethod(_define_function("aws.internal.ContentBlock.of_tool_result", "sync",  ["tool_result"], binding_name="of_tool_result_sync", binding_qualname="ContentBlock.of_tool_result_sync", binding_module=__name__))
+    of_cache_delimiter      = staticmethod(_define_function("aws.internal.ContentBlock.of_cache_delimiter", "async", ["args"], binding_name="of_cache_delimiter", binding_qualname="ContentBlock.of_cache_delimiter", binding_module=__name__))
+    of_cache_delimiter_sync = staticmethod(_define_function("aws.internal.ContentBlock.of_cache_delimiter", "sync",  ["args"], binding_name="of_cache_delimiter_sync", binding_qualname="ContentBlock.of_cache_delimiter_sync", binding_module=__name__))
 
 
-_empty_content_block       = _define_function("aws.internal._empty_content_block", "sync",  [], binding_name="_empty_content_block", binding_qualname="_empty_content_block", binding_module=__name__)
-_empty_content_block_async = _define_function("aws.internal._empty_content_block", "async", [], binding_name="_empty_content_block_async", binding_qualname="_empty_content_block_async", binding_module=__name__)
+_empty_content_block      = _define_function("aws.internal._empty_content_block", "async", [], binding_name="_empty_content_block", binding_qualname="_empty_content_block", binding_module=__name__)
+_empty_content_block_sync = _define_function("aws.internal._empty_content_block", "sync",  [], binding_name="_empty_content_block_sync", binding_qualname="_empty_content_block_sync", binding_module=__name__)
 
 
 class SystemContentBlock(pydantic.BaseModel):
@@ -314,12 +316,12 @@ class SystemContentBlock(pydantic.BaseModel):
     )
     text: typing.Optional[str] = None
     cachePoint: typing.Optional[baml.json.json] = None
-    of_text       = staticmethod(_define_function("aws.internal.SystemContentBlock.of_text", "sync",  ["text"], binding_name="of_text", binding_qualname="SystemContentBlock.of_text", binding_module=__name__))
-    of_text_async = staticmethod(_define_function("aws.internal.SystemContentBlock.of_text", "async", ["text"], binding_name="of_text_async", binding_qualname="SystemContentBlock.of_text_async", binding_module=__name__))
-    of_cache_point       = staticmethod(_define_function("aws.internal.SystemContentBlock.of_cache_point", "sync",  [], binding_name="of_cache_point", binding_qualname="SystemContentBlock.of_cache_point", binding_module=__name__))
-    of_cache_point_async = staticmethod(_define_function("aws.internal.SystemContentBlock.of_cache_point", "async", [], binding_name="of_cache_point_async", binding_qualname="SystemContentBlock.of_cache_point_async", binding_module=__name__))
-    of_cache_delimiter       = staticmethod(_define_function("aws.internal.SystemContentBlock.of_cache_delimiter", "sync",  ["args"], binding_name="of_cache_delimiter", binding_qualname="SystemContentBlock.of_cache_delimiter", binding_module=__name__))
-    of_cache_delimiter_async = staticmethod(_define_function("aws.internal.SystemContentBlock.of_cache_delimiter", "async", ["args"], binding_name="of_cache_delimiter_async", binding_qualname="SystemContentBlock.of_cache_delimiter_async", binding_module=__name__))
+    of_text      = staticmethod(_define_function("aws.internal.SystemContentBlock.of_text", "async", ["text"], binding_name="of_text", binding_qualname="SystemContentBlock.of_text", binding_module=__name__))
+    of_text_sync = staticmethod(_define_function("aws.internal.SystemContentBlock.of_text", "sync",  ["text"], binding_name="of_text_sync", binding_qualname="SystemContentBlock.of_text_sync", binding_module=__name__))
+    of_cache_point      = staticmethod(_define_function("aws.internal.SystemContentBlock.of_cache_point", "async", [], binding_name="of_cache_point", binding_qualname="SystemContentBlock.of_cache_point", binding_module=__name__))
+    of_cache_point_sync = staticmethod(_define_function("aws.internal.SystemContentBlock.of_cache_point", "sync",  [], binding_name="of_cache_point_sync", binding_qualname="SystemContentBlock.of_cache_point_sync", binding_module=__name__))
+    of_cache_delimiter      = staticmethod(_define_function("aws.internal.SystemContentBlock.of_cache_delimiter", "async", ["args"], binding_name="of_cache_delimiter", binding_qualname="SystemContentBlock.of_cache_delimiter", binding_module=__name__))
+    of_cache_delimiter_sync = staticmethod(_define_function("aws.internal.SystemContentBlock.of_cache_delimiter", "sync",  ["args"], binding_name="of_cache_delimiter_sync", binding_qualname="SystemContentBlock.of_cache_delimiter_sync", binding_module=__name__))
 
 
 class Message(pydantic.BaseModel):
@@ -390,10 +392,10 @@ class ToolEntry(pydantic.BaseModel):
     )
     toolSpec: typing.Optional[ToolSpec] = None
     cachePoint: typing.Optional[CachePointBlock] = None
-    of_spec       = staticmethod(_define_function("aws.internal.ToolEntry.of_spec", "sync",  ["spec"], binding_name="of_spec", binding_qualname="ToolEntry.of_spec", binding_module=__name__))
-    of_spec_async = staticmethod(_define_function("aws.internal.ToolEntry.of_spec", "async", ["spec"], binding_name="of_spec_async", binding_qualname="ToolEntry.of_spec_async", binding_module=__name__))
-    of_cache_point       = staticmethod(_define_function("aws.internal.ToolEntry.of_cache_point", "sync",  [], binding_name="of_cache_point", binding_qualname="ToolEntry.of_cache_point", binding_module=__name__))
-    of_cache_point_async = staticmethod(_define_function("aws.internal.ToolEntry.of_cache_point", "async", [], binding_name="of_cache_point_async", binding_qualname="ToolEntry.of_cache_point_async", binding_module=__name__))
+    of_spec      = staticmethod(_define_function("aws.internal.ToolEntry.of_spec", "async", ["spec"], binding_name="of_spec", binding_qualname="ToolEntry.of_spec", binding_module=__name__))
+    of_spec_sync = staticmethod(_define_function("aws.internal.ToolEntry.of_spec", "sync",  ["spec"], binding_name="of_spec_sync", binding_qualname="ToolEntry.of_spec_sync", binding_module=__name__))
+    of_cache_point      = staticmethod(_define_function("aws.internal.ToolEntry.of_cache_point", "async", [], binding_name="of_cache_point", binding_qualname="ToolEntry.of_cache_point", binding_module=__name__))
+    of_cache_point_sync = staticmethod(_define_function("aws.internal.ToolEntry.of_cache_point", "sync",  [], binding_name="of_cache_point_sync", binding_qualname="ToolEntry.of_cache_point_sync", binding_module=__name__))
 
 
 class SpecificToolChoice(pydantic.BaseModel):
@@ -459,39 +461,39 @@ class ConverseRequest(pydantic.BaseModel):
     additionalModelRequestFields: typing.Optional[baml.json.json] = None
 
 
-_is_opaque_key       = _define_function("aws.internal._is_opaque_key", "sync",  ["key"], binding_name="_is_opaque_key", binding_qualname="_is_opaque_key", binding_module=__name__)
-_is_opaque_key_async = _define_function("aws.internal._is_opaque_key", "async", ["key"], binding_name="_is_opaque_key_async", binding_qualname="_is_opaque_key_async", binding_module=__name__)
+_is_opaque_key      = _define_function("aws.internal._is_opaque_key", "async", ["key"], binding_name="_is_opaque_key", binding_qualname="_is_opaque_key", binding_module=__name__)
+_is_opaque_key_sync = _define_function("aws.internal._is_opaque_key", "sync",  ["key"], binding_name="_is_opaque_key_sync", binding_qualname="_is_opaque_key_sync", binding_module=__name__)
 
 
-_prune_nulls       = _define_function("aws.internal._prune_nulls", "sync",  ["value"], binding_name="_prune_nulls", binding_qualname="_prune_nulls", binding_module=__name__)
-_prune_nulls_async = _define_function("aws.internal._prune_nulls", "async", ["value"], binding_name="_prune_nulls_async", binding_qualname="_prune_nulls_async", binding_module=__name__)
+_prune_nulls      = _define_function("aws.internal._prune_nulls", "async", ["value"], binding_name="_prune_nulls", binding_qualname="_prune_nulls", binding_module=__name__)
+_prune_nulls_sync = _define_function("aws.internal._prune_nulls", "sync",  ["value"], binding_name="_prune_nulls_sync", binding_qualname="_prune_nulls_sync", binding_module=__name__)
 
 
-_reject       = _define_function("aws.internal._reject", "sync",  ["detail"], binding_name="_reject", binding_qualname="_reject", binding_module=__name__)
-_reject_async = _define_function("aws.internal._reject", "async", ["detail"], binding_name="_reject_async", binding_qualname="_reject_async", binding_module=__name__)
+_reject      = _define_function("aws.internal._reject", "async", ["detail"], binding_name="_reject", binding_qualname="_reject", binding_module=__name__)
+_reject_sync = _define_function("aws.internal._reject", "sync",  ["detail"], binding_name="_reject_sync", binding_qualname="_reject_sync", binding_module=__name__)
 
 
-_is_s3_url       = _define_function("aws.internal._is_s3_url", "sync",  ["url"], binding_name="_is_s3_url", binding_qualname="_is_s3_url", binding_module=__name__)
-_is_s3_url_async = _define_function("aws.internal._is_s3_url", "async", ["url"], binding_name="_is_s3_url_async", binding_qualname="_is_s3_url_async", binding_module=__name__)
+_is_s3_url      = _define_function("aws.internal._is_s3_url", "async", ["url"], binding_name="_is_s3_url", binding_qualname="_is_s3_url", binding_module=__name__)
+_is_s3_url_sync = _define_function("aws.internal._is_s3_url", "sync",  ["url"], binding_name="_is_s3_url_sync", binding_qualname="_is_s3_url_sync", binding_module=__name__)
 
 
-_image_format       = _define_function("aws.internal._image_format", "sync",  ["mime"], binding_name="_image_format", binding_qualname="_image_format", binding_module=__name__)
+_image_format      = _define_function("aws.internal._image_format", "async", ["mime"], binding_name="_image_format", binding_qualname="_image_format", binding_module=__name__)
 _image_format.__doc__ = """Raises:
     InvalidRequest"""
-_image_format_async = _define_function("aws.internal._image_format", "async", ["mime"], binding_name="_image_format_async", binding_qualname="_image_format_async", binding_module=__name__)
-_image_format_async.__doc__ = """Raises:
+_image_format_sync = _define_function("aws.internal._image_format", "sync",  ["mime"], binding_name="_image_format_sync", binding_qualname="_image_format_sync", binding_module=__name__)
+_image_format_sync.__doc__ = """Raises:
     InvalidRequest"""
 
 
-_video_format       = _define_function("aws.internal._video_format", "sync",  ["mime"], binding_name="_video_format", binding_qualname="_video_format", binding_module=__name__)
+_video_format      = _define_function("aws.internal._video_format", "async", ["mime"], binding_name="_video_format", binding_qualname="_video_format", binding_module=__name__)
 _video_format.__doc__ = """(internal) `VideoBlock.format`: mkv | mov | mp4 | webm | flv | mpeg | mpg | wmv |
 three_gp. sys_llm's map (`build_request/bedrock.rs:280-292`) predates `mpg`
 and `wmv`; both are carried here.
 
 Raises:
     InvalidRequest"""
-_video_format_async = _define_function("aws.internal._video_format", "async", ["mime"], binding_name="_video_format_async", binding_qualname="_video_format_async", binding_module=__name__)
-_video_format_async.__doc__ = """(internal) `VideoBlock.format`: mkv | mov | mp4 | webm | flv | mpeg | mpg | wmv |
+_video_format_sync = _define_function("aws.internal._video_format", "sync",  ["mime"], binding_name="_video_format_sync", binding_qualname="_video_format_sync", binding_module=__name__)
+_video_format_sync.__doc__ = """(internal) `VideoBlock.format`: mkv | mov | mp4 | webm | flv | mpeg | mpg | wmv |
 three_gp. sys_llm's map (`build_request/bedrock.rs:280-292`) predates `mpg`
 and `wmv`; both are carried here.
 
@@ -499,7 +501,7 @@ Raises:
     InvalidRequest"""
 
 
-_audio_format       = _define_function("aws.internal._audio_format", "sync",  ["mime"], binding_name="_audio_format", binding_qualname="_audio_format", binding_module=__name__)
+_audio_format      = _define_function("aws.internal._audio_format", "async", ["mime"], binding_name="_audio_format", binding_qualname="_audio_format", binding_module=__name__)
 _audio_format.__doc__ = """(internal) `AudioBlock.format`: mp3 | opus | wav | aac | flac | mp4 | ogg | mkv | mka |
 x-aac | m4a | mpeg | mpga | pcm | webm. sys_llm carried five of them
 (`build_request/bedrock.rs:267-278`); the enum has widened since, so the
@@ -507,8 +509,8 @@ containers with an unambiguous IANA/common mime type are all mapped.
 
 Raises:
     InvalidRequest"""
-_audio_format_async = _define_function("aws.internal._audio_format", "async", ["mime"], binding_name="_audio_format_async", binding_qualname="_audio_format_async", binding_module=__name__)
-_audio_format_async.__doc__ = """(internal) `AudioBlock.format`: mp3 | opus | wav | aac | flac | mp4 | ogg | mkv | mka |
+_audio_format_sync = _define_function("aws.internal._audio_format", "sync",  ["mime"], binding_name="_audio_format_sync", binding_qualname="_audio_format_sync", binding_module=__name__)
+_audio_format_sync.__doc__ = """(internal) `AudioBlock.format`: mp3 | opus | wav | aac | flac | mp4 | ogg | mkv | mka |
 x-aac | m4a | mpeg | mpga | pcm | webm. sys_llm carried five of them
 (`build_request/bedrock.rs:267-278`); the enum has widened since, so the
 containers with an unambiguous IANA/common mime type are all mapped.
@@ -517,49 +519,49 @@ Raises:
     InvalidRequest"""
 
 
-_media_source       = _define_function("aws.internal._media_source", "sync",  ["resolved", "kind"], ["preview"], binding_name="_media_source", binding_qualname="_media_source", binding_module=__name__)
+_media_source      = _define_function("aws.internal._media_source", "async", ["resolved", "kind"], ["preview"], binding_name="_media_source", binding_qualname="_media_source", binding_module=__name__)
 _media_source.__doc__ = """(internal) base64 bytes, else an s3:// location. Any other URL is a hard error: Bedrock
 reads media from the request body or from S3, never from an arbitrary host.
 
 Raises:
     InvalidRequest, PreviewUnsupported"""
-_media_source_async = _define_function("aws.internal._media_source", "async", ["resolved", "kind"], ["preview"], binding_name="_media_source_async", binding_qualname="_media_source_async", binding_module=__name__)
-_media_source_async.__doc__ = """(internal) base64 bytes, else an s3:// location. Any other URL is a hard error: Bedrock
+_media_source_sync = _define_function("aws.internal._media_source", "sync",  ["resolved", "kind"], ["preview"], binding_name="_media_source_sync", binding_qualname="_media_source_sync", binding_module=__name__)
+_media_source_sync.__doc__ = """(internal) base64 bytes, else an s3:// location. Any other URL is a hard error: Bedrock
 reads media from the request body or from S3, never from an arbitrary host.
 
 Raises:
     InvalidRequest, PreviewUnsupported"""
 
 
-_image_block       = _define_function("aws.internal._image_block", "sync",  ["image"], ["preview"], binding_name="_image_block", binding_qualname="_image_block", binding_module=__name__)
+_image_block      = _define_function("aws.internal._image_block", "async", ["image"], ["preview"], binding_name="_image_block", binding_qualname="_image_block", binding_module=__name__)
 _image_block.__doc__ = """Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-_image_block_async = _define_function("aws.internal._image_block", "async", ["image"], ["preview"], binding_name="_image_block_async", binding_qualname="_image_block_async", binding_module=__name__)
-_image_block_async.__doc__ = """Raises:
+_image_block_sync = _define_function("aws.internal._image_block", "sync",  ["image"], ["preview"], binding_name="_image_block_sync", binding_qualname="_image_block_sync", binding_module=__name__)
+_image_block_sync.__doc__ = """Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-_video_block       = _define_function("aws.internal._video_block", "sync",  ["video"], ["preview"], binding_name="_video_block", binding_qualname="_video_block", binding_module=__name__)
+_video_block      = _define_function("aws.internal._video_block", "async", ["video"], ["preview"], binding_name="_video_block", binding_qualname="_video_block", binding_module=__name__)
 _video_block.__doc__ = """Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-_video_block_async = _define_function("aws.internal._video_block", "async", ["video"], ["preview"], binding_name="_video_block_async", binding_qualname="_video_block_async", binding_module=__name__)
-_video_block_async.__doc__ = """Raises:
+_video_block_sync = _define_function("aws.internal._video_block", "sync",  ["video"], ["preview"], binding_name="_video_block_sync", binding_qualname="_video_block_sync", binding_module=__name__)
+_video_block_sync.__doc__ = """Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-_document_block       = _define_function("aws.internal._document_block", "sync",  ["pdf"], ["preview"], binding_name="_document_block", binding_qualname="_document_block", binding_module=__name__)
+_document_block      = _define_function("aws.internal._document_block", "async", ["pdf"], ["preview"], binding_name="_document_block", binding_qualname="_document_block", binding_module=__name__)
 _document_block.__doc__ = """Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-_document_block_async = _define_function("aws.internal._document_block", "async", ["pdf"], ["preview"], binding_name="_document_block_async", binding_qualname="_document_block_async", binding_module=__name__)
-_document_block_async.__doc__ = """Raises:
+_document_block_sync = _define_function("aws.internal._document_block", "sync",  ["pdf"], ["preview"], binding_name="_document_block_sync", binding_qualname="_document_block_sync", binding_module=__name__)
+_document_block_sync.__doc__ = """Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-_audio_block       = _define_function("aws.internal._audio_block", "sync",  ["audio"], ["preview"], binding_name="_audio_block", binding_qualname="_audio_block", binding_module=__name__)
+_audio_block      = _define_function("aws.internal._audio_block", "async", ["audio"], ["preview"], binding_name="_audio_block", binding_qualname="_audio_block", binding_module=__name__)
 _audio_block.__doc__ = """Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-_audio_block_async = _define_function("aws.internal._audio_block", "async", ["audio"], ["preview"], binding_name="_audio_block_async", binding_qualname="_audio_block_async", binding_module=__name__)
-_audio_block_async.__doc__ = """Raises:
+_audio_block_sync = _define_function("aws.internal._audio_block", "sync",  ["audio"], ["preview"], binding_name="_audio_block_sync", binding_qualname="_audio_block_sync", binding_module=__name__)
+_audio_block_sync.__doc__ = """Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
@@ -577,7 +579,7 @@ class BedrockPrompt(pydantic.BaseModel):
     messages: typing.List[Message]
 
 
-_lower_block       = _define_function("aws.internal._lower_block", "sync",  ["block"], ["preview"], binding_name="_lower_block", binding_qualname="_lower_block", binding_module=__name__)
+_lower_block      = _define_function("aws.internal._lower_block", "async", ["block"], ["preview"], binding_name="_lower_block", binding_qualname="_lower_block", binding_module=__name__)
 _lower_block.__doc__ = """(internal) One content block -> its Converse `ContentBlock`, or null when it lowers to
 nothing. Converse takes every media kind in a conversation message; a tool
 result carries `text`, `image`, `document` and `video` but has no audio
@@ -592,8 +594,8 @@ member, so audio in a result degrades into a user turn after the run of results
 
 Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-_lower_block_async = _define_function("aws.internal._lower_block", "async", ["block"], ["preview"], binding_name="_lower_block_async", binding_qualname="_lower_block_async", binding_module=__name__)
-_lower_block_async.__doc__ = """(internal) One content block -> its Converse `ContentBlock`, or null when it lowers to
+_lower_block_sync = _define_function("aws.internal._lower_block", "sync",  ["block"], ["preview"], binding_name="_lower_block_sync", binding_qualname="_lower_block_sync", binding_module=__name__)
+_lower_block_sync.__doc__ = """(internal) One content block -> its Converse `ContentBlock`, or null when it lowers to
 nothing. Converse takes every media kind in a conversation message; a tool
 result carries `text`, `image`, `document` and `video` but has no audio
 member, so audio in a result degrades into a user turn after the run of results
@@ -609,33 +611,33 @@ Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-_lower_blocks       = _define_function("aws.internal._lower_blocks", "sync",  ["blocks"], ["preview"], binding_name="_lower_blocks", binding_qualname="_lower_blocks", binding_module=__name__)
+_lower_blocks      = _define_function("aws.internal._lower_blocks", "async", ["blocks"], ["preview"], binding_name="_lower_blocks", binding_qualname="_lower_blocks", binding_module=__name__)
 _lower_blocks.__doc__ = """Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-_lower_blocks_async = _define_function("aws.internal._lower_blocks", "async", ["blocks"], ["preview"], binding_name="_lower_blocks_async", binding_qualname="_lower_blocks_async", binding_module=__name__)
-_lower_blocks_async.__doc__ = """Raises:
+_lower_blocks_sync = _define_function("aws.internal._lower_blocks", "sync",  ["blocks"], ["preview"], binding_name="_lower_blocks_sync", binding_qualname="_lower_blocks_sync", binding_module=__name__)
+_lower_blocks_sync.__doc__ = """Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-_prompt_system       = _define_function("aws.internal._prompt_system", "sync",  ["message", "default_cache_args"], binding_name="_prompt_system", binding_qualname="_prompt_system", binding_module=__name__)
+_prompt_system      = _define_function("aws.internal._prompt_system", "async", ["message", "default_cache_args"], binding_name="_prompt_system", binding_qualname="_prompt_system", binding_module=__name__)
 _prompt_system.__doc__ = """(internal) System content is text-only; a media part in a system message is rejected
 rather than silently dropped (`build_request/bedrock.rs:174-176`).
 
 Raises:
     InvalidRequest"""
-_prompt_system_async = _define_function("aws.internal._prompt_system", "async", ["message", "default_cache_args"], binding_name="_prompt_system_async", binding_qualname="_prompt_system_async", binding_module=__name__)
-_prompt_system_async.__doc__ = """(internal) System content is text-only; a media part in a system message is rejected
+_prompt_system_sync = _define_function("aws.internal._prompt_system", "sync",  ["message", "default_cache_args"], binding_name="_prompt_system_sync", binding_qualname="_prompt_system_sync", binding_module=__name__)
+_prompt_system_sync.__doc__ = """(internal) System content is text-only; a media part in a system message is rejected
 rather than silently dropped (`build_request/bedrock.rs:174-176`).
 
 Raises:
     InvalidRequest"""
 
 
-_takes_cache_point       = _define_function("aws.internal._takes_cache_point", "sync",  ["previous", "lowered", "delimiter"], binding_name="_takes_cache_point", binding_qualname="_takes_cache_point", binding_module=__name__)
-_takes_cache_point_async = _define_function("aws.internal._takes_cache_point", "async", ["previous", "lowered", "delimiter"], binding_name="_takes_cache_point_async", binding_qualname="_takes_cache_point_async", binding_module=__name__)
+_takes_cache_point      = _define_function("aws.internal._takes_cache_point", "async", ["previous", "lowered", "delimiter"], binding_name="_takes_cache_point", binding_qualname="_takes_cache_point", binding_module=__name__)
+_takes_cache_point_sync = _define_function("aws.internal._takes_cache_point", "sync",  ["previous", "lowered", "delimiter"], binding_name="_takes_cache_point_sync", binding_qualname="_takes_cache_point_sync", binding_module=__name__)
 
 
-_prompt_content       = _define_function("aws.internal._prompt_content", "sync",  ["message", "default_cache_args"], ["preview"], binding_name="_prompt_content", binding_qualname="_prompt_content", binding_module=__name__)
+_prompt_content      = _define_function("aws.internal._prompt_content", "async", ["message", "default_cache_args"], ["preview"], binding_name="_prompt_content", binding_qualname="_prompt_content", binding_module=__name__)
 _prompt_content.__doc__ = """(internal) One non-system prompt message as Converse content blocks. Text
 and media lower exactly as they do for a journal turn; a `${cache(args)}`
 becomes a `cachePoint` block at the position it was written, with `args`
@@ -644,8 +646,8 @@ faces the checkpoint (`ai.wire.prompt_parts`).
 
 Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-_prompt_content_async = _define_function("aws.internal._prompt_content", "async", ["message", "default_cache_args"], ["preview"], binding_name="_prompt_content_async", binding_qualname="_prompt_content_async", binding_module=__name__)
-_prompt_content_async.__doc__ = """(internal) One non-system prompt message as Converse content blocks. Text
+_prompt_content_sync = _define_function("aws.internal._prompt_content", "sync",  ["message", "default_cache_args"], ["preview"], binding_name="_prompt_content_sync", binding_qualname="_prompt_content_sync", binding_module=__name__)
+_prompt_content_sync.__doc__ = """(internal) One non-system prompt message as Converse content blocks. Text
 and media lower exactly as they do for a journal turn; a `${cache(args)}`
 becomes a `cachePoint` block at the position it was written, with `args`
 embedded as written, and the text on either side of it is trimmed where it
@@ -655,11 +657,11 @@ Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-_conversation_role       = _define_function("aws.internal._conversation_role", "sync",  ["role"], binding_name="_conversation_role", binding_qualname="_conversation_role", binding_module=__name__)
-_conversation_role_async = _define_function("aws.internal._conversation_role", "async", ["role"], binding_name="_conversation_role_async", binding_qualname="_conversation_role_async", binding_module=__name__)
+_conversation_role      = _define_function("aws.internal._conversation_role", "async", ["role"], binding_name="_conversation_role", binding_qualname="_conversation_role", binding_module=__name__)
+_conversation_role_sync = _define_function("aws.internal._conversation_role", "sync",  ["role"], binding_name="_conversation_role_sync", binding_qualname="_conversation_role_sync", binding_module=__name__)
 
 
-_lower_prompt       = _define_function("aws.internal._lower_prompt", "sync",  ["prompt", "default_cache_args"], ["preview"], binding_name="_lower_prompt", binding_qualname="_lower_prompt", binding_module=__name__)
+_lower_prompt      = _define_function("aws.internal._lower_prompt", "async", ["prompt", "default_cache_args"], ["preview"], binding_name="_lower_prompt", binding_qualname="_lower_prompt", binding_module=__name__)
 _lower_prompt.__doc__ = """(internal) MULTI-SYSTEM: every `system` message merges into the one top-level `system`
 array, deliberately diverging from PLAN §5's "others: demote 2nd+ to user"
 row. That row exists for providers whose wire format has room for exactly
@@ -671,8 +673,8 @@ reason.
 
 Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-_lower_prompt_async = _define_function("aws.internal._lower_prompt", "async", ["prompt", "default_cache_args"], ["preview"], binding_name="_lower_prompt_async", binding_qualname="_lower_prompt_async", binding_module=__name__)
-_lower_prompt_async.__doc__ = """(internal) MULTI-SYSTEM: every `system` message merges into the one top-level `system`
+_lower_prompt_sync = _define_function("aws.internal._lower_prompt", "sync",  ["prompt", "default_cache_args"], ["preview"], binding_name="_lower_prompt_sync", binding_qualname="_lower_prompt_sync", binding_module=__name__)
+_lower_prompt_sync.__doc__ = """(internal) MULTI-SYSTEM: every `system` message merges into the one top-level `system`
 array, deliberately diverging from PLAN §5's "others: demote 2nd+ to user"
 row. That row exists for providers whose wire format has room for exactly
 one system string, where a second one has nowhere to go; Converse's `system`
@@ -685,92 +687,81 @@ Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-class PendingMessage(pydantic.BaseModel):
-    """A lowered message plus whether it is an open tool-result group."""
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    message: Message
-    tool_results: bool
+_supports_tool_result_status      = _define_function("aws.internal._supports_tool_result_status", "async", ["model"], binding_name="_supports_tool_result_status", binding_qualname="_supports_tool_result_status", binding_module=__name__)
+_supports_tool_result_status_sync = _define_function("aws.internal._supports_tool_result_status", "sync",  ["model"], binding_name="_supports_tool_result_status_sync", binding_qualname="_supports_tool_result_status_sync", binding_module=__name__)
 
 
-_supports_tool_result_status       = _define_function("aws.internal._supports_tool_result_status", "sync",  ["model"], binding_name="_supports_tool_result_status", binding_qualname="_supports_tool_result_status", binding_module=__name__)
-_supports_tool_result_status_async = _define_function("aws.internal._supports_tool_result_status", "async", ["model"], binding_name="_supports_tool_result_status_async", binding_qualname="_supports_tool_result_status_async", binding_module=__name__)
+_supports_cache_point      = _define_function("aws.internal._supports_cache_point", "async", ["model"], binding_name="_supports_cache_point", binding_qualname="_supports_cache_point", binding_module=__name__)
+_supports_cache_point_sync = _define_function("aws.internal._supports_cache_point", "sync",  ["model"], binding_name="_supports_cache_point_sync", binding_qualname="_supports_cache_point_sync", binding_module=__name__)
 
 
-_supports_cache_point       = _define_function("aws.internal._supports_cache_point", "sync",  ["model"], binding_name="_supports_cache_point", binding_qualname="_supports_cache_point", binding_module=__name__)
-_supports_cache_point_async = _define_function("aws.internal._supports_cache_point", "async", ["model"], binding_name="_supports_cache_point_async", binding_qualname="_supports_cache_point_async", binding_module=__name__)
+_push_tool_result      = _define_function("aws.internal._push_tool_result", "async", ["pending", "id", "content", "is_error", "with_status"], binding_name="_push_tool_result", binding_qualname="_push_tool_result", binding_module=__name__)
+_push_tool_result_sync = _define_function("aws.internal._push_tool_result", "sync",  ["pending", "id", "content", "is_error", "with_status"], binding_name="_push_tool_result_sync", binding_qualname="_push_tool_result_sync", binding_module=__name__)
 
 
-_push_tool_result       = _define_function("aws.internal._push_tool_result", "sync",  ["pending", "id", "content", "is_error", "with_status"], binding_name="_push_tool_result", binding_qualname="_push_tool_result", binding_module=__name__)
-_push_tool_result_async = _define_function("aws.internal._push_tool_result", "async", ["pending", "id", "content", "is_error", "with_status"], binding_name="_push_tool_result_async", binding_qualname="_push_tool_result_async", binding_module=__name__)
-
-
-_lower_journal       = _define_function("aws.internal._lower_journal", "sync",  ["journal", "with_status"], ["preview"], binding_name="_lower_journal", binding_qualname="_lower_journal", binding_module=__name__)
+_lower_journal      = _define_function("aws.internal._lower_journal", "async", ["journal", "with_status"], ["preview"], binding_name="_lower_journal", binding_qualname="_lower_journal", binding_module=__name__)
 _lower_journal.__doc__ = """(internal) `ai.RunStarted` / `ai.ToolRequested` / `ai.Usage` / `ai.FinalProduced` are
 journal-only and skip; skipping never closes an open tool-result group.
 
 Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-_lower_journal_async = _define_function("aws.internal._lower_journal", "async", ["journal", "with_status"], ["preview"], binding_name="_lower_journal_async", binding_qualname="_lower_journal_async", binding_module=__name__)
-_lower_journal_async.__doc__ = """(internal) `ai.RunStarted` / `ai.ToolRequested` / `ai.Usage` / `ai.FinalProduced` are
+_lower_journal_sync = _define_function("aws.internal._lower_journal", "sync",  ["journal", "with_status"], ["preview"], binding_name="_lower_journal_sync", binding_qualname="_lower_journal_sync", binding_module=__name__)
+_lower_journal_sync.__doc__ = """(internal) `ai.RunStarted` / `ai.ToolRequested` / `ai.Usage` / `ai.FinalProduced` are
 journal-only and skip; skipping never closes an open tool-result group.
 
 Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-_tool_choice       = _define_function("aws.internal._tool_choice", "sync",  ["choice"], binding_name="_tool_choice", binding_qualname="_tool_choice", binding_module=__name__)
-_tool_choice_async = _define_function("aws.internal._tool_choice", "async", ["choice"], binding_name="_tool_choice_async", binding_qualname="_tool_choice_async", binding_module=__name__)
+_tool_choice      = _define_function("aws.internal._tool_choice", "async", ["choice"], binding_name="_tool_choice", binding_qualname="_tool_choice", binding_module=__name__)
+_tool_choice_sync = _define_function("aws.internal._tool_choice", "sync",  ["choice"], binding_name="_tool_choice_sync", binding_qualname="_tool_choice_sync", binding_module=__name__)
 
 
-_tool_config       = _define_function("aws.internal._tool_config", "sync",  ["toolbox", "tool_choice", "cache_tools"], binding_name="_tool_config", binding_qualname="_tool_config", binding_module=__name__)
+_tool_config      = _define_function("aws.internal._tool_config", "async", ["toolbox", "tool_choice", "cache_tools"], binding_name="_tool_config", binding_qualname="_tool_config", binding_module=__name__)
 _tool_config.__doc__ = """Raises:
     SerializationError"""
-_tool_config_async = _define_function("aws.internal._tool_config", "async", ["toolbox", "tool_choice", "cache_tools"], binding_name="_tool_config_async", binding_qualname="_tool_config_async", binding_module=__name__)
-_tool_config_async.__doc__ = """Raises:
+_tool_config_sync = _define_function("aws.internal._tool_config", "sync",  ["toolbox", "tool_choice", "cache_tools"], binding_name="_tool_config_sync", binding_qualname="_tool_config_sync", binding_module=__name__)
+_tool_config_sync.__doc__ = """Raises:
     SerializationError"""
 
 
-_inference_config       = _define_function("aws.internal._inference_config", "sync",  ["client"], binding_name="_inference_config", binding_qualname="_inference_config", binding_module=__name__)
+_inference_config      = _define_function("aws.internal._inference_config", "async", ["client"], binding_name="_inference_config", binding_qualname="_inference_config", binding_module=__name__)
 _inference_config.__doc__ = """Raises:
     InvalidRequest"""
-_inference_config_async = _define_function("aws.internal._inference_config", "async", ["client"], binding_name="_inference_config_async", binding_qualname="_inference_config_async", binding_module=__name__)
-_inference_config_async.__doc__ = """Raises:
+_inference_config_sync = _define_function("aws.internal._inference_config", "sync",  ["client"], binding_name="_inference_config_sync", binding_qualname="_inference_config_sync", binding_module=__name__)
+_inference_config_sync.__doc__ = """Raises:
     InvalidRequest"""
 
 
-_system_as_user       = _define_function("aws.internal._system_as_user", "sync",  ["system"], binding_name="_system_as_user", binding_qualname="_system_as_user", binding_module=__name__)
-_system_as_user_async = _define_function("aws.internal._system_as_user", "async", ["system"], binding_name="_system_as_user_async", binding_qualname="_system_as_user_async", binding_module=__name__)
+_system_as_user      = _define_function("aws.internal._system_as_user", "async", ["system"], binding_name="_system_as_user", binding_qualname="_system_as_user", binding_module=__name__)
+_system_as_user_sync = _define_function("aws.internal._system_as_user", "sync",  ["system"], binding_name="_system_as_user_sync", binding_qualname="_system_as_user_sync", binding_module=__name__)
 
 
-_merge_adjacent_roles       = _define_function("aws.internal._merge_adjacent_roles", "sync",  ["messages"], binding_name="_merge_adjacent_roles", binding_qualname="_merge_adjacent_roles", binding_module=__name__)
-_merge_adjacent_roles_async = _define_function("aws.internal._merge_adjacent_roles", "async", ["messages"], binding_name="_merge_adjacent_roles_async", binding_qualname="_merge_adjacent_roles_async", binding_module=__name__)
+_merge_adjacent_roles      = _define_function("aws.internal._merge_adjacent_roles", "async", ["messages"], binding_name="_merge_adjacent_roles", binding_qualname="_merge_adjacent_roles", binding_module=__name__)
+_merge_adjacent_roles_sync = _define_function("aws.internal._merge_adjacent_roles", "sync",  ["messages"], binding_name="_merge_adjacent_roles_sync", binding_qualname="_merge_adjacent_roles_sync", binding_module=__name__)
 
 
-converse_request       = _define_function("aws.internal.converse_request", "sync",  ["client", "input"], ["preview"], binding_name="converse_request", binding_qualname="converse_request", binding_module=__name__)
+converse_request      = _define_function("aws.internal.converse_request", "async", ["client", "input"], ["preview"], binding_name="converse_request", binding_qualname="converse_request", binding_module=__name__)
 converse_request.__doc__ = """The typed Converse body for one model turn, before serialization.
 
 Raises:
     InvalidArgument, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-converse_request_async = _define_function("aws.internal.converse_request", "async", ["client", "input"], ["preview"], binding_name="converse_request_async", binding_qualname="converse_request_async", binding_module=__name__)
-converse_request_async.__doc__ = """The typed Converse body for one model turn, before serialization.
+converse_request_sync = _define_function("aws.internal.converse_request", "sync",  ["client", "input"], ["preview"], binding_name="converse_request_sync", binding_qualname="converse_request_sync", binding_module=__name__)
+converse_request_sync.__doc__ = """The typed Converse body for one model turn, before serialization.
 
 Raises:
     InvalidArgument, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-converse_url       = _define_function("aws.internal.converse_url", "sync",  ["client"], ["preview", "stream"], binding_name="converse_url", binding_qualname="converse_url", binding_module=__name__)
+converse_url      = _define_function("aws.internal.converse_url", "async", ["client"], ["preview", "stream"], binding_name="converse_url", binding_qualname="converse_url", binding_module=__name__)
 converse_url.__doc__ = """The Converse endpoint for this client: the `endpoint_url` override when set
 (which bypasses region resolution entirely), else
 `https://bedrock-runtime.<region>.amazonaws.com`.
 
 Raises:
     InvalidArgument, Io, ParseError, InvalidRequest"""
-converse_url_async = _define_function("aws.internal.converse_url", "async", ["client"], ["preview", "stream"], binding_name="converse_url_async", binding_qualname="converse_url_async", binding_module=__name__)
-converse_url_async.__doc__ = """The Converse endpoint for this client: the `endpoint_url` override when set
+converse_url_sync = _define_function("aws.internal.converse_url", "sync",  ["client"], ["preview", "stream"], binding_name="converse_url_sync", binding_qualname="converse_url_sync", binding_module=__name__)
+converse_url_sync.__doc__ = """The Converse endpoint for this client: the `endpoint_url` override when set
 (which bypasses region resolution entirely), else
 `https://bedrock-runtime.<region>.amazonaws.com`.
 
@@ -778,25 +769,25 @@ Raises:
     InvalidArgument, Io, ParseError, InvalidRequest"""
 
 
-_merge_headers       = _define_function("aws.internal._merge_headers", "sync",  ["base", "extra"], binding_name="_merge_headers", binding_qualname="_merge_headers", binding_module=__name__)
-_merge_headers_async = _define_function("aws.internal._merge_headers", "async", ["base", "extra"], binding_name="_merge_headers_async", binding_qualname="_merge_headers_async", binding_module=__name__)
+_merge_headers      = _define_function("aws.internal._merge_headers", "async", ["base", "extra"], binding_name="_merge_headers", binding_qualname="_merge_headers", binding_module=__name__)
+_merge_headers_sync = _define_function("aws.internal._merge_headers", "sync",  ["base", "extra"], binding_name="_merge_headers_sync", binding_qualname="_merge_headers_sync", binding_module=__name__)
 
 
-_apply_query       = _define_function("aws.internal._apply_query", "sync",  ["url", "params"], binding_name="_apply_query", binding_qualname="_apply_query", binding_module=__name__)
+_apply_query      = _define_function("aws.internal._apply_query", "async", ["url", "params"], binding_name="_apply_query", binding_qualname="_apply_query", binding_module=__name__)
 _apply_query.__doc__ = """(internal) Query parameters are percent-encoded with the same unreserved set SigV4's
 canonical query uses, so signing them round-trips.
 
 Raises:
     InvalidArgument"""
-_apply_query_async = _define_function("aws.internal._apply_query", "async", ["url", "params"], binding_name="_apply_query_async", binding_qualname="_apply_query_async", binding_module=__name__)
-_apply_query_async.__doc__ = """(internal) Query parameters are percent-encoded with the same unreserved set SigV4's
+_apply_query_sync = _define_function("aws.internal._apply_query", "sync",  ["url", "params"], binding_name="_apply_query_sync", binding_qualname="_apply_query_sync", binding_module=__name__)
+_apply_query_sync.__doc__ = """(internal) Query parameters are percent-encoded with the same unreserved set SigV4's
 canonical query uses, so signing them round-trips.
 
 Raises:
     InvalidArgument"""
 
 
-build_request       = _define_function("aws.internal.build_request", "sync",  ["client", "input"], ["preview", "stream"], binding_name="build_request", binding_qualname="build_request", binding_module=__name__)
+build_request      = _define_function("aws.internal.build_request", "async", ["client", "input"], ["preview", "stream"], binding_name="build_request", binding_qualname="build_request", binding_module=__name__)
 build_request.__doc__ = """The complete, UNSIGNED Converse request: typed body -> JSON -> null-pruned
 -> `request_body` passthrough merged in, plus the user's headers and query
 parameters. Signing must come after this and nothing may touch the request
@@ -807,8 +798,8 @@ and an event-stream `accept`.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-build_request_async = _define_function("aws.internal.build_request", "async", ["client", "input"], ["preview", "stream"], binding_name="build_request_async", binding_qualname="build_request_async", binding_module=__name__)
-build_request_async.__doc__ = """The complete, UNSIGNED Converse request: typed body -> JSON -> null-pruned
+build_request_sync = _define_function("aws.internal.build_request", "sync",  ["client", "input"], ["preview", "stream"], binding_name="build_request_sync", binding_qualname="build_request_sync", binding_module=__name__)
+build_request_sync.__doc__ = """The complete, UNSIGNED Converse request: typed body -> JSON -> null-pruned
 -> `request_body` passthrough merged in, plus the user's headers and query
 parameters. Signing must come after this and nothing may touch the request
 afterwards, so this is the seam request-shape tests assert on.
@@ -820,18 +811,78 @@ Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-sign       = _define_function("aws.internal.sign", "sync",  ["client", "request"], binding_name="sign", binding_qualname="sign", binding_module=__name__)
+_unset_location_note      = _define_function("aws.internal._unset_location_note", "async", ["client"], binding_name="_unset_location_note", binding_qualname="_unset_location_note", binding_module=__name__)
+_unset_location_note.__doc__ = """(internal) A note naming a `region` or `profile` configured as `env.NAME`
+that read nothing, so resolution moved on to the environment's own.
+
+Raises:
+    Io, ParseError"""
+_unset_location_note_sync = _define_function("aws.internal._unset_location_note", "sync",  ["client"], binding_name="_unset_location_note_sync", binding_qualname="_unset_location_note_sync", binding_module=__name__)
+_unset_location_note_sync.__doc__ = """(internal) A note naming a `region` or `profile` configured as `env.NAME`
+that read nothing, so resolution moved on to the environment's own.
+
+Raises:
+    Io, ParseError"""
+
+
+class StaticKeys(pydantic.BaseModel):
+    """(internal) The static credential options, resolved, as the signer takes them."""
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    access_key_id: typing.Optional[str] = None
+    secret_access_key: typing.Optional[str] = None
+    session_token: typing.Optional[str] = None
+
+
+_static_keys      = _define_function("aws.internal._static_keys", "async", ["client"], binding_name="_static_keys", binding_qualname="_static_keys", binding_module=__name__)
+_static_keys.__doc__ = """(internal) The static credentials to sign with.
+
+They are one identity, so they are all-or-nothing: when any of
+`access_key_id`, `secret_access_key` and `session_token` reads a value, the
+key pair must both read one. Otherwise the request fails naming what is
+missing; it never falls through to the provider chain, which would sign as
+whatever identity the environment holds. When none reads a value (an unset
+`env.NAME`, or blank, counts as none), all are null and the provider chain
+runs, so `env.AWS_ACCESS_KEY_ID`-style options also work where the chain
+supplies credentials.
+
+Raises:
+    Io, ParseError, InvalidRequest"""
+_static_keys_sync = _define_function("aws.internal._static_keys", "sync",  ["client"], binding_name="_static_keys_sync", binding_qualname="_static_keys_sync", binding_module=__name__)
+_static_keys_sync.__doc__ = """(internal) The static credentials to sign with.
+
+They are one identity, so they are all-or-nothing: when any of
+`access_key_id`, `secret_access_key` and `session_token` reads a value, the
+key pair must both read one. Otherwise the request fails naming what is
+missing; it never falls through to the provider chain, which would sign as
+whatever identity the environment holds. When none reads a value (an unset
+`env.NAME`, or blank, counts as none), all are null and the provider chain
+runs, so `env.AWS_ACCESS_KEY_ID`-style options also work where the chain
+supplies credentials.
+
+Raises:
+    Io, ParseError, InvalidRequest"""
+
+
+_missing_option      = _define_function("aws.internal._missing_option", "async", ["name", "option"], binding_name="_missing_option", binding_qualname="_missing_option", binding_module=__name__)
+_missing_option_sync = _define_function("aws.internal._missing_option", "sync",  ["name", "option"], binding_name="_missing_option_sync", binding_qualname="_missing_option_sync", binding_module=__name__)
+
+
+sign      = _define_function("aws.internal.sign", "async", ["client", "request"], binding_name="sign", binding_qualname="sign", binding_module=__name__)
 sign.__doc__ = """SigV4-sign the request. This is the LAST mutation: the signature covers the
 method, URL, headers and body exactly as built above.
 
 Raises:
-    InvalidRequest"""
-sign_async = _define_function("aws.internal.sign", "async", ["client", "request"], binding_name="sign_async", binding_qualname="sign_async", binding_module=__name__)
-sign_async.__doc__ = """SigV4-sign the request. This is the LAST mutation: the signature covers the
+    Io, ParseError, InvalidRequest"""
+sign_sync = _define_function("aws.internal.sign", "sync",  ["client", "request"], binding_name="sign_sync", binding_qualname="sign_sync", binding_module=__name__)
+sign_sync.__doc__ = """SigV4-sign the request. This is the LAST mutation: the signature covers the
 method, URL, headers and body exactly as built above.
 
 Raises:
-    InvalidRequest"""
+    Io, ParseError, InvalidRequest"""
 
 
 class ReasoningText(pydantic.BaseModel):
@@ -943,15 +994,15 @@ class ConverseResponse(pydantic.BaseModel):
     additionalModelResponseFields: typing.Optional[baml.json.json] = None
 
 
-_is_malformed_stop       = _define_function("aws.internal._is_malformed_stop", "sync",  ["raw"], binding_name="_is_malformed_stop", binding_qualname="_is_malformed_stop", binding_module=__name__)
-_is_malformed_stop_async = _define_function("aws.internal._is_malformed_stop", "async", ["raw"], binding_name="_is_malformed_stop_async", binding_qualname="_is_malformed_stop_async", binding_module=__name__)
+_is_malformed_stop      = _define_function("aws.internal._is_malformed_stop", "async", ["raw"], binding_name="_is_malformed_stop", binding_qualname="_is_malformed_stop", binding_module=__name__)
+_is_malformed_stop_sync = _define_function("aws.internal._is_malformed_stop", "sync",  ["raw"], binding_name="_is_malformed_stop_sync", binding_qualname="_is_malformed_stop_sync", binding_module=__name__)
 
 
-stop_reason       = _define_function("aws.internal.stop_reason", "sync",  ["raw"], binding_name="stop_reason", binding_qualname="stop_reason", binding_module=__name__)
-stop_reason_async = _define_function("aws.internal.stop_reason", "async", ["raw"], binding_name="stop_reason_async", binding_qualname="stop_reason_async", binding_module=__name__)
+stop_reason      = _define_function("aws.internal.stop_reason", "async", ["raw"], binding_name="stop_reason", binding_qualname="stop_reason", binding_module=__name__)
+stop_reason_sync = _define_function("aws.internal.stop_reason", "sync",  ["raw"], binding_name="stop_reason_sync", binding_qualname="stop_reason_sync", binding_module=__name__)
 
 
-parse_response       = _define_function("aws.internal.parse_response", "sync",  ["response"], binding_name="parse_response", binding_qualname="parse_response", binding_module=__name__)
+parse_response      = _define_function("aws.internal.parse_response", "async", ["response"], binding_name="parse_response", binding_qualname="parse_response", binding_module=__name__)
 parse_response.__doc__ = """Decode one Converse response into canonical content blocks.
 
 Unlike sys_llm (`parse_response/bedrock.rs:74-104`) this does NOT error on
@@ -962,8 +1013,8 @@ that response is malformed, not empty.
 
 Raises:
     SerializationError, InvalidResponse, ProviderError"""
-parse_response_async = _define_function("aws.internal.parse_response", "async", ["response"], binding_name="parse_response_async", binding_qualname="parse_response_async", binding_module=__name__)
-parse_response_async.__doc__ = """Decode one Converse response into canonical content blocks.
+parse_response_sync = _define_function("aws.internal.parse_response", "sync",  ["response"], binding_name="parse_response_sync", binding_qualname="parse_response_sync", binding_module=__name__)
+parse_response_sync.__doc__ = """Decode one Converse response into canonical content blocks.
 
 Unlike sys_llm (`parse_response/bedrock.rs:74-104`) this does NOT error on
 an empty content list or on a turn with no text blocks: a tool-only turn is
@@ -975,15 +1026,15 @@ Raises:
     SerializationError, InvalidResponse, ProviderError"""
 
 
-converse_usage       = _define_function("aws.internal.converse_usage", "sync",  ["usage"], binding_name="converse_usage", binding_qualname="converse_usage", binding_module=__name__)
-converse_usage_async = _define_function("aws.internal.converse_usage", "async", ["usage"], binding_name="converse_usage_async", binding_qualname="converse_usage_async", binding_module=__name__)
+converse_usage      = _define_function("aws.internal.converse_usage", "async", ["usage"], binding_name="converse_usage", binding_qualname="converse_usage", binding_module=__name__)
+converse_usage_sync = _define_function("aws.internal.converse_usage", "sync",  ["usage"], binding_name="converse_usage_sync", binding_qualname="converse_usage_sync", binding_module=__name__)
 
 
-invoke       = _define_function("aws.internal.invoke", "sync",  ["client", "input"], binding_name="invoke", binding_qualname="invoke", binding_module=__name__)
+invoke      = _define_function("aws.internal.invoke", "async", ["client", "input"], binding_name="invoke", binding_qualname="invoke", binding_module=__name__)
 invoke.__doc__ = """Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError"""
-invoke_async = _define_function("aws.internal.invoke", "async", ["client", "input"], binding_name="invoke_async", binding_qualname="invoke_async", binding_module=__name__)
-invoke_async.__doc__ = """Raises:
+invoke_sync = _define_function("aws.internal.invoke", "sync",  ["client", "input"], binding_name="invoke_sync", binding_qualname="invoke_sync", binding_module=__name__)
+invoke_sync.__doc__ = """Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError"""
 
 
@@ -1219,14 +1270,14 @@ class ConverseStreamMetadataEvent(pydantic.BaseModel):
     performanceConfig: typing.Optional[PerformanceConfiguration] = None
 
 
-decode_stream_event       = _define_function("aws.internal.decode_stream_event", "sync",  ["event_type", "data"], binding_name="decode_stream_event", binding_qualname="decode_stream_event", binding_module=__name__)
+decode_stream_event      = _define_function("aws.internal.decode_stream_event", "async", ["event_type", "data"], binding_name="decode_stream_event", binding_qualname="decode_stream_event", binding_module=__name__)
 decode_stream_event.__doc__ = """Decode one event payload by its `:event-type`; `null` for an event type
 this model does not know.
 
 Raises:
     DecodeError, ParseError"""
-decode_stream_event_async = _define_function("aws.internal.decode_stream_event", "async", ["event_type", "data"], binding_name="decode_stream_event_async", binding_qualname="decode_stream_event_async", binding_module=__name__)
-decode_stream_event_async.__doc__ = """Decode one event payload by its `:event-type`; `null` for an event type
+decode_stream_event_sync = _define_function("aws.internal.decode_stream_event", "sync",  ["event_type", "data"], binding_name="decode_stream_event_sync", binding_qualname="decode_stream_event_sync", binding_module=__name__)
+decode_stream_event_sync.__doc__ = """Decode one event payload by its `:event-type`; `null` for an event type
 this model does not know.
 
 Raises:
@@ -1286,19 +1337,19 @@ class ServiceUnavailableException(pydantic.BaseModel):
     message: typing.Optional[str] = None
 
 
-_stream_provider_error       = _define_function("aws.internal._stream_provider_error", "sync",  ["kind", "data"], binding_name="_stream_provider_error", binding_qualname="_stream_provider_error", binding_module=__name__)
-_stream_provider_error_async = _define_function("aws.internal._stream_provider_error", "async", ["kind", "data"], binding_name="_stream_provider_error_async", binding_qualname="_stream_provider_error_async", binding_module=__name__)
+_stream_provider_error      = _define_function("aws.internal._stream_provider_error", "async", ["kind", "data"], binding_name="_stream_provider_error", binding_qualname="_stream_provider_error", binding_module=__name__)
+_stream_provider_error_sync = _define_function("aws.internal._stream_provider_error", "sync",  ["kind", "data"], binding_name="_stream_provider_error_sync", binding_qualname="_stream_provider_error_sync", binding_module=__name__)
 
 
-decode_stream_batch       = _define_function("aws.internal.decode_stream_batch", "sync",  ["batch"], binding_name="decode_stream_batch", binding_qualname="decode_stream_batch", binding_module=__name__)
+decode_stream_batch      = _define_function("aws.internal.decode_stream_batch", "async", ["batch"], binding_name="decode_stream_batch", binding_qualname="decode_stream_batch", binding_module=__name__)
 decode_stream_batch.__doc__ = """One `SseStream.next()` batch -> the stream events it contains. Tool-use and
 reasoning deltas are skipped: streaming runs no tool loop, and the
 non-streaming path does not surface reasoning as text either.
 
 Raises:
     DecodeError, ParseError"""
-decode_stream_batch_async = _define_function("aws.internal.decode_stream_batch", "async", ["batch"], binding_name="decode_stream_batch_async", binding_qualname="decode_stream_batch_async", binding_module=__name__)
-decode_stream_batch_async.__doc__ = """One `SseStream.next()` batch -> the stream events it contains. Tool-use and
+decode_stream_batch_sync = _define_function("aws.internal.decode_stream_batch", "sync",  ["batch"], binding_name="decode_stream_batch_sync", binding_qualname="decode_stream_batch_sync", binding_module=__name__)
+decode_stream_batch_sync.__doc__ = """One `SseStream.next()` batch -> the stream events it contains. Tool-use and
 reasoning deltas are skipped: streaming runs no tool loop, and the
 non-streaming path does not surface reasoning as text either.
 
@@ -1306,15 +1357,15 @@ Raises:
     DecodeError, ParseError"""
 
 
-_stream_open_failure       = _define_function("aws.internal._stream_open_failure", "sync",  ["error"], binding_name="_stream_open_failure", binding_qualname="_stream_open_failure", binding_module=__name__)
+_stream_open_failure      = _define_function("aws.internal._stream_open_failure", "async", ["error"], binding_name="_stream_open_failure", binding_qualname="_stream_open_failure", binding_module=__name__)
 _stream_open_failure.__doc__ = """(internal) `send_sse` fails a non-2xx status itself ("SSE request failed
 with status 403: …"). Route the status through the classifier the
 non-streaming path uses, so a 4xx is never a retry-safe NetworkFailure.
 
 Raises:
     Timeout"""
-_stream_open_failure_async = _define_function("aws.internal._stream_open_failure", "async", ["error"], binding_name="_stream_open_failure_async", binding_qualname="_stream_open_failure_async", binding_module=__name__)
-_stream_open_failure_async.__doc__ = """(internal) `send_sse` fails a non-2xx status itself ("SSE request failed
+_stream_open_failure_sync = _define_function("aws.internal._stream_open_failure", "sync",  ["error"], binding_name="_stream_open_failure_sync", binding_qualname="_stream_open_failure_sync", binding_module=__name__)
+_stream_open_failure_sync.__doc__ = """(internal) `send_sse` fails a non-2xx status itself ("SSE request failed
 with status 403: …"). Route the status through the classifier the
 non-streaming path uses, so a 4xx is never a retry-safe NetworkFailure.
 
@@ -1322,18 +1373,21 @@ Raises:
     Timeout"""
 
 
-invoke_stream       = _define_function("aws.internal.invoke_stream", "sync",  ["client", "input"], binding_name="invoke_stream", binding_qualname="invoke_stream", binding_module=__name__)
+invoke_stream      = _define_function("aws.internal.invoke_stream", "async", ["client", "input"], binding_name="invoke_stream", binding_qualname="invoke_stream", binding_module=__name__)
 invoke_stream.__doc__ = """The streaming entry point: the signed ConverseStream request, wrapped in a
 TurnStream over the decoded event stream.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError"""
-invoke_stream_async = _define_function("aws.internal.invoke_stream", "async", ["client", "input"], binding_name="invoke_stream_async", binding_qualname="invoke_stream_async", binding_module=__name__)
-invoke_stream_async.__doc__ = """The streaming entry point: the signed ConverseStream request, wrapped in a
+invoke_stream_sync = _define_function("aws.internal.invoke_stream", "sync",  ["client", "input"], binding_name="invoke_stream_sync", binding_qualname="invoke_stream_sync", binding_module=__name__)
+invoke_stream_sync.__doc__ = """The streaming entry point: the signed ConverseStream request, wrapped in a
 TurnStream over the decoded event stream.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError"""
+
+
+PendingMessage: typing.TypeAlias = typing.Tuple[Message, bool]
 
 
 ConverseStreamEvent: typing.TypeAlias = typing.Union[MessageStartEvent, ContentBlockStartEvent, ContentBlockDeltaEvent, ContentBlockStopEvent, MessageStopEvent, ConverseStreamMetadataEvent]
@@ -1342,13 +1396,13 @@ ConverseStreamEvent: typing.TypeAlias = typing.Union[MessageStartEvent, ContentB
 __all__ = [
     "SignOptions",
     "sign_request",
-    "sign_request_async",
+    "sign_request_sync",
     "resolve_region",
-    "resolve_region_async",
+    "resolve_region_sync",
     "encode_path_label",
-    "encode_path_label_async",
+    "encode_path_label_sync",
     "converse_model_path",
-    "converse_model_path_async",
+    "converse_model_path_sync",
     "S3Location",
     "MediaSource",
     "ImageBlock",
@@ -1370,15 +1424,15 @@ __all__ = [
     "ToolConfig",
     "ConverseRequest",
     "BedrockPrompt",
-    "PendingMessage",
     "converse_request",
-    "converse_request_async",
+    "converse_request_sync",
     "converse_url",
-    "converse_url_async",
+    "converse_url_sync",
     "build_request",
-    "build_request_async",
+    "build_request_sync",
+    "StaticKeys",
     "sign",
-    "sign_async",
+    "sign_sync",
     "ReasoningText",
     "ReasoningContent",
     "ResponseToolUse",
@@ -1389,13 +1443,13 @@ __all__ = [
     "ConverseMetrics",
     "ConverseResponse",
     "stop_reason",
-    "stop_reason_async",
+    "stop_reason_sync",
     "parse_response",
-    "parse_response_async",
+    "parse_response_sync",
     "converse_usage",
-    "converse_usage_async",
+    "converse_usage_sync",
     "invoke",
-    "invoke_async",
+    "invoke_sync",
     "MessageStartEvent",
     "ToolUseBlockStart",
     "ContentBlockStart",
@@ -1416,15 +1470,16 @@ __all__ = [
     "PerformanceConfiguration",
     "ConverseStreamMetadataEvent",
     "decode_stream_event",
-    "decode_stream_event_async",
+    "decode_stream_event_sync",
     "InternalServerException",
     "ModelStreamErrorException",
     "ValidationException",
     "ThrottlingException",
     "ServiceUnavailableException",
     "decode_stream_batch",
-    "decode_stream_batch_async",
+    "decode_stream_batch_sync",
     "invoke_stream",
-    "invoke_stream_async",
+    "invoke_stream_sync",
+    "PendingMessage",
     "ConverseStreamEvent",
 ]

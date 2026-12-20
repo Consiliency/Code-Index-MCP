@@ -6,6 +6,7 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -17,11 +18,16 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from functools import wraps
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 
 from ..client_types import SearchRequestError, validate_search_mode
 from ..config.env_vars import get_semantic_summary_pass_budget
-from ..config.settings import reload_settings, resolve_inference_policy
+from ..config.settings import (
+    DecisionMode,
+    reload_settings,
+    resolve_inference_policy,
+    role_decision_mode,
+)
 from ..core.errors import IndexingError, TransientArtifactError, record_handled_error
 from ..core.ignore_patterns import EXCLUDED_DIR_PARTS as _INDEX_EXCLUDED_DIRS
 from ..core.ignore_patterns import build_walker_filter
@@ -34,11 +40,16 @@ from ..graph import (
     GraphNode,
     XRefAdapter,
 )
+from ..indexer.reranker import ROLE_PREFIX_LIMIT, RoleRanking
+from ..indexer.reranker import SearchResult as RankedHit
+from ..indexer.reranker import run_role_read
 from ..indexing.admission import exact_bounded_reason
 from ..indexing.admission import index_admission_reason as _index_admission_reason
 from ..indexing.admission import is_plugin_admission_reason
 from ..indexing.admission import plugin_admission_reason as _plugin_admission_reason
+from ..indexing.decision_policy import Role, RoleFixture
 from ..indexing.source_metadata import extract_matching_source_metadata
+from ..indexing.summary_decisions import Predecessor, SummaryWork, capture_predecessor, generation
 from ..plugin_base import IPlugin, SearchResult, SymbolDef
 from ..plugins.generic_treesitter_plugin import GenericTreeSitterPlugin
 from ..plugins.language_registry import (
@@ -62,6 +73,7 @@ from ..storage.sqlite_store import (
     classify_sqlite_storage_failure,
     matches_symbol_name,
 )
+from ..storage.store_registry import StoreRegistry
 from ..storage.two_phase import TwoPhaseCommitError, two_phase_commit
 from ..utils.semantic_indexer import SemanticIndexer
 from ..utils.semantic_indexer_registry import SemanticIndexerRegistry
@@ -71,6 +83,7 @@ from .cross_repo_coordinator import (
 )
 from .fallback import run_gated_fallback
 from .plugin_router import FileTypeMatcher, PluginCapability, PluginRouter
+from .protocol import RoleRequest
 from .query_intent import QueryIntent
 from .query_intent import classify as classify_query_intent
 from .result_aggregator import (
@@ -81,6 +94,24 @@ from .result_aggregator import (
 
 logger = logging.getLogger(__name__)
 _semantic_borrower = ContextVar("dispatcher_semantic_borrower", default=None)
+_incremental_admission: ContextVar[tuple[RepoContext, str] | None] = ContextVar(
+    "incremental_admission", default=None
+)
+
+
+@contextmanager
+def _incremental_mutation(ctx: RepoContext, admitted: str | None) -> Iterator[None]:
+    """Carry the caller's original generation through the direct dispatcher mutation."""
+    token = _incremental_admission.set((ctx, admitted) if admitted and not ctx.staging else None)
+    try:
+        yield
+    finally:
+        _incremental_admission.reset(token)
+
+
+def _incremental_generation(ctx: RepoContext) -> str | None:
+    scope = _incremental_admission.get()
+    return scope[1] if scope and scope[0] is ctx else None
 
 
 def _semantic_operation(method):
@@ -354,28 +385,88 @@ def _filename_token_boost(query: str, file_path: str) -> float:
     return -min(overlap, 3) * 0.6
 
 
+# Reserve before starting the writer. A stopped provider may still need its
+# private loop indefinitely, so neither requests nor cleanup can queue workers.
+_SUMMARY_LOOP_SLOTS = threading.BoundedSemaphore(2)
+
+
+class _SummaryLoopBusy(RuntimeError):
+    """Every isolated summary loop is running or draining."""
+
+
 def _run_coro_blocking(coro: Any) -> Any:
-    """Run an async coroutine from sync code, even when an event loop is active."""
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coro)
+    """Keep ownership through writer completion, then drain stopped providers.
 
-    result: dict[str, Any] = {}
-    error: dict[str, BaseException] = {}
+    The caller holds the writer fence. Only the outer coroutine owns persistence.
+    It must finish (including rollback) before returning control to the caller.
+    Runner shutdown, on the other hand, may wait for a cancelled predictor.
+    """
+    from contextvars import copy_context
 
-    def _runner() -> None:
+    if not _SUMMARY_LOOP_SLOTS.acquire(blocking=False):
+        coro.close()
+        raise _SummaryLoopBusy
+
+    finished = threading.Event()
+    draining = False
+    value: Any = None
+    error: BaseException | None = None
+
+    def run_writer() -> None:
+        nonlocal value, error, draining
         try:
-            result["value"] = asyncio.run(coro)
-        except BaseException as exc:  # pragma: no cover - propagated to caller
-            error["value"] = exc
+            with asyncio.Runner() as runner:
+                try:
+                    value = runner.run(coro)
+                except BaseException as exc:
+                    error = exc
+                # Even with no live tasks, Runner.close() may still have to
+                # join the default executor used by a cancelled provider.
+                pending = asyncio.all_tasks(runner.get_loop())
+                draining = bool(pending) or getattr(value, "blocked_call_reason", None) == "timeout"
+                finished.set()
+                if pending:
+                    # Do not interrupt a provider's cancellation handler with
+                    # a second cancel from Runner.close(). Keep its loop alive.
+                    for task in pending:
+                        if not task.cancelling():
+                            task.cancel()
+                    runner.run(asyncio.wait(pending))
+        except BaseException as exc:
+            if finished.is_set():
+                logger.warning("Summary loop cleanup failed (%s)", type(exc).__name__)
+            else:
+                error = exc
+        finally:
+            _SUMMARY_LOOP_SLOTS.release()
+            finished.set()
 
-    thread = threading.Thread(target=_runner, daemon=True)
-    thread.start()
-    thread.join()
-    if "value" in error:
-        raise error["value"]
-    return result.get("value")
+    try:
+        thread = threading.Thread(
+            target=copy_context().run, args=(run_writer,), name="summary-closeout", daemon=True
+        )
+        thread.start()
+    except BaseException:
+        _SUMMARY_LOOP_SLOTS.release()
+        coro.close()
+        raise
+
+    # A signal during the wait must not let the caller drop the writer fence.
+    interrupted: BaseException | None = None
+    while not finished.is_set():
+        try:
+            finished.wait()
+        except BaseException as exc:
+            interrupted = exc
+    # Let a clean loop release its slot before the next sequential pass.
+    # A cancelled provider or executor can still drain under the same cap.
+    if not draining:
+        thread.join(timeout=0.005)
+    if interrupted is not None:
+        raise interrupted
+    if error is not None:
+        raise error
+    return value
 
 
 def _run_blocking_with_timeout(func: Any, *, timeout_seconds: float) -> Any:
@@ -563,6 +654,7 @@ class EnhancedDispatcher:
         semantic_indexer_registry: Optional[SemanticIndexerRegistry] = None,
         endpoint_rerank_transport: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
         registry_path: Optional[Path] = None,
+        role_fixture: RoleFixture | None = None,
     ):
         """Initialize the enhanced dispatcher.
 
@@ -576,7 +668,8 @@ class EnhancedDispatcher:
                 deployment. Plugins always have plugin-level semantic search disabled.
             memory_aware: Whether to use memory-aware plugin management
             multi_repo_enabled: Whether to enable multi-repository support (None = auto from env)
-            reranker_type: Reranker to use — "voyage", "flashrank", "cross-encoder", or "none"
+            reranker_type: Reranker selection, including the opt-in "role-decision" policy.
+            role_fixture: Offline-only predictor and calibration for role tests.
         """
         policy = resolve_inference_policy()
         if policy.lexical_only:
@@ -651,9 +744,11 @@ class EnhancedDispatcher:
         # Retain the configured reranker type so the outcome vocabulary can name
         # the policy identity (e.g. on the semantic-skip path) truthfully.
         self._reranker_type = reranker_type
+        self._role_fixture = role_fixture
         # Structured diagnostics for the most recent _apply_reranker call.
         self._last_rerank_diagnostics = None  # type: Optional[Any]
-        if reranker_type and reranker_type != "none":
+        # Role ranking is constructed per request, never as the shared default.
+        if reranker_type and reranker_type not in {"none", "role-decision"}:
             try:
                 self._reranker = self._build_reranker(
                     reranker_type, endpoint_rerank_transport=endpoint_rerank_transport
@@ -1573,9 +1668,13 @@ class EnhancedDispatcher:
         limit: int,
         filters: Dict[str, Any],
         include_source_metadata: bool = False,
+        *,
+        ctx: RepoContext,
+        ranking: RoleRanking | None = None,
+        role_request: RoleRequest | None = None,
     ) -> List[Dict]:
         words = lexical_terms(query)
-        pool = self._candidate_limit(limit, semantic=False)
+        pool = limit if ranking is not None else self._candidate_limit(limit, semantic=False)
         if filters:
             rows = store.search_chunks_by_source_metadata(
                 **filters, query=query, limit=pool, include_chunk_id=False
@@ -1589,31 +1688,52 @@ class EnhancedDispatcher:
                 store, sym_name, kind_hint, limit, include_source_metadata=include_source_metadata
             )
             if symbols:
-                return symbols
+                if ranking is None or role_request is None:
+                    return symbols
+                candidates = symbols
+                if len(symbols) < limit:
+                    candidates, stopped = self._expand_role_symbols(
+                        store, sym_name, limit, symbols, ranking, include_source_metadata
+                    )
+                    if stopped:
+                        role_request.skip(stopped)
+                        if role_request.diagnostics is not None:
+                            role_request.diagnostics["returned_count"] = len(symbols)
+                        return symbols
+                return self._rank_role_hits(ctx, query, candidates, symbols, ranking, role_request)
 
+        candidates = [
+            lexical_candidate(
+                store,
+                row,
+                words,
+                include_source_metadata=include_source_metadata,
+            )
+            for row in self._scored_lexical_rows(store, query, limit)[:pool]
+        ]
+        if candidates and ranking is not None and role_request is not None:
+            ranked = self._rank_role_hits(ctx, query, candidates, candidates, ranking, role_request)
+            return [
+                {key: value for key, value in row.items() if not key.startswith("_rerank_")}
+                for row in ranked
+            ]
+        return self._rank_matches(store, query, candidates, limit)
+
+    @staticmethod
+    def _scored_lexical_rows(store: SQLiteStore, query: str, limit: int) -> List[Dict]:
         # Oversample before path penalties, then hydrate only the ranking pool.
         # FTS5 scores are negative: smaller values are better.
-        rows = lexical_rows(store, query, max(limit * 8, 50), expand=True)
         scored = []
-        for row in rows:
+        for row in lexical_rows(store, query, max(limit * 8, 50), expand=True):
             path = row.get("filepath") or row.get("file_path", "")
             score = (
                 row.get("score", 0.0)
                 + _path_score_penalty(path)
                 + _filename_token_boost(query, path)
             )
-            scored.append((score, row))
-        scored.sort(key=lambda pair: pair[0])
-        candidates = [
-            lexical_candidate(
-                store,
-                {**row, "score": score},
-                words,
-                include_source_metadata=include_source_metadata,
-            )
-            for score, row in scored[:pool]
-        ]
-        return self._rank_matches(store, query, candidates, limit)
+            scored.append({**row, "score": score})
+        scored.sort(key=lambda row: row["score"])
+        return scored
 
     def _symbol_route(
         self,
@@ -1641,9 +1761,12 @@ class EnhancedDispatcher:
                 snippet = row.get("signature") or row.get("documentation") or ""
                 metadata = None
                 if include_source_metadata:
-                    metadata = extract_matching_source_metadata(
-                        sqlite_store.find_symbol_chunk_metadata(row["file_id"], row["id"])
-                    )
+                    try:
+                        metadata = extract_matching_source_metadata(
+                            sqlite_store.find_symbol_chunk_metadata(row["file_id"], row["id"])
+                        )
+                    except Exception as exc:
+                        record_handled_error(__name__, exc)
                 results.append(
                     {
                         "file": file_path,
@@ -2046,6 +2169,171 @@ class EnhancedDispatcher:
             return False
         return True
 
+    @staticmethod
+    def _role_hit(root: Path, item: Dict) -> RankedHit:
+        """Project selected evidence only. Never open paths or fetch a file's first chunk."""
+        path = Path(item["file"])
+        if path.is_absolute():
+            path = path.relative_to(root)
+        line = item.get("line") or 1
+        return RankedHit(
+            file_path=path.as_posix(),
+            start_line=line,
+            end_line=item.get("line_end") or line,
+            column=0,
+            snippet=item.get("snippet") or item.get("symbol") or "",
+            match_type="exact",
+            score=item.get("score", 0.0),
+            context=path.as_posix(),
+        )
+
+    def _rank_role_hits(
+        self,
+        ctx: RepoContext,
+        query: str,
+        candidates: List[Dict],
+        baseline: List[Dict],
+        ranking: RoleRanking,
+        request: RoleRequest,
+    ) -> List[Dict]:
+        """Map a complete permutation back to original dictionaries, preserving the tail."""
+        from ..indexer.reranker import RerankOutcome, RoleDecisionReranker, SyncRerankerAdapter
+
+        started = time.monotonic()
+        # Leave room to return a policy timeout and snapshot the attempted count.
+        margin = min(0.005, max(0.0, ranking.deadline - started) / 10)
+        ranker = RoleDecisionReranker(replace(ranking, deadline=ranking.deadline - margin))
+        output = baseline
+        try:
+            hits = [
+                self._role_hit(ctx.workspace_root, item) for item in candidates[:ROLE_PREFIX_LIMIT]
+            ]
+            if time.monotonic() >= ranking.deadline:
+                raise TimeoutError
+            adapter = SyncRerankerAdapter(ranker, deadline=ranking.deadline)
+            result = adapter.rerank(query, hits, len(hits))
+            diag = ranker.diagnostics
+            if time.monotonic() >= ranking.deadline:
+                raise TimeoutError
+            indices = [item.original_rank for item in result.data.results]
+            if sorted(indices) != list(range(len(hits))):
+                raise ValueError("invalid_permutation")
+            if ranking.mode is DecisionMode.ENFORCE and (not diag.error or diag.fallback_provider):
+                output = [candidates[i] for i in indices] + candidates[len(hits) :]
+        except (Exception, asyncio.CancelledError) as exc:
+            # The isolated worker may still be unwinding a cancellation. Publish
+            # a separate snapshot and forbid it from starting another batch.
+            attempts = ranker.close_attempts()
+            diag = replace(
+                ranker.diagnostics,
+                attempted_count=attempts,
+                provider="jev" if attempts else None,
+                failed_provider="jev" if attempts else None,
+                fallback_provider=None,
+            )
+            if isinstance(exc, asyncio.CancelledError):
+                diag.error = "cancelled"
+            else:
+                diag.error = "timeout" if isinstance(exc, TimeoutError) else "unavailable"
+            diag.outcome = RerankOutcome.FAILED
+            diag.reordered = False
+        diag.returned_count = len(output)
+        diag.duration_ms = round((time.monotonic() - started) * 1000, 2)
+        request.diagnostics = diag.to_dict()
+        self._record_rerank_diagnostics(diag)
+        return output
+
+    @staticmethod
+    def _with_source_metadata(
+        sqlite_store: SQLiteStore, item: Dict, *, selected: tuple[int, str]
+    ) -> Dict:
+        """A failed optional read must preserve the hit and the rest of the ranking."""
+        try:
+            line = int(item.get("line") or 1)
+            chunk = sqlite_store.find_chunk_at_line(item["file"], line, selected=selected)
+            if not chunk or (chunk["chunk_start"], chunk["chunk_end"]) != (line, item["line_end"]):
+                return item
+            metadata = extract_matching_source_metadata(chunk.get("metadata"))
+        except Exception as exc:
+            # This covers only enrichment. Cancellation and the service's
+            # independent generation recheck still govern the entire query.
+            record_handled_error(__name__, exc)
+            return item
+        return {**item, "source_metadata": metadata} if metadata is not None else item
+
+    def _expand_role_symbols(
+        self,
+        store: SQLiteStore,
+        identifier: str,
+        limit: int,
+        symbols: List[Dict],
+        ranking: RoleRanking,
+        include_source_metadata: bool,
+    ) -> tuple[List[Dict], str | None]:
+        """Keep all optional reads off the caller and discard unfinished expansion."""
+        # Ineligible requests must not queue behind a saturated worker pool.
+        reason: str | None = None
+
+        def stopped() -> bool:
+            nonlocal reason
+            reason = reason or ranking.enrichment_stop_reason()
+            return reason is not None
+
+        def expand() -> List[Dict]:
+            hits = list(symbols)
+            excluded: Dict[Path, set[tuple[int, int]]] = {}
+            for hit in symbols:
+                path = Path(hit["file"])
+                excluded.setdefault(path, set()).add((hit["line"], hit["line_end"] or hit["line"]))
+            for row in self._scored_lexical_rows(store, identifier, limit):
+                if stopped():
+                    return symbols
+                path = row.get("filepath") or row.get("file_path", "")
+                if not path:
+                    continue
+                spans = excluded.setdefault(Path(path), set())
+                reference = row.get("file_id", path)
+                try:
+                    matches = store.find_identifier_chunks(
+                        reference,
+                        identifier,
+                        spans,
+                        limit - len(hits),
+                        file_path=path,
+                        unchunked_content=row.get("content"),
+                        matched_rowid=row.get("_fts_rowid"),
+                        stopped=stopped,
+                    )
+                except Exception as exc:
+                    record_handled_error(__name__, exc)
+                    continue
+                for match in matches:
+                    selected = match.pop("_selected_chunk", None)
+                    span = (match["line"], match["line_end"])
+                    spans.add(span)
+                    hit = dict(file=path, score=row["score"], language=row.get("language"), **match)
+                    if (
+                        selected and include_source_metadata and ranking.mode is DecisionMode.ENFORCE
+                    ):
+                        if stopped():
+                            return symbols
+                        hit = self._with_source_metadata(store, hit, selected=selected)
+                    hits.append(hit)
+                if len(hits) == limit:
+                    break
+            return hits
+
+        try:
+            if stopped():
+                return symbols, reason
+            hits = run_role_read(expand, ranking.deadline)
+        except TimeoutError:
+            return symbols, "timeout"
+        except Exception as exc:
+            record_handled_error(__name__, exc)
+            return symbols, "unavailable"
+        return (symbols, reason) if reason else (hits, None)
+
     def search(
         self,
         ctx: RepoContext,
@@ -2058,6 +2346,8 @@ class EnhancedDispatcher:
         history_labels: Optional[List[str]] = None,
         history_repos: Optional[List[str]] = None,
         include_source_metadata: bool = False,
+        role: Role | None = None,
+        role_request: RoleRequest | None = None,
     ) -> Iterable[SearchResult]:
         """Search for code and documentation scoped to ctx.repo_id."""
         _hp_t0 = time.perf_counter()
@@ -2080,6 +2370,39 @@ class EnhancedDispatcher:
                 "history_labels": history_labels,
                 "history_repos": history_repos,
             }
+        ranking = None
+        if role is not None:
+            role_request = role_request or RoleRequest()
+            mode = role_decision_mode()
+            if (
+                semantic
+                or fuzzy
+                or source_type
+                or friction_categories
+                or history_labels
+                or history_repos
+                or not sqlite_store
+                or self._reranker_type != "role-decision"
+            ):
+                role_request.skip("unsupported_role")
+            elif mode is DecisionMode.OFF:
+                role_request.skip("off")
+            else:
+                try:
+                    seconds = float(
+                        os.getenv("MCP_RERANK_TIMEOUT_S", str(_DEFAULT_RERANK_TIMEOUT_S))
+                    )
+                except ValueError:
+                    seconds = _DEFAULT_RERANK_TIMEOUT_S
+                if not math.isfinite(seconds):
+                    seconds = 0.0
+                ranking = RoleRanking(
+                    role,
+                    mode,
+                    min(role_request.deadline, time.monotonic() + seconds),
+                    role_request.cancel_check,
+                    self._role_fixture,
+                )
 
         try:
             if semantic:
@@ -2119,13 +2442,22 @@ class EnhancedDispatcher:
 
             if sqlite_store:
                 matches = self._lexical_matches(
-                    sqlite_store, query, limit, filters, include_source_metadata
+                    sqlite_store,
+                    query,
+                    limit,
+                    filters,
+                    include_source_metadata,
+                    ctx=ctx,
+                    ranking=ranking,
+                    role_request=role_request,
                 )
                 if matches or filtered:
                     yield from matches
                     self._operation_stats["searches"] += 1
                     self._operation_stats["total_time"] += time.time() - start_time
                     return
+                if ranking is not None and role_request is not None:
+                    role_request.skip("unsupported_role")
 
             # Only unfiltered misses and legacy plugin-only contexts reach this path.
             repo_plugins = self._plugin_set_registry.plugins_for(ctx.repo_id)
@@ -2347,7 +2679,14 @@ class EnhancedDispatcher:
                 pass
 
     @_semantic_operation
-    def index_file(self, ctx: RepoContext, path: Path, do_semantic: bool = True) -> IndexResult:
+    def index_file(
+        self,
+        ctx: RepoContext,
+        path: Path,
+        do_semantic: bool = True,
+        *,
+        predecessor: Predecessor | None = None,
+    ) -> IndexResult:
         """Index a single file if it has changed."""
         path = self._input_path(ctx, path)
         if build_walker_filter(ctx.workspace_root)(path):
@@ -2393,6 +2732,8 @@ class EnhancedDispatcher:
                     actual_hash=None,
                 )
 
+            if do_semantic and predecessor is None:
+                predecessor = capture_predecessor(ctx, path)
             bounded_python_shard = self._build_exact_bounded_python_shard(
                 path, content, ctx.workspace_root
             )
@@ -2495,7 +2836,9 @@ class EnhancedDispatcher:
             _sem = self._get_semantic_indexer(ctx)
             if do_semantic and _sem:
                 try:
-                    semantic_stats = self.rebuild_semantic_for_paths(ctx, [path])
+                    semantic_stats = self.rebuild_semantic_for_paths(
+                        ctx, [path], **({"predecessor": predecessor} if predecessor else {})
+                    )
                 except Exception as e:
                     logger.warning(f"Semantic indexing failed for {path}: {type(e).__name__}")
                     raise RuntimeError("Semantic indexing did not complete") from e
@@ -2511,7 +2854,9 @@ class EnhancedDispatcher:
                     "Required semantic mutation did not complete",
                     semantic=semantic_stats,
                 )
-            self._require_pending_vector_deletions_drained(ctx, _sem)
+            deletion_error = self._finish_vector_deletions(ctx, path, _sem, semantic_stats)
+            if deletion_error:
+                return deletion_error
             self._remember_indexed_path(ctx, path, content)
 
             return IndexResult(
@@ -2902,9 +3247,14 @@ class EnhancedDispatcher:
         paths: List[Path],
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
+        *,
+        predecessor: Predecessor | None = None,
     ) -> Dict[str, Any]:
         """Run the summary-first strict semantic pipeline for selected files."""
+        work = SummaryWork()
         stats: Dict[str, Any] = {
+            "summary_work": work.to_dict(),
+            "summaries_committed": 0,
             "summaries_written": 0,
             "summary_chunks_attempted": 0,
             "summary_missing_chunks": 0,
@@ -2933,6 +3283,8 @@ class EnhancedDispatcher:
             progress_callback(
                 {
                     "stage": stage,
+                    "summary_work": work.to_dict(),
+                    "summaries_committed": stats["summaries_committed"],
                     "stage_family": stage_family,
                     "blocker_source": blocker_source,
                     "semantic_stage": stats.get("semantic_stage"),
@@ -2959,6 +3311,63 @@ class EnhancedDispatcher:
             summarize_collection_bootstrap,
         )
 
+        def cancelled() -> Dict[str, Any]:
+            missing = self._count_missing_summaries_for_paths(ctx, normalized_paths)
+            stats.update(
+                summary_missing_chunks=missing,
+                summary_remaining_chunks=missing,
+                summary_scope_drained=missing == 0,
+                semantic_stage="cancelled",
+                semantic_blocked=len(normalized_paths),
+                cancelled=True,
+            )
+            emit_progress("cancelled", "semantic_closeout", "summary_call_shutdown")
+            return stats
+
+        def fenced() -> Dict[str, Any]:
+            # Never infer a commit from the replacement's coverage, even when
+            # it contains all the same rows as the admitted generation.
+            if Path(active_store.db_path).is_file():
+                try:
+                    missing = self._count_missing_summaries_for_paths(ctx, normalized_paths)
+                    stats["summary_missing_chunks"] = stats["summary_remaining_chunks"] = missing
+                except (OSError, sqlite3.Error, RuntimeError):
+                    pass
+            stats.update(
+                summary_scope_drained=False,
+                semantic_stage="blocked_summary_generation",
+                semantic_blocked=len(normalized_paths),
+                semantic_error="Index generation changed during semantic closeout",
+            )
+            emit_progress("blocked_summary_generation", "semantic_closeout", "semantic_closeout")
+            return stats
+
+        if predecessor and (
+            len(normalized_paths) != 1 or predecessor.path != str(normalized_paths[0])
+        ):
+            predecessor = None
+        # Bind every file-backed closeout, even when decisions are disabled.
+        guarded = predecessor is not None or Path(active_store.db_path).is_file()
+        admitted = None
+        try:
+            if guarded:
+                admitted = predecessor.generation if predecessor else generation(ctx)
+        except OSError:
+            return fenced()
+
+        def generation_current() -> bool:
+            if admitted is None:
+                return True
+            try:
+                # The context is a snapshot. Revalidate registered ownership too.
+                if self._semantic_registry is not None:
+                    self._semantic_registry._resolve(ctx.repo_id, ctx)
+                return generation(ctx) == admitted
+            except (KeyError, OSError, RuntimeError, ValueError):
+                return False
+
+        if not generation_current():
+            return fenced()
         settings = reload_settings()
         profile_id = settings.get_semantic_default_profile()
         summarization_config = settings.get_profile_summarization_config(profile_id)
@@ -2968,9 +3377,12 @@ class EnhancedDispatcher:
             qdrant_client=None,
             summarization_config=summarization_config,
         )
+        if guarded:
+            writer.generation_current = generation_current
+            writer.predecessor = predecessor
         semantic_stage_timeout_seconds = max(60, settings.semantic_preflight_timeout_seconds * 12)
-        # Keep each summary pass bounded enough to make durable progress inside
-        # the per-pass timeout instead of attempting the entire repo backlog at once.
+        deadline = time.monotonic() + semantic_stage_timeout_seconds
+        # Passes and recovery share one budget, including time outside the writer.
         summary_limit = min(512, max(64, len(normalized_paths)))
         min_summary_limit = 1
         # SEMANTIC_SUMMARY_PASS_BUDGET: None (env 0) lets a large first build drain.
@@ -2988,28 +3400,83 @@ class EnhancedDispatcher:
                 "summary_call_shutdown",
             )
 
+        def expired() -> bool:
+            return time.monotonic() >= deadline
+
+        def stage_timeout() -> Dict[str, Any]:
+            missing = self._count_missing_summaries_for_paths(ctx, normalized_paths)
+            stats.update(
+                summary_missing_chunks=missing,
+                summary_remaining_chunks=missing,
+                summary_scope_drained=missing == 0,
+                summary_call_timed_out=True,
+                summary_call_timeout_seconds=semantic_stage_timeout_seconds,
+                semantic_stage="blocked_summary_timeout",
+                semantic_blocked=len(normalized_paths),
+                semantic_error="Summary deadline expired before strict semantic indexing",
+            )
+            if summary_missing_ids:
+                stats["summary_missing_chunk_ids"] = sorted(set(summary_missing_ids))
+            emit_progress("blocked_summary_timeout", "semantic_closeout", "summary_call_shutdown")
+            return stats
+
+        async def summary_pass() -> Any:
+            # Let the owner report its tally and settle any transaction. Only
+            # the generation child can be abandoned at the absolute deadline.
+            return await writer.process_scope(
+                limit=summary_limit,
+                target_paths=normalized_paths,
+                max_batches=1,
+                cancel_check=cancel_check,
+                deadline=deadline,
+            )
+
         while remaining_missing > 0:
+            if expired():
+                return stage_timeout()
             if cancel_check is not None and cancel_check():
-                stats["summary_missing_chunks"] = remaining_missing
-                stats["semantic_stage"] = "cancelled"
-                stats["semantic_blocked"] = len(normalized_paths)
-                stats["cancelled"] = True
-                emit_progress("cancelled", "semantic_closeout", "summary_call_shutdown")
-                return stats
-            missing_before_pass = remaining_missing
-            try:
-                summary_result = _run_coro_blocking(
-                    asyncio.wait_for(
-                        writer.process_scope(
-                            limit=summary_limit,
-                            target_paths=normalized_paths,
-                            max_batches=1,
-                            cancel_check=cancel_check,
-                        ),
-                        timeout=semantic_stage_timeout_seconds,
-                    )
+                return cancelled()
+            if not generation_current():
+                return fenced()
+            if (
+                not ctx.staging
+                and isinstance(active_store, SQLiteStore)
+                and active_store.has_foreign_chunk_summary(normalized_paths)
+            ):
+                stats.update(
+                    summary_scope_drained=False,
+                    summary_missing_chunks=remaining_missing,
+                    summary_remaining_chunks=remaining_missing,
+                    semantic_stage="blocked_summary_ownership",
+                    semantic_blocked=len(normalized_paths),
+                    semantic_error="A selected chunk's summary belongs to another file",
                 )
+                emit_progress(
+                    "blocked_summary_ownership", "semantic_closeout", "summary_call_shutdown"
+                )
+                return stats
+            try:
+                summary_result = _run_coro_blocking(summary_pass())
+            except _SummaryLoopBusy:
+                if not generation_current():
+                    return fenced()
+                stats.update(
+                    summary_scope_drained=False,
+                    summary_missing_chunks=remaining_missing,
+                    summary_remaining_chunks=remaining_missing,
+                    semantic_stage="blocked_summary_generation",
+                    semantic_blocked=len(normalized_paths),
+                    semantic_error="Summary workers are busy. Retry after active calls drain.",
+                )
+                emit_progress(
+                    "blocked_summary_generation", "semantic_closeout", "summary_call_shutdown"
+                )
+                return stats
             except TimeoutError:
+                if not generation_current():
+                    return fenced()
+                if expired():
+                    return stage_timeout()
                 refreshed_missing = self._count_missing_summaries_for_paths(ctx, normalized_paths)
                 if refreshed_missing < remaining_missing:
                     remaining_missing = refreshed_missing
@@ -3018,20 +3485,17 @@ class EnhancedDispatcher:
                 if summary_limit > min_summary_limit:
                     summary_limit = max(min_summary_limit, summary_limit // 2)
                     continue
-                stats["summary_missing_chunks"] = remaining_missing
-                stats["semantic_stage"] = "blocked_summary_timeout"
-                stats["semantic_blocked"] = len(normalized_paths)
-                stats["semantic_error"] = (
-                    "Summary generation timed out before strict semantic indexing could start"
-                )
-                if summary_missing_ids:
-                    stats["summary_missing_chunk_ids"] = sorted(set(summary_missing_ids))
-                emit_progress(
-                    "blocked_summary_timeout",
-                    "semantic_closeout",
-                    "summary_call_shutdown",
-                )
-                return stats
+                return stage_timeout()
+            pass_work = getattr(summary_result, "work", SummaryWork())
+            work.add(pass_work)
+            stats["summary_work"] = work.to_dict()
+            stats["summaries_committed"] += getattr(summary_result, "summaries_committed", 0)
+            stats["summaries_written"] += summary_result.summaries_written
+            stats["summary_chunks_attempted"] += summary_result.chunks_attempted
+            if getattr(summary_result, "write_fenced", False) or not generation_current():
+                missing = getattr(summary_result, "remaining_chunks", remaining_missing)
+                stats["summary_missing_chunks"] = stats["summary_remaining_chunks"] = missing
+                return fenced()
             if getattr(summary_result, "blocked_call_reason", None) == "timeout":
                 summary_missing_ids.extend(summary_result.missing_chunk_ids)
                 remaining_missing = self._count_missing_summaries_for_paths(ctx, normalized_paths)
@@ -3052,7 +3516,7 @@ class EnhancedDispatcher:
                 stats["semantic_blocked"] = len(normalized_paths)
                 timeout_seconds = getattr(summary_result, "blocked_call_timeout_seconds", None)
                 timeout_detail = (
-                    f" after {timeout_seconds:.0f} seconds"
+                    f" after {timeout_seconds:.3g} seconds"
                     if isinstance(timeout_seconds, (int, float))
                     else ""
                 )
@@ -3071,18 +3535,11 @@ class EnhancedDispatcher:
                     "summary_call_shutdown",
                 )
                 return stats
+            if expired():
+                return stage_timeout()
             if getattr(summary_result, "cancelled", False):
-                stats["summary_missing_chunks"] = self._count_missing_summaries_for_paths(
-                    ctx, normalized_paths
-                )
-                stats["semantic_stage"] = "cancelled"
-                stats["semantic_blocked"] = len(normalized_paths)
-                stats["cancelled"] = True
-                emit_progress("cancelled", "semantic_closeout", "summary_call_shutdown")
-                return stats
+                return cancelled()
             stats["summary_passes"] += 1
-            stats["summaries_written"] += summary_result.summaries_written
-            stats["summary_chunks_attempted"] += summary_result.chunks_attempted
             summary_missing_ids.extend(summary_result.missing_chunk_ids)
             remaining_missing = self._count_missing_summaries_for_paths(ctx, normalized_paths)
             stats["summary_remaining_chunks"] = remaining_missing
@@ -3107,10 +3564,8 @@ class EnhancedDispatcher:
                             "semantic_closeout",
                         )
                         return stats
-            # A bounded budget caps every completed pass while summaries remain,
-            # including zero-progress passes that would otherwise retry with a
-            # smaller summary_limit. Unbounded runs (None) still end through the
-            # size-one no-progress guard below.
+            # A bounded budget caps every completed pass while summaries remain.
+            # A partial failure must not reselect the same targets in this run.
             if (
                 remaining_missing > 0
                 and max_summary_passes is not None
@@ -3133,8 +3588,19 @@ class EnhancedDispatcher:
                     "semantic_closeout",
                 )
                 return stats
+            if getattr(summary_result, "blocked_call_reason", None) or getattr(
+                summary_result, "write_busy", False
+            ):
+                break
             if summary_result.summaries_written == 0:
-                if remaining_missing >= missing_before_pass and summary_limit > min_summary_limit:
+                # Shrink an idle window without repeating provider calls.
+                if (
+                    remaining_missing >= previous_missing
+                    and summary_limit > min_summary_limit
+                    and not summary_result.missing_chunk_ids
+                    and not pass_work.decision_attempts
+                    and not pass_work.generation_calls
+                ):
                     summary_limit = max(min_summary_limit, summary_limit // 2)
                     continue
                 break
@@ -3158,6 +3624,12 @@ class EnhancedDispatcher:
             )
             return stats
 
+        if not generation_current():
+            return fenced()
+        if cancel_check is not None and cancel_check():
+            return cancelled()
+        if expired():
+            return stage_timeout()
         if ctx.staging:
             _sem._prepare_for_writes()
             semantic_preflight: Dict[str, Any] = {
@@ -3176,6 +3648,12 @@ class EnhancedDispatcher:
                 settings=settings,
                 strict=False,
             ).to_dict()
+        if not generation_current():
+            return fenced()
+        if cancel_check is not None and cancel_check():
+            return cancelled()
+        if expired():
+            return stage_timeout()
         collection_bootstrap = summarize_collection_bootstrap(semantic_preflight)
         if not semantic_preflight.get("can_write_semantic_vectors", True):
             blocker = semantic_preflight.get("blocker") or {}
@@ -3184,6 +3662,12 @@ class EnhancedDispatcher:
                     settings=settings,
                     profile=profile_id,
                 ).to_dict()
+                if not generation_current():
+                    return fenced()
+                if cancel_check is not None and cancel_check():
+                    return cancelled()
+                if expired():
+                    return stage_timeout()
                 semantic_preflight = run_semantic_preflight(
                     settings=settings,
                     strict=False,
@@ -3205,27 +3689,68 @@ class EnhancedDispatcher:
             )
             return stats
         if cancel_check is not None and cancel_check():
-            stats["semantic_stage"] = "cancelled"
-            stats["semantic_blocked"] = len(normalized_paths)
-            stats["cancelled"] = True
-            emit_progress("cancelled", "semantic_closeout", "semantic_closeout")
-            return stats
+            return cancelled()
+
+        if expired():
+            return stage_timeout()
+
+        def verify_stored_file(path: Path) -> Tuple[int, str, str]:
+            if (
+                admitted is None
+                or not generation_current()
+                or _sem.sqlite_store is not active_store
+            ):
+                raise RuntimeError("Semantic input generation is no longer current")
+            repo_path = getattr(ctx.registry_entry, "path", None) or ctx.workspace_root
+            repo = active_store.get_repository(str(Path(repo_path).expanduser().resolve()))
+            row = active_store.get_file_by_path(path, repo["id"]) if repo else None
+            if not row or not row["content_hash"]:
+                raise RuntimeError("Strict semantic input has no current stored file")
+
+            source = path.read_bytes()
+            raw_hash = hashlib.sha256(source).hexdigest()
+            if raw_hash != row["content_hash"]:
+                # Dispatcher shards hash decoded text with universal newlines.
+                try:
+                    content = source.decode("utf-8")
+                except UnicodeDecodeError:
+                    content = source.decode("latin-1")
+                content = content.replace("\r\n", "\n").replace("\r", "\n")
+                if self._get_file_hash(content) != row["content_hash"]:
+                    raise RuntimeError("Strict semantic input differs from the stored file")
+            if not generation_current():
+                raise RuntimeError("Semantic input generation is no longer current")
+            return row["id"], row["content_hash"], raw_hash
+
+        def index_batch() -> Dict[str, Any] | None:
+            contract = (
+                self.get_semantic_summary_contract(ctx)
+                if callable(getattr(writer, "_prompt_fingerprint", None))
+                else None
+            )
+            if (
+                not generation_current()
+                or (cancel_check is not None and cancel_check())
+                or expired()
+            ):
+                return None
+            return _sem.index_files_batch(
+                normalized_paths,
+                embed_batch_size=1000,
+                require_summaries=True,
+                semantic_preflight=semantic_preflight,
+                expected_summary_contract=contract,
+                verify_stored_file=None if ctx.staging else verify_stored_file,
+            )
 
         try:
             sem_stats = _run_blocking_with_timeout(
-                lambda: _sem.index_files_batch(
-                    normalized_paths,
-                    embed_batch_size=1000,
-                    require_summaries=True,
-                    semantic_preflight=semantic_preflight,
-                    expected_summary_contract=(
-                        self.get_semantic_summary_contract(ctx)
-                        if callable(getattr(writer, "_prompt_fingerprint", None))
-                        else None
-                    ),
-                ),
-                timeout_seconds=semantic_stage_timeout_seconds,
+                index_batch, timeout_seconds=max(0.0, deadline - time.monotonic())
             )
+            if not generation_current():
+                return fenced()
+            if sem_stats is None:
+                return stage_timeout() if expired() else cancelled()
         except TimeoutError:
             stats["semantic_stage"] = "blocked_semantic_batch_timeout"
             stats["semantic_blocked"] = len(normalized_paths)
@@ -3622,7 +4147,7 @@ class EnhancedDispatcher:
             )
 
     def _require_pending_vector_deletions_drained(
-        self, ctx: RepoContext, sem: Optional[SemanticIndexer]
+        self, ctx: RepoContext, sem: Optional[SemanticIndexer], *, admitted: str | None = None
     ) -> None:
         """Fence a direct mutation until its orphaned remote vectors are deleted."""
         store = ctx.sqlite_store
@@ -3632,15 +4157,75 @@ class EnhancedDispatcher:
             return
         if sem is None:
             raise RuntimeError("Required semantic deletion did not complete")
+        if admitted is None:
+            admitted = _incremental_generation(ctx)
+
+        def check_generation() -> None:
+            if admitted is not None:
+                if self._semantic_registry is not None:
+                    self._semantic_registry._resolve(ctx.repo_id, ctx)
+                if generation(ctx) != admitted or (
+                    store.registry_binding is not None
+                    and store.registry_binding != StoreRegistry.binding(ctx.registry_entry)
+                ):
+                    raise RuntimeError("Index generation changed during vector cleanup")
+
+        def delete(collection: str | None, point_ids: list[Any]) -> None:
+            check_generation()
+            sem.delete_remote_points(point_ids, collection=collection)
+            check_generation()
+
         owner = _deletion_collection(ctx, sem)
-        outcome = store.drain_pending_vector_deletions(
-            lambda collection, point_ids: sem.delete_remote_points(
-                point_ids, collection=collection
-            ),
-            only_collection=owner,
-        )
+        check_generation()
+        outcome = store.drain_pending_vector_deletions(delete, only_collection=owner)
+        check_generation()
         if outcome["groups_failed"] or store.has_pending_vector_deletions(owner):
             raise RuntimeError("Required semantic deletion did not complete")
+
+    def _finish_vector_deletions(
+        self,
+        ctx: RepoContext,
+        path: Path,
+        sem: Optional[SemanticIndexer],
+        stats: Optional[Dict[str, Any]],
+    ) -> Optional[IndexResult]:
+        """Keep completed semantic work visible when only the strict drain fails."""
+        try:
+            self._require_pending_vector_deletions_drained(ctx, sem)
+        except Exception as exc:
+            return IndexResult(
+                IndexResultStatus.ERROR,
+                path,
+                None,
+                None,
+                str(exc),
+                semantic={**(stats or {}), "pending_vector_deletion": True},
+            )
+        # A missing lease can leave no orphan rows (e.g. a rename). The file
+        # still needs its first semantic batch when the registry recovers.
+        if (
+            sem is None
+            and _incremental_generation(ctx) is not None
+            and self._semantic_enabled
+            and (self._semantic_registry is not None or self._is_registered_context(ctx))
+        ):
+            return IndexResult(
+                IndexResultStatus.ERROR,
+                path,
+                None,
+                None,
+                "Semantic indexer unavailable",
+                semantic={"semantic_blocked": 1},
+            )
+        return None
+
+    @_semantic_operation
+    def retry_pending_vector_deletions(self, ctx: RepoContext, admitted: str) -> None:
+        """Retry a direct mutation's ledger under a fresh semantic lease."""
+        if ctx.staging:
+            return
+        sem = self._get_semantic_indexer(ctx)
+        self._require_pending_vector_deletions_drained(ctx, sem, admitted=admitted)
 
     @_semantic_operation
     def index_directory(
@@ -4241,7 +4826,6 @@ class EnhancedDispatcher:
         )
 
         try:
-            semantic_stats = None
             _sem = self._get_semantic_indexer(ctx)
             if ctx.sqlite_store:
                 from ..core.path_resolver import PathResolver
@@ -4249,11 +4833,6 @@ class EnhancedDispatcher:
                 path_resolver = PathResolver(repository_root=ctx.workspace_root)
                 try:
                     relative_path = path_resolver.normalize_path(path)
-                    invalidation = ctx.sqlite_store.plan_semantic_invalidation(
-                        relative_path,
-                        repository_id=self._sqlite_repository_id(ctx),
-                        profile_id=(_sem.semantic_profile.profile_id if _sem is not None else None),
-                    )
                     removed = ctx.sqlite_store.remove_file(
                         relative_path, repository_id=self._sqlite_repository_id(ctx)
                     )
@@ -4272,12 +4851,8 @@ class EnhancedDispatcher:
                             actual_hash=None,
                             error="indexed file row not found",
                         )
-                    if _sem is not None:
-                        semantic_stats = _sem.cleanup_stale_semantic_artifacts(
-                            profile_id=_sem.semantic_profile.profile_id,
-                            invalidation=invalidation,
-                            sqlite_store=ctx.sqlite_store,
-                        )
+                    # SQLite already retired the owned links. Looking them up again
+                    # by chunk ID could delete a new owner's summary and vectors.
                     self._require_pending_vector_deletions_drained(ctx, _sem)
                 except Exception as e:
                     logger.error(f"Error removing from SQLite: {type(e).__name__}")
@@ -4300,7 +4875,6 @@ class EnhancedDispatcher:
             # Update statistics
             if primary_result.status == IndexResultStatus.DELETED:
                 self._operation_stats["deletions"] = self._operation_stats.get("deletions", 0) + 1
-            primary_result.semantic = semantic_stats
             return primary_result
 
         except Exception as e:
@@ -4376,6 +4950,7 @@ class EnhancedDispatcher:
             profile_id=_sem.semantic_profile.profile_id if _sem is not None else None,
             new_relative_path=new_relative,
             preserve_matching_summaries=True,
+            capture_move_points=not ctx.staging,
             expected_summary_profile_id=semantic_contract.get("profile_id"),
             expected_prompt_fingerprint=semantic_contract.get("prompt_fingerprint"),
         )
@@ -4403,6 +4978,9 @@ class EnhancedDispatcher:
                 content_hash=content_hash,
                 # Only staged moves can be deferred later (#117).
                 **({"move_record": move_record} if ctx.staging else {}),
+                defer_vector_cleanup=(
+                    not ctx.staging and _sem is None and getattr(self, "_semantic_enabled", False)
+                ),
             )
             if not moved:
                 raise FileNotFoundError(old_relative)
@@ -4456,7 +5034,13 @@ class EnhancedDispatcher:
                     raise RuntimeError("Renamed committed content was not reindexed")
             semantic_stats = None
             if _sem is not None:
-                semantic_stats = self.rebuild_semantic_for_paths(ctx, [new_path])
+                try:
+                    semantic_stats = self.rebuild_semantic_for_paths(ctx, [new_path])
+                except Exception as exc:
+                    # The SQLite move already committed. Signal destination
+                    # closeout just as for a returned batch failure.
+                    logger.warning("Rename semantic closeout failed: %s", type(exc).__name__)
+                    semantic_stats = {"semantic_failed": 1, "semantic_stage": "failed"}
             if semantic_stats and (
                 semantic_stats.get("semantic_failed") or semantic_stats.get("semantic_blocked")
             ):
@@ -4471,7 +5055,12 @@ class EnhancedDispatcher:
                     error="Required semantic mutation did not complete",
                     semantic=semantic_stats,
                 )
-            self._require_pending_vector_deletions_drained(ctx, _sem)
+            deletion_error = self._finish_vector_deletions(ctx, new_path, _sem, semantic_stats)
+            if deletion_error:
+                with self._file_cache_lock:
+                    self._file_cache.pop(str(old_path), None)
+                    self._file_cache.pop(str(new_path), None)
+                return deletion_error
             self._operation_stats["moves"] = self._operation_stats.get("moves", 0) + 1
             return IndexResult(
                 status=IndexResultStatus.MOVED,

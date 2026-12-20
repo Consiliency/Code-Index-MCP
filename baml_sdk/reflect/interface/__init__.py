@@ -23,15 +23,14 @@ from __future__ import annotations
 
 import typing
 import typing_extensions
-import pydantic
 
 from baml_bridge import (
-    BamlPyHandle as _BamlPyHandle,
+    BamlOpaque as _BamlOpaque,
     define_function as _define_function,
 )
 
 
-class Implementation(pydantic.BaseModel):
+class Implementation(_BamlOpaque):
     """
     An immutable structural-conformance witness.  Values are created only by
     `reflect.Interface.implementation<I>()`; each `field` call returns a new witness.
@@ -40,14 +39,11 @@ class Implementation(pydantic.BaseModel):
     Start one with `reflect.Interface.implementation<I>()` and link each
     interface field to the class field satisfying it with `field`.
     """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    field       = _define_function("reflect.interface.Implementation.field", "sync",  ["self", "interface_field"], ["class_field"], binding_name="field", binding_qualname="Implementation.field", binding_module=__name__)
-    field_async = _define_function("reflect.interface.Implementation.field", "async", ["self", "interface_field"], ["class_field"], binding_name="field_async", binding_qualname="Implementation.field_async", binding_module=__name__)
+    __slots__ = ()
+    field      = _define_function("reflect.interface.Implementation.field", "async", ["self", "interface_field"], ["class_field"], binding_name="field", binding_qualname="Implementation.field", binding_module=__name__)
+    field_sync = _define_function("reflect.interface.Implementation.field", "sync",  ["self", "interface_field"], ["class_field"], binding_name="field_sync", binding_qualname="Implementation.field_sync", binding_module=__name__)
+    _field      = _define_function("reflect.interface.Implementation._field", "async", ["self", "interface_field", "class_field"], binding_name="_field", binding_qualname="Implementation._field", binding_module=__name__)
+    _field_sync = _define_function("reflect.interface.Implementation._field", "sync",  ["self", "interface_field", "class_field"], binding_name="_field_sync", binding_qualname="Implementation._field_sync", binding_module=__name__)
 
 
 __all__ = [

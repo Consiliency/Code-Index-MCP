@@ -28,12 +28,17 @@ import pydantic
 from baml_bridge import define_function as _define_function
 
 
+A = typing.TypeVar("A")
+B = typing.TypeVar("B")
 E = typing.TypeVar("E")
 E2 = typing.TypeVar("E2")
 E3 = typing.TypeVar("E3")
 I = typing.TypeVar("I")
+K = typing.TypeVar("K")
 R = typing.TypeVar("R")
 T = typing.TypeVar("T")
+U = typing.TypeVar("U")
+V = typing.TypeVar("V")
 
 
 class Done(pydantic.BaseModel):
@@ -57,8 +62,36 @@ class Done(pydantic.BaseModel):
     )
 
 
-flatten       = _define_function("baml.iter.flatten", "sync",  ["src"], binding_name="flatten", binding_qualname="flatten", binding_module=__name__, type_params=["R", "E", "E3", "I"])
-flatten_async = _define_function("baml.iter.flatten", "async", ["src"], binding_name="flatten_async", binding_qualname="flatten_async", binding_module=__name__, type_params=["R", "E", "E3", "I"])
+flatten      = _define_function("baml.iter.flatten", "async", ["src"], binding_name="flatten", binding_qualname="flatten", binding_module=__name__, type_params=["R", "E", "E3", "I"])
+flatten_sync = _define_function("baml.iter.flatten", "sync",  ["src"], binding_name="flatten_sync", binding_qualname="flatten_sync", binding_module=__name__, type_params=["R", "E", "E3", "I"])
+
+
+unzip      = _define_function("baml.iter.unzip", "async", ["source"], binding_name="unzip", binding_qualname="unzip", binding_module=__name__, type_params=["A", "B", "E"])
+unzip_sync = _define_function("baml.iter.unzip", "sync",  ["source"], binding_name="unzip_sync", binding_qualname="unzip_sync", binding_module=__name__, type_params=["A", "B", "E"])
+
+
+class Enumerate(pydantic.BaseModel, typing.Generic[T, E]):
+    """The lazy adapter returned by `Iterable.enumerate`."""
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    source: typing.Any
+    index: int
+
+
+class Zip(pydantic.BaseModel, typing.Generic[T, U, E, E2]):
+    """The lazy adapter returned by `Iterable.zip`."""
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    left: typing.Any
+    right: typing.Any
+    pending: typing.Union[T, Done]
+    done: bool
 
 
 class ArrayIterator(pydantic.BaseModel, typing.Generic[T]):
@@ -83,8 +116,25 @@ class ArrayIterator(pydantic.BaseModel, typing.Generic[T]):
     )
     arr: typing.List[T]
     idx: int
-    new       = staticmethod(_define_function("baml.iter.ArrayIterator.new", "sync",  ["arr"], binding_name="new", binding_qualname="ArrayIterator.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("baml.iter.ArrayIterator.new", "async", ["arr"], binding_name="new_async", binding_qualname="ArrayIterator.new_async", binding_module=__name__))
+    new      = staticmethod(_define_function("baml.iter.ArrayIterator.new", "async", ["arr"], binding_name="new", binding_qualname="ArrayIterator.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("baml.iter.ArrayIterator.new", "sync",  ["arr"], binding_name="new_sync", binding_qualname="ArrayIterator.new_sync", binding_module=__name__))
+
+
+class MapIterator(pydantic.BaseModel, typing.Generic[K, V]):
+    """
+    The lazy insertion-ordered iterator returned by `Map.entries` and map
+    iteration. It holds the map by reference and reads only the next pair on
+    each pull. The caller must prevent writes during traversal; mutation can
+    change which entries are visited. As with other iterators, pulls must be
+    sequential, including across tasks.
+    """
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    source: typing.Dict[K, V]
+    index: int
 
 
 class Range(pydantic.BaseModel):
@@ -99,8 +149,8 @@ class Range(pydantic.BaseModel):
     The end test is always `i < max`, so with `min < max` a non-positive `step`
     never terminates — see `new` — and there is no descending range.
 
-    Advancing past `int.max_value()` raises `baml.panics.IntegerOverflow`, as
-    the underlying `+` would.
+    A positive `step` that would carry the next value past `int.max_value()`
+    ends the range instead of wrapping around to negative values.
 
     Attributes:
         i: The next value to yield.
@@ -115,8 +165,8 @@ class Range(pydantic.BaseModel):
     i: int
     max: int
     step: int
-    new       = staticmethod(_define_function("baml.iter.Range.new", "sync",  ["min", "max"], ["step"], binding_name="new", binding_qualname="Range.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("baml.iter.Range.new", "async", ["min", "max"], ["step"], binding_name="new_async", binding_qualname="Range.new_async", binding_module=__name__))
+    new      = staticmethod(_define_function("baml.iter.Range.new", "async", ["min", "max"], ["step"], binding_name="new", binding_qualname="Range.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("baml.iter.Range.new", "sync",  ["min", "max"], ["step"], binding_name="new_sync", binding_qualname="Range.new_sync", binding_module=__name__))
 
 
 class Repeat(pydantic.BaseModel, typing.Generic[T]):
@@ -141,8 +191,8 @@ class Repeat(pydantic.BaseModel, typing.Generic[T]):
     )
     value: T
     count: int
-    new       = staticmethod(_define_function("baml.iter.Repeat.new", "sync",  ["value"], ["count"], binding_name="new", binding_qualname="Repeat.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("baml.iter.Repeat.new", "async", ["value"], ["count"], binding_name="new_async", binding_qualname="Repeat.new_async", binding_module=__name__))
+    new      = staticmethod(_define_function("baml.iter.Repeat.new", "async", ["value"], ["count"], binding_name="new", binding_qualname="Repeat.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("baml.iter.Repeat.new", "sync",  ["value"], ["count"], binding_name="new_sync", binding_qualname="Repeat.new_sync", binding_module=__name__))
 
 
 class Map(pydantic.BaseModel, typing.Generic[T, R, E, E2]):
@@ -167,7 +217,7 @@ class Map(pydantic.BaseModel, typing.Generic[T, R, E, E2]):
         populate_by_name=True,
     )
     source: typing.Any
-    func: typing.Callable[[T], R]
+    func: typing.Callable[[T], typing.Union[R, typing.Coroutine[typing.Any, typing.Any, R]]]
 
 
 class Filter(pydantic.BaseModel, typing.Generic[T, E, E2]):
@@ -188,7 +238,7 @@ class Filter(pydantic.BaseModel, typing.Generic[T, E, E2]):
         populate_by_name=True,
     )
     source: typing.Any
-    predicate: typing.Callable[[T], bool]
+    predicate: typing.Callable[[T], typing.Union[bool, typing.Coroutine[typing.Any, typing.Any, bool]]]
 
 
 class FilterMap(pydantic.BaseModel, typing.Generic[T, R, E, E2]):
@@ -209,7 +259,7 @@ class FilterMap(pydantic.BaseModel, typing.Generic[T, R, E, E2]):
         populate_by_name=True,
     )
     source: typing.Any
-    func: typing.Callable[[T], typing.Optional[R]]
+    func: typing.Callable[[T], typing.Union[typing.Optional[R], typing.Coroutine[typing.Any, typing.Any, typing.Optional[R]]]]
 
 
 class FlatMap(pydantic.BaseModel, typing.Generic[T, R, E, E2, E3]):
@@ -234,7 +284,7 @@ class FlatMap(pydantic.BaseModel, typing.Generic[T, R, E, E2, E3]):
         populate_by_name=True,
     )
     source: typing.Any
-    func: typing.Callable[[T], typing.Any]
+    func: typing.Callable[[T], typing.Union[typing.Any, typing.Coroutine[typing.Any, typing.Any, typing.Any]]]
     inner: typing.Union[typing.Any, Done]
 
 
@@ -287,8 +337,8 @@ class Peekable(pydantic.BaseModel, typing.Generic[T, E]):
     source: typing.Any
     buffer: typing.Union[T, Done]
     has_buffer: bool
-    peek       = _define_function("baml.iter.Peekable.peek", "sync",  ["self"], binding_name="peek", binding_qualname="Peekable.peek", binding_module=__name__, class_type_params=["T", "E"])
-    peek_async = _define_function("baml.iter.Peekable.peek", "async", ["self"], binding_name="peek_async", binding_qualname="Peekable.peek_async", binding_module=__name__, class_type_params=["T", "E"])
+    peek      = _define_function("baml.iter.Peekable.peek", "async", ["self"], binding_name="peek", binding_qualname="Peekable.peek", binding_module=__name__, class_type_params=["T", "E"])
+    peek_sync = _define_function("baml.iter.Peekable.peek", "sync",  ["self"], binding_name="peek_sync", binding_qualname="Peekable.peek_sync", binding_module=__name__, class_type_params=["T", "E"])
 
 
 class StepBy(pydantic.BaseModel, typing.Generic[T, E]):
@@ -404,7 +454,7 @@ class TakeWhile(pydantic.BaseModel, typing.Generic[T, E, E2]):
         populate_by_name=True,
     )
     source: typing.Any
-    predicate: typing.Callable[[T], bool]
+    predicate: typing.Callable[[T], typing.Union[bool, typing.Coroutine[typing.Any, typing.Any, bool]]]
     done: bool
 
 
@@ -427,15 +477,20 @@ class SkipWhile(pydantic.BaseModel, typing.Generic[T, E, E2]):
         populate_by_name=True,
     )
     source: typing.Any
-    predicate: typing.Callable[[T], bool]
+    predicate: typing.Callable[[T], typing.Union[bool, typing.Coroutine[typing.Any, typing.Any, bool]]]
     skipping: bool
 
 
 __all__ = [
     "Done",
     "flatten",
-    "flatten_async",
+    "flatten_sync",
+    "unzip",
+    "unzip_sync",
+    "Enumerate",
+    "Zip",
     "ArrayIterator",
+    "MapIterator",
     "Range",
     "Repeat",
     "Map",
@@ -478,7 +533,4 @@ class Iterator:
         return types.GenericAlias(cls, args)
 
 
-try:
-    __all__.extend(["Iterable", "Iterator"])
-except NameError:
-    __all__ = ["Iterable", "Iterator"]
+__all__ += ["Iterable", "Iterator"]

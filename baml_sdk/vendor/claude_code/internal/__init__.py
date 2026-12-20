@@ -31,103 +31,93 @@ if typing.TYPE_CHECKING:
 from baml_bridge import define_function as _define_function
 
 
-transcript_text       = _define_function("claude_code.internal.transcript_text", "sync",  ["j"], binding_name="transcript_text", binding_qualname="transcript_text", binding_module=__name__)
-transcript_text.__doc__ = """The journal as labeled text. Claude Code's -p mode takes one prompt, so
-the conversation folds into it; the CLI's own session state is unused.
-
-Raises:
-    SerializationError"""
-transcript_text_async = _define_function("claude_code.internal.transcript_text", "async", ["j"], binding_name="transcript_text_async", binding_qualname="transcript_text_async", binding_module=__name__)
-transcript_text_async.__doc__ = """The journal as labeled text. Claude Code's -p mode takes one prompt, so
-the conversation folds into it; the CLI's own session state is unused.
-
-Raises:
-    SerializationError"""
-
-
-envelope_schema       = _define_function("claude_code.internal.envelope_schema", "sync",  ["output_type"], binding_name="envelope_schema", binding_qualname="envelope_schema", binding_module=__name__)
-envelope_schema.__doc__ = """{outcome: anyOf [T-schema, calls-schema]} — the constrained output that
-lets one CLI run return either the final result or BAML tool calls. T's
-$defs lift to the envelope root so its $refs stay valid.
+envelope_schema      = _define_function("claude_code.internal.envelope_schema", "async", ["output_type", "with_calls"], binding_name="envelope_schema", binding_qualname="envelope_schema", binding_module=__name__)
+envelope_schema.__doc__ = """The --json-schema contract: {outcome: T}, or {outcome: anyOf [T, calls]}
+when BAML tools are active so one CLI run can return either the final
+result or tool calls. The CLI hands this schema to the API as a tool input
+schema, whose root must be an object, so T always rides the envelope even
+when it is a scalar, list, or union. T's $defs lift to the envelope root so
+its $refs stay valid.
 
 Raises:
     Unsupported, DecodeError, SerializationError"""
-envelope_schema_async = _define_function("claude_code.internal.envelope_schema", "async", ["output_type"], binding_name="envelope_schema_async", binding_qualname="envelope_schema_async", binding_module=__name__)
-envelope_schema_async.__doc__ = """{outcome: anyOf [T-schema, calls-schema]} — the constrained output that
-lets one CLI run return either the final result or BAML tool calls. T's
-$defs lift to the envelope root so its $refs stay valid.
+envelope_schema_sync = _define_function("claude_code.internal.envelope_schema", "sync",  ["output_type", "with_calls"], binding_name="envelope_schema_sync", binding_qualname="envelope_schema_sync", binding_module=__name__)
+envelope_schema_sync.__doc__ = """The --json-schema contract: {outcome: T}, or {outcome: anyOf [T, calls]}
+when BAML tools are active so one CLI run can return either the final
+result or tool calls. The CLI hands this schema to the API as a tool input
+schema, whose root must be an object, so T always rides the envelope even
+when it is a scalar, list, or union. T's $defs lift to the envelope root so
+its $refs stay valid.
 
 Raises:
     Unsupported, DecodeError, SerializationError"""
 
 
-_type_schema       = _define_function("claude_code.internal._type_schema", "sync",  ["t"], binding_name="_type_schema", binding_qualname="_type_schema", binding_module=__name__)
-_type_schema_async = _define_function("claude_code.internal._type_schema", "async", ["t"], binding_name="_type_schema_async", binding_qualname="_type_schema_async", binding_module=__name__)
+_calls_schema      = _define_function("claude_code.internal._calls_schema", "async", [], binding_name="_calls_schema", binding_qualname="_calls_schema", binding_module=__name__)
+_calls_schema_sync = _define_function("claude_code.internal._calls_schema", "sync",  [], binding_name="_calls_schema_sync", binding_qualname="_calls_schema_sync", binding_module=__name__)
 
 
-tool_protocol       = _define_function("claude_code.internal.tool_protocol", "sync",  ["tb"], binding_name="tool_protocol", binding_qualname="tool_protocol", binding_module=__name__)
+_type_schema      = _define_function("claude_code.internal._type_schema", "async", ["t"], binding_name="_type_schema", binding_qualname="_type_schema", binding_module=__name__)
+_type_schema_sync = _define_function("claude_code.internal._type_schema", "sync",  ["t"], binding_name="_type_schema_sync", binding_qualname="_type_schema_sync", binding_module=__name__)
+
+
+tool_protocol      = _define_function("claude_code.internal.tool_protocol", "async", ["tb"], binding_name="tool_protocol", binding_qualname="tool_protocol", binding_module=__name__)
 tool_protocol.__doc__ = """The envelope protocol, appended to the prompt when BAML tools are active.
-The guidance about never repeating a successful call is load-bearing:
-each invoke is a fresh CLI process, and the conversation text is the only
-memory it has.
 
 Raises:
     SerializationError"""
-tool_protocol_async = _define_function("claude_code.internal.tool_protocol", "async", ["tb"], binding_name="tool_protocol_async", binding_qualname="tool_protocol_async", binding_module=__name__)
-tool_protocol_async.__doc__ = """The envelope protocol, appended to the prompt when BAML tools are active.
-The guidance about never repeating a successful call is load-bearing:
-each invoke is a fresh CLI process, and the conversation text is the only
-memory it has.
+tool_protocol_sync = _define_function("claude_code.internal.tool_protocol", "sync",  ["tb"], binding_name="tool_protocol_sync", binding_qualname="tool_protocol_sync", binding_module=__name__)
+tool_protocol_sync.__doc__ = """The envelope protocol, appended to the prompt when BAML tools are active.
 
 Raises:
     SerializationError"""
 
 
-_write_prompt       = _define_function("claude_code.internal._write_prompt", "sync",  ["p", "prompt"], binding_name="_write_prompt", binding_qualname="_write_prompt", binding_module=__name__)
+_write_prompt      = _define_function("claude_code.internal._write_prompt", "async", ["p", "prompt"], binding_name="_write_prompt", binding_qualname="_write_prompt", binding_module=__name__)
 _write_prompt.__doc__ = """(internal) Write the whole prompt to the CLI's stdin, then close it so the
 CLI sees EOF.
 
 Raises:
     Io"""
-_write_prompt_async = _define_function("claude_code.internal._write_prompt", "async", ["p", "prompt"], binding_name="_write_prompt_async", binding_qualname="_write_prompt_async", binding_module=__name__)
-_write_prompt_async.__doc__ = """(internal) Write the whole prompt to the CLI's stdin, then close it so the
+_write_prompt_sync = _define_function("claude_code.internal._write_prompt", "sync",  ["p", "prompt"], binding_name="_write_prompt_sync", binding_qualname="_write_prompt_sync", binding_module=__name__)
+_write_prompt_sync.__doc__ = """(internal) Write the whole prompt to the CLI's stdin, then close it so the
 CLI sees EOF.
 
 Raises:
     Io"""
 
 
-_read_result       = _define_function("claude_code.internal._read_result", "sync",  ["p"], binding_name="_read_result", binding_qualname="_read_result", binding_module=__name__)
+_read_result      = _define_function("claude_code.internal._read_result", "async", ["p", "content"], binding_name="_read_result", binding_qualname="_read_result", binding_module=__name__)
 _read_result.__doc__ = """(internal) Consume the live JSONL stream: log every event as it arrives, return the
-terminal result event.
+terminal result event. `content` lets the log show previews of model text.
 
 Raises:
-    InvalidResponse"""
-_read_result_async = _define_function("claude_code.internal._read_result", "async", ["p"], binding_name="_read_result_async", binding_qualname="_read_result_async", binding_module=__name__)
-_read_result_async.__doc__ = """(internal) Consume the live JSONL stream: log every event as it arrives, return the
-terminal result event.
+    Io, InvalidResponse"""
+_read_result_sync = _define_function("claude_code.internal._read_result", "sync",  ["p", "content"], binding_name="_read_result_sync", binding_qualname="_read_result_sync", binding_module=__name__)
+_read_result_sync.__doc__ = """(internal) Consume the live JSONL stream: log every event as it arrives, return the
+terminal result event. `content` lets the log show previews of model text.
 
 Raises:
-    InvalidResponse"""
+    Io, InvalidResponse"""
 
 
-_preview       = _define_function("claude_code.internal._preview", "sync",  ["text"], binding_name="_preview", binding_qualname="_preview", binding_module=__name__)
-_preview_async = _define_function("claude_code.internal._preview", "async", ["text"], binding_name="_preview_async", binding_qualname="_preview_async", binding_module=__name__)
+_log_cc_event      = _define_function("claude_code.internal._log_cc_event", "async", ["raw", "content"], binding_name="_log_cc_event", binding_qualname="_log_cc_event", binding_module=__name__)
+_log_cc_event_sync = _define_function("claude_code.internal._log_cc_event", "sync",  ["raw", "content"], binding_name="_log_cc_event_sync", binding_qualname="_log_cc_event_sync", binding_module=__name__)
 
 
-_log_cc_event       = _define_function("claude_code.internal._log_cc_event", "sync",  ["raw"], binding_name="_log_cc_event", binding_qualname="_log_cc_event", binding_module=__name__)
-_log_cc_event_async = _define_function("claude_code.internal._log_cc_event", "async", ["raw"], binding_name="_log_cc_event_async", binding_qualname="_log_cc_event_async", binding_module=__name__)
+_block_summary      = _define_function("claude_code.internal._block_summary", "async", ["b", "content"], binding_name="_block_summary", binding_qualname="_block_summary", binding_module=__name__)
+_block_summary_sync = _define_function("claude_code.internal._block_summary", "sync",  ["b", "content"], binding_name="_block_summary_sync", binding_qualname="_block_summary_sync", binding_module=__name__)
 
 
-mcp_config_json       = _define_function("claude_code.internal.mcp_config_json", "sync",  ["c"], binding_name="mcp_config_json", binding_qualname="mcp_config_json", binding_module=__name__)
-mcp_config_json.__doc__ = """The client's mcp_servers as one --mcp-config JSON string, or null when no
+mcp_config_json      = _define_function("claude_code.internal.mcp_config_json", "async", ["c"], binding_name="mcp_config_json", binding_qualname="mcp_config_json", binding_module=__name__)
+mcp_config_json.__doc__ = """The client's mcp_servers as the --mcp-config file's JSON, or null when no
 server is attached. The map is read here, at render time, so a server
 added between turns rides the next turn's process.
 
 Raises:
     SerializationError"""
-mcp_config_json_async = _define_function("claude_code.internal.mcp_config_json", "async", ["c"], binding_name="mcp_config_json_async", binding_qualname="mcp_config_json_async", binding_module=__name__)
-mcp_config_json_async.__doc__ = """The client's mcp_servers as one --mcp-config JSON string, or null when no
+mcp_config_json_sync = _define_function("claude_code.internal.mcp_config_json", "sync",  ["c"], binding_name="mcp_config_json_sync", binding_qualname="mcp_config_json_sync", binding_module=__name__)
+mcp_config_json_sync.__doc__ = """The client's mcp_servers as the --mcp-config file's JSON, or null when no
 server is attached. The map is read here, at render time, so a server
 added between turns rides the next turn's process.
 
@@ -135,73 +125,79 @@ Raises:
     SerializationError"""
 
 
-allowed_mcp_tools       = _define_function("claude_code.internal.allowed_mcp_tools", "sync",  ["c"], binding_name="allowed_mcp_tools", binding_qualname="allowed_mcp_tools", binding_module=__name__)
-allowed_mcp_tools_async = _define_function("claude_code.internal.allowed_mcp_tools", "async", ["c"], binding_name="allowed_mcp_tools_async", binding_qualname="allowed_mcp_tools_async", binding_module=__name__)
+allowed_mcp_tools      = _define_function("claude_code.internal.allowed_mcp_tools", "async", ["c"], binding_name="allowed_mcp_tools", binding_qualname="allowed_mcp_tools", binding_module=__name__)
+allowed_mcp_tools_sync = _define_function("claude_code.internal.allowed_mcp_tools", "sync",  ["c"], binding_name="allowed_mcp_tools_sync", binding_qualname="allowed_mcp_tools_sync", binding_module=__name__)
 
 
-invoke       = _define_function("claude_code.internal.invoke", "sync",  ["c", "input"], binding_name="invoke", binding_qualname="invoke", binding_module=__name__)
+command_args      = _define_function("claude_code.internal.command_args", "async", ["c", "schema", "mcp_config"], binding_name="command_args", binding_qualname="command_args", binding_module=__name__)
+command_args.__doc__ = """(internal) The CLI's argv. `mcp_config` is the path of the --mcp-config
+file, or null when no server is attached.
+
+Raises:
+    SerializationError"""
+command_args_sync = _define_function("claude_code.internal.command_args", "sync",  ["c", "schema", "mcp_config"], binding_name="command_args_sync", binding_qualname="command_args_sync", binding_module=__name__)
+command_args_sync.__doc__ = """(internal) The CLI's argv. `mcp_config` is the path of the --mcp-config
+file, or null when no server is attached.
+
+Raises:
+    SerializationError"""
+
+
+invoke      = _define_function("claude_code.internal.invoke", "async", ["c", "input"], binding_name="invoke", binding_qualname="invoke", binding_module=__name__)
 invoke.__doc__ = """One model turn = one CLI run: assemble the prompt, exec, normalize.
 
 Raises:
-    InvalidArgument, Timeout, Unsupported, DecodeError, SerializationError, InvalidRequest, InvalidResponse, NetworkFailure, ParseFailed, PromptRenderError, ProviderError"""
-invoke_async = _define_function("claude_code.internal.invoke", "async", ["c", "input"], binding_name="invoke_async", binding_qualname="invoke_async", binding_module=__name__)
-invoke_async.__doc__ = """One model turn = one CLI run: assemble the prompt, exec, normalize.
+    InvalidArgument, Io, Timeout, Unsupported, DecodeError, SerializationError, InvalidRequest, InvalidResponse, NetworkFailure, ParseFailed, PromptRenderError, ProviderError"""
+invoke_sync = _define_function("claude_code.internal.invoke", "sync",  ["c", "input"], binding_name="invoke_sync", binding_qualname="invoke_sync", binding_module=__name__)
+invoke_sync.__doc__ = """One model turn = one CLI run: assemble the prompt, exec, normalize.
 
 Raises:
-    InvalidArgument, Timeout, Unsupported, DecodeError, SerializationError, InvalidRequest, InvalidResponse, NetworkFailure, ParseFailed, PromptRenderError, ProviderError"""
+    InvalidArgument, Io, Timeout, Unsupported, DecodeError, SerializationError, InvalidRequest, InvalidResponse, NetworkFailure, ParseFailed, PromptRenderError, ProviderError"""
 
 
-stdin_message       = _define_function("claude_code.internal.stdin_message", "sync",  ["prompt", "suffix"], binding_name="stdin_message", binding_qualname="stdin_message", binding_module=__name__)
-stdin_message.__doc__ = """(internal) One CLI run's whole prompt as the single stream-json user
+stdin_message      = _define_function("claude_code.internal.stdin_message", "async", ["parts"], binding_name="stdin_message", binding_qualname="stdin_message", binding_module=__name__)
+stdin_message.__doc__ = """(internal) One CLI run's whole input as the single stream-json user
 message the CLI reads on stdin (`--input-format stream-json`), newline
 terminated. Every prompt takes this path, text-only or not: argv cannot
-carry media (`text()` folds each media part to a placeholder the model
-never sees), Linux caps one argument at 128 KiB and macOS the whole argv
+carry media, Linux caps one argument at 128 KiB and macOS the whole argv
 at 1 MiB, and an argv prompt that starts with `-` parses as an option.
 Exactly one message: the CLI runs one turn, and emits one result, per
-stdin message. `suffix` is the text the client appends after the prompt:
-the folded journal and the tool protocol.
+stdin message.
 
 Raises:
     InvalidArgument, Timeout, SerializationError, InvalidRequest, NetworkFailure"""
-stdin_message_async = _define_function("claude_code.internal.stdin_message", "async", ["prompt", "suffix"], binding_name="stdin_message_async", binding_qualname="stdin_message_async", binding_module=__name__)
-stdin_message_async.__doc__ = """(internal) One CLI run's whole prompt as the single stream-json user
+stdin_message_sync = _define_function("claude_code.internal.stdin_message", "sync",  ["parts"], binding_name="stdin_message_sync", binding_qualname="stdin_message_sync", binding_module=__name__)
+stdin_message_sync.__doc__ = """(internal) One CLI run's whole input as the single stream-json user
 message the CLI reads on stdin (`--input-format stream-json`), newline
 terminated. Every prompt takes this path, text-only or not: argv cannot
-carry media (`text()` folds each media part to a placeholder the model
-never sees), Linux caps one argument at 128 KiB and macOS the whole argv
+carry media, Linux caps one argument at 128 KiB and macOS the whole argv
 at 1 MiB, and an argv prompt that starts with `-` parses as an option.
 Exactly one message: the CLI runs one turn, and emits one result, per
-stdin message. `suffix` is the text the client appends after the prompt:
-the folded journal and the tool protocol.
+stdin message.
 
 Raises:
     InvalidArgument, Timeout, SerializationError, InvalidRequest, NetworkFailure"""
 
 
-content_blocks       = _define_function("claude_code.internal.content_blocks", "sync",  ["prompt", "suffix"], binding_name="content_blocks", binding_qualname="content_blocks", binding_module=__name__)
-content_blocks.__doc__ = """(internal) The prompt as Messages API content blocks, then `suffix`. The
-text reads exactly as `prompt.text()` renders it (a `[role]` header per
-message, a blank line between messages); each media part lowers in place
-of its placeholder. Cache delimiters drop: the CLI manages its own cache.
+content_blocks      = _define_function("claude_code.internal.content_blocks", "async", ["parts"], binding_name="content_blocks", binding_qualname="content_blocks", binding_module=__name__)
+content_blocks.__doc__ = """(internal) The turn's input as Messages API content blocks: consecutive
+text joins into one text block, and each media part lowers in place.
 
 Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure"""
-content_blocks_async = _define_function("claude_code.internal.content_blocks", "async", ["prompt", "suffix"], binding_name="content_blocks_async", binding_qualname="content_blocks_async", binding_module=__name__)
-content_blocks_async.__doc__ = """(internal) The prompt as Messages API content blocks, then `suffix`. The
-text reads exactly as `prompt.text()` renders it (a `[role]` header per
-message, a blank line between messages); each media part lowers in place
-of its placeholder. Cache delimiters drop: the CLI manages its own cache.
+content_blocks_sync = _define_function("claude_code.internal.content_blocks", "sync",  ["parts"], binding_name="content_blocks_sync", binding_qualname="content_blocks_sync", binding_module=__name__)
+content_blocks_sync.__doc__ = """(internal) The turn's input as Messages API content blocks: consecutive
+text joins into one text block, and each media part lowers in place.
 
 Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure"""
 
 
-_push_text       = _define_function("claude_code.internal._push_text", "sync",  ["blocks", "text"], binding_name="_push_text", binding_qualname="_push_text", binding_module=__name__)
-_push_text_async = _define_function("claude_code.internal._push_text", "async", ["blocks", "text"], binding_name="_push_text_async", binding_qualname="_push_text_async", binding_module=__name__)
+_push_text      = _define_function("claude_code.internal._push_text", "async", ["blocks", "text"], binding_name="_push_text", binding_qualname="_push_text", binding_module=__name__)
+_push_text_sync = _define_function("claude_code.internal._push_text", "sync",  ["blocks", "text"], binding_name="_push_text_sync", binding_qualname="_push_text_sync", binding_module=__name__)
 
 
-_media_block       = _define_function("claude_code.internal._media_block", "sync",  ["media"], binding_name="_media_block", binding_qualname="_media_block", binding_module=__name__)
+_media_block      = _define_function("claude_code.internal._media_block", "async", ["media"], binding_name="_media_block", binding_qualname="_media_block", binding_module=__name__)
 _media_block.__doc__ = """(internal) One media part as a content block, shaped as the Messages API
 takes it: a URL source passes through, anything else is base64. The CLI
 has no audio or video input, so those are a typed error, never a silent
@@ -209,8 +205,8 @@ placeholder.
 
 Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure"""
-_media_block_async = _define_function("claude_code.internal._media_block", "async", ["media"], binding_name="_media_block_async", binding_qualname="_media_block_async", binding_module=__name__)
-_media_block_async.__doc__ = """(internal) One media part as a content block, shaped as the Messages API
+_media_block_sync = _define_function("claude_code.internal._media_block", "sync",  ["media"], binding_name="_media_block_sync", binding_qualname="_media_block_sync", binding_module=__name__)
+_media_block_sync.__doc__ = """(internal) One media part as a content block, shaped as the Messages API
 takes it: a URL source passes through, anything else is base64. The CLI
 has no audio or video input, so those are a typed error, never a silent
 placeholder.
@@ -219,29 +215,29 @@ Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure"""
 
 
-_supported_image_mime       = _define_function("claude_code.internal._supported_image_mime", "sync",  ["mime"], binding_name="_supported_image_mime", binding_qualname="_supported_image_mime", binding_module=__name__)
-_supported_image_mime_async = _define_function("claude_code.internal._supported_image_mime", "async", ["mime"], binding_name="_supported_image_mime_async", binding_qualname="_supported_image_mime_async", binding_module=__name__)
+_supported_image_mime      = _define_function("claude_code.internal._supported_image_mime", "async", ["mime"], binding_name="_supported_image_mime", binding_qualname="_supported_image_mime", binding_module=__name__)
+_supported_image_mime_sync = _define_function("claude_code.internal._supported_image_mime", "sync",  ["mime"], binding_name="_supported_image_mime_sync", binding_qualname="_supported_image_mime_sync", binding_module=__name__)
 
 
-_reject       = _define_function("claude_code.internal._reject", "sync",  ["detail"], binding_name="_reject", binding_qualname="_reject", binding_module=__name__)
-_reject_async = _define_function("claude_code.internal._reject", "async", ["detail"], binding_name="_reject_async", binding_qualname="_reject_async", binding_module=__name__)
+_reject      = _define_function("claude_code.internal._reject", "async", ["detail"], binding_name="_reject", binding_qualname="_reject", binding_module=__name__)
+_reject_sync = _define_function("claude_code.internal._reject", "sync",  ["detail"], binding_name="_reject_sync", binding_qualname="_reject_sync", binding_module=__name__)
 
 
 __all__ = [
-    "transcript_text",
-    "transcript_text_async",
     "envelope_schema",
-    "envelope_schema_async",
+    "envelope_schema_sync",
     "tool_protocol",
-    "tool_protocol_async",
+    "tool_protocol_sync",
     "mcp_config_json",
-    "mcp_config_json_async",
+    "mcp_config_json_sync",
     "allowed_mcp_tools",
-    "allowed_mcp_tools_async",
+    "allowed_mcp_tools_sync",
+    "command_args",
+    "command_args_sync",
     "invoke",
-    "invoke_async",
+    "invoke_sync",
     "stdin_message",
-    "stdin_message_async",
+    "stdin_message_sync",
     "content_blocks",
-    "content_blocks_async",
+    "content_blocks_sync",
 ]

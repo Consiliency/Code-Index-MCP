@@ -142,7 +142,9 @@ def test_rename_adopts_legacy_key_and_replacement_clears_old_snapshot(stage: Rep
     with store._get_connection() as conn:
         conn.execute("INSERT INTO fts_code(content, file_id) VALUES ('before', ?)", (str(old),))
     assert store.move_file("old.py", "moved.py", repo, "hash")
-    assert [r["file_path"] for r in store.search_code_fts("before")] == ["moved.py"]
+    (hit,) = store.search_code_fts("before")
+    assert hit["file_id"] == file_id
+    assert hit["file_path"] == str(stage.registry_entry.path / "moved.py")
     previous = old.with_name("moved.py")
     store.store_file(repo, previous, "moved.py", is_deleted=True)
     with store._get_connection() as conn:

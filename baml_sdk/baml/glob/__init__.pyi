@@ -27,7 +27,7 @@ import pydantic
 
 from ..._invocation_types import BamlOptions as _BamlOptions
 
-from baml_bridge import BamlPyHandle as _BamlPyHandle
+from baml_bridge import BamlOpaque as _BamlOpaque
 
 
 class ScanOptions(pydantic.BaseModel):
@@ -39,33 +39,32 @@ class ScanOptions(pydantic.BaseModel):
     only_files: typing.Optional[bool] = None
 
 
-class Glob(pydantic.BaseModel):
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    def scan(self, start: typing.Union[str, ScanOptions], *, _baml: _BamlOptions | None = None) -> typing.List[str]:
+class Glob(_BamlOpaque):
+    async def scan(self, start: typing.Union[str, ScanOptions], *, _baml: _BamlOptions | None = None) -> typing.List[str]:
         """Scans the filesystem and returns all paths matching this glob pattern.
         Pass a `string` start path or a `ScanOptions` object for more control.
 
         Raises:
             Io"""
-    async def scan_async(self, start: typing.Union[str, ScanOptions], *, _baml: _BamlOptions | None = None) -> typing.List[str]:
+    def scan_sync(self, start: typing.Union[str, ScanOptions], *, _baml: _BamlOptions | None = None) -> typing.List[str]:
         """Scans the filesystem and returns all paths matching this glob pattern.
         Pass a `string` start path or a `ScanOptions` object for more control.
 
         Raises:
             Io"""
-    def matches(self, path: str, *, _baml: _BamlOptions | None = None) -> bool:
+    async def matches(self, path: str, *, _baml: _BamlOptions | None = None) -> bool:
         """Returns `true` if `path` matches this glob pattern.
 
         Pure pattern matching against the already-compiled pattern — it touches
         no filesystem, so there is nothing for it to throw."""
-    async def matches_async(self, path: str, *, _baml: _BamlOptions | None = None) -> bool:
+    def matches_sync(self, path: str, *, _baml: _BamlOptions | None = None) -> bool:
         """Returns `true` if `path` matches this glob pattern.
 
         Pure pattern matching against the already-compiled pattern — it touches
         no filesystem, so there is nothing for it to throw."""
 
 
-def new(pattern: str, *, _baml: _BamlOptions | None = None) -> Glob:
+async def new(pattern: str, *, _baml: _BamlOptions | None = None) -> Glob:
     """Compiles a glob `pattern` and returns a `Glob` object for scanning or matching.
 
     # Throws
@@ -74,7 +73,7 @@ def new(pattern: str, *, _baml: _BamlOptions | None = None) -> Glob:
 
     Raises:
         ParseError"""
-async def new_async(pattern: str, *, _baml: _BamlOptions | None = None) -> Glob:
+def new_sync(pattern: str, *, _baml: _BamlOptions | None = None) -> Glob:
     """Compiles a glob `pattern` and returns a `Glob` object for scanning or matching.
 
     # Throws
@@ -89,5 +88,5 @@ __all__ = [
     "ScanOptions",
     "Glob",
     "new",
-    "new_async",
+    "new_sync",
 ]

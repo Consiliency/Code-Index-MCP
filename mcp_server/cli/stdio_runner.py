@@ -47,6 +47,7 @@ from mcp_server.client_types import SEARCH_ERROR_LABELS
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
 from mcp_server.dispatcher.simple_dispatcher import SimpleDispatcher
 from mcp_server.health.repository_readiness import ReadinessClassifier, RepositoryReadinessState
+from mcp_server.indexing.decision_policy import ROLES
 from mcp_server.metrics.prometheus_exporter import (
     PrometheusExporter,
     get_prometheus_exporter,
@@ -202,6 +203,7 @@ _SEMANTIC_REFUSAL_SCHEMA: dict[str, Any] = {
         "code": {"enum": ["semantic_not_ready", "semantic_search_failed"]},
         "query": {"type": "string"},
         "semantic_requested": {"const": True},
+        "rerank": {"type": "object"},
         "semantic_source": {"const": "semantic"},
         "semantic_profile_id": {"type": ["string", "null"]},
         "semantic_collection_name": {"type": ["string", "null"]},
@@ -257,6 +259,30 @@ _SUMMARIZATION_UNAVAILABLE_SCHEMA: dict[str, Any] = {
     "required": ["error", "details"],
     "additionalProperties": True,
 }
+_SUMMARY_COUNTERS = (
+    "decision_attempts",
+    "decision_targets",
+    "generation_calls",
+    "generation_targets",
+    "generated_targets",
+    "reused_targets",
+    "local_targets",
+)
+_SUMMARY_WORK_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        **{
+            key: {"type": "integer", "minimum": 0}
+            for key in (*_SUMMARY_COUNTERS, "summaries_committed")
+        },
+        "fallback_reasons": {
+            "type": "object",
+            "additionalProperties": {"type": "integer", "minimum": 0},
+        },
+    },
+    "required": [*_SUMMARY_COUNTERS, "fallback_reasons"],
+    "additionalProperties": False,
+}
 #: Persistent summary writers refuse while a staged rebuild runs, or report a
 #: rebuild that began mid-run (Consiliency/Code-Index-MCP#145).
 _REBUILD_IN_PROGRESS_SCHEMA: dict[str, Any] = {
@@ -271,6 +297,7 @@ _REBUILD_IN_PROGRESS_SCHEMA: dict[str, Any] = {
         "remediation": {"type": ["string", "array", "object", "null"]},
         "retryable": {"type": "boolean"},
         "summaries_committed": {"type": "integer"},
+        "summary_work": _SUMMARY_WORK_SCHEMA,
         "chunks_summarized": {"type": "integer"},
         "files": {"type": "array"},
         "total_chunks": {"type": "integer"},
@@ -414,7 +441,25 @@ def _sample_file_schema() -> dict[str, Any]:
     }
     return {
         "oneOf": [
-            _object_schema(completed, required=tuple(completed)),
+            _object_schema(
+                {
+                    **completed,
+                    "summary_work": _SUMMARY_WORK_SCHEMA,
+                    "local_descriptions": {
+                        "type": "array",
+                        "items": _object_schema(
+                            {
+                                "chunk_id": {"type": "string"},
+                                "description": {"type": "string"},
+                                "origin": {"const": "local_syntax"},
+                                "template_revision": {"type": "string"},
+                            },
+                            required=("chunk_id", "description", "origin", "template_revision"),
+                        ),
+                    },
+                },
+                required=tuple(completed),
+            ),
             _object_schema(
                 {
                     "file_path": {"type": "string"},
@@ -639,7 +684,9 @@ def _build_tool_list() -> list[types.Tool]:
                 "metadata. The optional repository selector accepts a registered name or a path "
                 "inside MCP_ALLOWED_ROOTS. Semantic search can send the query to a configured "
                 "embedding provider. With an active summary writer and store, search hits can "
-                "queue up to five chunks for summarization and persistence. "
+                "queue up to five chunks. Search warmup drains these entries without provider "
+                "calls or writes. Optional role ranking in commercial shadow mode can send "
+                "the query, relative paths and selected code snippets to TypeSafe AI. "
                 "Choose semantic or fuzzy per call. Setting both returns semantic_mode_conflict. "
                 "Fuzzy search does not support source filters. SimpleDispatcher supports "
                 "only unfiltered lexical search."
@@ -647,6 +694,11 @@ def _build_tool_list() -> list[types.Tool]:
             input_schema=_object_schema(
                 {
                     "query": {"type": "string", "description": "The search query"},
+                    "role": {
+                        "type": "string",
+                        "enum": list(ROLES),
+                        "description": "Prefer definitions, calls, tests or configuration in lexical search.",
+                    },
                     "repository": {
                         "type": "string",
                         "description": _REPOSITORY_DESCRIPTION,
@@ -750,6 +802,7 @@ def _build_tool_list() -> list[types.Tool]:
                             "message": {"type": "string"},
                             "readiness": {"type": "object"},
                             "coverage": {"type": "object"},
+                            "rerank": {"type": "object"},
                             "indexing_in_progress": {"type": "boolean"},
                             "note": {"type": "string"},
                             "semantic_requested": {"type": "boolean"},
@@ -1146,7 +1199,8 @@ def _build_tool_list() -> list[types.Tool]:
                 "structured readiness refusal without persistence. Sends indexed chunks to "
                 "the configured summarization provider and persists results, replacing stale "
                 "summaries and invalidating their semantic mappings. Use "
-                "summarize_sample first to validate quality."
+                "summarize_sample first to validate quality. Opt-in summary decisions may send "
+                "file source and previous chunks to Typesafe AI, including in shadow mode."
             ),
             input_schema=_object_schema(
                 {
@@ -1186,6 +1240,7 @@ def _build_tool_list() -> list[types.Tool]:
                             "cancelled": {"const": True},
                             "semantic_vectors_written": {"type": "boolean"},
                             "summary_chunks_attempted": {"type": "integer"},
+                            "summary_work": _SUMMARY_WORK_SCHEMA,
                             "summary_missing_chunks": {"type": "integer"},
                         },
                         required=(
@@ -1209,8 +1264,8 @@ def _build_tool_list() -> list[types.Tool]:
                 "for quality evaluation only when repository readiness is ready; non-ready "
                 "repositories return a structured readiness refusal without persistence. "
                 "Sends sample content to the configured summarization provider. "
-                "Set persist=true to request batch persistence. The per-chunk recovery path can "
-                "replace stale summaries and invalidate their semantic mappings even when persist is false. "
+                "Opt-in decisions may also send source and prior code to Typesafe AI in shadow or "
+                "enforce mode. Local descriptions are preview-only. Set persist=true to store summaries. "
                 "Each entry in paths is checked against the sandbox; mismatches return path_outside_allowed_roots."
             ),
             input_schema=_object_schema(
@@ -1227,7 +1282,7 @@ def _build_tool_list() -> list[types.Tool]:
                     },
                     "persist": {
                         "type": "boolean",
-                        "description": "Save batch summaries to the index. Per-chunk recovery can write regardless.",
+                        "description": "Save generated summaries to the index, including per-chunk recovery.",
                         "default": False,
                     },
                     "repository": {

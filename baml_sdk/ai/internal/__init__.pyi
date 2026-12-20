@@ -37,11 +37,11 @@ from baml_bridge import BamlPyHandle as _BamlPyHandle
 
 class _BamlReturned1(typing.Protocol):
     def _to_pyhandle(self) -> _BamlPyHandle: ...
-    def __call__(self, arg0: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> str: ...
-    async def call_async(self, arg0: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> str: ...
+    async def __call__(self, arg0: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> str: ...
+    def call_sync(self, arg0: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> str: ...
 
 
-def _gcp_access_token(credentials_json: typing.Optional[str], scope: str, *, _baml: _BamlOptions | None = None) -> str:
+async def _gcp_access_token(credentials_json: typing.Optional[str], scope: str, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) Mints a Google Cloud OAuth2 access token for `scope`, returning the bare
     token (the caller builds the `Bearer` header).
 
@@ -58,7 +58,7 @@ def _gcp_access_token(credentials_json: typing.Optional[str], scope: str, *, _ba
 
     Raises:
         Io, AccessError"""
-async def _gcp_access_token_async(credentials_json: typing.Optional[str], scope: str, *, _baml: _BamlOptions | None = None) -> str:
+def _gcp_access_token_sync(credentials_json: typing.Optional[str], scope: str, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) Mints a Google Cloud OAuth2 access token for `scope`, returning the bare
     token (the caller builds the `Bearer` header).
 
@@ -77,35 +77,69 @@ async def _gcp_access_token_async(credentials_json: typing.Optional[str], scope:
         Io, AccessError"""
 
 
-def _gcp_project_id(credentials_json: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+async def _describe_unreadable_credential_file(setting: str, value: str, read_error: str, document_option: str, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) Why the credential-file option `setting` names no readable
+    file, from its `value` and the error `read_error` reading it raised.
+
+    A credential document or token put there by mistake must not reach the
+    error, so the value is quoted, with `read_error` (which repeats it), only
+    when it is plainly a path to a `.json` file. A document is named as one,
+    with `document_option` as where it goes; anything else is described by its
+    length."""
+def _describe_unreadable_credential_file_sync(setting: str, value: str, read_error: str, document_option: str, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) Why the credential-file option `setting` names no readable
+    file, from its `value` and the error `read_error` reading it raised.
+
+    A credential document or token put there by mistake must not reach the
+    error, so the value is quoted, with `read_error` (which repeats it), only
+    when it is plainly a path to a `.json` file. A document is named as one,
+    with `document_option` as where it goes; anything else is described by its
+    length."""
+
+
+async def _gcp_project_id(credentials_json: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """(internal) Resolves the Google Cloud project id from `credentials_json`
     when it carries one, else from the google-auth chain
     (`GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT`, the ADC and gcloud config
-    files, the metadata server).
+    files, the metadata server). With `credentials_json`, the ADC credential
+    files are skipped: they hold other identities, whose project is not the
+    token's.
 
-    Discovery is best-effort and never fails: every unreadable or absent source
-    is simply skipped.
+    An absent source is skipped. A source that cannot be used (a document that
+    is not one, an unreadable `GOOGLE_APPLICATION_CREDENTIALS`) raises the
+    error `_gcp_access_token` would, rather than being skipped for another
+    source's project.
 
     # Returns
 
     The project id, or `null` when it is not discoverable — the caller decides
-    whether that is fatal."""
-async def _gcp_project_id_async(credentials_json: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+    whether that is fatal.
+
+    Raises:
+        Io, AccessError"""
+def _gcp_project_id_sync(credentials_json: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """(internal) Resolves the Google Cloud project id from `credentials_json`
     when it carries one, else from the google-auth chain
     (`GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT`, the ADC and gcloud config
-    files, the metadata server).
+    files, the metadata server). With `credentials_json`, the ADC credential
+    files are skipped: they hold other identities, whose project is not the
+    token's.
 
-    Discovery is best-effort and never fails: every unreadable or absent source
-    is simply skipped.
+    An absent source is skipped. A source that cannot be used (a document that
+    is not one, an unreadable `GOOGLE_APPLICATION_CREDENTIALS`) raises the
+    error `_gcp_access_token` would, rather than being skipped for another
+    source's project.
 
     # Returns
 
     The project id, or `null` when it is not discoverable — the caller decides
-    whether that is fatal."""
+    whether that is fatal.
+
+    Raises:
+        Io, AccessError"""
 
 
-def _gcp_quota_project_id(credentials_json: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+async def _gcp_quota_project_id(credentials_json: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """(internal) Resolves the quota/billing project for the
     `x-goog-user-project` header, matching google-auth's `Credentials.apply`:
     `GOOGLE_CLOUD_QUOTA_PROJECT` always wins, then the credential document's
@@ -116,7 +150,7 @@ def _gcp_quota_project_id(credentials_json: typing.Optional[str], *, _baml: _Bam
     # Returns
 
     The quota project id, or `null` when it is not discoverable."""
-async def _gcp_quota_project_id_async(credentials_json: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+def _gcp_quota_project_id_sync(credentials_json: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """(internal) Resolves the quota/billing project for the
     `x-goog-user-project` header, matching google-auth's `Credentials.apply`:
     `GOOGLE_CLOUD_QUOTA_PROJECT` always wins, then the credential document's
@@ -129,7 +163,7 @@ async def _gcp_quota_project_id_async(credentials_json: typing.Optional[str], *,
     The quota project id, or `null` when it is not discoverable."""
 
 
-def _aws_sign_request(request: baml.http.Request, service: str, region: typing.Optional[str], profile: typing.Optional[str], access_key_id: typing.Optional[str], secret_access_key: typing.Optional[str], session_token: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> baml.http.Request:
+async def _aws_sign_request(request: baml.http.Request, service: str, region: typing.Optional[str], profile: typing.Optional[str], access_key_id: typing.Optional[str], secret_access_key: typing.Optional[str], session_token: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """(internal) SigV4-signs `request` for `service` and returns it with the signature
     headers applied (`authorization`, `x-amz-date`, and `x-amz-security-token`
     for session credentials).
@@ -139,13 +173,15 @@ def _aws_sign_request(request: baml.http.Request, service: str, region: typing.O
     invalidates it.
 
     Credentials come from `access_key_id` + `secret_access_key` (+ optional
-    `session_token`) when both halves are present, else from the AWS provider
+    `session_token`), else, when none of them is set, from the AWS provider
     chain: environment, shared config/credentials files (static keys,
-    `credential_process`, SSO cache), the container endpoint, then EC2 IMDS.
+    `credential_process`, SSO cache), the container endpoint, then EC2 IMDS. A
+    key pair missing a half, or a session token without one, raises
+    `AccessError`.
 
     Raises:
         Io, AccessError"""
-async def _aws_sign_request_async(request: baml.http.Request, service: str, region: typing.Optional[str], profile: typing.Optional[str], access_key_id: typing.Optional[str], secret_access_key: typing.Optional[str], session_token: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> baml.http.Request:
+def _aws_sign_request_sync(request: baml.http.Request, service: str, region: typing.Optional[str], profile: typing.Optional[str], access_key_id: typing.Optional[str], secret_access_key: typing.Optional[str], session_token: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """(internal) SigV4-signs `request` for `service` and returns it with the signature
     headers applied (`authorization`, `x-amz-date`, and `x-amz-security-token`
     for session credentials).
@@ -155,15 +191,17 @@ async def _aws_sign_request_async(request: baml.http.Request, service: str, regi
     invalidates it.
 
     Credentials come from `access_key_id` + `secret_access_key` (+ optional
-    `session_token`) when both halves are present, else from the AWS provider
+    `session_token`), else, when none of them is set, from the AWS provider
     chain: environment, shared config/credentials files (static keys,
-    `credential_process`, SSO cache), the container endpoint, then EC2 IMDS.
+    `credential_process`, SSO cache), the container endpoint, then EC2 IMDS. A
+    key pair missing a half, or a session token without one, raises
+    `AccessError`.
 
     Raises:
         Io, AccessError"""
 
 
-def _aws_resolve_region(region: typing.Optional[str], profile: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+async def _aws_resolve_region(region: typing.Optional[str], profile: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """(internal) Resolves the AWS region: `region` when set, else `AWS_REGION`,
     `AWS_DEFAULT_REGION`, or the active profile's `region` key.
 
@@ -172,7 +210,7 @@ def _aws_resolve_region(region: typing.Optional[str], profile: typing.Optional[s
     # Returns
 
     The region, or `null` when it is not discoverable."""
-async def _aws_resolve_region_async(region: typing.Optional[str], profile: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+def _aws_resolve_region_sync(region: typing.Optional[str], profile: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """(internal) Resolves the AWS region: `region` when set, else `AWS_REGION`,
     `AWS_DEFAULT_REGION`, or the active profile's `region` key.
 
@@ -183,7 +221,7 @@ async def _aws_resolve_region_async(region: typing.Optional[str], profile: typin
     The region, or `null` when it is not discoverable."""
 
 
-def _from_shorthand(shorthand: str, providers: typing.Callable[[str, str], typing.Optional[typing.Any]], prefixes: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.Any:
+async def _from_shorthand(shorthand: str, providers: typing.Callable[[str, str], typing.Union[typing.Optional[typing.Any], typing.Coroutine[typing.Any, typing.Any, typing.Optional[typing.Any]]]], prefixes: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.Any:
     """(internal) Construct the client a `"provider/model"` shorthand names.
 
     `providers` maps a prefix and model to the constructed client, or `null`
@@ -196,7 +234,7 @@ def _from_shorthand(shorthand: str, providers: typing.Callable[[str, str], typin
 
     Raises:
         InvalidRequest"""
-async def _from_shorthand_async(shorthand: str, providers: typing.Callable[[str, str], typing.Optional[typing.Any]], prefixes: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.Any:
+def _from_shorthand_sync(shorthand: str, providers: typing.Callable[[str, str], typing.Union[typing.Optional[typing.Any], typing.Coroutine[typing.Any, typing.Any, typing.Optional[typing.Any]]]], prefixes: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.Any:
     """(internal) Construct the client a `"provider/model"` shorthand names.
 
     `providers` maps a prefix and model to the constructed client, or `null`
@@ -211,7 +249,103 @@ async def _from_shorthand_async(shorthand: str, providers: typing.Callable[[str,
         InvalidRequest"""
 
 
-def _schema_for_signature(handler: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Dict[str, typing.Any]:
+async def harness_parts(prompt: ai.Prompt, suffix: typing.List[HarnessPart], *, _baml: _BamlOptions | None = None) -> typing.List[HarnessPart]:
+    """(internal) The prompt flattened for a CLI that takes one message: the
+    messages exactly as `prompt.text()` renders them (a `[role]` header per
+    message, a blank line between messages), then `suffix`. Media stays in
+    place; cache delimiters drop, since the CLI manages its own cache."""
+def harness_parts_sync(prompt: ai.Prompt, suffix: typing.List[HarnessPart], *, _baml: _BamlOptions | None = None) -> typing.List[HarnessPart]:
+    """(internal) The prompt flattened for a CLI that takes one message: the
+    messages exactly as `prompt.text()` renders them (a `[role]` header per
+    message, a blank line between messages), then `suffix`. Media stays in
+    place; cache delimiters drop, since the CLI manages its own cache."""
+
+
+async def transcript(j: ai.Journal, *, _baml: _BamlOptions | None = None) -> typing.List[HarnessPart]:
+    """(internal) The journal as labeled conversation text, for a CLI that takes
+    one prompt. Media a tool returned or the runner appended stays in place,
+    so the client attaches it the same way as prompt media. The CLI's own
+    session state is unused.
+
+    Raises:
+        SerializationError"""
+def transcript_sync(j: ai.Journal, *, _baml: _BamlOptions | None = None) -> typing.List[HarnessPart]:
+    """(internal) The journal as labeled conversation text, for a CLI that takes
+    one prompt. Media a tool returned or the runner appended stays in place,
+    so the client attaches it the same way as prompt media. The CLI's own
+    session state is unused.
+
+    Raises:
+        SerializationError"""
+
+
+async def _labeled(label: str, content: typing.List[ai.content.Block], *, _baml: _BamlOptions | None = None) -> typing.List[HarnessPart]:
+    """(internal) `label`, then the blocks: text verbatim, media in place."""
+def _labeled_sync(label: str, content: typing.List[ai.content.Block], *, _baml: _BamlOptions | None = None) -> typing.List[HarnessPart]:
+    """(internal) `label`, then the blocks: text verbatim, media in place."""
+
+
+async def preview(text: str, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) The first 120 characters of a CLI event's text, for a log line."""
+def preview_sync(text: str, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) The first 120 characters of a CLI event's text, for a log line."""
+
+
+async def make_input_dir(provider: str, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) A private directory for one CLI run's input files.
+
+    Raises:
+        NetworkFailure"""
+def make_input_dir_sync(provider: str, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) A private directory for one CLI run's input files.
+
+    Raises:
+        NetworkFailure"""
+
+
+async def remove_input_dir(dir: str, *, _baml: _BamlOptions | None = None) -> None:
+    """(internal) Removes a run's input directory. A failure never fails the
+    turn, whose outcome is already decided, but it is logged: the files left
+    behind can hold prompt images or MCP configuration."""
+def remove_input_dir_sync(dir: str, *, _baml: _BamlOptions | None = None) -> None:
+    """(internal) Removes a run's input directory. A failure never fails the
+    turn, whose outcome is already decided, but it is logged: the files left
+    behind can hold prompt images or MCP configuration."""
+
+
+async def reap(p: baml.sys.Subprocess, *, _baml: _BamlOptions | None = None) -> None:
+    """(internal) Stops a harness CLI and waits for it to exit before releasing
+    the handle, so a call that fails or times out never returns while the CLI
+    is still running. Only the direct child is signalled: work the CLI handed
+    to its own subprocesses is the CLI's to stop."""
+def reap_sync(p: baml.sys.Subprocess, *, _baml: _BamlOptions | None = None) -> None:
+    """(internal) Stops a harness CLI and waits for it to exit before releasing
+    the handle, so a call that fails or times out never returns while the CLI
+    is still running. Only the direct child is signalled: work the CLI handed
+    to its own subprocesses is the CLI's to stop."""
+
+
+async def tool_protocol(tb: ai.tools.Toolbox, final_form: str, call_form: str, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) The envelope protocol, appended to the prompt when BAML tools
+    are active. `final_form` names how outcome holds the final result, and
+    `call_form` is the literal shape of a tool request. The guidance about
+    never repeating a successful call is load-bearing: each invoke is a fresh
+    CLI process, and the conversation text is the only memory it has.
+
+    Raises:
+        SerializationError"""
+def tool_protocol_sync(tb: ai.tools.Toolbox, final_form: str, call_form: str, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) The envelope protocol, appended to the prompt when BAML tools
+    are active. `final_form` names how outcome holds the final result, and
+    `call_form` is the literal shape of a tool request. The guidance about
+    never repeating a successful call is load-bearing: each invoke is a fresh
+    CLI process, and the conversation text is the only memory it has.
+
+    Raises:
+        SerializationError"""
+
+
+async def _schema_for_signature(handler: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Dict[str, typing.Any]:
     """(internal) One JSON Schema object for a function's parameters, derived from the
     signature: every parameter typed via baml.json.schema, under the aliased
     names `baml.sap.coerce` reads the arguments by (`ai.tools._typed_arguments`).
@@ -230,7 +364,7 @@ def _schema_for_signature(handler: typing.Any, *, _baml: _BamlOptions | None = N
 
     Raises:
         Unsupported, DecodeError"""
-async def _schema_for_signature_async(handler: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Dict[str, typing.Any]:
+def _schema_for_signature_sync(handler: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Dict[str, typing.Any]:
     """(internal) One JSON Schema object for a function's parameters, derived from the
     signature: every parameter typed via baml.json.schema, under the aliased
     names `baml.sap.coerce` reads the arguments by (`ai.tools._typed_arguments`).
@@ -251,11 +385,11 @@ async def _schema_for_signature_async(handler: typing.Any, *, _baml: _BamlOption
         Unsupported, DecodeError"""
 
 
-def _scope_schema_refs(schema: baml.json.json, prefix: str, *, _baml: _BamlOptions | None = None) -> baml.json.json:
+async def _scope_schema_refs(schema: baml.json.json, prefix: str, *, _baml: _BamlOptions | None = None) -> baml.json.json:
     """Rebase local definition references, including recursive references inside
     definitions. Other strings, such as descriptions and literal values, stay
     unchanged. Existing reference tokens are already JSON Pointer escaped."""
-async def _scope_schema_refs_async(schema: baml.json.json, prefix: str, *, _baml: _BamlOptions | None = None) -> baml.json.json:
+def _scope_schema_refs_sync(schema: baml.json.json, prefix: str, *, _baml: _BamlOptions | None = None) -> baml.json.json:
     """Rebase local definition references, including recursive references inside
     definitions. Other strings, such as descriptions and literal values, stay
     unchanged. Existing reference tokens are already JSON Pointer escaped."""
@@ -263,27 +397,27 @@ async def _scope_schema_refs_async(schema: baml.json.json, prefix: str, *, _baml
 
 class SpecCtx(pydantic.BaseModel):
     field_output_format: ai.OutputFormat = pydantic.Field(alias="_output_format")
-    def output_format(self, *, prefix: typing.Union[str, OutputFormatDefault, None, UNSET] = UNSET, or_splitter: typing.Union[str, OutputFormatDefault, UNSET] = UNSET, enum_value_prefix: typing.Union[str, OutputFormatDefault, None, UNSET] = UNSET, hoisted_class_prefix: typing.Union[str, OutputFormatDefault, None, UNSET] = UNSET, always_hoist_enums: typing.Union[bool, OutputFormatDefault, UNSET] = UNSET, quote_class_fields: typing.Union[bool, OutputFormatDefault, UNSET] = UNSET, hoist_classes: typing.Union[bool, typing.Literal["auto"], typing.List[str], OutputFormatDefault, UNSET] = UNSET, map_style: typing.Union[typing.Literal["angle"], typing.Literal["object"], OutputFormatDefault, UNSET] = UNSET, render_null_as: typing.Union[str, OutputFormatDefault, None, UNSET] = UNSET, _baml: _BamlOptions | None = None) -> str: ...
-    async def output_format_async(self, *, prefix: typing.Union[str, OutputFormatDefault, None, UNSET] = UNSET, or_splitter: typing.Union[str, OutputFormatDefault, UNSET] = UNSET, enum_value_prefix: typing.Union[str, OutputFormatDefault, None, UNSET] = UNSET, hoisted_class_prefix: typing.Union[str, OutputFormatDefault, None, UNSET] = UNSET, always_hoist_enums: typing.Union[bool, OutputFormatDefault, UNSET] = UNSET, quote_class_fields: typing.Union[bool, OutputFormatDefault, UNSET] = UNSET, hoist_classes: typing.Union[bool, typing.Literal["auto"], typing.List[str], OutputFormatDefault, UNSET] = UNSET, map_style: typing.Union[typing.Literal["angle"], typing.Literal["object"], OutputFormatDefault, UNSET] = UNSET, render_null_as: typing.Union[str, OutputFormatDefault, None, UNSET] = UNSET, _baml: _BamlOptions | None = None) -> str: ...
+    async def output_format(self, *, prefix: typing.Union[str, OutputFormatDefault, None, UNSET] = UNSET, or_splitter: typing.Union[str, OutputFormatDefault, UNSET] = UNSET, enum_value_prefix: typing.Union[str, OutputFormatDefault, None, UNSET] = UNSET, hoisted_class_prefix: typing.Union[str, OutputFormatDefault, None, UNSET] = UNSET, always_hoist_enums: typing.Union[bool, OutputFormatDefault, UNSET] = UNSET, quote_class_fields: typing.Union[bool, OutputFormatDefault, UNSET] = UNSET, hoist_classes: typing.Union[bool, typing.Literal["auto"], typing.List[str], OutputFormatDefault, UNSET] = UNSET, map_style: typing.Union[typing.Literal["angle"], typing.Literal["object"], OutputFormatDefault, UNSET] = UNSET, render_null_as: typing.Union[str, OutputFormatDefault, None, UNSET] = UNSET, _baml: _BamlOptions | None = None) -> str: ...
+    def output_format_sync(self, *, prefix: typing.Union[str, OutputFormatDefault, None, UNSET] = UNSET, or_splitter: typing.Union[str, OutputFormatDefault, UNSET] = UNSET, enum_value_prefix: typing.Union[str, OutputFormatDefault, None, UNSET] = UNSET, hoisted_class_prefix: typing.Union[str, OutputFormatDefault, None, UNSET] = UNSET, always_hoist_enums: typing.Union[bool, OutputFormatDefault, UNSET] = UNSET, quote_class_fields: typing.Union[bool, OutputFormatDefault, UNSET] = UNSET, hoist_classes: typing.Union[bool, typing.Literal["auto"], typing.List[str], OutputFormatDefault, UNSET] = UNSET, map_style: typing.Union[typing.Literal["angle"], typing.Literal["object"], OutputFormatDefault, UNSET] = UNSET, render_null_as: typing.Union[str, OutputFormatDefault, None, UNSET] = UNSET, _baml: _BamlOptions | None = None) -> str: ...
 
 
-def assemble_prompt(parts: typing.List[str], values: typing.List[typing.Any], *, _baml: _BamlOptions | None = None) -> ai.Prompt:
+async def assemble_prompt(parts: typing.List[str], values: typing.List[typing.Any], *, _baml: _BamlOptions | None = None) -> ai.Prompt:
     """Assemble a structural `ai.Prompt` from a tagged template's flattened
     `parts` and `values`. `ai.Role` values start new messages; media
     remains structural until a provider lowers the prompt."""
-async def assemble_prompt_async(parts: typing.List[str], values: typing.List[typing.Any], *, _baml: _BamlOptions | None = None) -> ai.Prompt:
+def assemble_prompt_sync(parts: typing.List[str], values: typing.List[typing.Any], *, _baml: _BamlOptions | None = None) -> ai.Prompt:
     """Assemble a structural `ai.Prompt` from a tagged template's flattened
     `parts` and `values`. `ai.Role` values start new messages; media
     remains structural until a provider lowers the prompt."""
 
 
-def assemble_llm_prompt(parts: typing.List[str], values: typing.List[typing.Any], *, _baml: _BamlOptions | None = None) -> ai.Prompt:
+async def assemble_llm_prompt(parts: typing.List[str], values: typing.List[typing.Any], *, _baml: _BamlOptions | None = None) -> ai.Prompt:
     """Assemble a compiler-generated LLM prompt while preserving the legacy
     default for wholly role-less prompts and implicit leading content before a
     later explicit role. Standalone `ai.prompt` remains role-less when its
     author does not opt into roles; this compatibility rule applies only to
     declarative `prompt:` bodies."""
-async def assemble_llm_prompt_async(parts: typing.List[str], values: typing.List[typing.Any], *, _baml: _BamlOptions | None = None) -> ai.Prompt:
+def assemble_llm_prompt_sync(parts: typing.List[str], values: typing.List[typing.Any], *, _baml: _BamlOptions | None = None) -> ai.Prompt:
     """Assemble a compiler-generated LLM prompt while preserving the legacy
     default for wholly role-less prompts and implicit leading content before a
     later explicit role. Standalone `ai.prompt` remains role-less when its
@@ -291,61 +425,61 @@ async def assemble_llm_prompt_async(parts: typing.List[str], values: typing.List
     declarative `prompt:` bodies."""
 
 
-def total_input_tokens(uncached: typing.Optional[int], cached: typing.Optional[int], cache_write: typing.Optional[int], *, _baml: _BamlOptions | None = None) -> typing.Optional[int]:
+async def total_input_tokens(uncached: typing.Optional[int], cached: typing.Optional[int], cache_write: typing.Optional[int], *, _baml: _BamlOptions | None = None) -> typing.Optional[int]:
     """All input tokens, for a provider whose own input count (`uncached`)
     excludes cache reads and writes: null when it reported no input count."""
-async def total_input_tokens_async(uncached: typing.Optional[int], cached: typing.Optional[int], cache_write: typing.Optional[int], *, _baml: _BamlOptions | None = None) -> typing.Optional[int]:
+def total_input_tokens_sync(uncached: typing.Optional[int], cached: typing.Optional[int], cache_write: typing.Optional[int], *, _baml: _BamlOptions | None = None) -> typing.Optional[int]:
     """All input tokens, for a provider whose own input count (`uncached`)
     excludes cache reads and writes: null when it reported no input count."""
 
 
-def uncached_input_tokens(total: typing.Optional[int], cached: typing.Optional[int], *, cache_write: typing.Union[int, None, UNSET] = None, _baml: _BamlOptions | None = None) -> typing.Optional[int]:
+async def uncached_input_tokens(total: typing.Optional[int], cached: typing.Optional[int], *, cache_write: typing.Union[int, None, UNSET] = None, _baml: _BamlOptions | None = None) -> typing.Optional[int]:
     """Input tokens billed at the full rate, for a provider whose `total` counts
     the cached share (and, where it reports them, the cache writes) too: null
     when it reported no total, never below zero."""
-async def uncached_input_tokens_async(total: typing.Optional[int], cached: typing.Optional[int], *, cache_write: typing.Union[int, None, UNSET] = None, _baml: _BamlOptions | None = None) -> typing.Optional[int]:
+def uncached_input_tokens_sync(total: typing.Optional[int], cached: typing.Optional[int], *, cache_write: typing.Union[int, None, UNSET] = None, _baml: _BamlOptions | None = None) -> typing.Optional[int]:
     """Input tokens billed at the full rate, for a provider whose `total` counts
     the cached share (and, where it reports them, the cache writes) too: null
     when it reported no total, never below zero."""
 
 
-def with_own_call(turn: ai.ModelTurn, call: ai.events.ModelCall, usage: typing.Optional[ai.events.Usage], requested_model: typing.Optional[str], resolved_model: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+async def with_own_call(turn: ai.ModelTurn, call: ai.events.ModelCall, usage: typing.Optional[ai.events.Usage], requested_model: typing.Optional[str], resolved_model: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """A client's turn from one model call of its own: `call`, which reported
     `usage` and answered as `resolved_model` (null when the response names no
     model). The client asked for `requested_model` (null when unknown).
     Streams finish through this too."""
-async def with_own_call_async(turn: ai.ModelTurn, call: ai.events.ModelCall, usage: typing.Optional[ai.events.Usage], requested_model: typing.Optional[str], resolved_model: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+def with_own_call_sync(turn: ai.ModelTurn, call: ai.events.ModelCall, usage: typing.Optional[ai.events.Usage], requested_model: typing.Optional[str], resolved_model: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """A client's turn from one model call of its own: `call`, which reported
     `usage` and answered as `resolved_model` (null when the response names no
     model). The client asked for `requested_model` (null when unknown).
     Streams finish through this too."""
 
 
-def _header(headers: typing.Dict[str, str], lower: str, canonical: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+async def _header(headers: typing.Dict[str, str], lower: str, canonical: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """(internal) One header by name, tolerating the two casings a response map can carry:
     the HTTP layer lowercases response header names, but a hand-built map (a
     mock, a re-wrapped error) may keep the wire's canonical casing."""
-async def _header_async(headers: typing.Dict[str, str], lower: str, canonical: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+def _header_sync(headers: typing.Dict[str, str], lower: str, canonical: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """(internal) One header by name, tolerating the two casings a response map can carry:
     the HTTP layer lowercases response header names, but a hand-built map (a
     mock, a re-wrapped error) may keep the wire's canonical casing."""
 
 
-def _int_header(headers: typing.Dict[str, str], lower: str, canonical: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[int]:
+async def _int_header(headers: typing.Dict[str, str], lower: str, canonical: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[int]:
     """(internal) A non-negative integer header value, or null when it is absent, blank, or
     not an integer (`Retry-After` may also be an HTTP-date, which is not parsed)."""
-async def _int_header_async(headers: typing.Dict[str, str], lower: str, canonical: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[int]:
+def _int_header_sync(headers: typing.Dict[str, str], lower: str, canonical: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[int]:
     """(internal) A non-negative integer header value, or null when it is absent, blank, or
     not an integer (`Retry-After` may also be an HTTP-date, which is not parsed)."""
 
 
-def _retry_after_ms(headers: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> typing.Optional[int]:
+async def _retry_after_ms(headers: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> typing.Optional[int]:
     """(internal) How long the provider asked us to wait, in milliseconds, from the response
     headers of a 429. `retry-after-ms` (OpenAI/Anthropic rate-limit headers) wins
     over `Retry-After` delta-seconds (RFC 9110); an HTTP-date `Retry-After` and a
     missing header both yield null, which is the caller's cue to use its own
     backoff."""
-async def _retry_after_ms_async(headers: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> typing.Optional[int]:
+def _retry_after_ms_sync(headers: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> typing.Optional[int]:
     """(internal) How long the provider asked us to wait, in milliseconds, from the response
     headers of a 429. `retry-after-ms` (OpenAI/Anthropic rate-limit headers) wins
     over `Retry-After` delta-seconds (RFC 9110); an HTTP-date `Retry-After` and a
@@ -353,25 +487,25 @@ async def _retry_after_ms_async(headers: typing.Optional[typing.Dict[str, str]],
     backoff."""
 
 
-def _proxy(conn: ai.mcp.Connection, name: str, *, _baml: _BamlOptions | None = None) -> _BamlReturned1:
+async def _proxy(conn: ai.mcp.Connection, name: str, *, _baml: _BamlOptions | None = None) -> _BamlReturned1:
     """(internal) A tools/call proxy bound to one tool name. A helper function rather than
     an inline closure in the tools() loop: a closure in a loop captures the
     loop variable's slot, so every tool would proxy the last catalog entry;
     a parameter is a fresh binding per call."""
-async def _proxy_async(conn: ai.mcp.Connection, name: str, *, _baml: _BamlOptions | None = None) -> _BamlReturned1:
+def _proxy_sync(conn: ai.mcp.Connection, name: str, *, _baml: _BamlOptions | None = None) -> _BamlReturned1:
     """(internal) A tools/call proxy bound to one tool name. A helper function rather than
     an inline closure in the tools() loop: a closure in a loop captures the
     loop variable's slot, so every tool would proxy the last catalog entry;
     a parameter is a fresh binding per call."""
 
 
-def _media_shape(t: typing.Any, *, _baml: _BamlOptions | None = None) -> str:
+async def _media_shape(t: typing.Any, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) Classify a declared output type as `"<form>:<kind>"`, or `""` when it holds
     no media and the ordinary SAP path applies. `type` values only compare
     structurally (there is no reflection into a type's shape), so the supported
     shapes are enumerated. The nullable list/union forms behave exactly like
     their non-null counterparts once decoded, so they share a form."""
-async def _media_shape_async(t: typing.Any, *, _baml: _BamlOptions | None = None) -> str:
+def _media_shape_sync(t: typing.Any, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) Classify a declared output type as `"<form>:<kind>"`, or `""` when it holds
     no media and the ordinary SAP path applies. `type` values only compare
     structurally (there is no reflection into a type's shape), so the supported
@@ -379,13 +513,13 @@ async def _media_shape_async(t: typing.Any, *, _baml: _BamlOptions | None = None
     their non-null counterparts once decoded, so they share a form."""
 
 
-def _media_envelope(m: ai.content.Media, *, _baml: _BamlOptions | None = None) -> baml.json.json:
+async def _media_envelope(m: ai.content.Media, *, _baml: _BamlOptions | None = None) -> baml.json.json:
     """(internal) A media block's payload as its BEP-038 `{kind, source, value, mime}`
     envelope — the form `baml.json.to<Out>` decodes media back from.
 
     Raises:
         UnknownError"""
-async def _media_envelope_async(m: ai.content.Media, *, _baml: _BamlOptions | None = None) -> baml.json.json:
+def _media_envelope_sync(m: ai.content.Media, *, _baml: _BamlOptions | None = None) -> baml.json.json:
     """(internal) A media block's payload as its BEP-038 `{kind, source, value, mime}`
     envelope — the form `baml.json.to<Out>` decodes media back from.
 
@@ -393,26 +527,26 @@ async def _media_envelope_async(m: ai.content.Media, *, _baml: _BamlOptions | No
         UnknownError"""
 
 
-def _media_of_kind(turn: ai.ModelTurn, kind: str, *, _baml: _BamlOptions | None = None) -> typing.List[baml.json.json]:
+async def _media_of_kind(turn: ai.ModelTurn, kind: str, *, _baml: _BamlOptions | None = None) -> typing.List[baml.json.json]:
     """(internal) The turn's media payloads of `kind`, in order (sys_llm's `media_parts`).
 
     Raises:
         UnknownError"""
-async def _media_of_kind_async(turn: ai.ModelTurn, kind: str, *, _baml: _BamlOptions | None = None) -> typing.List[baml.json.json]:
+def _media_of_kind_sync(turn: ai.ModelTurn, kind: str, *, _baml: _BamlOptions | None = None) -> typing.List[baml.json.json]:
     """(internal) The turn's media payloads of `kind`, in order (sys_llm's `media_parts`).
 
     Raises:
         UnknownError"""
 
 
-def _media_mixed_parts(turn: ai.ModelTurn, *, _baml: _BamlOptions | None = None) -> typing.List[baml.json.json]:
+async def _media_mixed_parts(turn: ai.ModelTurn, *, _baml: _BamlOptions | None = None) -> typing.List[baml.json.json]:
     """(internal) The turn's non-blank text and image payloads, in document order
     (sys_llm's `mixed_text_image_parts`). Blank text is dropped, as are
     reasoning and tool-use blocks, which were never output parts.
 
     Raises:
         UnknownError"""
-async def _media_mixed_parts_async(turn: ai.ModelTurn, *, _baml: _BamlOptions | None = None) -> typing.List[baml.json.json]:
+def _media_mixed_parts_sync(turn: ai.ModelTurn, *, _baml: _BamlOptions | None = None) -> typing.List[baml.json.json]:
     """(internal) The turn's non-blank text and image payloads, in document order
     (sys_llm's `mixed_text_image_parts`). Blank text is dropped, as are
     reasoning and tool-use blocks, which were never output parts.
@@ -421,21 +555,21 @@ async def _media_mixed_parts_async(turn: ai.ModelTurn, *, _baml: _BamlOptions | 
         UnknownError"""
 
 
-def _media_all_text(items: typing.List[baml.json.json], *, _baml: _BamlOptions | None = None) -> bool: ...
-async def _media_all_text_async(items: typing.List[baml.json.json], *, _baml: _BamlOptions | None = None) -> bool: ...
+async def _media_all_text(items: typing.List[baml.json.json], *, _baml: _BamlOptions | None = None) -> bool: ...
+def _media_all_text_sync(items: typing.List[baml.json.json], *, _baml: _BamlOptions | None = None) -> bool: ...
 
 
-def _media_join_text(items: typing.List[baml.json.json], *, _baml: _BamlOptions | None = None) -> baml.json.json: ...
-async def _media_join_text_async(items: typing.List[baml.json.json], *, _baml: _BamlOptions | None = None) -> baml.json.json: ...
+async def _media_join_text(items: typing.List[baml.json.json], *, _baml: _BamlOptions | None = None) -> baml.json.json: ...
+def _media_join_text_sync(items: typing.List[baml.json.json], *, _baml: _BamlOptions | None = None) -> baml.json.json: ...
 
 
-def _media_reject_mixed(turn: ai.ModelTurn, kind: str, provider: str, *, _baml: _BamlOptions | None = None) -> None:
+async def _media_reject_mixed(turn: ai.ModelTurn, kind: str, provider: str, *, _baml: _BamlOptions | None = None) -> None:
     """(internal) sys_llm's `reject_mixed_media_only_output`: a media-only output type refuses
     to silently drop whatever else the model said.
 
     Raises:
         ParseFailed"""
-async def _media_reject_mixed_async(turn: ai.ModelTurn, kind: str, provider: str, *, _baml: _BamlOptions | None = None) -> None:
+def _media_reject_mixed_sync(turn: ai.ModelTurn, kind: str, provider: str, *, _baml: _BamlOptions | None = None) -> None:
     """(internal) sys_llm's `reject_mixed_media_only_output`: a media-only output type refuses
     to silently drop whatever else the model said.
 
@@ -443,21 +577,31 @@ async def _media_reject_mixed_async(turn: ai.ModelTurn, kind: str, provider: str
         ParseFailed"""
 
 
-def _resolve_media_content(url: typing.Optional[str], inline: str, mime: str, fetch_url: bool, *, _baml: _BamlOptions | None = None) -> ai.wire.ResolvedMedia:
+async def _held_base64(media: typing.Any, fetch_url: bool, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) The content `media` holds, as base64, without fetching; `""`
+    when it holds none. A URL reference's loaded content counts only when the
+    provider wants bytes (`fetch_url`): otherwise the URL is what is sent."""
+def _held_base64_sync(media: typing.Any, fetch_url: bool, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) The content `media` holds, as base64, without fetching; `""`
+    when it holds none. A URL reference's loaded content counts only when the
+    provider wants bytes (`fetch_url`): otherwise the URL is what is sent."""
+
+
+async def _resolve_media_content(url: typing.Optional[str], inline: str, mime: str, fetch_url: bool, *, _baml: _BamlOptions | None = None) -> ai.wire.ResolvedMedia:
     """Raises:
         InvalidArgument, Timeout, NetworkFailure"""
-async def _resolve_media_content_async(url: typing.Optional[str], inline: str, mime: str, fetch_url: bool, *, _baml: _BamlOptions | None = None) -> ai.wire.ResolvedMedia:
+def _resolve_media_content_sync(url: typing.Optional[str], inline: str, mime: str, fetch_url: bool, *, _baml: _BamlOptions | None = None) -> ai.wire.ResolvedMedia:
     """Raises:
         InvalidArgument, Timeout, NetworkFailure"""
 
 
-def _resolve_media_preview_content(url: typing.Optional[str], inline: str, mime: str, *, _baml: _BamlOptions | None = None) -> ai.wire.ResolvedMedia:
+async def _resolve_media_preview_content(url: typing.Optional[str], inline: str, mime: str, *, _baml: _BamlOptions | None = None) -> ai.wire.ResolvedMedia:
     """(internal) Preview-only counterpart to `_resolve_media_content`. Ordinary URLs
     remain references rather than being passed to `baml.http.fetch`.
 
     Raises:
         PreviewUnsupported"""
-async def _resolve_media_preview_content_async(url: typing.Optional[str], inline: str, mime: str, *, _baml: _BamlOptions | None = None) -> ai.wire.ResolvedMedia:
+def _resolve_media_preview_content_sync(url: typing.Optional[str], inline: str, mime: str, *, _baml: _BamlOptions | None = None) -> ai.wire.ResolvedMedia:
     """(internal) Preview-only counterpart to `_resolve_media_content`. Ordinary URLs
     remain references rather than being passed to `baml.http.fetch`.
 
@@ -465,13 +609,21 @@ async def _resolve_media_preview_content_async(url: typing.Optional[str], inline
         PreviewUnsupported"""
 
 
-def validate_output_type(return_type: typing.Any, *, _baml: _BamlOptions | None = None) -> None:
+async def modality(media: typing.Any, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) What `media` is to a model, by its MIME type: `"image"`,
+    `"audio"`, `"video"` or `"pdf"`, else `""`."""
+def modality_sync(media: typing.Any, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) What `media` is to a model, by its MIME type: `"image"`,
+    `"audio"`, `"video"` or `"pdf"`, else `""`."""
+
+
+async def validate_output_type(return_type: typing.Any, *, _baml: _BamlOptions | None = None) -> None:
     """Reject output types that cannot be represented faithfully at the shared
     LLM render boundary. Both prompt preview and execution call this guard.
 
     Raises:
         CompilationError"""
-async def validate_output_type_async(return_type: typing.Any, *, _baml: _BamlOptions | None = None) -> None:
+def validate_output_type_sync(return_type: typing.Any, *, _baml: _BamlOptions | None = None) -> None:
     """Reject output types that cannot be represented faithfully at the shared
     LLM render boundary. Both prompt preview and execution call this guard.
 
@@ -479,13 +631,13 @@ async def validate_output_type_async(return_type: typing.Any, *, _baml: _BamlOpt
         CompilationError"""
 
 
-def render_output_format(return_type: typing.Any, *, _baml: _BamlOptions | None = None) -> str:
+async def render_output_format(return_type: typing.Any, *, _baml: _BamlOptions | None = None) -> str:
     """Render a return type's schema with the default output-format options."""
-async def render_output_format_async(return_type: typing.Any, *, _baml: _BamlOptions | None = None) -> str:
+def render_output_format_sync(return_type: typing.Any, *, _baml: _BamlOptions | None = None) -> str:
     """Render a return type's schema with the default output-format options."""
 
 
-def reaches_media(t: typing.Any, *, _baml: _BamlOptions | None = None) -> bool:
+async def reaches_media(t: typing.Any, *, _baml: _BamlOptions | None = None) -> bool:
     """Whether a value of `t` can hold media anywhere a model's JSON answer fills:
     in a union member, a list element, a map value, a class field that is not
     `@skip`, or behind a recursive alias. A `@skip` field is not in the JSON, so
@@ -496,7 +648,7 @@ def reaches_media(t: typing.Any, *, _baml: _BamlOptions | None = None) -> bool:
 
     Raises:
         Unsupported"""
-async def reaches_media_async(t: typing.Any, *, _baml: _BamlOptions | None = None) -> bool:
+def reaches_media_sync(t: typing.Any, *, _baml: _BamlOptions | None = None) -> bool:
     """Whether a value of `t` can hold media anywhere a model's JSON answer fills:
     in a union member, a list element, a map value, a class field that is not
     `@skip`, or behind a recursive alias. A `@skip` field is not in the JSON, so
@@ -509,9 +661,9 @@ async def reaches_media_async(t: typing.Any, *, _baml: _BamlOptions | None = Non
         Unsupported"""
 
 
-def build_output_format(return_type: typing.Any, *, _baml: _BamlOptions | None = None) -> OutputFormat:
+async def build_output_format(return_type: typing.Any, *, _baml: _BamlOptions | None = None) -> OutputFormat:
     """Build the output-format handle used by render contexts."""
-async def build_output_format_async(return_type: typing.Any, *, _baml: _BamlOptions | None = None) -> OutputFormat:
+def build_output_format_sync(return_type: typing.Any, *, _baml: _BamlOptions | None = None) -> OutputFormat:
     """Build the output-format handle used by render contexts."""
 
 
@@ -519,13 +671,13 @@ class OutputFormatDefault(str, enum.Enum):
     Auto = "Auto"
 
 
-def make_role(name: str, *, metadata: typing.Union[typing.Dict[str, baml.json.json], UNSET] = {}, _baml: _BamlOptions | None = None) -> ai.Role:
+async def make_role(name: str, *, metadata: typing.Union[typing.Dict[str, baml.json.json], UNSET] = {}, _baml: _BamlOptions | None = None) -> ai.Role:
     """Construct a typed role marker for structural prompt assembly.
     The `${role(...)}` desugar in an LLM prompt body lowers to this call.
 
     `metadata` is free-form per-message data, which reaches the client as
     `ai.PromptMessage.metadata`. The built-in clients do not read it."""
-async def make_role_async(name: str, *, metadata: typing.Union[typing.Dict[str, baml.json.json], UNSET] = {}, _baml: _BamlOptions | None = None) -> ai.Role:
+def make_role_sync(name: str, *, metadata: typing.Union[typing.Dict[str, baml.json.json], UNSET] = {}, _baml: _BamlOptions | None = None) -> ai.Role:
     """Construct a typed role marker for structural prompt assembly.
     The `${role(...)}` desugar in an LLM prompt body lowers to this call.
 
@@ -533,21 +685,21 @@ async def make_role_async(name: str, *, metadata: typing.Union[typing.Dict[str, 
     `ai.PromptMessage.metadata`. The built-in clients do not read it."""
 
 
-def make_cache(*, args: typing.Union[baml.json.json, UNSET] = None, _baml: _BamlOptions | None = None) -> ai.CacheDelimiter:
+async def make_cache(*, args: typing.Union[baml.json.json, UNSET] = None, _baml: _BamlOptions | None = None) -> ai.CacheDelimiter:
     """Construct a cache delimiter for structural prompt assembly.
     The `${cache(...)}` desugar in an LLM prompt body lowers to this call."""
-async def make_cache_async(*, args: typing.Union[baml.json.json, UNSET] = None, _baml: _BamlOptions | None = None) -> ai.CacheDelimiter:
+def make_cache_sync(*, args: typing.Union[baml.json.json, UNSET] = None, _baml: _BamlOptions | None = None) -> ai.CacheDelimiter:
     """Construct a cache delimiter for structural prompt assembly.
     The `${cache(...)}` desugar in an LLM prompt body lowers to this call."""
 
 
-def get_return_type(function_name: str, *, _baml: _BamlOptions | None = None) -> typing.Any:
+async def get_return_type(function_name: str, *, _baml: _BamlOptions | None = None) -> typing.Any:
     """Look up an LLM function's declared return type. Retained for type-reflection
     compatibility; the `ai.Agent` path uses lexical type arguments instead.
 
     Raises:
         InvalidArgument"""
-async def get_return_type_async(function_name: str, *, _baml: _BamlOptions | None = None) -> typing.Any:
+def get_return_type_sync(function_name: str, *, _baml: _BamlOptions | None = None) -> typing.Any:
     """Look up an LLM function's declared return type. Retained for type-reflection
     compatibility; the `ai.Agent` path uses lexical type arguments instead.
 
@@ -555,91 +707,119 @@ async def get_return_type_async(function_name: str, *, _baml: _BamlOptions | Non
         InvalidArgument"""
 
 
-def _configured(value: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+async def _configured(value: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """(internal) A credential value, or `null` when it is blank (see `ai.wire.resolve_credential`)."""
-async def _configured_async(value: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+def _configured_sync(value: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """(internal) A credential value, or `null` when it is blank (see `ai.wire.resolve_credential`)."""
 
 
-def _redact_after(text: str, marker: str, *, _baml: _BamlOptions | None = None) -> str:
-    """(internal) Replace the value that follows each `marker` with `REDACTED`, up to the first
-    delimiter that can end a query value inside a rendered error string."""
-async def _redact_after_async(text: str, marker: str, *, _baml: _BamlOptions | None = None) -> str:
-    """(internal) Replace the value that follows each `marker` with `REDACTED`, up to the first
-    delimiter that can end a query value inside a rendered error string."""
+async def _sanitize_text(text: str, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) `text` with the credentials it may quote replaced by `REDACTED`:
+    in every URL its userinfo, fragment and credential-named query values, and
+    outside a URL the value of every credential-named assignment (`api_key=`,
+    `"api_key": "…"`, `Authorization: Bearer …`)."""
+def _sanitize_text_sync(text: str, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) `text` with the credentials it may quote replaced by `REDACTED`:
+    in every URL its userinfo, fragment and credential-named query values, and
+    outside a URL the value of every credential-named assignment (`api_key=`,
+    `"api_key": "…"`, `Authorization: Bearer …`)."""
 
 
-def _redact_value_end(tail: str, *, _baml: _BamlOptions | None = None) -> int: ...
-async def _redact_value_end_async(tail: str, *, _baml: _BamlOptions | None = None) -> int: ...
+async def _sanitize_request_header(name: str, value: str, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) A request header's value as it may appear in a captured request:
+    `REDACTED` for a credential-named header, else as itself."""
+def _sanitize_request_header_sync(name: str, value: str, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) A request header's value as it may appear in a captured request:
+    `REDACTED` for a credential-named header, else as itself."""
 
 
-def _merge_json(base: baml.json.json, patch: baml.json.json, *, _baml: _BamlOptions | None = None) -> baml.json.json:
+async def _merge_json(base: baml.json.json, patch: baml.json.json, *, _baml: _BamlOptions | None = None) -> baml.json.json:
     """(internal) Recursive merge of one patch value into one base value. Public entry point
     is `ai.wire.merge_request_body`; this is the arm that recurses on objects."""
-async def _merge_json_async(base: baml.json.json, patch: baml.json.json, *, _baml: _BamlOptions | None = None) -> baml.json.json:
+def _merge_json_sync(base: baml.json.json, patch: baml.json.json, *, _baml: _BamlOptions | None = None) -> baml.json.json:
     """(internal) Recursive merge of one patch value into one base value. Public entry point
     is `ai.wire.merge_request_body`; this is the arm that recurses on objects."""
 
 
-def _wire_blocks(content: typing.List[ai.content.ModelBlock], keep_reasoning: bool, *, _baml: _BamlOptions | None = None) -> typing.List[ai.content.ModelBlock]:
+async def _wire_blocks(content: typing.List[ai.content.ModelBlock], keep_reasoning: bool, *, _baml: _BamlOptions | None = None) -> typing.List[ai.content.ModelBlock]:
     """(internal) The blocks of one assistant turn that can still go on the wire.
     Reasoning survives only for the client that produced it; empty and
     whitespace-only text blocks are dropped (Anthropic rejects them outright,
     and no provider needs them)."""
-async def _wire_blocks_async(content: typing.List[ai.content.ModelBlock], keep_reasoning: bool, *, _baml: _BamlOptions | None = None) -> typing.List[ai.content.ModelBlock]:
+def _wire_blocks_sync(content: typing.List[ai.content.ModelBlock], keep_reasoning: bool, *, _baml: _BamlOptions | None = None) -> typing.List[ai.content.ModelBlock]:
     """(internal) The blocks of one assistant turn that can still go on the wire.
     Reasoning survives only for the client that produced it; empty and
     whitespace-only text blocks are dropped (Anthropic rejects them outright,
     and no provider needs them)."""
 
 
-def _flush_orphaned_calls(out: typing.List[ai.events.Event], pending: typing.List[str], *, _baml: _BamlOptions | None = None) -> None:
+async def _flush_orphaned_calls(out: typing.List[ai.events.Event], pending: typing.List[str], *, _baml: _BamlOptions | None = None) -> None:
     """(internal) Close every tool call still awaiting a result, in request order, and reset
     the pending list. `out` and `pending` are mutated in place. The repair is a
     FAILED result rather than a successful empty one: the model must be able to
     tell that the call did not run."""
-async def _flush_orphaned_calls_async(out: typing.List[ai.events.Event], pending: typing.List[str], *, _baml: _BamlOptions | None = None) -> None:
+def _flush_orphaned_calls_sync(out: typing.List[ai.events.Event], pending: typing.List[str], *, _baml: _BamlOptions | None = None) -> None:
     """(internal) Close every tool call still awaiting a result, in request order, and reset
     the pending list. `out` and `pending` are mutated in place. The repair is a
     FAILED result rather than a successful empty one: the model must be able to
     tell that the call did not run."""
 
 
-def _resolve_pending_call(pending: typing.List[str], id: str, *, _baml: _BamlOptions | None = None) -> None:
+async def _resolve_pending_call(pending: typing.List[str], id: str, *, _baml: _BamlOptions | None = None) -> None:
     """(internal) Mark one tool call answered."""
-async def _resolve_pending_call_async(pending: typing.List[str], id: str, *, _baml: _BamlOptions | None = None) -> None:
+def _resolve_pending_call_sync(pending: typing.List[str], id: str, *, _baml: _BamlOptions | None = None) -> None:
     """(internal) Mark one tool call answered."""
+
+
+HarnessPart: typing.TypeAlias = typing.Union[str, ai.MediaPart]
 
 
 OutputFormat: typing.TypeAlias = ai.OutputFormat
 
 
 __all__ = [
+    "harness_parts",
+    "harness_parts_sync",
+    "transcript",
+    "transcript_sync",
+    "preview",
+    "preview_sync",
+    "make_input_dir",
+    "make_input_dir_sync",
+    "remove_input_dir",
+    "remove_input_dir_sync",
+    "reap",
+    "reap_sync",
+    "tool_protocol",
+    "tool_protocol_sync",
     "SpecCtx",
     "assemble_prompt",
-    "assemble_prompt_async",
+    "assemble_prompt_sync",
     "assemble_llm_prompt",
-    "assemble_llm_prompt_async",
+    "assemble_llm_prompt_sync",
     "total_input_tokens",
-    "total_input_tokens_async",
+    "total_input_tokens_sync",
     "uncached_input_tokens",
-    "uncached_input_tokens_async",
+    "uncached_input_tokens_sync",
     "with_own_call",
-    "with_own_call_async",
+    "with_own_call_sync",
+    "modality",
+    "modality_sync",
     "validate_output_type",
-    "validate_output_type_async",
+    "validate_output_type_sync",
     "render_output_format",
-    "render_output_format_async",
+    "render_output_format_sync",
     "reaches_media",
-    "reaches_media_async",
+    "reaches_media_sync",
     "build_output_format",
-    "build_output_format_async",
+    "build_output_format_sync",
     "OutputFormatDefault",
     "make_role",
-    "make_role_async",
+    "make_role_sync",
     "make_cache",
-    "make_cache_async",
+    "make_cache_sync",
     "get_return_type",
-    "get_return_type_async",
+    "get_return_type_sync",
+    "HarnessPart",
     "OutputFormat",
 ]

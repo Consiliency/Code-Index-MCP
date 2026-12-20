@@ -62,12 +62,12 @@ class UserMessage(pydantic.BaseModel):
     )
     content: typing.List[ai.content.Block]
     metadata: typing.Dict[str, baml.json.json]
-    new       = staticmethod(_define_function("ai.events.UserMessage.new", "sync",  ["text"], binding_name="new", binding_qualname="UserMessage.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("ai.events.UserMessage.new", "async", ["text"], binding_name="new_async", binding_qualname="UserMessage.new_async", binding_module=__name__))
-    of       = staticmethod(_define_function("ai.events.UserMessage.of", "sync",  ["items"], ["metadata"], binding_name="of", binding_qualname="UserMessage.of", binding_module=__name__))
-    of_async = staticmethod(_define_function("ai.events.UserMessage.of", "async", ["items"], ["metadata"], binding_name="of_async", binding_qualname="UserMessage.of_async", binding_module=__name__))
-    text       = _define_function("ai.events.UserMessage.text", "sync",  ["self"], binding_name="text", binding_qualname="UserMessage.text", binding_module=__name__)
-    text_async = _define_function("ai.events.UserMessage.text", "async", ["self"], binding_name="text_async", binding_qualname="UserMessage.text_async", binding_module=__name__)
+    new      = staticmethod(_define_function("ai.events.UserMessage.new", "async", ["text"], binding_name="new", binding_qualname="UserMessage.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("ai.events.UserMessage.new", "sync",  ["text"], binding_name="new_sync", binding_qualname="UserMessage.new_sync", binding_module=__name__))
+    of      = staticmethod(_define_function("ai.events.UserMessage.of", "async", ["items"], ["metadata"], binding_name="of", binding_qualname="UserMessage.of", binding_module=__name__))
+    of_sync = staticmethod(_define_function("ai.events.UserMessage.of", "sync",  ["items"], ["metadata"], binding_name="of_sync", binding_qualname="UserMessage.of_sync", binding_module=__name__))
+    text      = _define_function("ai.events.UserMessage.text", "async", ["self"], binding_name="text", binding_qualname="UserMessage.text", binding_module=__name__)
+    text_sync = _define_function("ai.events.UserMessage.text", "sync",  ["self"], binding_name="text_sync", binding_qualname="UserMessage.text_sync", binding_module=__name__)
 
 
 class AssistantMessage(pydantic.BaseModel):
@@ -104,12 +104,12 @@ class ToolCompleted(pydantic.BaseModel):
     )
     id: str
     content: typing.List[ai.content.Block]
-    new       = staticmethod(_define_function("ai.events.ToolCompleted.new", "sync",  ["id", "output"], binding_name="new", binding_qualname="ToolCompleted.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("ai.events.ToolCompleted.new", "async", ["id", "output"], binding_name="new_async", binding_qualname="ToolCompleted.new_async", binding_module=__name__))
-    of       = staticmethod(_define_function("ai.events.ToolCompleted.of", "sync",  ["id", "items"], binding_name="of", binding_qualname="ToolCompleted.of", binding_module=__name__))
-    of_async = staticmethod(_define_function("ai.events.ToolCompleted.of", "async", ["id", "items"], binding_name="of_async", binding_qualname="ToolCompleted.of_async", binding_module=__name__))
-    text       = _define_function("ai.events.ToolCompleted.text", "sync",  ["self"], binding_name="text", binding_qualname="ToolCompleted.text", binding_module=__name__)
-    text_async = _define_function("ai.events.ToolCompleted.text", "async", ["self"], binding_name="text_async", binding_qualname="ToolCompleted.text_async", binding_module=__name__)
+    new      = staticmethod(_define_function("ai.events.ToolCompleted.new", "async", ["id", "output"], binding_name="new", binding_qualname="ToolCompleted.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("ai.events.ToolCompleted.new", "sync",  ["id", "output"], binding_name="new_sync", binding_qualname="ToolCompleted.new_sync", binding_module=__name__))
+    of      = staticmethod(_define_function("ai.events.ToolCompleted.of", "async", ["id", "items"], binding_name="of", binding_qualname="ToolCompleted.of", binding_module=__name__))
+    of_sync = staticmethod(_define_function("ai.events.ToolCompleted.of", "sync",  ["id", "items"], binding_name="of_sync", binding_qualname="ToolCompleted.of_sync", binding_module=__name__))
+    text      = _define_function("ai.events.ToolCompleted.text", "async", ["self"], binding_name="text", binding_qualname="ToolCompleted.text", binding_module=__name__)
+    text_sync = _define_function("ai.events.ToolCompleted.text", "sync",  ["self"], binding_name="text_sync", binding_qualname="ToolCompleted.text_sync", binding_module=__name__)
 
 
 class ToolFailed(pydantic.BaseModel):
@@ -179,24 +179,24 @@ class ModelUsage(pydantic.BaseModel):
     usage: Usage
 
 
-call_usage       = _define_function("ai.events.call_usage", "sync",  ["calls"], binding_name="call_usage", binding_qualname="call_usage", binding_module=__name__)
-call_usage_async = _define_function("ai.events.call_usage", "async", ["calls"], binding_name="call_usage_async", binding_qualname="call_usage_async", binding_module=__name__)
+call_usage      = _define_function("ai.events.call_usage", "async", ["calls"], binding_name="call_usage", binding_qualname="call_usage", binding_module=__name__)
+call_usage_sync = _define_function("ai.events.call_usage", "sync",  ["calls"], binding_name="call_usage_sync", binding_qualname="call_usage_sync", binding_module=__name__)
 
 
-usage_for       = _define_function("ai.events.usage_for", "sync",  ["usage", "model"], binding_name="usage_for", binding_qualname="usage_for", binding_module=__name__)
-usage_for_async = _define_function("ai.events.usage_for", "async", ["usage", "model"], binding_name="usage_for_async", binding_qualname="usage_for_async", binding_module=__name__)
+usage_for      = _define_function("ai.events.usage_for", "async", ["usage", "model"], binding_name="usage_for", binding_qualname="usage_for", binding_module=__name__)
+usage_for_sync = _define_function("ai.events.usage_for", "sync",  ["usage", "model"], binding_name="usage_for_sync", binding_qualname="usage_for_sync", binding_module=__name__)
 
 
-merge_usage       = _define_function("ai.events.merge_usage", "sync",  ["into", "from_"], param_aliases={"from_": "from"}, binding_name="merge_usage", binding_qualname="merge_usage", binding_module=__name__)
-merge_usage_async = _define_function("ai.events.merge_usage", "async", ["into", "from_"], param_aliases={"from_": "from"}, binding_name="merge_usage_async", binding_qualname="merge_usage_async", binding_module=__name__)
+merge_usage      = _define_function("ai.events.merge_usage", "async", ["into", "from_"], param_aliases={"from_": "from"}, binding_name="merge_usage", binding_qualname="merge_usage", binding_module=__name__)
+merge_usage_sync = _define_function("ai.events.merge_usage", "sync",  ["into", "from_"], param_aliases={"from_": "from"}, binding_name="merge_usage_sync", binding_qualname="merge_usage_sync", binding_module=__name__)
 
 
-_sum_usage       = _define_function("ai.events._sum_usage", "sync",  ["a", "b"], binding_name="_sum_usage", binding_qualname="_sum_usage", binding_module=__name__)
-_sum_usage_async = _define_function("ai.events._sum_usage", "async", ["a", "b"], binding_name="_sum_usage_async", binding_qualname="_sum_usage_async", binding_module=__name__)
+_sum_usage      = _define_function("ai.events._sum_usage", "async", ["a", "b"], binding_name="_sum_usage", binding_qualname="_sum_usage", binding_module=__name__)
+_sum_usage_sync = _define_function("ai.events._sum_usage", "sync",  ["a", "b"], binding_name="_sum_usage_sync", binding_qualname="_sum_usage_sync", binding_module=__name__)
 
 
-_sum_count       = _define_function("ai.events._sum_count", "sync",  ["a", "b"], binding_name="_sum_count", binding_qualname="_sum_count", binding_module=__name__)
-_sum_count_async = _define_function("ai.events._sum_count", "async", ["a", "b"], binding_name="_sum_count_async", binding_qualname="_sum_count_async", binding_module=__name__)
+_sum_count      = _define_function("ai.events._sum_count", "async", ["a", "b"], binding_name="_sum_count", binding_qualname="_sum_count", binding_module=__name__)
+_sum_count_sync = _define_function("ai.events._sum_count", "sync",  ["a", "b"], binding_name="_sum_count_sync", binding_qualname="_sum_count_sync", binding_module=__name__)
 
 
 class FinalProduced(pydantic.BaseModel):
@@ -263,8 +263,8 @@ class ModelCall(pydantic.BaseModel):
     sse_responses: typing.Optional[typing.List[SseEventRecord]] = None
 
 
-guard       = _define_function("ai.events.guard", "sync",  ["listener"], binding_name="guard", binding_qualname="guard", binding_module=__name__, type_params=["E"])
-guard_async = _define_function("ai.events.guard", "async", ["listener"], binding_name="guard_async", binding_qualname="guard_async", binding_module=__name__, type_params=["E"])
+guard      = _define_function("ai.events.guard", "async", ["listener"], binding_name="guard", binding_qualname="guard", binding_module=__name__, type_params=["E"])
+guard_sync = _define_function("ai.events.guard", "sync",  ["listener"], binding_name="guard_sync", binding_qualname="guard_sync", binding_module=__name__, type_params=["E"])
 
 
 Event: typing.TypeAlias = typing.Union[RunStarted, UserMessage, AssistantMessage, ToolRequested, ToolCompleted, ToolFailed, ModelCall, FinalProduced]
@@ -281,17 +281,17 @@ __all__ = [
     "ModelKey",
     "ModelUsage",
     "call_usage",
-    "call_usage_async",
+    "call_usage_sync",
     "usage_for",
-    "usage_for_async",
+    "usage_for_sync",
     "merge_usage",
-    "merge_usage_async",
+    "merge_usage_sync",
     "FinalProduced",
     "Timing",
     "HttpResponse",
     "SseEventRecord",
     "ModelCall",
     "guard",
-    "guard_async",
+    "guard_sync",
     "Event",
 ]

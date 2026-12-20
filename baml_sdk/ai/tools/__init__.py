@@ -44,13 +44,13 @@ class Tool(pydantic.BaseModel):
     description: str
     input_schema: typing.Dict[str, typing.Any]
     handler: typing.Optional[typing.Any] = None
-    raw_handler: typing.Optional[typing.Callable[[typing.Dict[str, typing.Any]], str]] = None
+    raw_handler: typing.Optional[typing.Callable[[typing.Dict[str, typing.Any]], typing.Union[str, typing.Coroutine[typing.Any, typing.Any, str]]]] = None
     on_error: typing.Optional[ErrorMode] = None
-    call       = _define_function("ai.tools.Tool.call", "sync",  ["self", "args"], binding_name="call", binding_qualname="Tool.call", binding_module=__name__)
-    call_async = _define_function("ai.tools.Tool.call", "async", ["self", "args"], binding_name="call_async", binding_qualname="Tool.call_async", binding_module=__name__)
+    call      = _define_function("ai.tools.Tool.call", "async", ["self", "args"], binding_name="call", binding_qualname="Tool.call", binding_module=__name__)
+    call_sync = _define_function("ai.tools.Tool.call", "sync",  ["self", "args"], binding_name="call_sync", binding_qualname="Tool.call_sync", binding_module=__name__)
 
 
-_typed_arguments       = _define_function("ai.tools._typed_arguments", "sync",  ["tool", "handler", "args"], binding_name="_typed_arguments", binding_qualname="_typed_arguments", binding_module=__name__)
+_typed_arguments      = _define_function("ai.tools._typed_arguments", "async", ["tool", "handler", "args"], binding_name="_typed_arguments", binding_qualname="_typed_arguments", binding_module=__name__)
 _typed_arguments.__doc__ = """(internal) The arguments of a tool call as `reflect.call_any` takes them.
 
 A provider hands over a model's arguments as parsed JSON: a class is a
@@ -64,12 +64,16 @@ the arguments.
 An argument passes as it arrived when it names no parameter, and when it is
 already a value of its parameter's type: that is what BAML code passes when
 it calls a tool itself, and it is every value of an `unknown` parameter.
-`reflect.call_any` judges every argument that passed.
+`reflect.call_any` judges every argument that passed. One exception: when a
+model writes part of the parameter's type as a `baml.FromLlmOutput` shape,
+its JSON is always aligned, so it reads as `baml.sap.parse` reads it. For
+`at: baml.time.Instant | string`, the string `"2026-01-01T00:00:00Z"` is
+an `Instant`, not a string.
 
 Raises:
     InvalidArgument"""
-_typed_arguments_async = _define_function("ai.tools._typed_arguments", "async", ["tool", "handler", "args"], binding_name="_typed_arguments_async", binding_qualname="_typed_arguments_async", binding_module=__name__)
-_typed_arguments_async.__doc__ = """(internal) The arguments of a tool call as `reflect.call_any` takes them.
+_typed_arguments_sync = _define_function("ai.tools._typed_arguments", "sync",  ["tool", "handler", "args"], binding_name="_typed_arguments_sync", binding_qualname="_typed_arguments_sync", binding_module=__name__)
+_typed_arguments_sync.__doc__ = """(internal) The arguments of a tool call as `reflect.call_any` takes them.
 
 A provider hands over a model's arguments as parsed JSON: a class is a
 map, an enum a string, a list a list of json. `reflect.call_any` takes
@@ -82,25 +86,29 @@ the arguments.
 An argument passes as it arrived when it names no parameter, and when it is
 already a value of its parameter's type: that is what BAML code passes when
 it calls a tool itself, and it is every value of an `unknown` parameter.
-`reflect.call_any` judges every argument that passed.
+`reflect.call_any` judges every argument that passed. One exception: when a
+model writes part of the parameter's type as a `baml.FromLlmOutput` shape,
+its JSON is always aligned, so it reads as `baml.sap.parse` reads it. For
+`at: baml.time.Instant | string`, the string `"2026-01-01T00:00:00Z"` is
+an `Instant`, not a string.
 
 Raises:
     InvalidArgument"""
 
 
-tool       = _define_function("ai.tools.tool", "sync",  ["handler"], ["name", "description", "on_error"], binding_name="tool", binding_qualname="tool", binding_module=__name__)
+tool      = _define_function("ai.tools.tool", "async", ["handler"], ["name", "description", "on_error"], binding_name="tool", binding_qualname="tool", binding_module=__name__)
 tool.__doc__ = """The explicit constructor. `tools: [f]` normalizes through this.
 
 Raises:
     InvalidArgument, Unsupported, DecodeError"""
-tool_async = _define_function("ai.tools.tool", "async", ["handler"], ["name", "description", "on_error"], binding_name="tool_async", binding_qualname="tool_async", binding_module=__name__)
-tool_async.__doc__ = """The explicit constructor. `tools: [f]` normalizes through this.
+tool_sync = _define_function("ai.tools.tool", "sync",  ["handler"], ["name", "description", "on_error"], binding_name="tool_sync", binding_qualname="tool_sync", binding_module=__name__)
+tool_sync.__doc__ = """The explicit constructor. `tools: [f]` normalizes through this.
 
 Raises:
     InvalidArgument, Unsupported, DecodeError"""
 
 
-raw_tool       = _define_function("ai.tools.raw_tool", "sync",  ["name", "description", "input_schema", "handler"], ["on_error"], binding_name="raw_tool", binding_qualname="raw_tool", binding_module=__name__)
+raw_tool      = _define_function("ai.tools.raw_tool", "async", ["name", "description", "input_schema", "handler"], ["on_error"], binding_name="raw_tool", binding_qualname="raw_tool", binding_module=__name__)
 raw_tool.__doc__ = """The constructor for tools whose schema does not derive from a BAML
 signature: the caller supplies the JSON Schema and a handler over the raw
 argument map. This is how dynamic tool sources (MCP servers) become
@@ -108,8 +116,8 @@ ordinary tools.
 
 Raises:
     InvalidArgument"""
-raw_tool_async = _define_function("ai.tools.raw_tool", "async", ["name", "description", "input_schema", "handler"], ["on_error"], binding_name="raw_tool_async", binding_qualname="raw_tool_async", binding_module=__name__)
-raw_tool_async.__doc__ = """The constructor for tools whose schema does not derive from a BAML
+raw_tool_sync = _define_function("ai.tools.raw_tool", "sync",  ["name", "description", "input_schema", "handler"], ["on_error"], binding_name="raw_tool_sync", binding_qualname="raw_tool_sync", binding_module=__name__)
+raw_tool_sync.__doc__ = """The constructor for tools whose schema does not derive from a BAML
 signature: the caller supplies the JSON Schema and a handler over the raw
 argument map. This is how dynamic tool sources (MCP servers) become
 ordinary tools.
@@ -125,22 +133,22 @@ class Toolbox(pydantic.BaseModel):
         populate_by_name=True,
     )
     entries: typing.List[Tool]
-    new       = staticmethod(_define_function("ai.tools.Toolbox.new", "sync",  ["tools"], binding_name="new", binding_qualname="Toolbox.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("ai.tools.Toolbox.new", "async", ["tools"], binding_name="new_async", binding_qualname="Toolbox.new_async", binding_module=__name__))
-    list       = _define_function("ai.tools.Toolbox.list", "sync",  ["self"], binding_name="list", binding_qualname="Toolbox.list", binding_module=__name__)
-    list_async = _define_function("ai.tools.Toolbox.list", "async", ["self"], binding_name="list_async", binding_qualname="Toolbox.list_async", binding_module=__name__)
-    get       = _define_function("ai.tools.Toolbox.get", "sync",  ["self", "name"], binding_name="get", binding_qualname="Toolbox.get", binding_module=__name__)
-    get_async = _define_function("ai.tools.Toolbox.get", "async", ["self", "name"], binding_name="get_async", binding_qualname="Toolbox.get_async", binding_module=__name__)
-    is_empty       = _define_function("ai.tools.Toolbox.is_empty", "sync",  ["self"], binding_name="is_empty", binding_qualname="Toolbox.is_empty", binding_module=__name__)
-    is_empty_async = _define_function("ai.tools.Toolbox.is_empty", "async", ["self"], binding_name="is_empty_async", binding_qualname="Toolbox.is_empty_async", binding_module=__name__)
+    new      = staticmethod(_define_function("ai.tools.Toolbox.new", "async", ["tools"], binding_name="new", binding_qualname="Toolbox.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("ai.tools.Toolbox.new", "sync",  ["tools"], binding_name="new_sync", binding_qualname="Toolbox.new_sync", binding_module=__name__))
+    list      = _define_function("ai.tools.Toolbox.list", "async", ["self"], binding_name="list", binding_qualname="Toolbox.list", binding_module=__name__)
+    list_sync = _define_function("ai.tools.Toolbox.list", "sync",  ["self"], binding_name="list_sync", binding_qualname="Toolbox.list_sync", binding_module=__name__)
+    get      = _define_function("ai.tools.Toolbox.get", "async", ["self", "name"], binding_name="get", binding_qualname="Toolbox.get", binding_module=__name__)
+    get_sync = _define_function("ai.tools.Toolbox.get", "sync",  ["self", "name"], binding_name="get_sync", binding_qualname="Toolbox.get_sync", binding_module=__name__)
+    is_empty      = _define_function("ai.tools.Toolbox.is_empty", "async", ["self"], binding_name="is_empty", binding_qualname="Toolbox.is_empty", binding_module=__name__)
+    is_empty_sync = _define_function("ai.tools.Toolbox.is_empty", "sync",  ["self"], binding_name="is_empty_sync", binding_qualname="Toolbox.is_empty_sync", binding_module=__name__)
 
 
 __all__ = [
     "ErrorMode",
     "Tool",
     "tool",
-    "tool_async",
+    "tool_sync",
     "raw_tool",
-    "raw_tool_async",
+    "raw_tool_sync",
     "Toolbox",
 ]

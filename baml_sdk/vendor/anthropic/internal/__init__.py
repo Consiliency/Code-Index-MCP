@@ -34,8 +34,8 @@ if typing.TYPE_CHECKING:
 from baml_bridge import define_function as _define_function
 
 
-_reject       = _define_function("anthropic.internal._reject", "sync",  ["detail"], binding_name="_reject", binding_qualname="_reject", binding_module=__name__)
-_reject_async = _define_function("anthropic.internal._reject", "async", ["detail"], binding_name="_reject_async", binding_qualname="_reject_async", binding_module=__name__)
+_reject      = _define_function("anthropic.internal._reject", "async", ["detail"], binding_name="_reject", binding_qualname="_reject", binding_module=__name__)
+_reject_sync = _define_function("anthropic.internal._reject", "sync",  ["detail"], binding_name="_reject_sync", binding_qualname="_reject_sync", binding_module=__name__)
 
 
 class AnthSource(pydantic.BaseModel):
@@ -235,12 +235,12 @@ class Response(pydantic.BaseModel):
     usage: typing.Optional[Usage] = None
 
 
-_anth_verbatim_subtree       = _define_function("anthropic.internal._anth_verbatim_subtree", "sync",  ["key"], binding_name="_anth_verbatim_subtree", binding_qualname="_anth_verbatim_subtree", binding_module=__name__)
-_anth_verbatim_subtree_async = _define_function("anthropic.internal._anth_verbatim_subtree", "async", ["key"], binding_name="_anth_verbatim_subtree_async", binding_qualname="_anth_verbatim_subtree_async", binding_module=__name__)
+_anth_verbatim_subtree      = _define_function("anthropic.internal._anth_verbatim_subtree", "async", ["key"], binding_name="_anth_verbatim_subtree", binding_qualname="_anth_verbatim_subtree", binding_module=__name__)
+_anth_verbatim_subtree_sync = _define_function("anthropic.internal._anth_verbatim_subtree", "sync",  ["key"], binding_name="_anth_verbatim_subtree_sync", binding_qualname="_anth_verbatim_subtree_sync", binding_module=__name__)
 
 
-_anth_drop_nulls       = _define_function("anthropic.internal._anth_drop_nulls", "sync",  ["j"], binding_name="_anth_drop_nulls", binding_qualname="_anth_drop_nulls", binding_module=__name__)
-_anth_drop_nulls_async = _define_function("anthropic.internal._anth_drop_nulls", "async", ["j"], binding_name="_anth_drop_nulls_async", binding_qualname="_anth_drop_nulls_async", binding_module=__name__)
+_anth_drop_nulls      = _define_function("anthropic.internal._anth_drop_nulls", "async", ["j"], binding_name="_anth_drop_nulls", binding_qualname="_anth_drop_nulls", binding_module=__name__)
+_anth_drop_nulls_sync = _define_function("anthropic.internal._anth_drop_nulls", "sync",  ["j"], binding_name="_anth_drop_nulls_sync", binding_qualname="_anth_drop_nulls_sync", binding_module=__name__)
 
 
 class Message(pydantic.BaseModel):
@@ -272,23 +272,23 @@ class Prompt(pydantic.BaseModel):
     messages: typing.List[Message]
 
 
-_anth_apply_cache_control       = _define_function("anthropic.internal._anth_apply_cache_control", "sync",  ["blocks", "cache_control"], binding_name="_anth_apply_cache_control", binding_qualname="_anth_apply_cache_control", binding_module=__name__)
-_anth_apply_cache_control_async = _define_function("anthropic.internal._anth_apply_cache_control", "async", ["blocks", "cache_control"], binding_name="_anth_apply_cache_control_async", binding_qualname="_anth_apply_cache_control_async", binding_module=__name__)
+_anth_apply_cache_control      = _define_function("anthropic.internal._anth_apply_cache_control", "async", ["blocks", "cache_control"], binding_name="_anth_apply_cache_control", binding_qualname="_anth_apply_cache_control", binding_module=__name__)
+_anth_apply_cache_control_sync = _define_function("anthropic.internal._anth_apply_cache_control", "sync",  ["blocks", "cache_control"], binding_name="_anth_apply_cache_control_sync", binding_qualname="_anth_apply_cache_control_sync", binding_module=__name__)
 
 
-_anth_supported_image_mime       = _define_function("anthropic.internal._anth_supported_image_mime", "sync",  ["mime"], binding_name="_anth_supported_image_mime", binding_qualname="_anth_supported_image_mime", binding_module=__name__)
-_anth_supported_image_mime_async = _define_function("anthropic.internal._anth_supported_image_mime", "async", ["mime"], binding_name="_anth_supported_image_mime_async", binding_qualname="_anth_supported_image_mime_async", binding_module=__name__)
+_anth_supported_image_mime      = _define_function("anthropic.internal._anth_supported_image_mime", "async", ["mime"], binding_name="_anth_supported_image_mime", binding_qualname="_anth_supported_image_mime", binding_module=__name__)
+_anth_supported_image_mime_sync = _define_function("anthropic.internal._anth_supported_image_mime", "sync",  ["mime"], binding_name="_anth_supported_image_mime_sync", binding_qualname="_anth_supported_image_mime_sync", binding_module=__name__)
 
 
-_media_block       = _define_function("anthropic.internal._media_block", "sync",  ["media", "block_type"], ["preview"], binding_name="_media_block", binding_qualname="_media_block", binding_module=__name__)
+_media_block      = _define_function("anthropic.internal._media_block", "async", ["media", "block_type"], ["preview"], binding_name="_media_block", binding_qualname="_media_block", binding_module=__name__)
 _media_block.__doc__ = """Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-_media_block_async = _define_function("anthropic.internal._media_block", "async", ["media", "block_type"], ["preview"], binding_name="_media_block_async", binding_qualname="_media_block_async", binding_module=__name__)
-_media_block_async.__doc__ = """Raises:
+_media_block_sync = _define_function("anthropic.internal._media_block", "sync",  ["media", "block_type"], ["preview"], binding_name="_media_block_sync", binding_qualname="_media_block_sync", binding_module=__name__)
+_media_block_sync.__doc__ = """Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-_lower_block       = _define_function("anthropic.internal._lower_block", "sync",  ["block", "position"], ["preview"], binding_name="_lower_block", binding_qualname="_lower_block", binding_module=__name__)
+_lower_block      = _define_function("anthropic.internal._lower_block", "async", ["block", "position"], ["preview"], binding_name="_lower_block", binding_qualname="_lower_block", binding_module=__name__)
 _lower_block.__doc__ = """One content block at `position` -> its wire block, or null when it lowers
 to nothing. The Messages API's input modalities, per position:
 
@@ -305,8 +305,8 @@ everywhere — an invented `{"type":"input_audio"}` used to guarantee a 400.
 
 Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-_lower_block_async = _define_function("anthropic.internal._lower_block", "async", ["block", "position"], ["preview"], binding_name="_lower_block_async", binding_qualname="_lower_block_async", binding_module=__name__)
-_lower_block_async.__doc__ = """One content block at `position` -> its wire block, or null when it lowers
+_lower_block_sync = _define_function("anthropic.internal._lower_block", "sync",  ["block", "position"], ["preview"], binding_name="_lower_block_sync", binding_qualname="_lower_block_sync", binding_module=__name__)
+_lower_block_sync.__doc__ = """One content block at `position` -> its wire block, or null when it lowers
 to nothing. The Messages API's input modalities, per position:
 
   position    | text   | image  | pdf    | audio  | video
@@ -324,15 +324,15 @@ Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-_lower_blocks       = _define_function("anthropic.internal._lower_blocks", "sync",  ["blocks", "position"], ["preview"], binding_name="_lower_blocks", binding_qualname="_lower_blocks", binding_module=__name__)
+_lower_blocks      = _define_function("anthropic.internal._lower_blocks", "async", ["blocks", "position"], ["preview"], binding_name="_lower_blocks", binding_qualname="_lower_blocks", binding_module=__name__)
 _lower_blocks.__doc__ = """Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-_lower_blocks_async = _define_function("anthropic.internal._lower_blocks", "async", ["blocks", "position"], ["preview"], binding_name="_lower_blocks_async", binding_qualname="_lower_blocks_async", binding_module=__name__)
-_lower_blocks_async.__doc__ = """Raises:
+_lower_blocks_sync = _define_function("anthropic.internal._lower_blocks", "sync",  ["blocks", "position"], ["preview"], binding_name="_lower_blocks_sync", binding_qualname="_lower_blocks_sync", binding_module=__name__)
+_lower_blocks_sync.__doc__ = """Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-_prompt_blocks       = _define_function("anthropic.internal._prompt_blocks", "sync",  ["message", "position", "default_cache_args"], ["preview"], binding_name="_prompt_blocks", binding_qualname="_prompt_blocks", binding_module=__name__)
+_prompt_blocks      = _define_function("anthropic.internal._prompt_blocks", "async", ["message", "position", "default_cache_args"], ["preview"], binding_name="_prompt_blocks", binding_qualname="_prompt_blocks", binding_module=__name__)
 _prompt_blocks.__doc__ = """(internal) One prompt message as Messages API blocks. Text and media lower
 exactly as they do for a journal turn; a `${cache(args)}` sets
 `cache_control` on the block before it (`_anth_apply_cache_control`), and
@@ -341,8 +341,8 @@ the text on either side is trimmed where it faces the delimiter
 
 Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-_prompt_blocks_async = _define_function("anthropic.internal._prompt_blocks", "async", ["message", "position", "default_cache_args"], ["preview"], binding_name="_prompt_blocks_async", binding_qualname="_prompt_blocks_async", binding_module=__name__)
-_prompt_blocks_async.__doc__ = """(internal) One prompt message as Messages API blocks. Text and media lower
+_prompt_blocks_sync = _define_function("anthropic.internal._prompt_blocks", "sync",  ["message", "position", "default_cache_args"], ["preview"], binding_name="_prompt_blocks_sync", binding_qualname="_prompt_blocks_sync", binding_module=__name__)
+_prompt_blocks_sync.__doc__ = """(internal) One prompt message as Messages API blocks. Text and media lower
 exactly as they do for a journal turn; a `${cache(args)}` sets
 `cache_control` on the block before it (`_anth_apply_cache_control`), and
 the text on either side is trimmed where it faces the delimiter
@@ -352,38 +352,38 @@ Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-_lower_prompt       = _define_function("anthropic.internal._lower_prompt", "sync",  ["prompt", "default_cache_args"], ["preview"], binding_name="_lower_prompt", binding_qualname="_lower_prompt", binding_module=__name__)
+_lower_prompt      = _define_function("anthropic.internal._lower_prompt", "async", ["prompt", "default_cache_args"], ["preview"], binding_name="_lower_prompt", binding_qualname="_lower_prompt", binding_module=__name__)
 _lower_prompt.__doc__ = """Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-_lower_prompt_async = _define_function("anthropic.internal._lower_prompt", "async", ["prompt", "default_cache_args"], ["preview"], binding_name="_lower_prompt_async", binding_qualname="_lower_prompt_async", binding_module=__name__)
-_lower_prompt_async.__doc__ = """Raises:
+_lower_prompt_sync = _define_function("anthropic.internal._lower_prompt", "sync",  ["prompt", "default_cache_args"], ["preview"], binding_name="_lower_prompt_sync", binding_qualname="_lower_prompt_sync", binding_module=__name__)
+_lower_prompt_sync.__doc__ = """Raises:
     InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-_tool_result_content       = _define_function("anthropic.internal._tool_result_content", "sync",  ["blocks"], binding_name="_tool_result_content", binding_qualname="_tool_result_content", binding_module=__name__)
-_tool_result_content_async = _define_function("anthropic.internal._tool_result_content", "async", ["blocks"], binding_name="_tool_result_content_async", binding_qualname="_tool_result_content_async", binding_module=__name__)
+_tool_result_content      = _define_function("anthropic.internal._tool_result_content", "async", ["blocks"], binding_name="_tool_result_content", binding_qualname="_tool_result_content", binding_module=__name__)
+_tool_result_content_sync = _define_function("anthropic.internal._tool_result_content", "sync",  ["blocks"], binding_name="_tool_result_content_sync", binding_qualname="_tool_result_content_sync", binding_module=__name__)
 
 
-_push_tool_result       = _define_function("anthropic.internal._push_tool_result", "sync",  ["msgs", "id", "content", "is_error"], binding_name="_push_tool_result", binding_qualname="_push_tool_result", binding_module=__name__)
-_push_tool_result_async = _define_function("anthropic.internal._push_tool_result", "async", ["msgs", "id", "content", "is_error"], binding_name="_push_tool_result_async", binding_qualname="_push_tool_result_async", binding_module=__name__)
+_push_tool_result      = _define_function("anthropic.internal._push_tool_result", "async", ["msgs", "id", "content", "is_error"], binding_name="_push_tool_result", binding_qualname="_push_tool_result", binding_module=__name__)
+_push_tool_result_sync = _define_function("anthropic.internal._push_tool_result", "sync",  ["msgs", "id", "content", "is_error"], binding_name="_push_tool_result_sync", binding_qualname="_push_tool_result_sync", binding_module=__name__)
 
 
-_lower_journal       = _define_function("anthropic.internal._lower_journal", "sync",  ["j"], ["preview"], binding_name="_lower_journal", binding_qualname="_lower_journal", binding_module=__name__)
+_lower_journal      = _define_function("anthropic.internal._lower_journal", "async", ["j"], ["preview"], binding_name="_lower_journal", binding_qualname="_lower_journal", binding_module=__name__)
 _lower_journal.__doc__ = """(internal) ai.RunStarted/ai.ToolRequested/ai.Usage/ai.FinalProduced are not promptable and skip;
 skipped events never close an open tool_result group.
 
 Raises:
     InvalidArgument, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-_lower_journal_async = _define_function("anthropic.internal._lower_journal", "async", ["j"], ["preview"], binding_name="_lower_journal_async", binding_qualname="_lower_journal_async", binding_module=__name__)
-_lower_journal_async.__doc__ = """(internal) ai.RunStarted/ai.ToolRequested/ai.Usage/ai.FinalProduced are not promptable and skip;
+_lower_journal_sync = _define_function("anthropic.internal._lower_journal", "sync",  ["j"], ["preview"], binding_name="_lower_journal_sync", binding_qualname="_lower_journal_sync", binding_module=__name__)
+_lower_journal_sync.__doc__ = """(internal) ai.RunStarted/ai.ToolRequested/ai.Usage/ai.FinalProduced are not promptable and skip;
 skipped events never close an open tool_result group.
 
 Raises:
     InvalidArgument, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-_render_messages       = _define_function("anthropic.internal._render_messages", "sync",  ["msgs"], binding_name="_render_messages", binding_qualname="_render_messages", binding_module=__name__)
-_render_messages_async = _define_function("anthropic.internal._render_messages", "async", ["msgs"], binding_name="_render_messages_async", binding_qualname="_render_messages_async", binding_module=__name__)
+_render_messages      = _define_function("anthropic.internal._render_messages", "async", ["msgs"], binding_name="_render_messages", binding_qualname="_render_messages", binding_module=__name__)
+_render_messages_sync = _define_function("anthropic.internal._render_messages", "sync",  ["msgs"], binding_name="_render_messages_sync", binding_qualname="_render_messages_sync", binding_module=__name__)
 
 
 class BodyParams(pydantic.BaseModel):
@@ -409,63 +409,63 @@ class BodyParams(pydantic.BaseModel):
     default_cache_args: baml.json.json = None
 
 
-default_cache_control       = _define_function("anthropic.internal.default_cache_control", "sync",  [], binding_name="default_cache_control", binding_qualname="default_cache_control", binding_module=__name__)
-default_cache_control_async = _define_function("anthropic.internal.default_cache_control", "async", [], binding_name="default_cache_control_async", binding_qualname="default_cache_control_async", binding_module=__name__)
+default_cache_control      = _define_function("anthropic.internal.default_cache_control", "async", [], binding_name="default_cache_control", binding_qualname="default_cache_control", binding_module=__name__)
+default_cache_control_sync = _define_function("anthropic.internal.default_cache_control", "sync",  [], binding_name="default_cache_control_sync", binding_qualname="default_cache_control_sync", binding_module=__name__)
 
 
-_body_params       = _define_function("anthropic.internal._body_params", "sync",  ["c"], binding_name="_body_params", binding_qualname="_body_params", binding_module=__name__)
-_body_params_async = _define_function("anthropic.internal._body_params", "async", ["c"], binding_name="_body_params_async", binding_qualname="_body_params_async", binding_module=__name__)
+_body_params      = _define_function("anthropic.internal._body_params", "async", ["c"], binding_name="_body_params", binding_qualname="_body_params", binding_module=__name__)
+_body_params_sync = _define_function("anthropic.internal._body_params", "sync",  ["c"], binding_name="_body_params_sync", binding_qualname="_body_params_sync", binding_module=__name__)
 
 
-_tool_params       = _define_function("anthropic.internal._tool_params", "sync",  ["toolbox"], binding_name="_tool_params", binding_qualname="_tool_params", binding_module=__name__)
+_tool_params      = _define_function("anthropic.internal._tool_params", "async", ["toolbox"], binding_name="_tool_params", binding_qualname="_tool_params", binding_module=__name__)
 _tool_params.__doc__ = """Raises:
     SerializationError"""
-_tool_params_async = _define_function("anthropic.internal._tool_params", "async", ["toolbox"], binding_name="_tool_params_async", binding_qualname="_tool_params_async", binding_module=__name__)
-_tool_params_async.__doc__ = """Raises:
+_tool_params_sync = _define_function("anthropic.internal._tool_params", "sync",  ["toolbox"], binding_name="_tool_params_sync", binding_qualname="_tool_params_sync", binding_module=__name__)
+_tool_params_sync.__doc__ = """Raises:
     SerializationError"""
 
 
-_tool_choice_param       = _define_function("anthropic.internal._tool_choice_param", "sync",  ["choice"], binding_name="_tool_choice_param", binding_qualname="_tool_choice_param", binding_module=__name__)
-_tool_choice_param_async = _define_function("anthropic.internal._tool_choice_param", "async", ["choice"], binding_name="_tool_choice_param_async", binding_qualname="_tool_choice_param_async", binding_module=__name__)
+_tool_choice_param      = _define_function("anthropic.internal._tool_choice_param", "async", ["choice"], binding_name="_tool_choice_param", binding_qualname="_tool_choice_param", binding_module=__name__)
+_tool_choice_param_sync = _define_function("anthropic.internal._tool_choice_param", "sync",  ["choice"], binding_name="_tool_choice_param_sync", binding_qualname="_tool_choice_param_sync", binding_module=__name__)
 
 
-_thinking_param       = _define_function("anthropic.internal._thinking_param", "sync",  ["thinking"], binding_name="_thinking_param", binding_qualname="_thinking_param", binding_module=__name__)
-_thinking_param_async = _define_function("anthropic.internal._thinking_param", "async", ["thinking"], binding_name="_thinking_param_async", binding_qualname="_thinking_param_async", binding_module=__name__)
+_thinking_param      = _define_function("anthropic.internal._thinking_param", "async", ["thinking"], binding_name="_thinking_param", binding_qualname="_thinking_param", binding_module=__name__)
+_thinking_param_sync = _define_function("anthropic.internal._thinking_param", "sync",  ["thinking"], binding_name="_thinking_param_sync", binding_qualname="_thinking_param_sync", binding_module=__name__)
 
 
-messages_request       = _define_function("anthropic.internal.messages_request", "sync",  ["params", "input", "stream"], ["preview"], binding_name="messages_request", binding_qualname="messages_request", binding_module=__name__)
+messages_request      = _define_function("anthropic.internal.messages_request", "async", ["params", "input", "stream"], ["preview"], binding_name="messages_request", binding_qualname="messages_request", binding_module=__name__)
 messages_request.__doc__ = """The typed Messages request for one model turn. Public so a Vertex/Bedrock
 client can build the identical body and re-target it.
 
 Raises:
     InvalidArgument, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-messages_request_async = _define_function("anthropic.internal.messages_request", "async", ["params", "input", "stream"], ["preview"], binding_name="messages_request_async", binding_qualname="messages_request_async", binding_module=__name__)
-messages_request_async.__doc__ = """The typed Messages request for one model turn. Public so a Vertex/Bedrock
+messages_request_sync = _define_function("anthropic.internal.messages_request", "sync",  ["params", "input", "stream"], ["preview"], binding_name="messages_request_sync", binding_qualname="messages_request_sync", binding_module=__name__)
+messages_request_sync.__doc__ = """The typed Messages request for one model turn. Public so a Vertex/Bedrock
 client can build the identical body and re-target it.
 
 Raises:
     InvalidArgument, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-messages_body       = _define_function("anthropic.internal.messages_body", "sync",  ["params", "input", "stream"], ["preview"], binding_name="messages_body", binding_qualname="messages_body", binding_module=__name__)
+messages_body      = _define_function("anthropic.internal.messages_body", "async", ["params", "input", "stream"], ["preview"], binding_name="messages_body", binding_qualname="messages_body", binding_module=__name__)
 messages_body.__doc__ = """The serialized request body: typed request -> json -> drop unset optionals
 -> deep-merge the caller's `request_body` passthrough (LAST, per P0.3).
 
 Raises:
     InvalidArgument, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-messages_body_async = _define_function("anthropic.internal.messages_body", "async", ["params", "input", "stream"], ["preview"], binding_name="messages_body_async", binding_qualname="messages_body_async", binding_module=__name__)
-messages_body_async.__doc__ = """The serialized request body: typed request -> json -> drop unset optionals
+messages_body_sync = _define_function("anthropic.internal.messages_body", "sync",  ["params", "input", "stream"], ["preview"], binding_name="messages_body_sync", binding_qualname="messages_body_sync", binding_module=__name__)
+messages_body_sync.__doc__ = """The serialized request body: typed request -> json -> drop unset optionals
 -> deep-merge the caller's `request_body` passthrough (LAST, per P0.3).
 
 Raises:
     InvalidArgument, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-_query_suffix       = _define_function("anthropic.internal._query_suffix", "sync",  ["query_params"], binding_name="_query_suffix", binding_qualname="_query_suffix", binding_module=__name__)
-_query_suffix_async = _define_function("anthropic.internal._query_suffix", "async", ["query_params"], binding_name="_query_suffix_async", binding_qualname="_query_suffix_async", binding_module=__name__)
+_query_suffix      = _define_function("anthropic.internal._query_suffix", "async", ["query_params"], binding_name="_query_suffix", binding_qualname="_query_suffix", binding_module=__name__)
+_query_suffix_sync = _define_function("anthropic.internal._query_suffix", "sync",  ["query_params"], binding_name="_query_suffix_sync", binding_qualname="_query_suffix_sync", binding_module=__name__)
 
 
-_headers       = _define_function("anthropic.internal._headers", "sync",  ["c"], ["preview"], binding_name="_headers", binding_qualname="_headers", binding_module=__name__)
+_headers      = _define_function("anthropic.internal._headers", "async", ["c"], ["preview"], binding_name="_headers", binding_qualname="_headers", binding_module=__name__)
 _headers.__doc__ = """(internal) Defaults, then the caller's headers, then auth. User headers come FIRST so
 `anthropic-beta` (and `anthropic-dangerous-direct-browser-access`, which the
 WASM playground needs) are reachable and `anthropic-version` is overridable;
@@ -473,8 +473,8 @@ WASM playground needs) are reachable and `anthropic-version` is overridable;
 
 Raises:
     Io, ParseError, InvalidRequest"""
-_headers_async = _define_function("anthropic.internal._headers", "async", ["c"], ["preview"], binding_name="_headers_async", binding_qualname="_headers_async", binding_module=__name__)
-_headers_async.__doc__ = """(internal) Defaults, then the caller's headers, then auth. User headers come FIRST so
+_headers_sync = _define_function("anthropic.internal._headers", "sync",  ["c"], ["preview"], binding_name="_headers_sync", binding_qualname="_headers_sync", binding_module=__name__)
+_headers_sync.__doc__ = """(internal) Defaults, then the caller's headers, then auth. User headers come FIRST so
 `anthropic-beta` (and `anthropic-dangerous-direct-browser-access`, which the
 WASM playground needs) are reachable and `anthropic-version` is overridable;
 `x-api-key` is applied last so a stray header cannot break authentication.
@@ -483,67 +483,67 @@ Raises:
     Io, ParseError, InvalidRequest"""
 
 
-_request       = _define_function("anthropic.internal._request", "sync",  ["c", "input", "stream"], ["preview"], binding_name="_request", binding_qualname="_request", binding_module=__name__)
+_request      = _define_function("anthropic.internal._request", "async", ["c", "input", "stream"], ["preview"], binding_name="_request", binding_qualname="_request", binding_module=__name__)
 _request.__doc__ = """(internal) The shared request builder: identical body for both paths, plus the
 `stream: true` flag on the streaming one.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-_request_async = _define_function("anthropic.internal._request", "async", ["c", "input", "stream"], ["preview"], binding_name="_request_async", binding_qualname="_request_async", binding_module=__name__)
-_request_async.__doc__ = """(internal) The shared request builder: identical body for both paths, plus the
+_request_sync = _define_function("anthropic.internal._request", "sync",  ["c", "input", "stream"], ["preview"], binding_name="_request_sync", binding_qualname="_request_sync", binding_module=__name__)
+_request_sync.__doc__ = """(internal) The shared request builder: identical body for both paths, plus the
 `stream: true` flag on the streaming one.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-render       = _define_function("anthropic.internal.render", "sync",  ["c", "input"], binding_name="render", binding_qualname="render", binding_module=__name__)
+render      = _define_function("anthropic.internal.render", "async", ["c", "input"], binding_name="render", binding_qualname="render", binding_module=__name__)
 render.__doc__ = """The request one `invoke` would send, for tests and for debugging.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-render_async = _define_function("anthropic.internal.render", "async", ["c", "input"], binding_name="render_async", binding_qualname="render_async", binding_module=__name__)
-render_async.__doc__ = """The request one `invoke` would send, for tests and for debugging.
+render_sync = _define_function("anthropic.internal.render", "sync",  ["c", "input"], binding_name="render_sync", binding_qualname="render_sync", binding_module=__name__)
+render_sync.__doc__ = """The request one `invoke` would send, for tests and for debugging.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-preview       = _define_function("anthropic.internal.preview", "sync",  ["c", "input"], binding_name="preview", binding_qualname="preview", binding_module=__name__)
+preview      = _define_function("anthropic.internal.preview", "async", ["c", "input"], binding_name="preview", binding_qualname="preview", binding_module=__name__)
 preview.__doc__ = """The request one `render` would send. URL media remains a URL reference.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-preview_async = _define_function("anthropic.internal.preview", "async", ["c", "input"], binding_name="preview_async", binding_qualname="preview_async", binding_module=__name__)
-preview_async.__doc__ = """The request one `render` would send. URL media remains a URL reference.
+preview_sync = _define_function("anthropic.internal.preview", "sync",  ["c", "input"], binding_name="preview_sync", binding_qualname="preview_sync", binding_module=__name__)
+preview_sync.__doc__ = """The request one `render` would send. URL media remains a URL reference.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-_stop_reason       = _define_function("anthropic.internal._stop_reason", "sync",  ["s"], binding_name="_stop_reason", binding_qualname="_stop_reason", binding_module=__name__)
-_stop_reason_async = _define_function("anthropic.internal._stop_reason", "async", ["s"], binding_name="_stop_reason_async", binding_qualname="_stop_reason_async", binding_module=__name__)
+_stop_reason      = _define_function("anthropic.internal._stop_reason", "async", ["s"], binding_name="_stop_reason", binding_qualname="_stop_reason", binding_module=__name__)
+_stop_reason_sync = _define_function("anthropic.internal._stop_reason", "sync",  ["s"], binding_name="_stop_reason_sync", binding_qualname="_stop_reason_sync", binding_module=__name__)
 
 
-parse       = _define_function("anthropic.internal.parse", "sync",  ["resp"], binding_name="parse", binding_qualname="parse", binding_module=__name__)
-parse_async = _define_function("anthropic.internal.parse", "async", ["resp"], binding_name="parse_async", binding_qualname="parse_async", binding_module=__name__)
+parse      = _define_function("anthropic.internal.parse", "async", ["resp"], binding_name="parse", binding_qualname="parse", binding_module=__name__)
+parse_sync = _define_function("anthropic.internal.parse", "sync",  ["resp"], binding_name="parse_sync", binding_qualname="parse_sync", binding_module=__name__)
 
 
-usage       = _define_function("anthropic.internal.usage", "sync",  ["resp"], binding_name="usage", binding_qualname="usage", binding_module=__name__)
-usage_async = _define_function("anthropic.internal.usage", "async", ["resp"], binding_name="usage_async", binding_qualname="usage_async", binding_module=__name__)
+usage      = _define_function("anthropic.internal.usage", "async", ["resp"], binding_name="usage", binding_qualname="usage", binding_module=__name__)
+usage_sync = _define_function("anthropic.internal.usage", "sync",  ["resp"], binding_name="usage_sync", binding_qualname="usage_sync", binding_module=__name__)
 
 
-_events_usage       = _define_function("anthropic.internal._events_usage", "sync",  ["input", "output", "cache_read", "cache_creation", "thinking"], binding_name="_events_usage", binding_qualname="_events_usage", binding_module=__name__)
-_events_usage_async = _define_function("anthropic.internal._events_usage", "async", ["input", "output", "cache_read", "cache_creation", "thinking"], binding_name="_events_usage_async", binding_qualname="_events_usage_async", binding_module=__name__)
+_events_usage      = _define_function("anthropic.internal._events_usage", "async", ["input", "output", "cache_read", "cache_creation", "thinking"], binding_name="_events_usage", binding_qualname="_events_usage", binding_module=__name__)
+_events_usage_sync = _define_function("anthropic.internal._events_usage", "sync",  ["input", "output", "cache_read", "cache_creation", "thinking"], binding_name="_events_usage_sync", binding_qualname="_events_usage_sync", binding_module=__name__)
 
 
-invoke       = _define_function("anthropic.internal.invoke", "sync",  ["c", "input"], binding_name="invoke", binding_qualname="invoke", binding_module=__name__)
+invoke      = _define_function("anthropic.internal.invoke", "async", ["c", "input"], binding_name="invoke", binding_qualname="invoke", binding_module=__name__)
 invoke.__doc__ = """The one internal entry point: render, send, normalize — one model turn.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError"""
-invoke_async = _define_function("anthropic.internal.invoke", "async", ["c", "input"], binding_name="invoke_async", binding_qualname="invoke_async", binding_module=__name__)
-invoke_async.__doc__ = """The one internal entry point: render, send, normalize — one model turn.
+invoke_sync = _define_function("anthropic.internal.invoke", "sync",  ["c", "input"], binding_name="invoke_sync", binding_qualname="invoke_sync", binding_module=__name__)
+invoke_sync.__doc__ = """The one internal entry point: render, send, normalize — one model turn.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError"""
@@ -566,8 +566,8 @@ class AnthStreamUsage(pydantic.BaseModel):
     output_tokens_details: typing.Optional[AnthOutputTokensDetails] = None
 
 
-_anth_stream_meta       = _define_function("anthropic.internal._anth_stream_meta", "sync",  ["stop", "usage"], ["resolved_model"], binding_name="_anth_stream_meta", binding_qualname="_anth_stream_meta", binding_module=__name__)
-_anth_stream_meta_async = _define_function("anthropic.internal._anth_stream_meta", "async", ["stop", "usage"], ["resolved_model"], binding_name="_anth_stream_meta_async", binding_qualname="_anth_stream_meta_async", binding_module=__name__)
+_anth_stream_meta      = _define_function("anthropic.internal._anth_stream_meta", "async", ["stop", "usage"], ["resolved_model"], binding_name="_anth_stream_meta", binding_qualname="_anth_stream_meta", binding_module=__name__)
+_anth_stream_meta_sync = _define_function("anthropic.internal._anth_stream_meta", "sync",  ["stop", "usage"], ["resolved_model"], binding_name="_anth_stream_meta_sync", binding_qualname="_anth_stream_meta_sync", binding_module=__name__)
 
 
 class AnthStreamDelta(pydantic.BaseModel):
@@ -667,54 +667,50 @@ class AnthStreamState(pydantic.BaseModel):
     tool_calls: typing.List[AnthStreamToolCall]
     stop_reason_raw: typing.Optional[str] = None
     model: typing.Optional[str] = None
-    new       = staticmethod(_define_function("anthropic.internal.AnthStreamState.new", "sync",  [], binding_name="new", binding_qualname="AnthStreamState.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("anthropic.internal.AnthStreamState.new", "async", [], binding_name="new_async", binding_qualname="AnthStreamState.new_async", binding_module=__name__))
-    tool_uses       = _define_function("anthropic.internal.AnthStreamState.tool_uses", "sync",  ["self"], binding_name="tool_uses", binding_qualname="AnthStreamState.tool_uses", binding_module=__name__)
-    tool_uses_async = _define_function("anthropic.internal.AnthStreamState.tool_uses", "async", ["self"], binding_name="tool_uses_async", binding_qualname="AnthStreamState.tool_uses_async", binding_module=__name__)
+    new      = staticmethod(_define_function("anthropic.internal.AnthStreamState.new", "async", [], binding_name="new", binding_qualname="AnthStreamState.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("anthropic.internal.AnthStreamState.new", "sync",  [], binding_name="new_sync", binding_qualname="AnthStreamState.new_sync", binding_module=__name__))
+    tool_uses      = _define_function("anthropic.internal.AnthStreamState.tool_uses", "async", ["self"], binding_name="tool_uses", binding_qualname="AnthStreamState.tool_uses", binding_module=__name__)
+    tool_uses_sync = _define_function("anthropic.internal.AnthStreamState.tool_uses", "sync",  ["self"], binding_name="tool_uses_sync", binding_qualname="AnthStreamState.tool_uses_sync", binding_module=__name__)
 
 
-_anth_stream_call_at       = _define_function("anthropic.internal._anth_stream_call_at", "sync",  ["state", "index"], binding_name="_anth_stream_call_at", binding_qualname="_anth_stream_call_at", binding_module=__name__)
-_anth_stream_call_at_async = _define_function("anthropic.internal._anth_stream_call_at", "async", ["state", "index"], binding_name="_anth_stream_call_at_async", binding_qualname="_anth_stream_call_at_async", binding_module=__name__)
+_anth_stream_call_at      = _define_function("anthropic.internal._anth_stream_call_at", "async", ["state", "index"], binding_name="_anth_stream_call_at", binding_qualname="_anth_stream_call_at", binding_module=__name__)
+_anth_stream_call_at_sync = _define_function("anthropic.internal._anth_stream_call_at", "sync",  ["state", "index"], binding_name="_anth_stream_call_at_sync", binding_qualname="_anth_stream_call_at_sync", binding_module=__name__)
 
 
-_anth_stream_failure       = _define_function("anthropic.internal._anth_stream_failure", "sync",  ["error", "raw"], binding_name="_anth_stream_failure", binding_qualname="_anth_stream_failure", binding_module=__name__)
-_anth_stream_failure_async = _define_function("anthropic.internal._anth_stream_failure", "async", ["error", "raw"], binding_name="_anth_stream_failure_async", binding_qualname="_anth_stream_failure_async", binding_module=__name__)
+_anth_stream_failure      = _define_function("anthropic.internal._anth_stream_failure", "async", ["error", "raw"], binding_name="_anth_stream_failure", binding_qualname="_anth_stream_failure", binding_module=__name__)
+_anth_stream_failure_sync = _define_function("anthropic.internal._anth_stream_failure", "sync",  ["error", "raw"], binding_name="_anth_stream_failure_sync", binding_qualname="_anth_stream_failure_sync", binding_module=__name__)
 
 
-decode_batch       = _define_function("anthropic.internal.decode_batch", "sync",  ["batch", "state"], binding_name="decode_batch", binding_qualname="decode_batch", binding_module=__name__)
+decode_batch      = _define_function("anthropic.internal.decode_batch", "async", ["batch", "state"], binding_name="decode_batch", binding_qualname="decode_batch", binding_module=__name__)
 decode_batch.__doc__ = """One `SseStream.next()` batch -> provider-agnostic stream events, folding
 everything Event cannot carry into `state`.
 
 Raises:
     DecodeError, ParseError"""
-decode_batch_async = _define_function("anthropic.internal.decode_batch", "async", ["batch", "state"], binding_name="decode_batch_async", binding_qualname="decode_batch_async", binding_module=__name__)
-decode_batch_async.__doc__ = """One `SseStream.next()` batch -> provider-agnostic stream events, folding
+decode_batch_sync = _define_function("anthropic.internal.decode_batch", "sync",  ["batch", "state"], binding_name="decode_batch_sync", binding_qualname="decode_batch_sync", binding_module=__name__)
+decode_batch_sync.__doc__ = """One `SseStream.next()` batch -> provider-agnostic stream events, folding
 everything Event cannot carry into `state`.
 
 Raises:
     DecodeError, ParseError"""
 
 
-_sse_failure       = _define_function("anthropic.internal._sse_failure", "sync",  ["message"], binding_name="_sse_failure", binding_qualname="_sse_failure", binding_module=__name__)
-_sse_failure_async = _define_function("anthropic.internal._sse_failure", "async", ["message"], binding_name="_sse_failure_async", binding_qualname="_sse_failure_async", binding_module=__name__)
-
-
-_stream_open_failure       = _define_function("anthropic.internal._stream_open_failure", "sync",  ["error"], binding_name="_stream_open_failure", binding_qualname="_stream_open_failure", binding_module=__name__)
+_stream_open_failure      = _define_function("anthropic.internal._stream_open_failure", "async", ["error"], binding_name="_stream_open_failure", binding_qualname="_stream_open_failure", binding_module=__name__)
 _stream_open_failure.__doc__ = """Raises:
     Timeout"""
-_stream_open_failure_async = _define_function("anthropic.internal._stream_open_failure", "async", ["error"], binding_name="_stream_open_failure_async", binding_qualname="_stream_open_failure_async", binding_module=__name__)
-_stream_open_failure_async.__doc__ = """Raises:
+_stream_open_failure_sync = _define_function("anthropic.internal._stream_open_failure", "sync",  ["error"], binding_name="_stream_open_failure_sync", binding_qualname="_stream_open_failure_sync", binding_module=__name__)
+_stream_open_failure_sync.__doc__ = """Raises:
     Timeout"""
 
 
-invoke_stream       = _define_function("anthropic.internal.invoke_stream", "sync",  ["c", "input"], binding_name="invoke_stream", binding_qualname="invoke_stream", binding_module=__name__)
+invoke_stream      = _define_function("anthropic.internal.invoke_stream", "async", ["c", "input"], binding_name="invoke_stream", binding_qualname="invoke_stream", binding_module=__name__)
 invoke_stream.__doc__ = """The streaming entry point: the same request as `invoke` with
 `stream: true`, wrapped in an ai.TurnStream over the SSE connection.
 
 Raises:
     InvalidArgument, Io, ParseError, Timeout, SerializationError"""
-invoke_stream_async = _define_function("anthropic.internal.invoke_stream", "async", ["c", "input"], binding_name="invoke_stream_async", binding_qualname="invoke_stream_async", binding_module=__name__)
-invoke_stream_async.__doc__ = """The streaming entry point: the same request as `invoke` with
+invoke_stream_sync = _define_function("anthropic.internal.invoke_stream", "sync",  ["c", "input"], binding_name="invoke_stream_sync", binding_qualname="invoke_stream_sync", binding_module=__name__)
+invoke_stream_sync.__doc__ = """The streaming entry point: the same request as `invoke` with
 `stream: true`, wrapped in an ai.TurnStream over the SSE connection.
 
 Raises:
@@ -743,21 +739,21 @@ __all__ = [
     "Prompt",
     "BodyParams",
     "default_cache_control",
-    "default_cache_control_async",
+    "default_cache_control_sync",
     "messages_request",
-    "messages_request_async",
+    "messages_request_sync",
     "messages_body",
-    "messages_body_async",
+    "messages_body_sync",
     "render",
-    "render_async",
+    "render_sync",
     "preview",
-    "preview_async",
+    "preview_sync",
     "parse",
-    "parse_async",
+    "parse_sync",
     "usage",
-    "usage_async",
+    "usage_sync",
     "invoke",
-    "invoke_async",
+    "invoke_sync",
     "AnthStreamUsage",
     "AnthStreamDelta",
     "AnthStreamContentBlock",
@@ -767,8 +763,8 @@ __all__ = [
     "AnthStreamToolCall",
     "AnthStreamState",
     "decode_batch",
-    "decode_batch_async",
+    "decode_batch_sync",
     "invoke_stream",
-    "invoke_stream_async",
+    "invoke_stream_sync",
     "AnthBlock",
 ]
