@@ -45,6 +45,7 @@ from ..core.path_resolver import PathResolver
 from ..interfaces.inference_contracts import EmbeddingRole
 from ..plugins.language_registry import get_language_by_extension
 from .embedding_providers import create_embedding_provider
+from .retrieval_evidence import apply_overlap_bonus
 
 if TYPE_CHECKING:
     from ..storage.sqlite_store import SQLiteStore
@@ -475,27 +476,16 @@ class SemanticIndexer:
         * A **commercial** provider (voyage/cohere) under an explicitly-set,
           non-commercial or un-opted-in profile -> refuse the source-code egress.
 
-        The settings helpers are owned by the settings lane and may not have
-        landed yet; if they cannot be imported we fail open (TRANSITIONAL — the
-        default posture is non-commercial and commercial providers are never
-        configured implicitly).
+        Use the same environment-specific profile as the startup policy.
         """
+        from mcp_server.config.environment import deployment_profile_name
+        from mcp_server.config.settings import commercial_egress_allowed, learned_models_allowed
+
         normalized = (provider_name or "").strip().lower()
-        try:
-            from mcp_server.config.settings import (
-                ACTIVE_PROFILE_ENV,
-                commercial_egress_allowed,
-                deployment_profile_is_explicitly_set,
-                learned_models_allowed,
-            )
-        except ImportError:
-            return  # Settings lane not present yet: transitional guard.
-
         # LEGACY: no explicit profile -> preserve pre-existing behavior (allow).
-        if not deployment_profile_is_explicitly_set():
+        profile_label = deployment_profile_name()
+        if profile_label is None:
             return
-
-        profile_label = os.environ.get(ACTIVE_PROFILE_ENV)
 
         # Explicit lexical_only forbids ALL learned embedding providers.
         if not learned_models_allowed():
@@ -866,20 +856,6 @@ class SemanticIndexer:
             parts.append("imports " + " ".join(str(item) for item in imports[:5]))
         if calls:
             parts.append("calls " + " ".join(str(item) for item in calls[:5]))
-
-        lowered_content = chunk_content.lower()
-        if "chunk_file(" in chunk_content and "symbols.append(" in chunk_content:
-            parts.append(
-                "uses tree-sitter chunking to extract symbols from python files for semantic indexing"
-            )
-        if (
-            relative_path.endswith("semantic_indexer.py")
-            and "chunk_file(" in chunk_content
-            and "extract_metadata=true" in lowered_content
-        ):
-            parts.append(
-                "semantic indexer extracts symbols from python using treesitter retrieval metadata"
-            )
 
         return [part for part in parts if part]
 
@@ -1944,141 +1920,16 @@ class SemanticIndexer:
             return True
         return bool(re.search(r"\b[a-z]+_[a-z0-9_]+\b", normalized))
 
-    def _query_overlap_bonus(self, query: str, payload: Mapping[str, Any]) -> float:
-        """Apply a small lexical bonus using retrieval metadata fields."""
-        terms = {token for token in re.findall(r"[a-z0-9_]+", query.lower()) if len(token) >= 3}
-        if not terms:
-            return 1.0
-
-        relative_path = str(
-            payload.get("relative_path")
-            or payload.get("filepath")
-            or payload.get("file")
-            or payload.get("path")
+    @staticmethod
+    def _result_file(result: Mapping[str, Any]) -> str:
+        """Use exact repository paths for identity, independent of scoring heuristics."""
+        return str(
+            result.get("relative_path")
+            or result.get("filepath")
+            or result.get("file")
+            or result.get("path")
             or ""
-        )
-        path_haystack = " ".join(re.split(r"[^a-z0-9]+", relative_path.lower())).strip()
-
-        haystack = " ".join(
-            str(payload.get(key, ""))
-            for key in (
-                "relative_path",
-                "symbol",
-                "qualified_name",
-                "semantic_path",
-                "signature",
-                "signature_text",
-                "semantic_text",
-                "embedding_text",
-                "content",
-            )
-        ).lower()
-        content_matches = sum(1 for term in terms if term in haystack)
-        path_matches = sum(1 for term in terms if term in path_haystack)
-
-        bonus = 1.0 + min(content_matches, 5) * 0.04 + min(path_matches, 4) * 0.08
-
-        if {
-            "artifact",
-            "push",
-            "pull",
-            "delta",
-            "resolution",
-        }.issubset(terms):
-            resolver_markers = {
-                "resolve",
-                "resolver",
-                "chain",
-                "base_commit",
-                "target_commit",
-            }
-            artifact_markers = {
-                "manifest",
-                "archive",
-                "apply",
-                "checksum",
-                "operations",
-            }
-            resolver_hits = sum(1 for term in resolver_markers if term in haystack)
-            artifact_hits = sum(1 for term in artifact_markers if term in haystack)
-            if resolver_hits:
-                bonus *= 1.0 + min(resolver_hits, 3) * 0.08
-            if "delta_artifacts.py" in relative_path.lower() and artifact_hits:
-                bonus *= 0.92
-
-        return bonus
-
-    def _implementation_responsibility_bonus(self, query: str, payload: Mapping[str, Any]) -> float:
-        """Boost files whose role matches implementation-intent queries."""
-        terms = {token for token in re.findall(r"[a-z0-9_]+", query.lower()) if len(token) >= 3}
-        if not terms:
-            return 1.0
-
-        relative_path = str(
-            payload.get("relative_path")
-            or payload.get("filepath")
-            or payload.get("file")
-            or payload.get("path")
-            or ""
-        ).lower()
-        semantic_text = str(payload.get("semantic_text") or "").lower()
-        embedding_text = str(payload.get("embedding_text") or "").lower()
-        haystack = f"{semantic_text} {embedding_text}".strip()
-
-        bonus = 1.0
-        if {"extract", "symbols", "treesitter"}.issubset(terms):
-            if "semantic_indexer.py" in relative_path:
-                bonus *= 1.28
-            elif "generic_treesitter_plugin.py" in relative_path:
-                bonus *= 0.82
-
-        if {"extract", "symbols", "python", "treesitter"}.issubset(terms):
-            if "semantic_indexer.py" in relative_path:
-                bonus *= 1.08
-            elif "generic_treesitter_plugin.py" in relative_path:
-                bonus *= 0.88
-
-        if {"semantic", "setup", "validate"}.issubset(terms):
-            if "setup_commands.py" in relative_path:
-                bonus *= 1.18
-            elif "semantic_preflight.py" in relative_path:
-                bonus *= 0.96
-
-        if {"artifact", "delta", "resolution"}.issubset(terms):
-            if "delta_resolver.py" in relative_path:
-                bonus *= 1.55
-            elif "delta_artifacts.py" in relative_path:
-                bonus *= 0.72
-
-        if {"artifact", "push", "pull", "delta", "resolution"}.issubset(terms):
-            if "delta_resolver.py" in relative_path:
-                bonus *= 1.32
-                if any(
-                    marker in haystack
-                    for marker in (
-                        "resolve",
-                        "resolver",
-                        "chain",
-                        "base_commit",
-                        "target_commit",
-                    )
-                ):
-                    bonus *= 1.18
-            elif "artifact_commands.py" in relative_path:
-                bonus *= 0.48
-                if "cli" in haystack or "command" in haystack:
-                    bonus *= 0.7
-            elif "delta_artifacts.py" in relative_path:
-                bonus *= 0.65
-
-        if "extract" in terms and "symbols" in terms and "index" in haystack:
-            bonus *= 1.04
-        if "validate" in terms and "command" in haystack:
-            bonus *= 1.03
-        if "delta" in terms and "resolve" in haystack:
-            bonus *= 1.04
-
-        return bonus
+        ).removeprefix("./")
 
     def _prefer_unique_files(
         self, results: List[dict[str, Any]], limit: int
@@ -2088,15 +1939,7 @@ class SemanticIndexer:
         seen_paths: set[str] = set()
 
         for result in results:
-            path = str(
-                result.get("relative_path")
-                or result.get("filepath")
-                or result.get("file")
-                or result.get("path")
-                or ""
-            )
-            normalized_path = path.replace("\\", "/").lower().lstrip("./")
-            dedupe_key = normalized_path or path
+            dedupe_key = self._result_file(result)
             if dedupe_key in seen_paths:
                 continue
             seen_paths.add(dedupe_key)
@@ -2126,8 +1969,20 @@ class SemanticIndexer:
             adjusted = dict(result)
             score = float(result.get("score", 0.0))
             score *= self._path_score_multiplier(path, doc_type, code_intent)
-            score *= self._query_overlap_bonus(query, result)
-            score *= self._implementation_responsibility_bonus(query, result)
+            evidence = " ".join(
+                str(result.get(key) or "")
+                for key in (
+                    "symbol",
+                    "qualified_name",
+                    "signature",
+                    "signature_text",
+                    "semantic_text",
+                    "content",
+                )
+                # File summaries copy the stem into symbol. Count it only via path.
+                if not (key == "symbol" and result.get("kind") == "file_summary")
+            )
+            score = apply_overlap_bonus(score, query, path, evidence)
 
             normalized_path = path.replace("\\", "/").lower().lstrip("./")
             is_test = normalized_path.startswith("tests/") or "/tests/" in normalized_path
@@ -2230,23 +2085,6 @@ class SemanticIndexer:
                 chunk_hints.append(self._compact_metadata_text(str(hint), limit=160))
         if chunk_hints:
             parts.append("highlights " + " | ".join(chunk_hints[:6]))
-
-        chunk_text = "\n".join(
-            self._compact_metadata_text(str(item.get("content") or ""), limit=200)
-            for item in normalized_chunks[:3]
-        ).lower()
-        if "chunk_file(" in chunk_text and "symbols.append(" in chunk_text:
-            parts.append(
-                "uses tree-sitter chunking to extract symbols from python files for semantic indexing"
-            )
-        if relative_path.endswith("semantic_indexer.py"):
-            parts.append(
-                "semantic indexer extracts symbols from python using treesitter retrieval metadata"
-            )
-        if relative_path.endswith("dispatcher_enhanced.py"):
-            parts.append(
-                "implements symbol routing logic in EnhancedDispatcher: routes symbol-pattern queries directly to symbols table lookup, query-intent classification, BM25 search with OR-fallback and filename boost"
-            )
 
         return self._truncate_embedding_text("\n".join(parts).strip())
 
@@ -2886,6 +2724,25 @@ class SemanticIndexer:
         if limit <= 0 or source_chunk_ids == []:
             return
 
+        depth = max(limit, min(limit * 4, 50)) if self._looks_like_code_intent(text) else limit
+        candidates = self._live_query_candidates(text, depth, source_chunk_ids, min_files=limit)
+        try:
+            yield from self._rerank_query_results(text, candidates, limit)
+        except Exception as exc:
+            logger.error("Semantic ranking failed: %s", type(exc).__name__)
+            raise RuntimeError("Semantic ranking failed") from None
+
+    def _live_query_candidates(
+        self,
+        text: str,
+        depth: int,
+        source_chunk_ids: Optional[List[str]] = None,
+        *,
+        min_files: int = 0,
+        doc_types: Optional[List[str]] = None,
+        include_code: bool = True,
+    ) -> List[dict[str, Any]]:
+        """Retrieve live chunks, preserving their source identity for the final ranking."""
         query_filter = models.Filter(
             must_not=[
                 models.FieldCondition(key=self.PROVENANCE_TAG, match=models.MatchValue(value=True)),
@@ -2915,21 +2772,20 @@ class SemanticIndexer:
             except Exception:
                 raise RuntimeError("Failed to generate query embedding") from None
 
-        query_limit = limit
-        if self._looks_like_code_intent(text):
-            query_limit = min(max(limit * 4, limit), 50)
-
-        try:
-            sqlite_store = getattr(self, "sqlite_store", None)
-            rerank_input: List[dict[str, Any]] = []
-            offset = 0
-            while len(rerank_input) < query_limit:
+        sqlite_store = getattr(self, "sqlite_store", None)
+        allowed_sources = set(source_chunk_ids) if source_chunk_ids is not None else None
+        candidates: List[dict[str, Any]] = []
+        files: set[str] = set()
+        # Bound the extra work when one file dominates or stale points fill a page.
+        for page in range(8):
+            offset = page * depth
+            try:
                 if hasattr(self.qdrant, "search"):
                     results = self.qdrant.search(
                         collection_name=self.collection,
                         query_vector=embedding,
                         query_filter=query_filter,
-                        limit=query_limit,
+                        limit=depth,
                         offset=offset,
                     )
                 else:
@@ -2937,53 +2793,66 @@ class SemanticIndexer:
                         collection_name=self.collection,
                         query=embedding,
                         query_filter=query_filter,
-                        limit=query_limit,
+                        limit=depth,
                         offset=offset,
                         with_payload=True,
                     )
-                    results = list(getattr(response, "points", []) or [])
+                    results = response.points
+            except Exception as exc:
+                # A failed read does not invalidate the shared client for later callers.
+                logger.error("Qdrant search failed: %s", type(exc).__name__)
+                raise RuntimeError("Semantic search failed - Qdrant unavailable") from None
 
-                live_point_ids = None
-                if sqlite_store is not None:
-                    chunk_ids = {
-                        str(chunk_id)
-                        for res in results
-                        for chunk_id in (
-                            (res.payload or {}).get("chunk_id"),
-                            (res.payload or {}).get("source_chunk_id"),
-                        )
-                        if chunk_id
-                    }
-                    live_point_ids = {
-                        str(point_id)
-                        for point_id in sqlite_store.get_semantic_point_ids(
-                            self.semantic_profile.profile_id, sorted(chunk_ids)
-                        )
-                    }
-
+            try:
+                # A split chunk owns its own point. Its source alias can point at
+                # another part and is only a fallback for older unsplit payloads.
+                page_hits = []
                 for res in results:
                     payload = dict(res.payload or {})
                     if payload.get(self.PROVENANCE_TAG) or payload.get("is_deleted"):
                         continue
+                    doc_type = payload.get("doc_type") or "code"
+                    if doc_type == "code":
+                        if not include_code:
+                            continue
+                    elif doc_types and doc_type not in doc_types:
+                        continue
+                    source = payload.get("source_chunk_id")
+                    chunk = payload.get("chunk_id") or source
+                    if allowed_sources is not None and str(source or chunk) not in allowed_sources:
+                        continue
+                    page_hits.append((res, payload, str(chunk) if chunk else None))
+
+                live_points = None
+                if sqlite_store is not None:
+                    live_points = sqlite_store.get_semantic_point_mappings(
+                        self.semantic_profile.profile_id,
+                        self.collection,
+                        sorted({key for _, _, key in page_hits if key is not None}),
+                    )
+
+                for res, payload, key in page_hits:
+                    # Historical file-only documents have no chunk mapping.
                     if (
-                        live_point_ids is not None
-                        and (payload.get("chunk_id") or payload.get("source_chunk_id"))
-                        and str(res.id) not in live_point_ids
+                        live_points is not None
+                        and key is not None
+                        and live_points.get(key) != str(res.id)
                     ):
                         continue
                     payload["score"] = res.score
                     payload.update(self._semantic_result_metadata())
-                    rerank_input.append(payload)
+                    candidates.append(payload)
+                    files.add(self._result_file(payload))
+            except Exception as exc:
+                logger.error("Semantic result mapping failed: %s", type(exc).__name__)
+                raise RuntimeError("Semantic result mapping failed") from None
 
-                offset += len(results)
-                if len(results) < query_limit:
-                    break
+            if len(results) < depth or (len(candidates) >= depth and len(files) >= min_files):
+                return candidates
 
-            yield from self._rerank_query_results(text, rerank_input, limit)
-        except Exception as e:
-            logger.error(f"Qdrant search failed: {type(e).__name__}")
-            self._qdrant_available = False
-            raise RuntimeError("Semantic search failed - Qdrant unavailable") from None
+        if not candidates:
+            raise RuntimeError("Semantic search exhausted its live-point scan budget")
+        return candidates
 
     # ------------------------------------------------------------------
     # INFERLIVEGATE Lane A: collection-resident provenance
@@ -3692,49 +3561,22 @@ class SemanticIndexer:
         if not self._qdrant_available:
             raise RuntimeError("Qdrant is not available - cannot perform natural language query")
 
-        try:
-            # Generate query embedding
-            embedding = self._embed_texts([query], input_type="query")[0]
-        except Exception as e:
-            raise RuntimeError(f"Failed to generate query embedding: {e}")
-
-        try:
-            # Search with higher limit to allow filtering
-            results = self.qdrant.search(
-                collection_name=self.collection,
-                query_vector=embedding,
-                limit=limit * 2 if doc_types else limit,
-            )
-        except Exception as e:
-            logger.error(f"Qdrant natural language query failed: {type(e).__name__}: {e}")
-            self._qdrant_available = False
-            raise RuntimeError(f"Natural language query failed - Qdrant error: {e}")
-
+        if limit <= 0:
+            return []
+        results = self._live_query_candidates(
+            query, limit * 2 if doc_types else limit, doc_types=doc_types, include_code=include_code
+        )
         weighted_results = []
-
-        for res in results:
-            payload = res.payload or {}
-
-            # Never surface the reserved collection-provenance sentinel.
-            if payload.get(self.PROVENANCE_TAG):
-                continue
-
-            # Filter by document types if specified
-            if doc_types:
-                doc_type = payload.get("doc_type", "code")
-                if doc_type not in doc_types and not (include_code and doc_type == "code"):
-                    continue
-
+        for payload in results:
             # Apply document type weighting
             doc_type = payload.get("doc_type", "code")
             weight = self.DOCUMENT_TYPE_WEIGHTS.get(doc_type, 1.0)
 
             # Adjust score based on document type
-            weighted_score = res.score * weight
+            weighted_score = payload["score"] * weight
 
             result = {
                 **payload,
-                "score": res.score,
                 "weighted_score": weighted_score,
                 "weight_factor": weight,
             }

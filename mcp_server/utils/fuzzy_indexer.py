@@ -73,7 +73,7 @@ class FuzzyIndexer:
                         file_ref = file_record["id"] if file_record else path
                         # Clear existing entries for this file
                         conn.execute(
-                            "DELETE FROM fts_code WHERE file_id = ? OR CAST(file_id AS TEXT) = ?",
+                            "DELETE FROM fts_code WHERE file_id = ? OR file_id = ?",
                             (file_ref, path),
                         )
                         # Insert new content (store full content for FTS5)

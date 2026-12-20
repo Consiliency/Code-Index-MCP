@@ -16,7 +16,17 @@ from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, Field, model_validator, validator
 
-from .environment import Environment, get_env_var, get_environment, is_production
+from .environment import (
+    ACTIVE_PROFILE_ENV,
+    LEXICAL_ONLY_PROFILE,
+    Environment,
+    deployment_profile_name,
+    get_env_var,
+    get_environment,
+    is_production,
+    load_local_env_files,
+    prefixed_env_value,
+)
 
 
 def _find_profiles_yaml() -> Optional[str]:
@@ -454,11 +464,14 @@ class RerankingSettings(BaseModel):
         return v
 
     @classmethod
-    def from_environment(cls) -> "RerankingSettings":
+    def from_environment(cls, policy: "InferencePolicy | None" = None) -> "RerankingSettings":
         """Create reranking settings from environment variables."""
+        if policy is None:
+            load_local_env_files()
+            policy = resolve_inference_policy()
         return cls(
-            enabled=get_env_var("RERANKING_ENABLED", "false").lower() == "true",
-            reranker_type=get_env_var("RERANKER_TYPE", "hybrid"),
+            enabled=policy.reranking_enabled,
+            reranker_type=policy.reranker_type or "hybrid",
             cohere_api_key=get_env_var("COHERE_API_KEY"),
             cohere_model=get_env_var("COHERE_MODEL", "rerank-english-v2.0"),
             cross_encoder_model=get_env_var(
@@ -540,6 +553,8 @@ class Settings(BaseModel):
     @classmethod
     def from_environment(cls) -> "Settings":
         """Create settings from environment variables."""
+        load_local_env_files()
+        policy = resolve_inference_policy()
         env = get_environment()
 
         # Base settings
@@ -556,8 +571,8 @@ class Settings(BaseModel):
             mcp_language_detect_max_files=int(get_env_var("MCP_LANGUAGE_DETECT_MAX_FILES", "5000")),
             mcp_language_detect_min_files=int(get_env_var("MCP_LANGUAGE_DETECT_MIN_FILES", "2")),
             mcp_fast_startup=get_env_var("MCP_FAST_STARTUP", "false").lower() == "true",
-            semantic_search_enabled=get_env_var("SEMANTIC_SEARCH_ENABLED", "true").lower()
-            == "true",
+            semantic_search_enabled=policy.semantic_search_enabled,
+            reranking=RerankingSettings.from_environment(policy),
             strict_index_compatibility=get_env_var("STRICT_INDEX_COMPATIBILITY", "true").lower()
             == "true",
             index_schema_version=get_env_var("INDEX_SCHEMA_VERSION", "2"),
@@ -593,7 +608,7 @@ class Settings(BaseModel):
             semantic_default_profile=get_env_var("SEMANTIC_DEFAULT_PROFILE", "oss_high"),
             semantic_autostart_qdrant=get_env_var("SEMANTIC_AUTOSTART_QDRANT", "true").lower()
             == "true",
-            semantic_strict_mode=get_env_var("SEMANTIC_STRICT_MODE", "false").lower() == "true",
+            semantic_strict_mode=policy.semantic_strict_mode,
             semantic_preflight_timeout_seconds=int(
                 get_env_var("SEMANTIC_PREFLIGHT_TIMEOUT_SECONDS", "10")
             ),
@@ -851,7 +866,7 @@ class DeploymentProfile(str, Enum):
 
     #: No learned-model dependency at all: BM25 / symbol search only. This is the
     #: dependency-free path and the safe degradation target.
-    LEXICAL_ONLY = "lexical_only"
+    LEXICAL_ONLY = LEXICAL_ONLY_PROFILE
 
 
 class RerankerPath(str, Enum):
@@ -1040,10 +1055,6 @@ def resolve_deployment_profile(
     return contract
 
 
-#: Env var naming the active deployment profile (value is a ``DeploymentProfile``
-#: string, e.g. ``"fleet_local"``). Absent -> the safe ``lexical_only`` default.
-ACTIVE_PROFILE_ENV = "MCP_DEPLOYMENT_PROFILE"
-
 #: Env var that operators must set truthy (e.g. ``1``) to opt into commercial
 #: source-code egress. Absent/falsey -> commercial resolution is refused.
 ALLOW_COMMERCIAL_EGRESS_ENV = "MCP_ALLOW_COMMERCIAL_EGRESS"
@@ -1087,7 +1098,9 @@ def resolve_active_deployment_profile(
             explicit ``MCP_ALLOW_COMMERCIAL_EGRESS`` opt-in.
     """
     environ = os.environ if env is None else env
-    profile_name = environ.get(ACTIVE_PROFILE_ENV, DEFAULT_DEPLOYMENT_PROFILE.value)
+    profile_name = deployment_profile_name(environ)
+    if profile_name is None:
+        profile_name = DEFAULT_DEPLOYMENT_PROFILE.value
     allow_commercial = _env_truthy(environ.get(ALLOW_COMMERCIAL_EGRESS_ENV))
     return resolve_deployment_profile(profile_name, allow_commercial=allow_commercial)
 
@@ -1103,8 +1116,7 @@ def deployment_profile_is_explicitly_set(
     the profile system" (env var absent) from "operator explicitly chose
     lexical_only". Only the former preserves pre-existing, unrestricted behavior.
     """
-    environ = os.environ if env is None else env
-    return ACTIVE_PROFILE_ENV in environ
+    return deployment_profile_name(env) is not None
 
 
 def commercial_egress_allowed(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -1124,11 +1136,12 @@ def commercial_egress_allowed(env: Optional[Mapping[str, str]] = None) -> bool:
     commercial egress (fail-closed). Use :func:`resolve_active_deployment_profile`
     when a raising contract check is desired.
     """
-    if not deployment_profile_is_explicitly_set(env):
+    profile_name = deployment_profile_name(env)
+    if profile_name is None:
         return True  # LEGACY: unset -> allow (pre-existing behavior).
     environ = os.environ if env is None else env
     try:
-        profile = _coerce_profile(environ.get(ACTIVE_PROFILE_ENV, ""))
+        profile = _coerce_profile(profile_name)
     except ValueError:
         return False  # Unknown explicit profile: fail closed.
     contract = DEPLOYMENT_PROFILES[profile]
@@ -1148,11 +1161,11 @@ def learned_models_allowed(env: Optional[Mapping[str, str]] = None) -> bool:
     :func:`resolve_active_deployment_profile` when a raising contract check is
     desired.
     """
-    if not deployment_profile_is_explicitly_set(env):
+    profile_name = deployment_profile_name(env)
+    if profile_name is None:
         return True  # LEGACY: unset -> allow.
-    environ = os.environ if env is None else env
     try:
-        profile = _coerce_profile(environ.get(ACTIVE_PROFILE_ENV, ""))
+        profile = _coerce_profile(profile_name)
     except ValueError:
         return False  # Unknown explicit profile: fail closed.
     return profile is not DeploymentProfile.LEXICAL_ONLY
@@ -1208,6 +1221,49 @@ def role_decisions_allowed(mode: DecisionMode) -> bool:
         mode is not DecisionMode.OFF
         and role_decision_mode() is mode
         and _jev_allowed("MCP_ROLE_DECISION_PROVIDER")
+    )
+
+
+@dataclass(frozen=True)
+class InferencePolicy:
+    """Effective startup flags. An unspecified reranker preserves each caller's default."""
+
+    lexical_only: bool
+    semantic_search_enabled: bool
+    semantic_strict_mode: bool
+    reranking_enabled: bool
+    reranker_type: Optional[str]
+
+
+def resolve_inference_policy() -> InferencePolicy:
+    """Resolve startup switches without importing checkout paths into stateless callers."""
+    semantic = prefixed_env_value("SEMANTIC_SEARCH_ENABLED")
+    strict = prefixed_env_value("SEMANTIC_STRICT_MODE")
+    reranking = prefixed_env_value("RERANKING_ENABLED")
+    reranker = (prefixed_env_value("RERANKER_TYPE") or "").strip().lower() or None
+    name = deployment_profile_name()
+    lexical_only = name is not None and _coerce_profile(name) is DeploymentProfile.LEXICAL_ONLY
+    if lexical_only:
+        for key, requested in (
+            ("SEMANTIC_SEARCH_ENABLED", _env_truthy(semantic)),
+            ("SEMANTIC_STRICT_MODE", _env_truthy(strict)),
+            ("RERANKING_ENABLED", _env_truthy(reranking)),
+            ("RERANKER_TYPE", reranker not in (None, "none")),
+        ):
+            if requested:
+                raise ValueError(
+                    f"{ACTIVE_PROFILE_ENV}=lexical_only conflicts with {key}. "
+                    "Disable it or select a compatible deployment profile."
+                )
+        reranker = "none"
+
+    return InferencePolicy(
+        lexical_only=lexical_only,
+        semantic_search_enabled=not lexical_only
+        and (semantic is None or semantic.lower() == "true"),
+        semantic_strict_mode=(strict or "").lower() == "true",
+        reranking_enabled=(reranking or "").lower() == "true",
+        reranker_type=reranker,
     )
 
 

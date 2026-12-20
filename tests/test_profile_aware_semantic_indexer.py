@@ -145,12 +145,14 @@ class _FakeSQLiteStore:
     def upsert_semantic_point(self, **kwargs):
         self.semantic_points.append(kwargs)
 
-    def get_semantic_point_ids(self, profile_id, chunk_ids):
-        return [
-            point["point_id"]
+    def get_semantic_point_mappings(self, profile_id, collection, chunk_ids):
+        return {
+            point["chunk_id"]: str(point["point_id"])
             for point in self.semantic_points
-            if point["profile_id"] == profile_id and point["chunk_id"] in chunk_ids
-        ]
+            if point["profile_id"] == profile_id
+            and point["collection"] == collection
+            and point["chunk_id"] in chunk_ids
+        }
 
     def admit_semantic_point_links(self, links, expected_summaries):
         for chunk_id, expected in expected_summaries.items():

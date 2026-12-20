@@ -5,11 +5,13 @@ Environment detection and management for production deployments.
 import os
 from enum import Enum
 from pathlib import Path
-from typing import Optional
+from typing import Mapping, Optional
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 _DOTENV_LOADED = False
+ACTIVE_PROFILE_ENV = "MCP_DEPLOYMENT_PROFILE"
+LEXICAL_ONLY_PROFILE = "lexical_only"
 
 # Same switch and truthy values python-dotenv itself uses; checked here so it
 # also works with python-dotenv releases that predate it.
@@ -40,7 +42,17 @@ def load_local_env_files() -> None:
     repo_root = Path(__file__).resolve().parents[2]
     for name in (".env.local", ".env", ".env.native"):
         env_path = repo_root / name
-        if env_path.exists():
+        if not env_path.exists():
+            continue
+        profile = (deployment_profile_name() or "").strip().lower()
+        if name == ".env.native" and profile == LEXICAL_ONLY_PROFILE:
+            # The tracked native file supplies the legacy semantic default.
+            # It must not turn an explicit profile into a conflicting request.
+            # Process, .env.local and .env values retain their precedence.
+            for key, value in dotenv_values(env_path).items():
+                if key != "SEMANTIC_SEARCH_ENABLED" and value is not None:
+                    os.environ.setdefault(key, value)
+        else:
             load_dotenv(env_path, override=False)
 
     _DOTENV_LOADED = True
@@ -55,7 +67,7 @@ class Environment(str, Enum):
     PRODUCTION = "production"
 
 
-def get_environment() -> Environment:
+def get_environment(env: Optional[Mapping[str, str]] = None) -> Environment:
     """
     Get the current environment from environment variables.
 
@@ -68,15 +80,16 @@ def get_environment() -> Environment:
         ENVIRONMENT: Generic environment variable (fallback)
     """
     # Check explicit MCP environment variable first
-    env_str = os.getenv("MCP_ENVIRONMENT")
+    environ = os.environ if env is None else env
+    env_str = environ.get("MCP_ENVIRONMENT")
 
     # Fallback to common environment variables
     if not env_str:
-        env_str = os.getenv("NODE_ENV")
+        env_str = environ.get("NODE_ENV")
     if not env_str:
-        env_str = os.getenv("ENVIRONMENT")
+        env_str = environ.get("ENVIRONMENT")
     if not env_str:
-        env_str = os.getenv("ENV")
+        env_str = environ.get("ENV")
 
     # Default to development if not set
     if not env_str:
@@ -150,21 +163,39 @@ def require_non_production() -> None:
         raise RuntimeError("This operation is not allowed in production environment")
 
 
-def get_environment_prefix() -> str:
+def get_environment_prefix(env: Optional[Mapping[str, str]] = None) -> str:
     """
     Get environment variable prefix for current environment.
 
     Returns:
         str: Environment variable prefix (e.g., 'MCP_PROD_', 'MCP_DEV_')
     """
-    env = get_environment()
+    environment = get_environment(env)
     prefixes = {
         Environment.DEVELOPMENT: "MCP_DEV_",
         Environment.TESTING: "MCP_TEST_",
         Environment.STAGING: "MCP_STAGE_",
         Environment.PRODUCTION: "MCP_PROD_",
     }
-    return prefixes[env]
+    return prefixes[environment]
+
+
+def deployment_profile_name(env: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """Read the active profile without loading files or applying a contract default."""
+    environ = os.environ if env is None else env
+    prefix = get_environment_prefix(environ)
+    # Accept both get_env_var's full-key prefix and MCP_<env>_DEPLOYMENT_PROFILE.
+    for key in (prefix + ACTIVE_PROFILE_ENV, prefix + "DEPLOYMENT_PROFILE", ACTIVE_PROFILE_ENV):
+        if key in environ:
+            return environ[key]
+    return None
+
+
+def prefixed_env_value(key: str) -> Optional[str]:
+    """Read the active environment's override or the generic key without loading files."""
+    if key == ACTIVE_PROFILE_ENV:
+        return deployment_profile_name()
+    return os.environ.get(get_environment_prefix() + key, os.environ.get(key))
 
 
 def get_env_var(key: str, default: Optional[str] = None, required: bool = False) -> Optional[str]:
@@ -188,14 +219,7 @@ def get_env_var(key: str, default: Optional[str] = None, required: bool = False)
     """
     load_local_env_files()
 
-    # Try environment-specific variable first
-    env_prefix = get_environment_prefix()
-    prefixed_key = f"{env_prefix}{key}"
-    value = os.getenv(prefixed_key)
-
-    # Fallback to generic key
-    if value is None:
-        value = os.getenv(key)
+    value = prefixed_env_value(key)
 
     # Use default if provided
     if value is None:
@@ -203,6 +227,7 @@ def get_env_var(key: str, default: Optional[str] = None, required: bool = False)
 
     # Check if required
     if required and value is None:
+        prefixed_key = get_environment_prefix() + key
         raise ValueError(f"Required environment variable not found: {prefixed_key} or {key}")
 
     return value

@@ -441,6 +441,9 @@ class PluginFactory:
                 )
 
             plugin = SandboxedPlugin(plugin_module, capabilities)
+            # Identify an injected adapter before its first IPC call. Otherwise
+            # all cold adapters share the empty legacy dispatcher cache key.
+            plugin.lang = language
             if ctx is not None:
                 plugin.bind(ctx)
             return plugin

@@ -43,6 +43,7 @@ from mcp_server.cli.task_runtime import (
     TaskRuntime,
     tasks_capability,
 )
+from mcp_server.client_types import SEARCH_ERROR_LABELS
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
 from mcp_server.dispatcher.simple_dispatcher import SimpleDispatcher
 from mcp_server.health.repository_readiness import ReadinessClassifier, RepositoryReadinessState
@@ -470,6 +471,46 @@ def _sample_file_schema() -> dict[str, Any]:
     }
 
 
+def _search_error_schema() -> dict[str, Any]:
+    """Keep all search-specific errors at the established TOOLS branch 5."""
+    return {
+        "oneOf": [
+            _object_schema(
+                {
+                    "error": {
+                        "enum": [
+                            "Search timeout",
+                            "Search failed",
+                            "Invalid query",
+                            "Invalid friction categories",
+                            "Invalid search source filters",
+                            "Invalid source type",
+                        ]
+                    },
+                    "details": {"type": "string"},
+                    "allowed_categories": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                    "suggestion": {"type": "string"},
+                },
+                required=("error", "details"),
+            ),
+            *(
+                _object_schema(
+                    {
+                        "code": {"const": code},
+                        "error": {"const": label},
+                        "message": {"type": "string"},
+                    },
+                    required=("error", "code", "message"),
+                )
+                for code, label in SEARCH_ERROR_LABELS.items()
+            ),
+        ]
+    }
+
+
 def _tool(
     *,
     name: str,
@@ -636,7 +677,7 @@ def _build_tool_list() -> list[types.Tool]:
             name="search_code",
             title="Search Code",
             description=(
-                "Search indexed code by pattern, keyword, or natural language (semantic=true) "
+                "Search indexed code by literal terms or natural language (semantic=true) "
                 "when repository readiness is ready. If the tool returns index_unavailable "
                 "with safe_fallback=native_search, use native search and follow the readiness "
                 "remediation, such as reindex. Ready misses return results=[] with readiness "
@@ -645,7 +686,10 @@ def _build_tool_list() -> list[types.Tool]:
                 "embedding provider. With an active summary writer and store, search hits can "
                 "queue up to five chunks. Search warmup drains these entries without provider "
                 "calls or writes. Optional role ranking in commercial shadow mode can send "
-                "the query, relative paths and selected code snippets to TypeSafe AI."
+                "the query, relative paths and selected code snippets to TypeSafe AI. "
+                "Choose semantic or fuzzy per call. Setting both returns semantic_mode_conflict. "
+                "Fuzzy search does not support source filters. SimpleDispatcher supports "
+                "only unfiltered lexical search."
             ),
             input_schema=_object_schema(
                 {
@@ -720,27 +764,7 @@ def _build_tool_list() -> list[types.Tool]:
                     _PATH_OUTSIDE_ALLOWED_ROOTS_SCHEMA,
                     _INDEX_UNAVAILABLE_SCHEMA,
                     _SEMANTIC_REFUSAL_SCHEMA,
-                    _object_schema(
-                        {
-                            "error": {
-                                "enum": [
-                                    "Search timeout",
-                                    "Search failed",
-                                    "Invalid query",
-                                    "Invalid friction categories",
-                                    "Invalid search source filters",
-                                    "Invalid source type",
-                                ]
-                            },
-                            "details": {"type": "string"},
-                            "allowed_categories": {
-                                "type": "array",
-                                "items": {"type": "string"},
-                            },
-                            "suggestion": {"type": "string"},
-                        },
-                        required=("error", "details"),
-                    ),
+                    _search_error_schema(),
                     _object_schema(
                         {
                             "results": {
@@ -751,6 +775,7 @@ def _build_tool_list() -> list[types.Tool]:
                                         "line": {"type": ["integer", "null"]},
                                         "line_end": {"type": ["integer", "null"]},
                                         "symbol": {"type": ["string", "null"]},
+                                        "language": {"type": ["string", "null"]},
                                         "snippet": {"type": ["string", "null"]},
                                         "last_indexed": {"type": ["string", "null"]},
                                         "semantic_source": {"type": ["string", "null"]},
@@ -766,7 +791,13 @@ def _build_tool_list() -> list[types.Tool]:
                             "query": {"type": "string"},
                             "code": {
                                 "type": "string",
-                                "not": {"enum": ["semantic_not_ready", "semantic_search_failed"]},
+                                "not": {
+                                    "enum": [
+                                        "semantic_not_ready",
+                                        "semantic_search_failed",
+                                        *SEARCH_ERROR_LABELS,
+                                    ]
+                                },
                             },
                             "message": {"type": "string"},
                             "readiness": {"type": "object"},
@@ -1557,8 +1588,10 @@ async def initialize_services() -> None:
     _log_grammar_availability()
 
     try:
+        from mcp_server.config.settings import resolve_inference_policy
         from mcp_server.core.ignore_patterns import build_walker_filter
 
+        policy = resolve_inference_policy()
         current_dir = Path.cwd()
         enable_multi_path = os.getenv("MCP_ENABLE_MULTI_PATH", "true").lower() == "true"
 
@@ -1656,11 +1689,9 @@ async def initialize_services() -> None:
             logger.info(f"Loaded {len(plugin_instances)} active plugins from plugin manager")
 
             logger.info("Creating enhanced dispatcher with timeout protection...")
-            _explicit = os.getenv("RERANKER_TYPE", "").strip().lower()
-            reranker_type = _explicit if _explicit else "none"
             semantic_registry = None
             try:
-                if _repo_resolver is not None and getattr(_repo_resolver, "_registry", None):
+                if policy.semantic_search_enabled and getattr(_repo_resolver, "_registry", None):
                     from mcp_server.utils.semantic_indexer_registry import SemanticIndexerRegistry
 
                     semantic_registry = SemanticIndexerRegistry(_repo_resolver._registry)
@@ -1671,10 +1702,10 @@ async def initialize_services() -> None:
                 enable_advanced_features=True,
                 use_plugin_factory=True,
                 lazy_load=True,
-                semantic_search_enabled=True,
+                semantic_search_enabled=policy.semantic_search_enabled,
                 memory_aware=True,
                 multi_repo_enabled=None,
-                reranker_type=reranker_type,
+                reranker_type=policy.reranker_type or "none",
                 semantic_indexer_registry=semantic_registry,
             )
 
@@ -1731,9 +1762,13 @@ async def initialize_services() -> None:
                     f"Could not build local RepoContext (non-fatal): {type(_ctx_err).__name__}"
                 )
 
-        if isinstance(dispatcher, EnhancedDispatcher) and not (
-            getattr(dispatcher, "_semantic_registry", None)
-            or getattr(dispatcher, "_semantic_indexer_fallback", None)
+        if (
+            policy.semantic_search_enabled
+            and isinstance(dispatcher, EnhancedDispatcher)
+            and not (
+                getattr(dispatcher, "_semantic_registry", None)
+                or getattr(dispatcher, "_semantic_indexer_fallback", None)
+            )
         ):
             logger.warning(
                 "Semantic search not available — running in BM25-only mode. "
@@ -1972,8 +2007,9 @@ async def call_tool(
             ]
         )
 
-    if _lazy_summarizer is None and sqlite_store is not None:
-        from mcp_server.config.settings import Settings
+    from mcp_server.config.settings import Settings, learned_models_allowed
+
+    if _lazy_summarizer is None and sqlite_store is not None and learned_models_allowed():
         from mcp_server.indexing.summarization import LazyChunkWriter
 
         _settings = Settings.from_environment()

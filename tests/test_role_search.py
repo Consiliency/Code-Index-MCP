@@ -173,7 +173,8 @@ async def test_optional_metadata_preserves_ranked_hits(
     assert len(baseline.results) == 1
     if isinstance(failure, int):
         expected = run_search(search, limit=4).results
-        assert len(expected) == 4 and expected[1] == baseline.results[0]
+        assert len(expected) == 4 and expected[1].file == baseline.results[0].file
+        assert baseline.results[0].source_metadata == metadata
         original = store.find_chunk_at_line
 
         def lookup(file: str, line: int, *, selected: tuple[int, str]) -> Any:
@@ -200,7 +201,7 @@ async def test_optional_metadata_preserves_ranked_hits(
             assert diag["returned_count"] == diag["candidate_count"] == 4
             assert diag["reordered"] and diag["attempted_count"] == 1
     for i, (hit, raw) in enumerate(zip(result.results, payload["results"], strict=True)):
-        wanted = metadata if isinstance(failure, int) and i not in (1, failure) else None
+        wanted = metadata if isinstance(failure, int) and i != failure else None
         assert hit.source_metadata == raw.get("source_metadata") == wanted
     for value in ("private-lock-detail", "private-unselected"):
         assert value not in caplog.text + str(result) + str(payload) + str(search.calls)
@@ -460,6 +461,48 @@ async def test_legacy_fts_evidence_ownership(
     elif owner != "ambiguous":
         assert hits[1].snippet == raw[1]["snippet"] == text.splitlines()[1]
         assert hits[1].source_metadata is None and "source_metadata" not in raw[1]
+
+
+async def test_role_symbol_expansion_uses_published_fts(
+    search: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = search.ctx.sqlite_store
+    with store._get_connection() as conn:
+        conn.execute("CREATE VIRTUAL TABLE bm25_content USING fts5(filepath, content)")
+        conn.execute(
+            "INSERT INTO bm25_content VALUES (?, ?)", ("obsolete.py", "make_widget()")
+        )
+    payload = await wire_search(role="calls", limit=5)
+    assert {Path(hit["file"]).name for hit in payload["results"]} == {
+        name for name, _, _ in FILES.values()
+    }
+    assert payload["rerank"]["attempted_count"] == len(search.calls) == 1
+    assert "obsolete.py" not in str(search.calls)
+    monkeypatch.delenv("MCP_ROLE_DECISIONS")
+    default = await wire_search(role="calls", limit=5)
+    assert default["results"] == (await wire_search(limit=5))["results"]
+    assert default["rerank"]["error"] == "off"
+    assert len(search.calls) == 1
+
+
+def test_role_symbol_expansion_uses_the_matching_rendering(search: Any) -> None:
+    store = search.ctx.sqlite_store
+    root = search.ctx.workspace_root
+    repo = store.get_repository(str(root))["id"]
+    name = "combined.py"
+    file_id = store.store_file(repo, root / name, name, language="python")
+    decoy = "make_widget()  # stale source"
+    note = "make_widget()  # retained note"
+    store.store_chunk(file_id, decoy, 0, len(decoy), 1, 1, "decoy", "decoy", name)
+    store.store_chunk(
+        file_id, note, 0, len(note), 41, 41, "note", "note", name, chunk_type="document"
+    )
+    store._refresh_fts_code_for_file(file_id, source="current_source = True")
+
+    result = run_search(search, "calls", limit=6)
+    (hit,) = [hit for hit in result.results if Path(hit.file).name == name]
+    assert (hit.line, hit.line_end, hit.snippet) == (41, 41, note)
+    assert "stale source" not in json.dumps(search.calls)
 
 
 def test_numeric_fts_reference_cannot_expand_under_another_path(search: Any) -> None:
@@ -1029,7 +1072,7 @@ async def test_blocked_optional_read_cannot_resume_enrichment(
         release.set()
     await asyncio.to_thread(workers[0].join, 1)
     assert not workers[0].is_alive()
-    assert reads == ["bm25_content"] and not search.calls
+    assert reads == ["fts_code"] and not search.calls
     assert reranker._deadline_workers.acquire(blocking=False)
     reranker._deadline_workers.release()
 
@@ -1106,26 +1149,37 @@ def test_bm25_membership_and_private_fields(search: Any, monkeypatch: pytest.Mon
     repo = store.get_repository(str(search.ctx.workspace_root))["id"]
     name = "htmlcov/noise.py"
     file_id = store.store_file(repo, search.ctx.workspace_root / name, name, language="python")
-    for line, text in [(1, "unrelated_private_source"), (101, "make_widget()")]:
-        store.store_chunk(file_id, text, 0, len(text), line, line, str(line), str(line), name)
-    with store._get_connection() as conn:
-        conn.execute(
-            "INSERT INTO fts_code(content, file_id) VALUES (?, ?)", ("make_widget()", file_id)
-        )
-    monkeypatch.setattr(
-        search.dispatcher,
-        "_get_chunk_content_for_reranking",
-        lambda *args: pytest.fail("generic chunk fetch"),
-    )
+    decoy = "unrelated_private_source"
+    body = "some earlier source words\n" * 60 + "make_widget()"
+    store.store_chunk(file_id, decoy, 0, len(decoy), 1, 1, "decoy", "decoy", name)
+    store.store_chunk(file_id, body, 0, len(body), 101, 161, "target", "target", name)
+    store._refresh_fts_code_for_file(file_id)
     kwargs = {"query": "widget", "limit": 5, "include_source_metadata": True}
     baseline = run_search(search, None, **kwargs)
+    monkeypatch.setattr(
+        search.dispatcher,
+        "_apply_reranker",
+        lambda *args, **kwargs: pytest.fail("role results entered the generic reranker"),
+    )
+    reads = []
+    lexical_read = store.search_bm25
+
+    def read(query: str, *, table: str, limit: int) -> list:
+        reads.append((query, table))
+        return lexical_read(query, table=table, limit=limit)
+
+    monkeypatch.setattr(store, "search_bm25", read)
     result = run_search(search, "config", **kwargs)
+    assert reads == [('"widget"', "fts_code")]
     assert len(result.results) == len(baseline.results) == 5
     assert Path(result.results[0].file).name == "config.yaml"
     assert sorted(result.results, key=lambda h: h.file) == sorted(
         baseline.results, key=lambda h: h.file
     )
-    assert next(hit for hit in result.results if hit.file.endswith(name)).line == 101
+    hit = next(hit for hit in result.results if hit.file.endswith(name))
+    assert (hit.line, hit.line_end) == (101, 161)
+    assert 101 < hit._snippet_line <= 161
+    assert hit.snippet.endswith("make_<mark>widget</mark>()")
     assert result.rerank["attempted_count"] == len(search.calls) == 2
     assert "unrelated_private_source" not in json.dumps(search.calls)
     assert str(search.ctx.workspace_root) not in json.dumps(search.calls)

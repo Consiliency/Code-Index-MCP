@@ -28,6 +28,11 @@ else:
 REFERENCE_REVISION = "bcc0f6039aa5bab4e359a2514aaf7be8e815654c"
 LAUNCHER = Path(__file__).with_name("mcp_client_measurement_server.py").resolve()
 CLIENT_PROJECTION = "fixture_allowlist_v1"
+TIMED_OBSERVER = "mcp_measure_native_observer.v3"
+TOKEN_FIELDS = {"token_type", "token_zero", "token_sha256"}
+CORRELATION = TOKEN_FIELDS | {"call_sha256"}
+MS = 1_000_000
+SECOND = 1_000 * MS
 MISSING = {
     "july_status_unavailable": "successful_native_july_discovery_and_status_call",
     "legacy_only": "client_with_native_july_support",
@@ -101,6 +106,16 @@ def native_observation(path: Path) -> dict:
 
 
 def verify_native_observation(value: dict) -> dict:
+    """Retain the historical observer schema alongside the timed native projection."""
+    timed = type(value) is dict and value.get("schema") == TIMED_OBSERVER
+    extra = TOKEN_FIELDS | {"started_ns", "events"} if timed else set()
+    if timed and "capture" in value:
+        # The collector adds this after the observer and fixture have drained.
+        extra.add("capture")
+        receipts.keys(value["capture"], {"setup_started_ns", "drained_ns"}, "native_capture")
+        receipts.require(
+            all(type(t) is int and t > 0 for t in value["capture"].values()), "native_capture"
+        )
     receipts.keys(
         value,
         {
@@ -118,10 +133,11 @@ def verify_native_observation(value: dict) -> dict:
             "reset",
             "token_path",
             "client_usd",
-        },
+        }
+        | extra,
     )
     receipts.require(
-        value["schema"] == "mcp_measure_native_observer.v2"
+        value["schema"] in ("mcp_measure_native_observer.v2", TIMED_OBSERVER)
         and receipts.is_digest(value["arm_id"])
         and (value["call_sha256"] is None or receipts.is_digest(value["call_sha256"]))
         and type(value["version"]) is str
@@ -140,7 +156,47 @@ def verify_native_observation(value: dict) -> dict:
             value[key] is None or (type(value[key]) is int and value[key] > 0),
             "native_timing",
         )
+    if timed:
+        verify_token(value)
+        receipts.require(
+            type(value["started_ns"]) is int
+            and value["started_ns"] > 0
+            and type(value["events"]) is list,
+            "native_timing",
+        )
+        for event in value["events"]:
+            receipts.keys(
+                event,
+                CORRELATION | {"kind", "value", "observed_ns", "deadline_ns"},
+                "native_progress_event",
+            )
+            verify_token(event)
+            receipts.require(
+                receipts.is_digest(event["call_sha256"])
+                and event["kind"] in ("advance", "reset")
+                and type(event["value"]) is int
+                and type(event["observed_ns"]) is int
+                and (event["deadline_ns"] is None or type(event["deadline_ns"]) is int),
+                "native_progress_event",
+            )
     return value
+
+
+def verify_token(value: dict) -> None:
+    """Distinguish no token, integer zero and string tokens in every projection."""
+    kind = value["token_type"]
+    receipts.require(
+        kind in (None, "int", "str")
+        and type(value["token_zero"]) is bool
+        and (not value["token_zero"] or kind == "int")
+        and (
+            value["token_sha256"] is None
+            if kind is None
+            else receipts.is_digest(value["token_sha256"])
+            and value["token_sha256"] != value["call_sha256"]
+        ),
+        "native_token",
+    )
 
 
 def backend_observation(path: Path, arm: str) -> dict:
@@ -161,7 +217,7 @@ def backend_observation(path: Path, arm: str) -> dict:
         },
     )
     receipts.require(
-        value["schema"] == "mcp_measurement_backend.v3"
+        value["schema"] == "mcp_measurement_backend.v4"
         and receipts.is_digest(value["arm_id"])
         and value["client_projection"] == CLIENT_PROJECTION
         and value["arm"] == arm
@@ -175,10 +231,14 @@ def backend_observation(path: Path, arm: str) -> dict:
     receipts.require(type(requests) is list and len(requests) <= 1, "native_request_inventory")
     for work in requests:
         verify_backend_work(work, arm)
+        receipts.require("updates" in work, "native_updates")
     return value
 
 
 def verify_backend_work(work: dict, arm: str) -> None:
+    extra = set()
+    if type(work) is dict and ("token_sha256" in work or "updates" in work):
+        extra = {"token_sha256"} if arm == "delivered" else {"token_sha256", "updates"}
     receipts.keys(
         work,
         {
@@ -198,8 +258,18 @@ def verify_backend_work(work: dict, arm: str) -> None:
             "fresh_rows",
             "fresh_generation_sha256",
             "fresh_attributed_rows",
-        },
+        }
+        | extra,
     )
+    if extra:
+        verify_token(work)
+        if arm != "delivered":
+            receipts.require(
+                type(work["updates"]) is list and len(work["updates"]) == work["synthetic_updates"],
+                "native_updates",
+            )
+            for update in work["updates"]:
+                verify_send(update)
     receipts.require(
         type(work["ordinal"]) is int
         and work["ordinal"] == 1
@@ -250,6 +320,22 @@ def verify_backend_work(work: dict, arm: str) -> None:
     )
 
 
+def verify_send(update: dict, *, delivered: bool = False) -> None:
+    """Allow only sanitized send metadata, including for incomplete runs."""
+    fields = CORRELATION | {"value", "sent_ns"}
+    if delivered:
+        fields.add("ms")
+    receipts.keys(update, fields, "claims_delivery_update")
+    verify_token(update)
+    receipts.require(
+        receipts.is_digest(update["call_sha256"])
+        and type(update["sent_ns"]) is int
+        and type(update["value"]) is int
+        and (not delivered or type(update["ms"]) is int),
+        "claims_delivery_update",
+    )
+
+
 def verify_call_binding(run: dict, label: str) -> None:
     native, work = run["native"], run["work"]
     receipts.require(
@@ -266,6 +352,17 @@ def verify_call_binding(run: dict, label: str) -> None:
         ),
         "native_run_binding",
     )
+    if native["schema"] == TIMED_OBSERVER:
+        receipts.require(
+            (
+                native["token_type"] is None
+                if work is None
+                else all(key in work and native[key] == work[key] for key in TOKEN_FIELDS)
+            ),
+            "native_token_binding",
+        )
+    else:
+        receipts.require(work is None or "token_sha256" not in work, "native_token_binding")
 
 
 def settled(run: dict) -> bool:
@@ -307,6 +404,156 @@ def consistent_completion(run: dict) -> bool:
     )
 
 
+def verify_progress(run: dict, delivered_updates: list | None = None) -> None:
+    """Replay independent native observations against actual, typed wire sends."""
+    native, work = run["native"], run["work"]
+    receipts.require(
+        native.get("schema") == TIMED_OBSERVER
+        and native["outcome"] in ("completed", "timeout")
+        and (work is None or settled(run))
+        and native["elapsed_ms"]
+        and native["effective_timeout_ms"],
+        "claims_native_timing",
+    )
+    start = native["started_ns"]
+    end = start + native["elapsed_ms"] * MS
+    timeout = native["effective_timeout_ms"] * MS
+    deadline = start + timeout
+    updates = (
+        delivered_updates if delivered_updates is not None else (work["updates"] if work else [])
+    )
+    receipts.require(
+        type(updates) is list
+        and len(updates) <= (work["staged_files"] if work else 0)
+        and (not updates or native["token_type"] is not None),
+        "native_updates",
+    )
+    sends = {}
+    previous, last_value = start - SECOND, 0
+    for update in updates:
+        verify_send(update, delivered=delivered_updates is not None)
+        sent, value = update["sent_ns"], update["value"]
+        receipts.require(
+            all(update[key] == native[key] for key in CORRELATION)
+            and previous + SECOND <= sent <= end
+            and work["writer_started_ns"] <= sent <= work["writer_settled_ns"]
+            and last_value < value <= work["staged_files"]
+            and (delivered_updates is None or update["ms"] == (sent - start) // MS),
+            "claims_delivery_update",
+        )
+        sends[value] = sent
+        previous, last_value = sent, value
+
+    # A send alone never extends a deadline. Only a timely observed native
+    # reset for that specific send may do so, at most once per value.
+    previous = start
+    seen = {"advance": 0, "reset": 0}
+    for event in native["events"]:
+        kind, value, observed = event["kind"], event["value"], event["observed_ns"]
+        receipts.require(
+            all(event[key] == native[key] for key in CORRELATION)
+            and kind in ("advance", "reset")
+            and type(value) is int
+            and value in sends
+            and value > seen[kind]
+            and type(observed) is int
+            and max(previous, sends[value]) <= observed <= end,
+            "native_progress_event",
+        )
+        receipts.require(observed < deadline, "claims_progress_deadline")
+        if kind == "reset":
+            deadline = observed + timeout
+            receipts.require(
+                type(event["deadline_ns"]) is int and event["deadline_ns"] == deadline,
+                "claims_progress_deadline",
+            )
+        else:
+            receipts.require(event["deadline_ns"] is None, "native_progress_event")
+        previous, seen[kind] = observed, value
+    receipts.require(
+        bool(seen["advance"]) == (native["visible"] == "advance")
+        and bool(seen["reset"]) == (native["reset"] == "observed"),
+        "native_progress_summary",
+    )
+    if work and native["outcome"] == "completed":
+        end = max(end, work["writer_settled_ns"])
+    receipts.require(
+        (not sends or max(sends.values()) < deadline)
+        and (end < deadline if native["outcome"] == "completed" else end >= deadline),
+        "claims_progress_deadline",
+    )
+
+
+def capture_usage(runs: dict, elapsed_ns: int, previous: dict | None = None) -> dict:
+    """Charge only active captures to the shared D4 allowance, in nanoseconds."""
+    usage = (
+        dict(previous)
+        if previous is not None
+        else {
+            "setup_ns": 0,
+            "feasibility_ns": 0,
+            "full_ns": 0,
+            "full_arms": 0,
+            "drain_ns": 0,
+        }
+    )
+    # Wall time outside the observed calls and cleanup includes provisioning,
+    # version checks and inter-arm setup. Never discount gaps within a capture.
+    setup = elapsed_ns
+    first = None
+    drained = 0
+    for label in ("feasibility", "baseline", "probe", "delivered"):
+        if label not in runs:
+            continue
+        run = runs[label]
+        native, work = run["native"], run["work"]
+        capture = native.get("capture")
+        receipts.keys(capture, {"setup_started_ns", "drained_ns"}, "native_capture")
+        begin, finish = capture["setup_started_ns"], capture["drained_ns"]
+        start = native["started_ns"]
+        receipts.require(
+            type(begin) is int
+            and type(finish) is int
+            and 0 < begin <= start
+            and drained <= begin
+            and type(native["elapsed_ms"]) is int,
+            "claims_native_chronology",
+        )
+        if first is None:
+            first = begin
+        end = start + native["elapsed_ms"] * MS
+        if work:
+            receipts.require(
+                start <= work["writer_started_ns"] <= end
+                and (native["outcome"] != "completed" or work["writer_settled_ns"] <= end + MS),
+                "claims_native_chronology",
+            )
+            end = max(end, work["writer_settled_ns"])
+        receipts.require(end <= finish, "claims_native_chronology")
+        duration = end - start
+        cheap = label == "feasibility"
+        receipts.require(0 < duration <= (300 if cheap else 1200) * SECOND, "claims_native_budget")
+        usage["feasibility_ns" if cheap else "full_ns"] += duration
+        usage["full_arms"] += int(not cheap)
+        usage["drain_ns"] += finish - end
+        setup -= finish - start
+        drained = finish
+    receipts.require(
+        first is not None and drained - first <= elapsed_ns and setup >= 0,
+        "claims_native_chronology",
+    )
+    usage["setup_ns"] += setup
+    receipts.require(
+        usage["setup_ns"] <= 900 * SECOND
+        and usage["feasibility_ns"] <= 300 * SECOND
+        and usage["full_arms"] <= 4
+        and usage["drain_ns"] <= 1200 * SECOND
+        and sum(v for k, v in usage.items() if k.endswith("_ns")) <= 7200 * SECOND,
+        "claims_native_budget",
+    )
+    return usage
+
+
 def probe_required(run: dict) -> bool:
     if not settled(run):
         return False
@@ -336,6 +583,25 @@ def decision(baseline: dict, probe: dict | None) -> tuple[str, str]:
     ):
         return "open", "native_observer_unavailable"
     if native["outcome"] == "timeout" and native["elapsed_ms"] < deadline:
+        return "open", "comparison_inconclusive"
+    if probe and probe["native"].get("schema") != native.get("schema"):
+        return "open", "comparison_inconclusive"
+    try:
+        for label, run in (("baseline", baseline), ("probe", probe)):
+            if run is not None:
+                observed = run["native"]
+                if observed.get("schema") == TIMED_OBSERVER:
+                    verify_native_observation(observed)
+                    if run["work"] is not None:
+                        verify_backend_work(run["work"], run["arm"])
+                    verify_call_binding(run, label)
+                    verify_progress(run)
+                elif (
+                    observed["outcome"] == "completed" and (observed["elapsed_ms"] or 0) >= deadline
+                ):
+                    # A legacy update count cannot establish a deadline extension.
+                    return "open", "comparison_inconclusive"
+    except receipts.ReceiptError:
         return "open", "comparison_inconclusive"
     token = work["token_type"]
     duration = writer_duration_ms(work)
@@ -396,16 +662,22 @@ def decision(baseline: dict, probe: dict | None) -> tuple[str, str]:
 
 def run_arm(root: Path, manifest: dict, auth: dict, label: str, arm: str) -> dict:
     """Run the pinned observer with a strict fixture config and private outputs."""
+    setup_started = time.monotonic_ns()
     home = Path(tempfile.mkdtemp(prefix=f"{label}-", dir=root))
     retained = False
     try:
-        return observe_arm(home, manifest, auth, label, arm)
+        run = observe_arm(home, manifest, auth, label, arm)
     except ObserverDrainError:
         retained = True
         raise
     finally:
         if not retained:
             shutil.rmtree(home)
+    run["native"]["capture"] = {
+        "setup_started_ns": setup_started,
+        "drained_ns": time.monotonic_ns(),
+    }
+    return run
 
 
 def fixture_identity(manifest: dict) -> tuple[str, str]:
@@ -536,6 +808,7 @@ def observe_arm(home: Path, manifest: dict, auth: dict, label: str, arm: str) ->
             "repository": "measure-fixture",
             "arm_key": arm_key,
             "arm_id": arm_id,
+            "observer_schema": TIMED_OBSERVER,
             "output": str(home / "native.json"),
             "model_authority": auth["model_authority"],
             "client_usd": auth["client_usd"],
@@ -570,6 +843,9 @@ def observe_arm(home: Path, manifest: dict, auth: dict, label: str, arm: str) ->
     if status:
         raise subprocess.CalledProcessError(status, auth["observer"])
     native = native_observation(home / "native.json")
+    receipts.require(
+        native["schema"] == TIMED_OBSERVER and "capture" not in native, "native_capture"
+    )
     backend = backend_observation(home / "backend.json", arm)
     fixture, module = fixture_identity(manifest)
     receipts.require(
@@ -591,6 +867,8 @@ def observe_arm(home: Path, manifest: dict, auth: dict, label: str, arm: str) ->
     }
     verify_call_binding(run, label)
     receipts.require(consistent_completion(run), "measure_native_completion")
+    if (label == "feasibility" and feasibility_blocker(run) is None) or settled(run):
+        verify_progress(run)
     return run
 
 
@@ -624,7 +902,7 @@ class ObserverDrainError(subprocess.SubprocessError):
 
 
 def feasibility_blocker(run: dict) -> str | None:
-    if not run["july_discovery"] or not run["july_status"]:
+    if run.get("legacy") or not run["july_discovery"] or not run["july_status"]:
         return "legacy_only" if run["legacy"] else "july_status_unavailable"
     native = run["native"]
     if (
@@ -643,18 +921,29 @@ def feasibility_blocker(run: dict) -> str | None:
 def collect_native(root: Path, manifest: dict, auth: dict) -> dict:
     runs: dict[str, dict] = {}
     disposition, reason = "open", "native_run_interrupted"
+    started = root / "native-started.json"
+    origin = receipts.load(started)["started_ns"] if started.exists() else time.time_ns()
+
+    def collect(label: str, arm: str) -> dict:
+        run = run_arm(root, manifest, auth, label, arm)
+        ready = feasibility_blocker(run) is None if label == "feasibility" else settled(run)
+        if ready and run["native"].get("schema") == TIMED_OBSERVER:
+            capture_usage({**runs, label: run}, time.time_ns() - origin)
+        runs[label] = run
+        return run
+
     try:
-        cheap = runs["feasibility"] = run_arm(root, manifest, auth, "feasibility", "suppressed")
+        cheap = collect("feasibility", "suppressed")
         blocker = feasibility_blocker(cheap)
         if blocker is not None:
             reason = blocker
         else:
-            baseline = runs["baseline"] = run_arm(root, manifest, auth, "baseline", "suppressed")
+            baseline = collect("baseline", "suppressed")
             probe = None
             if probe_required(baseline):
                 token = baseline["work"]["token_type"]
                 arm = "emitting" if token is not None else "suppressed"
-                probe = runs["probe"] = run_arm(root, manifest, auth, "probe", arm)
+                probe = collect("probe", arm)
             if baseline["july_status"]:
                 disposition, reason = decision(baseline, probe)
             else:
@@ -754,7 +1043,6 @@ def main() -> int:
             receipts.client_mode_claim(args.root, manifest, collection_mode),
         )
         if args.native_approval_sha256 is not None:
-            receipts.require(client_version(auth["client"]) == auth["version"], "native_version")
             receipts.publish(
                 started,
                 {
@@ -764,6 +1052,7 @@ def main() -> int:
                     "started_ns": time.time_ns(),
                 },
             )
+            receipts.require(client_version(auth["client"]) == auth["version"], "native_version")
             value = collect_native(args.root, manifest, auth)
             receipts.publish(destination, value)
             print(f"MEASURE client disposition {value['disposition']}")

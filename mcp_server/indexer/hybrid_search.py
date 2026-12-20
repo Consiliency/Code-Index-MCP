@@ -6,16 +6,20 @@ multiple search methods, providing better overall search quality.
 """
 
 import asyncio
+import hashlib
+import json
 import logging
 import re
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any, Awaitable, Dict, List, Optional
 
 # Import only what we need to avoid circular dependencies
 from ..config.settings import RerankingSettings
+from ..storage.search_readers import GenerationBM25
 from ..storage.sqlite_store import SQLiteStore
+from ..utils.retrieval_evidence import apply_overlap_bonus
 from ..utils.semantic_indexer import SemanticIndexer
 from .bm25_indexer import BM25Indexer
 from .query_optimizer import QueryType
@@ -63,7 +67,9 @@ class HybridSearchConfig:
     cache_results: bool = True
 
     # Minimum scores
-    min_bm25_score: float = -10.0
+    # SQLite FTS5 sorts smaller (more negative) scores first. A default
+    # lower bound would discard the strongest matches before rank fusion.
+    min_bm25_score: Optional[float] = None
     min_semantic_score: float = 0.5
     min_fuzzy_score: float = 0.3
 
@@ -79,7 +85,7 @@ class HybridSearch:
     def __init__(
         self,
         storage: SQLiteStore,
-        bm25_indexer: Optional[BM25Indexer] = None,
+        bm25_indexer: Optional[BM25Indexer | GenerationBM25] = None,
         semantic_indexer: Optional[SemanticIndexer] = None,
         fuzzy_indexer: Optional[Any] = None,
         config: Optional[HybridSearchConfig] = None,
@@ -173,20 +179,18 @@ class HybridSearch:
         limit = limit or self.config.final_limit
 
         # Check cache if enabled
-        cache_key = self._get_cache_key(query, filters)
+        cache_key = self._get_cache_key(query, filters, limit, query_type)
         if self.config.cache_results and cache_key in self._result_cache:
             self._search_stats["cache_hits"] += 1
             cached_results = self._result_cache[cache_key]
             return self._format_results(cached_results[:limit])
 
-        # Collect results from different search methods
-        all_results = []
-
+        complete = True
         if self.config.parallel_execution:
-            # Execute searches in parallel
-            all_results = await self._parallel_search(query, query_type, filters)
+            branches = await self._parallel_search(query, query_type, filters)
+            complete = None not in branches
+            all_results = [rows for rows in branches if rows]
         else:
-            # Execute searches sequentially
             all_results = await self._sequential_search(query, query_type, filters)
 
         # Combine results using reciprocal rank fusion
@@ -200,7 +204,7 @@ class HybridSearch:
         final_results = self._post_process_results(combined_results, limit, query=query)
 
         # Cache results if enabled
-        if self.config.cache_results:
+        if complete and self.config.cache_results:
             self._result_cache[cache_key] = final_results
             self._cleanup_cache()
 
@@ -214,8 +218,8 @@ class HybridSearch:
         query: str,
         query_type: Optional[QueryType],
         filters: Optional[Dict[str, Any]],
-    ) -> List[List[SearchResult]]:
-        """Execute searches in parallel."""
+    ) -> List[Optional[List[SearchResult]]]:
+        """Only a standalone optional semantic timeout can yield partial hits."""
         tasks: List[tuple[str, Awaitable[List[SearchResult]]]] = []
 
         if self.config.enable_bm25 and self.bm25_indexer:
@@ -230,41 +234,23 @@ class HybridSearch:
         if not tasks:
             return []
 
-        async def _execute_branch(
-            branch_name: str, branch_task: Awaitable[List[SearchResult]]
-        ) -> List[SearchResult]:
-            try:
-                return await asyncio.wait_for(
-                    branch_task,
-                    timeout=self.config.parallel_timeout_seconds,
-                )
-            except asyncio.TimeoutError:
-                logger.warning(
-                    "Hybrid branch '%s' timed out after %.2fs",
-                    branch_name,
-                    self.config.parallel_timeout_seconds,
-                )
-                self._search_stats["parallel_branch_timeouts"] += 1
-                return []
-            except Exception as exc:  # pragma: no cover - defensive guard
-                logger.error("Search error in branch '%s': %s", branch_name, exc)
-                return []
-
-        # Execute all branches in parallel, allowing partial success on timeout
+        # Drain sibling branches, then propagate refusals and failures in
+        # branch order. Never turn them into a cacheable empty result.
         results = await asyncio.gather(
-            *[_execute_branch(name, task) for name, task in tasks],
+            *(asyncio.wait_for(task, self.config.parallel_timeout_seconds) for _, task in tasks),
             return_exceptions=True,
         )
-
-        # Filter out exceptions and empty results
-        valid_results = []
-        for i, result in enumerate(results):
-            if isinstance(result, Exception):
-                logger.error(f"Search error in method {i}: {result}")
-            elif result:
-                valid_results.append(result)
-
-        return valid_results
+        branches: List[Optional[List[SearchResult]]] = []
+        for (name, _), result in zip(tasks, results):
+            if isinstance(result, asyncio.TimeoutError):
+                self._search_stats["parallel_branch_timeouts"] += 1
+                if name == "semantic" and any(isinstance(r, list) and r for r in results):
+                    branches.append(None)
+                    continue
+            if isinstance(result, BaseException):
+                raise result
+            branches.append(result)
+        return branches
 
     async def _sequential_search(
         self,
@@ -276,28 +262,11 @@ class HybridSearch:
         all_results = []
 
         if self.config.enable_bm25 and self.bm25_indexer:
-            try:
-                bm25_results = await self._search_bm25(query, filters)
-                if bm25_results:
-                    all_results.append(bm25_results)
-            except Exception as e:
-                logger.error("BM25 search error: %s", _redact_error(e))
-
+            all_results.append(await self._search_bm25(query, filters))
         if self.config.enable_semantic and self.semantic_indexer:
-            try:
-                semantic_results = await self._search_semantic(query, filters)
-                if semantic_results:
-                    all_results.append(semantic_results)
-            except Exception as e:
-                logger.error("Semantic search error: %s", _redact_error(e))
-
+            all_results.append(await self._search_semantic(query, filters))
         if self.config.enable_fuzzy and self.fuzzy_indexer:
-            try:
-                fuzzy_results = await self._search_fuzzy(query, filters)
-                if fuzzy_results:
-                    all_results.append(fuzzy_results)
-            except Exception as e:
-                logger.error("Fuzzy search error: %s", _redact_error(e))
+            all_results.append(await self._search_fuzzy(query, filters))
 
         return all_results
 
@@ -310,14 +279,11 @@ class HybridSearch:
 
         def run_search():
             kwargs = filters or {}
-            branch_query = self._expand_query_for_branch(query, "bm25")
-            results = self.bm25_indexer.search(
-                branch_query, limit=self.config.individual_limit, **kwargs
-            )
+            results = self.bm25_indexer.search(query, limit=self.config.individual_limit, **kwargs)
 
             search_results = []
             for r in results:
-                if r["score"] >= self.config.min_bm25_score:
+                if self.config.min_bm25_score is None or r["score"] >= self.config.min_bm25_score:
                     search_results.append(
                         SearchResult(
                             doc_id=r.get("filepath", ""),
@@ -340,8 +306,7 @@ class HybridSearch:
         """Perform semantic search with availability checks."""
         # Check if semantic search is temporarily disabled
         if self._semantic_temporarily_disabled:
-            logger.debug("Semantic search is temporarily disabled due to previous errors")
-            return []
+            raise RuntimeError("Semantic search is temporarily disabled")
 
         # Check if semantic indexer is available before attempting search
         if not self.semantic_indexer.is_available:
@@ -350,7 +315,7 @@ class HybridSearch:
                 f"Connection mode: {self.semantic_indexer.connection_mode}"
             )
             self._search_stats["semantic_unavailable"] += 1
-            return []
+            raise RuntimeError("Semantic indexer is unavailable")
 
         # Validate connection is still active
         if not self.semantic_indexer.validate_connection():
@@ -360,17 +325,16 @@ class HybridSearch:
             )
             self._semantic_temporarily_disabled = True
             self._search_stats["semantic_connection_failures"] += 1
-            return []
+            raise RuntimeError("Semantic connection validation failed")
 
         # Run semantic search
         loop = asyncio.get_event_loop()
 
         def run_search():
             try:
-                branch_query = self._expand_query_for_branch(query, "semantic")
                 # Semantic search with filters
                 results = self.semantic_indexer.search(
-                    branch_query,
+                    query,
                     limit=self.config.individual_limit,
                 )
 
@@ -405,7 +369,7 @@ class HybridSearch:
                 )
                 self._semantic_temporarily_disabled = True
                 self._search_stats["semantic_search_errors"] += 1
-                return []
+                raise
 
         results = await loop.run_in_executor(None, run_search)
         if results:  # Only count successful searches
@@ -473,10 +437,13 @@ class HybridSearch:
 
         # Calculate RRF scores
         for result_list in result_lists:
-            for rank, result in enumerate(result_list):
+            seen: set[str] = set()
+            for result in result_list:
                 doc_id = result.doc_id
-                if not doc_id:
+                if not doc_id or doc_id in seen:
                     continue
+                rank = len(seen)
+                seen.add(doc_id)
 
                 # RRF score for this ranking
                 rrf_score = 1.0 / (self.config.rrf_k + rank + 1)
@@ -767,130 +734,6 @@ class HybridSearch:
             return True
         return bool(re.search(r"\b[a-z]+_[a-z0-9_]+\b", normalized))
 
-    def _expand_query_for_branch(self, query: str, branch: str) -> str:
-        """Expand a narrow set of queries with implementation-specific terms."""
-        terms = {token for token in re.findall(r"[a-z0-9_]+", query.lower()) if len(token) >= 3}
-        if {
-            "artifact",
-            "push",
-            "pull",
-            "delta",
-            "resolution",
-        }.issubset(
-            terms
-        ) and branch in {"bm25", "semantic"}:
-            return (
-                f"{query} resolve resolver delta chain base_commit " "target_commit full artifact"
-            )
-        return query
-
-    def _query_overlap_multiplier(self, query: str, filepath: str, snippet: str) -> float:
-        """Apply a small lexical bonus from file path and snippets."""
-        terms = {token for token in re.findall(r"[a-z0-9_]+", query.lower()) if len(token) >= 3}
-        if not terms:
-            return 1.0
-
-        normalized_path = filepath.lower()
-        path_haystack = " ".join(re.split(r"[^a-z0-9]+", normalized_path)).strip()
-        content_haystack = snippet.lower()
-        content_matches = sum(1 for term in terms if term in content_haystack)
-        path_matches = sum(1 for term in terms if term in path_haystack)
-        multiplier = 1.0 + min(content_matches, 5) * 0.03 + min(path_matches, 4) * 0.08
-
-        if {
-            "artifact",
-            "push",
-            "pull",
-            "delta",
-            "resolution",
-        }.issubset(terms):
-            resolver_markers = {
-                "resolve",
-                "resolver",
-                "chain",
-                "base_commit",
-                "target_commit",
-            }
-            artifact_markers = {
-                "manifest",
-                "archive",
-                "apply",
-                "checksum",
-                "operations",
-            }
-            resolver_hits = sum(1 for term in resolver_markers if term in content_haystack)
-            artifact_hits = sum(1 for term in artifact_markers if term in content_haystack)
-            if resolver_hits:
-                multiplier *= 1.0 + min(resolver_hits, 3) * 0.08
-            if "delta_artifacts.py" in normalized_path and artifact_hits:
-                multiplier *= 0.92
-
-        return multiplier
-
-    def _responsibility_multiplier(self, query: str, filepath: str, snippet: str) -> float:
-        """Boost implementation files whose role matches the query."""
-        terms = {token for token in re.findall(r"[a-z0-9_]+", query.lower()) if len(token) >= 3}
-        if not terms:
-            return 1.0
-
-        normalized_path = filepath.replace("\\", "/").lower()
-        normalized_snippet = snippet.lower()
-        bonus = 1.0
-
-        if {"semantic", "setup", "validate"}.issubset(terms):
-            if "setup_commands.py" in normalized_path:
-                bonus *= 1.18
-            elif "semantic_preflight.py" in normalized_path:
-                bonus *= 0.96
-
-        if {"artifact", "delta", "resolution"}.issubset(terms):
-            if "delta_resolver.py" in normalized_path:
-                bonus *= 1.55
-            elif "delta_artifacts.py" in normalized_path:
-                bonus *= 0.72
-
-        if {"artifact", "push", "pull", "delta", "resolution"}.issubset(terms):
-            if "delta_resolver.py" in normalized_path:
-                bonus *= 1.32
-                if any(
-                    marker in normalized_snippet
-                    for marker in (
-                        "resolve",
-                        "resolver",
-                        "chain",
-                        "base_commit",
-                        "target_commit",
-                    )
-                ):
-                    bonus *= 1.18
-            elif "artifact_commands.py" in normalized_path:
-                bonus *= 0.48
-                if "cli" in normalized_snippet or "command" in normalized_snippet:
-                    bonus *= 0.7
-            elif "delta_artifacts.py" in normalized_path:
-                bonus *= 0.65
-
-        if {"extract", "symbols", "treesitter"}.issubset(terms):
-            if "semantic_indexer.py" in normalized_path:
-                bonus *= 1.28
-            elif "generic_treesitter_plugin.py" in normalized_path:
-                bonus *= 0.82
-
-        if {"extract", "symbols", "python", "treesitter"}.issubset(terms):
-            if "semantic_indexer.py" in normalized_path:
-                bonus *= 1.08
-            elif "generic_treesitter_plugin.py" in normalized_path:
-                bonus *= 0.88
-
-        if "validate" in terms and "command" in normalized_snippet:
-            bonus *= 1.03
-        if "delta" in terms and "resolve" in normalized_snippet:
-            bonus *= 1.04
-        if "extract" in terms and "index" in normalized_snippet:
-            bonus *= 1.03
-
-        return bonus
-
     def _post_process_results(
         self, results: List[SearchResult], limit: int, query: str = ""
     ) -> List[SearchResult]:
@@ -951,15 +794,8 @@ class HybridSearch:
                 result.score *= 0.8
 
             result.score *= self._path_score_multiplier(result.filepath, code_intent)
-            result.score *= self._query_overlap_multiplier(
-                query,
-                result.filepath,
-                result.snippet,
-            )
-            result.score *= self._responsibility_multiplier(
-                query,
-                result.filepath,
-                result.snippet,
+            result.score = apply_overlap_bonus(
+                result.score, query, result.filepath, result.snippet or ""
             )
 
             normalized_path = result.filepath.replace("\\", "/").lower().lstrip("./")
@@ -981,7 +817,7 @@ class HybridSearch:
             if _extension(r.filepath) not in code_exts and _extension(r.filepath) not in prose_exts
         ]
 
-        prose_cap = min(len(prose_results), max(1, limit // 4))
+        prose_cap = min(len(prose_results), max(1, limit // 4)) if limit > 1 else 0
         code_cap = min(len(code_results), max(limit - prose_cap, 0))
 
         final_results: List[SearchResult] = []
@@ -993,12 +829,15 @@ class HybridSearch:
             remaining = limit - len(final_results)
             final_results.extend(other_results[:remaining])
 
-        # If we still have capacity, top up with remaining code results
-        if len(final_results) < limit and code_results:
-            remaining = limit - len(final_results)
-            final_results.extend(code_results[code_cap : code_cap + remaining])
-
-        # Apply limit
+        # Never let the diversity quota displace the winner at k=1 or
+        # underfill a larger request when only one document type is available.
+        if limit == 1:
+            final_results = unique_results[:1]
+        elif len(final_results) < limit:
+            chosen = {result.filepath for result in final_results}
+            final_results.extend(
+                result for result in unique_results if result.filepath not in chosen
+            )
         unique_results = final_results[:limit]
 
         # Enhance snippets if needed
@@ -1031,6 +870,7 @@ class HybridSearch:
                 "source": result.source,
                 # Include all metadata fields
                 "line": metadata.get("line", 1),
+                "line_end": metadata.get("line_end"),
                 "column": metadata.get("column", 0),
                 "context": metadata.get("context", ""),
                 "match_type": metadata.get("match_type", result.source),
@@ -1058,15 +898,18 @@ class HybridSearch:
             formatted.append(formatted_result)
         return formatted
 
-    def _get_cache_key(self, query: str, filters: Optional[Dict[str, Any]]) -> str:
-        """Generate cache key for a query."""
-        import hashlib
-
-        key_parts = [query]
-        if filters:
-            key_parts.extend(f"{k}:{v}" for k, v in sorted(filters.items()))
-        key_string = "|".join(key_parts)
-        return hashlib.md5(key_string.encode(), usedforsecurity=False).hexdigest()
+    def _get_cache_key(
+        self,
+        query: str,
+        filters: Optional[Dict[str, Any]],
+        limit: int,
+        query_type: Optional[QueryType],
+    ) -> str:
+        """Key the selected (already limited) result by its complete routing policy."""
+        identity = json.dumps(
+            [query, filters, limit, query_type, asdict(self.config)], sort_keys=True, default=str
+        )
+        return hashlib.sha256(identity.encode()).hexdigest()
 
     def _cleanup_cache(self):
         """Clean up cache if it gets too large."""

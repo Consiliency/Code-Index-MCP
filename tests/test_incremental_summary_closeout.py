@@ -361,6 +361,27 @@ def test_deletion_only_retry_requires_current_store(vector_update, update) -> No
     assert calls.batches == [[path]] and len(requests) == 1 and not generations
 
 
+def test_retry_drains_only_the_current_collection(vector_update, update) -> None:
+    ctx, dispatcher, requests, generations = update
+    store = ctx.sqlite_store
+    path, old, calls = vector_update
+    with store._get_connection() as conn:
+        store._record_pending_vector_deletions(
+            conn, [dict(profile_id="fixture", chunk_id=old, point_id=41, collection="previous")]
+        )
+    calls.failures = 1
+    path.write_text("def price(x): return x + 1\n")
+    for errors in (1, 0):
+        indexer = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
+        stats = indexer.update_from_changes([FileChange(path.name, "modified")])
+        assert (stats.errors, stats.files_indexed) == (errors, 1 - errors)
+        assert store.has_pending_vector_deletions("collection") == bool(errors)
+        assert store.has_pending_vector_deletions("previous")
+    assert calls.deletes == [("collection", [41]), ("collection", [41])]
+    assert calls.batches == [[path]]
+    assert len(requests) == 1 and not generations
+
+
 @pytest.mark.parametrize("failures", [0, 1])
 def test_generation_change_during_delete_keeps_ledger(vector_update, update, failures: int) -> None:
     ctx, dispatcher, requests, generations = update

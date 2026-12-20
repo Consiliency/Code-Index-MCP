@@ -57,8 +57,8 @@ class PluginSetRegistry:
 
     Thread-safe via an internal RLock. ``plugins_for(repo_id)`` returns the
     same list instance on every call for the same repo_id until ``evict`` is
-    called.  ``plugins_for_file`` scores each plugin by whether its
-    ``supports(path)`` method returns True.
+    called. ``plugins_for_file`` probes only the registered owner, regardless
+    of which other workers are resident.
     """
 
     def __init__(self, manager: Optional[object] = None) -> None:
@@ -74,12 +74,15 @@ class PluginSetRegistry:
         return self._manager
 
     def _sync_loaded(self, repo_id: str) -> List["IPlugin"]:
-        """Drop registry references evicted by the lifecycle manager."""
-        plugins = self.plugins_for(repo_id)
-        active = self._get_manager().loaded_plugins_for(repo_id)
-        active_ids = {id(plugin) for plugin in active}
-        plugins[:] = [plugin for plugin in plugins if id(plugin) in active_ids]
-        return plugins
+        """Mirror manager additions and evictions without reordering existing entries."""
+        with self._lock:
+            plugins = self.plugins_for(repo_id)
+            active = self._get_manager().loaded_plugins_for(repo_id)
+            active_ids = {id(p) for p in active}
+            cached_ids = {id(p) for p in plugins}
+            plugins[:] = [p for p in plugins if id(p) in active_ids]
+            plugins.extend(p for p in active if id(p) not in cached_ids)
+            return plugins
 
     def plugins_for(self, repo_id: str) -> List["IPlugin"]:
         """Return a stable, per-repo plugin list.
@@ -98,53 +101,43 @@ class PluginSetRegistry:
             return plugins
 
     def plugins_for_file(self, ctx: "RepoContext", path: Path) -> List[Tuple["IPlugin", float]]:
-        """Return (plugin, score) pairs for plugins that can handle ``path``.
-
-        Score is 1.0 for a positive ``supports()`` match. Only matching plugins
-        are returned.
-        """
+        """Return the registered owner if it accepts this path, or no match."""
         from mcp_server.plugins.language_registry import get_language_by_extension
         from mcp_server.plugins.memory_aware_manager import PluginBackpressureError
 
-        plugins = self.plugins_for(ctx.repo_id)
         language = get_language_by_extension(path.suffix.lower())
-        if language is not None:
-            try:
-                plugin = self._get_manager().get_plugin(language, ctx)
-            except PluginBackpressureError:
-                raise
-            except Exception as exc:
-                logger.info("Plugin %s unavailable for %s: %s", language, path, exc)
-                plugin = None
-            if plugin is not None:
-                bind = getattr(plugin, "bind", None)
-                if callable(bind):
-                    bind(ctx)
-                if all(existing is not plugin for existing in plugins):
-                    confirm_started = getattr(self._get_manager(), "confirm_plugin_started", None)
-                    if callable(confirm_started):
-                        try:
-                            confirm_started(language, ctx)
-                        finally:
-                            plugins = self._sync_loaded(ctx.repo_id)
-                    plugins.append(plugin)
+        if language is None:
+            return []
 
-        result: List[Tuple["IPlugin", float]] = []
-        for plugin in plugins:
+        manager = self._get_manager()
+        try:
+            plugin = manager.get_plugin(language, ctx)
+        except PluginBackpressureError:
+            raise
+        except Exception as exc:
+            logger.info("Plugin %s unavailable for %s: %s", language, path, exc)
+            return []
+        if plugin is None:
+            return []
+
+        try:
+            bind = getattr(plugin, "bind", None)
+            if callable(bind):
+                bind(ctx)
             try:
-                if plugin.supports(str(path)):
-                    confirm_started = getattr(self._get_manager(), "confirm_plugin_started", None)
-                    if callable(confirm_started):
-                        try:
-                            confirm_started(language or getattr(plugin, "language", ""), ctx)
-                        finally:
-                            plugins = self._sync_loaded(ctx.repo_id)
-                    result.append((plugin, 1.0))
+                supported = plugin.supports(str(path))
             except PluginBackpressureError:
                 raise
             except Exception as exc:
                 logger.warning("Plugin support probe failed for %s: %s", path, exc)
-        return result
+                supported = False
+            confirm_started = getattr(manager, "confirm_plugin_started", None)
+            if callable(confirm_started):
+                confirm_started(language, ctx)
+        finally:
+            self._sync_loaded(ctx.repo_id)
+
+        return [(plugin, 1.0)] if supported else []
 
     def evict(self, repo_id: str) -> None:
         """Invalidate the cached plugin set for ``repo_id`` only."""

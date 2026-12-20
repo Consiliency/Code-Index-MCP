@@ -656,12 +656,7 @@ def test_code_refresh_retains_document_rows_and_records_all_profile_vector_debt(
     )
 
 
-@pytest.mark.parametrize(
-    "restore_fault", [None, "missing", "duplicate", "path", "dimension", "provenance", "commit"]
-)
-def test_real_semantic_generation_uses_its_own_backend_and_matching_summary_ids(
-    runtime, monkeypatch, restore_fault
-):
+def _build_semantic_fixture(runtime, monkeypatch):
     import json
     from types import SimpleNamespace
 
@@ -743,6 +738,82 @@ def test_real_semantic_generation_uses_its_own_backend_and_matching_summary_ids(
         ctx.registry_entry, ctx.sqlite_store
     )
     assert semantic_readiness.ready, semantic_readiness.to_dict()
+
+    return ctx, settings
+
+
+@pytest.mark.parametrize("warm", [False, True], ids=["copy-first", "reader-first"])
+def test_retained_copy_and_reader_share_published_owner(runtime, monkeypatch, warm):
+    import asyncio
+    import json
+
+    from mcp_server.cli.tool_handlers import handle_search_code
+    from mcp_server.core.repo_resolver import RepoResolver
+
+    repo, registry, repo_id, _, manager = runtime
+    # Deleting one hit must stay below the full-rebuild threshold.
+    for name in ("one.opaque", "two.opaque"):
+        (repo / name).write_bytes(b"\0")
+        subprocess.run(["git", "add", name], cwd=repo, check=True)
+    published, _ = _build_semantic_fixture(runtime, monkeypatch)
+    owners = manager.dispatcher._semantic_registry
+    resolver = RepoResolver(registry, manager.store_registry)
+    owners.evict(repo_id)
+
+    def search():
+        blocks = asyncio.run(
+            handle_search_code(
+                arguments={"query": "concept", "repository": str(repo), "semantic": True},
+                dispatcher=manager.dispatcher,
+                repo_resolver=resolver,
+            )
+        )
+        return json.loads(blocks[0].text)
+
+    if warm:
+        assert len(search()["results"]) == 2
+
+    previous = _get_head_commit(repo)
+    (repo / "same.py").unlink()
+    subprocess.run(["git", "commit", "-qam", "remove one semantic hit"], cwd=repo, check=True)
+    current = _get_head_commit(repo)
+    observed = []
+    copy = manager._copy_retained_vectors
+
+    def copy_and_read(key, stage):
+        with stage.sqlite_store._get_connection() as db:
+            assert db.execute("SELECT count(*) FROM semantic_points").fetchone()[0] > 0
+        copy(key, stage)
+        observed.append(search())
+
+    monkeypatch.setattr(manager, "_copy_retained_vectors", copy_and_read)
+    result = manager.sync_repository_index(repo_id)
+    assert len(observed) == 1, result
+    payload = observed[0]
+    assert len(payload.get("results", [])) == 2, payload
+    assert payload["readiness"]["state"] == "stale_commit"
+    assert payload["readiness"]["last_indexed_commit"] == previous
+    assert payload["readiness"]["current_commit"] == current
+    assert result.action == "incremental_update", result
+    assert not resolver.is_current(published)
+    hits = search()["results"]
+    assert len(hits) == 1 and Path(hits[0]["file"]).name == "hello.py"
+
+
+@pytest.mark.parametrize(
+    "restore_fault", [None, "missing", "duplicate", "path", "dimension", "provenance", "commit"]
+)
+def test_real_semantic_generation_uses_its_own_backend_and_matching_summary_ids(
+    runtime, monkeypatch, restore_fault
+):
+    import json
+    from types import SimpleNamespace
+
+    from mcp_server.health.repository_readiness import ReadinessClassifier
+    from mcp_server.utils.semantic_indexer_registry import SemanticIndexerRegistry
+
+    repo, registry, repo_id, _store, manager = runtime
+    ctx, settings = _build_semantic_fixture(runtime, monkeypatch)
 
     def assert_public_semantic_queries():
         import asyncio
@@ -1409,7 +1480,7 @@ def test_retained_vector_copy_uses_real_generation_clients_without_active_mutati
     active = repos.get(repo_id)
     stage = None
     try:
-        with registry.lease(repo_id) as original:
+        with registry.lease(repo_id, ctx=manager._resolve_ctx(repo_id)) as original:
             original._prepare_for_writes()
             points = [
                 models.PointStruct(

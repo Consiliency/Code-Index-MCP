@@ -104,8 +104,10 @@ The client/transport compatibility reducer for the current MCP surface is
 - Protocol revisions: the STDIO server negotiates 2024-11-05 through 2025-11-25
   through `initialize`, and 2026-07-28 through `server/discover`. The official
   Python SDK's `ClientSession`, the 1.x SDK client and the PMCP 3.x gateway
-  negotiate 2025-11-25; Claude Code 2.1.x negotiates 2026-07-28. Both serve the
-  same tools and results in the earlier client observations. July 2026 models
+  negotiate 2025-11-25. The installed July probe used `wire-probe/0`.
+  A development fixture sent `claude-code/2.1.321` metadata. Neither
+  observation establishes July negotiation by a native Claude Code client
+  across the 2.1 series. The July 2026 protocol models
   Tasks as an extension. This server with the locked SDK advertises no July
   Tasks extension. On handshake-era revisions it advertises Tasks and optional
   task execution for `reindex` and `write_summaries`. The locked

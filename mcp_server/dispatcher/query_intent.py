@@ -12,18 +12,13 @@ class QueryIntent(IntEnum):
     LEXICAL = 2  # Keyword / multi-word text → BM25
 
 
-# (regex, kind_hint) — matched in order; first match wins
-_KIND_PREFIX_PATTERNS: list[tuple[str, str | None]] = [
-    (r"^class\s+([A-Za-z_][A-Za-z0-9_]*)", "class"),
-    (r"^def\s+([A-Za-z_][A-Za-z0-9_]*)", "function"),
-    (r"^function\s+([A-Za-z_][A-Za-z0-9_]*)", "function"),
-    (r"^func\s+([A-Za-z_][A-Za-z0-9_]*)", "function"),
-    (r"^interface\s+([A-Za-z_][A-Za-z0-9_]*)", "interface"),
-    (r"^struct\s+([A-Za-z_][A-Za-z0-9_]*)", "struct"),
-    (r"^type\s+([A-Za-z_][A-Za-z0-9_]*)", "type"),
-    (r"^enum\s+([A-Za-z_][A-Za-z0-9_]*)", "enum"),
-    (r"^(?:const|var|let)\s+([A-Za-z_][A-Za-z0-9_]*)", None),
-]
+_IDENTIFIER = r"[^\W\d]\w*"
+_QUALIFIER = rf"(?:\.{_IDENTIFIER}|::~?{_IDENTIFIER})"
+_KIND_PREFIX = re.compile(
+    rf"^(class|def|function|func|interface|struct|type|enum|const|var|let)\s+"
+    rf"({_IDENTIFIER}{_QUALIFIER}*)",
+    re.IGNORECASE,
+)
 
 
 def classify(query: str) -> Tuple[QueryIntent, str, Optional[str]]:
@@ -43,10 +38,18 @@ def classify(query: str) -> Tuple[QueryIntent, str, Optional[str]]:
     tokens = q.split()
 
     # --- Explicit keyword-prefixed patterns ---
-    for pattern, kind in _KIND_PREFIX_PATTERNS:
-        m = re.match(pattern, q, re.IGNORECASE)
-        if m:
-            return QueryIntent.SYMBOL, m.group(1), kind
+    if match := _KIND_PREFIX.match(q):
+        prefix, name = match.groups()
+        kind = prefix.lower()
+        if kind in {"const", "var", "let"}:
+            return QueryIntent.SYMBOL, name, None
+        if kind in {"def", "func"}:
+            kind = "function"
+        return QueryIntent.SYMBOL, name, kind
+
+    # Preserve the whole route, including language-specific separators.
+    if re.fullmatch(rf"{_IDENTIFIER}{_QUALIFIER}+", q):
+        return QueryIntent.SYMBOL, q, None
 
     # --- Single-token patterns ---
     if len(tokens) == 1:
@@ -61,10 +64,5 @@ def classify(query: str) -> Tuple[QueryIntent, str, Optional[str]]:
         # snake_case identifier with at least one underscore and len > 3
         if re.match(r"^[a-z_][a-z0-9_]*$", q) and "_" in q and len(q) > 3:
             return QueryIntent.SYMBOL, q, "function"
-
-    # --- Dotted name: Module.method or Class.attr ---
-    if len(tokens) == 1 and re.match(r"^[A-Za-z_]\w*\.[A-Za-z_]\w*$", q):
-        name = q.split(".")[-1]
-        return QueryIntent.SYMBOL, name, None
 
     return QueryIntent.LEXICAL, q, None
