@@ -3902,7 +3902,7 @@ class SQLiteStore:
                     # As in source_inventory, reserve one identical copy for the
                     # document. Look across the owner even on a one-row page.
                     retained = True
-                    if matched_rowid is not None and any(not c["retained"] for c in chunks):
+                    if matched_rowid is not None:
                         if self._fts_owner_index(conn):
                             lookup = "SELECT 1 FROM fts_code_content WHERE c1=? AND c0=?"
                         else:
@@ -4329,7 +4329,7 @@ class SQLiteStore:
                              OR f.relative_path GLOB ?)
                         AND (? IS NULL OR COALESCE(f.path, f.relative_path, CAST(fts.file_id AS TEXT)) LIKE ?)
                         {language_filter}
-                    ORDER BY bm25(fts_code)
+                    ORDER BY bm25(fts_code), fts.rowid
                     LIMIT ? OFFSET ?
                     """,
                     (

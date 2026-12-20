@@ -14,6 +14,7 @@ from mcp_server.core.repo_resolver import RepoResolver
 from mcp_server.health.repository_readiness import ReadinessClassifier
 from mcp_server.indexer.bm25_indexer import BM25Indexer
 from mcp_server.storage.git_index_manager import StagedRebuildError
+from mcp_server.storage.search_readers import lexical_candidate
 from mcp_server.storage.sqlite_store import SQLiteStore
 from tests.test_git_inventory_publication import _baseline, _commit, _rows
 from tests.test_history_issue_storage import _history_record
@@ -297,6 +298,37 @@ def test_identical_lexical_only_source_and_document_remain_independent(runtime: 
     assert store.clear_retained_sources({"hello.py"}) == 1
     assert manager._index_path_has_durable_rows(store, {})
     assert store.search_code_fts("retainedtext")
+
+
+def test_identical_unchunked_source_uses_fts_evidence_across_pages(runtime: tuple) -> None:
+    repo, _, _, store, _ = runtime
+    path = repo / "hello.py"
+    text = "# TODO sharedtoken"
+    path.write_text(text)
+    file_id = store.store_file(store.ensure_repository_row(repo), path, "hello.py")
+    store.store_chunk(
+        file_id,
+        text,
+        0,
+        len(text),
+        41,
+        41,
+        "document:paged",
+        "note",
+        "fixture",
+        chunk_type="document",
+    )
+    store._refresh_fts_code_for_file(file_id, source=text)
+    pages = [store.search_bm25("sharedtoken", limit=1, offset=offset) for offset in range(2)]
+    rows = [row for (row,) in pages]
+    assert len({row["_fts_rowid"] for row in rows}) == 2
+    hits = [
+        lexical_candidate(store, row, ["sharedtoken"], include_source_metadata=True) for row in rows
+    ]
+    source, document = sorted(hits, key=lambda hit: hit["line"])
+    assert source["line"] == 1 and "source_metadata" not in source
+    assert document["line"] == 41
+    assert document["source_metadata"]["records"][0]["category"] == "todo"
 
 
 @pytest.mark.parametrize("mixed", [False, True])
