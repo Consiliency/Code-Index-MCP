@@ -421,10 +421,12 @@ class IncrementalIndexer:
                         if not ctx.staging and self.store.get_pending_vector_deletions():
                             self._mark_closeout(marker)
                         raise RuntimeError("Dispatcher removal failed")
-                    return invalidation
+                    return result
 
-                def shadow_op(captured_invalidation):
-                    self._cleanup_semantic_invalidation(captured_invalidation)
+                def shadow_op(result):
+                    # Only legacy dispatchers leave cleanup to the caller.
+                    if result is None:
+                        self._cleanup_semantic_invalidation(invalidation)
 
                 def rollback(captured_invalidation):
                     logger.warning(
@@ -524,8 +526,9 @@ class IncrementalIndexer:
                         raise RuntimeError("Dispatcher rename failed")
                     return result
 
-                def shadow_op(_result):
-                    self._cleanup_semantic_invalidation(invalidation)
+                def shadow_op(result):
+                    if result is None:
+                        self._cleanup_semantic_invalidation(invalidation)
 
                 def rollback(_result):
                     try:

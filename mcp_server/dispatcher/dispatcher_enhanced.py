@@ -4954,7 +4954,6 @@ class EnhancedDispatcher:
         )
 
         try:
-            semantic_stats = None
             _sem = self._get_semantic_indexer(ctx)
             if ctx.sqlite_store:
                 from ..core.path_resolver import PathResolver
@@ -4962,11 +4961,6 @@ class EnhancedDispatcher:
                 path_resolver = PathResolver(repository_root=ctx.workspace_root)
                 try:
                     relative_path = path_resolver.normalize_path(path)
-                    invalidation = ctx.sqlite_store.plan_semantic_invalidation(
-                        relative_path,
-                        repository_id=self._sqlite_repository_id(ctx),
-                        profile_id=(_sem.semantic_profile.profile_id if _sem is not None else None),
-                    )
                     removed = ctx.sqlite_store.remove_file(
                         relative_path, repository_id=self._sqlite_repository_id(ctx)
                     )
@@ -4985,12 +4979,8 @@ class EnhancedDispatcher:
                             actual_hash=None,
                             error="indexed file row not found",
                         )
-                    if _sem is not None:
-                        semantic_stats = _sem.cleanup_stale_semantic_artifacts(
-                            profile_id=_sem.semantic_profile.profile_id,
-                            invalidation=invalidation,
-                            sqlite_store=ctx.sqlite_store,
-                        )
+                    # SQLite already retired the owned links. Looking them up again
+                    # by chunk ID could delete a new owner's summary and vectors.
                     self._require_pending_vector_deletions_drained(ctx, _sem)
                 except Exception as e:
                     logger.error(f"Error removing from SQLite: {type(e).__name__}")
@@ -5013,7 +5003,6 @@ class EnhancedDispatcher:
             # Update statistics
             if primary_result.status == IndexResultStatus.DELETED:
                 self._operation_stats["deletions"] = self._operation_stats.get("deletions", 0) + 1
-            primary_result.semantic = semantic_stats
             return primary_result
 
         except Exception as e:

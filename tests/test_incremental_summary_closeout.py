@@ -628,7 +628,16 @@ def test_live_strict_rename_preserves_sqlite_chunks(
 
 @pytest.mark.parametrize(
     "owner_changes",
-    ["before_batch", "embedding", "point_upsert", "remove_foreign", "remove_owner", "refresh"],
+    [
+        "before_batch",
+        "embedding",
+        "point_upsert",
+        "remove_foreign",
+        "remove_owner",
+        "reassign_on_delete",
+        "rename_owner",
+        "refresh",
+    ],
 )
 def test_live_strict_semantics_preserve_foreign_summary_and_points(
     update, monkeypatch, owner_changes: str
@@ -685,7 +694,7 @@ def test_live_strict_semantics_preserve_foreign_summary_and_points(
         assert collection == sem.collection
         deleted.extend(ids)
         for point_id in ids:
-            active.pop(point_id)
+            active.pop(point_id, None)
         return len(ids)
 
     sem.delete_remote_points = delete_points
@@ -751,7 +760,46 @@ def test_live_strict_semantics_preserve_foreign_summary_and_points(
     }
     assert not sem.staging and not ctx.staging
 
-    if owner_changes == "remove_foreign":
+    if owner_changes in ("rename_owner", "reassign_on_delete"):
+        indexer = IncrementalIndexer(
+            store, dispatcher, ctx.workspace_root, semantic_indexer=sem, ctx=ctx
+        )
+        repo_id = store.get_file_by_path(tax)["repository_id"]
+        monkeypatch.setattr(indexer, "_get_repository_id", lambda: repo_id)
+
+    if owner_changes == "before_batch":
+        for fingerprint in (None, summary["prompt_fingerprint"]):
+            evidence = store.get_semantic_readiness_evidence(
+                "fixture", collection="active", expected_prompt_fingerprint=fingerprint
+            )
+            assert evidence["total_chunks"] == 2
+            assert evidence["summary_count"] == 1
+            assert evidence["missing_summaries"] == evidence["missing_vectors"] == 1
+    elif owner_changes == "rename_owner":
+        target = tax.rename(tax.with_name("moved.py"))
+        result = indexer.update_from_changes([FileChange(target.name, "renamed", tax.name)])
+        assert (result.files_moved, result.errors) == (1, 0)
+        assert store.get_chunk_summary(chunk) == summary
+        new_links = store.get_semantic_point_ids("fixture", [chunk])
+        assert len(new_links) == 1 and active[new_links[0]]["file"] == str(target)
+    elif owner_changes == "reassign_on_delete":
+        remove = store.remove_file
+
+        def remove_then_rebuild(relative_path: str, repository_id: int) -> bool:
+            removed = remove(relative_path, repository_id)
+            assert dispatcher.rebuild_semantic_for_paths(ctx, [vat])["semantic_indexed"] == 1
+            return removed
+
+        monkeypatch.setattr(store, "remove_file", remove_then_rebuild)
+        tax.unlink()
+        result = indexer.update_from_changes([FileChange(tax.name, "deleted")])
+        assert (result.files_removed, result.errors) == (1, 0)
+        assert store.get_chunk_summary(chunk)["file_id"] == store.get_file_by_path(vat)["id"]
+        new_links = store.get_semantic_point_ids("fixture", [chunk])
+        assert len(new_links) == 1 and active[new_links[0]]["file"] == str(vat)
+        assert set(deleted) == set(tax_points)
+        assert not store.get_pending_vector_deletions()
+    elif owner_changes == "remove_foreign":
         assert dispatcher.index_file(ctx, vat).status == IndexResultStatus.ERROR
         assert store.find_chunk_at_line(vat.name, 2)["chunk_hash"] == chunk
         assert store.get_semantic_point_ids("fixture", [chunk]) == links

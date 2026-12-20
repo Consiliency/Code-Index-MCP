@@ -671,58 +671,53 @@ class TestRemoveFileSemanticCleanup:
         d._router = None
         return d
 
-    def _make_ctx(self, workspace_root):
-        from unittest.mock import MagicMock
+    @pytest.fixture
+    def removal_ctx(self, tmp_path):
+        from types import SimpleNamespace
 
         from mcp_server.core.repo_context import RepoContext
-        from mcp_server.storage.multi_repo_manager import RepositoryInfo
+        from mcp_server.storage.sqlite_store import SQLiteStore
 
-        registry_entry = MagicMock(spec=RepositoryInfo)
-        registry_entry.tracked_branch = "main"
-        return RepoContext(
-            repo_id="test-repo",
-            sqlite_store=MagicMock(),
-            workspace_root=Path(workspace_root),
-            tracked_branch="main",
-            registry_entry=registry_entry,
-        )
+        store = SQLiteStore(str(tmp_path / "index.db"))
+        try:
+            repo = store.ensure_repository_row(tmp_path, name="test-repo")
+            store.store_file(repo, tmp_path / "foo.py", relative_path="foo.py")
+            yield RepoContext(
+                repo_id="test-repo",
+                sqlite_store=store,
+                workspace_root=tmp_path,
+                tracked_branch="main",
+                registry_entry=SimpleNamespace(name="test-repo", tracked_branch="main"),
+            )
+        finally:
+            store.close()
 
-    def test_remove_file_calls_semantic_indexer(self, tmp_path):
-        """remove_file() must call semantic_indexer.remove_file() when one is present."""
+    @pytest.mark.parametrize("remote_fails", [False, True])
+    def test_remove_file_calls_semantic_indexer(self, tmp_path, removal_ctx, remote_fails):
+        """Drain the recorded point and retain deletion debt on a remote failure."""
         from unittest.mock import MagicMock
 
+        from mcp_server.dispatcher.dispatcher_enhanced import IndexResultStatus
+
         mock_semantic = MagicMock()
+        if remote_fails:
+            mock_semantic.delete_remote_points.side_effect = RuntimeError("qdrant unavailable")
         dispatcher = self._make_dispatcher(tmp_path, semantic_indexer=mock_semantic)
-        ctx = self._make_ctx(tmp_path)
+        store = removal_ctx.sqlite_store
+        store.upsert_semantic_point("fixture", "foo.py:file-summary", 42, "original")
+        result = dispatcher.remove_file(removal_ctx, tmp_path / "foo.py")
 
-        target = tmp_path / "foo.py"
-        target.write_text("x = 1")
-        dispatcher.remove_file(ctx, target)
+        expected = IndexResultStatus.ERROR if remote_fails else IndexResultStatus.DELETED
+        assert result.status == expected
+        mock_semantic.delete_remote_points.assert_called_once_with([42], collection="original")
+        assert bool(store.get_pending_vector_deletions()) == remote_fails
 
-        mock_semantic.cleanup_stale_semantic_artifacts.assert_called_once()
-
-    def test_remove_file_no_semantic_indexer_does_not_raise(self, tmp_path):
+    def test_remove_file_no_semantic_indexer_does_not_raise(self, tmp_path, removal_ctx):
         """remove_file() must not raise when _semantic_indexer is None."""
+        from mcp_server.dispatcher.dispatcher_enhanced import IndexResultStatus
+
         dispatcher = self._make_dispatcher(tmp_path, semantic_indexer=None)
-        ctx = self._make_ctx(tmp_path)
-
-        target = tmp_path / "bar.py"
-        target.write_text("y = 2")
-        dispatcher.remove_file(ctx, target)  # must not raise
-
-    def test_remove_file_semantic_indexer_exception_is_swallowed(self, tmp_path):
-        """remove_file() must not propagate exceptions from the semantic indexer."""
-        from unittest.mock import MagicMock
-
-        mock_semantic = MagicMock()
-        mock_semantic.cleanup_stale_semantic_artifacts.side_effect = RuntimeError(
-            "qdrant unavailable"
+        assert (
+            dispatcher.remove_file(removal_ctx, tmp_path / "foo.py").status
+            == IndexResultStatus.DELETED
         )
-        dispatcher = self._make_dispatcher(tmp_path, semantic_indexer=mock_semantic)
-        ctx = self._make_ctx(tmp_path)
-
-        target = tmp_path / "baz.py"
-        target.write_text("z = 3")
-        dispatcher.remove_file(ctx, target)  # must not raise despite indexer error
-
-        mock_semantic.cleanup_stale_semantic_artifacts.assert_called_once()

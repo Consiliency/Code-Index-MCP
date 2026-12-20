@@ -4521,7 +4521,8 @@ class SQLiteStore:
             if expected_prompt_fingerprint is None:
                 missing_summaries = int(conn.execute("""SELECT COUNT(*)
                            FROM code_chunks c
-                           LEFT JOIN chunk_summaries cs ON c.chunk_id = cs.chunk_hash
+                           LEFT JOIN chunk_summaries cs
+                             ON c.chunk_id = cs.chunk_hash AND c.file_id = cs.file_id
                            WHERE cs.chunk_hash IS NULL""").fetchone()[0])
                 summary_count = int(
                     conn.execute(
@@ -4533,7 +4534,8 @@ class SQLiteStore:
                     conn.execute(
                         """SELECT COUNT(*)
                            FROM code_chunks c
-                           LEFT JOIN chunk_summaries cs ON c.chunk_id = cs.chunk_hash
+                           LEFT JOIN chunk_summaries cs
+                             ON c.chunk_id = cs.chunk_hash AND c.file_id = cs.file_id
                            WHERE cs.chunk_hash IS NULL OR cs.is_authoritative IS NOT 1
                               OR cs.profile_id IS NOT ? OR cs.prompt_fingerprint IS NOT ?""",
                         (profile_id, expected_prompt_fingerprint),
@@ -4556,7 +4558,8 @@ class SQLiteStore:
                        LEFT JOIN semantic_points sp
                          ON c.chunk_id = sp.chunk_id
                         AND sp.profile_id = ?
-                       WHERE sp.chunk_id IS NULL""",
+                       LEFT JOIN chunk_summaries cs ON c.chunk_id = cs.chunk_hash
+                       WHERE sp.chunk_id IS NULL OR cs.file_id != c.file_id""",
                     (profile_id,),
                 ).fetchone()[0]
             )
