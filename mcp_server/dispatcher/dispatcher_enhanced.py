@@ -3623,7 +3623,8 @@ class EnhancedDispatcher:
                     summary_limit = max(min_summary_limit, summary_limit // 2)
                     continue
                 return stage_timeout()
-            work.add(getattr(summary_result, "work", SummaryWork()))
+            pass_work = getattr(summary_result, "work", SummaryWork())
+            work.add(pass_work)
             stats["summary_work"] = work.to_dict()
             stats["summaries_committed"] += getattr(summary_result, "summaries_committed", 0)
             stats["summaries_written"] += summary_result.summaries_written
@@ -3724,9 +3725,21 @@ class EnhancedDispatcher:
                     "semantic_closeout",
                 )
                 return stats
-            if summary_result.summaries_written == 0 or getattr(
-                summary_result, "blocked_call_reason", None
+            if getattr(summary_result, "blocked_call_reason", None) or getattr(
+                summary_result, "write_busy", False
             ):
+                break
+            if summary_result.summaries_written == 0:
+                # Shrink an idle window without repeating provider calls.
+                if (
+                    remaining_missing >= previous_missing
+                    and summary_limit > min_summary_limit
+                    and not summary_result.missing_chunk_ids
+                    and not pass_work.decision_attempts
+                    and not pass_work.generation_calls
+                ):
+                    summary_limit = max(min_summary_limit, summary_limit // 2)
+                    continue
                 break
             previous_missing = remaining_missing
 
