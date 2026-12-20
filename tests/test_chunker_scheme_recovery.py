@@ -205,7 +205,7 @@ class _RecoveryDispatcher:
 
     def index_directory(self, ctx, path, recursive=True):
         store = ctx.sqlite_store
-        row_id = store.ensure_repository_row(Path(path), name="test-repo")
+        row_id = store.ensure_repository_row(ctx.registry_entry.path, name="test-repo")
         file_id = store.store_file(
             row_id, path=Path(path) / "hello.py", relative_path="hello.py", language="python"
         )
@@ -339,6 +339,10 @@ def test_scheme_mismatch_is_refused_then_recovered_by_staged_rebuild(tmp_path, b
     recovered.close()
 
     with sqlite3.connect(str(index_path)) as conn:
+        assert conn.execute(
+            "SELECT r.path FROM files f JOIN repositories r ON r.id = f.repository_id "
+            "WHERE f.relative_path = 'hello.py'"
+        ).fetchall() == [(str(repo.resolve()),)]
         chunk_ids = {r[0] for r in conn.execute("SELECT chunk_id FROM code_chunks")}
         summary_hashes = {r[0] for r in conn.execute("SELECT chunk_hash FROM chunk_summaries")}
         point_chunk_ids = {r[0] for r in conn.execute("SELECT chunk_id FROM semantic_points")}
