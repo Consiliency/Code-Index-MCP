@@ -684,7 +684,11 @@ class SQLiteStore:
             owner.rowids.append(rowid)
             if not owner.retained and not verify_ordinary:
                 continue
-            if not owner.digest or owner.source_rowid is not None:
+            # A verified integer owner preserves chunk lookup when an identical
+            # legacy path row appeared first. Retained rows have their own order.
+            if not owner.digest or (
+                owner.source_rowid is not None and (owner.retained or isinstance(key, str))
+            ):
                 continue
             content = (
                 row[2]

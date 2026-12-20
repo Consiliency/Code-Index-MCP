@@ -300,6 +300,33 @@ def test_identical_lexical_only_source_and_document_remain_independent(runtime: 
     assert store.search_code_fts("retainedtext")
 
 
+@pytest.mark.parametrize("relative", ["hello.py", "2"])
+@pytest.mark.parametrize("legacy_first", [True, False])
+def test_staged_dedup_keeps_chunk_owner_over_legacy_path(
+    runtime: tuple, relative: str, legacy_first: bool
+) -> None:
+    repo, _, _, store, manager = runtime
+    path = repo / relative
+    text = "def fn():\n    # TODO alpha\n    pass"
+    path.write_text(text)
+    file_id = store.store_file(store.ensure_repository_row(repo), path, relative)
+    store.store_chunk(file_id, text, 0, len(text), 1, 3, "fn", "node", "fixture")
+    keys = (relative, file_id) if legacy_first else (file_id, relative)
+    with store._get_connection() as conn:
+        conn.executemany(
+            "INSERT INTO fts_code(content, file_id) VALUES (?, ?)",
+            [(text, keys[0]), (text, keys[1]), ("obsolete", str(path))],
+        )
+    expected = {relative: hashlib.sha256(text.encode()).hexdigest()}
+    store.rebuild_generation_indexes(admitted_hashes=expected)
+    assert manager._index_path_has_durable_rows(store, expected)
+    (row,) = store.search_bm25("TODO")
+    hit = lexical_candidate(store, row, ["TODO"], include_source_metadata=True)
+    assert (hit["line"], hit["line_end"]) == (1, 3)
+    assert hit["source_metadata"]["records"][0]["category"] == "todo"
+    assert not store.search_bm25("obsolete")
+
+
 def test_identical_unchunked_source_uses_fts_evidence_across_pages(runtime: tuple) -> None:
     repo, _, _, store, _ = runtime
     path = repo / "hello.py"
