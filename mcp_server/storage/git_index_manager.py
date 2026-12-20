@@ -2776,7 +2776,11 @@ class GitAwareIndexManager:
             return False
         remaining = set(expected)
         with store._get_connection() as connection:
-            for owner in store.source_inventory(connection).values():
+            orphans: list[int] = []
+            owners = store.source_inventory(connection, orphan_rowids=orphans)
+            if orphans:
+                raise StagedRebuildError("Staged index has orphaned lexical rows; run a full rebuild")
+            for owner in owners.values():
                 if not owner.has_source:
                     continue
                 relative = owner.relative_path
@@ -2788,6 +2792,10 @@ class GitAwareIndexManager:
                 if owner.source_rowid is None:
                     raise StagedRebuildError(
                         "Staged index lacks complete lexical source text; run a full rebuild"
+                    )
+                if not owner.retained and len(owner.rowids) != 1:
+                    raise StagedRebuildError(
+                        "Staged source has extra lexical rows; run a full rebuild"
                     )
                 remaining.remove(relative)
         if remaining:

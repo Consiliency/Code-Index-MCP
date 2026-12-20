@@ -623,12 +623,16 @@ class SQLiteStore:
 
     @staticmethod
     def source_inventory(
-        conn: sqlite3.Connection, *, retained_only: bool = False, verify_ordinary: bool = True
+        conn: sqlite3.Connection,
+        *,
+        retained_only: bool = False,
+        verify_ordinary: bool = True,
+        orphan_rowids: Optional[list[int]] = None,
     ) -> Dict[int, _SourceOwner]:
         """Resolve typed FTS keys and identify complete source renderings in one pass.
 
-        Refresh only needs to know whether ordinary files have rows. Publication
-        verifies their text as well. Only retained chunk links protect symbols.
+        Publication can collect rows with no active owner. Only retained chunk
+        links protect symbols.
         """
         rows = conn.execute(
             """WITH retained AS (
@@ -660,7 +664,7 @@ class SQLiteStore:
             owners[file_id] = _SourceOwner(relative, digest, bool(retained), bool(derived))
             for key in (relative, path, str(Path(root) / relative)):
                 aliases[key] = file_id
-        if not owners:
+        if not owners and orphan_rowids is None:
             return owners
 
         # FTS5 has no index on the virtual file_id column. Scan it once, keeping
@@ -671,9 +675,11 @@ class SQLiteStore:
         columns = "rowid, file_id, content" if read_all else "rowid, file_id"
         for row in conn.execute(f"SELECT {columns} FROM fts_code ORDER BY rowid"):
             rowid, key = row[:2]
-            file_id = key if isinstance(key, int) else aliases.get(key)
+            file_id = key if isinstance(key, int) else aliases.get(key) if isinstance(key, str) else None
             owner = owners.get(file_id)
             if owner is None:
+                if orphan_rowids is not None:
+                    orphan_rowids.append(rowid)
                 continue
             owner.rowids.append(rowid)
             if not owner.retained and not verify_ordinary:
@@ -1168,13 +1174,24 @@ class SQLiteStore:
             conn.execute("DELETE FROM symbol_trigrams")
             for symbol_id, name in conn.execute("SELECT id, name FROM symbols").fetchall():
                 self._store_trigrams(conn, symbol_id, name)
+            staged = admitted_hashes is not None
+            orphans: list[int] = []
             owners = self.source_inventory(
-                conn, retained_only=admitted_hashes is None, verify_ordinary=False
+                conn,
+                retained_only=not staged,
+                verify_ordinary=staged,
+                orphan_rowids=orphans if staged else None,
             )
+            conn.executemany("DELETE FROM fts_code WHERE rowid=?", ((r,) for r in orphans))
             for file_id, owner in owners.items():
                 if not owner.retained and owner.rowids:
-                    # Ordinary writers own replacement. Leave any mismatched
-                    # rendering for the final coverage check to reject.
+                    # Keep one verified rendering. If none matches, leave the
+                    # mismatch for the final coverage check to reject.
+                    if owner.source_rowid is not None and len(owner.rowids) > 1:
+                        conn.executemany(
+                            "DELETE FROM fts_code WHERE rowid=?",
+                            ((r,) for r in owner.rowids if r != owner.source_rowid),
+                        )
                     continue
                 source = None
                 if owner.source_rowid is not None:

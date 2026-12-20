@@ -332,6 +332,33 @@ def test_imports_survive_grammar_deferral_incremental_and_scoped_repair(
     assert store.search_code_fts("retained") and store.search_code_fts("changed")
 
 
+def test_incremental_publication_removes_extra_and_orphan_fts_rows(runtime: tuple) -> None:
+    repo, registry, repo_id, original, manager = runtime
+    _seed_retained(original, repo)
+    _baseline(repo, manager, repo_id)
+    detached = manager._resolve_ctx(repo_id).sqlite_store
+    with detached._get_connection() as conn:
+        conn.executemany(
+            "INSERT INTO fts_code(content, file_id) VALUES (?, ?)",
+            [("obsolete", "hello.py"), ("remnant", "gone.py")],
+        )
+    previous = registry.get(repo_id)
+    (repo / "pkg/café.py").write_text("def changed(): pass\n")
+    head = _commit(repo)
+    result = manager.sync_repository_index(repo_id)
+    assert result.action == "incremental_update", result.error
+    assert registry.get(repo_id).last_indexed_commit == head
+    store = manager._resolve_ctx(repo_id).sqlite_store
+    assert store.search_code_fts("hello") and store.search_code_fts("changed")
+    for term in ("obsolete", "remnant"):
+        assert not store.search_code_fts(term)
+    assert store.search_code_fts("retained")
+    assert store.search_chunks_by_source_metadata(source_type="history")
+    assert store.get_chunk_summary("document:fixture")["summary_text"] == "retained summary"
+    with closing(SQLiteStore(str(previous.index_path))) as old:
+        assert old.search_code_fts("obsolete") and old.search_code_fts("remnant")
+
+
 def test_copied_hashes_cannot_stand_in_for_a_skipped_full_walk(
     runtime: tuple, monkeypatch: pytest.MonkeyPatch
 ) -> None:
