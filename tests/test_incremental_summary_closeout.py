@@ -627,7 +627,8 @@ def test_live_strict_rename_preserves_sqlite_chunks(
 
 
 @pytest.mark.parametrize(
-    "owner_changes", ["before_batch", "embedding", "point_upsert", "remove_foreign", "remove_owner"]
+    "owner_changes",
+    ["before_batch", "embedding", "point_upsert", "remove_foreign", "remove_owner", "refresh"],
 )
 def test_live_strict_semantics_preserve_foreign_summary_and_points(
     update, monkeypatch, owner_changes: str
@@ -714,9 +715,18 @@ def test_live_strict_semantics_preserve_foreign_summary_and_points(
     requests.clear()
     generations.clear()
 
+    if owner_changes == "refresh":
+        from mcp_server.indexing.summarization import FileBatchSummarizer
+
+        monkeypatch.setattr(
+            FileBatchSummarizer, "_prompt_fingerprint", lambda self: "new-fingerprint"
+        )
     during_batch = owner_changes in ("embedding", "point_upsert")
     if not during_batch:
-        assert dispatcher.index_file(ctx, vat).status == IndexResultStatus.ERROR
+        result = dispatcher.index_file(ctx, vat)
+        assert result.status == IndexResultStatus.ERROR
+        if owner_changes == "refresh":
+            assert result.semantic["semantic_stage"] == "blocked_summary_ownership"
     else:
         with monkeypatch.context() as lexical:
             lexical.setattr(dispatcher, "_semantic_enabled", False)
@@ -758,6 +768,32 @@ def test_live_strict_semantics_preserve_foreign_summary_and_points(
         assert store.get_chunk_summary(chunk) is None
         assert not store.get_semantic_point_ids("fixture", [chunk])
         assert set(deleted) == set(tax_points) and not active
+    elif owner_changes == "refresh":
+        result = dispatcher.rebuild_semantic_for_paths(ctx, [tax])
+        assert result["semantic_indexed"] == 1
+        assert result["summaries_written"] == 1 and generations == [[chunk]]
+        updated = store.get_chunk_summary(chunk)
+        assert updated["file_id"] == tax_id and updated["prompt_fingerprint"] == "new-fingerprint"
+
+
+def test_summary_refresh_refuses_owner_changed_after_selection(offline, tmp_path) -> None:
+    store, _, args, _, _ = offline
+    file_id = args["file_id"]
+    chunk = args["chunks"][0]["chunk_id"]
+    original = dict(llm_model="fixture", is_authoritative=True, profile_id="fixture")
+    assert store.store_chunk_summary(chunk, file_id, 1, 1, "original", **original)
+    store.upsert_semantic_point("fixture", chunk, 42, "active")
+    selected = store.get_chunk_summary(chunk)
+    assert selected["file_id"] == file_id
+
+    repo = store.ensure_repository_row(tmp_path)
+    owner = store.store_file(repo, tmp_path / "other.py", "other.py")
+    with closing(sqlite3.connect(store.db_path)) as db, db:
+        db.execute("UPDATE chunk_summaries SET file_id=? WHERE chunk_hash=?", (owner, chunk))
+    assert not store.store_chunk_summary(chunk, file_id, 1, 1, "refresh", **original)
+    assert store.get_chunk_summary(chunk) == {**selected, "file_id": owner}
+    assert store.get_semantic_point_ids("fixture", [chunk]) == [42]
+    assert not store.get_pending_vector_deletions()
 
 
 @pytest.mark.parametrize("edited_before_move", [False, True])

@@ -3592,6 +3592,23 @@ class EnhancedDispatcher:
                 return cancelled()
             if not generation_current():
                 return fenced()
+            if (
+                not ctx.staging
+                and isinstance(active_store, SQLiteStore)
+                and active_store.has_foreign_chunk_summary(normalized_paths)
+            ):
+                stats.update(
+                    summary_scope_drained=False,
+                    summary_missing_chunks=remaining_missing,
+                    summary_remaining_chunks=remaining_missing,
+                    semantic_stage="blocked_summary_ownership",
+                    semantic_blocked=len(normalized_paths),
+                    semantic_error="A selected chunk's summary belongs to another file",
+                )
+                emit_progress(
+                    "blocked_summary_ownership", "semantic_closeout", "summary_call_shutdown"
+                )
+                return stats
             try:
                 summary_result = _run_coro_blocking(summary_pass())
             except _SummaryLoopBusy:

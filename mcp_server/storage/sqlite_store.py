@@ -4238,13 +4238,15 @@ class SQLiteStore:
         with self._get_connection() as conn:
             if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
-            # Check if authoritative summary exists
+            # Check ownership before invalidating any linked vectors.
             cursor = conn.execute(
                 """SELECT is_authoritative, summary_text, profile_id,
-                          prompt_fingerprint FROM chunk_summaries WHERE chunk_hash = ?""",
+                          prompt_fingerprint, file_id FROM chunk_summaries WHERE chunk_hash = ?""",
                 (chunk_hash,),
             )
             row = cursor.fetchone()
+            if row and row[4] != file_id:
+                return False
             if row and row[0] and not is_authoritative:
                 return False  # Cannot overwrite authoritative summary with non-authoritative
 
@@ -4299,6 +4301,31 @@ class SQLiteStore:
                 ),
             )
             return True
+
+    def has_foreign_chunk_summary(self, paths: List[Path]) -> bool:
+        """Check whether any selected file's chunks resolve to another file's summary."""
+        with self._get_connection() as conn:
+            assert_chunk_scheme_readable(conn)
+            for start in range(0, len(paths), 400):
+                batch = paths[start : start + 400]
+                relative_paths = []
+                for path in batch:
+                    try:
+                        relative_paths.append(self.path_resolver.normalize_path(path))
+                    except ValueError:
+                        relative_paths.append(path.as_posix())
+                placeholders = ", ".join("?" for _ in batch)
+                if conn.execute(
+                    f"""SELECT 1 FROM files f
+                        JOIN code_chunks c ON c.file_id=f.id
+                        JOIN chunk_summaries s ON s.chunk_hash=c.chunk_id
+                        WHERE f.relative_path IN ({placeholders})
+                          AND f.path IN ({placeholders}) AND s.file_id!=c.file_id
+                        LIMIT 1""",
+                    [*relative_paths, *(path.as_posix() for path in batch)],
+                ).fetchone():
+                    return True
+        return False
 
     def get_chunk_summary(self, chunk_hash: str) -> Optional[Dict[str, Any]]:
         """Get a specific chunk summary."""
