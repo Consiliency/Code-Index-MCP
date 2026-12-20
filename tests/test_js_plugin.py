@@ -672,10 +672,14 @@ class TestJavaScriptPlugin:
 
         # May or may not find the broken function depending on parser recovery
 
-    def test_minified_file_skip(self, plugin, temp_dir):
-        """Test that minified files are skipped during pre-indexing."""
-        # This test would need to mock the _preindex method
-        # or test it indirectly through initialization
+    def test_minified_file_skip(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Preindex the source but skip its minified sibling."""
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("MCP_SKIP_PLUGIN_PREINDEX", raising=False)
+        for name in ("app.js", "app.min.js"):
+            (tmp_path / name).write_text("function run() {}")
+
+        assert set(Plugin()._indexer.index) == {"app.js"}
 
     def test_indexed_count(self, plugin):
         """Test getting count of indexed files."""

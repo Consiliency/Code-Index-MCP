@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import Mock
@@ -44,6 +45,44 @@ def dispatcher_with_mock():
     dispatcher.remove_file = Mock()
     dispatcher.move_file = Mock()
     return dispatcher
+
+
+@contextmanager
+def _watch(
+    root: Path, expected: dict[Path, str | None], *, optional_link: Path | None = None
+) -> Iterator[None]:
+    """Wait for the latest dispatch per path. None means an explicit removal."""
+    changed = threading.Condition()
+    observed: dict[Path, str | None] = {}
+
+    def record(path: Path, content: str | None) -> None:
+        with changed:
+            observed[path] = content
+            changed.notify_all()
+
+    def remove(path: Path) -> None:
+        # Reindex also calls remove_file before reading a surviving file.
+        if not path.exists():
+            record(path, None)
+
+    dispatcher = Mock()
+    dispatcher.index_file.side_effect = lambda path: record(path, path.read_text())
+    dispatcher.remove_file.side_effect = remove
+    watcher = FileWatcher(root, dispatcher)
+    watcher.start()
+    try:
+        yield
+        with changed:
+            if not changed.wait_for(lambda: expected.items() <= observed.items(), timeout=5):
+                missing = expected.items() - observed.items()
+                pytest.fail(f"Timed out waiting for {missing!r}. Observed {observed!r}")
+    finally:
+        watcher.stop()
+
+    # Some backends also report the symlink itself.
+    if optional_link is not None and optional_link in observed:
+        assert observed.pop(optional_link) == expected[optional_link.resolve()]
+    assert observed == expected
 
 
 class TestHandlerEventHandling:
@@ -260,31 +299,12 @@ class TestFileWatcher:
         time.sleep(0.1)  # Give it time to stop
         assert not watcher._observer.is_alive()
 
-    def test_file_watcher_recursive(self, temp_code_directory, dispatcher_with_mock):
+    def test_file_watcher_recursive(self, temp_code_directory: Path) -> None:
         """Test that watcher monitors subdirectories recursively."""
-        watcher = FileWatcher(temp_code_directory, dispatcher_with_mock)
-        watcher.start()
-
-        try:
-            # Create file in subdirectory
-            subdir = temp_code_directory / "subdir"
-            subdir.mkdir()
-
-            test_file = subdir / "test.py"
-            test_file.write_text("print('test')")
-
-            # Give watcher + debounce time to process (debounce=0.5s + drain tick overhead)
-            time.sleep(1.5)
-
-            # Should have indexed the file
-            dispatcher_with_mock.index_file.assert_called()
-
-            # Check the path matches
-            indexed_paths = [call[0][0] for call in dispatcher_with_mock.index_file.call_args_list]
-            assert any(str(test_file) in str(path) for path in indexed_paths)
-
-        finally:
-            watcher.stop()
+        target = temp_code_directory / "subdir" / "test.py"
+        with _watch(temp_code_directory, {target: "print('test')"}):
+            target.parent.mkdir()
+            target.write_text("print('test')")
 
     @pytest.mark.slow
     def test_file_watcher_real_events(self, tmp_path, dispatcher_with_mock):
@@ -341,33 +361,15 @@ class TestFileWatcher:
         finally:
             watcher.stop()
 
-    def test_multiple_watchers(self, tmp_path, dispatcher_with_mock):
-        """Test multiple watchers on different directories."""
-        dir1 = tmp_path / "dir1"
-        dir2 = tmp_path / "dir2"
-        dir1.mkdir()
-        dir2.mkdir()
-
-        watcher1 = FileWatcher(dir1, dispatcher_with_mock)
-        watcher2 = FileWatcher(dir2, dispatcher_with_mock)
-
-        watcher1.start()
-        watcher2.start()
-
-        try:
-            # Create files in both directories
-            (dir1 / "file1.py").write_text("# file 1")
-            (dir2 / "file2.py").write_text("# file 2")
-
-            # Allow debounce (0.5s) + drain tick overhead
-            time.sleep(1.5)
-
-            # Both files should be indexed
-            assert dispatcher_with_mock.index_file.call_count >= 2
-
-        finally:
-            watcher1.stop()
-            watcher2.stop()
+    def test_multiple_watchers(self, tmp_path: Path) -> None:
+        """Each watcher must index only its own root, even for identical basenames."""
+        first = tmp_path / "dir1" / "file.py"
+        second = tmp_path / "dir2" / "file.py"
+        first.parent.mkdir()
+        second.parent.mkdir()
+        with _watch(first.parent, {first: "# file 1"}), _watch(second.parent, {second: "# file 2"}):
+            first.write_text("# file 1")
+            second.write_text("# file 2")
 
 
 class TestEdgeCases:
@@ -425,128 +427,62 @@ class TestEdgeCases:
         finally:
             watcher.stop()
 
-    def test_rapid_file_changes(self, tmp_path, dispatcher_with_mock):
-        """Test handling rapid successive file changes."""
-        watcher = FileWatcher(tmp_path, dispatcher_with_mock)
-        watcher.start()
-
-        try:
-            test_file = tmp_path / "rapid.py"
-
-            # Rapidly create and modify file
+    def test_rapid_file_changes(self, tmp_path: Path) -> None:
+        """Coalescing is fine as long as the dispatcher sees the final version."""
+        target = tmp_path / "rapid.py"
+        with _watch(tmp_path, {target: "# Version 9"}):
             for i in range(10):
-                test_file.write_text(f"# Version {i}")
-                time.sleep(0.05)  # Very short delay
+                target.write_text(f"# Version {i}")
+                time.sleep(0.05)
 
-            # Give watcher time to process all events
-            time.sleep(1)
-
-            # Should have indexed the file multiple times
-            assert dispatcher_with_mock.index_file.call_count >= 1
-
-            # Last call should be with final content
-            if dispatcher_with_mock.index_file.call_count > 0:
-                last_call_path = dispatcher_with_mock.index_file.call_args_list[-1][0][0]
-                assert str(last_call_path) == str(test_file)
-
-        finally:
-            watcher.stop()
-
-    def test_symlink_handling(self, tmp_path, dispatcher_with_mock):
-        """Test handling of symbolic links."""
+    def test_symlink_handling(self, tmp_path: Path) -> None:
+        """The target must be indexed whether or not the backend reports the link."""
         if not hasattr(os, "symlink"):
             pytest.skip("Symbolic links not supported on this platform")
 
-        watcher = FileWatcher(tmp_path, dispatcher_with_mock)
-        watcher.start()
-
-        try:
-            # Create actual file
-            actual_file = tmp_path / "actual.py"
-            actual_file.write_text("print('actual')")
-
-            # Create symlink
-            link_file = tmp_path / "link.py"
-            link_file.symlink_to(actual_file)
-
-            # Allow debounce + drain
-            time.sleep(1.5)
-
-            # Both actual file and symlink might trigger events
-            assert dispatcher_with_mock.index_file.call_count >= 1
-
-        finally:
-            watcher.stop()
+        actual = tmp_path / "actual.py"
+        link = tmp_path / "link.py"
+        with _watch(tmp_path, {actual: "print('actual')"}, optional_link=link):
+            actual.write_text("print('actual')")
+            link.symlink_to(actual)
 
 
 class TestConcurrency:
     """Test concurrent file operations."""
 
-    def test_concurrent_file_creation(self, tmp_path, dispatcher_with_mock):
+    def test_concurrent_file_creation(self, tmp_path: Path) -> None:
         """Test handling concurrent file creation."""
-        watcher = FileWatcher(tmp_path, dispatcher_with_mock)
-        watcher.start()
+        expected = {tmp_path / f"concurrent_{i}.py": f"# File {i}" for i in range(20)}
 
-        try:
+        def create_files(start_idx: int) -> None:
+            for i in range(start_idx, start_idx + 5):
+                (tmp_path / f"concurrent_{i}.py").write_text(f"# File {i}")
+                time.sleep(0.01)
 
-            def create_files(start_idx):
-                for i in range(start_idx, start_idx + 5):
-                    file_path = tmp_path / f"concurrent_{i}.py"
-                    file_path.write_text(f"# File {i}")
-                    time.sleep(0.01)
-
-            # Create files from multiple threads
-            threads = []
-            for i in range(0, 20, 5):
-                thread = threading.Thread(target=create_files, args=(i,))
-                threads.append(thread)
+        with _watch(tmp_path, expected):
+            threads = [threading.Thread(target=create_files, args=(i,)) for i in range(0, 20, 5)]
+            for thread in threads:
                 thread.start()
-
-            # Wait for all threads
             for thread in threads:
                 thread.join()
 
-            # Give watcher time to process
-            time.sleep(1)
+    def test_watch_during_bulk_operations(self, tmp_path: Path) -> None:
+        """Require all survivors and a removal for every deleted file."""
+        existing = [tmp_path / f"existing_{i}.py" for i in range(50)]
+        for i, path in enumerate(existing):
+            path.write_text(f"# File {i}")
 
-            # Should have indexed all files
-            assert dispatcher_with_mock.index_file.call_count >= 20
-
-        finally:
-            watcher.stop()
-
-    def test_watch_during_bulk_operations(self, tmp_path, dispatcher_with_mock):
-        """Test watcher during bulk file operations."""
-        # Pre-create many files
-        for i in range(50):
-            (tmp_path / f"existing_{i}.py").write_text(f"# File {i}")
-
-        # Start watcher after files exist
-        watcher = FileWatcher(tmp_path, dispatcher_with_mock)
-        watcher.start()
-
-        try:
-            # Modify all files
-            for i in range(50):
-                file_path = tmp_path / f"existing_{i}.py"
-                file_path.write_text(f"# Modified file {i}")
-
-            # Create new files
+        expected = {
+            path: None if i < 10 else f"# Modified file {i}" for i, path in enumerate(existing)
+        }
+        expected.update({tmp_path / f"new_{i}.py": f"# New file {i}" for i in range(50, 60)})
+        with _watch(tmp_path, expected):
+            for i, path in enumerate(existing):
+                path.write_text(f"# Modified file {i}")
             for i in range(50, 60):
                 (tmp_path / f"new_{i}.py").write_text(f"# New file {i}")
-
-            # Delete some files
-            for i in range(0, 10):
-                (tmp_path / f"existing_{i}.py").unlink()
-
-            # Give watcher time to process
-            time.sleep(2)
-
-            # Should have processed many events
-            assert dispatcher_with_mock.index_file.call_count > 0
-
-        finally:
-            watcher.stop()
+            for path in existing[:10]:
+                path.unlink()
 
 
 class TestPerformance:
