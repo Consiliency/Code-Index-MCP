@@ -626,7 +626,9 @@ def test_live_strict_rename_preserves_sqlite_chunks(
     assert not requests and not generations and not sem.staging and not ctx.staging
 
 
-@pytest.mark.parametrize("owner_changes", ["before_batch", "embedding", "point_upsert"])
+@pytest.mark.parametrize(
+    "owner_changes", ["before_batch", "embedding", "point_upsert", "remove_foreign", "remove_owner"]
+)
 def test_live_strict_semantics_preserve_foreign_summary_and_points(
     update, monkeypatch, owner_changes: str
 ) -> None:
@@ -677,7 +679,15 @@ def test_live_strict_semantics_preserve_foreign_summary_and_points(
 
     sem._embed_texts = embed
     sem._upsert_points_batched = upsert
-    sem.delete_remote_points = lambda ids, collection: deleted.extend(ids)
+
+    def delete_points(ids: list, collection: str) -> int:
+        assert collection == sem.collection
+        deleted.extend(ids)
+        for point_id in ids:
+            active.pop(point_id)
+        return len(ids)
+
+    sem.delete_remote_points = delete_points
 
     @contextmanager
     def lease(repo_id: str, *, ctx) -> Iterator[SemanticIndexer]:
@@ -704,7 +714,8 @@ def test_live_strict_semantics_preserve_foreign_summary_and_points(
     requests.clear()
     generations.clear()
 
-    if owner_changes == "before_batch":
+    during_batch = owner_changes in ("embedding", "point_upsert")
+    if not during_batch:
         assert dispatcher.index_file(ctx, vat).status == IndexResultStatus.ERROR
     else:
         with monkeypatch.context() as lexical:
@@ -722,13 +733,31 @@ def test_live_strict_semantics_preserve_foreign_summary_and_points(
     assert store.get_semantic_point_ids("fixture", [chunk]) == links
     assert all(active[point_id] == payload for point_id, payload in tax_points.items())
     assert not deleted and not requests and not generations
-    assert bool(embedded) == (owner_changes != "before_batch")
+    assert bool(embedded) == during_batch
     assert bool(upserted) == (owner_changes == "point_upsert")
     assert all(point.payload["file"] == str(vat) for point in upserted)
     assert {row["point_id"] for row in store.get_pending_vector_deletions()} == {
         point.id for point in upserted
     }
     assert not sem.staging and not ctx.staging
+
+    if owner_changes == "remove_foreign":
+        assert dispatcher.index_file(ctx, vat).status == IndexResultStatus.ERROR
+        assert store.find_chunk_at_line(vat.name, 2)["chunk_hash"] == chunk
+        assert store.get_semantic_point_ids("fixture", [chunk]) == links
+        assert not store.get_pending_vector_deletions()
+        assert dispatcher.remove_file(ctx, vat).status == IndexResultStatus.DELETED
+        assert store.get_file_by_path(vat) is None
+        assert store.get_chunk_summary(chunk) == summary
+        assert store.get_semantic_point_ids("fixture", [chunk]) == links
+        assert active == tax_points and not deleted
+    elif owner_changes == "remove_owner":
+        assert dispatcher.remove_file(ctx, tax).status == IndexResultStatus.DELETED
+        assert store.get_file_by_path(tax) is None
+        assert store.find_chunk_at_line(vat.name, 2)["chunk_hash"] == chunk
+        assert store.get_chunk_summary(chunk) is None
+        assert not store.get_semantic_point_ids("fixture", [chunk])
+        assert set(deleted) == set(tax_points) and not active
 
 
 @pytest.mark.parametrize("edited_before_move", [False, True])

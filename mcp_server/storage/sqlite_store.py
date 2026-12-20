@@ -2614,22 +2614,37 @@ class SQLiteStore:
                 )
             return cursor.rowcount > 0
 
+    @staticmethod
+    def _chunks_with_summary_owners(conn: sqlite3.Connection, file_id: int) -> List[sqlite3.Row]:
+        return conn.execute(
+            """SELECT c.chunk_id, c.chunk_type, s.file_id AS summary_file_id
+               FROM code_chunks c
+               LEFT JOIN chunk_summaries s ON s.chunk_hash=c.chunk_id
+               WHERE c.file_id=?
+               ORDER BY c.chunk_index, c.line_start""",
+            (file_id,),
+        ).fetchall()
+
     def delete_chunks_for_file(
         self, file_id: int, *, preserve_imported: bool = False, preserve_summaries: bool = False
     ) -> int:
         """Invalidate owned chunks, persisting vector debt before removing mappings."""
         with self._get_connection() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
             self._assert_chunk_scheme_deletable(conn)
-            chunks = conn.execute(
-                "SELECT chunk_id, chunk_type FROM code_chunks WHERE file_id=?", (file_id,)
-            ).fetchall()
+            chunks = self._chunks_with_summary_owners(conn, file_id)
             retained = {
                 row[0]
                 for row in chunks
                 if preserve_imported
                 and (row[1] == PRESERVED_CHUNK_TYPE or row[0].startswith("history:"))
             }
-            stale_ids = {row[0] for row in chunks if row[0] not in retained}
+            stale_ids = {
+                row["chunk_id"]
+                for row in chunks
+                if row["chunk_id"] not in retained and row["summary_file_id"] in (None, file_id)
+            }
             summaries = conn.execute(
                 "SELECT chunk_hash FROM chunk_summaries WHERE file_id=?", (file_id,)
             ).fetchall()
@@ -4359,11 +4374,15 @@ class SQLiteStore:
         file_id = int(file_row["id"])
         result["file_id"] = file_id
 
-        chunks = self.get_chunks_for_file(file_id)
-        source_chunk_ids = [str(chunk["chunk_id"]) for chunk in chunks]
-        result["source_chunk_ids"] = source_chunk_ids
-
         with self._get_connection() as conn:
+            assert_chunk_scheme_readable(conn)
+            chunks = self._chunks_with_summary_owners(conn, file_id)
+            result["source_chunk_ids"] = [str(chunk["chunk_id"]) for chunk in chunks]
+            owned_chunk_ids = [
+                str(chunk["chunk_id"])
+                for chunk in chunks
+                if chunk["summary_file_id"] in (None, file_id)
+            ]
             summary_rows = conn.execute(
                 """SELECT chunk_hash, is_authoritative, profile_id, prompt_fingerprint
                    FROM chunk_summaries
@@ -4371,14 +4390,14 @@ class SQLiteStore:
                 (file_id,),
             ).fetchall()
 
-            vector_chunk_ids: List[str] = list(source_chunk_ids)
+            vector_chunk_ids: List[str] = list(owned_chunk_ids)
             if profile_id:
-                if source_chunk_ids:
+                if owned_chunk_ids:
                     like_clauses = " OR ".join(
-                        ["chunk_id = ? OR chunk_id LIKE ? ESCAPE '\\'"] * len(source_chunk_ids)
+                        ["chunk_id = ? OR chunk_id LIKE ? ESCAPE '\\'"] * len(owned_chunk_ids)
                     )
                     params: List[Any] = [profile_id]
-                    for chunk_id in source_chunk_ids:
+                    for chunk_id in owned_chunk_ids:
                         # Escape LIKE metacharacters: a collision-free (v4) chunk_id
                         # may legitimately contain %/_ which would otherwise make the
                         # ':part:%' sub-chunk match hit unrelated rows (I2).
