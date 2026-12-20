@@ -2697,8 +2697,10 @@ class SQLiteStore:
         self,
         links: List[Tuple[str, str, int, str]],
         expected_summaries: Dict[str, Optional[Tuple[str, bool, Optional[str], Optional[str]]]],
+        *,
+        expected_file_id: Optional[int] = None,
     ) -> bool:
-        """Link written vectors only while their source summaries still match."""
+        """Link written vectors while their summaries and any verified owner still match."""
         with self._get_connection() as conn:
             if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
@@ -2708,12 +2710,14 @@ class SQLiteStore:
             self._assert_chunk_scheme_writable(conn, chunk_type="code")
             for chunk_id, expected in expected_summaries.items():
                 row = conn.execute(
-                    """SELECT summary_text, is_authoritative, profile_id, prompt_fingerprint
+                    """SELECT summary_text, is_authoritative, profile_id, prompt_fingerprint, file_id
                        FROM chunk_summaries WHERE chunk_hash = ?""",
                     (chunk_id,),
                 ).fetchone()
                 actual = (row[0], bool(row[1]), row[2], row[3]) if row is not None else None
-                if actual != expected:
+                if actual != expected or (
+                    expected_file_id is not None and (row is None or row[4] != expected_file_id)
+                ):
                     self._record_pending_vector_deletions(
                         conn,
                         [

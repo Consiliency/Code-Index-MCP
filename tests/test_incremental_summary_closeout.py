@@ -626,6 +626,111 @@ def test_live_strict_rename_preserves_sqlite_chunks(
     assert not requests and not generations and not sem.staging and not ctx.staging
 
 
+@pytest.mark.parametrize("owner_changes", ["before_batch", "embedding", "point_upsert"])
+def test_live_strict_semantics_preserve_foreign_summary_and_points(
+    update, monkeypatch, owner_changes: str
+) -> None:
+    from mcp_server.plugins.python_plugin.plugin import Plugin
+    from mcp_server.utils.semantic_indexer import SemanticIndexer
+
+    ctx, dispatcher, requests, generations = update
+    store = ctx.sqlite_store
+    tax = ctx.workspace_root / "tax.py"
+    vat = ctx.workspace_root / "vat.py"
+    tax.write_text("from A import rate\ndef price(x): return x*rate\n")
+    vat.write_text("from B import rate\ndef price(x): return x*rate\n")
+    plugin = Plugin(preindex=False)
+    plugin.bind(ctx)
+    monkeypatch.delattr(dispatcher, "_build_exact_bounded_python_shard")
+    monkeypatch.setattr(dispatcher, "_match_plugin", lambda *args: plugin)
+
+    sem = object.__new__(SemanticIndexer)
+    sem._qdrant_available = True
+    sem.sqlite_store = store
+    sem.path_resolver = store.path_resolver
+    sem.staging = False
+    sem.semantic_profile = SimpleNamespace(profile_id="fixture")
+    sem.collection = "active"
+    sem._prepare_for_writes = lambda: None
+    sem._invalidate_collection_provenance = lambda **kwargs: None
+    embedded = []
+    upserted = []
+    active = {}
+    deleted = []
+    racing = False
+
+    def transfer_summary(file_id: int) -> None:
+        with closing(sqlite3.connect(store.db_path)) as db, db:
+            db.execute("UPDATE chunk_summaries SET file_id=? WHERE chunk_hash=?", (file_id, chunk))
+
+    def embed(texts: list[str], **kwargs) -> list[list[float]]:
+        embedded.extend(texts)
+        if racing and owner_changes == "embedding":
+            transfer_summary(tax_id)
+        return [[1.0] for _ in texts]
+
+    def upsert(path: Path, points: list) -> None:
+        upserted.extend(points)
+        active.update((point.id, point.payload) for point in points)
+        if racing and owner_changes == "point_upsert":
+            transfer_summary(tax_id)
+
+    sem._embed_texts = embed
+    sem._upsert_points_batched = upsert
+    sem.delete_remote_points = lambda ids, collection: deleted.extend(ids)
+
+    @contextmanager
+    def lease(repo_id: str, *, ctx) -> Iterator[SemanticIndexer]:
+        yield sem
+
+    monkeypatch.delattr(dispatcher, "_get_semantic_indexer")
+    monkeypatch.setattr(dispatcher, "_semantic_enabled", True)
+    monkeypatch.setattr(
+        dispatcher, "_semantic_registry", SimpleNamespace(lease=lease, _resolve=lambda *args: None)
+    )
+
+    assert not dispatcher.index_file(ctx, tax).error
+    tax_id = store.get_file_by_path(tax)["id"]
+    chunk = store.find_chunk_at_line(tax.name, 2)["chunk_hash"]
+    summary = store.get_chunk_summary(chunk)
+    assert summary["is_authoritative"] and summary["file_id"] == tax_id
+    links = store.get_semantic_point_ids("fixture", [chunk])
+    assert len(links) == 1
+    tax_points = dict(active)
+    assert all(payload["file"] == str(tax) for payload in tax_points.values())
+    assert summary["summary_text"] in tax_points[links[0]]["embedding_text"]
+    embedded.clear()
+    upserted.clear()
+    requests.clear()
+    generations.clear()
+
+    if owner_changes == "before_batch":
+        assert dispatcher.index_file(ctx, vat).status == IndexResultStatus.ERROR
+    else:
+        with monkeypatch.context() as lexical:
+            lexical.setattr(dispatcher, "_semantic_enabled", False)
+            assert not dispatcher.index_file(ctx, vat).error
+        transfer_summary(store.get_file_by_path(vat)["id"])
+        racing = True
+        result = dispatcher.rebuild_semantic_for_paths(ctx, [vat])
+        assert result["semantic_failed"] == 1 and result["semantic_indexed"] == 0
+
+    assert store.get_file_by_path(vat)["id"] != tax_id
+    assert store.find_chunk_at_line(vat.name, 2)["chunk_hash"] == chunk
+    assert store.find_chunk_at_line(tax.name, 2)["chunk_hash"] == chunk
+    assert store.get_chunk_summary(chunk) == summary
+    assert store.get_semantic_point_ids("fixture", [chunk]) == links
+    assert all(active[point_id] == payload for point_id, payload in tax_points.items())
+    assert not deleted and not requests and not generations
+    assert bool(embedded) == (owner_changes != "before_batch")
+    assert bool(upserted) == (owner_changes == "point_upsert")
+    assert all(point.payload["file"] == str(vat) for point in upserted)
+    assert {row["point_id"] for row in store.get_pending_vector_deletions()} == {
+        point.id for point in upserted
+    }
+    assert not sem.staging and not ctx.staging
+
+
 @pytest.mark.parametrize("edited_before_move", [False, True])
 @pytest.mark.parametrize("vector_update", [b"\r\n"], indirect=True)
 def test_changed_rename_fails_closed(vector_update, update, edited_before_move: bool) -> None:

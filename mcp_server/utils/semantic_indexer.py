@@ -2266,6 +2266,7 @@ class SemanticIndexer:
         relative_path = self.path_resolver.normalize_path(path)
         language = self._infer_chunk_language(path)
         used_fallback_chunks = False
+        verified_file_id = stored_file_id
         if self.staging or stored_file_id is not None:
             # SQLite owns the summarized chunk IDs, including those retained across a rename.
             assert self.sqlite_store is not None
@@ -2343,14 +2344,18 @@ class SemanticIndexer:
                         if summary is not None
                         else None
                     )
-                    if summary and (
-                        expected_summary_contract is None
-                        or (
-                            summary.get("is_authoritative") is True
-                            and summary.get("profile_id")
-                            == expected_summary_contract.get("profile_id")
-                            and summary.get("prompt_fingerprint")
-                            == expected_summary_contract.get("prompt_fingerprint")
+                    if (
+                        summary
+                        and (verified_file_id is None or summary["file_id"] == verified_file_id)
+                        and (
+                            expected_summary_contract is None
+                            or (
+                                summary.get("is_authoritative") is True
+                                and summary.get("profile_id")
+                                == expected_summary_contract.get("profile_id")
+                                and summary.get("prompt_fingerprint")
+                                == expected_summary_contract.get("prompt_fingerprint")
+                            )
                         )
                     ):
                         summary_text = summary["summary_text"]
@@ -2428,6 +2433,7 @@ class SemanticIndexer:
             "used_fallback_chunks": used_fallback_chunks,
             "missing_summary_chunk_ids": sorted(set(missing_summary_chunk_ids)),
             "summary_snapshot": summary_snapshot,
+            "verified_file_id": verified_file_id,
         }
 
     def _preflight_blocker_details(
@@ -2455,6 +2461,16 @@ class SemanticIndexer:
         language = prep["language"]
         relative_path = prep["relative_path"]
         canonical_path = str(self.path_resolver.resolve_path(relative_path))
+        sqlite_store = getattr(self, "sqlite_store", None)
+        summary_snapshot = prep.get("summary_snapshot", {})
+        verified_file_id = prep.get("verified_file_id")
+        summary_owner = {}
+        if verified_file_id is not None:
+            for chunk_id in summary_snapshot:
+                summary = sqlite_store.get_chunk_summary(chunk_id)
+                if summary is None or summary["file_id"] != verified_file_id:
+                    raise RuntimeError("Semantic summary ownership changed during embedding")
+            summary_owner = {"expected_file_id": verified_file_id}
 
         chunk_embeds = embeds[: len(normalized_chunks)]
         file_embed = None
@@ -2548,7 +2564,7 @@ class SemanticIndexer:
                             (
                                 file_embedding_text
                                 + "\0"
-                                + json.dumps(prep.get("summary_snapshot", {}), sort_keys=True)
+                                + json.dumps(summary_snapshot, sort_keys=True)
                             ).encode()
                         ).hexdigest(),
                     ),
@@ -2567,7 +2583,6 @@ class SemanticIndexer:
             )
             self._qdrant_available = False
             raise RuntimeError("Failed to store embeddings in Qdrant") from None
-        sqlite_store = getattr(self, "sqlite_store", None)
         if sqlite_store is not None:
             effective_profile_id = self.semantic_profile.profile_id
             for point in points:
@@ -2582,7 +2597,9 @@ class SemanticIndexer:
                 (effective_profile_id, chunk_id, point_id, self.collection)
                 for chunk_id, point_id in [*point_links, *source_chunk_links.items()]
             ]
-            if not sqlite_store.admit_semantic_point_links(links, prep.get("summary_snapshot", {})):
+            if not sqlite_store.admit_semantic_point_links(
+                links, summary_snapshot, **summary_owner
+            ):
                 raise RuntimeError("Semantic summaries changed during embedding")
 
         return {
