@@ -3818,6 +3818,34 @@ class EnhancedDispatcher:
         if expired():
             return stage_timeout()
 
+        def verify_stored_file(path: Path) -> Tuple[int, str, str]:
+            if (
+                admitted is None
+                or not generation_current()
+                or _sem.sqlite_store is not active_store
+            ):
+                raise RuntimeError("Semantic input generation is no longer current")
+            repo_path = getattr(ctx.registry_entry, "path", None) or ctx.workspace_root
+            repo = active_store.get_repository(str(Path(repo_path).expanduser().resolve()))
+            row = active_store.get_file_by_path(path, repo["id"]) if repo else None
+            if not row or not row["content_hash"]:
+                raise RuntimeError("Strict semantic input has no current stored file")
+
+            source = path.read_bytes()
+            raw_hash = hashlib.sha256(source).hexdigest()
+            if raw_hash != row["content_hash"]:
+                # Dispatcher shards hash decoded text with universal newlines.
+                try:
+                    content = source.decode("utf-8")
+                except UnicodeDecodeError:
+                    content = source.decode("latin-1")
+                content = content.replace("\r\n", "\n").replace("\r", "\n")
+                if self._get_file_hash(content) != row["content_hash"]:
+                    raise RuntimeError("Strict semantic input differs from the stored file")
+            if not generation_current():
+                raise RuntimeError("Semantic input generation is no longer current")
+            return row["id"], row["content_hash"], raw_hash
+
         def index_batch() -> Dict[str, Any] | None:
             contract = (
                 self.get_semantic_summary_contract(ctx)
@@ -3836,6 +3864,7 @@ class EnhancedDispatcher:
                 require_summaries=True,
                 semantic_preflight=semantic_preflight,
                 expected_summary_contract=contract,
+                verify_stored_file=None if ctx.staging else verify_stored_file,
             )
 
         try:

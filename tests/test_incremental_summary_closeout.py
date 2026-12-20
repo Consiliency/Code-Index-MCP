@@ -493,6 +493,139 @@ def test_rename_replay_after_sqlite_move(vector_update, update, monkeypatch, fau
     assert indexer.update_from_changes([other]).errors == 1
 
 
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize(
+    "fault", ["clean", "preflight", "content", "profile", "generation", "late_generation"]
+)
+def test_live_strict_rename_preserves_sqlite_chunks(
+    update, monkeypatch, newline: bytes, fault: str
+) -> None:
+    from chunker.core import chunk_file
+
+    from mcp_server.setup import semantic_preflight
+    from mcp_server.utils.semantic_indexer import SemanticIndexer
+
+    ctx, dispatcher, requests, generations = update
+    store = ctx.sqlite_store
+    source = ctx.workspace_root / "price.py"
+    content = b"def price(x): return x+1" + newline
+    source.write_bytes(content)
+    build_shard = dispatcher._build_exact_bounded_python_shard
+
+    def chunks(path: Path) -> list:
+        return chunk_file(path, "python", extract_metadata=True, include_retrieval_metadata=True)
+
+    def shard(path: Path, text: str, root: Path) -> dict:
+        return {**build_shard(path, text, root), "chunks": [c.__dict__ for c in chunks(path)]}
+
+    monkeypatch.setattr(dispatcher, "_build_exact_bounded_python_shard", shard)
+    assert not dispatcher.index_file(ctx, source).error
+    old = chunks(source)[0].chunk_id
+    prior = store.get_file_by_path(source)
+    summary = store.get_chunk_summary(old)
+    assert summary["is_authoritative"]
+    generations.clear()
+    target = source.rename(source.with_name("renamed.py"))
+    assert chunks(target)[0].chunk_id != old
+
+    sem = object.__new__(SemanticIndexer)
+    sem._qdrant_available = True
+    sem.path_resolver = store.path_resolver
+    sem.sqlite_store = store
+    sem.staging = False
+    sem.semantic_profile = SimpleNamespace(profile_id="fixture")
+    sem.collection = "active"
+    sem._prepare_for_writes = lambda: None
+    sem._invalidate_collection_provenance = lambda **kwargs: None
+    embedded = []
+    points = []
+    batches = []
+    preflight = semantic_preflight.run_semantic_preflight
+    first = True
+
+    def embed(texts: list[str], **kwargs) -> list[list[float]]:
+        embedded.extend(texts)
+        if first and fault == "late_generation":
+            ctx.registry_entry.index_generation = "g2"
+        return [[1.0] for _ in texts]
+
+    def batch(paths: list[Path], **kwargs) -> dict:
+        if first and fault == "content":
+            target.write_bytes(b"def edited(x): return x-1" + newline)
+        if first and fault == "generation":
+            ctx.registry_entry.index_generation = "g2"
+        if first and fault == "profile":
+            with closing(sqlite3.connect(store.db_path)) as db, db:
+                db.execute(
+                    "UPDATE chunk_summaries SET profile_id='other' WHERE chunk_hash=?", (old,)
+                )
+        stats = SemanticIndexer.index_files_batch(sem, paths, **kwargs)
+        batches.append(stats)
+        return stats
+
+    @contextmanager
+    def lease(repo_id: str, *, ctx) -> Iterator[SemanticIndexer]:
+        yield sem
+
+    monkeypatch.setattr(sem, "_embed_texts", embed)
+    monkeypatch.setattr(sem, "_upsert_points_batched", lambda path, values: points.extend(values))
+    monkeypatch.setattr(sem, "index_files_batch", batch)
+    monkeypatch.setattr(dispatcher, "_match_plugin", lambda *args: None)
+    monkeypatch.delattr(dispatcher, "_get_semantic_indexer")
+    monkeypatch.setattr(dispatcher, "_semantic_enabled", True)
+    monkeypatch.setattr(
+        dispatcher, "_semantic_registry", SimpleNamespace(lease=lease, _resolve=lambda *args: None)
+    )
+    monkeypatch.setattr(
+        semantic_preflight,
+        "run_semantic_preflight",
+        lambda **kw: (
+            SimpleNamespace(to_dict=lambda: {"can_write_semantic_vectors": False})
+            if first and fault == "preflight"
+            else preflight(**kw)
+        ),
+    )
+
+    change = FileChange(target.name, "renamed", source.name)
+    for attempt in range(3):
+        indexer = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
+        stats = indexer.update_from_changes([change])
+        blocked = attempt == 0 and fault != "clean"
+        assert (stats.errors, stats.files_moved) == (blocked, not blocked)
+        assert indexer._closeout_marker(target.name).is_dir() == blocked
+        row = store.get_file_by_path(target)
+        assert (row["id"], row["content_hash"]) == (prior["id"], prior["content_hash"])
+        assert store.find_chunk_at_line(target.name, 1)["chunk_hash"] == old
+        if blocked:
+            assert not points
+            assert bool(embedded) == (fault == "late_generation")
+            if fault in ("content", "generation", "late_generation"):
+                assert batches[-1]["files_failed"] == 1
+            elif fault == "profile":
+                assert batches[-1]["missing_summary_chunk_ids"] == [old]
+                with closing(sqlite3.connect(store.db_path)) as db, db:
+                    db.execute(
+                        "UPDATE chunk_summaries SET profile_id=? WHERE chunk_hash=?",
+                        (summary["profile_id"], old),
+                    )
+            target.write_bytes(content)
+        assert store.get_chunk_summary(old) == summary
+        first = False
+
+    (chunk_point,) = [point for point in points if point.payload.get("source_chunk_id") == old]
+    assert chunk_point.payload["file"] == str(target)
+    assert all(point.payload["relative_path"] == target.name for point in points)
+    assert summary["summary_text"] in chunk_point.payload["embedding_text"]
+    assert store.get_semantic_point_ids("fixture", [old]) == [chunk_point.id]
+    with closing(sqlite3.connect(store.db_path)) as db:
+        assert db.execute(
+            "SELECT collection FROM semantic_points WHERE profile_id=? AND chunk_id=?",
+            ("fixture", old),
+        ).fetchone() == ("active",)
+    assert store.get_file_by_path(source) is None
+    assert not requests and not generations and not sem.staging and not ctx.staging
+
+
 @pytest.mark.parametrize("edited_before_move", [False, True])
 @pytest.mark.parametrize("vector_update", [b"\r\n"], indirect=True)
 def test_changed_rename_fails_closed(vector_update, update, edited_before_move: bool) -> None:

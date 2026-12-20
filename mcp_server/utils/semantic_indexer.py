@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, Optional, Union
 
 try:
     from chunker.core import chunk_file as chunk_file
@@ -2252,7 +2252,11 @@ class SemanticIndexer:
 
     # ------------------------------------------------------------------
     def _prepare_file_for_indexing(
-        self, path: Path, expected_summary_contract: Optional[Mapping[str, Any]] = None
+        self,
+        path: Path,
+        expected_summary_contract: Optional[Mapping[str, Any]] = None,
+        *,
+        stored_file_id: Optional[int] = None,
     ) -> Optional[Dict[str, Any]]:
         """Parse and chunk a file, building embedding inputs without API calls.
 
@@ -2262,12 +2266,14 @@ class SemanticIndexer:
         relative_path = self.path_resolver.normalize_path(path)
         language = self._infer_chunk_language(path)
         used_fallback_chunks = False
-        if self.staging:
-            # SQLite owns the exact chunks summarized for this unpublished generation.
+        if self.staging or stored_file_id is not None:
+            # SQLite owns the summarized chunk IDs, including those retained across a rename.
             assert self.sqlite_store is not None
-            file_row = self.sqlite_store.get_file_by_path(path)
-            if file_row is None:
-                raise RuntimeError("Staged semantic input has no stored file")
+            if stored_file_id is None:
+                file_row = self.sqlite_store.get_file_by_path(path)
+                if file_row is None:
+                    raise RuntimeError("Staged semantic input has no stored file")
+                stored_file_id = file_row["id"]
             chunk_results = [
                 SimpleNamespace(
                     content=row["content"],
@@ -2278,7 +2284,7 @@ class SemanticIndexer:
                     start_line=row["line_start"],
                     end_line=row["line_end"],
                 )
-                for row in self.sqlite_store.get_chunks_for_file(file_row["id"])
+                for row in self.sqlite_store.get_chunks_for_file(stored_file_id)
                 if row["chunk_type"] != "document" and not row["chunk_id"].startswith("history:")
             ]
         else:
@@ -2652,15 +2658,20 @@ class SemanticIndexer:
         require_summaries: bool = False,
         semantic_preflight: Optional[Mapping[str, Any]] = None,
         expected_summary_contract: Optional[Mapping[str, Any]] = None,
+        verify_stored_file: Optional[Callable[[Path], tuple[int, str, str]]] = None,
     ) -> Dict[str, Any]:
         """Index multiple files with batched embedding API calls.
 
         Collects all embedding texts from all files first, then submits them
         to the provider in chunks of ``embed_batch_size`` (≤1000 for Voyage AI),
         reducing API round-trips from O(files) to O(total_units / batch_size).
+        Strict dispatcher callers can verify a file's stored identity before
+        preparing its SQLite chunks and again before writing its vectors.
         """
         if not self._qdrant_available:
             raise RuntimeError("Qdrant is not available — cannot batch-index files")
+        if verify_stored_file is not None and not require_summaries:
+            raise ValueError("Verified stored chunks are only used for strict semantic batches")
 
         blocker = self._preflight_blocker_details(semantic_preflight)
         if blocker is not None:
@@ -2683,18 +2694,23 @@ class SemanticIndexer:
         missing_summary_chunk_ids: List[str] = []
         for path in paths:
             try:
-                prep = (
-                    self._prepare_file_for_indexing(path, expected_summary_contract)
-                    if require_summaries and expected_summary_contract is not None
-                    else self._prepare_file_for_indexing(path)
-                )
+                identity = None
+                if verify_stored_file is not None:
+                    identity = verify_stored_file(path)
+                    prep = self._prepare_file_for_indexing(
+                        path, expected_summary_contract, stored_file_id=identity[0]
+                    )
+                elif require_summaries and expected_summary_contract is not None:
+                    prep = self._prepare_file_for_indexing(path, expected_summary_contract)
+                else:
+                    prep = self._prepare_file_for_indexing(path)
                 if prep:
                     prep_missing = prep.get("missing_summary_chunk_ids", [])
                     if require_summaries and prep_missing:
                         blocked_files.append(str(path))
                         missing_summary_chunk_ids.extend(str(chunk_id) for chunk_id in prep_missing)
                     else:
-                        preparations.append((path, prep))
+                        preparations.append((path, prep, identity))
                 else:
                     skipped += 1
             except Exception as exc:
@@ -2715,10 +2731,10 @@ class SemanticIndexer:
         # Phase 2: collect all texts and record per-file slices
         all_texts: List[str] = []
         file_slices: List[tuple] = []
-        for path, prep in preparations:
+        for path, prep, identity in preparations:
             start = len(all_texts)
             all_texts.extend(prep["embedding_inputs"])
-            file_slices.append((path, prep, start, len(all_texts)))
+            file_slices.append((path, prep, identity, start, len(all_texts)))
 
         logger.info(
             "Batch embedding %d texts from %d files (batch_size=%d)",
@@ -2785,9 +2801,11 @@ class SemanticIndexer:
         indexed = 0
         built_point_ids: List[int] = []
         indexed_relative_paths: List[str] = []
-        for path, prep, start, end in file_slices:
+        for path, prep, identity, start, end in file_slices:
             file_embeds = all_embeds[start:end]
             try:
+                if verify_stored_file is not None and verify_stored_file(path) != identity:
+                    raise RuntimeError("Stored file changed during semantic embedding")
                 store_result = self._store_file_embeddings(path, prep, file_embeds)
                 built_point_ids.extend(store_result.get("point_ids", []))
                 indexed_relative_paths.append(prep["relative_path"])
