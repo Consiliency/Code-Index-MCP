@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, ContextManager, Iterator, Optional, TypeVar
 
@@ -12,6 +13,7 @@ from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadiness,
     RepositoryReadinessState,
+    fresh_readiness,
 )
 from mcp_server.indexing.lock_registry import WriteGate, live_rebuild_owner, lock_registry
 from mcp_server.storage.repository_registry import RepositoryRegistry
@@ -107,21 +109,44 @@ class RepoResolver:
         return ctx if ctx is not None and self.is_current(ctx) else None
 
     def is_current(self, ctx: RepoContext) -> bool:
-        """Fail closed when a query crosses a registration or generation transition."""
+        """Return whether the bound generation is queryable, including served stale."""
+        return self._current_readiness(ctx) is not None
+
+    def fresh_query_readiness(
+        self, ctx: RepoContext, admitted: Optional[RepositoryReadiness] = None
+    ) -> Optional[RepositoryReadiness]:
+        """Recheck the borrowed generation outside the admission snapshot.
+
+        A live rebuild can leave the binding intact while changing the answer
+        from ready to served stale. Return that observation for hits and misses,
+        preserving the selector's diagnostic path (absent for names and IDs).
+        """
+        with fresh_readiness():
+            current = self._current_readiness(ctx)
+        if current is not None and admitted is not None and admitted.requested_path:
+            return replace(current, requested_path=admitted.requested_path)
+        return current
+
+    def _current_readiness(self, ctx: RepoContext) -> Optional[RepositoryReadiness]:
         try:
             info = self._registry.get(ctx.repo_id)
-            if info is None or not self._store_registry.is_current(ctx.repo_id, ctx.sqlite_store):
-                return False
             if (
-                info.last_indexed_commit != ctx.registry_entry.last_indexed_commit
+                info is None
+                or info.last_indexed_commit != ctx.registry_entry.last_indexed_commit
                 or info.last_indexed_branch != ctx.registry_entry.last_indexed_branch
                 or self._store_registry.binding(info)
                 != self._store_registry.binding(ctx.registry_entry)
             ):
-                return False
-            return ReadinessClassifier.classify_registered(info).queryable
+                return None
+            readiness = ReadinessClassifier.classify_registered(info)
+            # Check the store last so a swap during the Git observation also refuses the read.
+            if readiness.queryable and self._store_registry.is_current(
+                ctx.repo_id, ctx.sqlite_store
+            ):
+                return readiness
+            return None
         except Exception:
-            return False
+            return None
 
     def accepts_writes(self, ctx: Optional[RepoContext]) -> bool:
         """True while ``ctx`` may persist into its published generation (#145).

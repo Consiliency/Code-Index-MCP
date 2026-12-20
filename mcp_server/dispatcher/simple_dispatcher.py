@@ -1,19 +1,24 @@
 """Simple dispatcher that bypasses plugin system for direct BM25 search."""
 
-import logging
+import sqlite3
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
+from ..client_types import SearchRequestError, validate_search_mode
 from ..core.errors import record_handled_error
 from ..core.repo_context import RepoContext
 from ..graph import GraphCutResult
 from ..plugin_base import IPlugin, SearchResult, SymbolDef
-
-logger = logging.getLogger(__name__)
+from ..storage.search_readers import (
+    legacy_symbol_table_missing,
+    lexical_candidate,
+    lexical_rows,
+    lexical_terms,
+)
 
 
 class SimpleDispatcher:
-    """Simplified dispatcher using direct BM25 search.
+    """Read-only dispatcher supporting only unfiltered lexical BM25 search.
 
     Conforms to the query subset of DispatcherProtocol: search, health_check,
     get_statistics, plugins, supported_languages. Graph, mutation, and cross-repo
@@ -43,20 +48,22 @@ class SimpleDispatcher:
             return None
         try:
             rows = ctx.sqlite_store.get_symbol(symbol)
-            if rows:
-                row = rows[0]
-                return {
-                    "symbol": row.get("name", symbol),
-                    "kind": row.get("kind", "symbol"),
-                    "language": "unknown",
-                    "signature": row.get("signature", ""),
-                    "doc": row.get("documentation"),
-                    "defined_in": row.get("file_path", ""),
-                    "line": row.get("line_start", 1),
-                    "span": (0, len(symbol)),
-                }
-        except Exception as e:
-            logger.error(f"Symbol lookup failed for '{symbol}': {e}")
+        except sqlite3.OperationalError as exc:
+            if legacy_symbol_table_missing(ctx.sqlite_store, exc):
+                return None
+            raise
+        if rows:
+            row = rows[0]
+            return {
+                "symbol": row.get("name", symbol),
+                "kind": row.get("kind", "symbol"),
+                "language": "unknown",
+                "signature": row.get("signature", ""),
+                "doc": row.get("documentation"),
+                "defined_in": row.get("file_path", ""),
+                "line": row.get("line_start", 1),
+                "span": (0, len(symbol)),
+            }
         return None
 
     def search(
@@ -66,37 +73,34 @@ class SimpleDispatcher:
         semantic: bool = False,
         fuzzy: bool = False,
         limit: int = 10,
+        source_type: Optional[str] = None,
+        friction_categories: Optional[List[str]] = None,
+        history_labels: Optional[List[str]] = None,
+        history_repos: Optional[List[str]] = None,
+        include_source_metadata: bool = False,
     ) -> Iterable[SearchResult]:
-        """Search using direct BM25 via ctx.sqlite_store."""
+        """Return normalized lexical hits or explicitly refuse unsupported options."""
+        filtered = bool(source_type or friction_categories or history_labels or history_repos)
+        validate_search_mode(semantic=semantic, fuzzy=fuzzy, filtered=filtered)
+        if semantic or fuzzy:
+            raise SearchRequestError(
+                "unsupported_search_mode", "SimpleDispatcher supports only lexical search."
+            )
+        if filtered or include_source_metadata:
+            raise SearchRequestError(
+                "unsupported_search_filters",
+                "Use EnhancedDispatcher for source metadata and filters.",
+            )
         if not ctx.sqlite_store:
-            logger.warning("No SQLite store available for search")
-            return
+            raise RuntimeError("No SQLite store available for search")
 
         self._search_count += 1
-        tables_to_try = ["bm25_content", "fts_code"]
-
-        for table in tables_to_try:
-            try:
-                results = ctx.sqlite_store.search_bm25(query, table=table, limit=limit)
-                if results:
-                    for result in results:
-                        self._total_results += 1
-                        file_path = result.get("filepath") or result.get("file_path", "")
-                        yield SearchResult(
-                            file_path=file_path,
-                            start_line=result.get("line", 0),
-                            end_line=result.get("line", 0),
-                            column=result.get("column", 0),
-                            snippet=result.get("snippet", ""),
-                            score=result.get("score", 0.0),
-                            metadata=result.get("metadata", {}),
-                        )
-                    return
-            except Exception as e:
-                logger.debug(f"Search in table '{table}' failed: {e}")
-                continue
-
-        logger.error(f"Search failed for query '{query}' in all tables")
+        words = lexical_terms(query)
+        for row in lexical_rows(ctx.sqlite_store, query, limit):
+            item = lexical_candidate(ctx.sqlite_store, row, words)
+            item.pop("_rerank_doc")
+            self._total_results += 1
+            yield item
 
     def search_documentation(
         self,

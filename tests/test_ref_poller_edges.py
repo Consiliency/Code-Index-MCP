@@ -20,6 +20,7 @@ def _make_repo(
     repo_id="repo1", path="/tmp/fake_repo", tracked_branch="main", last_indexed_commit="abc123"
 ):
     return SimpleNamespace(
+        registration_id="snapshot",
         repository_id=repo_id,
         path=path,
         tracked_branch=tracked_branch,
@@ -101,7 +102,9 @@ class TestForcePush:
         ):
             poller._poll_one(repo)
 
-        gim.enqueue_full_rescan.assert_called_once_with("repo1")
+        gim.enqueue_full_rescan.assert_called_once_with(
+            "repo1", expected_registration_id="snapshot", require_auto_sync=True
+        )
         gim.sync_repository_index.assert_not_called()
 
     def test_normal_advance_calls_sync(self):
@@ -123,7 +126,9 @@ class TestForcePush:
         ):
             poller._poll_one(repo)
 
-        gim.sync_repository_index.assert_called_once_with("repo1")
+        gim.sync_repository_index.assert_called_once_with(
+            "repo1", expected_registration_id="snapshot", require_auto_sync=True
+        )
         gim.enqueue_full_rescan.assert_not_called()
 
     def test_no_action_when_tip_unchanged(self):

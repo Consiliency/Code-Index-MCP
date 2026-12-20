@@ -444,7 +444,7 @@ def test_split_embedding_units_include_authoritative_summary(monkeypatch, signat
     assert all(len(unit.embedding_text) <= 1200 for unit in units)
 
 
-def test_build_chunk_embedding_text_adds_symbol_extraction_summary(monkeypatch):
+def test_build_chunk_embedding_text_keeps_observed_calls_without_canned_summary(monkeypatch):
     monkeypatch.setenv("SEMANTIC_MAX_EMBED_CHARS", "8000")
     indexer = object.__new__(SemanticIndexer)
 
@@ -462,11 +462,12 @@ def test_build_chunk_embedding_text_adds_symbol_extraction_summary(monkeypatch):
         ),
     )
 
-    assert "extract symbols from python files" in embedding_text
-    assert "semantic indexer extracts symbols from python using treesitter" in embedding_text
+    assert "chunk_file(" in embedding_text and "symbols.append(" in embedding_text
+    assert "extract symbols from python files" not in embedding_text
+    assert "semantic indexer extracts symbols from python using treesitter" not in embedding_text
 
 
-def test_build_file_embedding_text_adds_semantic_indexer_summary(monkeypatch):
+def test_build_file_embedding_text_uses_declarations_without_canned_summary(monkeypatch):
     monkeypatch.setenv("SEMANTIC_MAX_EMBED_CHARS", "8000")
     indexer = object.__new__(SemanticIndexer)
 
@@ -485,7 +486,7 @@ def test_build_file_embedding_text_adds_semantic_indexer_summary(monkeypatch):
     )
 
     assert "symbols index_file" in embedding_text
-    assert "semantic indexer extracts symbols from python using treesitter" in embedding_text
+    assert "semantic indexer extracts symbols from python using treesitter" not in embedding_text
 
 
 def test_index_file_falls_back_to_text_chunks_for_unknown_language(monkeypatch, tmp_path):

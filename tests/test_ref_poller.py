@@ -46,6 +46,7 @@ def _make_repo_info(repo: Path, commit: str, tracked_branch: str = "main") -> Re
     index_dir.mkdir(exist_ok=True)
     return RepositoryInfo(
         repository_id="test-repo-id",
+        registration_id="snapshot-test-repo-id",
         name="test-repo",
         path=repo,
         index_path=index_dir / "current.db",
@@ -109,7 +110,11 @@ def test_ref_advance_triggers_reindex(tmp_path):
                 break
             time.sleep(0.05)
 
-        mock_git_index_manager.sync_repository_index.assert_called_with("test-repo-id")
+        mock_git_index_manager.sync_repository_index.assert_called_with(
+            "test-repo-id",
+            expected_registration_id=repo_info.registration_id,
+            require_auto_sync=True,
+        )
     finally:
         poller.stop()
 
@@ -239,6 +244,7 @@ def test_exception_in_one_repo_does_not_kill_poller(tmp_path):
 
     info1 = RepositoryInfo(
         repository_id="repo-1",
+        registration_id="snapshot-repo-1",
         name="repo1",
         path=repo1,
         index_path=tmp_path / "idx1" / "current.db",
@@ -252,6 +258,7 @@ def test_exception_in_one_repo_does_not_kill_poller(tmp_path):
     )
     info2 = RepositoryInfo(
         repository_id="repo-2",
+        registration_id="snapshot-repo-2",
         name="repo2",
         path=repo2,
         index_path=tmp_path / "idx2" / "current.db",
@@ -270,7 +277,7 @@ def test_exception_in_one_repo_does_not_kill_poller(tmp_path):
     mock_git_index_manager = MagicMock()
 
     # First repo raises, second should still get called
-    def side_effect(repo_id):
+    def side_effect(repo_id, **kwargs):
         if repo_id == "repo-1":
             raise RuntimeError("simulated failure")
 

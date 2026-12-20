@@ -221,7 +221,7 @@ def _inspect_index_uncached(index_path: Path) -> Optional[RepositoryReadinessSta
         "chunk_summaries",
     }
     try:
-        with sqlite3.connect(str(index_path)) as conn:
+        with closing(sqlite3.connect(index_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
             integrity = conn.execute("PRAGMA quick_check").fetchone()
             if not integrity or integrity[0] != "ok":
                 return RepositoryReadinessState.CORRUPT_SQLITE

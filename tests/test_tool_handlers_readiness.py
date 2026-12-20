@@ -825,15 +825,9 @@ def test_reindex_single_file_failure_returns_structured_error(tmp_path, monkeypa
     assert data["code"] == "reindex_failed"
     assert data["path"] == str(source_file)
     assert data["mutation_performed"] is False
-    assert data["details"] == (
-        "boom"
-        if failure == "raise"
-        else (
-            "File indexing did not complete"
-            if failure == "error"
-            else "Required semantic mutation did not complete"
-        )
-    )
+    dispatcher.index_file.assert_called_once_with(ctx, source_file)
+    assert data["details"] == "The index could not be updated for this file."
+    assert "boom" not in result[0].text
     ctx.sqlite_store._get_connection.assert_not_called()
 
 

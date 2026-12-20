@@ -679,3 +679,23 @@ def test_failed_integrity_inspection_is_not_cached(tmp_path, monkeypatch):
     assert ReadinessClassifier._inspect_index(repo_info.index_path) is None
     assert calls == 2
     ReadinessClassifier.clear_index_inspection_cache()
+
+
+def test_uncached_inspection_closes_connection_on_early_return(tmp_path, monkeypatch):
+    connections = []
+    connect = sqlite3.connect
+
+    def tracked(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr(repository_readiness.sqlite3, "connect", tracked)
+    path = tmp_path / "missing-schema.db"
+    path.touch()
+    assert (
+        repository_readiness._inspect_index_uncached(path)
+        == RepositoryReadinessState.MISSING_SCHEMA
+    )
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        connections[0].execute("SELECT 1")

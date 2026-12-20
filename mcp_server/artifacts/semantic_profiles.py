@@ -21,6 +21,10 @@ from ..interfaces.inference_contracts import (
 )
 from .semantic_namespace import SemanticNamespaceResolver
 
+# The text recipe is part of the vector contract, independent of provider
+# model identity. Pre-v2 inputs included hand-written claims about filenames.
+EMBEDDING_INPUT_RECIPE = "source-evidence-v2"
+
 
 @dataclass(frozen=True)
 class SemanticProfile:
@@ -76,6 +80,7 @@ class SemanticProfile:
             build_metadata.setdefault(key, value)
 
         canonical: Dict[str, Any] = {
+            "embedding_input_recipe": EMBEDDING_INPUT_RECIPE,
             "profile_id": profile_id,
             "provider": str(payload["provider"]),
             "model_name": str(payload["model_name"]),
@@ -107,6 +112,7 @@ class SemanticProfile:
         metadata.setdefault("created_at", created_at or datetime.now(timezone.utc).isoformat())
         metadata.setdefault("tool_version", tool_version)
         metadata["compatibility_contract"] = {
+            "embedding_input_recipe": canonical["embedding_input_recipe"],
             "enrichment_model": canonical["enrichment_model"],
             "enrichment_base_url_identity": canonical["enrichment_base_url_identity"],
             "prompt_template_hash": canonical["prompt_template_hash"],

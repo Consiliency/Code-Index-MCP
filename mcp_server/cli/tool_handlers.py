@@ -34,6 +34,7 @@ from mcp_server.cli.task_write_summaries import (
     summary_write_refusal,
 )
 from mcp_server.client import ClientValidationError, build_search_options, execute_search_service
+from mcp_server.client_types import SEARCH_ERROR_LABELS
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.core.repo_resolver import (
     RepoResolver,
@@ -47,7 +48,6 @@ from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadiness,
     RepositoryReadinessState,
-    fresh_readiness,
     readiness_queryable,
     readiness_serving_stale,
     readiness_snapshot,
@@ -141,22 +141,16 @@ def _json_text_response(data: Any) -> list[types.TextContent]:
     return [types.TextContent(type="text", text=_ensure_response(data))]
 
 
-def _translate_path(path: str) -> str:
-    """Translate legacy Docker paths to current environment paths."""
+def _translate_path(path: str, workspace_root: Optional[str] = None) -> str:
+    """Resolve relative hits only against the checkout that produced them."""
     if not path:
         return ""
-    if path.startswith("PathUtils.get_workspace_root() / "):
-        translated = path.replace("PathUtils.get_workspace_root() / ", str(Path.cwd()) + "/", 1)
-        if Path(translated).exists():
-            return translated
-        return path.replace("PathUtils.get_workspace_root() / ", "", 1)
-    if path.startswith("/") and Path(path).exists():
-        return path
-    if not path.startswith("/"):
-        full_path = Path.cwd() / path
-        if full_path.exists():
-            return str(full_path)
-    return path
+    relative = path.removeprefix("PathUtils.get_workspace_root() / ")
+    if Path(relative).is_absolute():
+        return relative
+    root = Path(workspace_root) if workspace_root else Path.cwd()
+    full_path = root / relative
+    return str(full_path) if full_path.exists() else relative
 
 
 def _normalize_friction_categories_argument(value: Any) -> list[str]:
@@ -426,7 +420,7 @@ def _with_readiness_snapshot(handler):
     """Run a query handler inside one request readiness snapshot (#145).
 
     One git observation per checkout admits the query and builds its context;
-    only the post-query recheck (``_fresh_is_current``) observes git again.
+    only the post-query recheck observes git again.
     """
 
     @functools.wraps(handler)
@@ -435,12 +429,6 @@ def _with_readiness_snapshot(handler):
             return await handler(**kwargs)
 
     return wrapper
-
-
-def _fresh_is_current(repo_resolver: RepoResolver, ctx: Optional[RepoContext]) -> bool:
-    """Post-query recheck outside the request snapshot (#145)."""
-    with fresh_readiness():
-        return repo_resolver.is_current(ctx)
 
 
 @_with_readiness_snapshot
@@ -492,12 +480,18 @@ async def handle_symbol_lookup(
             # Fallback: call without ctx for pre-SL-1 compatibility
             result = dispatcher.lookup(symbol)  # type: ignore[call-arg]
     except Exception:
-        if isinstance(repo_resolver, RepoResolver) and not _fresh_is_current(repo_resolver, ctx):
+        if (
+            isinstance(repo_resolver, RepoResolver)
+            and ctx is not None
+            and repo_resolver.fresh_query_readiness(ctx, readiness) is None
+        ):
             return _resolution_transition_response("symbol_lookup")
         raise
 
-    if isinstance(repo_resolver, RepoResolver) and not _fresh_is_current(repo_resolver, ctx):
-        return _resolution_transition_response("symbol_lookup")
+    if isinstance(repo_resolver, RepoResolver) and ctx is not None:
+        readiness = repo_resolver.fresh_query_readiness(ctx, readiness)
+        if readiness is None:
+            return _resolution_transition_response("symbol_lookup")
 
     if result:
         defined_in = (
@@ -505,7 +499,7 @@ async def handle_symbol_lookup(
             if isinstance(result, dict)
             else getattr(result, "defined_in", "")
         )
-        translated_path = _translate_path(defined_in)
+        translated_path = _translate_path(defined_in, getattr(readiness, "registered_path", None))
         line = result.get("line") if isinstance(result, dict) else getattr(result, "line", None)
         response_data: dict = {
             "symbol": (
@@ -556,7 +550,10 @@ async def handle_symbol_lookup(
                 # The symbol may live in a language this generation left out
                 # because its grammar was unavailable (#117).
                 response_data["coverage"] = readiness.coverage
-                response_data["note"] = _coverage_note(readiness.coverage)
+                note = _coverage_note(readiness.coverage)
+                response_data["note"] = (
+                    f"{response_data['note']}; {note}" if response_data.get("note") else note
+                )
         if sqlite_store is not None:
             validation_result = validate_index(sqlite_store, Path.cwd())
             if not validation_result["valid"]:
@@ -717,16 +714,6 @@ async def handle_search_code(
     if not (isinstance(coverage, dict) and coverage.get("state") == "degraded"):
         coverage = None
     semantic_readiness = result.semantic_readiness
-    semantic_profile_id = (
-        semantic_readiness.get("profile_id")
-        if isinstance(semantic_readiness, dict)
-        else getattr(semantic_readiness, "profile_id", None)
-    )
-    semantic_collection_name = (
-        semantic_readiness.get("collection_name")
-        if isinstance(semantic_readiness, dict)
-        else getattr(semantic_readiness, "collection_name", None)
-    )
 
     if result.index_unavailable is not None:
         return _json_text_response(
@@ -739,6 +726,14 @@ async def handle_search_code(
                 "message": result.index_unavailable.message,
                 "remediation": result.index_unavailable.remediation,
                 "query": query,
+            }
+        )
+    if result.code in SEARCH_ERROR_LABELS:
+        return _json_text_response(
+            {
+                "error": SEARCH_ERROR_LABELS[result.code],
+                "code": result.code,
+                "message": result.message,
             }
         )
     if result.code == "semantic_not_ready":
@@ -778,7 +773,9 @@ async def handle_search_code(
     if result.results:
         results_data = []
         for item in result.results:
-            file_path = _translate_path(item.file)
+            file_path = _translate_path(
+                item.file, readiness.get("registered_path") if isinstance(readiness, dict) else None
+            )
             line = item.line
             result_item = {
                 "file": file_path,
@@ -791,6 +788,8 @@ async def handle_search_code(
             if item.source_metadata is not None:
                 result_item["source_metadata"] = item.source_metadata
             if semantic:
+                if item.language:
+                    result_item["language"] = item.language
                 result_item["semantic_source"] = item.semantic_source
                 result_item["semantic_profile_id"] = item.semantic_profile_id
                 result_item["semantic_collection_name"] = item.semantic_collection_name
@@ -852,10 +851,10 @@ async def handle_search_code(
             }
             if semantic:
                 search_response["semantic_requested"] = True
-                search_response["semantic_source"] = "semantic"
-                search_response["semantic_profile_id"] = semantic_profile_id
-                search_response["semantic_collection_name"] = semantic_collection_name
-                search_response["semantic_fallback_status"] = "not_attempted"
+                search_response["semantic_source"] = result.semantic_source
+                search_response["semantic_profile_id"] = result.semantic_profile_id
+                search_response["semantic_collection_name"] = result.semantic_collection_name
+                search_response["semantic_fallback_status"] = result.semantic_fallback_status
             if source_type:
                 search_response["source_type"] = source_type
             if friction_categories:
@@ -909,10 +908,10 @@ async def handle_search_code(
         }
         if semantic:
             response_data["semantic_requested"] = True
-            response_data["semantic_source"] = "semantic"
+            response_data["semantic_source"] = result.semantic_source
             response_data["semantic_profile_id"] = result.semantic_profile_id
             response_data["semantic_collection_name"] = result.semantic_collection_name
-            response_data["semantic_fallback_status"] = "not_attempted"
+            response_data["semantic_fallback_status"] = result.semantic_fallback_status
         if source_type:
             response_data["source_type"] = source_type
         if friction_categories:
@@ -1587,6 +1586,16 @@ async def handle_reindex(
         return _json_text_response(response_data)
 
 
+def _summary_unavailable(writer: Any) -> list[types.TextContent]:
+    """Preserve the refusal contract and identify which prerequisite is absent."""
+    details = (
+        "This runtime did not initialize a summary writer. Check the server's summary support."
+        if writer is None
+        else "The summary writer has no available client sampling or direct provider configuration."
+    )
+    return _json_text_response({"error": "Summarization not available", "details": details})
+
+
 async def handle_write_summaries(
     *,
     arguments: dict,
@@ -1635,17 +1644,7 @@ async def handle_write_summaries(
     active_store = ctx.sqlite_store if ctx is not None else sqlite_store
 
     if lazy_summarizer is None or not lazy_summarizer.can_summarize():
-        return [
-            types.TextContent(
-                type="text",
-                text=_ensure_response(
-                    {
-                        "error": "Summarization not available",
-                        "details": "No API key configured. Set CEREBRAS_API_KEY, ANTHROPIC_API_KEY, or OPENAI_API_KEY.",
-                    }
-                ),
-            )
-        ]
+        return _summary_unavailable(lazy_summarizer)
 
     if active_store is None:
         return [
@@ -1891,17 +1890,7 @@ async def handle_summarize_sample(
     active_store = ctx.sqlite_store if ctx is not None else sqlite_store
 
     if lazy_summarizer is None or not lazy_summarizer.can_summarize():
-        return [
-            types.TextContent(
-                type="text",
-                text=_ensure_response(
-                    {
-                        "error": "Summarization not available",
-                        "details": "No API key configured. Set CEREBRAS_API_KEY, ANTHROPIC_API_KEY, or OPENAI_API_KEY.",
-                    }
-                ),
-            )
-        ]
+        return _summary_unavailable(lazy_summarizer)
 
     if active_store is None:
         return [

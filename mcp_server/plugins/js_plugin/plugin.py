@@ -17,6 +17,7 @@ from ...plugin_base import (
     SymbolDef,
 )
 from ...utils.fuzzy_indexer import FuzzyIndexer
+from ..language_registry import get_language_by_extension
 
 if TYPE_CHECKING:
     from mcp_server.core.repo_context import RepoContext
@@ -33,16 +34,9 @@ class Plugin(IPlugin):
 
     def __init__(self, sqlite_store: Optional["SQLiteStore"] = None) -> None:
         """Initialize the JavaScript/TypeScript plugin."""
-        # Initialize parsers for both JavaScript and TypeScript
-        self._js_parser = Parser()
-        self._ts_parser = Parser()
-
-        # Load language grammars
-        self._js_language = _get_ts_language("javascript")
-        self._js_parser.language = self._js_language
-
-        self._ts_language = _get_ts_language("typescript")
-        self._ts_parser.language = self._ts_language
+        # Direct callers can still request TS/TSX. A JavaScript worker must
+        # start and index its own files even when those grammars are absent.
+        self._parsers = {"javascript": Parser(_get_ts_language("javascript"))}
 
         # Initialize indexer and storage
         self._indexer = FuzzyIndexer()
@@ -94,14 +88,18 @@ class Plugin(IPlugin):
 
     def supports(self, path: str | Path) -> bool:
         """Check if this plugin supports the given file."""
-        suffixes = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".es6", ".es"}
-        return Path(path).suffix.lower() in suffixes
+        suffix = Path(path).suffix.lower()
+        return suffix in {".es6", ".es"} or get_language_by_extension(suffix) in {
+            "javascript",
+            "typescript",
+        }
 
     def _get_parser(self, path: Path) -> Parser:
         """Get the appropriate parser for the file type."""
-        if path.suffix in {".ts", ".tsx"}:
-            return self._ts_parser
-        return self._js_parser
+        grammar = {".ts": "typescript", ".tsx": "tsx"}.get(path.suffix.lower(), "javascript")
+        if grammar not in self._parsers:
+            self._parsers[grammar] = Parser(_get_ts_language(grammar))
+        return self._parsers[grammar]
 
     def indexFile(self, path: str | Path, content: str) -> IndexShard:
         """Parse and index a JavaScript/TypeScript file."""
@@ -134,9 +132,7 @@ class Plugin(IPlugin):
                     if path.is_absolute() and path.is_relative_to(Path.cwd())
                     else path
                 ),
-                language=(
-                    "javascript" if path.suffix in {".js", ".jsx", ".mjs", ".cjs"} else "typescript"
-                ),
+                language=get_language_by_extension(path.suffix.lower()) or "javascript",
                 size=len(content),
                 hash=file_hash,
             )

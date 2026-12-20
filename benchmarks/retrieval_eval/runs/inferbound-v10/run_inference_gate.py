@@ -6,7 +6,7 @@ Reproducible driver for the retrieval-rollout gate. It:
 1. Loads and *verifies* the BENCHFREEZE-frozen eval set (the freeze gate).
 2. Reconstructs the frozen corpus path list from the pinned commit and asserts
    its ``corpus_sha256`` matches ``corpus_manifest.json`` / ``MANIFEST.json``.
-3. Probes for live inference services: Qdrant :6333 (TCP), the embedding
+3. Only with an explicit evaluation collection, probes live inference services: Qdrant :6333 (TCP), the embedding
    endpoint (TCP), and — crucially — a *functional* rerank probe that POSTs a
    minimal ``rerank.v1`` request and requires a contract-valid response. TCP
    reachability alone is not enough for the reranker.
@@ -14,10 +14,12 @@ Reproducible driver for the retrieval-rollout gate. It:
    corpus (IF-0-INFERLIVEGATE-1). Before any dense/hybrid/rerank arm's metrics
    are allowed to count, the queried Qdrant points must carry a
    ``collection-provenance.v1`` binding whose ``corpus_sha256`` /
-   ``indexed_commit`` match the frozen corpus (with profile fingerprint +
-   provider revision recorded, and — when the run declares one — the expected
-   ``point_set_id``). A missing / stale / mixed-run / tampered binding records
-   the provider arms ``not_run`` with a distinct ``provenance_mismatch`` reason.
+   ``indexed_commit`` match the frozen corpus. The fingerprint must match the
+   configured production embedding profile. The binding must also record a
+   ``point_set_id`` and provider revision. A missing, stale, mixed-run or tampered
+   binding records the provider arms ``not_run`` with a ``provenance_mismatch`` reason.
+   Check the served model on each query, pin reranker identity from the probe
+   through every reply and reverify the resident binding after the run.
 5. Runs only the arms that can actually run:
      * ``lexical`` — a real, reproducible BM25-lite ranker over the frozen
        corpus file *paths + names* (NOT file contents). This never sends source
@@ -41,11 +43,13 @@ Usage::
 
     uv run --no-sync python benchmarks/retrieval_eval/runs/inferbound-v10/run_inference_gate.py
 
-Writes ``result.json`` next to this script.
+With no SEMANTIC_COLLECTION_NAME, runs the path arm offline without probes.
+Set INFERENCE_GATE_OUTPUT to a fresh file to retain multiple runs.
+The default is ``inference-gate-candidate.json`` in the current directory.
 """
+
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import os
@@ -55,19 +59,27 @@ import subprocess
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List, Mapping
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping
 
+from mcp_server.benchmarks.lexical_baseline import BM25PathRanker, corpus_path_digest
 from mcp_server.benchmarks.retrieval_eval_harness import (
+    PROVENANCE_MIXED_RUN,
+    PROVENANCE_PROFILE_MISMATCH,
+    PROVENANCE_PROVIDER_MISMATCH,
     PROVENANCE_VERSION,
     ArmSpec,
+    InvalidRankingError,
     ProvenanceVerification,
     RetrievalBenchmarkHarness,
     load_frozen_eval,
     verify_collection_provenance,
 )
 
+if TYPE_CHECKING:
+    from mcp_server.artifacts.semantic_profiles import SemanticProfile
+
 EVAL_DIR = Path("benchmarks/retrieval_eval")
-OUT = Path(__file__).with_name("result.json")
+OUT = Path("inference-gate-candidate.json")
 
 # Arms that require a live embedding provider (and, for the fused arms, Qdrant).
 PROVIDER_ARMS = ("dense", "hybrid", "hybrid_rerank")
@@ -111,10 +123,6 @@ def reconstruct_corpus(manifest: Mapping[str, Any]) -> List[str]:
     return sorted({p for p in files if any(r.match(p) for r in regexes)})
 
 
-def corpus_path_digest(paths: List[str]) -> str:
-    return hashlib.sha256("\n".join(paths).encode()).hexdigest()
-
-
 @lru_cache(maxsize=None)
 def load_doc_content(commit: str, path: str, max_chars: int = 4000) -> str:
     """Read a corpus document's *content* from the pinned corpus commit.
@@ -136,74 +144,6 @@ def load_doc_content(commit: str, path: str, max_chars: int = 4000) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Lexical arm: BM25-lite over file paths + names (NOT contents)
-# ---------------------------------------------------------------------------
-
-_SPLIT = re.compile(r"[^A-Za-z0-9]+")
-_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
-
-
-def tokenize(text: str) -> List[str]:
-    """Lowercased tokens from a string, splitting on non-alphanumerics and
-    camelCase boundaries. Used identically for corpus paths and queries."""
-    out: List[str] = []
-    for part in _SPLIT.split(text):
-        if not part:
-            continue
-        for sub in _CAMEL.split(part):
-            if sub:
-                out.append(sub.lower())
-    return out
-
-
-class BM25PathRanker:
-    """A deterministic BM25 ranker over corpus file paths + names.
-
-    Documents are the frozen corpus paths; each document's "text" is the token
-    set of its path (directory names, file stem, extension). This is a genuine
-    lexical arm but weaker than full-text BM25 — it ranks on identifiers present
-    in the path, not file bodies — and by construction sends no source text
-    off-host (zero egress).
-    """
-
-    k1 = 1.5
-    b = 0.75
-
-    def __init__(self, doc_ids: List[str]):
-        self.doc_ids = doc_ids
-        self.doc_tokens = [tokenize(d) for d in doc_ids]
-        self.doc_len = [len(t) for t in self.doc_tokens]
-        self.avgdl = (sum(self.doc_len) / len(self.doc_len)) if self.doc_len else 0.0
-        self.tf = [Counter(t) for t in self.doc_tokens]
-        df: Counter = Counter()
-        for toks in self.doc_tokens:
-            for term in set(toks):
-                df[term] += 1
-        n = len(doc_ids)
-        self.idf = {
-            term: math.log(1 + (n - d + 0.5) / (d + 0.5)) for term, d in df.items()
-        }
-
-    def rank(self, query: str) -> List[str]:
-        q_terms = tokenize(query)
-        scores: List[tuple[float, int]] = []
-        for i, (tf, dl) in enumerate(zip(self.tf, self.doc_len)):
-            s = 0.0
-            for term in q_terms:
-                if term not in tf:
-                    continue
-                idf = self.idf.get(term, 0.0)
-                freq = tf[term]
-                denom = freq + self.k1 * (1 - self.b + self.b * (dl / self.avgdl if self.avgdl else 0.0))
-                s += idf * (freq * (self.k1 + 1)) / denom
-            if s > 0.0:
-                scores.append((s, i))
-        # Deterministic: score desc, then doc-id asc for ties.
-        scores.sort(key=lambda x: (-x[0], self.doc_ids[x[1]]))
-        return [self.doc_ids[i] for _, i in scores]
-
-
-# ---------------------------------------------------------------------------
 # Live-service probes
 # ---------------------------------------------------------------------------
 
@@ -215,25 +155,84 @@ def probe(host: str, port: int, timeout: float = 3.0) -> bool:
         return False
 
 
-def rerank_probe(rerank_url: str, timeout: float = 5.0) -> bool:
+class _RerankPin:
+    """One reported reranker identity for the probe and every query in a run."""
+
+    def __init__(self) -> None:
+        self.identity: Dict[str, str] | None = None
+
+    def observe(self, reply: Mapping[str, Any]) -> None:
+        """Reject missing identities or a change from the first response."""
+        identity = {}
+        for key in ("provider", "model_id", "model_revision"):
+            value = reply.get(key)
+            if not isinstance(value, str) or value.strip().casefold() in (
+                "",
+                "unknown",
+                "declared",
+            ):
+                raise InvalidRankingError(f"reranker did not report {key}")
+            identity[key] = value
+        if self.identity is None:
+            self.identity = identity
+        elif identity != self.identity:
+            raise InvalidRankingError("reranker identity changed during evaluation")
+
+
+def _checked_rerank_reply(
+    request: Dict[str, Any], body: bytes, pin: _RerankPin | None = None
+) -> Dict[str, Any]:
+    """Validate the wire evidence before EndpointReranker coerces scores to floats."""
+    from mcp_server.indexer.reranker import RerankOutcome
+    from mcp_server.interfaces.rerank_contracts import (
+        RerankRequest,
+        RerankResponse,
+        validate_rerank_response,
+    )
+
+    try:
+        raw = json.loads(body)
+        response = RerankResponse.from_dict(raw)
+        if response.contract_version != request["contract_version"]:
+            raise ValueError("unexpected rerank contract")
+        validate_rerank_response(RerankRequest.from_dict(request), response)
+        # rerank.v1 uses zero as the default for optional aggregate counts.
+        # The individual candidate identities and scores are always required.
+        if response.candidate_count not in (0, len(response.results)):
+            raise ValueError("inconsistent rerank candidate count")
+        for item in response.results:
+            score = item.score
+            if score is not None and (type(score) not in (int, float) or not math.isfinite(score)):
+                raise ValueError("invalid rerank score")
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise InvalidRankingError("malformed rerank response") from exc
+
+    # Check even failed candidates' replies before applying the error budget.
+    (pin or _RerankPin()).observe(raw)
+    # An explicit per-candidate failure is a measured provider error. Never
+    # allow the adapter's original-order, zero-score fallback into the metrics.
+    if response.scored_count not in (0, len(response.results)) or any(
+        item.status is not RerankOutcome.SUCCEEDED or item.score is None
+        for item in response.results
+    ):
+        raise RuntimeError("reranker did not score every candidate")
+    return raw
+
+
+def rerank_probe(rerank_url: str, timeout: float = 5.0, *, pin: _RerankPin | None = None) -> bool:
     """Functional probe of the RERANK endpoint (not a bare TCP connect).
 
     POSTs a minimal, well-formed ``rerank.v1`` request (one candidate) and
-    requires a *contract-valid* response that echoes the candidate id. A rerank
+    requires a reported provider, model, revision and a successful finite
+    score for the echoed candidate id. A rerank
     endpoint that is TCP-reachable but does not actually speak ``rerank.v1``
     (wrong shape, error status, dropped candidate) fails this probe, so
     ``hybrid_rerank`` is never scored against a reranker that cannot serve the
     contract. All imports are lazy so the offline down-path stays dependency-free.
     """
-    import json as _json
     import urllib.request as _urlreq
 
-    from mcp_server.interfaces.rerank_contracts import (
-        RerankCandidate,
-        RerankRequest,
-        RerankResponse,
-        validate_rerank_response,
-    )
+    from mcp_server.interfaces.rerank_contracts import RerankCandidate, RerankRequest
 
     request = RerankRequest(
         request_id="probe-rerank",
@@ -242,16 +241,12 @@ def rerank_probe(rerank_url: str, timeout: float = 5.0) -> bool:
             RerankCandidate(candidate_id="cand-0", text="rerank endpoint health probe candidate")
         ],
         top_k=1,
-    )
+    ).to_dict()
     try:
-        body = _json.dumps(request.to_dict()).encode()
-        req = _urlreq.Request(
-            rerank_url, data=body, headers={"Content-Type": "application/json"}
-        )
+        body = json.dumps(request).encode()
+        req = _urlreq.Request(rerank_url, data=body, headers={"Content-Type": "application/json"})
         with _urlreq.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - operator endpoint
-            raw = _json.loads(resp.read().decode())
-        response = RerankResponse.from_dict(raw)
-        validate_rerank_response(request, response)
+            _checked_rerank_reply(request, resp.read(), pin)
         return True
     except Exception:  # noqa: BLE001 - any failure means "not functionally up"
         return False
@@ -297,6 +292,40 @@ def rerank_not_run_reason(rerank_url: str) -> str:
 # ---------------------------------------------------------------------------
 # Collection-resident provenance read (INFERLIVEGATE, IF-0-INFERLIVEGATE-1)
 # ---------------------------------------------------------------------------
+
+
+def _production_embedding_profile() -> SemanticProfile:
+    """Recompute the producer's current fingerprint, including its input recipe."""
+    from mcp_server.artifacts.semantic_profiles import SemanticProfileRegistry
+    from mcp_server.config.settings import get_settings
+
+    settings = get_settings()
+    return SemanticProfileRegistry.from_raw(
+        settings.get_semantic_profiles_config(), settings.get_semantic_default_profile()
+    ).get()
+
+
+def _profile_conflict(
+    profile: SemanticProfile,
+    *,
+    embed_model: str,
+    served_model: str,
+    embed_dim: int,
+    operator_pin: str | None,
+) -> str | None:
+    """Check the gate's query adapter and any extra pin against the producer."""
+    if operator_pin is not None and operator_pin != profile.compatibility_fingerprint:
+        return "EXPECTED_PROFILE_FINGERPRINT conflicts with the production profile"
+    if profile.vector_dimension != embed_dim:
+        return "query vector dimension conflicts with the production profile"
+    if profile.model_name not in (embed_model, served_model):
+        return "query model conflicts with the production profile"
+    # Same aliases as create_embedding_provider for the gate's private adapter.
+    compatible = {"openai_compatible", "openai-compatible", "openai", "vllm", "qwen"}
+    if profile.provider.strip().lower() not in compatible:
+        return "the production profile requires a different embedding provider"
+    return None
+
 
 def read_live_collection_provenance(client: Any, collection: str) -> Dict[str, Any] | None:
     """Read the collection-resident provenance manifest from the live collection.
@@ -363,6 +392,19 @@ def _read_provenance_fallback(client: Any, collection: str) -> Dict[str, Any] | 
     return None
 
 
+def fuse_file_rankings(rankings: List[List[str]], k: int = 60) -> List[str]:
+    """Compact chunk duplicates before assigning one rank per file per channel."""
+    scores: Dict[str, float] = {}
+    for ranking in rankings:
+        for rank, doc in enumerate(dict.fromkeys(ranking), start=1):
+            scores[doc] = scores.get(doc, 0.0) + 1.0 / (k + rank)
+    return sorted(scores, key=lambda doc: (-scores[doc], doc))
+
+
+class _QueryProvenanceMismatch(InvalidRankingError):
+    """Stop the harness even if one bad query would fit the error budget."""
+
+
 def build_provider_arms(
     corpus: List[str],
     ranker: "BM25PathRanker",
@@ -371,13 +413,17 @@ def build_provider_arms(
     embed_model: str,
     embed_api_key: str,
     embed_dim: int,
-    qdrant_host: str,
-    qdrant_port: int,
+    qdrant_host: str = "localhost",
+    qdrant_port: int = 6333,
+    qdrant_client: Any = None,
     collection: str,
     rerank_url: str,
     corpus_commit: str,
     top_k: int,
     include_rerank: bool = True,
+    rerank_pin: _RerankPin | None = None,
+    expected_provider_id: str | None = None,
+    expected_provider_revision: str | None = None,
 ) -> Dict[str, ArmSpec]:
     """Construct the LIVE ``dense`` / ``hybrid`` / ``hybrid_rerank`` arms.
 
@@ -398,16 +444,16 @@ def build_provider_arms(
 
     All arms are private-endpoint (non-commercial) egress: ``egress=False``.
     """
-    import json as _json
     import urllib.request as _urlreq
 
-    from qdrant_client import QdrantClient
+    from qdrant_client import QdrantClient, models
 
     from mcp_server.indexer.reranker import (
         EndpointReranker,
         SearchResult,
         run_coroutine_sync,
     )
+    from mcp_server.interfaces.inference_contracts import EmbeddingItemStatus, ProvenanceAuthority
     from mcp_server.utils.embedding_providers import create_embedding_provider
 
     provider = create_embedding_provider(
@@ -417,36 +463,95 @@ def build_provider_arms(
         api_key=embed_api_key,
         base_url=embed_base_url,
     )
-    client = QdrantClient(host=qdrant_host, port=qdrant_port)
+    client = qdrant_client
+    if client is None:
+        client = QdrantClient(host=qdrant_host, port=qdrant_port)
+    corpus_ids = frozenset(corpus)
+    live_filter = models.Filter(
+        must_not=[
+            models.FieldCondition(key=key, match=models.MatchValue(value=True))
+            for key in ("__provenance__", "is_deleted")
+        ]
+    )
 
     def _embed_query(text: str) -> List[float]:
-        return provider.embed([text], input_type="query")[0]
+        response = provider.embed_with_provenance([text], input_type="query")
+        if len(response.items) != 1:
+            raise RuntimeError("expected one query embedding")
+        item = response.items[0]
+        if (
+            item.index != 0
+            or item.status != EmbeddingItemStatus.OK
+            or item.error is not None
+            or not item.vector
+        ):
+            raise RuntimeError("incomplete query embedding")
 
-    def _dense_hits(text: str, limit: int) -> List[tuple]:
+        # The OpenAI-compatible adapter falls back to a declared model when
+        # the server omits it. That fallback cannot establish what served this query.
+        model = getattr(response, "served_model_id", None)
+        if (
+            model is None
+            or model.authority != ProvenanceAuthority.REPORTED
+            or model.value != (expected_provider_id or embed_model)
+        ):
+            raise _QueryProvenanceMismatch("query embedding served model missing or mismatched")
+        # The collection producer uses these two labels when no immutable
+        # revision was reported. A concrete revision must match the query.
+        if expected_provider_revision not in (None, "declared", "unknown"):
+            revision = response.model_revision
+            if (
+                revision.authority != ProvenanceAuthority.REPORTED
+                or revision.value != expected_provider_revision
+            ):
+                raise _QueryProvenanceMismatch("query embedding model revision mismatched")
+        if (
+            response.role.value != "query"
+            or response.dimension.value != embed_dim
+            or len(item.vector) != embed_dim
+        ):
+            raise _QueryProvenanceMismatch("query embedding role or dimension mismatched")
+        if not all(math.isfinite(value) for value in item.vector):
+            raise InvalidRankingError("nonfinite query embedding")
+        return item.vector
+
+    def _dense_hits(text: str, limit: int) -> List[tuple[str, float]]:
         vector = _embed_query(text)
-        hits = client.search(collection_name=collection, query_vector=vector, limit=limit)
-        out: List[tuple] = []
-        for hit in hits:
-            payload = dict(getattr(hit, "payload", None) or {})
-            doc = payload.get("relative_path") or payload.get("file")
-            if doc:
-                out.append((doc, float(getattr(hit, "score", 0.0))))
-        return out
+        files: dict[str, float] = {}
+        # Read at most eight pages per query. A file with many chunks should
+        # neither multiply its votes nor trigger a scan of the whole collection.
+        for page in range(8):
+            hits = client.query_points(
+                collection_name=collection,
+                query=vector,
+                query_filter=live_filter,
+                with_payload=True,
+                limit=limit,
+                offset=page * limit,
+            ).points
+            for hit in hits:
+                payload = hit.payload or {}
+                if payload.get("__provenance__") or payload.get("is_deleted"):
+                    continue
+                doc = payload.get("relative_path") or payload.get("file")
+                if not isinstance(doc, str) or doc not in corpus_ids:
+                    raise InvalidRankingError("vector hit outside the frozen corpus")
+                if not math.isfinite(hit.score):
+                    raise InvalidRankingError("nonfinite vector score")
+                files.setdefault(doc, float(hit.score))
+                if len(files) == limit:
+                    return list(files.items())
+            if len(hits) < limit:
+                break
+        return list(files.items())
 
     def dense_arm(query: Mapping[str, Any]) -> List[tuple]:
         return _dense_hits(query["query"], top_k)
 
-    def _rrf(rankings: List[List[str]], k: int = 60) -> List[str]:
-        scores: Dict[str, float] = {}
-        for ranking in rankings:
-            for rank, doc in enumerate(ranking):
-                scores[doc] = scores.get(doc, 0.0) + 1.0 / (k + rank + 1)
-        return [d for d, _ in sorted(scores.items(), key=lambda x: (-x[1], x[0]))]
-
     def hybrid_arm(query: Mapping[str, Any]) -> List[str]:
         lex = ranker.rank(query["query"])[:top_k]
         dense = [doc for doc, _ in _dense_hits(query["query"], top_k)]
-        return _rrf([lex, dense])
+        return fuse_file_rankings([lex, dense])
 
     arms: Dict[str, ArmSpec] = {
         "dense": ArmSpec(fn=dense_arm, inference_cost=0.0, egress=False),
@@ -454,13 +559,15 @@ def build_provider_arms(
     }
 
     if include_rerank:
+        pin = rerank_pin or _RerankPin()
+
         def _transport(request: Dict[str, Any]) -> Dict[str, Any]:
-            body = _json.dumps(request).encode()
+            body = json.dumps(request).encode()
             req = _urlreq.Request(
                 rerank_url, data=body, headers={"Content-Type": "application/json"}
             )
             with _urlreq.urlopen(req, timeout=30) as resp:  # noqa: S310 - operator endpoint
-                return _json.loads(resp.read().decode())
+                return _checked_rerank_reply(request, resp.read(), pin)
 
         reranker = EndpointReranker(_transport, provider="endpoint")
 
@@ -485,8 +592,17 @@ def build_provider_arms(
                     )
                 )
             outcome = run_coroutine_sync(reranker.rerank(query["query"], results, top_k=top_k))
-            rr = getattr(outcome, "data", outcome)
-            return [item.original_result.file_path for item in rr.results]
+            if not outcome.is_success or outcome.data is None:
+                raise RuntimeError("reranker failed")
+            rr = outcome.data
+            if rr.metadata["partial_failures"] or rr.metadata["scored_count"] != len(fused):
+                raise RuntimeError("incomplete rerank result")
+            ranked = [item.original_result.file_path for item in rr.results]
+            if Counter(ranked) != Counter(fused) or any(
+                not math.isfinite(item.rerank_score) for item in rr.results
+            ):
+                raise InvalidRankingError("invalid reranked candidates or scores")
+            return ranked
 
         arms["hybrid_rerank"] = ArmSpec(fn=hybrid_rerank_arm, inference_cost=0.0, egress=False)
 
@@ -572,6 +688,12 @@ def compute_verdict(thr: Mapping[str, Any], ran: Mapping[str, Any], not_run: Map
 # ---------------------------------------------------------------------------
 
 def main() -> None:
+    output = Path(os.environ.get("INFERENCE_GATE_OUTPUT", OUT))
+    if output.exists() or output.is_symlink():
+        raise SystemExit("Choose an unused INFERENCE_GATE_OUTPUT before evaluation")
+    collection = os.environ.get("SEMANTIC_COLLECTION_NAME", "").strip()
+    if collection == "code-embeddings":
+        raise SystemExit("Use a dedicated evaluation collection, never code-embeddings")
     frozen = load_frozen_eval(EVAL_DIR)  # freeze gate
 
     corpus = reconstruct_corpus(frozen.corpus_manifest)
@@ -582,16 +704,17 @@ def main() -> None:
             f"corpus reconstruction mismatch: {digest} != {frozen.corpus_sha256}"
         )
 
-    qdrant_up = probe("localhost", 6333)
+    qdrant_up = probe("localhost", 6333) if collection else None
     embed_host = os.environ.get("SEMANTIC_EMBEDDING_HOST", "ai")
     embed_port = int(os.environ.get("SEMANTIC_EMBEDDING_PORT", "8001"))
-    embed_up = probe(embed_host, embed_port)
+    embed_up = probe(embed_host, embed_port) if collection else None
     rerank_url = os.environ.get(
         "RERANK_ENDPOINT_URL", f"http://{embed_host}:{embed_port}/rerank"
     )
     # Functional (not TCP-only) rerank probe: the reranker must actually serve
     # the rerank.v1 wire contract for hybrid_rerank to be eligible to run.
-    rerank_up = rerank_probe(rerank_url)
+    rerank_pin = _RerankPin()
+    rerank_up = rerank_probe(rerank_url, pin=rerank_pin) if collection else None
 
     # --- lexical arm (runnable offline) ---
     ranker = BM25PathRanker(corpus)
@@ -608,24 +731,17 @@ def main() -> None:
     # A missing/stale/mixed-run/tampered binding records the provider arms
     # not_run with a distinct provenance_mismatch reason. Any arm that cannot run
     # gets a truthful reason; arms are never unconditionally marked not_run.
-    collection = os.environ.get("SEMANTIC_COLLECTION_NAME", "code-embeddings")
-    expected_point_set_id = os.environ.get("EXPECTED_POINT_SET_ID") or None
-    # Query-side identity expectations. The target collection is always known, so
-    # the recorded ``collection`` MUST equal it (rejects a sentinel copied from
-    # another collection). The embedding profile / provider expectations are only
-    # enforced when the operator supplies them (else the verifier keeps the
-    # recorded-non-empty check and does not over-tighten). ``SEMANTIC_EMBEDDING_MODEL``
-    # is the model the query side embeds with, and the producer records that as
-    # ``provider_id`` (it defaults to the declared embedding model), so it is the
-    # natural default expected provider id — this rejects a collection indexed at
-    # the frozen commit/corpus but with a DIFFERENT embedding model.
-    expected_profile_fingerprint = os.environ.get("EXPECTED_PROFILE_FINGERPRINT") or None
-    expected_provider_id = (
-        os.environ.get("EXPECTED_PROVIDER_ID")
-        or os.environ.get("SEMANTIC_EMBEDDING_MODEL")
-        or None
-    )
-    expected_provider_revision = os.environ.get("EXPECTED_PROVIDER_REVISION") or None
+    # A request alias may have an explicit served-model id. Otherwise the
+    # effective request model (including the default) is the expected id.
+    embed_model = os.environ.get("SEMANTIC_EMBEDDING_MODEL") or "voyage-code-3"
+    served_model = os.environ.get("EXPECTED_PROVIDER_ID") or embed_model
+    operator_pin = os.environ.get("EXPECTED_PROFILE_FINGERPRINT") or None
+    expectations = {
+        "expected_collection": collection,
+        "expected_point_set_id": os.environ.get("EXPECTED_POINT_SET_ID") or None,
+        "expected_provider_id": served_model,
+        "expected_provider_revision": os.environ.get("EXPECTED_PROVIDER_REVISION") or None,
+    }
 
     not_run: Dict[str, str] = {}
     provider_ready = embed_up and qdrant_up           # dense + hybrid live probes
@@ -657,52 +773,56 @@ def main() -> None:
 
         prov_client = QdrantClient(host="localhost", port=6333)
         manifest = read_live_collection_provenance(prov_client, collection)
-        provenance = verify_collection_provenance(
-            manifest,
-            frozen,
-            expected_point_set_id=expected_point_set_id,
-            expected_collection=collection,
-            expected_profile_fingerprint=expected_profile_fingerprint,
-            expected_provider_id=expected_provider_id,
-            expected_provider_revision=expected_provider_revision,
-        )
-        provenance_verified = provenance.verified
-        provenance_detail = {
-            "evaluated": True,
-            "verified": provenance.verified,
-            "reason_code": provenance.reason_code,
-            "detail": provenance.detail,
-            "expected_point_set_id": expected_point_set_id,
-            "expected_collection": collection,
-            "expected_profile_fingerprint": expected_profile_fingerprint,
-            "expected_provider_id": expected_provider_id,
-            "expected_provider_revision": expected_provider_revision,
-            "manifest": provenance.manifest,
-        }
-
-        if not provenance.verified:
-            # Live services are up, but the queried points do not verifiably come
-            # from the frozen corpus -> every provider arm is not_run with the
-            # distinct provenance_mismatch reason. No metrics are counted.
-            for a in PROVIDER_ARMS:
-                not_run[a] = provenance.not_run_reason
+        try:
+            profile = _production_embedding_profile()
+            embed_dim = int(os.environ.get("SEMANTIC_VECTOR_DIMENSION", "1024"))
+        except Exception as exc:  # Configuration errors can contain sensitive profile values.
+            provenance = ProvenanceVerification(
+                verified=False,
+                reason_code=PROVENANCE_PROFILE_MISMATCH,
+                detail=f"cannot resolve production embedding profile ({type(exc).__name__})",
+                manifest=manifest,
+            )
         else:
+            # An operator pin can further constrain the run, never replace the
+            # producer's current contract with a stable but obsolete fingerprint.
+            expectations["expected_profile_fingerprint"] = profile.compatibility_fingerprint
+            provenance = verify_collection_provenance(manifest, frozen, **expectations)
+            conflict = _profile_conflict(
+                profile,
+                embed_model=embed_model,
+                served_model=served_model,
+                embed_dim=embed_dim,
+                operator_pin=operator_pin,
+            )
+            if provenance.verified and conflict:
+                provenance = ProvenanceVerification(
+                    verified=False,
+                    reason_code=PROVENANCE_PROFILE_MISMATCH,
+                    detail=conflict,
+                    manifest=manifest,
+                )
+        if provenance.verified:
+            pinned = provenance.manifest
+            assert pinned is not None
             try:
                 arms.update(
                     build_provider_arms(
                         corpus,
                         ranker,
                         embed_base_url=base_url,
-                        embed_model=os.environ.get("SEMANTIC_EMBEDDING_MODEL", "voyage-code-3"),
+                        embed_model=embed_model,
+                        expected_provider_id=pinned["provider_id"],
+                        expected_provider_revision=pinned["provider_revision"],
                         embed_api_key=os.environ.get("OPENAI_API_KEY", "vllm-local"),
-                        embed_dim=int(os.environ.get("SEMANTIC_VECTOR_DIMENSION", "1024")),
-                        qdrant_host="localhost",
-                        qdrant_port=6333,
+                        embed_dim=embed_dim,
+                        qdrant_client=prov_client,
                         collection=collection,
                         rerank_url=rerank_url,
                         corpus_commit=frozen.corpus_manifest["commit"],
                         top_k=100,
                         include_rerank=rerank_ready,
+                        rerank_pin=rerank_pin,
                     )
                 )
             except Exception as exc:  # noqa: BLE001 - honest failure record, not invented metrics
@@ -719,13 +839,61 @@ def main() -> None:
                 if not rerank_ready:
                     not_run["hybrid_rerank"] = rerank_not_run_reason(rerank_url)
     else:
-        reason = not_run_reason(embed_up, qdrant_up, embed_host, embed_port)
+        if not collection:
+            reason = "Offline run. No dedicated SEMANTIC_COLLECTION_NAME supplied."
+            provenance_detail["reason"] = reason
+        else:
+            reason = not_run_reason(embed_up, qdrant_up, embed_host, embed_port)
         for a in PROVIDER_ARMS:
             not_run[a] = reason
 
     # main == non-holdout split, per the frozen decision algorithm.
-    harness = RetrievalBenchmarkHarness(frozen, arms)
-    run = harness.run(split="main")
+    try:
+        run = RetrievalBenchmarkHarness(frozen, arms).run(split="main")
+    except _QueryProvenanceMismatch as exc:
+        # The harness aborts on invalid evidence. Recover only the offline arm.
+        provenance = ProvenanceVerification(
+            verified=False,
+            reason_code=PROVENANCE_PROVIDER_MISMATCH,
+            detail=str(exc),
+            manifest=pinned,
+        )
+        run = RetrievalBenchmarkHarness(frozen, {"lexical": arms["lexical"]}).run(split="main")
+    else:
+        if "dense" in arms:
+            # Even without operator-supplied pins, reject any replacement or
+            # mutation of the verified build (including a rewritten sentinel).
+            provenance = verify_collection_provenance(
+                read_live_collection_provenance(prov_client, collection),
+                frozen,
+                expected_collection=collection,
+                expected_point_set_id=pinned["point_set_id"],
+                expected_profile_fingerprint=pinned["profile_fingerprint"],
+                expected_provider_id=pinned["provider_id"],
+                expected_provider_revision=pinned["provider_revision"],
+            )
+            if provenance.verified and provenance.manifest != pinned:
+                provenance = ProvenanceVerification(
+                    verified=False,
+                    reason_code=PROVENANCE_MIXED_RUN,
+                    detail="collection binding changed during evaluation",
+                    manifest=provenance.manifest,
+                )
+
+    if provenance is not None:
+        provenance_verified = provenance.verified
+        provenance_detail = {
+            "evaluated": True,
+            "verified": provenance.verified,
+            "reason_code": provenance.reason_code,
+            "detail": provenance.detail,
+            **expectations,
+            "manifest": provenance.manifest,
+        }
+        if not provenance.verified:
+            for name in PROVIDER_ARMS:
+                run["arms"].pop(name, None)
+                not_run[name] = provenance.not_run_reason
 
     arm_notes = {
         "lexical": (
@@ -737,7 +905,10 @@ def main() -> None:
             "endpoint, then Qdrant vector search. Private-endpoint (non-commercial) "
             "egress."
         ),
-        "hybrid": "Reciprocal-rank fusion of the lexical and dense rankings.",
+        "hybrid": (
+            "Reciprocal-rank fusion with an independent dense query. Separate arm "
+            "rankings are diagnostic comparisons and do not trace this fusion call."
+        ),
         "hybrid_rerank": (
             "Hybrid candidates reranked via EndpointReranker (rerank.v1), using "
             "retrieved DOCUMENT CONTENT (from the pinned corpus commit) as the "
@@ -784,6 +955,7 @@ def main() -> None:
         # "not_applicable" (provider unreachable, so provenance was never read).
         "provenance_verified": provenance_verified,
         "provenance_check": provenance_detail,
+        "reranker_identity": rerank_pin.identity if rerank_up else None,
         "split_evaluated": "main",
         "holdout_used_for_tuning": False,
         "holdout_ids": sorted(frozen.holdout_ids),
@@ -797,7 +969,9 @@ def main() -> None:
         "review": frozen.manifest.get("review", {}),
     }
 
-    OUT.write_text(json.dumps(artifact, indent=2) + "\n")
+    serialized = json.dumps(artifact, indent=2, allow_nan=False)
+    with output.open("x", encoding="utf-8") as stream:
+        stream.write(serialized + "\n")
     print(json.dumps({
         "verdict": artifact["verdict"],
         "arms_ran": list(artifact["arms_ran"].keys()),

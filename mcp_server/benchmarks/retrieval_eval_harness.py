@@ -11,7 +11,8 @@ Design constraints:
   with fakes and never needs a live index.
 - **No dispatcher instrumentation.** Per-channel diagnostics (the lexical rank
   and dense rank of every fused result) are derived purely from the independent
-  single-channel arm outputs the harness already collected.
+  single-channel arm outputs the harness already collected. They do not trace
+  the candidates or scores used inside a separate fusion call.
 - Stdlib + numpy only.
 
 The frozen dataset / manifest / thresholds live under
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,7 +40,7 @@ import numpy as np
 #: single-channel arms from which per-channel diagnostics are derived.
 ARMS: Tuple[str, ...] = ("lexical", "dense", "hybrid", "hybrid_rerank")
 
-#: Single-channel arms used for per-channel rank/score attribution.
+#: Single-channel arms used for independent rank/score comparisons.
 CHANNEL_ARMS: Tuple[str, ...] = ("lexical", "dense")
 
 #: Candidate depths at which each arm is scored.
@@ -78,6 +80,10 @@ class FrozenEvalError(RuntimeError):
 
 class HoldoutViolationError(RuntimeError):
     """Raised when a run that must not touch holdout consumed a holdout id."""
+
+
+class InvalidRankingError(ValueError):
+    """A file ranking violates the evaluation contract and cannot be scored."""
 
 
 # ---------------------------------------------------------------------------
@@ -268,13 +274,13 @@ PROVENANCE_REQUIRED_KEYS: Tuple[str, ...] = (
     "written_at",
 )
 
-#: Identity fields that must additionally be *recorded* (non-empty) for a
-#: verified binding: the indexed commit, the embedding profile fingerprint, and
-#: the provider revision. (``corpus_sha256`` is checked by value below.)
+#: Required nonblank identities even when the caller supplies no expected value.
+#: ``corpus_sha256`` is checked by value below.
 PROVENANCE_RECORDED_FIELDS: Tuple[str, ...] = (
     "indexed_commit",
     "profile_fingerprint",
     "provider_revision",
+    "point_set_id",
 )
 
 #: not_run reason codes, one per distinct failure mode. Each maps a live
@@ -351,7 +357,7 @@ def verify_collection_provenance(
     1. **missing** — no resident manifest at all -> :data:`PROVENANCE_MISSING`.
     2. **tampered** — wrong/absent ``provenance_version``, a missing required key,
        or an empty ``indexed_commit`` / ``profile_fingerprint`` /
-       ``provider_revision`` -> :data:`PROVENANCE_TAMPERED`.
+       ``provider_revision`` / ``point_set_id`` -> :data:`PROVENANCE_TAMPERED`.
     3. **stale** — ``indexed_commit`` != the frozen corpus commit, or a *recorded*
        ``corpus_sha256`` that differs from the frozen ``corpus_sha256``
        -> :data:`PROVENANCE_STALE`.
@@ -426,11 +432,12 @@ def verify_collection_provenance(
         )
 
     for field_name in PROVENANCE_RECORDED_FIELDS:
-        if not snapshot.get(field_name):
+        value = snapshot[field_name]
+        if not isinstance(value, str) or not value.strip():
             return ProvenanceVerification(
                 verified=False,
                 reason_code=PROVENANCE_TAMPERED,
-                detail=f"provenance manifest field {field_name!r} is empty/absent",
+                detail=f"provenance manifest field {field_name!r} must be a nonblank string",
                 manifest=snapshot,
             )
 
@@ -561,6 +568,16 @@ def verify_collection_provenance(
 # ---------------------------------------------------------------------------
 
 
+def _check_file_ids(ranked_ids: Sequence[str]) -> None:
+    """Require a file ranking, after any per-channel chunk aggregation."""
+    if isinstance(ranked_ids, (str, bytes)) or any(
+        not isinstance(doc, str) or not doc.strip() for doc in ranked_ids
+    ):
+        raise InvalidRankingError("expected a sequence of nonempty file IDs")
+    if len(set(ranked_ids)) != len(ranked_ids):
+        raise InvalidRankingError("duplicate file ID in evaluated ranking")
+
+
 def _gain(rel: float) -> float:
     """Exponential relevance gain ``2**rel - 1`` (binary rel reduces to 1)."""
     return float((2.0 ** float(rel)) - 1.0)
@@ -571,6 +588,7 @@ def dcg_at_k(ranked_ids: Sequence[str], relevance: Mapping[str, float], k: int) 
 
     ``relevance`` maps doc-id -> graded relevance; unlisted docs are 0.
     """
+    _check_file_ids(ranked_ids)
     total = 0.0
     for i, doc_id in enumerate(ranked_ids[:k]):
         rel = relevance.get(doc_id, 0.0)
@@ -581,6 +599,7 @@ def dcg_at_k(ranked_ids: Sequence[str], relevance: Mapping[str, float], k: int) 
 
 def ndcg_at_k(ranked_ids: Sequence[str], relevance: Mapping[str, float], k: int) -> float:
     """Normalized DCG@k. Returns 0.0 when there is no attainable gain."""
+    actual = dcg_at_k(ranked_ids, relevance, k)
     ideal_order = sorted(relevance.values(), reverse=True)
     idcg = 0.0
     for i, rel in enumerate(ideal_order[:k]):
@@ -588,11 +607,12 @@ def ndcg_at_k(ranked_ids: Sequence[str], relevance: Mapping[str, float], k: int)
             idcg += _gain(rel) / np.log2(i + 2)
     if idcg <= 0.0:
         return 0.0
-    return dcg_at_k(ranked_ids, relevance, k) / idcg
+    return actual / idcg
 
 
 def reciprocal_rank(ranked_ids: Sequence[str], relevant_ids: Iterable[str]) -> float:
     """Reciprocal rank of the first relevant doc (1-indexed); 0 if none."""
+    _check_file_ids(ranked_ids)
     relevant = set(relevant_ids)
     for i, doc_id in enumerate(ranked_ids):
         if doc_id in relevant:
@@ -602,6 +622,7 @@ def reciprocal_rank(ranked_ids: Sequence[str], relevant_ids: Iterable[str]) -> f
 
 def recall_at_k(ranked_ids: Sequence[str], relevant_ids: Iterable[str], k: int) -> float:
     """Fraction of relevant docs retrieved in the top ``k``."""
+    _check_file_ids(ranked_ids)
     relevant = set(relevant_ids)
     if not relevant:
         return 0.0
@@ -627,20 +648,23 @@ def _normalize_ranking(raw: Any) -> Tuple[List[str], Dict[str, float]]:
     Accepts either a list of doc-ids, or a list of ``(doc_id, score)`` pairs /
     ``{"doc_id":..., "score":...}`` dicts. Scores are optional.
     """
+    if isinstance(raw, (str, bytes, Mapping)):
+        raise InvalidRankingError("expected a sequence of file hits")
     ranked: List[str] = []
     scores: Dict[str, float] = {}
     for item in raw:
         if isinstance(item, Mapping):
-            doc_id = item["doc_id"]
-            if "score" in item and item["score"] is not None:
-                scores[doc_id] = float(item["score"])
-        elif isinstance(item, (tuple, list)):
-            doc_id = item[0]
-            if len(item) > 1 and item[1] is not None:
-                scores[doc_id] = float(item[1])
+            doc_id, score = item.get("doc_id"), item.get("score")
+        elif isinstance(item, (tuple, list)) and len(item) == 2:
+            doc_id, score = item
         else:
-            doc_id = item
+            doc_id, score = item, None
         ranked.append(doc_id)
+        if score is not None:
+            if not isinstance(doc_id, str) or not math.isfinite(float(score)):
+                raise InvalidRankingError("invalid file ID or nonfinite score")
+            scores[doc_id] = float(score)
+    _check_file_ids(ranked)
     return ranked, scores
 
 
@@ -757,8 +781,7 @@ class RetrievalBenchmarkHarness:
         ]
         consumed_ids = [q["id"] for q in queries]
 
-        # Pass 1: run single-channel arms and cache per-query rankings so fused
-        # arms can attribute per-channel ranks without any instrumentation.
+        # Compare fused results with independent rankings for the same query.
         channel_cache: Dict[str, Dict[str, _ChannelRun]] = {c: {} for c in CHANNEL_ARMS}
 
         arm_results: Dict[str, Any] = {}
@@ -782,6 +805,9 @@ class RetrievalBenchmarkHarness:
                 t0 = time.perf_counter()
                 try:
                     raw = spec.fn(query)
+                except InvalidRankingError:
+                    # Broken evidence invalidates the run, even below the error-rate budget.
+                    raise
                 except Exception:  # noqa: BLE001 - error rate is a measured metric
                     errors += 1
                     latencies.append((time.perf_counter() - t0) * 1000.0)
@@ -794,7 +820,7 @@ class RetrievalBenchmarkHarness:
                 if not ranked_ids:
                     zero_results += 1
 
-                # Cache single-channel rankings for later fused attribution.
+                # Cache single-channel rankings for later comparison.
                 if arm_name in CHANNEL_ARMS:
                     ranks = {doc_id: i + 1 for i, doc_id in enumerate(ranked_ids)}
                     channel_cache[arm_name][qid] = _ChannelRun(ranks=ranks, scores=scores)
