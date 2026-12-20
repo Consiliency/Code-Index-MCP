@@ -5078,6 +5078,7 @@ class EnhancedDispatcher:
             profile_id=_sem.semantic_profile.profile_id if _sem is not None else None,
             new_relative_path=new_relative,
             preserve_matching_summaries=True,
+            capture_move_points=not ctx.staging,
             expected_summary_profile_id=semantic_contract.get("profile_id"),
             expected_prompt_fingerprint=semantic_contract.get("prompt_fingerprint"),
         )
@@ -5105,6 +5106,9 @@ class EnhancedDispatcher:
                 content_hash=content_hash,
                 # Only staged moves can be deferred later (#117).
                 **({"move_record": move_record} if ctx.staging else {}),
+                defer_vector_cleanup=(
+                    not ctx.staging and _sem is None and getattr(self, "_semantic_enabled", False)
+                ),
             )
             if not moved:
                 raise FileNotFoundError(old_relative)

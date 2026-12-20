@@ -19,7 +19,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from importlib.resources import files
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple, Union
 
 from ..config.env_vars import get_index_snapshot_stall_seconds
 from ..core.errors import TransientArtifactError
@@ -2625,6 +2625,23 @@ class SQLiteStore:
             (file_id,),
         ).fetchall()
 
+    def _retire_chunk_points(self, conn: sqlite3.Connection, stale_ids: set[str]) -> None:
+        identifiers = sorted(stale_ids)
+        points = {}
+        for start in range(0, len(identifiers), 64):
+            batch = identifiers[start : start + 64]
+            clause = " OR ".join("chunk_id=? OR chunk_id LIKE ? ESCAPE '\\'" for _ in batch)
+            parameters = [value for key in batch for value in (key, _escape_like(key) + ":part:%")]
+            for point in conn.execute(
+                f"SELECT profile_id, chunk_id, point_id, collection FROM semantic_points WHERE {clause}",
+                parameters,
+            ).fetchall():
+                points[(point["profile_id"], point["chunk_id"])] = dict(point)
+        self._record_pending_vector_deletions(conn, list(points.values()))
+        conn.executemany(
+            "DELETE FROM semantic_points WHERE profile_id=? AND chunk_id=?", list(points)
+        )
+
     def delete_chunks_for_file(
         self, file_id: int, *, preserve_imported: bool = False, preserve_summaries: bool = False
     ) -> int:
@@ -2657,23 +2674,7 @@ class SQLiteStore:
             file = conn.execute("SELECT relative_path FROM files WHERE id=?", (file_id,)).fetchone()
             if file and file[0]:
                 stale_ids.add(f"{file[0]}:file-summary")
-            identifiers = sorted(stale_ids)
-            points = {}
-            for start in range(0, len(identifiers), 64):
-                batch = identifiers[start : start + 64]
-                clause = " OR ".join("chunk_id=? OR chunk_id LIKE ? ESCAPE '\\'" for _ in batch)
-                parameters = [
-                    value for key in batch for value in (key, _escape_like(key) + ":part:%")
-                ]
-                for point in conn.execute(
-                    f"SELECT profile_id, chunk_id, point_id, collection FROM semantic_points WHERE {clause}",
-                    parameters,
-                ).fetchall():
-                    points[(point["profile_id"], point["chunk_id"])] = dict(point)
-            self._record_pending_vector_deletions(conn, list(points.values()))
-            conn.executemany(
-                "DELETE FROM semantic_points WHERE profile_id=? AND chunk_id=?", list(points)
-            )
+            self._retire_chunk_points(conn, stale_ids)
             if not preserve_summaries:
                 conn.executemany(
                     "DELETE FROM chunk_summaries WHERE chunk_hash=?",
@@ -4154,6 +4155,8 @@ class SQLiteStore:
         repository_id: int,
         content_hash: str,
         move_record: Optional[Dict[str, Any]] = None,
+        *,
+        defer_vector_cleanup: bool = False,
     ) -> bool:
         """Record a file move operation.
 
@@ -4177,6 +4180,21 @@ class SQLiteStore:
             if cursor.rowcount <= 0:
                 logger.warning("File not found for move: %s", old_path)
                 return False
+
+            if defer_vector_cleanup:
+                # The missing lease leaves no shadow to retire old path and split links.
+                self._assert_chunk_scheme_deletable(conn)
+                file_id = conn.execute(
+                    "SELECT id FROM files WHERE repository_id=? AND relative_path=?",
+                    (repository_id, new_path),
+                ).fetchone()[0]
+                stale_ids = {
+                    row["chunk_id"]
+                    for row in self._chunks_with_summary_owners(conn, file_id)
+                    if row["summary_file_id"] in (None, file_id)
+                }
+                stale_ids.add(f"{old_path}:file-summary")
+                self._retire_chunk_points(conn, stale_ids)
 
             # Record the move
             cursor = conn.execute(
@@ -4402,6 +4420,7 @@ class SQLiteStore:
         preserve_matching_summaries: bool = False,
         expected_summary_profile_id: Optional[str] = None,
         expected_prompt_fingerprint: Optional[str] = None,
+        capture_move_points: bool = False,
     ) -> Dict[str, Any]:
         """Plan summary/vector invalidation for a file mutation without mutating state."""
         result: Dict[str, Any] = {
@@ -4430,6 +4449,8 @@ class SQLiteStore:
         result["file_id"] = file_id
 
         with self._get_connection() as conn:
+            if capture_move_points and not conn.in_transaction:
+                conn.execute("BEGIN")
             assert_chunk_scheme_readable(conn)
             chunks = self._chunks_with_summary_owners(conn, file_id)
             result["source_chunk_ids"] = [str(chunk["chunk_id"]) for chunk in chunks]
@@ -4459,7 +4480,7 @@ class SQLiteStore:
                         params.extend([chunk_id, f"{_escape_like(chunk_id)}:part:%"])
                     params.append(result["file_summary_chunk_id"])
                     vector_rows = conn.execute(
-                        f"""SELECT chunk_id
+                        f"""SELECT chunk_id, point_id, collection
                             FROM semantic_points
                             WHERE profile_id = ?
                               AND (({like_clauses}) OR chunk_id = ?)""",
@@ -4467,13 +4488,15 @@ class SQLiteStore:
                     ).fetchall()
                 else:
                     vector_rows = conn.execute(
-                        """SELECT chunk_id
+                        """SELECT chunk_id, point_id, collection
                            FROM semantic_points
                            WHERE profile_id = ?
                              AND chunk_id = ?""",
                         (profile_id, result["file_summary_chunk_id"]),
                     ).fetchall()
                 vector_chunk_ids.extend(str(row[0]) for row in vector_rows)
+                if capture_move_points:
+                    result["move_points"] = [dict(row) for row in vector_rows]
 
         preserved: List[str] = []
         deleted: List[str] = []
@@ -4508,6 +4531,42 @@ class SQLiteStore:
             deleted or result["requires_file_summary_regeneration"]
         )
         return result
+
+    def retire_moved_semantics(self, profile_id: str, plan: Mapping[str, Any]) -> Tuple[int, int]:
+        """Retire only the old mappings recorded before the move, under the writer lock."""
+        with self._get_connection() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            self._assert_chunk_scheme_deletable(conn)
+            file_id = plan["file_id"]
+            owned = {
+                row["chunk_id"]
+                for row in self._chunks_with_summary_owners(conn, file_id)
+                if row["summary_file_id"] in (None, file_id)
+            }
+            if not conn.execute(
+                "SELECT 1 FROM files WHERE relative_path=? AND is_deleted=FALSE",
+                (plan["relative_path"],),
+            ).fetchone():
+                owned.add(plan["file_summary_chunk_id"])
+            retired = []
+            for point in plan["move_points"]:
+                key = point["chunk_id"]
+                if key not in owned and key.rpartition(":part:")[0] not in owned:
+                    continue
+                removed = conn.execute(
+                    """DELETE FROM semantic_points
+                       WHERE profile_id=? AND chunk_id=? AND point_id=? AND collection IS ?""",
+                    (profile_id, point["chunk_id"], point["point_id"], point["collection"]),
+                )
+                if removed.rowcount:
+                    retired.append({**point, "profile_id": profile_id})
+            self._record_pending_vector_deletions(conn, retired)
+            summaries = conn.executemany(
+                "DELETE FROM chunk_summaries WHERE file_id=? AND chunk_hash=?",
+                [(file_id, key) for key in plan["summary_chunk_ids_to_delete"]],
+            )
+            return len(retired), summaries.rowcount
 
     def get_missing_summaries(self, limit: int = 100) -> List[Dict[str, Any]]:
         """Find chunks that don't have summaries yet."""

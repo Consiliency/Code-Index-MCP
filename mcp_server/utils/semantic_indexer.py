@@ -3388,13 +3388,19 @@ class SemanticIndexer:
                 ),
             }
 
-        vector_chunk_ids = list(invalidation.get("vector_chunk_ids", []) or [])
-        deleted_vectors, deleted_mappings = self._delete_mapped_vectors(
-            profile_id, vector_chunk_ids, sqlite_store
-        )
-        deleted_summaries = sqlite_store.delete_chunk_summaries(
-            list(invalidation.get("summary_chunk_ids_to_delete", []) or [])
-        )
+        if "move_points" in invalidation:
+            deleted_vectors = 0
+            deleted_mappings, deleted_summaries = sqlite_store.retire_moved_semantics(
+                profile_id, invalidation
+            )
+        else:
+            vector_chunk_ids = list(invalidation.get("vector_chunk_ids", []) or [])
+            deleted_vectors, deleted_mappings = self._delete_mapped_vectors(
+                profile_id, vector_chunk_ids, sqlite_store
+            )
+            deleted_summaries = sqlite_store.delete_chunk_summaries(
+                list(invalidation.get("summary_chunk_ids_to_delete", []) or [])
+            )
         return {
             "vectors_deleted": deleted_vectors,
             "mappings_deleted": deleted_mappings,

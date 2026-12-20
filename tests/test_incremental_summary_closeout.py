@@ -251,6 +251,10 @@ def test_enabled_lease_loss_requires_completed_batch(
         if fault == "first":
             # Retain a genuine pending orphan even before the move.
             assert store.admit_semantic_point_links([("fixture", old, 43, "collection")], {})
+            store.upsert_semantic_point("fixture", f"{old}:part:1:1", 43, "collection")
+            store.upsert_semantic_point("fixture", f"{path.name}:file-summary", 44, "collection")
+        elif fault == "empty":
+            store.delete_semantic_point_mappings("fixture", [old])
         target = path.rename(path.with_name("renamed.py"))
         change = FileChange(target.name, action, path.name)
     else:
@@ -298,8 +302,12 @@ def test_enabled_lease_loss_requires_completed_batch(
             assert summary == original
     assert calls.batches == [[target]]
     if action == "renamed" and fault == "first":
-        assert calls.deletes == [("collection", [41, 43])]
-    elif action == "modified" and fault == "empty":
+        assert not store.get_semantic_point_ids("fixture", [f"{path.name}:file-summary"])
+        assert not store.get_semantic_point_ids("fixture", [f"{old}:part:1:1"])
+        assert len(calls.deletes) == 1
+        collection, deleted = calls.deletes[0]
+        assert collection == "collection" and sorted(deleted) == [41, 43, 44]
+    elif fault == "empty":
         assert not calls.deletes
     else:
         assert calls.deletes == [("collection", [41])] * (1 + calls.failures)
@@ -636,6 +644,7 @@ def test_live_strict_rename_preserves_sqlite_chunks(
         "remove_owner",
         "reassign_on_delete",
         "rename_owner",
+        "claim_on_move",
         "refresh",
     ],
 )
@@ -708,6 +717,31 @@ def test_live_strict_semantics_preserve_foreign_summary_and_points(
     monkeypatch.setattr(
         dispatcher, "_semantic_registry", SimpleNamespace(lease=lease, _resolve=lambda *args: None)
     )
+
+    if owner_changes == "claim_on_move":
+        with monkeypatch.context() as lexical:
+            lexical.setattr(dispatcher, "_semantic_enabled", False)
+            assert not dispatcher.index_file(ctx, tax).error
+            assert not dispatcher.index_file(ctx, vat).error
+        chunk = store.find_chunk_at_line(vat.name, 2)["chunk_hash"]
+        assert store.find_chunk_at_line(tax.name, 2)["chunk_hash"] == chunk
+        move = store.move_file
+        claimed = []
+
+        def move_then_claim(*args, **kwargs) -> bool:
+            moved = move(*args, **kwargs)
+            assert dispatcher.rebuild_semantic_for_paths(ctx, [vat])["semantic_indexed"] == 1
+            claimed.extend(store.get_semantic_point_ids("fixture", [chunk]))
+            return moved
+
+        monkeypatch.setattr(store, "move_file", move_then_claim)
+        target = tax.rename(tax.with_name("moved.py"))
+        assert dispatcher.move_file(ctx, tax, target).status == IndexResultStatus.ERROR
+        assert store.get_chunk_summary(chunk)["file_id"] == store.get_file_by_path(vat)["id"]
+        assert len(claimed) == 1 and store.get_semantic_point_ids("fixture", [chunk]) == claimed
+        assert active[claimed[0]]["file"] == str(vat)
+        assert not store.get_pending_vector_deletions() and not deleted
+        return
 
     assert not dispatcher.index_file(ctx, tax).error
     tax_id = store.get_file_by_path(tax)["id"]
