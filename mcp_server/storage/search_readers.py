@@ -116,6 +116,8 @@ def lexical_candidate(
         "language": row.get("language") or "unknown",
         "_rerank_doc": body or snippet,
     }
+    if chunk and chunk["snippet_line"] != line:
+        candidate["_snippet_line"] = chunk["snippet_line"]
     if chunk and include_source_metadata:
         metadata = extract_matching_source_metadata(chunk.get("metadata"))
         if metadata is not None:

@@ -318,8 +318,13 @@ def _normalize_search_result(
         # Cached public rows already carry line numbers. Still check their paths.
         numbered_snippet = str(snippet_value)
         if not from_cache:
+            snippet_line = raw_result.get("_snippet_line")
+            hybrid_metadata = raw_result.get("metadata")
+            if snippet_line is None and isinstance(hybrid_metadata, dict):
+                snippet_line = hybrid_metadata.get("_snippet_line")
+            first_line = snippet_line if isinstance(snippet_line, int) else start_line
             numbered_snippet = "\n".join(
-                f"{start_line + i}: {line}" for i, line in enumerate(numbered_snippet.split("\n"))
+                f"{first_line + i}: {line}" for i, line in enumerate(numbered_snippet.split("\n"))
             )
 
         normalized: dict[str, Any] = {
@@ -1748,8 +1753,8 @@ async def search(
             filters["file_filter"] = file_filter
 
         cache_params = {
-            # v4 binds excerpts to their matching chunks and repository roots.
-            "cache_route": 4,
+            # v5 numbers excerpts from their position within the matching chunk.
+            "cache_route": 5,
             "repo_id": ctx.repo_id,
             "generation": ctx.generation_key,
             "mode": effective_mode,

@@ -235,6 +235,7 @@ def _search_match_from_raw(raw: Any) -> ClientSearchMatch:
             semantic_profile_id=raw.get("semantic_profile_id"),
             semantic_collection_name=raw.get("semantic_collection_name"),
             language=raw.get("language"),
+            _snippet_line=raw.get("_snippet_line"),
         )
     return ClientSearchMatch(
         file=str(getattr(raw, "file", "")),
@@ -488,6 +489,7 @@ def search_result_for_gateway(result: ClientSearchResult) -> list[dict[str, Any]
                 "line_end": item.line_end,
                 "symbol": item.symbol,
                 "snippet": item.snippet,
+                "_snippet_line": item._snippet_line,
                 "last_indexed": item.last_indexed,
                 "source_metadata": item.source_metadata,
             }.items()

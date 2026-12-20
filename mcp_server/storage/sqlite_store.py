@@ -675,8 +675,8 @@ class SQLiteStore:
         columns = "rowid, file_id, content" if read_all else "rowid, file_id"
         for row in conn.execute(f"SELECT {columns} FROM fts_code ORDER BY rowid"):
             rowid, key = row[:2]
-            file_id = key if isinstance(key, int) else aliases.get(key) if isinstance(key, str) else None
-            owner = owners.get(file_id)
+            file_id = aliases.get(key) if isinstance(key, str) else key
+            owner = owners.get(file_id) if isinstance(file_id, int) else None
             if owner is None:
                 if orphan_rowids is not None:
                     orphan_rowids.append(rowid)
@@ -3923,6 +3923,7 @@ class SQLiteStore:
             return None
 
         terms = ['"' + w.replace('"', '""') + '"' for w in query_words if w]
+        snippet_offset = 0
         if not terms:
             # No query words: return the chunk with the most content
             best_chunk = max(chunks, key=lambda c: len(c["content"] or ""))
@@ -3932,6 +3933,9 @@ class SQLiteStore:
             # published generation. Terms may be split across chunks.
             # Prefer the original spelling (e.g. C++ over C) among token hits.
             spellings = [word.casefold() for word in query_words if not word.isalnum()]
+            # Distinguish FTS markers from literal markup and ellipses in the body.
+            marker = uuid.uuid4().hex
+            opening, closing_mark, omitted = f"<{marker}>", f"</{marker}>", f":{marker}:"
             with closing(sqlite3.connect(":memory:")) as ranking:
                 ranking.execute("CREATE VIRTUAL TABLE chunks USING fts5(content, exact UNINDEXED)")
                 ranking.executemany(
@@ -3947,12 +3951,32 @@ class SQLiteStore:
                 )
                 for expression in dict.fromkeys((" ".join(terms), " OR ".join(terms))):
                     match = ranking.execute(
-                        "SELECT rowid, snippet(chunks, 0, '<mark>', '</mark>', '...', 32) "
+                        "SELECT rowid, snippet(chunks, 0, ?, ?, ?, 32) "
                         "FROM chunks WHERE chunks MATCH ? ORDER BY exact DESC, rank, rowid LIMIT 1",
-                        (expression,),
+                        (opening, closing_mark, omitted, expression),
                     ).fetchone()
                     if match:
                         best_chunk, snippet = chunks[match[0]], match[1]
+                        if snippet.startswith(omitted):
+                            excerpt = (
+                                snippet.removeprefix(omitted)
+                                .removesuffix(omitted)
+                                .replace(opening, "")
+                                .replace(closing_mark, "")
+                            )
+                            body = best_chunk["content"]
+                            position = (
+                                body.find(excerpt)
+                                if snippet.endswith(omitted)
+                                else body.rfind(excerpt)
+                            )
+                            if position >= 0:
+                                snippet_offset = body.count("\n", 0, position)
+                        snippet = (
+                            snippet.replace(opening, "<mark>")
+                            .replace(closing_mark, "</mark>")
+                            .replace(omitted, "...")
+                        )
                         break
                 else:
                     return None
@@ -3975,6 +3999,7 @@ class SQLiteStore:
             "content": best_chunk["content"],
             "metadata": self._lexical_metadata(best_chunk["metadata"]),
             "snippet": snippet,
+            "snippet_line": best_chunk["line_start"] + snippet_offset,
         }
 
     def search_symbols_fts(self, query: str, limit: int = 20) -> List[Dict]:

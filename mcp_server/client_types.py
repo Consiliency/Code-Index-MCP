@@ -114,6 +114,7 @@ class ClientSearchMatch:
     semantic_profile_id: str | None = None
     semantic_collection_name: str | None = None
     language: str | None = None
+    _snippet_line: int | None = None
 
 
 @dataclass(frozen=True)

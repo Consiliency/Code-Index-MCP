@@ -102,6 +102,40 @@ async def test_number_lines_exactly_once_across_cache_hits(route, monkeypatch):
     fuzzy.search_fuzzy.assert_called_once()
 
 
+@pytest.mark.parametrize("mode", ["bm25", "hybrid", "classic"])
+async def test_chunk_excerpt_line_numbers_keep_the_chunk_span(
+    route, search_cache, sqlite_store, monkeypatch, mode
+):
+    ctx, search = route
+    ctx.sqlite_store = sqlite_store
+    repo = sqlite_store.create_repository(str(ctx.workspace_root), "demo")
+    file_id = sqlite_store.store_file(repo, ctx.workspace_root / "example.py", "example.py")
+    body = "".join(f"line{i:02} some words follow\n" for i in range(1, 76)) + "TargetName"
+    sqlite_store.store_chunk(file_id, body, 0, len(body), 1, 76, "chunk", "node", "example")
+    sqlite_store._refresh_fts_code_for_file(file_id, source=body)
+
+    bm25 = gateway.GenerationBM25(sqlite_store)
+    hybrid = gateway.HybridSearch(
+        sqlite_store,
+        bm25_indexer=bm25,
+        config=gateway.HybridSearchConfig(enable_fuzzy=False, enable_semantic=False),
+    )
+    monkeypatch.setattr(gateway, "_search_backends_for_repo", lambda ctx: (bm25, None, hybrid))
+    gateway.dispatcher.search.side_effect = lambda ctx, query, **kw: bm25.search(query)
+
+    cold = await search(mode=mode)
+    assert cold == await search(mode=mode)
+    assert search_cache.set.await_count == 1
+    (hit,) = cold
+    assert set(hit) == {"file", "start_line", "end_line", "snippet"}
+    assert (hit["start_line"], hit["end_line"]) == (1, 76)
+    assert hit["snippet"].splitlines()[-1] == "76: <mark>TargetName</mark>"
+    if mode == "hybrid":
+        monkeypatch.setattr(gateway, "query_cache", None)
+        assert cold == await search(mode=mode)
+        assert hybrid._search_stats["cache_hits"] == 1
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "code,status",

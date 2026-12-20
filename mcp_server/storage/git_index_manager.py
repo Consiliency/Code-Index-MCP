@@ -2779,7 +2779,9 @@ class GitAwareIndexManager:
             orphans: list[int] = []
             owners = store.source_inventory(connection, orphan_rowids=orphans)
             if orphans:
-                raise StagedRebuildError("Staged index has orphaned lexical rows; run a full rebuild")
+                raise StagedRebuildError(
+                    "Staged index has orphaned lexical rows; run a full rebuild"
+                )
             for owner in owners.values():
                 if not owner.has_source:
                     continue
