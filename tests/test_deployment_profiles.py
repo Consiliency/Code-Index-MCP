@@ -484,6 +484,32 @@ def summary_opt_in(monkeypatch):
     monkeypatch.setenv("TYPESAFE_API_KEY", "offline-only")
 
 
+@pytest.mark.parametrize("mode", ["off", "unknown", "shadow", "enforce"])
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("MCP_SUMMARY_DECISION_PROVIDER", "openai"),
+        ("MCP_DEPLOYMENT_PROFILE", "fleet_local"),
+        ("MCP_ALLOW_COMMERCIAL_EGRESS", "0"),
+        ("TYPESAFE_API_KEY", ""),
+    ],
+)
+def test_local_summary_enforce_grants_no_provider_access(
+    summary_opt_in, monkeypatch, mode, key, value
+):
+    from mcp_server.config import settings
+
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
+    monkeypatch.setenv(key, value)
+    current = settings.summary_decision_mode()
+    denied = key != "TYPESAFE_API_KEY"  # The adapter checks the credential at dispatch.
+    provider = mode in ("shadow", "enforce") and not denied
+    assert settings.summary_decisions_allowed(current) is provider
+    assert settings.summary_decisions_enabled(current) is (mode == "enforce" or provider)
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
+    assert not settings.summary_decisions_enabled(current)
+
+
 @pytest.mark.parametrize("mode", ["shadow", "enforce"])
 @pytest.mark.parametrize(
     "key,value",

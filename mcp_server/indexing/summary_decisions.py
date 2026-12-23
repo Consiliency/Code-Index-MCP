@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import sqlite3
+import time
 import tokenize
 import warnings
 from collections import Counter
@@ -152,7 +153,7 @@ def capture_predecessor(ctx: RepoContext, path: Path) -> Predecessor | None:
     """Copy at most one small file's eligible rows before replacement. Never persist old code."""
     if (
         path.suffix != ".py"
-        or not settings.summary_decisions_allowed(settings.summary_decision_mode())
+        or not settings.summary_decisions_enabled(settings.summary_decision_mode())
         or ctx.staging
     ):
         return None
@@ -423,6 +424,7 @@ def verified_evidence(
 
 async def partition(
     *,
+    mode: settings.DecisionMode,
     chunks: Sequence[dict[str, Any]],
     source: str,
     evidence: dict[str, Evidence],
@@ -433,7 +435,12 @@ async def partition(
     stop_reason: Callable[[], str] | None = None,
     priors: dict[str, Prior] | None = None,
 ) -> tuple[tuple[LocalDescription, ...], dict[str, Prior]]:
-    """Decide once per real slot. Ordinary generation owns every unresolved target."""
+    """Resolve verified targets locally in enforce, or only observe scores in shadow.
+
+    The syntax template or eligible predecessor is the whole proof. Enforce never
+    consults a provider, and shadow scores never resolve a target. Ordinary
+    generation owns every unresolved target.
+    """
     local = []
     reused = {}
     offset = 0
@@ -454,6 +461,22 @@ async def partition(
             continue
         if priors is None and not any(evidence[cid].description for cid in ids):
             work.fallback("no_template", size)
+            continue
+        if not settings.summary_decisions_enabled(mode):
+            work.fallback("denied", size)
+            continue
+        if mode is settings.DecisionMode.ENFORCE:
+            if deadline - time.monotonic() < 0.001:
+                work.fallback("timeout", size)
+                continue
+            for cid in ids:
+                text = evidence[cid].description
+                if priors is not None and cid in priors:
+                    reused[cid] = priors[cid]
+                elif priors is None and text:
+                    local.append(LocalDescription(cid, text))
+                else:
+                    work.fallback("no_template" if priors is None else "no_prior", 1)
             continue
         decision = await decide_summary(
             language="python",
@@ -485,17 +508,11 @@ async def partition(
             text = evidence[cid].description
             if priors is not None:
                 if cid in priors and score.cosmetic_diff >= decision.thresholds.cosmetic_diff:
-                    if decision.can_enforce:
-                        reused[cid] = priors[cid]
-                    else:
-                        work.fallback("shadow_reuse", 1)
+                    work.fallback("shadow_reuse", 1)
                 else:
                     work.fallback("low_score" if cid in priors else "no_prior", 1)
             elif text and score.self_describing >= decision.thresholds.self_describing:
-                if decision.can_enforce:
-                    local.append(LocalDescription(cid, text))
-                else:
-                    work.fallback("shadow_local", 1)
+                work.fallback("shadow_local", 1)
             else:
                 work.fallback("no_template" if not text else "low_score", 1)
     if offset < len(chunks):

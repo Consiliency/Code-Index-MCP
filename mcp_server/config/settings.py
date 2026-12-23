@@ -1215,6 +1215,13 @@ def summary_decisions_allowed(mode: DecisionMode) -> bool:
     )
 
 
+def summary_decisions_enabled(mode: DecisionMode) -> bool:
+    """Admit local enforce on its opt-in alone. Shadow sends source and keeps every gate."""
+    if mode is DecisionMode.ENFORCE:
+        return summary_decision_mode() is mode
+    return summary_decisions_allowed(mode)
+
+
 def role_decisions_allowed(mode: DecisionMode) -> bool:
     """Recheck the requested mode and all egress gates, including in shadow."""
     return (

@@ -274,6 +274,11 @@ Manual summary tools stay separate from the full-sync contract:
 - `summarize_sample` is a diagnostic/sample tool for inspecting summary output
   and does not satisfy the full-sync semantic build contract by itself.
 
+When a chunk is summarized on its own, the configured profile endpoint is tried
+first, with the surrounding file as context. Commercial providers with a key
+follow, then MCP client sampling as the last fallback. The deployment profile
+must permit commercial egress for both of those fallbacks.
+
 ## Large First Semantic Build
 
 A full semantic build summarizes every chunk before it writes any vector, and

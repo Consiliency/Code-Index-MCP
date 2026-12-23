@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from mcp_server.indexing import summary_decisions
 from mcp_server.indexing.decision_policy import SUMMARY_LAYOUT, Probabilities, SummaryFixture
 from mcp_server.indexing.summarization import FileBatchSummarizer, _dispatch_provider
 from mcp_server.setup.semantic_preflight import EnrichmentModelResolution
@@ -23,6 +24,46 @@ TRIVIAL = [
     "from api import Client as Client",
     "LIMIT = 10",
 ]
+# Near misses which no template describes, so ordinary generation owns them.
+PLAIN = [
+    "def name(self): return self.name()",
+    "def set_age(self, age): self.age = age + 1",
+    "from api import Client as Other",
+    "LIMIT = 10 + 1",
+]
+
+
+def _rewrite(store, args, lines):
+    """Index different one-line statements under the same four chunk IDs."""
+    source = "\n".join(lines) + "\n"
+    Path(args["file_path"]).write_text(source)
+    args["file_content"] = source
+    with store._get_connection() as conn:
+        conn.execute(
+            "UPDATE files SET content_hash=?", (hashlib.sha256(source.encode()).hexdigest(),)
+        )
+        for chunk, line in zip(args["chunks"], lines, strict=True):
+            chunk["content"] = line
+            conn.execute(
+                "UPDATE code_chunks SET content=? WHERE chunk_id=?", (line, chunk["chunk_id"])
+            )
+
+
+def _around_decision(monkeypatch, before=lambda: None, after=lambda: None):
+    """Interleave a fault with the C2 decision step, which needs no predictor in enforce."""
+    from mcp_server.indexing import summarization
+
+    decided = []
+    partition = summarization.partition
+
+    async def observed(**kwargs):
+        before()
+        decided.append(await partition(**kwargs))
+        after()
+        return decided[-1]
+
+    monkeypatch.setattr(summarization, "partition", observed)
+    return decided
 
 
 def _profile_response(generations):
@@ -54,7 +95,15 @@ def offline(tmp_path, monkeypatch):
     monkeypatch.setenv("MCP_ALLOW_COMMERCIAL_EGRESS", "1")
     monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "enforce")
     monkeypatch.delenv("CEREBRAS_API_KEY", raising=False)
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
     requests, generations = [], []
+    decide = summary_decisions.decide_summary
+
+    async def shadow_only(**kwargs):
+        assert os.environ["MCP_SUMMARY_DECISIONS"] == "shadow", "Enforce consulted a provider"
+        return await decide(**kwargs)
+
+    monkeypatch.setattr(summary_decisions, "decide_summary", shadow_only)
 
     async def predict(state):
         data = json.loads(state)
@@ -111,8 +160,15 @@ def offline(tmp_path, monkeypatch):
     store.close()
 
 
-async def test_four_target_preview(offline, monkeypatch):
+@pytest.mark.parametrize("profile", [None, "fleet_local", "commercial"])
+async def test_four_target_preview(offline, monkeypatch, profile):
     store, writer, args, requests, generations = offline
+    if profile is None:
+        monkeypatch.delenv("MCP_DEPLOYMENT_PROFILE")
+    else:
+        monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", profile)
+    monkeypatch.delenv("MCP_ALLOW_COMMERCIAL_EGRESS")
+    writer.decision_fixture = None
     writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
     monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
     control = await writer.summarize_file_chunks(**args, persist=False)
@@ -125,8 +181,9 @@ async def test_four_target_preview(offline, monkeypatch):
     monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "enforce")
     generations.clear()
     result = await writer.summarize_file_chunks(**args, persist=False)
-    assert len(requests) == 1 and len(requests[0]["slots"]) == 4 and generations == []
-    assert result.work.decision_attempts == 1 and result.work.decision_targets == 4
+    assert not requests and not generations
+    assert result.work.decision_attempts == result.work.decision_targets == 0
+    assert result.work.local_targets == 4 and not result.work.fallback_reasons
     assert result.work.generation_calls == result.work.generation_targets == 0
     assert [d.chunk_id for d in result.local_descriptions] == ids
     assert result.summaries == ()
@@ -244,8 +301,16 @@ def update(offline, tmp_path, monkeypatch):
     store.close()
 
 
-def test_mixed_real_update_and_repeat(update):
+@pytest.mark.parametrize("profile", [None, "fleet_local", "commercial"])
+def test_mixed_real_update_and_repeat(update, offline, monkeypatch, profile):
     ctx, dispatcher, requests, generations = update
+    _, writer, *_ = offline
+    if profile is None:
+        monkeypatch.delenv("MCP_DEPLOYMENT_PROFILE")
+    else:
+        monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", profile)
+    monkeypatch.delenv("MCP_ALLOW_COMMERCIAL_EGRESS")
+    writer.decision_fixture = None
     store = ctx.sqlite_store
 
     def index(name, body, semantic=True):
@@ -284,7 +349,8 @@ def test_mixed_real_update_and_repeat(update):
     assert sum(r["summary_work"]["generated_targets"] for r in mixed) == 3
     assert sum(r["summary_work"]["reused_targets"] for r in mixed) == 1
     assert all(r["summary_scope_drained"] and not r["summary_remaining_chunks"] for r in mixed)
-    assert len(requests) == 1 and len(generations) == 3
+    assert not requests and len(generations) == 3
+    assert all(not r["summary_work"]["decision_attempts"] for r in mixed)
     assert store.get_chunk_summary(old_id) is None
     with store._get_connection() as conn:
         rows = conn.execute(
@@ -299,12 +365,10 @@ def test_mixed_real_update_and_repeat(update):
     assert reused["summary_text"] == prior["summary_text"]
     assert reused["audit_metadata"]["reuse"]["predecessor_digest"]
     assert reused["prompt_fingerprint"] == prior["prompt_fingerprint"]
-    requests.clear()
     generations.clear()
     cosmetic = index("price", "return 1  +  2")
     assert cosmetic["summary_work"]["reused_targets"] == 1
-    assert len(requests) == 1 and not generations
-    requests.clear()
+    assert not requests and not generations
     repeated = dispatcher.rebuild_semantic_for_paths(
         ctx, [ctx.workspace_root / f"{name}.py" for name in ("price", "name", "total", "tax")]
     )
@@ -326,7 +390,7 @@ def _replace_database(db_path: str, expected_rows: int = 0) -> None:
         "admission",
         "probe",
         "decision",
-        "low",
+        "revoked",
         "generation",
         "authority",
         "write",
@@ -335,8 +399,6 @@ def _replace_database(db_path: str, expected_rows: int = 0) -> None:
     ],
 )
 def test_closeout_generation(update, offline, phase, monkeypatch):
-    from dataclasses import replace
-
     from mcp_server.indexing import summarization
     from mcp_server.indexing.summary_decisions import generation
     from mcp_server.setup import semantic_preflight
@@ -351,14 +413,15 @@ def test_closeout_generation(update, offline, phase, monkeypatch):
     db_path = ctx.sqlite_store.db_path
     generate = writer._call_profile_api
 
-    async def predict(state):
-        requests.append(state)
-        if phase in ("decision", "low"):
+    def revoke():
+        if phase in ("revoked", "generation"):
+            monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
+
+    def invalidate():
+        if phase in ("decision", "revoked"):
             _replace_database(db_path)
         elif phase == "authority":
             ctx.registry_entry.index_generation = "g2"
-        score = 0.0 if phase in ("low", "generation") else 1.0
-        return {"slot_1": {"self_describing": 1.0, "cosmetic_diff": score}}
 
     async def generate_and_replace(*args, **kwargs):
         answer = await generate(*args, **kwargs)
@@ -414,7 +477,7 @@ def test_closeout_generation(update, offline, phase, monkeypatch):
             ),
         )
 
-    writer.decision_fixture = replace(writer.decision_fixture, predict=predict)
+    decided = _around_decision(monkeypatch, revoke, invalidate)
     monkeypatch.setattr(writer, "_call_profile_api", generate_and_replace)
     path.write_text("def price(x):\n    return x + 1\n")
     result = dispatcher.index_file(ctx, path)
@@ -432,11 +495,11 @@ def test_closeout_generation(update, offline, phase, monkeypatch):
     assert stats["summary_scope_drained"] is ok
     assert stats["summary_missing_chunks"] == stats["summary_remaining_chunks"] == 1 - committed
     assert bool(result.error) is not ok
-    assert len(requests) == stats["summary_work"]["decision_attempts"] == int(
-        phase not in ("admission", "probe")
-    )
-    assert len(generations) == stats["summary_work"]["generation_calls"] == int(
-        phase == "generation"
+    assert not requests and not stats["summary_work"]["decision_attempts"]
+    assert len(decided) == int(phase not in ("admission", "probe"))
+    assert all(len(reused) == int(phase not in ("revoked", "generation")) for _, reused in decided)
+    assert (
+        len(generations) == stats["summary_work"]["generation_calls"] == int(phase == "generation")
     )
     assert "cancelled" not in stats["summary_work"]["fallback_reasons"]
     if committed:
@@ -445,8 +508,6 @@ def test_closeout_generation(update, offline, phase, monkeypatch):
 
 @pytest.mark.parametrize("phase", ["before", "decision", "generation", "preflight"])
 def test_closeout_cancelled_coverage(update, offline, phase, monkeypatch):
-    from dataclasses import replace
-
     from mcp_server.indexing.summary_decisions import capture_predecessor
     from mcp_server.setup import semantic_preflight
 
@@ -464,11 +525,13 @@ def test_closeout_cancelled_coverage(update, offline, phase, monkeypatch):
     generate = writer._call_profile_api
     preflight = semantic_preflight.run_semantic_preflight
 
-    async def predict(state):
+    def revoke():
+        if phase != "decision":
+            monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
+
+    def cancel_decision():
         nonlocal stopped
-        requests.append(state)
         stopped = phase == "decision"
-        return {"slot_1": {"cosmetic_diff": 0.0, "self_describing": 0.0}}
 
     async def generate_and_cancel(*args, **kwargs):
         nonlocal stopped
@@ -480,7 +543,7 @@ def test_closeout_cancelled_coverage(update, offline, phase, monkeypatch):
         stopped = True
         return preflight(**kwargs)
 
-    writer.decision_fixture = replace(writer.decision_fixture, predict=predict)
+    decided = _around_decision(monkeypatch, revoke, cancel_decision)
     monkeypatch.setattr(writer, "_call_profile_api", generate_and_cancel)
     monkeypatch.setattr(semantic_preflight, "run_semantic_preflight", cancel_preflight)
     stats = dispatcher.rebuild_semantic_for_paths(
@@ -490,14 +553,21 @@ def test_closeout_cancelled_coverage(update, offline, phase, monkeypatch):
     assert not stats["semantic_indexed"] and stats["semantic_blocked"] == 1
     with closing(sqlite3.connect(ctx.sqlite_store.db_path)) as fresh:
         committed = fresh.execute("SELECT count(*) FROM chunk_summaries").fetchone()[0]
-    assert stats["summaries_committed"] == stats["summaries_written"] == committed == int(
-        phase == "preflight"
+    assert (
+        stats["summaries_committed"]
+        == stats["summaries_written"]
+        == committed
+        == int(phase == "preflight")
     )
     assert stats["summary_remaining_chunks"] == stats["summary_missing_chunks"] == 1 - committed
     assert stats["summary_scope_drained"] is bool(committed)
-    assert len(requests) == stats["summary_work"]["decision_attempts"] == int(phase != "before")
-    assert len(generations) == stats["summary_work"]["generation_calls"] == int(
-        phase in ("generation", "preflight")
+    assert not requests and not stats["summary_work"]["decision_attempts"]
+    assert len(decided) == int(phase != "before")
+    assert all(bool(reused) is (phase == "decision") for _, reused in decided)
+    assert (
+        len(generations)
+        == stats["summary_work"]["generation_calls"]
+        == int(phase in ("generation", "preflight"))
     )
 
 
@@ -592,14 +662,13 @@ async def test_preview_over_stdio(offline, monkeypatch, tmp_path, era):
     malformed = deepcopy(payload)
     malformed["files"][0]["local_descriptions"][0]["origin"] = "generated"
     assert not preview.is_valid(malformed)
-    assert len(requests) == 1 and not generations
+    assert not requests and not generations
 
 
 @pytest.mark.parametrize("case", ["local", "busy", "replaced", "stale", "fenced_after_decision"])
 async def test_lazy_worker(offline, case, monkeypatch):
     import asyncio
     from contextlib import contextmanager
-    from dataclasses import replace
 
     from mcp_server.indexing.lock_registry import WriteGate
     from mcp_server.indexing.summarization import LazyChunkWriter
@@ -609,21 +678,17 @@ async def test_lazy_worker(offline, case, monkeypatch):
     assert "metadata" in item
     if case in ("busy", "stale", "fenced_after_decision"):
         item.pop("metadata")  # Already supported non-search lazy contract.
-    fixture = batch.decision_fixture
     if case in ("busy", "fenced_after_decision"):
-
-        async def low(state):
-            requests.append(state)
-            return {"slot_1": {"self_describing": 0.0, "cosmetic_diff": 1.0}}
-
-        fixture = replace(fixture, predict=low)
+        _rewrite(store, args, PLAIN)
+        item["content"] = PLAIN[0]
+    decided = _around_decision(monkeypatch)
     if case == "stale":
         Path(args["file_path"]).write_text("secret_unindexed_change()")
     writer = LazyChunkWriter(
         store.db_path,
         None,
         summarization_config=batch.summarization_config,
-        decision_fixture=fixture,
+        decision_fixture=batch.decision_fixture,
     )
     writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
     writer.BUSY_RETRY_BASE_SECONDS = 0
@@ -631,8 +696,8 @@ async def test_lazy_worker(offline, case, monkeypatch):
 
     @contextmanager
     def fence():
-        stage = (len(requests), len(generations))
-        if case == "replaced" or (case == "fenced_after_decision" and requests):
+        stage = (len(decided), len(generations))
+        if case == "replaced" or (case == "fenced_after_decision" and decided):
             yield WriteGate.FENCED
         elif case == "busy" and stage not in busy_at:
             busy_at.append(stage)
@@ -652,8 +717,10 @@ async def test_lazy_worker(offline, case, monkeypatch):
         await asyncio.wait_for(writer.queue.join(), 3)
     finally:
         await writer.stop()
-    assert len(requests) == writer.work.decision_attempts == int(
-        case in ("local", "busy", "fenced_after_decision")
+    assert not requests and not writer.work.decision_attempts
+    assert len(decided) == int(case in ("local", "busy", "fenced_after_decision"))
+    assert writer.work.fallback_reasons == (
+        {"no_template": 1} if case in ("busy", "fenced_after_decision") else {}
     )
     assert len(generations) == writer.work.generation_calls == int(case in ("busy", "stale"))
     assert writer.work.local_targets == int(case == "local")
@@ -670,12 +737,12 @@ async def test_lazy_worker(offline, case, monkeypatch):
 @pytest.mark.parametrize("phase", ["queued", "decision", "generation", "retry"])
 async def test_lazy_identical_replacement(offline, phase, monkeypatch):
     from contextlib import contextmanager
-    from dataclasses import replace
 
     from mcp_server.indexing.lock_registry import WriteGate
     from mcp_server.indexing.summarization import LazyChunkWriter
 
     store, batch, args, requests, generations = offline
+    _rewrite(store, args, PLAIN)
     chunk = store.find_chunk_at_line(args["file_path"], 1)
     chunk.pop("metadata")
     locked = False
@@ -690,12 +757,12 @@ async def test_lazy_identical_replacement(offline, phase, monkeypatch):
         finally:
             locked = False
 
-    async def low(state):
+    def decision():
         assert not locked
-        requests.append(state)
         if phase == "decision":
             _replace_database(store.db_path)
-        return {"slot_1": {"self_describing": 0.0, "cosmetic_diff": 0.0}}
+
+    decided = _around_decision(monkeypatch, after=decision)
 
     async def generate(system, prompt):
         assert not locked
@@ -708,7 +775,7 @@ async def test_lazy_identical_replacement(offline, phase, monkeypatch):
         store.db_path,
         None,
         summarization_config=batch.summarization_config,
-        decision_fixture=replace(batch.decision_fixture, predict=low),
+        decision_fixture=batch.decision_fixture,
     )
     writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
     monkeypatch.setattr(writer, "_call_profile_api", bind(_dispatch_provider, generate))
@@ -721,7 +788,8 @@ async def test_lazy_identical_replacement(offline, phase, monkeypatch):
         _replace_database(store.db_path)
         assert await writer._summarize_queued(writer.queue.get_nowait()) is None
     assert writer.fenced_writes == 1 and writer.queue.empty()
-    assert len(requests) == writer.work.decision_attempts == int(phase != "queued")
+    assert not requests and not writer.work.decision_attempts
+    assert len(decided) == int(phase != "queued")
     assert len(generations) == writer.work.generation_calls == int(phase in ("generation", "retry"))
     with closing(sqlite3.connect(store.db_path)) as fresh:
         assert fresh.execute("SELECT count(*) FROM chunk_summaries").fetchone()[0] == 0
@@ -794,6 +862,9 @@ async def test_replacement_stops_followup_generation(offline, monkeypatch, failu
         "different_content",
         "wrong_language",
         "cancel",
+        "cancel_local",
+        "revoked",
+        "switched",
     ],
 )
 async def test_uncertain_decisions(offline, case, monkeypatch):
@@ -801,10 +872,23 @@ async def test_uncertain_decisions(offline, case, monkeypatch):
 
     store, writer, args, requests, generations = offline
     stop = False
+    if case in ("denied", "shadow", "uncalibrated", "malformed", "low", "timeout", "cancel"):
+        monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "shadow")
     if case == "denied":
         monkeypatch.setenv("MCP_ALLOW_COMMERCIAL_EGRESS", "0")
-    elif case == "shadow":
-        monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "shadow")
+    elif case == "cancel_local":
+
+        def cancel():
+            nonlocal stop
+            stop = True
+
+        _around_decision(monkeypatch, before=cancel)
+        args["cancel_check"] = lambda: stop
+    elif case in ("revoked", "switched"):
+        mode = "off" if case == "revoked" else "shadow"
+        _around_decision(
+            monkeypatch, before=lambda: monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
+        )
     elif case == "uncalibrated":
         writer.decision_fixture = None
     elif case == "stale":
@@ -816,7 +900,7 @@ async def test_uncertain_decisions(offline, case, monkeypatch):
     elif case == "overlap":
         with store._get_connection() as conn:
             conn.execute("UPDATE code_chunks SET line_end=2 WHERE chunk_id='id-1'")
-    else:
+    elif case != "shadow":
 
         async def predict(state):
             nonlocal stop
@@ -835,7 +919,7 @@ async def test_uncertain_decisions(offline, case, monkeypatch):
         writer.decision_fixture = replace(writer.decision_fixture, predict=predict)
         if case == "cancel":
             args["cancel_check"] = lambda: stop
-    if case != "cancel":
+    if not case.startswith("cancel"):
         writer._profile_model_resolution = EnrichmentModelResolution(
             "fixture", "fixture", "configured"
         )
@@ -846,29 +930,28 @@ async def test_uncertain_decisions(offline, case, monkeypatch):
         == result.work.decision_attempts
         == int(case in ("low", "shadow", "timeout", "malformed", "cancel"))
     )
-    assert len(generations) == result.work.generation_calls == int(case != "cancel")
+    assert len(generations) == result.work.generation_calls == int(not case.startswith("cancel"))
     assert result.cancelled is stop
     assert result.work.fallback_reasons
-    if case == "shadow":
-        assert result.work.fallback_reasons == {"shadow_local": 4}
+    reasons = {
+        "denied": "denied",
+        "shadow": "shadow_local",
+        "uncalibrated": "missing_credential",
+        "low": "low_score",
+        "cancel_local": "cancelled",
+        "revoked": "denied",
+        "switched": "denied",
+    }
+    if case in reasons:
+        assert result.work.fallback_reasons == {reasons[case]: 4}
 
 
 @pytest.mark.parametrize("persist", [False, True])
 async def test_profile_recovery_preserves_partition_and_persistence(offline, monkeypatch, persist):
-    from dataclasses import replace
-
     from mcp_server.indexing import summarization
 
     store, writer, args, requests, generations = offline
-    original = writer.decision_fixture.predict
-
-    async def mixed(state):
-        answer = await original(state)
-        for key in ("slot_2", "slot_3", "slot_4"):
-            answer[key]["self_describing"] = 0.0
-        return answer
-
-    writer.decision_fixture = replace(writer.decision_fixture, predict=mixed)
+    _rewrite(store, args, TRIVIAL[:1] + PLAIN[1:])
     writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
     monkeypatch.setattr(summarization, "_PROFILE_BATCH_CHUNK_COUNT", 1)
 
@@ -886,7 +969,7 @@ async def test_profile_recovery_preserves_partition_and_persistence(offline, mon
     monkeypatch.setattr(writer, "_call_profile_api", bind(_dispatch_provider, provider))
     result = await writer.summarize_file_chunks(**args, persist=persist)
     assert generations == (["id-1"] if persist else []) + ["id-2", "id-3", "single", "single"]
-    assert len(requests) == int(not persist)
+    assert not requests and result.work.local_targets == int(not persist)
     assert result.work.generation_calls == result.work.generation_targets == len(generations)
     assert result.summaries_committed == result.summaries_written == (4 if persist else 0)
     assert result.work.generated_targets == (4 if persist else 3)
@@ -898,26 +981,18 @@ async def test_profile_recovery_preserves_partition_and_persistence(offline, mon
         )
 
 
-@pytest.mark.parametrize("case", ["off", "local", "low", "replaced"])
+@pytest.mark.parametrize("case", ["off", "local", "plain", "replaced"])
 async def test_search_to_worker_never_activates_a_write(offline, case, monkeypatch, tmp_path):
     import asyncio
-    from dataclasses import replace
 
     from mcp_server.cli.tool_handlers import handle_search_code
     from mcp_server.indexing.summarization import LazyChunkWriter
     from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
 
     _, batch, _, requests, generations = offline
-    source = "def alpha_token(self): return self.name"
+    source = f"def alpha_token(self): return self.name{'()' if case == 'plain' else ''}"
     path, repo = build_temp_repo(tmp_path, "search", seed_files={"alpha.py": source})
     fixture = batch.decision_fixture
-    if case == "low":
-
-        async def low(state):
-            requests.append(state)
-            return {"slot_1": {"self_describing": 0.01, "cosmetic_diff": 0.99}}
-
-        fixture = replace(fixture, predict=low)
     if case == "off":
         monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
         fixture = None
@@ -966,7 +1041,8 @@ async def test_search_to_worker_never_activates_a_write(offline, case, monkeypat
             await asyncio.wait_for(writer.queue.join(), 3)
         finally:
             await writer.stop()
-        assert len(requests) == int(case in ("local", "low"))
+        assert not requests
+        assert writer.work.fallback_reasons.get("no_template", 0) == int(case == "plain")
         assert writer.work.local_targets == int(case == "local")
         assert not generations and not writer.work.generation_calls
         assert store.get_chunk_summary("search") is None
@@ -984,16 +1060,11 @@ async def test_search_to_worker_never_activates_a_write(offline, case, monkeypat
         "directive",
         "import",
         "ambiguous",
-        "low",
-        "malformed",
         "rename",
     ],
 )
-def test_reuse_requires_unambiguous_proof(update, offline, case):
-    from dataclasses import replace
-
+def test_reuse_requires_unambiguous_proof(update, case):
     ctx, dispatcher, requests, generations = update
-    _, writer, *_ = offline
     path = ctx.workspace_root / "target.py"
     source = "def original(value):\n    return value+2\n"
     if case == "import":
@@ -1012,15 +1083,6 @@ def test_reuse_requires_unambiguous_proof(update, offline, case):
         }[case]
         with ctx.sqlite_store._get_connection() as conn:
             conn.execute("UPDATE chunk_summaries SET " + update_field)
-    if case in ("low", "malformed"):
-
-        async def predict(state):
-            requests.append(state)
-            if case == "malformed":
-                return {}
-            return {"slot_1": {"cosmetic_diff": 0.1, "self_describing": 1.0}}
-
-        writer.decision_fixture = replace(writer.decision_fixture, predict=predict)
     current = source.replace("value+2", "value + 2")
     if case == "directive":
         current = "# type: ignore\n" + current
@@ -1032,7 +1094,7 @@ def test_reuse_requires_unambiguous_proof(update, offline, case):
     path.write_text(current)
     result = dispatcher.index_file(ctx, path)
     assert not result.error
-    assert len(requests) == int(case in ("low", "malformed"))
+    assert not requests
     assert len(generations) == 1 and not result.semantic["summary_work"]["reused_targets"]
 
 
@@ -1058,13 +1120,16 @@ def test_incremental_removal_preserves_only_operation_local_proof(update, monkey
     path.write_text("def original(x):\n    return x + 2\n")
     generations.clear()
     assert indexer._index_file(path.name) == "indexed"
-    assert removed == [True] and len(requests) == 1 and not generations
+    assert removed == [True] and not requests and not generations
     assert dispatcher._count_missing_summaries_for_paths(ctx, [path]) == 0
 
 
+@pytest.mark.parametrize("mode", ["shadow", "enforce"])
 @pytest.mark.parametrize(("count", "sizes", "ordinary"), [(7, [4, 1, 1, 1], 0), (19, [4] * 4, 3)])
-async def test_request_and_target_limits(offline, count, sizes, ordinary):
+async def test_request_and_target_limits(offline, monkeypatch, mode, count, sizes, ordinary):
     store, writer, args, requests, generations = offline
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
+    shadow = mode == "shadow"
     file_id = args["file_id"]
     lines = [f"FIELD_{index} = {index}" for index in range(count)]
     source = "\n".join(lines)
@@ -1086,17 +1151,18 @@ async def test_request_and_target_limits(offline, count, sizes, ordinary):
             treesitter_file_id="tree",
         )
         chunks.append(chunk)
-    if ordinary:
+    if ordinary or shadow:
         writer._profile_model_resolution = EnrichmentModelResolution(
             "fixture", "fixture", "configured"
         )
     result = await writer.summarize_file_chunks(
         **{**args, "chunks": chunks, "file_content": source}, persist=False
     )
-    assert [len(r["slots"]) for r in requests] == sizes
-    assert result.work.generation_targets == ordinary
-    assert result.work.local_targets == sum(sizes)
-    assert len(generations) == int(ordinary > 0)
+    assert [len(r["slots"]) for r in requests] == (sizes if shadow else [])
+    assert result.work.generation_targets == (count if shadow else ordinary)
+    assert result.work.local_targets == (0 if shadow else sum(sizes))
+    assert result.work.fallback_reasons.get("window_limit", 0) == ordinary
+    assert bool(generations) is bool(ordinary or shadow)
 
 
 async def test_concurrent_completion_is_coverage_not_a_commit(offline, monkeypatch):
@@ -1126,11 +1192,16 @@ async def test_concurrent_completion_is_coverage_not_a_commit(offline, monkeypat
     assert store.get_chunk_summary("id-1")["summary_text"] == "Concurrent."
 
 
-async def test_decision_exhausting_deadline_never_starts_generation(offline):
+@pytest.mark.parametrize("mode", ["shadow", "enforce"])
+async def test_decision_exhausting_deadline_never_starts_generation(offline, monkeypatch, mode):
     import asyncio
+    import time
     from dataclasses import replace
 
     _, writer, args, requests, generations = offline
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
+    if mode == "enforce":
+        _around_decision(monkeypatch, before=lambda: time.sleep(0.06))
 
     async def slow(state):
         requests.append(state)
@@ -1139,11 +1210,12 @@ async def test_decision_exhausting_deadline_never_starts_generation(offline):
     writer.decision_fixture = replace(writer.decision_fixture, predict=slow)
     result = await writer.summarize_file_chunks(**args, call_timeout_seconds=0.05, persist=False)
     assert result.blocked_call_reason == "timeout"
-    assert len(requests) == 1 and not generations
+    assert len(requests) == int(mode == "shadow") and not generations
+    assert not result.local_descriptions
     assert not result.summaries_committed and result.remaining_chunks == 4
 
 
-async def test_near_miss_templates_generate_even_with_high_scores(offline):
+async def test_near_miss_templates_generate(offline):
     store, writer, args, requests, generations = offline
     lines = [
         "def dynamic(self): return getattr(self, 'name')",
@@ -1151,51 +1223,33 @@ async def test_near_miss_templates_generate_even_with_high_scores(offline):
         "def guard(self, age): assert age; self.age = age",
         "LIMIT = 10",
     ]
-    source = "\n".join(lines)
-    with store._get_connection() as conn:
-        conn.execute(
-            "UPDATE files SET content_hash=?", (hashlib.sha256(source.encode()).hexdigest(),)
-        )
-        for chunk, line in zip(args["chunks"], lines, strict=True):
-            chunk["content"] = line
-            conn.execute(
-                "UPDATE code_chunks SET content=? WHERE chunk_id=?", (line, chunk["chunk_id"])
-            )
-    args["file_content"] = source
+    _rewrite(store, args, lines)
     writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
     result = await writer.summarize_file_chunks(**args, persist=False)
-    assert len(requests) == 1 and generations == [["id-1", "id-2", "id-3"]]
+    assert not requests and generations == [["id-1", "id-2", "id-3"]]
     assert [d.chunk_id for d in result.local_descriptions] == ["id-4"]
     assert [s.chunk_id for s in result.summaries] == generations[0]
     assert not result.summaries_committed and not result.scope_drained
 
 
 async def test_large_file_recovery_only_sends_unresolved_targets(offline, monkeypatch):
-    from dataclasses import replace
     from types import SimpleNamespace
 
     from mcp_server.indexing import summarization
 
     store, writer, args, requests, generations = offline
-    predict = writer.decision_fixture.predict
-
-    async def mixed(state):
-        answer = await predict(state)
-        for slot in ("slot_1", "slot_3"):
-            answer[slot]["self_describing"] = 0.0
-        return answer
+    _rewrite(store, args, [PLAIN[0], TRIVIAL[1], PLAIN[2], TRIVIAL[3]])
 
     async def single(*, line_start, **kwargs):
         generations.append(line_start)
         return SimpleNamespace(summary=f"Generated line {line_start}.")
 
-    writer.decision_fixture = replace(writer.decision_fixture, predict=mixed)
     writer.summarization_config.pop("base_url")
     monkeypatch.setenv("CEREBRAS_API_KEY", "offline-test")
     monkeypatch.setattr("baml_sdk.SummarizeChunkAlone", single)
     monkeypatch.setattr(summarization, "_BATCH_FILE_SIZE_THRESHOLD", 1)
     result = await writer.summarize_file_chunks(**args, persist=False)
-    assert len(requests) == 1 and sorted(generations) == [1, 3]
+    assert not requests and sorted(generations) == [1, 3]
     assert [s.chunk_id for s in result.summaries] == ["id-1", "id-3"]
     assert result.work.generation_calls == result.work.generation_targets == 2
     assert result.work.fallback_reasons["large_file"] == 2
@@ -1256,12 +1310,12 @@ async def test_partial_scope_does_not_retry_missing_ids(offline, monkeypatch):
 @pytest.mark.parametrize("persist", [False, True])
 @pytest.mark.parametrize("case", ["sample", "concurrent", "mixed"])
 async def test_recovery_origin(offline, monkeypatch, mode, persist, case):
-    from dataclasses import replace
     from types import SimpleNamespace
 
     from mcp_server.indexing import summarization
 
     store, writer, args, requests, calls = offline
+    _rewrite(store, args, PLAIN)
     monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
     monkeypatch.setattr(summarization, "_PROFILE_BATCH_CHUNK_COUNT", 1)
     writer._profile_model_resolution = EnrichmentModelResolution(
@@ -1269,16 +1323,8 @@ async def test_recovery_origin(offline, monkeypatch, mode, persist, case):
     )
     args["chunks"] = args["chunks"][: 4 if case == "mixed" else 1]
 
-    async def unavailable(state):
-        requests.append(state)
-        raise RuntimeError("offline")
-
-    writer.decision_fixture = replace(writer.decision_fixture, predict=unavailable)
-
     async def sample(**kwargs):
         calls.append("sampling")
-        if calls.count("sampling") > 1:
-            raise RuntimeError("offline")
         return SimpleNamespace(content=SimpleNamespace(text="Sampled."), model="sampling-model")
 
     writer.session = SimpleNamespace(
@@ -1297,6 +1343,8 @@ async def test_recovery_origin(offline, monkeypatch, mode, persist, case):
     async def profile(system, prompt, **kwargs):
         if "chunk_id:" not in prompt:
             calls.append("single")
+            if case == "sample" or calls.count("single") > 1:
+                raise RuntimeError("offline")
             return "Single.", "single-model"
         cid = re.search("^chunk_id: (.+)$", prompt, re.M)[1]
         calls.append(cid)
@@ -1333,19 +1381,22 @@ async def test_recovery_origin(offline, monkeypatch, mode, persist, case):
         "concurrent": [],
         "mixed": [
             ("id-1", "openai_compatible", "fixture"),
-            ("id-3", "mcp_sampling", "sampling-model"),
-            ("id-4", "openai_compatible", "single-model"),
+            ("id-3", "openai_compatible", "single-model"),
+            ("id-4", "mcp_sampling", "sampling-model"),
         ],
     }[case]
     assert (
         calls
         == {
-            "sample": ["id-1", "sampling"],
+            "sample": ["id-1", "single", "sampling"],
             "concurrent": ["id-1"],
-            "mixed": ["id-1", "id-2", "sampling", "sampling", "single"],
+            "mixed": ["id-1", "id-2", "single", "single", "sampling"],
         }[case]
     )
-    assert len(requests) == int(mode == "enforce" and not persist)
+    assert not requests
+    assert result.work.fallback_reasons.get("no_template", 0) == (
+        len(args["chunks"]) if mode == "enforce" and not persist else 0
+    )
     assert result.work.generation_calls == result.work.generation_targets == len(calls)
     assert result.work.generated_targets == len(expected)
     assert writes == ([cid for cid, _, _ in expected] if persist else [])
@@ -1435,6 +1486,9 @@ async def test_preview_models_across_files(offline, tmp_path, monkeypatch, model
         )
 
     async def provider(system, prompt, **kwargs):
+        if "chunk_id:" not in prompt:
+            calls.append("single")
+            raise RuntimeError("offline")
         calls.append("batch")
         if "second" in prompt and not models[-1]:
             raise RuntimeError("offline")
@@ -1464,7 +1518,8 @@ async def test_preview_models_across_files(offline, tmp_path, monkeypatch, model
     )
     payload = json.loads(response[0].text)
     assert payload["model_used"] == expected
-    assert calls.count("batch") == len(models) and calls.count("sample") == models.count(None)
+    assert calls.count("batch") == len(models)
+    assert calls[len(models) :] == ["single", "sample"] * models.count(None)
     assert payload["total_chunks"] == 3 + len(models)
     for file in payload["files"]:
         assert file["summary_work"]["summaries_committed"] == 0
@@ -1614,6 +1669,7 @@ def test_closeout_drains_stopped_decision(
     from mcp_server.indexing import decision_policy
 
     ctx, dispatcher, requests, generations = update
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "shadow")
     _, writer, *_ = offline
     path = ctx.workspace_root / "price.py"
     path.write_text("def price(x):\n    return x+1\n")
@@ -1959,20 +2015,17 @@ async def test_unset_file_timeout_still_revokes_generation(offline, monkeypatch,
 async def test_lazy_stop_owns_delayed_provider(offline, monkeypatch, mode, busy):
     import asyncio
     from contextlib import contextmanager
-    from dataclasses import replace
 
     from mcp_server.indexing.lock_registry import WriteGate
     from mcp_server.indexing.summarization import LazyChunkWriter
 
     store, base, args, _, calls = offline
     monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
+    _rewrite(store, args, PLAIN)
     item = store.find_chunk_at_line(args["file_path"], 1)
     item.pop("metadata")
     started = asyncio.Event()
     closing_writer = False
-
-    async def low(state):
-        return {"slot_1": {"self_describing": 0.0, "cosmetic_diff": 0.0}}
 
     @contextmanager
     def fence():
@@ -1992,7 +2045,7 @@ async def test_lazy_stop_owns_delayed_provider(offline, monkeypatch, mode, busy)
         store.db_path,
         None,
         summarization_config=base.summarization_config,
-        decision_fixture=replace(base.decision_fixture, predict=low),
+        decision_fixture=base.decision_fixture,
     )
     writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
     monkeypatch.setattr(writer, "_call_profile_api", bind(_dispatch_provider, provider))
@@ -2031,18 +2084,14 @@ async def test_lazy_stop_owns_delayed_provider(offline, monkeypatch, mode, busy)
 @pytest.mark.parametrize("late_error", [False, True])
 async def test_lazy_shutdown_during_stalled_generation(offline, monkeypatch, mode, late_error):
     import asyncio
-    from dataclasses import replace
 
     from mcp_server.indexing import summarization
 
     store, base, args, requests, calls = offline
     monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
+    _rewrite(store, args, PLAIN)
     started, caught, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
     refused = asyncio.Event()
-
-    async def low(state):
-        requests.append(state)
-        return {"slot_1": {"self_describing": 0.0, "cosmetic_diff": 0.0}}
 
     async def retry():
         calls.append("unauthorized retry")
@@ -2069,7 +2118,7 @@ async def test_lazy_shutdown_during_stalled_generation(offline, monkeypatch, mod
         store.db_path,
         None,
         summarization_config=base.summarization_config,
-        decision_fixture=replace(base.decision_fixture, predict=low),
+        decision_fixture=base.decision_fixture,
     )
     writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
     monkeypatch.setattr(writer, "_call_profile_api", bind(_dispatch_provider, provider))
@@ -2090,7 +2139,8 @@ async def test_lazy_shutdown_during_stalled_generation(offline, monkeypatch, mod
         assert worker.cancelled() and writer._task is writer._in_flight is None
         assert writer.queue.empty() and writer._sqlite_store is None
         assert calls == ["send"] and writer.work.generation_calls == 1
-        assert len(requests) == writer.work.decision_attempts == int(mode == "enforce")
+        assert not requests and not writer.work.decision_attempts
+        assert writer.work.fallback_reasons.get("no_template", 0) == int(mode == "enforce")
         assert writer.work.generated_targets == writer.committed_writes == 0
         (child,) = summarization._LAZY_GENERATIONS
         assert not child.done()
@@ -2371,7 +2421,11 @@ async def test_write_model_over_stdio(
         return SimpleNamespace(content=SimpleNamespace(text="Sampled."), model=model)
 
     async def profile(system, prompt, **kwargs):
-        cid = re.search("^chunk_id: (.+)$", prompt, re.M)[1]
+        match = re.search("^chunk_id: (.+)$", prompt, re.M)
+        if match is None:
+            calls.append("single")
+            raise RuntimeError("offline")
+        cid = match[1]
         calls.append(cid)
         if case == "mixed" and cid == ("id-1" if pass_size == 2 else "id-2"):
             return json.dumps({"summaries": [{"chunk_id": cid, "summary": "Batch."}]}), "fixture"

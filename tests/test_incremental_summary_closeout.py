@@ -13,7 +13,12 @@ import pytest
 from mcp_server.dispatcher.dispatcher_enhanced import IndexResultStatus
 from mcp_server.indexing.change_detector import FileChange
 from mcp_server.indexing.incremental_indexer import IncrementalIndexer, IncrementalStats
-from tests.test_summary_decisions import _replace_database, offline, update  # noqa: F401
+from tests.test_summary_decisions import (  # noqa: F401
+    _around_decision,
+    _replace_database,
+    offline,
+    update,
+)
 
 
 def _rows(db_path: str) -> list[tuple]:
@@ -71,7 +76,7 @@ def vector_update(update, monkeypatch, request) -> tuple[Path, str, SimpleNamesp
     ],
 )
 def test_vector_closeout_replay(
-    vector_update, update, offline, monkeypatch, fence: bool, failures: int, mode: str
+    vector_update, update, monkeypatch, fence: bool, failures: int, mode: str
 ) -> None:
     ctx, dispatcher, requests, generations = update
     store = ctx.sqlite_store
@@ -81,14 +86,9 @@ def test_vector_closeout_replay(
     calls.failures = failures
     monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
     if fence:
-        _, writer, *_ = offline
-        predict = writer.decision_fixture.predict
-
-        async def change_generation(state: str) -> dict:
-            ctx.registry_entry.index_generation = "g2"
-            return await predict(state)
-
-        writer.decision_fixture = replace(writer.decision_fixture, predict=change_generation)
+        _around_decision(
+            monkeypatch, after=lambda: setattr(ctx.registry_entry, "index_generation", "g2")
+        )
 
     path.write_text("def price(x): return x + 1\n")
     change = FileChange(path.name, "modified")
@@ -118,7 +118,7 @@ def test_vector_closeout_replay(
         assert summary == committed
     assert calls.batches == [[path]]
     assert calls.deletes == [("collection", [41])] * (failures + 1)
-    assert len(requests) == int(mode == "enforce")
+    assert not requests
     assert len(generations) == int(fence or mode == "off")
 
 
@@ -225,7 +225,7 @@ def test_failed_phase_invalidation_preserves_original_shard(
     assert fresh._index_file(path.name) == "indexed"
     assert fresh._index_file(path.name) == "skipped"
     assert calls.batches == [[path]] and calls.deletes == [("collection", [41])] * 2
-    assert len(requests) == 1 and not generations
+    assert not requests and not generations
 
 
 @pytest.mark.parametrize("mode", ["off", "enforce"])
@@ -311,8 +311,10 @@ def test_enabled_lease_loss_requires_completed_batch(
         assert not calls.deletes
     else:
         assert calls.deletes == [("collection", [41])] * (1 + calls.failures)
-    assert len(requests) == int(fault == "retry" and mode == "enforce")
-    assert len(generations) == int(action == "modified" and not requests)
+    assert not requests
+    assert len(generations) == int(
+        action == "modified" and not (fault == "retry" and mode == "enforce")
+    )
 
 
 def test_staged_retry_leaves_old_generation_deletions_deferred(vector_update, update) -> None:
@@ -358,7 +360,7 @@ def test_deletion_only_retry_requires_current_store(vector_update, update) -> No
         assert indexer._closeout_marker(path.name).is_dir() == bool(expected)
         assert len(store.get_pending_vector_deletions()) == expected
         assert len(calls.deletes) == 2 - expected
-    assert calls.batches == [[path]] and len(requests) == 1 and not generations
+    assert calls.batches == [[path]] and not requests and not generations
 
 
 def test_retry_drains_only_the_current_collection(vector_update, update) -> None:
@@ -379,7 +381,7 @@ def test_retry_drains_only_the_current_collection(vector_update, update) -> None
         assert store.has_pending_vector_deletions("previous")
     assert calls.deletes == [("collection", [41]), ("collection", [41])]
     assert calls.batches == [[path]]
-    assert len(requests) == 1 and not generations
+    assert not requests and not generations
 
 
 @pytest.mark.parametrize("failures", [0, 1])
@@ -399,7 +401,7 @@ def test_generation_change_during_delete_keeps_ledger(vector_update, update, fai
     # The first generation's completed batch cannot attest to the replacement.
     assert calls.batches == [[path], [path]]
     assert calls.deletes == [("collection", [41])] * (failures + 2)
-    assert len(requests) == 1 and not generations
+    assert not requests and not generations
 
 
 def test_initial_delete_uses_generation_before_dispatch(vector_update, update, monkeypatch) -> None:
@@ -1134,11 +1136,8 @@ def test_retry_requires_live_batch_and_proven_empty_input(
 
 @pytest.mark.parametrize("phase", ["unchanged", "replace", "registration"])
 @pytest.mark.parametrize("public", [False, True])
-def test_cosmetic_closeout_and_retry(
-    update, offline, monkeypatch, phase: str, public: bool
-) -> None:
+def test_cosmetic_closeout_and_retry(update, monkeypatch, phase: str, public: bool) -> None:
     ctx, dispatcher, requests, generations = update
-    _, writer, *_ = offline
     store = ctx.sqlite_store
     path = ctx.workspace_root / "price.py"
     path.write_text("def price(x):\n    return x+1\n")
@@ -1150,16 +1149,13 @@ def test_cosmetic_closeout_and_retry(
         repo_id = store.ensure_repository_row(ctx.workspace_root)
         monkeypatch.setattr(indexer, "_get_repository_id", lambda: repo_id)
 
-    predict = writer.decision_fixture.predict
-
-    async def change_generation(state: str) -> dict:
+    def change_generation() -> None:
         if phase == "replace":
             _replace_database(store.db_path)
         elif phase == "registration":
             ctx.registry_entry.index_generation = "g2"
-        return await predict(state)
 
-    writer.decision_fixture = replace(writer.decision_fixture, predict=change_generation)
+    decided = _around_decision(monkeypatch, after=change_generation)
     observed = []
     original = dispatcher.index_file
 
@@ -1187,7 +1183,8 @@ def test_cosmetic_closeout_and_retry(
     (result,) = observed
     rows = _rows(store.db_path)
     assert len(rows) == result.semantic["summaries_committed"] == int(not blocked)
-    assert len(requests) == 1 and not generations
+    assert not requests and not generations
+    assert [len(reused) for _, reused in decided] == [1]
     if blocked:
         assert result.status == IndexResultStatus.ERROR
         assert result.semantic["semantic_stage"] == "blocked_summary_generation"
@@ -1216,7 +1213,7 @@ def test_cosmetic_closeout_and_retry(
     assert dispatcher._count_missing_summaries_for_paths(ctx, [path]) == 0
     fresh = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
     assert fresh._index_file(path.name) == "skipped"
-    assert len(requests) == 1 and len(generations) == int(blocked)
+    assert not requests and len(generations) == int(blocked)
 
 
 def test_stale_store_and_repeat_fence_preserve_committed_summary(update, monkeypatch) -> None:
@@ -1257,13 +1254,12 @@ def test_stale_store_and_repeat_fence_preserve_committed_summary(update, monkeyp
     assert indexer._index_file(path.name) == "indexed"
     assert indexer._index_file(path.name) == "skipped"
     assert _rows(store.db_path) == rows
-    assert len(requests) == 1 and not generations
+    assert not requests and not generations
 
 
 @pytest.mark.parametrize("failure", ["create", "clear"])
-def test_marker_io_failure_keeps_retry_eligible(update, offline, monkeypatch, failure: str) -> None:
+def test_marker_io_failure_keeps_retry_eligible(update, monkeypatch, failure: str) -> None:
     ctx, dispatcher, requests, generations = update
-    _, writer, *_ = offline
     store = ctx.sqlite_store
     path = ctx.workspace_root / "price.py"
     path.write_text("def price(x): return x+1\n")
@@ -1272,13 +1268,9 @@ def test_marker_io_failure_keeps_retry_eligible(update, offline, monkeypatch, fa
     path.write_text("def price(x): return x + 1\n")
     indexer = IncrementalIndexer(store, dispatcher, ctx.workspace_root, ctx=ctx)
     marker = indexer._closeout_marker(path.name)
-    predict = writer.decision_fixture.predict
-
-    async def fence(state: str) -> dict:
-        ctx.registry_entry.index_generation = "g2"
-        return await predict(state)
-
-    writer.decision_fixture = replace(writer.decision_fixture, predict=fence)
+    _around_decision(
+        monkeypatch, after=lambda: setattr(ctx.registry_entry, "index_generation", "g2")
+    )
     mkdir = Path.mkdir
 
     def deny_marker(self: Path, *args, **kwargs) -> None:
@@ -1303,7 +1295,7 @@ def test_marker_io_failure_keeps_retry_eligible(update, offline, monkeypatch, fa
     assert fresh._index_file(path.name) == "indexed"
     assert not marker.exists()
     assert fresh._index_file(path.name) == "skipped"
-    assert len(requests) == len(generations) == 1
+    assert not requests and len(generations) == 1
 
 
 @pytest.mark.parametrize("action", ["delete", "rename"])
