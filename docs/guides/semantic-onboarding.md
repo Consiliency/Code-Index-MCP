@@ -279,9 +279,11 @@ first, with the surrounding file as context. Commercial providers with a key
 follow, then MCP client sampling as the last fallback. The deployment profile
 must permit commercial egress for both of those fallbacks.
 
-After a profile connection failure, rate limit or server error, recovery skips
-that endpoint for the rest of the file call. The next call tries it again.
-A blank or malformed batch response still allows individual chunk requests.
+After a connection failure, recovery skips that endpoint for the rest of the
+file call. A rate limit skips the affected model and configured credential.
+If a batch times out or returns a server error, recovery tries a smaller
+single-chunk request before skipping the endpoint. A blank or malformed batch
+response still allows individual chunk requests.
 A busy or timed-out model probe stops the attempt.
 
 ## Large First Semantic Build

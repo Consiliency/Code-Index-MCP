@@ -1317,8 +1317,23 @@ async def test_partial_scope_does_not_retry_missing_ids(offline, monkeypatch):
     )
 
 
-@pytest.mark.parametrize("failure", ["connection", "429", "503", "malformed", "blank"])
-async def test_profile_outage_is_scoped_to_one_file_call(offline, monkeypatch, failure):
+@pytest.mark.parametrize(
+    "failure, origin, expected_calls",
+    [
+        ("connection", "sampling", 1),
+        ("429", "sampling", 1),
+        ("503", "sampling", 2),
+        ("malformed", "profile_single", 5),
+        ("blank", "profile_single", 5),
+        ("batch_500", "profile_single", 5),
+        ("batch_timeout", "profile_single", 5),
+        ("429_other_key", "direct", 5),
+        ("429_other_model", "direct", 5),
+    ],
+)
+async def test_profile_outage_is_scoped_to_one_file_call(
+    offline, monkeypatch, failure, origin, expected_calls
+):
     from types import SimpleNamespace
 
     import httpx
@@ -1330,24 +1345,38 @@ async def test_profile_outage_is_scoped_to_one_file_call(offline, monkeypatch, f
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delattr(writer, "_call_profile_api")
-    writer.summarization_config.update(
-        base_url="https://api.openai.com/v1/", model_name="gpt-5.4-nano"
-    )
-    writer._profile_model_resolution = EnrichmentModelResolution(
-        "gpt-5.4-nano", "gpt-5.4-nano", "configured"
-    )
-    request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+    local = failure.startswith("batch_")
+    if local:
+        monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "fleet_local")
+    url = "http://127.0.0.1:9/v1" if local else "https://api.openai.com/v1"
+    model = "chat" if local else "gpt-5.4-nano"
+    writer.summarization_config.update(base_url=url + "/", model_name=model)
+    if failure == "429_other_key":
+        monkeypatch.setenv("PROFILE_KEY", "offline-profile")
+        writer.summarization_config["api_key_env"] = "PROFILE_KEY"
+    if failure == "429_other_model":
+        writer.summarization_config["openai_model"] = "other"
+    writer._profile_model_resolution = EnrichmentModelResolution(model, model, "configured")
+    request = httpx.Request("POST", url + "/chat/completions")
 
     class Client:
         def __init__(self, **kwargs):
             self.chat = SimpleNamespace(completions=self)
+            self.profile = "base_url" in kwargs
 
         async def create(self, **kwargs):
             calls.append(kwargs)
             if failure == "connection":
                 raise openai.APIConnectionError(request=request)
-            if failure.isdigit():
-                response = httpx.Response(int(failure), request=request)
+            if failure == "batch_timeout" and len(calls) == 1:
+                raise openai.APITimeoutError(request=request)
+            if (
+                failure.isdigit()
+                or (failure.startswith("429_") and self.profile)
+                or (failure == "batch_500" and len(calls) == 1)
+            ):
+                status = 500 if local else int(failure[:3])
+                response = httpx.Response(status, request=request)
                 raise openai.APIStatusError("offline", response=response, body=None)
             text = "Single." if len(calls) > 1 else (" " if failure == "blank" else "bad json")
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
@@ -1363,18 +1392,19 @@ async def test_profile_outage_is_scoped_to_one_file_call(offline, monkeypatch, f
         client_params=SimpleNamespace(capabilities=SimpleNamespace(sampling=True)),
         create_message=sample,
     )
-    outage = failure not in ("malformed", "blank")
     for _ in range(2):
         calls.clear()
         result = await writer.summarize_file_chunks(**args, persist=False)
-        assert len(calls) == (1 if outage else 5)
-        assert [s.origin for s in result.summaries] == [
-            "sampling" if outage else "profile_single"
-        ] * 4
-        assert result.work.generation_calls == 5
-        assert result.work.generation_targets == 8
-        assert calls[0]["max_completion_tokens"] == 600
-        assert all("max_tokens" not in call for call in calls)
+        extra = int(failure == "503")
+        assert len(calls) == expected_calls
+        assert [s.origin for s in result.summaries] == [origin] * 4
+        assert result.work.generation_calls == 5 + extra
+        assert result.work.generation_targets == 8 + extra
+        limit = "max_tokens" if local else "max_completion_tokens"
+        assert calls[0][limit] == 600
+        assert all(
+            call.keys() & {"max_tokens", "max_completion_tokens"} == {limit} for call in calls
+        )
 
 
 @pytest.mark.parametrize("mode", ["off", "enforce"])

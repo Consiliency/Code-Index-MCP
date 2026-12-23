@@ -291,6 +291,7 @@ class _WriteTally:
     pending: GeneratedSummary | None = None
     decision_done: bool = False
     unavailable_profile_url: str | None = None
+    rate_limited_profile: tuple[str, str] | None = None
     batch_send_check: Callable[[], bool] | None = None
 
 
@@ -319,14 +320,16 @@ def _generation_call(targets: int = 1) -> None:
 
 # Only the transport knows when client and request preparation has completed.
 # Keep admission and target count local to this invocation, including nested calls.
-_PROVIDER_REQUEST: ContextVar[tuple[Callable[[], bool] | None, int]] = ContextVar(
-    "summary_provider_request", default=(None, 1)
+_PROVIDER_REQUEST: ContextVar[tuple[Callable[[], bool] | None, int | None]] = ContextVar(
+    "summary_provider_request", default=(None, None)
 )
 
 
 @contextmanager
-def _provider_request(check: Callable[[], bool] | None, targets: int = 1) -> Iterator[None]:
-    token = _PROVIDER_REQUEST.set((check, targets))
+def _provider_request(
+    check: Callable[[], bool] | None, batch_size: int | None = None
+) -> Iterator[None]:
+    token = _PROVIDER_REQUEST.set((check, batch_size))
     try:
         yield
     finally:
@@ -335,10 +338,10 @@ def _provider_request(check: Callable[[], bool] | None, targets: int = 1) -> Ite
 
 async def _dispatch_provider(send: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
     """Recheck admission and count only a send that actually starts."""
-    check, targets = _PROVIDER_REQUEST.get()
+    check, batch_size = _PROVIDER_REQUEST.get()
     if _stop_requested(check):
         raise _SendStopped
-    _generation_call(targets)
+    _generation_call(batch_size if batch_size is not None else 1)
     return await send(*args, **kwargs)
 
 
@@ -409,8 +412,8 @@ class ChunkWriter:
     4. MCP ``sampling/createMessage`` — if the connected client declares
        sampling capability (e.g. Cursor).
 
-    A busy or timed-out model probe stops the attempt. A connection failure,
-    rate limit or server error skips the endpoint for the rest of this file call.
+    A busy or timed-out model probe stops the attempt. A batch timeout or
+    server error still permits a smaller single-chunk request.
     """
 
     finish_in_flight = False
@@ -734,11 +737,11 @@ class ChunkWriter:
         """Call the profile-configured OpenAI-compatible endpoint."""
         if not learned_models_allowed():
             raise RuntimeError("Deployment policy forbids learned summarization")
-        from openai import APIConnectionError, APIStatusError, AsyncOpenAI
+        from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
 
         cfg = self.summarization_config
         base_url = cfg["base_url"]
-        check, _ = _PROVIDER_REQUEST.get()
+        check, batch_size = _PROVIDER_REQUEST.get()
         if _stop_requested(check):
             raise _SendStopped
         resolution = await self._profile_resolution(check)
@@ -770,12 +773,15 @@ class ChunkWriter:
             # Each SDK call can already include retries. Repeating an outage per
             # chunk can exhaust the file deadline and lose successful fallbacks.
             tally = _CALL_TALLY.get()
-            if tally and (
-                isinstance(exc, APIConnectionError)
-                or exc.status_code == 429
-                or exc.status_code >= 500
-            ):
+            status = exc.status_code if isinstance(exc, APIStatusError) else None
+            timed_out = isinstance(exc, APITimeoutError)
+            unavailable = status is None and not timed_out
+            if batch_size is None and (timed_out or (status is not None and status >= 500)):
+                unavailable = True
+            if tally and (unavailable or status == 429):
                 tally.unavailable_profile_url = base_url.rstrip("/")
+                if status == 429:
+                    tally.rate_limited_profile = (api_key_env, model)
             raise
         finally:
             await client.close()
@@ -834,7 +840,12 @@ class ChunkWriter:
                 if os.environ.get("OPENAI_API_KEY"):
                     url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
                     if tally and tally.unavailable_profile_url == url:
-                        return None, None
+                        direct = (
+                            "OPENAI_API_KEY",
+                            self.summarization_config.get("openai_model", "gpt-5.4-nano"),
+                        )
+                        if tally.rate_limited_profile in (None, direct):
+                            return None, None
                     return await self._call_openai_api(system, prompt), None
         except _SendStopped:
             return None, None
