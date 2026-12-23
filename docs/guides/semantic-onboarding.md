@@ -279,6 +279,11 @@ first, with the surrounding file as context. Commercial providers with a key
 follow, then MCP client sampling as the last fallback. The deployment profile
 must permit commercial egress for both of those fallbacks.
 
+After a profile connection failure, rate limit or server error, recovery skips
+that endpoint for the rest of the file call. The next call tries it again.
+A blank or malformed batch response still allows individual chunk requests.
+A busy or timed-out model probe stops the attempt.
+
 ## Large First Semantic Build
 
 A full semantic build summarizes every chunk before it writes any vector, and

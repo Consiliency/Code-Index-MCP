@@ -61,7 +61,10 @@ class SummaryFixture:
 
 @dataclass(frozen=True)
 class SummaryDecision:
-    """All scores in selection order or none. Only a fixture can enable enforcement."""
+    """Diagnostic scores. The fixture flag is for offline calibration only.
+
+    Production summary enforcement uses local evidence and never consults these scores.
+    """
 
     reason: str
     attempted: bool = False

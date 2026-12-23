@@ -538,6 +538,13 @@ def resolve_profile_registry(
     return profile_check, registry, selected_profile
 
 
+def chat_token_limit(base_url: str, limit: int) -> dict[str, int]:
+    """Use OpenAI's current chat parameter while preserving local server compatibility."""
+    if base_url.rstrip("/") == "https://api.openai.com/v1":
+        return {"max_completion_tokens": limit}
+    return {"max_tokens": limit}
+
+
 def check_enrichment_chat(
     *,
     base_url: str,
@@ -569,7 +576,7 @@ def check_enrichment_chat(
             {
                 "model": effective_model,
                 "messages": [{"role": "user", "content": "semantic preflight smoke"}],
-                "max_tokens": 1,
+                **chat_token_limit(base_url, 1),
             },
             timeout_s=timeout_s,
             headers=_redacted_auth_headers(api_key_env),

@@ -1215,6 +1215,17 @@ async def test_decision_exhausting_deadline_never_starts_generation(offline, mon
     assert not result.summaries_committed and result.remaining_chunks == 4
 
 
+@pytest.mark.parametrize("body", ["return self.compute", "self.compute = value"])
+def test_template_does_not_describe_a_method_as_a_field(body):
+    import ast
+
+    params = "self" if body.startswith("return") else "self, value"
+    cls = ast.parse(
+        f"class A:\n    def compute(self): return 1\n    def alias({params}): {body}\n"
+    ).body[0]
+    assert summary_decisions._template(cls.body[1], cls, False) is None
+
+
 async def test_near_miss_templates_generate(offline):
     store, writer, args, requests, generations = offline
     lines = [
@@ -1304,6 +1315,66 @@ async def test_partial_scope_does_not_retry_missing_ids(offline, monkeypatch):
     assert (
         result.remaining_chunks == len(result.missing_chunk_ids) == 3 and not result.scope_drained
     )
+
+
+@pytest.mark.parametrize("failure", ["connection", "429", "503", "malformed", "blank"])
+async def test_profile_outage_is_scoped_to_one_file_call(offline, monkeypatch, failure):
+    from types import SimpleNamespace
+
+    import httpx
+    import openai
+
+    _, writer, args, _, calls = offline
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
+    monkeypatch.setenv("OPENAI_API_KEY", "offline")
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delattr(writer, "_call_profile_api")
+    writer.summarization_config.update(
+        base_url="https://api.openai.com/v1/", model_name="gpt-5.4-nano"
+    )
+    writer._profile_model_resolution = EnrichmentModelResolution(
+        "gpt-5.4-nano", "gpt-5.4-nano", "configured"
+    )
+    request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+
+    class Client:
+        def __init__(self, **kwargs):
+            self.chat = SimpleNamespace(completions=self)
+
+        async def create(self, **kwargs):
+            calls.append(kwargs)
+            if failure == "connection":
+                raise openai.APIConnectionError(request=request)
+            if failure.isdigit():
+                response = httpx.Response(int(failure), request=request)
+                raise openai.APIStatusError("offline", response=response, body=None)
+            text = "Single." if len(calls) > 1 else (" " if failure == "blank" else "bad json")
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
+
+        async def close(self):
+            pass
+
+    async def sample(**kwargs):
+        return SimpleNamespace(content=SimpleNamespace(text="Sampled."), model="sample")
+
+    monkeypatch.setattr(openai, "AsyncOpenAI", Client)
+    writer.session = SimpleNamespace(
+        client_params=SimpleNamespace(capabilities=SimpleNamespace(sampling=True)),
+        create_message=sample,
+    )
+    outage = failure not in ("malformed", "blank")
+    for _ in range(2):
+        calls.clear()
+        result = await writer.summarize_file_chunks(**args, persist=False)
+        assert len(calls) == (1 if outage else 5)
+        assert [s.origin for s in result.summaries] == [
+            "sampling" if outage else "profile_single"
+        ] * 4
+        assert result.work.generation_calls == 5
+        assert result.work.generation_targets == 8
+        assert calls[0]["max_completion_tokens"] == 600
+        assert all("max_tokens" not in call for call in calls)
 
 
 @pytest.mark.parametrize("mode", ["off", "enforce"])

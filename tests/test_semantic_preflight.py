@@ -286,7 +286,14 @@ def test_enrichment_chat_rejects_wrong_chat_model(monkeypatch):
     assert result.details["failure_class"] == "wrong_chat_model"
 
 
-def test_enrichment_chat_uses_configured_model_when_served(monkeypatch):
+@pytest.mark.parametrize(
+    "url,model,limit",
+    [
+        ("http://profile-enrich:8002/v1", "chat", "max_tokens"),
+        ("https://api.openai.com/v1", "gpt-5.4-nano", "max_completion_tokens"),
+    ],
+)
+def test_enrichment_chat_uses_configured_model_when_served(monkeypatch, url, model, limit):
     monkeypatch.setenv("ENRICHMENT_KEY", "present")
     seen_payload = {}
 
@@ -298,23 +305,25 @@ def test_enrichment_chat_uses_configured_model_when_served(monkeypatch):
     with (
         patch(
             "mcp_server.setup.semantic_preflight._http_request_json",
-            return_value={"data": [{"id": "chat"}]},
+            return_value={"data": [{"id": model}]},
         ),
         patch("mcp_server.setup.semantic_preflight._http_post_json", side_effect=_fake_post),
     ):
         result = check_enrichment_chat(
-            base_url="http://profile-enrich:8002/v1",
-            model="chat",
+            base_url=url,
+            model=model,
             api_key_env="ENRICHMENT_KEY",
             timeout_s=0.1,
         )
 
     assert result.status == ServiceStatus.READY
-    assert seen_payload["model"] == "chat"
-    assert result.details["configured_model"] == "chat"
-    assert result.details["effective_model"] == "chat"
+    assert seen_payload["model"] == model
+    assert seen_payload[limit] == 1
+    assert seen_payload.keys() & {"max_tokens", "max_completion_tokens"} == {limit}
+    assert result.details["configured_model"] == model
+    assert result.details["effective_model"] == model
     assert result.details["resolution_strategy"] == "configured_model_served"
-    assert result.details["considered_model_ids"] == ["chat"]
+    assert result.details["considered_model_ids"] == [model]
 
 
 def test_enrichment_chat_resolves_default_chat_alias_to_single_served_model(monkeypatch):

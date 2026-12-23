@@ -36,7 +36,11 @@ from mcp.types.version import HANDSHAKE_PROTOCOL_VERSIONS
 from ..config import settings
 from ..config.settings import commercial_egress_allowed, learned_models_allowed
 from ..indexing.lock_registry import WriteGate
-from ..setup.semantic_preflight import EnrichmentModelResolution, resolve_enrichment_model
+from ..setup.semantic_preflight import (
+    EnrichmentModelResolution,
+    chat_token_limit,
+    resolve_enrichment_model,
+)
 from ..storage.sqlite_store import SQLiteStore, assert_chunk_scheme_readable
 from .decision_policy import SummaryFixture
 from .summary_decisions import (
@@ -286,6 +290,7 @@ class _WriteTally:
     revoked: bool = False
     pending: GeneratedSummary | None = None
     decision_done: bool = False
+    unavailable_profile_url: str | None = None
     batch_send_check: Callable[[], bool] | None = None
 
 
@@ -403,6 +408,9 @@ class ChunkWriter:
        ``OPENAI_API_KEY`` is set in the environment.
     4. MCP ``sampling/createMessage`` — if the connected client declares
        sampling capability (e.g. Cursor).
+
+    A busy or timed-out model probe stops the attempt. A connection failure,
+    rate limit or server error skips the endpoint for the rest of this file call.
     """
 
     finish_in_flight = False
@@ -693,7 +701,7 @@ class ChunkWriter:
             response = await _dispatch_provider(
                 client.chat.completions.create,
                 model=self.summarization_config.get("openai_model", "gpt-5.4-nano"),
-                max_tokens=150,
+                **chat_token_limit(os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"), 150),
                 messages=[
                     {"role": "system", "content": system},
                     {"role": "user", "content": prompt},
@@ -726,7 +734,7 @@ class ChunkWriter:
         """Call the profile-configured OpenAI-compatible endpoint."""
         if not learned_models_allowed():
             raise RuntimeError("Deployment policy forbids learned summarization")
-        from openai import AsyncOpenAI
+        from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 
         cfg = self.summarization_config
         base_url = cfg["base_url"]
@@ -751,13 +759,24 @@ class ChunkWriter:
             response = await _dispatch_provider(
                 client.chat.completions.create,
                 model=model,
-                max_tokens=max_tokens,
+                **chat_token_limit(base_url, max_tokens),
                 messages=[
                     {"role": "system", "content": system},
                     {"role": "user", "content": prompt},
                 ],
             )
             return str(response.choices[0].message.content or ""), model
+        except (APIConnectionError, APIStatusError) as exc:
+            # Each SDK call can already include retries. Repeating an outage per
+            # chunk can exhaust the file deadline and lose successful fallbacks.
+            tally = _CALL_TALLY.get()
+            if tally and (
+                isinstance(exc, APIConnectionError)
+                or exc.status_code == 429
+                or exc.status_code >= 500
+            ):
+                tally.unavailable_profile_url = base_url.rstrip("/")
+            raise
         finally:
             await client.close()
 
@@ -780,7 +799,12 @@ class ChunkWriter:
         """
         if not learned_models_allowed():
             return None, None
-        if route != "commercial" and self.summarization_config.get("base_url"):
+        tally = _CALL_TALLY.get()
+        if (
+            route != "commercial"
+            and self.summarization_config.get("base_url")
+            and not (tally and tally.unavailable_profile_url)
+        ):
             if _stop_requested(cancel_check):
                 return None, None
             try:
@@ -808,6 +832,9 @@ class ChunkWriter:
                 if os.environ.get("ANTHROPIC_API_KEY"):
                     return await self._call_anthropic_api(system, prompt), None
                 if os.environ.get("OPENAI_API_KEY"):
+                    url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+                    if tally and tally.unavailable_profile_url == url:
+                        return None, None
                     return await self._call_openai_api(system, prompt), None
         except _SendStopped:
             return None, None
