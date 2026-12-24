@@ -1217,9 +1217,7 @@ class SQLiteStore:
         """Reconstruct symbol indexes and retained-document FTS from staged rows."""
         with self._get_connection() as conn:
             conn.execute("INSERT INTO fts_symbols(fts_symbols) VALUES('rebuild')")
-            conn.execute("DELETE FROM symbol_trigrams")
-            for symbol_id, name in conn.execute("SELECT id, name FROM symbols").fetchall():
-                self._store_trigrams(conn, symbol_id, name)
+            self.rebuild_symbol_trigrams()
             staged = admitted_hashes is not None
             orphans: list[int] = []
             owners = self.source_inventory(
@@ -4791,8 +4789,11 @@ class SQLiteStore:
             return 0
         return math.log((total_docs - doc_freq + 0.5) / (doc_freq + 0.5))
 
-    def optimize_fts_tables(self):
-        """Optimize all FTS5 tables for better performance."""
+    def optimize_fts_tables(self, *, strict: bool = False):
+        """Optimize all FTS5 tables for better performance.
+
+        A failed table is only logged unless ``strict``, which raises instead.
+        """
         with self._get_connection() as conn:
             # Get all FTS5 tables
             cursor = conn.execute("""
@@ -4807,10 +4808,15 @@ class SQLiteStore:
                     conn.execute(f"INSERT INTO {table}({table}) VALUES('optimize')")
                     logger.info(f"Optimized FTS5 table: {table}")
                 except Exception as e:
+                    if strict:
+                        raise
                     logger.warning(f"Could not optimize {table}: {e}")
 
-    def rebuild_fts_tables(self):
-        """Rebuild all FTS5 tables."""
+    def rebuild_fts_tables(self, *, strict: bool = False):
+        """Rebuild all FTS5 tables from their stored content.
+
+        A failed table is only logged unless ``strict``, which raises instead.
+        """
         with self._get_connection() as conn:
             # Get all FTS5 tables
             cursor = conn.execute("""
@@ -4825,7 +4831,16 @@ class SQLiteStore:
                     conn.execute(f"INSERT INTO {table}({table}) VALUES('rebuild')")
                     logger.info(f"Rebuilt FTS5 table: {table}")
                 except Exception as e:
+                    if strict:
+                        raise
                     logger.warning(f"Could not rebuild {table}: {e}")
+
+    def rebuild_symbol_trigrams(self) -> None:
+        """Rebuild the fuzzy symbol index from the indexed symbols, not the checkout."""
+        with self._get_connection() as conn:
+            conn.execute("DELETE FROM symbol_trigrams")
+            for symbol_id, name in conn.execute("SELECT id, name FROM symbols").fetchall():
+                self._store_trigrams(conn, symbol_id, name)
 
     # New file operation methods for path management
     def get_file_by_content_hash(self, content_hash: str, repository_id: int) -> Optional[Dict]:

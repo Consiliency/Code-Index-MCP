@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import anyio
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -38,7 +38,11 @@ from .config.validation import (
 )
 from .core import RepoContext, RepoResolver
 from .core.logging import setup_logging
-from .core.repo_resolver import run_repository_mutation
+from .core.repo_resolver import (
+    RepositoryWriteRefused,
+    WriteTarget,
+    run_repository_mutation,
+)
 from .dispatcher.dispatcher_enhanced import EnhancedDispatcher
 from .health.repository_readiness import (
     ReadinessClassifier,
@@ -47,6 +51,7 @@ from .health.repository_readiness import (
 )
 from .indexer.bm25_indexer import BM25Indexer
 from .indexer.hybrid_search import HybridSearch, HybridSearchConfig
+from .indexing.lock_registry import WriteGate
 from .indexing.source_metadata import normalize_friction_category
 from .metrics import get_health_checker, get_metrics_collector
 from .metrics.middleware import get_business_metrics, setup_metrics_middleware
@@ -2872,31 +2877,129 @@ async def get_search_statistics(
     return stats
 
 
-@app.post("/search/optimize")
-async def optimize_search_indexes(
-    current_user: User = Depends(require_role(UserRole.ADMIN)),
-) -> Dict[str, Any]:
-    """Optimize search indexes for better performance (admin only)."""
-    results = {}
+def _maintenance_target(request: Request) -> Optional[WriteTarget]:
+    """Select the generation to maintain exactly as /search selects one to read.
+
+    Nothing is opened here: a store is initialized only under its writer lock.
+    None means single-store mode, where the startup-global store is the only
+    index: no selector was given and the registry is readable and empty.
+    """
+    selector = request.headers.get("X-Repo-Id") or request.query_params.get("repository")
+    selected = selector if selector is not None else str(Path.cwd())
+    if repo_resolver is None:
+        # The registry could not be loaded, so the startup store may belong to a
+        # registered repository.
+        raise HTTPException(503, detail=_repository_unavailable_detail(selected))
+    if selector is None and not repo_resolver.has_registrations():
+        return None
+    try:
+        readiness = repo_resolver.classify(selected)
+        target: Optional[WriteTarget] = (
+            repo_resolver.capture_write_target(readiness.repository_id)
+            if readiness.ready and readiness.repository_id is not None
+            else None
+        )
+    except Exception as exc:
+        raise HTTPException(503, detail=_repository_unavailable_detail(selected)) from exc
+    if target is None:
+        raise HTTPException(503, detail=_repository_unavailable_detail(selected))
+    return target
+
+
+def _maintenance_refusal(target: WriteTarget, refusal: RepositoryWriteRefused) -> HTTPException:
+    """Explain a refused maintenance write, and whether a retry can be admitted."""
+    try:
+        readiness = repo_resolver.classify(target.repo_id) if repo_resolver is not None else None
+    except Exception:
+        readiness = None
+    retryable = True
+    if refusal.gate is WriteGate.BUSY:
+        code = "writer_busy"
+        message = "Another index writer holds the repository writer lock. Retry when it finishes."
+    elif readiness is not None and readiness.rebuild:
+        code = "rebuild_in_progress"
+        message = "A staged rebuild would discard this change. Retry after it publishes."
+    else:
+        code = "generation_changed"
+        retryable = readiness is not None and readiness.ready
+        message = "The selected index generation changed. Check readiness and retry."
+    return HTTPException(
+        409,
+        detail={
+            "error": "Search index maintenance refused",
+            "code": code,
+            "repository": target.repo_id,
+            "readiness": readiness.to_dict() if readiness is not None else None,
+            "mutation_performed": refusal.committed,
+            "retryable": retryable,
+            "message": message,
+        },
+    )
+
+
+async def _maintain_generation(
+    target: WriteTarget, *operations: Callable[[SQLiteStore], None]
+) -> SQLiteStore:
+    """Apply every operation to the target in one fenced transaction, or refuse."""
+
+    def run() -> Any:
+        # The writer lock is owned by a thread, so admission, the change and the
+        # commit all stay on this worker, off the event loop.
+        assert repo_resolver is not None
+        with repo_resolver.published_write(target) as ctx:
+            for operation in operations:
+                operation(ctx.sqlite_store)
+            return ctx.sqlite_store
 
     try:
-        # Optimize BM25 indexes
-        if bm25_indexer:
-            bm25_indexer.optimize()
-            results["bm25"] = "optimized"
-            logger.info("BM25 indexes optimized")
+        store: SQLiteStore = await anyio.to_thread.run_sync(run, abandon_on_cancel=False)
+    except RepositoryWriteRefused as refusal:
+        raise _maintenance_refusal(target, refusal) from refusal
+    return store
 
-        # Optimize FTS5 tables in SQLite
-        if sqlite_store:
-            sqlite_store.optimize_fts_tables()
-            results["fts5"] = "optimized"
-            logger.info("FTS5 tables optimized")
 
-        # Clear hybrid search cache
-        if hybrid_search:
-            hybrid_search.clear_cache()
-            results["hybrid_cache"] = "cleared"
-            logger.info("Hybrid search cache cleared")
+def _clear_generation_search_cache(repo_id: str, store: SQLiteStore) -> None:
+    """Drop only this store's cached hybrid results; never build an engine for it."""
+    with _repo_search_backends_lock:
+        cached = _repo_search_backends.get(repo_id)
+    if cached is not None and cached[0] is store:
+        cached[3].clear_cache()
+
+
+@app.post("/search/optimize")
+async def optimize_search_indexes(
+    request: Request,
+    current_user: User = Depends(require_role(UserRole.ADMIN)),
+    repository: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Optimize the selected repository's search indexes (admin only)."""
+    results: Dict[str, Any] = {}
+
+    try:
+        target = _maintenance_target(request)
+        if target is not None:
+            # A generation's BM25 search reads its own FTS5 tables.
+            store = await _maintain_generation(target, lambda s: s.optimize_fts_tables(strict=True))
+            _clear_generation_search_cache(target.repo_id, store)
+            results.update(bm25="optimized", fts5="optimized", hybrid_cache="cleared")
+        else:
+            # Optimize BM25 indexes
+            if bm25_indexer:
+                bm25_indexer.optimize()
+                results["bm25"] = "optimized"
+                logger.info("BM25 indexes optimized")
+
+            # Optimize FTS5 tables in SQLite
+            if sqlite_store:
+                sqlite_store.optimize_fts_tables()
+                results["fts5"] = "optimized"
+                logger.info("FTS5 tables optimized")
+
+            # Clear hybrid search cache
+            if hybrid_search:
+                hybrid_search.clear_cache()
+                results["hybrid_cache"] = "cleared"
+                logger.info("Hybrid search cache cleared")
 
         logger.info(f"Search indexes optimized by {current_user.username}")
 
@@ -2905,6 +3008,8 @@ async def optimize_search_indexes(
             "message": "Search indexes optimized successfully",
             "results": results,
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to optimize search indexes: {type(e).__name__}")
         raise HTTPException(500, "Failed to optimize indexes")
@@ -2934,10 +3039,12 @@ async def get_term_statistics(
 
 @app.post("/search/rebuild")
 async def rebuild_search_indexes(
+    request: Request = None,  # type: ignore[assignment]  # FastAPI always injects it
     index_type: str = "all",  # "all", "bm25", "fuzzy", "semantic"
     current_user: User = Depends(require_role(UserRole.ADMIN)),
+    repository: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Rebuild search indexes (admin only)."""
+    """Rebuild the selected repository's search indexes (admin only)."""
     if index_type not in ["all", "bm25", "fuzzy", "semantic"]:
         raise HTTPException(
             400, "Invalid index_type. Must be 'all', 'bm25', 'fuzzy', or 'semantic'"
@@ -2946,27 +3053,40 @@ async def rebuild_search_indexes(
     results = {}
 
     try:
-        if index_type in ["all", "bm25"] and bm25_indexer:
-            bm25_indexer.rebuild()
-            results["bm25"] = "rebuilt"
-            logger.info("BM25 index rebuilt")
+        # Semantic-only requests change no store, so they need no target.
+        target = _maintenance_target(request) if index_type != "semantic" else None
+        if target is not None:
+            operations: list[Callable[[SQLiteStore], None]] = []
+            if index_type in ["all", "bm25"]:
+                operations.append(lambda s: s.rebuild_fts_tables(strict=True))
+                results["bm25"] = "rebuilt"
+            if index_type in ["all", "fuzzy"]:
+                operations.append(lambda s: s.rebuild_symbol_trigrams())
+                results["fuzzy"] = "rebuilt"
+            store = await _maintain_generation(target, *operations)
+            _clear_generation_search_cache(target.repo_id, store)
+        elif index_type != "semantic":
+            if index_type in ["all", "bm25"] and bm25_indexer:
+                bm25_indexer.rebuild()
+                results["bm25"] = "rebuilt"
+                logger.info("BM25 index rebuilt")
 
-        if index_type in ["all", "fuzzy"] and fuzzy_indexer:
-            fuzzy_indexer.clear()
-            # Re-index all files
-            if sqlite_store:
-                files = sqlite_store.get_all_files()
-                for file_info in files:
-                    try:
-                        with open(file_info["path"], "r", encoding="utf-8") as f:
-                            content = f.read()
-                        fuzzy_indexer.add_file(file_info["path"], content)
-                    except Exception as e:
-                        logger.warning(
-                            f"Failed to re-index {file_info['path']}: {type(e).__name__}"
-                        )
-            results["fuzzy"] = "rebuilt"
-            logger.info("Fuzzy index rebuilt")
+            if index_type in ["all", "fuzzy"] and fuzzy_indexer:
+                fuzzy_indexer.clear()
+                # Re-index all files
+                if sqlite_store:
+                    files = sqlite_store.get_all_files()
+                    for file_info in files:
+                        try:
+                            with open(file_info["path"], "r", encoding="utf-8") as f:
+                                content = f.read()
+                            fuzzy_indexer.add_file(file_info["path"], content)
+                        except Exception as e:
+                            logger.warning(
+                                f"Failed to re-index {file_info['path']}: {type(e).__name__}"
+                            )
+                results["fuzzy"] = "rebuilt"
+                logger.info("Fuzzy index rebuilt")
 
         if index_type in ["all", "semantic"]:
             # Semantic vectors are generation-scoped and built with the SQLite
@@ -2982,6 +3102,8 @@ async def rebuild_search_indexes(
             "index_type": index_type,
             "results": results,
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to rebuild search indexes: {type(e).__name__}")
         raise HTTPException(500, "Failed to rebuild indexes")
