@@ -97,13 +97,19 @@ class _Stalled:
         for index in range(CHURN_FILES):
             (out / f"object{index}.py").write_text("x = 1\n")
             depth = max(depth, self.observer.event_queue.qsize())
-        # The producer is done once every buffer upstream of the queue is empty.
+        self.settle()
+        return max(depth, self.observer.event_queue.qsize())
+
+    def settle(self):
+        """The producer is done once every buffer upstream of the queue is empty."""
         emitter = next(iter(self.observer.emitters))
         upstream = getattr(emitter, "_inotify", None)
         if upstream is not None:
             assert _wait(lambda: not upstream._queue._queue), "the emitter is blocked"
         time.sleep(0.2)
-        return max(depth, self.observer.event_queue.qsize())
+
+    def queued(self):
+        return {Path(e.src_path).name for e in list(self.observer.event_queue._buffer._events)}
 
     def has_row(self, name):
         store = self.manager._resolve_ctx(self.repo_id).sqlite_store
@@ -178,7 +184,8 @@ def test_changes_during_reconciliation_become_one_follow_up(stalled):
     for index in range(8):
         (stalled.repo / f"stable{index}.py").write_text(f"changed_{index} = {index}\n")
         time.sleep(0.01)
-    assert _wait(lambda: stalled.observer.event_queue.qsize() >= 8), "events never arrived"
+    assert _wait(lambda: "stable7.py" in stalled.queued()), "events never arrived"
+    stalled.settle()
     stalled.release.set()
     assert _wait(lambda: stalled.syncs == 2)
     time.sleep(0.5)
@@ -664,12 +671,13 @@ def test_full_sweeps_keep_a_whole_interval_between_them(tmp_path):
     sweeper = _sweeper(tmp_path, lambda: now[0], interval_minutes=1)
 
     def wait(timeout):
+        assert len(waits) < 3, "a sweep did not run when it was due"
         waits.append(timeout)
         now[0] += timeout
 
     def slow_sweep():
         now[0] += 300
-        if len(waits) == 3:
+        if len(waits) >= 3:
             sweeper._stop_event.set()
 
     sweeper._wake = Mock(wait=wait)

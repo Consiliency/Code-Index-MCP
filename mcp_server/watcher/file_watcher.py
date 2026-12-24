@@ -193,7 +193,7 @@ class _Handler(FileSystemEventHandler):
 
         Indexes every eligible file on disk, then removes rows whose file is
         gone, which covers any lost creates, edits, moves and deletes. Ignored
-        files and links are skipped: no event named them.
+        files and links are skipped, because the lost events may not concern them.
         """
         root = self.ctx.workspace_root
         logger.warning("Watcher rescanning %s because events were discarded", root)
