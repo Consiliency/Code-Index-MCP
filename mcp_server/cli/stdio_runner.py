@@ -482,6 +482,7 @@ def _sample_file_schema() -> dict[str, Any]:
 def _search_error_schema() -> dict[str, Any]:
     """Keep all search-specific errors at the established TOOLS branch 5."""
     return {
+        "type": "object",
         "oneOf": [
             _object_schema(
                 {

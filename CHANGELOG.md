@@ -79,6 +79,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   up, or 10 seconds into interpreter teardown, is ended by SIGALRM. As PID 1
   in a container, where Linux discards that signal, it exits with status 1,
   unless an exit hook in a native library hangs.
+- **`search_code` lists a complete output schema.** The branch that describes
+  search errors now states that it is an object, as every other branch does.
+  Accepted payloads are unchanged.
 
 ## [1.6.0] - 2026-11-09
 

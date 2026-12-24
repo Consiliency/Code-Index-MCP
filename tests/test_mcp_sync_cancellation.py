@@ -593,16 +593,19 @@ async def test_summary_batch_cancellation(
         @contextmanager
         def fence():
             with gate() as decision:
-                if decision:
+                earlier_rows = stored_rows()
+                yield decision
+                # The writer also enters this fence before each send. Only a
+                # fence that covered a commit is evidence, attributed to the
+                # rows committed under it while the lock is still held.
+                if committed := stored_rows() - earlier_rows:
+                    assert decision
                     fences.append(
                         {
                             "pid": _probe(repo, repo_id, "blocked"),
-                            "batch_digest": projection_digest(
-                                [fingerprint, sorted(batch_hashes[-1])]
-                            ),
+                            "batch_digest": projection_digest([fingerprint, sorted(committed)]),
                         }
                     )
-                yield decision
 
         return fence
 
@@ -665,10 +668,13 @@ async def test_summary_batch_cancellation(
     readers = []
 
     def summary_rows() -> set[str]:
+        readers.append(uuid.uuid4().hex)
+        return stored_rows()
+
+    def stored_rows() -> set[str]:
         with closing(
             sqlite3.connect(Path(store.db_path).as_uri() + "?mode=ro", uri=True)
         ) as reader:
-            readers.append(uuid.uuid4().hex)
             return {
                 row[0]
                 for row in reader.execute(
@@ -750,11 +756,14 @@ async def test_summary_batch_cancellation(
         "acquired_pid": acquired_pid,
         **_wire_observation(wire, 10, "fixture-summary", cancelled, (1, 11, 12)),
     }
+    node = (
+        "tests/test_mcp_sync_cancellation.py::test_summary_batch_cancellation"
+        f"[{timing}-{'cancel' if cancelled else 'control'}]"
+    )
+    # Every stored batch needs its own fence, probed from another process. The
+    # writer swallows a failed probe, so count them here.
+    verify_measure_case(node, observation)
     if not cancelled:
-        node = (
-            "tests/test_mcp_sync_cancellation.py::test_summary_batch_cancellation"
-            f"[{timing}-control]"
-        )
         with pytest.raises(ReceiptError, match="measure_fence_batch"):
             verify_measure_case(node, {**observation, "fences": fences[:1]})
     record_property("measure_observation", observation)
