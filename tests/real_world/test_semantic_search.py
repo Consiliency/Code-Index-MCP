@@ -14,10 +14,13 @@ from pathlib import Path
 import pytest
 
 # Skip all tests if semantic search is not enabled
-pytestmark = pytest.mark.skipif(
-    not os.getenv("SEMANTIC_SEARCH_ENABLED", "false").lower() == "true",
-    reason="Semantic search not enabled - set SEMANTIC_SEARCH_ENABLED=true",
-)
+pytestmark = [
+    pytest.mark.live_provider,
+    pytest.mark.skipif(
+        not os.getenv("SEMANTIC_SEARCH_ENABLED", "false").lower() == "true",
+        reason="Semantic search not enabled - set SEMANTIC_SEARCH_ENABLED=true",
+    ),
+]
 
 
 @pytest.mark.semantic

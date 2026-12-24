@@ -7,11 +7,14 @@ operations, and plugin functionality.
 """
 
 import asyncio
+import ipaddress
 import os
+import re
 import socket
 from pathlib import Path
 from typing import Dict, List
 from unittest.mock import MagicMock, Mock
+from urllib.parse import urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -22,6 +25,44 @@ from fastapi.testclient import TestClient
 # mcp_server imports below, which may read settings at import time.
 os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 
+# Use cached Hugging Face models only. Export 0 to let a local reranker test download one.
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+
+# Credentials and endpoint overrides that select a hosted provider. Take the inherited
+# ones out before collection, so module code, wider-scoped fixtures and subprocesses
+# cannot use them either. Only a ``live_provider`` test gets them back.
+_PROVIDER_ENV = (
+    "ANTHROPIC_API_KEY",
+    "BOUNDARY_API_KEY",
+    "CEREBRAS_API_KEY",
+    "COHERE_API_KEY",
+    "FIREWORKS_API_KEY",
+    "OPENAI_API_BASE",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "SEMANTIC_EMBEDDING_BASE_URL",
+    "SEMANTIC_ENRICHMENT_BASE_URL",
+    "TYPESAFE_API_KEY",
+    "VLLM_EMBEDDING_BASE_URL",
+    "VLLM_SUMMARIZATION_BASE_URL",
+    "VOYAGE_AI_API_KEY",
+    "VOYAGE_API_KEY",
+    "VOYAGE_API_KEY_PATH",
+)
+_INHERITED_PROVIDER_ENV = {
+    name: os.environ.pop(name) for name in _PROVIDER_ENV if name in os.environ
+}
+
+# The BAML bridge uploads recorded prompts to Boundary natively, below every guard here.
+# It reads this once on import, and a saved login needs no key: BOUNDARY_API_KEY=local,
+# removed above, was the opt-out.
+os.environ["MCP_BAML_TELEMETRY"] = "off"
+
+import baml_bridge
+from baml_bridge import proto as baml_proto
+from baml_bridge.proto import baml_inbound_pb2
+
+from mcp_server.config.settings import _is_commercial_endpoint
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.dispatcher import EnhancedDispatcher
 from mcp_server.dispatcher.protocol import DispatcherProtocol
@@ -461,31 +502,157 @@ def test_environment(monkeypatch, tmp_path):
     monkeypatch.delenv("MCP_WORKSPACE_ROOT", raising=False)
 
 
+def _live_provider(request) -> bool:
+    """A test may call a provider only with the marker and the existing opt-in flag."""
+    return (
+        request.node.get_closest_marker("live_provider") is not None
+        and os.getenv("RUN_REAL_WORLD_TESTS") == "1"
+    )
+
+
+@pytest.fixture(autouse=True)
+def provider_environment(request, monkeypatch):
+    """Start every test without provider credentials, whatever was inherited or leaked."""
+    for name in _PROVIDER_ENV:
+        monkeypatch.delenv(name, raising=False)
+    if _live_provider(request):
+        for name, value in _INHERITED_PROVIDER_ENV.items():
+            monkeypatch.setenv(name, value)
+
+
+def _is_loopback(host) -> bool:
+    host = host.decode("ascii", "replace") if isinstance(host, bytes) else str(host or "")
+    if host in ("", "localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host.partition("%")[0])
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
+
+
+def _is_provider(host) -> bool:
+    host = host.decode("ascii", "replace") if isinstance(host, bytes) else str(host or "")
+    if _is_loopback(host):
+        return False
+    # TypeSafe and Boundary are reached only through the native BAML client.
+    return host.endswith(("typesafe.ai", "boundaryml.com")) or _is_commercial_endpoint(
+        f"https://{host}"
+    )
+
+
+# BAML functions known to send nothing. Rust opens BAML's connections, so Python's socket
+# module never sees them, and an unknown project or ``ai`` function counts as a send.
+# Constructors, ``@spec``, request building and error handling stay available.
+_BAML_OFFLINE = re.compile(
+    r"user\.\w+(?:Client|@spec)|ai\.FunctionSpec\.(?!call|stream)\w+"
+    r"|ai\.Agent\.new|ai\.(?:Prompt|errors)\.\w+"
+    r"|(?!user\.|ai\.|baml\.(?:http|media|net|ws)\.)"
+    r"(?!.*[._](?:connect|fetch|invoke|send|turn)(?:_|$)).+"
+)
+
+
+class _OfflineBamlRuntime:
+    """The real BAML runtime without sends, except to an explicit loopback client."""
+
+    def __init__(self, runtime, refuse):
+        self._runtime = runtime
+        self._refuse = refuse
+
+    def __getattr__(self, name):
+        return getattr(self._runtime, name)
+
+    def _check(self, args_proto, kwargs) -> None:
+        name = baml_inbound_pb2.CallFunctionArgs.FromString(args_proto).function_name
+        # A function handle (``BamlClosure``) has no name, so it is refused too.
+        if _BAML_OFFLINE.fullmatch(name):
+            return
+        for value in (kwargs or {}).values():
+            url = getattr(value, "base_url", None)
+            if isinstance(url, str) and _is_loopback(urlsplit(url).hostname or "unreadable"):
+                return
+        self._refuse(f"BAML {name or 'function handle'}")
+
+    def call_function(self, args_proto, kwargs=None, cancel=None, **options):
+        self._check(args_proto, kwargs)
+        return self._runtime.call_function(args_proto, kwargs, cancel, **options)
+
+    def call_function_sync(self, args_proto, kwargs=None, cancel=None, **options):
+        self._check(args_proto, kwargs)
+        return self._runtime.call_function_sync(args_proto, kwargs, cancel, **options)
+
+
 @pytest.fixture(autouse=True)
 def block_unmarked_network(request, monkeypatch):
-    """Fail tests that open TCP connections without an explicit marker."""
-    if request.node.get_closest_marker("requires_network") is not None:
+    """Refuse network access without an explicit marker, and fail on external attempts.
+
+    Code under test often catches a refused connection and falls back, so each external
+    attempt is also recorded and fails the test at teardown. ``requires_network`` allows
+    sockets but not hosted providers, which need ``live_provider``.
+
+    Not covered: child processes, which only lose the inherited keys; fixtures with a
+    wider scope; threads that outlive their test; and, for ``requires_network``, a
+    provider reached through a proxy, because only the proxy's host is visible here.
+    """
+    if _live_provider(request):
+        yield
         return
+
+    attempts = []
+
+    def refuse(target):
+        attempts.append(target)
+        raise OSError(f"Unmarked test attempted a network connection to {target}")
+
+    get_runtime = baml_bridge.get_runtime
+
+    def offline_runtime():
+        return _OfflineBamlRuntime(get_runtime(), refuse)
+
+    monkeypatch.setattr(baml_bridge, "get_runtime", offline_runtime)
+    monkeypatch.setattr(baml_proto, "_get_runtime", offline_runtime)
 
     original_connect = socket.socket.connect
     original_connect_ex = socket.socket.connect_ex
+    original_getaddrinfo = socket.getaddrinfo
+    networked = request.node.get_closest_marker("requires_network") is not None
+
+    def deny(address):
+        if isinstance(address, tuple) and not _is_loopback(address[0]):
+            refuse(repr(address))
+        raise OSError(f"Unmarked test attempted a network connection to {address!r}")
 
     def deny_connect(sock, address):
         if sock.family == socket.AF_UNIX:
             return original_connect(sock, address)
-        raise OSError(f"Unmarked test attempted a network connection to {address!r}")
+        deny(address)
 
     def deny_connect_ex(sock, address):
         if sock.family == socket.AF_UNIX:
             return original_connect_ex(sock, address)
-        raise OSError(f"Unmarked test attempted a network connection to {address!r}")
+        deny(address)
 
     def deny_create_connection(address, *args, **kwargs):
-        raise OSError(f"Unmarked test attempted a network connection to {address!r}")
+        deny(address)
 
-    monkeypatch.setattr(socket.socket, "connect", deny_connect)
-    monkeypatch.setattr(socket.socket, "connect_ex", deny_connect_ex)
-    monkeypatch.setattr(socket, "create_connection", deny_create_connection)
+    def deny_lookup(host, port, *args, **kwargs):
+        # A failed lookup would otherwise hide the attempt from the connect guards.
+        if _is_provider(host) if networked else not _is_loopback(host):
+            refuse(repr((host, port)))
+        return original_getaddrinfo(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", deny_lookup)
+    if not networked:
+        monkeypatch.setattr(socket.socket, "connect", deny_connect)
+        monkeypatch.setattr(socket.socket, "connect_ex", deny_connect_ex)
+        monkeypatch.setattr(socket, "create_connection", deny_create_connection)
+    yield
+    if attempts:
+        pytest.fail(
+            f"Test attempted {len(attempts)} external request(s): {', '.join(attempts[:5])}. "
+            "Mock the call, or mark a real provider test live_provider.",
+            pytrace=False,
+        )
 
 
 # CWD fixtures
@@ -635,6 +802,14 @@ def measure_time(test_name: str, benchmark_results: dict):
     if test_name not in benchmark_results:
         benchmark_results[test_name] = []
     benchmark_results[test_name].append(elapsed)
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "live_provider: may call a hosted provider with inherited credentials; "
+        "set RUN_REAL_WORLD_TESTS=1 to allow it",
+    )
 
 
 def pytest_collection_modifyitems(config, items):

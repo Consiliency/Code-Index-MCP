@@ -408,6 +408,12 @@ def _transport_failed(url: str, credential: str, model: str) -> bool:
     return (endpoint, None, None) in tally.outages or limited in tally.outages
 
 
+def _provider_key(name: str) -> str | None:
+    """Return a configured key. A blank one is missing: BAML would send without it."""
+    key = os.environ.get(name)
+    return key if key and key.strip() else None
+
+
 def _commercial_allowed() -> bool:
     return commercial_egress_allowed() and learned_models_allowed()
 
@@ -788,9 +794,9 @@ class ChunkWriter:
         if self.summarization_config.get("base_url"):
             return True
         return commercial_egress_allowed() and bool(
-            os.environ.get("CEREBRAS_API_KEY")
-            or os.environ.get("ANTHROPIC_API_KEY")
-            or os.environ.get("OPENAI_API_KEY")
+            _provider_key("CEREBRAS_API_KEY")
+            or _provider_key("ANTHROPIC_API_KEY")
+            or _provider_key("OPENAI_API_KEY")
         )
 
     def can_summarize(self) -> bool:
@@ -1019,9 +1025,9 @@ class ChunkWriter:
 
     def _commercial_model(self) -> tuple[str, str]:
         cfg = self.summarization_config
-        if os.environ.get("CEREBRAS_API_KEY"):
+        if _provider_key("CEREBRAS_API_KEY"):
             return "cerebras", str(cfg.get("cerebras_model", "llama3.1-8b"))
-        if os.environ.get("ANTHROPIC_API_KEY"):
+        if _provider_key("ANTHROPIC_API_KEY"):
             return "anthropic", str(cfg.get("anthropic_model", "claude-haiku-4-5-20251001"))
         return "openai", str(cfg.get("openai_model", "gpt-5.4-nano"))
 
@@ -1285,7 +1291,7 @@ class ChunkWriter:
             return answer
 
         # Path 2: BAML SummarizeChunkAlone (Cerebras, cache-friendly prompt structure)
-        api_key = os.environ.get("CEREBRAS_API_KEY")
+        api_key = _provider_key("CEREBRAS_API_KEY")
         if (
             _commercial_allowed()
             and api_key
@@ -1733,8 +1739,9 @@ class FileBatchSummarizer(ChunkWriter):
     ) -> Sequence[Any]:
         """Call BAML SummarizeFileChunks for all chunks in a single request.
 
-        Raises ``FileTooLargeError`` when *file_content* exceeds the threshold
-        so callers can switch to the per-chunk fallback.
+        Raises ``FileTooLargeError`` when *file_content* exceeds the threshold,
+        and ``RuntimeError`` when policy or a missing key makes the route
+        unavailable, so callers can switch to the per-chunk fallback.
         """
         if not _commercial_allowed():
             raise RuntimeError("Deployment policy forbids commercial summarization")
@@ -1743,6 +1750,9 @@ class FileBatchSummarizer(ChunkWriter):
                 f"{file_path} ({len(file_content):,} chars) exceeds batch threshold "
                 f"({_BATCH_FILE_SIZE_THRESHOLD:,} chars)"
             )
+        api_key = _provider_key("CEREBRAS_API_KEY")
+        if not api_key:
+            raise RuntimeError("BAML batch summarization requires CEREBRAS_API_KEY")
 
         from baml_sdk import ChunkInput, SummarizeFileChunks
 
@@ -1759,7 +1769,6 @@ class FileBatchSummarizer(ChunkWriter):
             for c in chunks
         ]
 
-        api_key = os.environ.get("CEREBRAS_API_KEY", "")
         tally = _CALL_TALLY.get()
 
         def stopped() -> bool:

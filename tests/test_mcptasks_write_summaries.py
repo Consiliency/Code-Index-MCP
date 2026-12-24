@@ -714,6 +714,7 @@ async def test_ordinary_and_task_summary_budget_match(
     monkeypatch.setattr(ComprehensiveChunkWriter, "can_summarize", lambda self: True)
     monkeypatch.delenv("MCP_DEPLOYMENT_PROFILE", raising=False)
     monkeypatch.setattr("baml_sdk.SummarizeFileChunks", provider)
+    monkeypatch.setenv("CEREBRAS_API_KEY", "dummy-offline")
 
     # The offline BAML endpoint represents fixture-model. Bind its attribution
     # to the generated rows before the real transaction and wire reporting.

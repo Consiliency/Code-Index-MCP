@@ -42,7 +42,13 @@ critical modules are separately required to type-check at zero.
 Default tests are hermetic. `tests/conftest.py` rejects unmarked TCP
 connections; a test that intentionally uses a bounded local server or external
 network must declare `@pytest.mark.requires_network`. Unix-domain IPC remains
-available for local process tests.
+available for local process tests. A refused external attempt fails the test even
+when the code under test catches the error, and so does a native BAML send.
+
+Provider credentials from your shell are removed before collection. A test that
+must call a hosted provider needs `@pytest.mark.live_provider`, and it gets the
+credentials back only when `RUN_REAL_WORLD_TESTS=1` is set. Child processes lose
+the credentials too, but their connections are not checked.
 
 Committed type evidence lives at `config/mypy_baseline.json`. Local coverage
 evidence is generated at `coverage.xml` and `htmlcov/`; these generated files

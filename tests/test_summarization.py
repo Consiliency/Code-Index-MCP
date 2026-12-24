@@ -4,7 +4,6 @@ import asyncio
 import importlib
 import json
 import re
-import socket
 import sqlite3
 import time
 from pathlib import Path
@@ -23,14 +22,6 @@ from mcp_server.indexing.summarization import (
 )
 from mcp_server.setup.semantic_preflight import EnrichmentModelResolution
 from mcp_server.storage.sqlite_store import SQLiteStore
-
-
-@pytest.fixture(autouse=True)
-def _deny_network_connections(monkeypatch):
-    def deny_connect(*_args, **_kwargs):
-        raise AssertionError("unit summarization tests must not open network connections")
-
-    monkeypatch.setattr(socket.socket, "connect", deny_connect)
 
 
 def test_baml_v1_generated_specs_keep_source_and_chunk_identity(monkeypatch):
@@ -95,6 +86,7 @@ async def test_baml_v1_batch_call_uses_generated_chunk_model(tmp_path, monkeypat
         )
 
     monkeypatch.setattr(baml_sdk, "SummarizeFileChunks", fake_batch)
+    monkeypatch.setenv("CEREBRAS_API_KEY", "dummy-offline")
     summarizer = FileBatchSummarizer(db_path=str(tmp_path / "summaries.db"), qdrant_client=None)
     summaries = await summarizer._call_batch_api(
         file_id=1,
@@ -1601,6 +1593,8 @@ async def test_process_scope_bounds_doc_like_topological_recovery_after_batch_fa
 
     monkeypatch.setattr(writer, "_call_profile_batch_api", _raise_batch)
     monkeypatch.setattr(writer, "_call_profile_api", _fake_profile)
+    # Without a cached resolution, recording the model would probe the endpoint.
+    writer._profile_model_resolution = EnrichmentModelResolution("chat", "chat", "configured")
 
     result = await writer.process_scope(limit=16, target_paths=[target], max_batches=1)
 
@@ -2107,6 +2101,72 @@ async def test_local_policy_blocks_actual_baml_batch_construction(tmp_path, monk
     with pytest.raises(RuntimeError, match="Deployment policy"):
         await writer._call_batch_api(1, "sample.py", "pass", [], {})
     assert calls == []
+
+
+@pytest.mark.parametrize("key", [None, "", " ", "\n"])
+@pytest.mark.parametrize("fallback", ["direct", "sampling"])
+async def test_keyless_baml_batch_is_refused_before_any_request_and_falls_back(
+    tmp_path, monkeypatch, key, fallback
+):
+    """Another route can admit the file, but its source must not go out with an empty key."""
+    import baml_sdk
+
+    if key is not None:
+        monkeypatch.setenv("CEREBRAS_API_KEY", key)
+    baml, sent = [], []
+
+    def built(*args, **kwargs):
+        baml.append(True)
+        raise RuntimeError("A keyless BAML request must not be built")
+
+    monkeypatch.setattr("mcp_server.indexing.summarization._cerebras_client", built)
+    for name in ("ChunkInput", "SummarizeFileChunks", "SummarizeChunkAlone"):
+        monkeypatch.setattr(baml_sdk, name, built)
+
+    async def openai(system, prompt):
+        sent.append("direct")
+        return "Synthetic summary."
+
+    async def sample(**kwargs):
+        sent.append("sampling")
+        return SimpleNamespace(content=SimpleNamespace(text="Synthetic summary."), model="m")
+
+    session = None
+    if fallback == "direct":
+        monkeypatch.setenv("OPENAI_API_KEY", "synthetic-key")
+    else:
+        session = SimpleNamespace(
+            client_params=SimpleNamespace(capabilities=SimpleNamespace(sampling=SimpleNamespace())),
+            create_message=sample,
+        )
+    store, file_id = _seed_chunk_summary_tables(tmp_path / "keyless.db", tmp_path)
+    writer = FileBatchSummarizer(str(tmp_path / "keyless.db"), None, session=session)
+    monkeypatch.setattr(writer, "_call_openai_api", openai)
+    chunks = [
+        {"chunk_id": f"chunk-{i}", "content": "pass", "line_start": i, "line_end": i}
+        for i in (1, 2)
+    ]
+
+    with pytest.raises(RuntimeError, match="CEREBRAS_API_KEY"):
+        await writer._call_batch_api(file_id, "sample.py", "pass", chunks, {})
+    result = await writer.summarize_file_chunks(file_id, "sample.py", "pass", chunks, persist=False)
+    assert baml == [] and sent == [fallback] * 2
+    # Stop once the fallback has sent the first chunk.
+    sent.clear()
+    cancelled = await writer.summarize_file_chunks(
+        file_id, "sample.py", "pass", chunks, persist=False, cancel_check=lambda: bool(sent)
+    )
+    store.close()
+
+    assert baml == [] and sent == [fallback]
+    assert [(s.chunk_id, s.origin) for s in result.summaries] == [
+        ("chunk-1", fallback),
+        ("chunk-2", fallback),
+    ]
+    # Only sampling is counted here. The refused batch never is.
+    assert result.work.generation_calls == (2 if fallback == "sampling" else 0)
+    assert result.work.fallback_reasons == {"batch_failure": 2}
+    assert cancelled.cancelled and [s.chunk_id for s in cancelled.summaries] == ["chunk-1"]
 
 
 @pytest.mark.parametrize("explicit", [False, True])
