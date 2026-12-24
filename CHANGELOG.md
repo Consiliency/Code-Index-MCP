@@ -82,6 +82,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`search_code` lists a complete output schema.** The branch that describes
   search errors now states that it is an object, as every other branch does.
   Accepted payloads are unchanged.
+- **Batch summaries need a Cerebras key.** The BAML batch path now refuses
+  before building a request when `CEREBRAS_API_KEY` is missing or empty, then
+  falls back to summarizing chunk by chunk. Previously a host with only another
+  provider configured sent file content to Cerebras with an empty credential.
+- **Tests never use inherited provider keys.** The suite removes them before
+  collection and fails any test that attempts an external request, including
+  native BAML sends. Live provider tests need the `live_provider` marker and
+  `RUN_REAL_WORLD_TESTS=1`.
 
 ## [1.6.0] - 2026-11-09
 
@@ -162,15 +170,6 @@ independent delivered-artifact acceptance are separate gates.
   next summarization path.
 
 ### Fixed
-
-- **Batch summaries need a Cerebras key.** The BAML batch path now refuses
-  before building a request when `CEREBRAS_API_KEY` is missing or empty, then
-  falls back to summarizing chunk by chunk. Previously a host with only another
-  provider configured sent file content to Cerebras with an empty credential.
-- **Tests never use inherited provider keys.** The suite removes them before
-  collection and fails any test that attempts an external request, including
-  native BAML sends. Live provider tests need the `live_provider` marker and
-  `RUN_REAL_WORLD_TESTS=1`.
 
 **Watcher sweep and generation retention** (Consiliency/Code-Index-MCP#114)
 
