@@ -207,7 +207,15 @@ def test_baml_local_recording_probe_sees_explicit_opt_in(tmp_path, level):
 
 def test_baml_regeneration_and_formatting_are_reproducible(tmp_path):
     root = Path(__file__).resolve().parents[1]
-    toolchain = os.environ.get("BAML_TOOLCHAIN") or shutil.which("baml")
+    # The ``baml`` wrapper asks a server for its version manifest, so prefer the binary it
+    # has already cached.
+    home = Path(os.environ.get("BAML_HOME") or Path.home() / ".baml")
+    cached = home / "toolchains" / version("baml-bridge") / "bin" / "baml-cli"
+    toolchain = (
+        os.environ.get("BAML_TOOLCHAIN")
+        or (str(cached) if cached.is_file() else None)
+        or shutil.which("baml")
+    )
     if not toolchain:
         if os.environ.get("BAML_REQUIRE_REGEN") == "1":
             pytest.fail("BAML 0.28.0 toolchain is required by the release gate")

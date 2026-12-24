@@ -4,7 +4,6 @@ import asyncio
 import importlib
 import json
 import re
-import socket
 import sqlite3
 import time
 from pathlib import Path
@@ -23,14 +22,6 @@ from mcp_server.indexing.summarization import (
 )
 from mcp_server.setup.semantic_preflight import EnrichmentModelResolution
 from mcp_server.storage.sqlite_store import SQLiteStore
-
-
-@pytest.fixture(autouse=True)
-def _deny_network_connections(monkeypatch):
-    def deny_connect(*_args, **_kwargs):
-        raise AssertionError("unit summarization tests must not open network connections")
-
-    monkeypatch.setattr(socket.socket, "connect", deny_connect)
 
 
 def test_baml_v1_generated_specs_keep_source_and_chunk_identity(monkeypatch):
@@ -2112,7 +2103,7 @@ async def test_local_policy_blocks_actual_baml_batch_construction(tmp_path, monk
     assert calls == []
 
 
-@pytest.mark.parametrize("key", [None, ""])
+@pytest.mark.parametrize("key", [None, "", " ", "\n"])
 @pytest.mark.parametrize("fallback", ["direct", "sampling"])
 async def test_keyless_baml_batch_is_refused_before_any_request_and_falls_back(
     tmp_path, monkeypatch, key, fallback
@@ -2159,12 +2150,15 @@ async def test_keyless_baml_batch_is_refused_before_any_request_and_falls_back(
     with pytest.raises(RuntimeError, match="CEREBRAS_API_KEY"):
         await writer._call_batch_api(file_id, "sample.py", "pass", chunks, {})
     result = await writer.summarize_file_chunks(file_id, "sample.py", "pass", chunks, persist=False)
+    assert baml == [] and sent == [fallback] * 2
+    # Stop once the fallback has sent the first chunk.
+    sent.clear()
     cancelled = await writer.summarize_file_chunks(
         file_id, "sample.py", "pass", chunks, persist=False, cancel_check=lambda: bool(sent)
     )
     store.close()
 
-    assert baml == [] and sent == [fallback] * 2
+    assert baml == [] and sent == [fallback]
     assert [(s.chunk_id, s.origin) for s in result.summaries] == [
         ("chunk-1", fallback),
         ("chunk-2", fallback),
@@ -2172,7 +2166,7 @@ async def test_keyless_baml_batch_is_refused_before_any_request_and_falls_back(
     # Only sampling is counted here. The refused batch never is.
     assert result.work.generation_calls == (2 if fallback == "sampling" else 0)
     assert result.work.fallback_reasons == {"batch_failure": 2}
-    assert cancelled.cancelled and not cancelled.summaries
+    assert cancelled.cancelled and [s.chunk_id for s in cancelled.summaries] == ["chunk-1"]
 
 
 @pytest.mark.parametrize("explicit", [False, True])

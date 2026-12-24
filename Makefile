@@ -332,6 +332,7 @@ agent-fast-local: alpha-dependency-sync coverage-artifact-guard
 agent-gate-local: agent-fast-local
 	BAML_REQUIRE_REGEN=1 $(UV_RUN) --extra dev pytest \
 		tests/test_sqlite_migrations.py tests/test_baml_contract.py \
+		tests/test_offline_providers.py tests/test_summarization.py \
 		tests/test_tool_schema_handler_parity.py \
 		tests/test_dispatcher.py::TestEnhancedDispatcherProtocolConformance::test_direct_symbol_response_satisfies_http_contract \
 		tests/test_dispatcher.py::TestEnhancedDispatcherProtocolConformance::test_skip_cache_does_not_suppress_writes_to_another_store \

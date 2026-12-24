@@ -43,14 +43,23 @@ _PROVIDER_ENV = (
     "SEMANTIC_EMBEDDING_BASE_URL",
     "SEMANTIC_ENRICHMENT_BASE_URL",
     "TYPESAFE_API_KEY",
+    "VLLM_EMBEDDING_BASE_URL",
+    "VLLM_SUMMARIZATION_BASE_URL",
     "VOYAGE_AI_API_KEY",
     "VOYAGE_API_KEY",
+    "VOYAGE_API_KEY_PATH",
 )
 _INHERITED_PROVIDER_ENV = {
     name: os.environ.pop(name) for name in _PROVIDER_ENV if name in os.environ
 }
 
+# The BAML bridge uploads recorded prompts to Boundary natively, below every guard here.
+# It reads this once on import, and a saved login needs no key: BOUNDARY_API_KEY=local,
+# removed above, was the opt-out.
+os.environ["MCP_BAML_TELEMETRY"] = "off"
+
 import baml_bridge
+from baml_bridge import proto as baml_proto
 from baml_bridge.proto import baml_inbound_pb2
 
 from mcp_server.config.settings import _is_commercial_endpoint
@@ -523,18 +532,23 @@ def _is_loopback(host) -> bool:
 
 
 def _is_provider(host) -> bool:
-    host = host.decode("ascii", "replace") if isinstance(host, bytes) else str(host or "localhost")
+    host = host.decode("ascii", "replace") if isinstance(host, bytes) else str(host or "")
+    if _is_loopback(host):
+        return False
     # TypeSafe and Boundary are reached only through the native BAML client.
     return host.endswith(("typesafe.ai", "boundaryml.com")) or _is_commercial_endpoint(
         f"https://{host}"
     )
 
 
-# BAML functions that send a request. Rust opens those connections, so Python's socket
-# module never sees them. Constructors, ``@spec`` and request building stay available.
-_BAML_SEND = re.compile(
-    r"@stream$|^user\.\w+(?<!Client)$|^ai\.FunctionSpec\.call$|^ai\.Agent\.(?!new$)"
-    r"|(?:^|[._])(?:invoke|send|fetch|turn)(?:_|$)"
+# BAML functions known to send nothing. Rust opens BAML's connections, so Python's socket
+# module never sees them, and an unknown project or ``ai`` function counts as a send.
+# Constructors, ``@spec``, request building and error handling stay available.
+_BAML_OFFLINE = re.compile(
+    r"user\.\w+(?:Client|@spec)|ai\.FunctionSpec\.(?!call|stream)\w+"
+    r"|ai\.Agent\.new|ai\.(?:Prompt|errors)\.\w+"
+    r"|(?!user\.|ai\.|baml\.(?:http|media|net|ws)\.)"
+    r"(?!.*[._](?:connect|fetch|invoke|send|turn)(?:_|$)).+"
 )
 
 
@@ -550,13 +564,14 @@ class _OfflineBamlRuntime:
 
     def _check(self, args_proto, kwargs) -> None:
         name = baml_inbound_pb2.CallFunctionArgs.FromString(args_proto).function_name
-        if not _BAML_SEND.search(name):
+        # A function handle (``BamlClosure``) has no name, so it is refused too.
+        if _BAML_OFFLINE.fullmatch(name):
             return
         for value in (kwargs or {}).values():
             url = getattr(value, "base_url", None)
             if isinstance(url, str) and _is_loopback(urlsplit(url).hostname or "unreadable"):
                 return
-        self._refuse(f"BAML {name}")
+        self._refuse(f"BAML {name or 'function handle'}")
 
     def call_function(self, args_proto, kwargs=None, cancel=None, **options):
         self._check(args_proto, kwargs)
@@ -574,6 +589,10 @@ def block_unmarked_network(request, monkeypatch):
     Code under test often catches a refused connection and falls back, so each external
     attempt is also recorded and fails the test at teardown. ``requires_network`` allows
     sockets but not hosted providers, which need ``live_provider``.
+
+    Not covered: child processes, which only lose the inherited keys; fixtures with a
+    wider scope; threads that outlive their test; and, for ``requires_network``, a
+    provider reached through a proxy, because only the proxy's host is visible here.
     """
     if _live_provider(request):
         yield
@@ -586,9 +605,12 @@ def block_unmarked_network(request, monkeypatch):
         raise OSError(f"Unmarked test attempted a network connection to {target}")
 
     get_runtime = baml_bridge.get_runtime
-    monkeypatch.setattr(
-        baml_bridge, "get_runtime", lambda: _OfflineBamlRuntime(get_runtime(), refuse)
-    )
+
+    def offline_runtime():
+        return _OfflineBamlRuntime(get_runtime(), refuse)
+
+    monkeypatch.setattr(baml_bridge, "get_runtime", offline_runtime)
+    monkeypatch.setattr(baml_proto, "_get_runtime", offline_runtime)
 
     original_connect = socket.socket.connect
     original_connect_ex = socket.socket.connect_ex
@@ -627,7 +649,8 @@ def block_unmarked_network(request, monkeypatch):
     yield
     if attempts:
         pytest.fail(
-            f"Test attempted {len(attempts)} external request(s): {', '.join(attempts[:5])}",
+            f"Test attempted {len(attempts)} external request(s): {', '.join(attempts[:5])}. "
+            "Mock the call, or mark a real provider test live_provider.",
             pytrace=False,
         )
 
