@@ -172,6 +172,16 @@ independent delivered-artifact acceptance are separate gates.
 
 ### Fixed
 
+- **File watching uses bounded memory** (Consiliency/Code-Index-MCP#160). Each
+  repository's watcher holds at most 4,096 pending changes, one per path, and
+  listens only for create, modify, delete and move events. Previously the queue
+  had no limit, and reading ignore files for each event raised further events,
+  so memory kept growing after file churn stopped. Changes that arrive during a
+  reconciliation now become one follow-up. When the limit is passed, the
+  watcher drops its backlog and the sweep thread compares that repository with
+  its index, at most every 30 seconds. Moving a file into or out of an excluded
+  folder is now reconciled. The minimum `watchdog` version is 5.0.0.
+
 **Watcher sweep and generation retention** (Consiliency/Code-Index-MCP#114)
 
 - The watcher sweep counted files the indexer never stores (disabled-by-default
