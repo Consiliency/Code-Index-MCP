@@ -512,6 +512,41 @@ def test_rescan_stays_open_until_a_dirty_repository_is_clean(tmp_path):
     assert sweeper._rescans == {}
 
 
+def test_new_requests_do_not_defeat_the_retry_backoff(tmp_path):
+    """Sustained overflow in a repository that cannot be compared yet."""
+    now = [0.0]
+    cooldown = sweeper_module.RESCAN_COOLDOWN_SECONDS
+    sweeper = _sweeper(tmp_path, lambda: now[0])
+    # Never settles, and more events are discarded during every attempt.
+    sweeper.sweep_once = Mock(side_effect=lambda _only: sweeper.request_rescan("repo"))
+    sweeper.request_rescan("repo")
+    attempts = []
+    while now[0] <= cooldown * 15:
+        before = sweeper.sweep_once.call_count
+        sweeper._run_due_rescans(now[0])
+        if sweeper.sweep_once.call_count > before:
+            attempts.append(now[0] / cooldown)
+        sweeper.request_rescan("repo")
+        now[0] += cooldown / 2
+    assert attempts == [0, 1, 3, 7, 15]
+
+
+def test_request_during_a_successful_rescan_is_kept(tmp_path):
+    now = [0.0]
+    cooldown = sweeper_module.RESCAN_COOLDOWN_SECONDS
+    sweeper = _sweeper(tmp_path, lambda: now[0])
+    sweep = sweeper.sweep_once
+
+    def overflow_then_sweep(only):
+        sweeper.request_rescan("repo")
+        return sweep(only)
+
+    sweeper.sweep_once = overflow_then_sweep
+    sweeper.request_rescan("repo")
+    sweeper._run_due_rescans(now[0])
+    assert sweeper._rescans == {"repo": (cooldown, cooldown)}
+
+
 def test_rescan_requests_collapse_and_unregistered_repositories_are_dropped(tmp_path):
     now = [100.0]
     sweeper = _sweeper(tmp_path, lambda: now[0])

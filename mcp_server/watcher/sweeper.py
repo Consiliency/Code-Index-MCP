@@ -138,15 +138,15 @@ class WatcherSweeper:
         """Ask the sweep thread to compare one repository soon; returns at once.
 
         Requests made while one is open, or within the cooldown, collapse into
-        a single rescan.
+        a single rescan. A request never shortens the wait of an open one, so
+        sustained overflow cannot defeat the retry backoff.
         """
         with self._rescan_lock:
-            now = self._clock()
-            due = now
-            if repo_id in self._last_rescan:
-                due = max(now, self._last_rescan[repo_id] + RESCAN_COOLDOWN_SECONDS)
             if repo_id in self._rescans:
-                due = min(due, self._rescans[repo_id][0])
+                return
+            due = self._clock()
+            if repo_id in self._last_rescan:
+                due = max(due, self._last_rescan[repo_id] + RESCAN_COOLDOWN_SECONDS)
             self._rescans[repo_id] = (due, RESCAN_COOLDOWN_SECONDS)
         self._wake.set()
 
@@ -190,8 +190,9 @@ class WatcherSweeper:
             finished = self._clock()
             with self._rescan_lock:
                 for repo_id in requested.keys() - self._settled:
+                    # Replaces a request made meanwhile: the retry covers it too.
                     delay = requested[repo_id]
-                    self._rescans.setdefault(repo_id, (finished + delay, min(delay * 2, limit)))
+                    self._rescans[repo_id] = (finished + delay, min(delay * 2, limit))
                     logger.info(
                         "watcher sweep: rescan of %s is still open; next attempt in %.0f s",
                         repo_id,
