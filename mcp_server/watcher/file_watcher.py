@@ -1,18 +1,24 @@
 import asyncio
 import logging
+import os
 import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Callable, List, Optional
 
-from watchdog.events import FileSystemEventHandler
-from watchdog.observers import Observer
+from watchdog.events import (
+    FileDeletedEvent,
+    FileModifiedEvent,
+    FileSystemEvent,
+    FileSystemEventHandler,
+)
 
 from ..core.path_resolver import PathResolver
 from ..core.repo_context import RepoContext
 from ..dispatcher.dispatcher_enhanced import EnhancedDispatcher
 from ..plugins.language_registry import get_all_extensions
+from .event_queue import BoundedObserver, ChangeBuffer, Changes, event_paths
 
 if TYPE_CHECKING:
     from ..storage.git_index_manager import GitAwareIndexManager
@@ -71,14 +77,17 @@ def _swallow_task_exception(task: asyncio.Task) -> None:
 
 
 class _Handler(FileSystemEventHandler):
-    """Watchdog handler with path-level debouncing.
+    """Watchdog handler with a debounced, bounded backlog.
 
-    Every file event is coalesced into a per-path "pending action" that fires
-    after a quiet window. This prevents rebase/checkout/merge storms from
-    generating thousands of dispatcher calls.
+    File events collect in order, one per path, and are applied together after
+    a quiet window. This prevents rebase/checkout/merge storms from generating
+    thousands of dispatcher calls. When more paths change than the backlog
+    holds, the worker rescans instead (#160).
     """
 
     DEBOUNCE_SECONDS = 0.5
+    # Continuous churn must not postpone the backlog forever.
+    MAX_DELAY_SECONDS = 2.0
     DRAIN_TICK_SECONDS = 0.1
 
     def __init__(
@@ -108,9 +117,9 @@ class _Handler(FileSystemEventHandler):
         )
         self.code_extensions = get_all_extensions()
 
-        # Pending per-path action: path -> (due_monotonic, action, extra)
-        # actions: "reindex", "remove", "move" (extra = destination Path)
-        self._pending: dict[Path, tuple[float, str, Optional[Path]]] = {}
+        self._pending = ChangeBuffer()
+        self._first_pending_at = 0.0
+        self._last_pending_at = 0.0
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._worker = threading.Thread(
@@ -121,43 +130,100 @@ class _Handler(FileSystemEventHandler):
     # ------------------------------------------------------------------
     # Debounce queue
 
-    def _enqueue(self, path: Path, action: str, extra: Optional[Path] = None) -> None:
-        if _is_excluded(path) or (extra is not None and _is_excluded(extra)):
-            return
+    def _note_pending(self) -> None:
+        """Restart the quiet window. The caller holds the lock and adds next."""
+        now = time.monotonic()
+        if not len(self._pending):
+            self._first_pending_at = now
+        self._last_pending_at = now
+
+    def _take_due(self) -> Optional[Changes]:
+        now = time.monotonic()
         with self._lock:
-            self._pending[path] = (
-                time.monotonic() + self.DEBOUNCE_SECONDS,
-                action,
-                extra,
-            )
+            if not len(self._pending) or (
+                now < self._last_pending_at + self.DEBOUNCE_SECONDS
+                and now < self._first_pending_at + self.MAX_DELAY_SECONDS
+            ):
+                return None
+            return self._pending.take()
 
     def _drain_loop(self) -> None:
         while not self._stop_event.is_set():
-            now = time.monotonic()
-            ready: list[tuple[Path, str, Optional[Path]]] = []
-            with self._lock:
-                # Iterate over a copy so we can delete as we go.
-                for path, (due_at, action, extra) in list(self._pending.items()):
-                    if due_at <= now:
-                        ready.append((path, action, extra))
-                        del self._pending[path]
-
-            for path, action, extra in ready:
-                try:
-                    if action == "reindex":
-                        self._trigger_reindex(path)
-                    elif action == "remove":
-                        self._remove_file_from_index(path)
-                    elif action == "move" and extra is not None:
-                        self._handle_file_move(path, extra)
-                except Exception as exc:
-                    logger.error(
-                        "watcher drain failed for %s (action=%s, error=%s)",
-                        path,
-                        action,
-                        type(exc).__name__,
-                    )
+            changes = self._take_due()
+            if changes is not None:
+                self._apply_changes(changes, lambda: not self._stop_event.is_set())
             self._stop_event.wait(self.DRAIN_TICK_SECONDS)
+
+    def _apply_changes(self, changes: Changes, keep_running: Callable[[], bool]) -> None:
+        try:
+            if self._is_managed():
+                # Git decides what is indexed, so one reconciliation covers
+                # every event, including any that were discarded.
+                paths = [path for event in changes.events for path in event_paths(event)]
+                self._reconcile_if_managed(*(paths or [self.ctx.workspace_root]))
+                return
+            if changes.shed:
+                self._rescan(keep_running)
+                return
+        except Exception as exc:
+            logger.error("watcher drain failed (%s)", type(exc).__name__)
+            return
+        for event in changes.events:
+            if not keep_running():
+                return
+            path = Path(str(event.src_path))
+            try:
+                if event.event_type == "moved":
+                    self._handle_file_move(path, Path(str(event.dest_path)))
+                elif event.event_type == "deleted":
+                    self._remove_file_from_index(path)
+                else:
+                    self._trigger_reindex(path)
+            except Exception as exc:
+                logger.error(
+                    "watcher drain failed for %s (action=%s, error=%s)",
+                    path,
+                    event.event_type,
+                    type(exc).__name__,
+                )
+
+    def _rescan(self, keep_running: Callable[[], bool]) -> None:
+        """Rebuild the direct-mutation view after events were discarded.
+
+        Indexes every eligible file on disk, then removes rows whose file is
+        gone, which covers any lost creates, edits, moves and deletes.
+        """
+        root = self.ctx.workspace_root
+        logger.warning("Watcher rescanning %s because events were discarded", root)
+        for directory, children, names in os.walk(root, followlinks=False):
+            children[:] = [name for name in children if name not in _EXCLUDED_DIR_PARTS]
+            for name in names:
+                if not keep_running():
+                    return
+                path = Path(directory) / name
+                if self._is_indexable(path):
+                    try:
+                        self._trigger_reindex(path)
+                    except Exception as exc:
+                        logger.error("rescan failed for %s (%s)", path, type(exc).__name__)
+        try:
+            store = self.ctx.sqlite_store
+            indexed = [
+                root / record["relative_path"]
+                for record in store.get_all_files(store.get_repository(str(root))["id"])
+            ]
+        except Exception as exc:
+            logger.warning(
+                "Cannot list indexed files (%s); rows of files deleted while events were "
+                "discarded stay until the next reindex",
+                type(exc).__name__,
+            )
+            return
+        for path in indexed:
+            if not keep_running():
+                return
+            if not path.exists():
+                self._remove_file_from_index(path)
 
     def stop(self) -> None:
         """Stop the debounce worker. Idempotent."""
@@ -167,23 +233,9 @@ class _Handler(FileSystemEventHandler):
     def flush(self) -> None:
         """Force-drain all pending events immediately. For use in tests only."""
         with self._lock:
-            pending = dict(self._pending)
-            self._pending.clear()
-        for path, (_, action, extra) in pending.items():
-            try:
-                if action == "reindex":
-                    self._trigger_reindex(path)
-                elif action == "remove":
-                    self._remove_file_from_index(path)
-                elif action == "move" and extra is not None:
-                    self._handle_file_move(path, extra)
-            except Exception as exc:
-                logger.error(
-                    "flush drain failed for %s (action=%s, error=%s)",
-                    path,
-                    action,
-                    type(exc).__name__,
-                )
+            changes = self._pending.take()
+        if changes.events or changes.shed:
+            self._apply_changes(changes, lambda: True)
 
     # ------------------------------------------------------------------
     # Dispatcher-side actions (run on the worker thread)
@@ -216,8 +268,11 @@ class _Handler(FileSystemEventHandler):
                 "Failed to schedule cache invalidation for %s (%s)", path, type(exc).__name__
             )
 
-    def _reconcile_if_managed(self, path: Path) -> bool:
-        if not isinstance(self.dispatcher, EnhancedDispatcher):
+    def _is_managed(self) -> bool:
+        return isinstance(self.dispatcher, EnhancedDispatcher)
+
+    def _reconcile_if_managed(self, *paths: Path) -> bool:
+        if not self._is_managed():
             return False
         if self.index_manager is None:
             logger.warning("Watcher mutation unavailable without a generation owner")
@@ -241,7 +296,8 @@ class _Handler(FileSystemEventHandler):
             require_auto_sync=True,
         )
         if result.action in {"full_index", "incremental_update"}:
-            self._kick_cache_invalidation(path)
+            for path in paths:
+                self._kick_cache_invalidation(path)
         return True
 
     def _trigger_reindex(self, path: Path) -> None:
@@ -327,25 +383,38 @@ class _Handler(FileSystemEventHandler):
     # ------------------------------------------------------------------
     # Watchdog event entry point
 
+    def _is_indexable(self, path: Path) -> bool:
+        return not _is_excluded(path) and path.suffix in self.code_extensions
+
+    def admits(self, event: FileSystemEvent) -> bool:
+        return not event.is_directory and any(
+            self._is_indexable(path) for path in event_paths(event)
+        )
+
     def on_any_event(self, event) -> None:
-        if event.is_directory:
+        if not self.admits(event):
             return
-
-        src = Path(event.src_path)
-        if _is_excluded(src):
+        if event.event_type == "moved":
+            source, dest = Path(str(event.src_path)), Path(str(event.dest_path))
+            # Only one end indexable: the move is a plain removal or addition.
+            if not self._is_indexable(dest):
+                event = FileDeletedEvent(str(source))
+            elif not self._is_indexable(source):
+                event = FileModifiedEvent(str(dest))
+        elif event.event_type not in {"created", "modified", "deleted"}:
             return
+        with self._lock:
+            self._note_pending()
+            self._pending.add(event)
 
-        etype = event.event_type
-        if etype in ("created", "modified"):
-            if src.suffix in self.code_extensions:
-                self._enqueue(src, "reindex")
-        elif etype == "moved":
-            dest = Path(event.dest_path)
-            if src.suffix in self.code_extensions or dest.suffix in self.code_extensions:
-                self._enqueue(src, "move", extra=dest)
-        elif etype == "deleted":
-            if src.suffix in self.code_extensions:
-                self._enqueue(src, "remove")
+    def on_changes(self, events: List[FileSystemEvent], keep_running: Callable[[], bool]) -> None:
+        for event in events:
+            self.on_any_event(event)
+
+    def on_changes_lost(self, count: int) -> None:
+        with self._lock:
+            self._note_pending()
+            self._pending.discard(count)
 
 
 class FileWatcher:
@@ -358,7 +427,6 @@ class FileWatcher:
         ctx: Optional[RepoContext] = None,
         index_manager: Optional["GitAwareIndexManager"] = None,
     ):
-        self._observer = Observer()
         handler_ctx = ctx or RepoContext(
             repo_id=str(root.resolve()),
             sqlite_store=getattr(dispatcher, "sqlite_store", None),
@@ -374,7 +442,8 @@ class FileWatcher:
         self._handler = _Handler(
             dispatcher, query_cache, path_resolver, ctx=handler_ctx, index_manager=index_manager
         )
-        self._observer.schedule(self._handler, str(root), recursive=True)
+        self._observer = BoundedObserver(self._handler)
+        self._observer.watch(root)
 
     def start(self) -> None:
         self._observer.start()

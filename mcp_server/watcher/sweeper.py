@@ -9,7 +9,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Collection, Dict, Iterable, List, Optional, Tuple
 
 from ..core.ignore_patterns import build_walker_filter
 from ..indexing.admission import index_admission_reason
@@ -34,6 +34,9 @@ _DRIFT_LOG_SAMPLE = 5
 #: Upper bound on sweeps skipped between retries of a failing reconciliation
 #: (backoff doubles from zero: retry next sweep, then skip 1, 3, 7, then 15).
 _MAX_DRIFT_RETRY_SKIPS = 15
+#: Least time between two requested rescans of one repository, and the first
+#: retry delay while it cannot be compared. The delay doubles up to the interval.
+RESCAN_COOLDOWN_SECONDS = 30.0
 
 
 def _default_admission_reason(
@@ -57,6 +60,10 @@ class WatcherSweeper:
     reconciliation it triggered is not acted on again until the tree or the
     drift itself changes, so an unfixable difference cannot cause a rebuild on
     every interval.
+
+    ``request_rescan`` wakes the same thread early for one repository, for a
+    watcher that had to discard events. The request stays open until that
+    repository has been compared and its drift reconciled.
 
     Thread model: single daemon thread using Event.wait() for clean stop.
     """
@@ -103,6 +110,15 @@ class WatcherSweeper:
 
         self.interval_minutes = interval_minutes
         self._stop_event = threading.Event()
+        # Set by a rescan request or by stop; ends the loop's wait early.
+        self._wake = threading.Event()
+        self._rescan_lock = threading.Lock()
+        # repo_id -> (due time, delay before the next retry).
+        self._rescans: Dict[str, Tuple[float, float]] = {}
+        # repo_id -> when its last requested rescan began.
+        self._last_rescan: Dict[str, float] = {}
+        # Repositories the current sweep compared and left without open drift.
+        self._settled: set[str] = set()
         self._thread: threading.Thread = None  # type: ignore[assignment]
 
     def start(self) -> None:
@@ -114,28 +130,88 @@ class WatcherSweeper:
     def stop(self) -> None:
         """Stop and drain the sweep owner before its storage can be released."""
         self._stop_event.set()
+        self._wake.set()
         if self._thread is not None and self._thread is not threading.current_thread():
             self._thread.join()
 
+    def request_rescan(self, repo_id: str) -> None:
+        """Ask the sweep thread to compare one repository soon; returns at once.
+
+        Requests made while one is open, or within the cooldown, collapse into
+        a single rescan.
+        """
+        with self._rescan_lock:
+            now = self._clock()
+            due = now
+            if repo_id in self._last_rescan:
+                due = max(now, self._last_rescan[repo_id] + RESCAN_COOLDOWN_SECONDS)
+            if repo_id in self._rescans:
+                due = min(due, self._rescans[repo_id][0])
+            self._rescans[repo_id] = (due, RESCAN_COOLDOWN_SECONDS)
+        self._wake.set()
+
     def _loop(self) -> None:
-        """Daemon loop: wait for interval or stop, then sweep."""
+        """Daemon loop: sweep everything per interval, and single repositories on request."""
+        next_sweep = self._clock() + self.interval_minutes * 60
         while not self._stop_event.is_set():
-            self._stop_event.wait(timeout=self.interval_minutes * 60)
+            with self._rescan_lock:
+                due = min([next_sweep, *(due for due, _delay in self._rescans.values())])
+            self._wake.wait(timeout=max(0.0, due - self._clock()))
+            self._wake.clear()
             if self._stop_event.is_set():
                 break
+            now = self._clock()
             try:
-                self.sweep_once()
+                if now >= next_sweep:
+                    next_sweep = now + self.interval_minutes * 60
+                    self.sweep_once()
+                else:
+                    self._run_due_rescans(now)
             except Exception as e:
                 logger.warning("watcher sweep error: %s", type(e).__name__)
                 mcp_watcher_sweep_errors_total.inc()
 
-    def sweep_once(self) -> List[str]:
+    def _run_due_rescans(self, now: float) -> None:
+        with self._rescan_lock:
+            requested = {k: delay for k, (due, delay) in self._rescans.items() if due <= now}
+            for repo_id in requested:
+                # A request made from here on is a new one: it may concern
+                # changes this rescan has already read past.
+                del self._rescans[repo_id]
+                self._last_rescan[repo_id] = now
+        if not requested:
+            return
+        self._settled.clear()
+        try:
+            self.sweep_once(frozenset(requested))
+        finally:
+            # A dirty, unavailable or failing repository has not recovered yet.
+            limit = max(RESCAN_COOLDOWN_SECONDS, self.interval_minutes * 60)
+            finished = self._clock()
+            with self._rescan_lock:
+                for repo_id in requested.keys() - self._settled:
+                    delay = requested[repo_id]
+                    self._rescans.setdefault(repo_id, (finished + delay, min(delay * 2, limit)))
+                    logger.info(
+                        "watcher sweep: rescan of %s is still open; next attempt in %.0f s",
+                        repo_id,
+                        delay,
+                    )
+
+    def sweep_once(self, only: Optional[Collection[str]] = None) -> List[str]:
         """Diff filesystem vs SQLite; call on_missed_path for each absent file.
 
+        ``only`` limits the sweep to those repositories.
         Returns list of repo_ids that had drift.
         """
         drifted: List[str] = []
         repos = self._repo_roots_provider()
+        if only is not None:
+            # An unregistered repository needs no recovery.
+            for repo_id in set(only) - set(repos):
+                self._settled.add(repo_id)
+                self._last_rescan.pop(repo_id, None)
+            repos = {repo_id: root for repo_id, root in repos.items() if repo_id in only}
 
         for repo_id, repo_root in repos.items():
             repo_root = Path(repo_root)
@@ -224,6 +300,8 @@ class WatcherSweeper:
 
             fs_by_path: Dict[str, str] = {}
             for directory, children, filenames in os.walk(repo_root, followlinks=False):
+                if self._stop_event.is_set():
+                    return drifted
                 root = Path(directory)
                 children[:] = [name for name in children if not gitignore_filter(root / name)]
                 for name in filenames:
@@ -291,12 +369,14 @@ class WatcherSweeper:
                 self._acted_drift.pop(repo_id, None)
                 self._suppressed_drift_logged.pop(repo_id, None)
                 self._failed_drift.pop(repo_id, None)
+                self._settled.add(repo_id)
                 continue
             signature = self._drift_signature(
                 tree_digest, created, modified, deleted, fs_by_path, known_by_path
             )
             if self._acted_drift.get(repo_id) == signature:
                 self._log_suppressed_drift(repo_id, signature, created, modified, deleted)
+                self._settled.add(repo_id)
                 continue
             self._suppressed_drift_logged.pop(repo_id, None)
 
@@ -339,6 +419,7 @@ class WatcherSweeper:
                 if reconciled:
                     self._acted_drift[repo_id] = signature
                     self._failed_drift.pop(repo_id, None)
+                    self._settled.add(repo_id)
                 else:
                     self._record_reconcile_failure(repo_id, signature)
                 continue
@@ -356,6 +437,7 @@ class WatcherSweeper:
                 repo_has_drift = True
 
             self._acted_drift[repo_id] = signature
+            self._settled.add(repo_id)
             if repo_has_drift:
                 drifted.append(repo_id)
 
