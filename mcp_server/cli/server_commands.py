@@ -66,4 +66,4 @@ def stdio(rebuild_on_schema_mismatch: bool) -> None:
     if rebuild_on_schema_mismatch:
         os.environ["MCP_REBUILD_ON_SCHEMA_MISMATCH"] = "1"
 
-    run()
+    run(owns_process=True)

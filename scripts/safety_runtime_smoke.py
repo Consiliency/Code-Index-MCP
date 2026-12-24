@@ -51,7 +51,10 @@ def receive(proc, request_id, timeout=60):
     raise AssertionError("server response deadline exceeded")
 
 
-def run(root: Path, entrypoint: str, env: dict[str, str]):
+MODES = ("sigterm", "sigint", "eof", "repeated", "partial_input", "inflight")
+
+
+def run(root: Path, entrypoint: str, env: dict[str, str], modes: tuple[str, ...] = MODES):
     import mcp_server
 
     assert "site-packages" in Path(mcp_server.__file__).parts, "checkout imports are not acceptance"
@@ -83,7 +86,7 @@ def run(root: Path, entrypoint: str, env: dict[str, str]):
 
     commit_fixture()
     hold = root / "rebuild.hold"
-    for mode in ("sigterm", "sigint", "eof", "repeated", "partial_input", "inflight"):
+    for mode in modes:
         log = root / f"safety-{mode}.log"
         mode_env = dict(env)
         if mode == "inflight":
@@ -246,8 +249,10 @@ def run(root: Path, entrypoint: str, env: dict[str, str]):
                         proc.stdin.flush()
                     proc.send_signal(signal.SIGINT if mode == "sigint" else signal.SIGTERM)
                     if mode == "repeated":
-                        time.sleep(0.01)
-                        if proc.poll() is None:
+                        # Keep signalling until the process is gone, so every stage of
+                        # the exit sees a SIGTERM instead of one timed guess (#161).
+                        while proc.poll() is None and time.monotonic() - start < 6:
+                            time.sleep(0.01)
                             proc.send_signal(signal.SIGTERM)
                 proc.wait(timeout=6)
                 duration = time.monotonic() - start
@@ -313,6 +318,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--entrypoint", default="index-it-mcp")
+    parser.add_argument("--mode", choices=MODES, help="Run one mode instead of all of them")
+    parser.add_argument("--repeat", type=int, default=1, help="Times to run the selected modes")
     args = parser.parse_args()
     spec = importlib.util.spec_from_file_location(
         "runtime_probe", Path(__file__).with_name("installed_runtime_smoke.py")
@@ -320,7 +327,8 @@ def main():
     probe = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(probe)
     try:
-        run(args.root, args.entrypoint, probe.environment(args.root))
+        modes = ((args.mode,) if args.mode else MODES) * args.repeat
+        run(args.root, args.entrypoint, probe.environment(args.root), modes)
     finally:
         # Last use of the synthetic root in both wheel and container smoke: drop a
         # private grammar cache under it and leave the rest removable by the host
