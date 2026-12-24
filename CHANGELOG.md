@@ -68,7 +68,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A second SIGTERM could kill the standalone server with exit code -15 after
   its cleanup had finished. The CLI now handles SIGTERM until the process
   exits. An exit still running 15 seconds after a SIGTERM shutdown has cleaned
-  up, or 10 seconds into interpreter teardown, is ended by SIGALRM.
+  up, or 10 seconds into interpreter teardown, is ended by SIGALRM. As PID 1
+  in a container, where Linux discards that signal, it exits with status 1.
 
 ## [1.6.0] - 2026-11-09
 

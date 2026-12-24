@@ -286,6 +286,11 @@ if mode == 'embedded':
     run()
 else:
     from mcp_server.cli import cli, stdio_runner
+    if mode.startswith('init-'):
+        # Linux discards a default-action alarm for PID 1.
+        os.getpid = lambda: 1
+        signal.alarm = lambda _seconds: 0
+        mode = mode.removeprefix('init-')
     if mode == 'hung':
         stdio_runner._EXIT_GRACE_SECONDS = 5
     elif mode.endswith('-hung'):
@@ -450,6 +455,17 @@ class TestSecondSigtermDuringExit:
             probe.proc.send_signal(signal.SIGTERM)
             # Never released: only the kernel alarm can end it.
             assert probe.proc.wait(timeout=20) == -signal.SIGALRM, probe.stderr()
+
+    @pytest.mark.parametrize(
+        "mode, point", [("init-hung", "joining"), ("init-finalizing-hung", "finalizing")]
+    )
+    def test_a_hung_exit_ends_without_an_alarm_as_pid_1(self, tmp_path, mode, point):
+        """A container without an init process runs the server as PID 1."""
+        with _StdioExitProbe(tmp_path, mode) as probe:
+            probe.handshake()
+            probe.proc.send_signal(signal.SIGTERM)
+            assert probe.event() == point, probe.stderr()
+            assert probe.proc.wait(timeout=20) == 1, probe.stderr()
 
     def test_embedded_run_does_not_keep_sigterm(self, tmp_path):
         """Only the CLI owns the process; run() still hands both signals back."""

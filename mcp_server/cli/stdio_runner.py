@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import faulthandler
 import json
 import logging
 import os
@@ -78,7 +79,8 @@ _PUBLIC_TOOL_NAMES = (
 )
 _SHUTDOWN_GRACE_SECONDS = 3.0
 # Whole seconds, for a process whose owned resources are already released. A worker
-# thread may still be waiting out a request (model probes time out after 10 seconds).
+# thread may still be waiting out a request (by default, model probes time out after
+# 10 seconds).
 _EXIT_GRACE_SECONDS = 15
 _FINALIZE_GRACE_SECONDS = 10
 _SERVER_INSTRUCTIONS = (
@@ -1473,10 +1475,18 @@ def _limit_exit(seconds: int) -> None:
     """Let the kernel end a stuck exit with SIGALRM.
 
     Threads stop during finalization, and native exit hooks run after it. An alarm
-    covers both, and starting one cannot fail.
+    covers both.
+
+    Linux discards that alarm for PID 1, which the server is in a container without
+    an init process. There a native timer ends the process with status 1 instead,
+    unless the exit is stuck in a native exit hook. It writes nothing to stderr,
+    because a client that stopped reading would block it.
     """
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     signal.alarm(seconds)
+    if os.getpid() == 1:
+        discard = os.open(os.devnull, os.O_WRONLY)
+        faulthandler.dump_traceback_later(seconds, exit=True, file=discard)
 
 
 def _sigterm_while_exiting(*_args: Any) -> None:
