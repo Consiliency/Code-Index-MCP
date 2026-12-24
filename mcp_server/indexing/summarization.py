@@ -1733,8 +1733,9 @@ class FileBatchSummarizer(ChunkWriter):
     ) -> Sequence[Any]:
         """Call BAML SummarizeFileChunks for all chunks in a single request.
 
-        Raises ``FileTooLargeError`` when *file_content* exceeds the threshold
-        so callers can switch to the per-chunk fallback.
+        Raises ``FileTooLargeError`` when *file_content* exceeds the threshold,
+        and ``RuntimeError`` when policy or a missing key makes the route
+        unavailable, so callers can switch to the per-chunk fallback.
         """
         if not _commercial_allowed():
             raise RuntimeError("Deployment policy forbids commercial summarization")
@@ -1743,6 +1744,9 @@ class FileBatchSummarizer(ChunkWriter):
                 f"{file_path} ({len(file_content):,} chars) exceeds batch threshold "
                 f"({_BATCH_FILE_SIZE_THRESHOLD:,} chars)"
             )
+        api_key = os.environ.get("CEREBRAS_API_KEY")
+        if not api_key:
+            raise RuntimeError("BAML batch summarization requires CEREBRAS_API_KEY")
 
         from baml_sdk import ChunkInput, SummarizeFileChunks
 
@@ -1759,7 +1763,6 @@ class FileBatchSummarizer(ChunkWriter):
             for c in chunks
         ]
 
-        api_key = os.environ.get("CEREBRAS_API_KEY", "")
         tally = _CALL_TALLY.get()
 
         def stopped() -> bool:

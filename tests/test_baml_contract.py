@@ -212,13 +212,18 @@ def test_baml_regeneration_and_formatting_are_reproducible(tmp_path):
         if os.environ.get("BAML_REQUIRE_REGEN") == "1":
             pytest.fail("BAML 0.28.0 toolchain is required by the release gate")
         pytest.skip("matching BAML 0.28.0 toolchain is not installed")
+    # DO_NOT_TRACK alone does not stop the toolchain's native upload to Boundary. Only the
+    # release gate may let the wrapper download a toolchain that is not cached.
+    env = {**os.environ, "DO_NOT_TRACK": "1", "BAML_TELEMETRY": "off"}
+    if os.environ.get("BAML_REQUIRE_REGEN") != "1":
+        env["BAML_MANIFEST_BASE_URL"] = "http://127.0.0.1:9"
     checked = subprocess.run(
         [toolchain, "--version"],
         capture_output=True,
         text=True,
         check=True,
         timeout=30,
-        env={**os.environ, "DO_NOT_TRACK": "1"},
+        env=env,
     )
     if checked.stdout.strip().rpartition(" ")[2] != version("baml-bridge"):
         if os.environ.get("BAML_REQUIRE_REGEN") == "1":
@@ -232,7 +237,7 @@ def test_baml_regeneration_and_formatting_are_reproducible(tmp_path):
     subprocess.run(
         [sys.executable, str(tmp_path / "scripts/generate_baml_sdk.py")],
         cwd=tmp_path,
-        env={**os.environ, "BAML_TOOLCHAIN": toolchain},
+        env={**env, "BAML_TOOLCHAIN": toolchain},
         check=True,
         capture_output=True,
         timeout=120,
@@ -256,7 +261,7 @@ def test_baml_regeneration_and_formatting_are_reproducible(tmp_path):
     rejected = subprocess.run(
         [sys.executable, str(tmp_path / "scripts/generate_baml_sdk.py")],
         cwd=tmp_path,
-        env={**os.environ, "BAML_TOOLCHAIN": toolchain},
+        env={**env, "BAML_TOOLCHAIN": toolchain},
         capture_output=True,
         text=True,
         timeout=30,

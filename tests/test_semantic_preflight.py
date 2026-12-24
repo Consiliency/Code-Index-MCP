@@ -272,6 +272,11 @@ def test_enrichment_chat_rejects_wrong_chat_model(monkeypatch):
         )
 
     with (
+        # The model probe goes first. Leave it unverified without a real connection.
+        patch(
+            "mcp_server.setup.semantic_preflight._http_request_json",
+            side_effect=OSError("offline model probe"),
+        ),
         patch("mcp_server.setup.semantic_preflight._http_post_json", side_effect=_raise_http_error),
         patch(
             "mcp_server.setup.semantic_preflight._read_http_error",
