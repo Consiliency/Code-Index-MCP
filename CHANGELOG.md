@@ -160,6 +160,10 @@ independent delivered-artifact acceptance are separate gates.
 
 ### Fixed
 
+- **`search_code` lists a complete output schema.** The branch that describes
+  search errors now states that it is an object, as every other branch does.
+  Accepted payloads are unchanged.
+
 **Watcher sweep and generation retention** (Consiliency/Code-Index-MCP#114)
 
 - The watcher sweep counted files the indexer never stores (disabled-by-default
