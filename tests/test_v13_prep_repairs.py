@@ -328,6 +328,8 @@ async def test_task_cancellation_reports_actual_staged_publication(
         assert resolver.classify(path).ready is published
         if timing == "no_cancel":
             assert result.structured_content["durable_files"] >= 1
+        # A cancelled status is public before its result is.
+        assert await tasks.get_result(task.task_id) is None
         settled = await tasks.settle(task.task_id, owner, result)
         assert settled.status == ("completed" if timing == "no_cancel" else "cancelled")
         assert await tasks.get_result(task.task_id) == result

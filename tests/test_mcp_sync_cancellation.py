@@ -756,11 +756,14 @@ async def test_summary_batch_cancellation(
         "acquired_pid": acquired_pid,
         **_wire_observation(wire, 10, "fixture-summary", cancelled, (1, 11, 12)),
     }
+    node = (
+        "tests/test_mcp_sync_cancellation.py::test_summary_batch_cancellation"
+        f"[{timing}-{'cancel' if cancelled else 'control'}]"
+    )
+    # Every stored batch needs its own fence, probed from another process. The
+    # writer swallows a failed probe, so count them here.
+    verify_measure_case(node, observation)
     if not cancelled:
-        node = (
-            "tests/test_mcp_sync_cancellation.py::test_summary_batch_cancellation"
-            f"[{timing}-control]"
-        )
         with pytest.raises(ReceiptError, match="measure_fence_batch"):
             verify_measure_case(node, {**observation, "fences": fences[:1]})
     record_property("measure_observation", observation)
