@@ -14,6 +14,7 @@ from watchdog.events import (
     FileSystemEventHandler,
 )
 
+from ..core.ignore_patterns import build_walker_filter
 from ..core.path_resolver import PathResolver
 from ..core.repo_context import RepoContext
 from ..dispatcher.dispatcher_enhanced import EnhancedDispatcher
@@ -191,21 +192,32 @@ class _Handler(FileSystemEventHandler):
         """Rebuild the direct-mutation view after events were discarded.
 
         Indexes every eligible file on disk, then removes rows whose file is
-        gone, which covers any lost creates, edits, moves and deletes.
+        gone, which covers any lost creates, edits, moves and deletes. Ignored
+        files and links are skipped: no event named them.
         """
         root = self.ctx.workspace_root
         logger.warning("Watcher rescanning %s because events were discarded", root)
-        for directory, children, names in os.walk(root, followlinks=False):
-            children[:] = [name for name in children if name not in _EXCLUDED_DIR_PARTS]
+        ignored = build_walker_filter(root)
+        unreadable: List[OSError] = []
+        for directory, children, names in os.walk(
+            root, onerror=unreadable.append, followlinks=False
+        ):
+            children[:] = [name for name in children if not ignored(Path(directory) / name)]
             for name in names:
                 if not keep_running():
                     return
                 path = Path(directory) / name
-                if self._is_indexable(path):
+                if self._is_indexable(path) and not path.is_symlink() and not ignored(path):
                     try:
                         self._trigger_reindex(path)
                     except Exception as exc:
                         logger.error("rescan failed for %s (%s)", path, type(exc).__name__)
+        if unreadable:
+            # A folder that cannot be read says nothing about which files are gone.
+            logger.warning(
+                "Watcher could not read %d folder(s); keeping every indexed row", len(unreadable)
+            )
+            return
         try:
             store = self.ctx.sqlite_store
             indexed = [

@@ -91,6 +91,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   including native BAML sends. Child processes lose the keys but are not
   checked. Live provider tests need the `live_provider` marker and
   `RUN_REAL_WORLD_TESTS=1`.
+- **The file watcher's queue is bounded** (Consiliency/Code-Index-MCP#160). Each
+  repository's watcher holds at most 4,096 pending changes, one per path, and
+  listens only for create, modify, delete and move events. Previously the queue
+  had no limit, and reading ignore files for each event raised further events,
+  so memory kept growing after file churn stopped. Changes that arrive during a
+  reconciliation now become one follow-up. When the limit is passed, the
+  watcher drops its backlog and the sweep thread compares that repository with
+  its index, at least 30 seconds after the last such comparison ended. Moving a
+  file into or out of an excluded folder is now reconciled. `watchdog` itself
+  still keeps a small record of every rename until the watcher stops. The
+  minimum `watchdog` version is 5.0.0.
 
 ## [1.6.0] - 2026-11-09
 
@@ -171,16 +182,6 @@ independent delivered-artifact acceptance are separate gates.
   next summarization path.
 
 ### Fixed
-
-- **File watching uses bounded memory** (Consiliency/Code-Index-MCP#160). Each
-  repository's watcher holds at most 4,096 pending changes, one per path, and
-  listens only for create, modify, delete and move events. Previously the queue
-  had no limit, and reading ignore files for each event raised further events,
-  so memory kept growing after file churn stopped. Changes that arrive during a
-  reconciliation now become one follow-up. When the limit is passed, the
-  watcher drops its backlog and the sweep thread compares that repository with
-  its index, at most every 30 seconds. Moving a file into or out of an excluded
-  folder is now reconciled. The minimum `watchdog` version is 5.0.0.
 
 **Watcher sweep and generation retention** (Consiliency/Code-Index-MCP#114)
 

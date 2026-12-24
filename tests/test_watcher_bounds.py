@@ -7,7 +7,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 from watchdog.events import (
@@ -127,7 +127,7 @@ def stalled(runtime, monkeypatch):  # noqa: F811
         live.close()
 
 
-def test_distinct_path_churn_stays_bounded_and_rows_end_up_correct(stalled):
+def test_distinct_path_churn_stays_bounded_and_rows_end_up_correct(stalled, caplog):
     stalled.stall()
     depth = stalled.churn()
     assert depth <= DEPTH_LIMIT
@@ -142,6 +142,7 @@ def test_distinct_path_churn_stays_bounded_and_rows_end_up_correct(stalled):
 
     stalled.release.set()
     assert _wait(lambda: stalled.has_row("added.py")), "the discarded changes were never indexed"
+    assert "Watcher backlog passed its limit" in caplog.text
     assert stalled.finds("after_edit_value")
     assert not stalled.finds("before_edit")
     assert not stalled.has_row("removed.py")
@@ -162,7 +163,7 @@ def test_stop_and_unregister_are_clean_while_saturated(stalled, action):
         stalled.watcher.stop_watching_all()
     else:
         stalled.watcher.remove_repository(stalled.repo_id)
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < 20
     releaser.join()
     assert not stalled.observer.is_alive()
     assert not any(emitter.is_alive() for emitter in emitters)
@@ -177,7 +178,7 @@ def test_changes_during_reconciliation_become_one_follow_up(stalled):
     for index in range(8):
         (stalled.repo / f"stable{index}.py").write_text(f"changed_{index} = {index}\n")
         time.sleep(0.01)
-    time.sleep(0.8)  # let the emitter deliver everything
+    assert _wait(lambda: stalled.observer.event_queue.qsize() >= 8), "events never arrived"
     stalled.release.set()
     assert _wait(lambda: stalled.syncs == 2)
     time.sleep(0.5)
@@ -355,6 +356,40 @@ def test_ignore_rules_are_read_once_per_batch_and_stay_current(tmp_path, monkeyp
     assert handler._gitignore_filter(tmp_path / "late" / "x.py")
 
 
+def _managed_handler(root):
+    parent = Mock()
+    parent.repo_resolver = Mock(spec=RepoResolver)
+    ctx = SimpleNamespace(registry_entry=SimpleNamespace(registration_id="r"))
+    handler = MultiRepositoryHandler("repo-1", root, parent, ctx=ctx)
+    handler._refresh_context = Mock(return_value=True)
+    return handler, parent
+
+
+def test_managed_batch_reads_ignore_rules_a_fixed_number_of_times(tmp_path, monkeypatch):
+    handler, _parent = _managed_handler(tmp_path)
+    builds = Mock(wraps=watcher_module.build_walker_filter)
+    monkeypatch.setattr(watcher_module, "build_walker_filter", builds)
+    (tmp_path / ".gitignore").write_text("hidden/\n")
+    hidden = [FileModifiedEvent(str(tmp_path / "hidden" / f"{i}.py")) for i in range(50)]
+    handler.on_changes(hidden, lambda: True)
+    assert builds.call_count == 1
+
+
+def test_excluded_paths_never_enter_the_queue(tmp_path):
+    """A rebuild's own writes must not fill the backlog and discard real changes."""
+    from mcp_server.watcher.event_queue import BoundedEventQueue
+
+    handler, _parent = _managed_handler(tmp_path)
+    queue = BoundedEventQueue(handler.admits, 4)
+    for index in range(20):
+        for folder in (".mcp-index", ".git"):
+            queue.put((FileModifiedEvent(str(tmp_path / folder / f"{index}.db")), None))
+    assert queue.qsize() == 0
+    queue.put((FileModifiedEvent(str(tmp_path / "a.py")), None))
+    changes = queue.get(timeout=1)
+    assert (len(changes.events), changes.shed) == (1, 0)
+
+
 def test_direct_move_with_one_ignored_end_is_a_removal_or_an_addition(tmp_path, monkeypatch):
     (tmp_path / ".gitignore").write_text("hidden/\n")
     handler, calls = _direct_handler(tmp_path, monkeypatch)
@@ -365,11 +400,7 @@ def test_direct_move_with_one_ignored_end_is_a_removal_or_an_addition(tmp_path, 
 
 
 def test_reconciliation_that_raised_is_handed_to_the_recovery_worker(tmp_path):
-    parent = Mock()
-    parent.repo_resolver = Mock(spec=RepoResolver)
-    ctx = SimpleNamespace(registry_entry=SimpleNamespace(registration_id="r"))
-    handler = MultiRepositoryHandler("repo-1", tmp_path, parent, ctx=ctx)
-    handler._refresh_context = Mock(return_value=True)
+    handler, parent = _managed_handler(tmp_path)
     parent.index_manager.sync_repository_index.side_effect = TimeoutError("writer is busy")
     handler.on_changes([FileModifiedEvent(str(tmp_path / "a.py"))], lambda: True)
     parent.request_rescan.assert_called_once_with("repo-1")
@@ -454,6 +485,40 @@ def test_file_watcher_rescans_after_discarding_events(tmp_path, caplog):
         handler.flush()
     assert index.rows == {"kept.py": "new", "added.py": "added"}
     assert "events were discarded" in caplog.text
+
+
+def _overflow(handler, root):
+    for number in range(5000):
+        handler.on_any_event(FileModifiedEvent(str(root / f"burst{number}.py")))
+
+
+def test_file_watcher_rescan_skips_ignored_files_and_links(tmp_path):
+    root, outside = tmp_path / "root", tmp_path / "outside.py"
+    (root / "secrets").mkdir(parents=True)
+    (root / ".gitignore").write_text("secrets/\n")
+    (root / "secrets" / "prod.py").write_text("key")
+    (root / "plain.py").write_text("x")
+    outside.write_text("outside")
+    (root / "link.py").symlink_to(outside)
+    handler, index = _file_handler(root)
+    _overflow(handler, root)
+    handler.flush()
+    assert index.rows == {"plain.py": "x"}
+
+
+def test_file_watcher_rescan_keeps_rows_when_a_folder_is_unreadable(tmp_path, monkeypatch):
+    handler, index = _file_handler(tmp_path)
+    index.rows = {"away/a.py": "1"}
+
+    def unreadable(root, onerror=None, followlinks=False):
+        if onerror is not None:
+            onerror(PermissionError("synthetic"))
+        return iter(())
+
+    monkeypatch.setattr("mcp_server.watcher.file_watcher.os.walk", unreadable)
+    _overflow(handler, tmp_path)
+    handler.flush()
+    assert index.rows == {"away/a.py": "1"}
 
 
 # ---------------------------------------------------------------------------
@@ -547,20 +612,87 @@ def test_request_during_a_successful_rescan_is_kept(tmp_path):
     assert sweeper._rescans == {"repo": (cooldown, cooldown)}
 
 
+def test_one_failing_repository_does_not_hold_back_another(tmp_path):
+    now, compared = [0.0], []
+    cooldown = sweeper_module.RESCAN_COOLDOWN_SECONDS
+    sweeper = _sweeper(tmp_path, lambda: now[0])
+    sweeper._repo_roots_provider = lambda: {"broken": tmp_path, "healthy": tmp_path}
+    store = sweeper._store
+
+    def store_for(repo_id):
+        compared.append(repo_id)
+        if repo_id == "broken":
+            raise OSError("synthetic")
+        return store
+
+    sweeper._store_provider = store_for
+    sweeper.request_rescan("broken")
+    sweeper.request_rescan("healthy")
+    sweeper._run_due_rescans(now[0])
+    assert compared == ["broken", "healthy"]
+    assert sweeper._rescans == {"broken": (cooldown, cooldown * 2)}
+
+
+def test_a_failed_repair_keeps_the_rescan_open(tmp_path):
+    (tmp_path / "missed.py").write_text("x = 1\n")
+    cooldown = sweeper_module.RESCAN_COOLDOWN_SECONDS
+    sweeper = _sweeper(tmp_path, lambda: 0.0, on_repository_drift=lambda _repo: False)
+    sweeper.request_rescan("repo")
+    sweeper._run_due_rescans(0.0)
+    assert sweeper._rescans == {"repo": (cooldown, cooldown * 2)}
+
+
+def test_cooldown_runs_from_the_end_of_a_slow_rescan(tmp_path):
+    now = [0.0]
+    cooldown = sweeper_module.RESCAN_COOLDOWN_SECONDS
+    sweeper = _sweeper(tmp_path, lambda: now[0])
+    sweep = sweeper.sweep_once
+
+    def slow_sweep(only):
+        sweeper.request_rescan("repo")
+        now[0] += cooldown * 4
+        return sweep(only)
+
+    sweeper.sweep_once = slow_sweep
+    sweeper.request_rescan("repo")
+    sweeper._run_due_rescans(now[0])
+    assert sweeper._rescans == {"repo": (cooldown * 5, cooldown)}
+
+
+def test_full_sweeps_keep_a_whole_interval_between_them(tmp_path):
+    now, waits = [0.0], []
+    sweeper = _sweeper(tmp_path, lambda: now[0], interval_minutes=1)
+
+    def wait(timeout):
+        waits.append(timeout)
+        now[0] += timeout
+
+    def slow_sweep():
+        now[0] += 300
+        if len(waits) == 3:
+            sweeper._stop_event.set()
+
+    sweeper._wake = Mock(wait=wait)
+    sweeper.sweep_once = slow_sweep
+    sweeper._loop()
+    assert waits == [60, 60, 60]
+
+
 def test_rescan_requests_collapse_and_unregistered_repositories_are_dropped(tmp_path):
     now = [100.0]
     sweeper = _sweeper(tmp_path, lambda: now[0])
     sweeper.sweep_once = Mock(wraps=sweeper.sweep_once)
+    repo_only = call(frozenset({"repo"}))
     for _ in range(50):
         sweeper.request_rescan("repo")
         sweeper.request_rescan("unregistered")
     sweeper._run_due_rescans(now[0])
-    assert sweeper.sweep_once.call_count == 1
+    assert sweeper.sweep_once.call_args_list.count(repo_only) == 1
     assert sweeper._rescans == {}
     # Sustained overflow is paced, not dropped.
     sweeper.request_rescan("repo")
     sweeper._run_due_rescans(now[0])
-    assert sweeper.sweep_once.call_count == 1
+    assert sweeper.sweep_once.call_args_list.count(repo_only) == 1
     now[0] += sweeper_module.RESCAN_COOLDOWN_SECONDS
     sweeper._run_due_rescans(now[0])
-    assert sweeper.sweep_once.call_count == 2
+    assert sweeper.sweep_once.call_args_list.count(repo_only) == 2

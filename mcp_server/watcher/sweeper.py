@@ -115,7 +115,7 @@ class WatcherSweeper:
         self._rescan_lock = threading.Lock()
         # repo_id -> (due time, delay before the next retry).
         self._rescans: Dict[str, Tuple[float, float]] = {}
-        # repo_id -> when its last requested rescan began.
+        # repo_id -> when its last requested rescan began, then when it ended.
         self._last_rescan: Dict[str, float] = {}
         # Repositories the current sweep compared and left without open drift.
         self._settled: set[str] = set()
@@ -161,42 +161,60 @@ class WatcherSweeper:
             if self._stop_event.is_set():
                 break
             now = self._clock()
+            if now < next_sweep:
+                self._run_due_rescans(now)
+                continue
             try:
-                if now >= next_sweep:
-                    next_sweep = now + self.interval_minutes * 60
-                    self.sweep_once()
-                else:
-                    self._run_due_rescans(now)
+                self.sweep_once()
             except Exception as e:
-                logger.warning("watcher sweep error: %s", type(e).__name__)
-                mcp_watcher_sweep_errors_total.inc()
+                self._note_sweep_error(e)
+            next_sweep = self._clock() + self.interval_minutes * 60
+
+    @staticmethod
+    def _note_sweep_error(error: Exception) -> None:
+        logger.warning("watcher sweep error: %s", type(error).__name__)
+        mcp_watcher_sweep_errors_total.inc()
 
     def _run_due_rescans(self, now: float) -> None:
+        """Rescan each due repository on its own, so one that raises holds back no other."""
         with self._rescan_lock:
-            requested = {k: delay for k, (due, delay) in self._rescans.items() if due <= now}
-            for repo_id in requested:
-                # A request made from here on is a new one: it may concern
-                # changes this rescan has already read past.
-                del self._rescans[repo_id]
-                self._last_rescan[repo_id] = now
-        if not requested:
-            return
-        self._settled.clear()
+            requested = [repo_id for repo_id, (due, _delay) in self._rescans.items() if due <= now]
+        for repo_id in requested:
+            if self._stop_event.is_set():
+                return
+            self._run_rescan(repo_id)
+
+    def _run_rescan(self, repo_id: str) -> None:
+        with self._rescan_lock:
+            # A request made from here on is a new one: it may concern changes
+            # this rescan has already read past.
+            _due, delay = self._rescans.pop(repo_id)
+            self._last_rescan[repo_id] = self._clock()
+        self._settled.discard(repo_id)
         try:
-            self.sweep_once(frozenset(requested))
-        finally:
-            # A dirty, unavailable or failing repository has not recovered yet.
-            limit = max(RESCAN_COOLDOWN_SECONDS, self.interval_minutes * 60)
-            finished = self._clock()
-            with self._rescan_lock:
-                for repo_id in requested.keys() - self._settled:
-                    # Replaces a request made meanwhile: the retry covers it too.
-                    delay = requested[repo_id]
-                    self._rescans[repo_id] = (finished + delay, min(delay * 2, limit))
-                    logger.info(
-                        "watcher sweep: rescan of %s is still open; next attempt in %.0f s",
-                        repo_id,
-                        delay,
+            self.sweep_once(frozenset({repo_id}))
+        except Exception as e:
+            self._note_sweep_error(e)
+        limit = max(RESCAN_COOLDOWN_SECONDS, self.interval_minutes * 60)
+        finished = self._clock()
+        with self._rescan_lock:
+            if repo_id not in self._settled:
+                # A dirty, unavailable or failing repository has not recovered yet.
+                # Replaces a request made meanwhile: the retry covers it too.
+                self._rescans[repo_id] = (finished + delay, min(delay * 2, limit))
+                logger.info(
+                    "watcher sweep: rescan of %s is still open; next attempt in %.0f s",
+                    repo_id,
+                    delay,
+                )
+            elif repo_id in self._last_rescan:  # still registered
+                # The cooldown runs from the end, or a slow comparison under
+                # sustained overflow would repeat back to back.
+                self._last_rescan[repo_id] = finished
+                if repo_id in self._rescans:
+                    self._rescans[repo_id] = (
+                        finished + RESCAN_COOLDOWN_SECONDS,
+                        RESCAN_COOLDOWN_SECONDS,
                     )
 
     def sweep_once(self, only: Optional[Collection[str]] = None) -> List[str]:
