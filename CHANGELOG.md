@@ -62,6 +62,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   patched server imported a module that does not exist. The supported STDIO
   server is unchanged (`python -m mcp_server.cli stdio`).
 
+### Fixed
+
+- **Repeated SIGTERM during STDIO shutdown** (Consiliency/Code-Index-MCP#161).
+  A second SIGTERM could kill the standalone server with exit code -15 after
+  its cleanup had finished. The CLI now handles SIGTERM until the process
+  exits, and a stuck exit is still forced to end.
+
 ## [1.6.0] - 2026-11-09
 
 Prepared minor release: the port to the `mcp` 2.x SDK (Code-Index-MCP#124,
