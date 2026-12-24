@@ -108,6 +108,17 @@ class _LoopbackSummarizer:
 
 @pytest.fixture
 def prefill(tmp_path, monkeypatch, capsys):
+    def unexpected_provider(*args, **kwargs):
+        pytest.fail("Repository prefill must use only the loopback summarizer")
+
+    for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CEREBRAS_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "fleet_local")
+    monkeypatch.setattr("baml_sdk.SummarizeChunkAlone", unexpected_provider)
+    monkeypatch.setattr("baml_sdk.SummarizeFileChunks", unexpected_provider)
+    for method in ("_call_cerebras_api", "_call_anthropic_api", "_call_openai_api"):
+        monkeypatch.setattr(summarization.ChunkWriter, method, unexpected_provider)
+
     repo = _make_git_repo(tmp_path)
     (repo / ".git" / "info" / "exclude").write_text("/.mcp-index/\n")
     for name, text in _SOURCES.items():
@@ -118,7 +129,6 @@ def prefill(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(tmp_path))
     monkeypatch.setenv("MCP_ENABLE_MULTI_REPO", "false")
     monkeypatch.delenv("QDRANT_URL", raising=False)
-    monkeypatch.delenv("MCP_DEPLOYMENT_PROFILE", raising=False)
     monkeypatch.chdir(tmp_path)
     settings = _settings()
     monkeypatch.setattr("mcp_server.config.settings.get_settings", lambda: settings)
@@ -443,8 +453,6 @@ def test_refuses_a_repository_that_is_not_ready(prefill):
 
 def test_refuses_when_summarization_is_not_configured(prefill):
     ctx = prefill
-    for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CEREBRAS_API_KEY"):
-        ctx["monkeypatch"].delenv(key, raising=False)
     unconfigured = _settings(enrichment=False)
     ctx["monkeypatch"].setattr(repository_commands, "reload_settings", lambda: unconfigured)
 

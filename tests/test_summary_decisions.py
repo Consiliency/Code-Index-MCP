@@ -95,8 +95,8 @@ def offline(tmp_path, monkeypatch):
     monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "commercial")
     monkeypatch.setenv("MCP_ALLOW_COMMERCIAL_EGRESS", "1")
     monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "enforce")
-    monkeypatch.delenv("CEREBRAS_API_KEY", raising=False)
-    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    for key in ("CEREBRAS_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "TYPESAFE_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
     requests, generations = [], []
     decide = summary_decisions.decide_summary
 
