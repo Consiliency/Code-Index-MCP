@@ -278,13 +278,10 @@ def _extract_model_ids(payload: Any) -> List[str]:
         raise ValueError("Model list response is malformed")
     model_ids = []
     for item in data:
-        if not isinstance(item, dict):
-            continue
-        model_id = item.get("id")
-        if isinstance(model_id, str) and model_id.strip():
-            model_ids.append(model_id.strip())
-    if data and not model_ids:
-        raise ValueError("Model list response contains no model IDs")
+        model_id = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(model_id, str) or not model_id.strip():
+            raise ValueError("Model list response contains an invalid model ID")
+        model_ids.append(model_id.strip())
     return model_ids
 
 

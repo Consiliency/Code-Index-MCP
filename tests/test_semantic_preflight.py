@@ -573,7 +573,19 @@ def test_run_semantic_preflight_emits_structured_blocker_for_fail_closed_contrac
 
 @pytest.mark.parametrize(
     "payload",
-    [[], None, "chat", 1, {}, {"data": None}, {"data": {}}, {"data": ["chat"]}, {"data": [{}]}],
+    [
+        [],
+        None,
+        "chat",
+        1,
+        {},
+        {"data": None},
+        {"data": {}},
+        {"data": ["chat"]},
+        {"data": [{}]},
+        {"data": [{"id": "other"}, {}]},
+        {"data": [None, {"id": "chat"}]},
+    ],
 )
 def test_malformed_model_list_is_unverified(monkeypatch, payload):
     monkeypatch.setattr(semantic_preflight, "_http_request_json", lambda *a, **kw: payload)
