@@ -287,8 +287,9 @@ if mode == 'embedded':
 else:
     from mcp_server.cli import cli, stdio_runner
     if mode.startswith('init-'):
-        # Linux discards a default-action alarm for PID 1.
-        os.getpid = lambda: 1
+        # Linux discards a default-action alarm for PID 1. Never fake os.getpid()
+        # itself: the cleanup watchdog kills every child of the process it names.
+        stdio_runner._runs_as_init = lambda: True
         signal.alarm = lambda _seconds: 0
         mode = mode.removeprefix('init-')
     if mode == 'hung':

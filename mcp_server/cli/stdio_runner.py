@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import contextlib
 import faulthandler
 import json
 import logging
@@ -1471,6 +1472,10 @@ def _start_shutdown_watchdog() -> threading.Timer:
 _sigterm_received = False
 
 
+def _runs_as_init() -> bool:
+    return os.getpid() == 1
+
+
 def _limit_exit(seconds: int) -> None:
     """Let the kernel end a stuck exit with SIGALRM.
 
@@ -1484,9 +1489,11 @@ def _limit_exit(seconds: int) -> None:
     """
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     signal.alarm(seconds)
-    if os.getpid() == 1:
-        discard = os.open(os.devnull, os.O_WRONLY)
-        faulthandler.dump_traceback_later(seconds, exit=True, file=discard)
+    if _runs_as_init():
+        # Without a spare descriptor or thread, a healthy exit must still succeed.
+        with contextlib.suppress(OSError, RuntimeError):
+            discard = os.open(os.devnull, os.O_WRONLY)
+            faulthandler.dump_traceback_later(seconds, exit=True, file=discard)
 
 
 def _sigterm_while_exiting(*_args: Any) -> None:
