@@ -61,6 +61,8 @@ def serve(host: str, port: int, reload: bool, rebuild_on_schema_mismatch: bool) 
 )
 def stdio(rebuild_on_schema_mismatch: bool) -> None:
     """Start the primary MCP client transport over STDIO (JSON-RPC over stdin/stdout)."""
+    # This owns the process: SIGTERM ends it, even if a caller tries to carry on
+    # afterwards. Embedding code should call run() instead.
     from mcp_server.cli.stdio_runner import run
 
     if rebuild_on_schema_mismatch:

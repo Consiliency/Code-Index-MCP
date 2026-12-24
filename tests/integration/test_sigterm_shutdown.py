@@ -262,7 +262,7 @@ def test_parent_signal_leaves_no_live_sandbox_worker(parent_signal):
 # ---------------------------------------------------------------------------
 
 _STDIO_EXIT_PROBE = r"""
-import os, signal, sys, threading, types
+import ctypes, os, signal, sys, threading, types
 
 mode, events, release = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 
@@ -286,7 +286,10 @@ if mode == 'embedded':
     run()
 else:
     from mcp_server.cli import cli, stdio_runner
-    stdio_runner._FINALIZE_GRACE_SECONDS = 2.0 if mode == 'finalizing-hung' else 10.0
+    if mode == 'hung':
+        stdio_runner._EXIT_GRACE_SECONDS = 5
+    elif mode.endswith('-hung'):
+        stdio_runner._FINALIZE_GRACE_SECONDS = 2
     try:
         cli(['stdio'])
     except SystemExit as stop:
@@ -295,13 +298,18 @@ if mode.startswith('finalizing'):
     holder = types.ModuleType('sigterm_probe_holder')
     holder.parked = ParkDuringFinalization()
     sys.modules[holder.__name__] = holder
-elif mode == 'hung':
-    def hang():
+elif mode == 'native-hung':
+    # C exit hooks run last registered first, after Python has gone: close the
+    # event pipe, so the test sees its end, then block.
+    libc = ctypes.CDLL(None)
+    libc.__cxa_atexit(libc.pause, None, None)
+    libc.__cxa_atexit(libc.close, ctypes.c_void_p(events), None)
+elif mode in ('hung', 'joining'):
+    def join():
         # Reached once the interpreter has begun joining non-daemon threads.
         threading.main_thread().join()
-        os.write(events, b'joining\n')
-        threading.Event().wait()
-    threading.Thread(target=hang, daemon=False).start()
+        park('joining')
+    threading.Thread(target=join, daemon=False).start()
 elif mode == 'returned':
     park('returned')
 else:
@@ -417,8 +425,21 @@ class TestSecondSigtermDuringExit:
             probe.release()
             assert probe.proc.wait(timeout=20) == 0, probe.stderr()
 
+    def test_second_sigterm_allows_a_slow_healthy_exit(self, tmp_path):
+        """A worker thread may outlive cleanup by more than the cleanup limit."""
+        with _StdioExitProbe(tmp_path, "joining") as probe:
+            probe.handshake()
+            probe.proc.send_signal(signal.SIGTERM)
+            assert probe.event() == "joining", probe.stderr()
+            probe.proc.send_signal(signal.SIGTERM)
+            with pytest.raises(subprocess.TimeoutExpired):
+                probe.proc.wait(timeout=4)
+            probe.release()
+            assert probe.proc.wait(timeout=20) == 0, probe.stderr()
+
     @pytest.mark.parametrize(
-        "mode, point", [("hung", "joining"), ("finalizing-hung", "finalizing")]
+        "mode, point",
+        [("hung", "joining"), ("finalizing-hung", "finalizing"), ("native-hung", "")],
     )
     def test_a_hung_exit_still_ends_after_sigterm(self, tmp_path, mode, point):
         """Holding SIGTERM must not leave a stuck process that only SIGKILL ends."""
@@ -427,8 +448,8 @@ class TestSecondSigtermDuringExit:
             probe.proc.send_signal(signal.SIGTERM)
             assert probe.event() == point, probe.stderr()
             probe.proc.send_signal(signal.SIGTERM)
-            # Never released: only the watchdog can end it, with its own exit code.
-            assert probe.proc.wait(timeout=20) == 1, probe.stderr()
+            # Never released: only the kernel alarm can end it.
+            assert probe.proc.wait(timeout=20) == -signal.SIGALRM, probe.stderr()
 
     def test_embedded_run_does_not_keep_sigterm(self, tmp_path):
         """Only the CLI owns the process; run() still hands both signals back."""

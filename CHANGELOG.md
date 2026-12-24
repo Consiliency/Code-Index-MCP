@@ -67,7 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Repeated SIGTERM during STDIO shutdown** (Consiliency/Code-Index-MCP#161).
   A second SIGTERM could kill the standalone server with exit code -15 after
   its cleanup had finished. The CLI now handles SIGTERM until the process
-  exits, and a stuck exit is still forced to end.
+  exits. An exit still running 15 seconds after a SIGTERM shutdown has cleaned
+  up, or 10 seconds into interpreter teardown, is ended by SIGALRM.
 
 ## [1.6.0] - 2026-11-09
 

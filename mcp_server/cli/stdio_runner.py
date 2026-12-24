@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import atexit
-import faulthandler
 import json
 import logging
 import os
@@ -78,8 +77,10 @@ _PUBLIC_TOOL_NAMES = (
     "handshake",
 )
 _SHUTDOWN_GRACE_SECONDS = 3.0
-# Interpreter teardown only; owned resources are already released by then.
-_FINALIZE_GRACE_SECONDS = 10.0
+# Whole seconds, for a process whose owned resources are already released. A worker
+# thread may still be waiting out a request (model probes time out after 10 seconds).
+_EXIT_GRACE_SECONDS = 15
+_FINALIZE_GRACE_SECONDS = 10
 _SERVER_INSTRUCTIONS = (
     "This server provides a pre-built code index (BM25 + semantic vector search). "
     "Indexed search is authoritative when repository readiness is ready. "
@@ -1465,26 +1466,36 @@ def _start_shutdown_watchdog() -> threading.Timer:
     return watchdog
 
 
-_exit_watchdog: threading.Timer | None = None
+_sigterm_received = False
 
 
-def _sigterm_while_exiting(_signum: int, _frame: Any) -> None:
-    """After cleanup, let the exit finish, but bound it: it may be stuck."""
-    global _exit_watchdog
-    if _exit_watchdog is None:
-        _exit_watchdog = _start_shutdown_watchdog()
+def _limit_exit(seconds: int) -> None:
+    """Let the kernel end a stuck exit with SIGALRM.
+
+    Threads stop during finalization, and native exit hooks run after it. An alarm
+    covers both, and starting one cannot fail.
+    """
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.alarm(seconds)
+
+
+def _sigterm_while_exiting(*_args: Any) -> None:
+    """After cleanup, let the exit finish, but bound it: it may be stuck.
+
+    Nothing after this needs a Python handler. One may never run again: a signal
+    that lands just before the interpreter blocks joining a thread is only noted.
+    """
+    _limit_exit(_EXIT_GRACE_SECONDS)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
 
 def _ignore_sigterm_while_finalizing() -> None:
     """Cover the last window, where Python handlers no longer exist (atexit hook).
 
     Finalization resets every Python-level handler to SIG_DFL but keeps SIG_IGN.
-    It also stops daemon threads, so only a C-level timer can bound a hang there.
     """
+    _limit_exit(_FINALIZE_GRACE_SECONDS)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    faulthandler.dump_traceback_later(
-        _FINALIZE_GRACE_SECONDS, exit=True, file=os.open(os.devnull, os.O_WRONLY)
-    )
 
 
 def _hold_sigterm(loop: asyncio.AbstractEventLoop, callback: Callable[[], None]) -> None:
@@ -1494,11 +1505,16 @@ def _hold_sigterm(loop: asyncio.AbstractEventLoop, callback: Callable[[], None])
     the loop, restores the default action while the process is still alive.
     """
 
-    def _on_sigterm(signum: int, frame: Any) -> None:
+    global _sigterm_received
+    _sigterm_received = False
+
+    def _on_sigterm(_signum: int, _frame: Any) -> None:
+        global _sigterm_received
+        _sigterm_received = True
         try:
             loop.call_soon_threadsafe(callback)
         except RuntimeError:  # The loop closed before cleanup could take over.
-            _sigterm_while_exiting(signum, frame)
+            _sigterm_while_exiting()
 
     signal.signal(signal.SIGTERM, _on_sigterm)
     # Restart interrupted system calls, as add_signal_handler does.
@@ -2331,7 +2347,7 @@ async def _serve(registry_path=None, *, owns_process: bool = False) -> None:
     """Set up and run the MCP stdio server.
 
     ``owns_process`` is for the standalone CLI only: SIGTERM then stays handled
-    until the process exits. Embedded callers get their signals back on return.
+    until the process exits. For embedded callers it returns to the default action.
     """
     from mcp_server.core.logging import configure_private_diagnostics
 
@@ -2514,6 +2530,8 @@ async def _serve(registry_path=None, *, owns_process: bool = False) -> None:
                 watchdog.cancel()
             if hold_sigterm:
                 signal.signal(signal.SIGTERM, _sigterm_while_exiting)
+                if _sigterm_received:
+                    _sigterm_while_exiting()
             for sig in (signal.SIGINT,) if hold_sigterm else (signal.SIGTERM, signal.SIGINT):
                 try:
                     _loop.remove_signal_handler(sig)

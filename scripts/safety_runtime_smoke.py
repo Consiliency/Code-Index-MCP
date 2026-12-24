@@ -321,6 +321,8 @@ def main():
     parser.add_argument("--mode", choices=MODES, help="Run one mode instead of all of them")
     parser.add_argument("--repeat", type=int, default=1, help="Times to run the selected modes")
     args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error("--repeat must be at least 1")
     spec = importlib.util.spec_from_file_location(
         "runtime_probe", Path(__file__).with_name("installed_runtime_smoke.py")
     )
