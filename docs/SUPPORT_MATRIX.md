@@ -47,7 +47,10 @@ rows):
 fail-closed as before. `get_status` reports `query_status: "serving_stale"`
 and lexical `available` while results come from the older published
 generation. The HTTP gateway endpoints, whose bodies are bare result lists,
-serve during a same-commit rebuild but keep refusing `stale_commit`. A query
+serve during a same-commit rebuild but keep refusing `stale_commit`. The admin
+endpoints `/search/optimize` and `/search/rebuild` change only the selected
+repository's published index. They write nothing and return `409` during a
+same-commit rebuild, or `503` when the repository is not ready. A query
 whose generation is published mid-flight finishes on its open connection to
 the old file (retention keeps that file) and is then refused by the generation
 recheck, so the caller retries against the new generation. Mutating tools

@@ -84,9 +84,12 @@ Enhanced search endpoints with hybrid search support:
 - `PUT /search/config/weights`: Update search method weights
 - `PUT /search/config/methods`: Enable/disable search methods
 - `GET /search/statistics`: Get search performance statistics
-- `POST /search/optimize`: Optimize search indexes
+- `POST /search/optimize`: Optimize the selected repository's search indexes
 - `GET /search/term/{term}/stats`: Get term statistics
-- `POST /search/rebuild`: Rebuild search indexes
+- `POST /search/rebuild`: Rebuild the selected repository's search indexes
+
+Both maintenance endpoints accept `X-Repo-Id` or `?repository=` and otherwise use
+the current directory. They return `409` when the index cannot be changed safely.
 
 ## Implementation Details
 
