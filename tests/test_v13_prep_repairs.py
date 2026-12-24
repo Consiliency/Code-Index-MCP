@@ -251,17 +251,28 @@ def test_checksum_sidecar_cannot_replace_signed_archive_binding(artifact_payload
 async def test_task_cancellation_reports_actual_staged_publication(
     tmp_path, monkeypatch, mode, timing
 ):
+    from threading import Event
+
+    import anyio
     from mcp.types import TaskMetadata
 
     from mcp_server.cli.task_reindex import run_reindex_task
+    from mcp_server.cli.task_runtime import TaskContext
     from mcp_server.dispatcher.dispatcher_enhanced import IndexResult, IndexResultStatus
     from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
     from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
-    from tests.test_mcptasks_reindex import _FakeTask
 
     path, repo_id = build_temp_repo(tmp_path, "task-cancel")
     tasks = MCPTaskRegistry()
-    task = _FakeTask((await tasks.create_task(TaskMetadata())).task_id)
+    owner = Event()
+    task = TaskContext(await tasks.create_task(TaskMetadata(), owner=owner), tasks, owner=owner)
+
+    def cancel_task():
+        # tasks/cancel publishes the terminal status through the registry, on
+        # the serving loop, while the writer is still in its worker thread.
+        accepted = anyio.from_thread.run(tasks.request_cancellation, task.task_id)
+        assert accepted.status == "cancelled" and task.is_cancelled
+
     with boot_test_server(tmp_path, [path]) as server:
         resolver = server.repo_resolver
         ctx = resolver.resolve_ready(path)
@@ -273,7 +284,7 @@ async def test_task_cancellation_reports_actual_staged_publication(
             with current.sqlite_store._get_connection() as connection:
                 connection.execute("UPDATE files SET language = 'synthetic'")
             if timing == "during_work":
-                task.request_cancellation()
+                cancel_task()
             if mode == "file":
                 return IndexResult(IndexResultStatus.INDEXED, target, None, None)
             return {"indexed_files": 1}
@@ -285,7 +296,7 @@ async def test_task_cancellation_reports_actual_staged_publication(
 
             def publish_then_cancel(*args):
                 result = mutate(*args)
-                task.request_cancellation()
+                cancel_task()
                 return result
 
             monkeypatch.setattr(resolver, "mutate", publish_then_cancel)
@@ -302,14 +313,24 @@ async def test_task_cancellation_reports_actual_staged_publication(
         )
         published = timing != "during_work"
         assert bool(result.structured_content.get("cancelled")) is (timing != "no_cancel")
-        assert result.structured_content["mutation_performed"] is published
+        # An unpublished stage still leaves a durable registry failure behind, so
+        # mutation_performed is true and generation_published tells them apart.
+        assert result.structured_content["mutation_performed"] is True
         after = server.registry.get(repo_id)
+        if published:
+            assert "generation_published" not in result.structured_content
+            assert after.staleness_reason is None
+        else:
+            assert result.structured_content["generation_published"] is False
+            assert result.structured_content["cause"] == "partial_index_failure"
+            assert after.staleness_reason == "partial_index_failure"
         assert (after.index_generation != before.index_generation) is published
         assert resolver.classify(path).ready is published
         if timing == "no_cancel":
             assert result.structured_content["durable_files"] >= 1
-        else:
-            assert (await tasks.get_record(task.task_id)).task.status == "cancelled"
+        settled = await tasks.settle(task.task_id, owner, result)
+        assert settled.status == ("completed" if timing == "no_cancel" else "cancelled")
+        assert await tasks.get_result(task.task_id) == result
 
 
 @pytest.mark.asyncio
