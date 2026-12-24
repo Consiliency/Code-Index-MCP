@@ -278,20 +278,19 @@ def test_index_and_git_writes_never_reach_reconciliation(tmp_path, monkeypatch):
             reconcile.assert_called_once_with(moved_in)
             assert sync.call_count == 1
 
-            # Included -> excluded: not dropped early (the source side is
-            # indexed); reconciliation sees the excluded destination and the
-            # ignore rules reject it there, before any sync.
+            # Included -> excluded: the source side is indexed, so moving it
+            # out reconciles too. Both ends of a move count (#160).
             reconcile.reset_mock()
             handler.on_any_event(FileMovedEvent(str(repo / "seed.py"), str(excluded[0])))
-            reconcile.assert_called_once_with(excluded[0])
-            assert sync.call_count == 1
+            reconcile.assert_called_once_with(repo / "seed.py")
+            assert sync.call_count == 2
 
             # A source edit still reconciles.
             reconcile.reset_mock()
             handler.on_any_event(FileModifiedEvent(str(repo / "seed.py")))
             reconcile.assert_called_once_with(repo / "seed.py")
             assert classify.called
-            assert sync.call_count == 2
+            assert sync.call_count == 3
         finally:
             watcher.stop_watching_all()
             watcher.executor.shutdown(wait=True)

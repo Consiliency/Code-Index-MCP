@@ -1135,7 +1135,9 @@ class GitAwareIndexManager:
         """Build a full sibling index and publish it atomically for one repository."""
         repo = self.registry.get_repository(repo_id)
         with lock_registry.acquire(repo_id, repo_path=repo.path if repo else None):
-            return self._rebuild_repository_index_locked(repo_id)
+            return self._rebuild_repository_index_locked(
+                repo_id, full_reason="explicit reindex request"
+            )
 
     def restore_verified_artifact(
         self, repo_id: str, extracted: Path, *, expected_commit: str, expected_owner=None

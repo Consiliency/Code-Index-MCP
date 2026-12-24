@@ -343,7 +343,7 @@ agent-gate-local: agent-fast-local
 		tests/test_v13_state.py tests/test_registry_concurrency.py \
 		tests/test_sqlite_pool.py tests/test_store_registry.py tests/test_indexing_lock.py \
 		tests/test_python_client_search.py tests/test_watcher_multi_repo.py \
-		tests/test_endpoint_reranker.py -q --no-cov
+		tests/test_watcher_bounds.py tests/test_endpoint_reranker.py -q --no-cov
 	SEMANTIC_SEARCH_ENABLED=false $(UV_RUN) --extra dev pytest \
 		tests/test_grammar_registry.py tests/test_chunker_v7_contract.py \
 		tests/test_chunker_scheme_recovery.py tests/test_chunker_identity_migration.py \

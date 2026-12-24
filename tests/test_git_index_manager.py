@@ -956,7 +956,7 @@ def test_rebuild_repository_index_serializes_same_repo(tmp_path):
     max_concurrent = 0
     counter_lock = threading.Lock()
 
-    def rebuild(_repo_id):
+    def rebuild(_repo_id, *, full_reason):
         nonlocal concurrent, max_concurrent
         with counter_lock:
             concurrent += 1

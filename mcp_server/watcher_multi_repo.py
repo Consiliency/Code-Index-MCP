@@ -10,10 +10,9 @@ import subprocess
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
-from watchdog.events import FileSystemEventHandler
-from watchdog.observers import Observer
+from watchdog.events import FileSystemEvent, FileSystemEventHandler
 
 from .artifacts.commit_artifacts import CommitArtifactManager
 from .core.ignore_patterns import EXCLUDED_DIR_PARTS, build_walker_filter
@@ -26,6 +25,8 @@ from .plugins.language_registry import get_all_extensions
 from .storage.git_index_manager import GitAwareIndexManager, should_reindex_for_branch
 from .storage.repository_registry import RepositoryRegistry
 from .utils.subprocess_env import get_full_env
+from .watcher.event_queue import BoundedObserver as Observer
+from .watcher.event_queue import event_paths
 from .watcher.sweeper import WatcherSweeper
 
 logger = logging.getLogger(__name__)
@@ -146,12 +147,18 @@ class MultiRepositoryHandler(FileSystemEventHandler):
         queue held millions of pending events and server RSS grew by GBs
         (Consiliency/Code-Index-MCP#145). These paths are dropped before any
         registry, readiness or ignore-file work; the walk excludes them too.
+        They never enter the bounded queue either, where a rebuild's own
+        writes would use up the limit (#160).
         """
         try:
             relative = Path(path).absolute().relative_to(self._root)
         except ValueError:
             return True
         return any(part in EXCLUDED_DIR_PARTS for part in relative.parts)
+
+    def _is_managed(self) -> bool:
+        """Whether Git, not the event, decides what the index holds."""
+        return isinstance(getattr(self.parent_watcher, "repo_resolver", None), RepoResolver)
 
     def _refresh_context(self) -> bool:
         resolver = getattr(self.parent_watcher, "repo_resolver", None)
@@ -243,7 +250,7 @@ class MultiRepositoryHandler(FileSystemEventHandler):
 
     def _trigger_reindex_with_ctx(self, path: Path) -> bool:
         """Branch + gitignore guarded reindex via ctx-aware dispatcher."""
-        if isinstance(getattr(self.parent_watcher, "repo_resolver", None), RepoResolver):
+        if self._is_managed():
             return self._reconcile_committed_event(path)
         if not self._refresh_context():
             return False
@@ -302,7 +309,7 @@ class MultiRepositoryHandler(FileSystemEventHandler):
 
     def _remove_with_ctx(self, path: Path) -> bool:
         """Branch + gitignore guarded remove via ctx-aware dispatcher."""
-        if isinstance(getattr(self.parent_watcher, "repo_resolver", None), RepoResolver):
+        if self._is_managed():
             return self._reconcile_committed_event(path)
         if not self._refresh_context():
             return False
@@ -335,7 +342,7 @@ class MultiRepositoryHandler(FileSystemEventHandler):
 
     def _move_with_ctx(self, old_path: Path, new_path: Path) -> bool:
         """Branch + gitignore guarded move via ctx-aware dispatcher."""
-        if isinstance(getattr(self.parent_watcher, "repo_resolver", None), RepoResolver):
+        if self._is_managed():
             return self._reconcile_committed_event(new_path)
         if not self._refresh_context():
             return False
@@ -343,8 +350,11 @@ class MultiRepositoryHandler(FileSystemEventHandler):
         if not should_reindex_for_branch(current_branch, self.ctx.tracked_branch):
             return False
 
+        # Only one end indexable: the move is a plain addition or removal.
         if self._gitignore_filter(new_path):
-            return False
+            return self._remove_with_ctx(old_path)
+        if self._gitignore_filter(old_path):
+            return self._trigger_reindex_with_ctx(new_path)
 
         exts = self.code_extensions
         if old_path.suffix not in exts and new_path.suffix not in exts:
@@ -386,28 +396,64 @@ class MultiRepositoryHandler(FileSystemEventHandler):
             )
         except Exception as exc:
             logger.warning("Committed event reconciliation deferred (%s)", type(exc).__name__)
+            # One attempt now stands for a whole batch, so it must be retried.
+            self.parent_watcher.request_rescan(self.repo_id)
             return False
         return result.action in {"full_index", "incremental_update"}
 
+    def admits(self, event: FileSystemEvent) -> bool:
+        """Path-only filter; a move counts unless both ends are excluded."""
+        return not event.is_directory and any(
+            not self._in_excluded_dir(path) for path in event_paths(event)
+        )
+
     def on_any_event(self, event):
-        """Route watchdog events through branch + gitignore guards."""
-        if event.is_directory:
-            return
+        """Route one watchdog event through branch + gitignore guards."""
+        if self.admits(event):
+            self.on_changes([event], lambda: True)
 
-        src = Path(event.src_path)
-        etype = event.event_type
-        if self._in_excluded_dir(src) and (
-            etype != "moved" or self._in_excluded_dir(Path(event.dest_path))
-        ):
-            return
+    def on_changes(self, events: List[FileSystemEvent], keep_running: Callable[[], bool]) -> None:
+        """Reconcile one backlog of admitted events.
 
+        With Git as the authority the events are interchangeable hints, so one
+        reconciliation covers all of them. Otherwise each is applied in order.
+        """
+        if self._is_managed():
+            path = self._first_indexable_path(events)
+            if path is not None and self._reconcile_committed_event(path):
+                self.parent_watcher.mark_repository_changed(self.repo_id)
+            return
+        # One set of ignore rules per batch: current, and never accumulating.
+        self._gitignore_filter = build_walker_filter(self.repo_path)
+        for event in events:
+            if not keep_running():
+                return
+            self._apply_event(event)
+
+    def on_changes_lost(self, count: int) -> None:
+        self.parent_watcher.request_rescan(self.repo_id)
+
+    def _first_indexable_path(self, events: List[FileSystemEvent]) -> Optional[Path]:
+        """First path, at either end of a move, that repository policy would index."""
+        ignored = None
+        for event in events:
+            for path in event_paths(event):
+                if self._in_excluded_dir(path):
+                    continue
+                if ignored is None:
+                    ignored = build_walker_filter(self.repo_path)
+                if not ignored(path):
+                    return path
+        return None
+
+    def _apply_event(self, event: FileSystemEvent) -> None:
         logger.debug("Event in %s: %s", self.repo_id, event)
-
+        src = Path(str(event.src_path))
+        etype = event.event_type
         if etype in ("created", "modified"):
             mutated = self._trigger_reindex_with_ctx(src)
         elif etype == "moved":
-            dest = Path(event.dest_path)
-            mutated = self._move_with_ctx(src, dest)
+            mutated = self._move_with_ctx(src, Path(str(event.dest_path)))
         elif etype == "deleted":
             mutated = self._remove_with_ctx(src)
         else:
@@ -608,6 +654,21 @@ class MultiRepositoryWatcher:
                 )
             )
 
+    def request_rescan(self, repo_id: str) -> None:
+        """Wake the sweep thread to compare one repository with its index.
+
+        Used when watcher events were discarded. That thread is the only
+        recovery worker, so repeated overflows cannot pile up rescans.
+        """
+        if self.sweeper is not None:
+            self.sweeper.request_rescan(repo_id)
+        else:
+            logger.warning(
+                "No sweep is available to recover discarded events in %s; "
+                "the index catches up at the next commit or file change",
+                repo_id,
+            )
+
     def _handler_for_missed_event(self, repo_id: str) -> Optional[MultiRepositoryHandler]:
         handler = self.watchers.get(repo_id)
         if handler is not None:
@@ -792,8 +853,8 @@ class MultiRepositoryWatcher:
 
                 handler = MultiRepositoryHandler(repo_id, repo_root, self, ctx=ctx)
 
-                observer = Observer()
-                observer.schedule(handler, str(repo_root), recursive=True)
+                observer = Observer(handler)
+                observer.watch(repo_root)
                 observer.start()
 
                 self.observers[repo_id] = observer
