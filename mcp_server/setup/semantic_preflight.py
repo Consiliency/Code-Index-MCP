@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 from dataclasses import dataclass, field
@@ -12,7 +13,7 @@ from urllib import error, request
 from mcp_server.artifacts.semantic_namespace import SemanticNamespaceResolver
 from mcp_server.artifacts.semantic_profiles import SemanticProfile, SemanticProfileRegistry
 from mcp_server.config.env_vars import QdrantAuthConfigError, resolve_qdrant_server_api_key
-from mcp_server.config.settings import Settings
+from mcp_server.config.settings import Settings, endpoint_egress_allowed
 
 
 class ServiceStatus(str, Enum):
@@ -270,10 +271,11 @@ def _detect_model_failure(body: str) -> Optional[str]:
     return None
 
 
-def _extract_model_ids(payload: Dict[str, Any]) -> List[str]:
-    data = payload.get("data")
+def _extract_model_ids(payload: Any) -> List[str]:
+    """Return served model IDs. Raise ValueError when the payload is not a model list."""
+    data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, list):
-        return []
+        raise ValueError("Model list response is malformed")
     model_ids = []
     for item in data:
         if not isinstance(item, dict):
@@ -281,6 +283,8 @@ def _extract_model_ids(payload: Dict[str, Any]) -> List[str]:
         model_id = item.get("id")
         if isinstance(model_id, str) and model_id.strip():
             model_ids.append(model_id.strip())
+    if data and not model_ids:
+        raise ValueError("Model list response contains no model IDs")
     return model_ids
 
 
@@ -296,7 +300,17 @@ def resolve_enrichment_model(
     The current compatibility path is intentionally narrow: when the configured
     local default is the `chat` alias and the endpoint advertises exactly one
     served model, use that single served model as the effective target.
+
+    A denied, failed or malformed probe is unverified and keeps the configured
+    model, so it can still be tried but never proves which model answered.
     """
+    if base_url and not endpoint_egress_allowed(base_url):
+        return EnrichmentModelResolution(
+            configured_model=configured_model,
+            effective_model=configured_model,
+            resolution_strategy="deployment_policy",
+            probe_failure="Deployment profile forbids this commercial endpoint",
+        )
     probe_url = base_url.rstrip("/") + "/models"
     try:
         payload = _http_request_json(
@@ -315,14 +329,21 @@ def resolve_enrichment_model(
             models_probe_verified=False,
             probe_failure=f"http_{status_code}:{body}",
         )
-    except (error.URLError, TimeoutError, ValueError, OSError) as exc:
+    except (
+        error.URLError,
+        TimeoutError,
+        ValueError,
+        OSError,
+        http.client.HTTPException,
+        RecursionError,
+    ) as exc:
         return EnrichmentModelResolution(
             configured_model=configured_model,
             effective_model=configured_model,
             resolution_strategy="models_probe_unavailable",
             available_models=[],
             models_probe_verified=False,
-            probe_failure=str(exc),
+            probe_failure=str(exc) or type(exc).__name__,
         )
 
     if configured_model in model_ids:
@@ -552,7 +573,22 @@ def check_enrichment_chat(
     api_key_env: str,
     timeout_s: float,
 ) -> CheckResult:
-    """Send a minimal chat smoke to the enrichment endpoint."""
+    """Send a minimal chat smoke to the enrichment endpoint, if policy permits it."""
+
+    def denied() -> CheckResult:
+        return _build_unavailable_result(
+            name="enrichment_chat",
+            message="Deployment profile forbids the configured commercial enrichment endpoint",
+            failure_class="deployment_policy",
+            details={"base_url": base_url, "model": model, "api_key_env": api_key_env},
+            fixes=[
+                "Point the profile's summarization endpoint at a private server",
+                "Or select MCP_DEPLOYMENT_PROFILE=commercial with MCP_ALLOW_COMMERCIAL_EGRESS=1",
+            ],
+        )
+
+    if base_url and not endpoint_egress_allowed(base_url):
+        return denied()
     if not os.getenv(api_key_env):
         return _missing_api_key_result(
             name="enrichment_chat",
@@ -569,6 +605,8 @@ def check_enrichment_chat(
         timeout_s=timeout_s,
     )
     effective_model = resolution.effective_model
+    if base_url and not endpoint_egress_allowed(base_url):
+        return denied()
 
     try:
         payload = _http_post_json(

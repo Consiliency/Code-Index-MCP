@@ -275,16 +275,34 @@ Manual summary tools stay separate from the full-sync contract:
   and does not satisfy the full-sync semantic build contract by itself.
 
 When a chunk is summarized on its own, the configured profile endpoint is tried
-first, with the surrounding file as context. Commercial providers with a key
-follow, then MCP client sampling as the last fallback. The deployment profile
-must permit commercial egress for both of those fallbacks.
+first, with the surrounding file as context. If it gives no summary and
+`CEREBRAS_API_KEY` is set, BAML tries Cerebras next. One direct provider follows:
+the first of Cerebras, Anthropic and OpenAI that has a key. A failure there does
+not move on to the next provider. MCP client sampling is the last fallback. The
+deployment profile must permit commercial egress for all of these fallbacks.
 
-After a connection failure, recovery skips that endpoint for the rest of the
-file call. A rate limit skips the affected model and configured credential.
-If a batch times out or returns a server error, recovery tries a smaller
-single-chunk request before skipping the endpoint. A blank or malformed batch
-response still allows individual chunk requests.
-A busy or timed-out model probe stops the attempt.
+The same permission covers the profile endpoint itself. If the profile names a
+known hosted API, such as the OpenAI endpoint in the bundled `commercial_high`
+profile, any `MCP_DEPLOYMENT_PROFILE` other than an opted-in `commercial` refuses
+it before the model probe, the semantic preflight chat check and each summary
+request. Private and local hosts keep working, and leaving the variable unset
+keeps the earlier unrestricted behavior. A private proxy that forwards to a
+hosted API is not detected.
+
+After a connection failure, that endpoint is skipped for the rest of the file
+call, or of the single-chunk call when a chunk is summarized on its own. This
+applies to every route that would reach it, including BAML and the direct
+provider. A rate limit skips only the affected model and credential. If a batch
+times out or returns a server error, recovery tries a smaller single-chunk
+request before skipping the endpoint. A blank or malformed batch response still
+allows individual chunk requests.
+
+Two time limits apply to the model probe (`GET /models`). If the file call's own
+deadline passes while the probe is running, or every probe slot is busy, the
+attempt stops without a summary request. If only the probe's socket times out, or
+the response is an error or not a model list, the model is unverified: the
+request uses the configured model name, and its summary is not reused later as
+verified evidence.
 
 ## Large First Semantic Build
 

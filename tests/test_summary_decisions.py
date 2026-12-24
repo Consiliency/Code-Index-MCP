@@ -1226,6 +1226,35 @@ def test_template_does_not_describe_a_method_as_a_field(body):
     assert summary_decisions._template(cls.body[1], cls, False) is None
 
 
+@pytest.mark.parametrize("setter", [False, True])
+@pytest.mark.parametrize(
+    "name, method, attr, field",
+    [
+        ("Widget", "__compute", "_Widget__compute", False),
+        ("Widget", "_Widget__compute", "__compute", False),
+        ("_Widget", "__compute", "_Widget__compute", False),
+        ("Widget", "__compute", "__compute", False),
+        ("__", "__compute", "__compute", False),
+        ("Widget", "__compute", "_Other__compute", True),
+        ("Widget", "__compute", "__value", True),
+        ("Widget", "__len__", "_Widget__len__", True),
+    ],
+)
+def test_template_compares_mangled_names(name, method, attr, field, setter):
+    import ast
+
+    accessor = (
+        f"def alias(self, value): self.{attr} = value"
+        if setter
+        else f"def alias(self): return self.{attr}"
+    )
+    cls = ast.parse(f"class {name}:\n    def {method}(self): return 1\n    {accessor}\n").body[0]
+    description = summary_decisions._template(cls.body[1], cls, False)
+    assert (description is not None) is field
+    if field:
+        assert f" {attr} field" in description
+
+
 async def test_near_miss_templates_generate(offline):
     store, writer, args, requests, generations = offline
     lines = [
@@ -2435,8 +2464,9 @@ async def test_profile_dispatch_after_constructor(offline, monkeypatch, mode, ac
         )
 
 
+@pytest.mark.parametrize("cause", ["cancel", "revoked"])
 @pytest.mark.parametrize("endpoint", ["OPENAI", "CEREBRAS", "ANTHROPIC"])
-async def test_direct_provider_stopped_during_construction(offline, monkeypatch, endpoint):
+async def test_direct_provider_stopped_during_construction(offline, monkeypatch, endpoint, cause):
     from types import SimpleNamespace
 
     import httpx
@@ -2453,7 +2483,10 @@ async def test_direct_provider_stopped_during_construction(offline, monkeypatch,
     class Client:
         def __init__(self, **kwargs):
             nonlocal stopped
-            stopped = True
+            if cause == "cancel":
+                stopped = True
+            else:
+                monkeypatch.delenv("MCP_ALLOW_COMMERCIAL_EGRESS")
             self.chat = SimpleNamespace(completions=self)
 
         async def __aenter__(self):
@@ -2650,3 +2683,335 @@ def test_stage_deadline_expires_during_semantic_preflight(update, monkeypatch, m
     assert stats["summary_call_timed_out"] and stats["summary_scope_drained"]
     assert stats["summary_remaining_chunks"] == stats["summary_missing_chunks"] == 0
     assert not calls and not stats["semantic_indexed"] and stats["semantic_blocked"] == 1
+
+
+@pytest.mark.parametrize("surface", ["file", "chunk"])
+@pytest.mark.parametrize("revoke", ["before", "during_probe", "during_constructor", None])
+async def test_commercial_profile_needs_egress_permission(offline, monkeypatch, surface, revoke):
+    """The bundled commercial profile obeys the same policy as every direct provider."""
+    from types import SimpleNamespace
+
+    import openai
+    import yaml
+
+    from mcp_server.indexing import summarization
+
+    store, base, args, _, calls = offline
+    bundled = yaml.safe_load(Path("code-index-mcp.profiles.yaml").read_text())
+    config = bundled["profiles"]["commercial_high"]["summarization"]
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
+    monkeypatch.setenv("OPENAI_API_KEY", "offline")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    events = []
+
+    def stop(stage):
+        events.append(stage)
+        if stage == revoke:
+            monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "fleet_local")
+
+    def resolve(**kwargs):
+        stop("during_probe")
+        model = kwargs["configured_model"]
+        return EnrichmentModelResolution(model, model, "configured", [model], True)
+
+    class Client:
+        def __init__(self, **kwargs):
+            stop("during_constructor")
+            self.chat = SimpleNamespace(completions=self)
+
+        async def create(self, **kwargs):
+            events.append("send")
+            text = "Synthetic."
+            if surface == "file":
+                text = json.dumps(
+                    {"summaries": [{"chunk_id": c["chunk_id"], "summary": text} for c in chunks]}
+                )
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
+
+        async def close(self):
+            pass
+
+    chunks = args["chunks"]
+    monkeypatch.setattr(summarization, "resolve_enrichment_model", resolve)
+    monkeypatch.setattr(openai, "AsyncOpenAI", Client)
+    writer = FileBatchSummarizer(
+        store.db_path, None, summarization_config={**config, "profile_id": "commercial_high"}
+    )
+    stop("before")
+    assert writer.can_summarize() is (revoke != "before")
+    if surface == "file":
+        result = await writer.summarize_file_chunks(**args)
+        assert result.summaries_committed == (0 if revoke else 4)
+        assert (result.blocked_call_reason == "deployment_policy") is (revoke == "before")
+        assert result.work.generation_calls == int(not revoke)
+    else:
+        text = await writer.summarize_chunk("id-1", args["file_id"], 1, 1, "name", TRIVIAL[0])
+        assert text == (None if revoke else "Synthetic.")
+    assert (
+        events
+        == {
+            "before": ["before"],
+            "during_probe": ["before", "during_probe"],
+            "during_constructor": ["before", "during_probe", "during_constructor"],
+            None: ["before", "during_probe", "during_constructor", "send"],
+        }[revoke]
+    )
+
+
+@pytest.fixture
+def cerebras(offline, monkeypatch):
+    """One real file call whose profile, BAML and raw routes all reach Cerebras."""
+    from types import SimpleNamespace
+
+    import httpx
+    import openai
+    from baml_bridge import BamlError
+
+    from baml_sdk.ai.errors import classify_http_sync
+
+    store, writer, args, _, _ = offline
+    monkeypatch.delattr(writer, "_call_profile_api")
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
+    monkeypatch.setenv("CEREBRAS_API_KEY", "offline-cerebras")
+    url = "https://api.cerebras.ai/v1"
+    writer.summarization_config.update(
+        base_url=url, model_name="gpt-oss-120b", api_key_env="CEREBRAS_API_KEY"
+    )
+    writer._profile_model_resolution = EnrichmentModelResolution(
+        "gpt-oss-120b", "gpt-oss-120b", "configured"
+    )
+    calls, failures = [], {}
+
+    def raise_for(route):
+        calls.append(route)
+        return failures.get(route)
+
+    class Client:
+        def __init__(self, **kwargs):
+            self.chat = SimpleNamespace(completions=self)
+
+        async def create(self, **kwargs):
+            route = "raw" if kwargs["model"] == "llama3.1-8b" else "profile"
+            failure = raise_for(route)
+            request = httpx.Request("POST", url + "/chat/completions")
+            if failure == "connection":
+                raise openai.APIConnectionError(request=request)
+            if failure:
+                response = httpx.Response(failure, request=request)
+                raise openai.APIStatusError("offline", response=response, body=None)
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="Raw."))]
+            )
+
+        async def close(self):
+            pass
+
+    def baml(route):
+        async def send(**kwargs):
+            if failure := raise_for(route):
+                import baml_sdk
+
+                raise BamlError(
+                    baml_sdk.ai.errors.NetworkFailure(provider="openai", detail="offline")
+                    if failure == "connection"
+                    else classify_http_sync("openai", failure, "{}")
+                )
+            return SimpleNamespace(summary="BAML.")
+
+        return send
+
+    monkeypatch.setattr(openai, "AsyncOpenAI", Client)
+    monkeypatch.setattr("baml_sdk.SummarizeChunkAlone", baml("baml"))
+    monkeypatch.setattr("baml_sdk.SummarizeFileChunks", baml("baml_batch"))
+
+    async def sample(**kwargs):
+        return SimpleNamespace(content=SimpleNamespace(text="Sampled."), model="sampled")
+
+    writer.session = SimpleNamespace(
+        client_params=SimpleNamespace(capabilities=SimpleNamespace(sampling=True)),
+        create_message=sample,
+    )
+    return writer, args, calls, failures
+
+
+@pytest.mark.parametrize(
+    "failures, change, expected, origin",
+    [
+        ({"profile": "connection"}, None, ["profile"], "sampling"),
+        ({"profile": 503}, None, ["profile"] * 2, "sampling"),
+        ({"profile": 429}, None, ["profile"] + ["raw"] * 4, "direct"),
+        ({"profile": 429}, "alias", ["profile"] + ["raw"] * 4, "direct"),
+        ({"profile": 429}, "key", ["profile"] + ["baml"] * 4, "baml_single"),
+        ({"profile": 429}, "model", ["profile"] + ["baml"] * 4, "baml_single"),
+        ({"profile": 429, "baml": 429}, "model", ["profile", "baml"] + ["raw"] * 4, "direct"),
+        ({"profile": "connection"}, "url", ["profile"], "sampling"),
+        ({"profile": "connection"}, "other_host", ["profile"] + ["baml"] * 4, "baml_single"),
+        ({"baml_batch": "connection"}, "none", ["baml_batch"], "sampling"),
+        ({"baml_batch": 429}, "none", ["baml_batch"] + ["raw"] * 4, "direct"),
+        ({"baml_batch": 503}, "none", ["baml_batch"] + ["baml"] * 4, "baml_single"),
+        (
+            {"baml_batch": 503, "baml": 429, "raw": "connection"},
+            "none",
+            ["baml_batch", "baml", "raw"],
+            "sampling",
+        ),
+    ],
+)
+async def test_failed_transport_is_skipped_by_every_route(
+    cerebras, monkeypatch, failures, change, expected, origin
+):
+    writer, args, calls, fail = cerebras
+    fail.update(failures)
+    config = writer.summarization_config
+    if change in ("alias", "key"):
+        config["api_key_env"] = "PROFILE_KEY"
+        monkeypatch.setenv("PROFILE_KEY", "offline-cerebras" if change == "alias" else "separate")
+    elif change == "model":
+        writer._profile_model_resolution = EnrichmentModelResolution("m", "m", "configured")
+    elif change == "url":
+        config["base_url"] = "https://API.cerebras.ai:443/v1/"
+    elif change == "other_host":
+        config["base_url"] = "http://127.0.0.1:9/v1"
+    elif change == "none":
+        del config["base_url"]
+    for _ in range(2):  # Suppression ends with the operation.
+        calls.clear()
+        result = await writer.summarize_file_chunks(**args, persist=False)
+        assert calls == expected
+        assert [s.origin for s in result.summaries] == [origin] * 4
+        assert "offline-cerebras" not in repr(result)
+
+
+@pytest.mark.parametrize("failure, sends", [(429, 1), ("connection", 1), (503, 1)])
+async def test_standalone_chunk_never_repeats_a_failed_transport(
+    cerebras, monkeypatch, failure, sends
+):
+    from mcp_server.indexing.summarization import _CALL_TALLY, _call_tally
+
+    writer, args, calls, fail = cerebras
+    fail["profile"] = failure
+    monkeypatch.delenv("CEREBRAS_API_KEY")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-openai")
+    writer.summarization_config.update(
+        base_url="https://api.openai.com/v1", openai_model="gpt-oss-120b"
+    )
+    del writer.summarization_config["api_key_env"]
+
+    async def summarize(cid):
+        chunk = (cid, args["file_id"], 1, 1, "name", TRIVIAL[0])
+        assert await writer.summarize_chunk(*chunk, persist=False) == "Sampled."
+
+    for _ in range(2):
+        calls.clear()
+        await summarize("id-1")
+        assert calls == ["profile"] * sends and _CALL_TALLY.get() is None
+        calls.clear()
+        assert await writer._call_direct_api("system", "prompt") == (None, None)
+        assert calls == ["profile"] * sends
+    calls.clear()
+    with _call_tally() as tally:
+        await summarize("id-1")
+        await summarize("id-2")
+        assert _CALL_TALLY.get() is tally and tally.work.generation_calls == sends + 2
+    assert calls == ["profile"] * sends
+
+
+@pytest.mark.parametrize("payload", [[], None, {"data": None}, {"data": ["fixture"]}])
+def test_malformed_model_list_keeps_ordinary_generation(update, monkeypatch, payload):
+    from mcp_server.indexing import summarization
+    from mcp_server.setup import semantic_preflight
+
+    ctx, dispatcher, _, generations = update
+    response = {"data": [{"id": "fixture"}]}
+    monkeypatch.setattr(semantic_preflight, "_http_request_json", lambda *a, **kw: response)
+    monkeypatch.setattr(
+        summarization, "resolve_enrichment_model", semantic_preflight.resolve_enrichment_model
+    )
+    path = ctx.workspace_root / "price.py"
+    for body in ("return self.price + 1", "return (self.price + 1)"):
+        path.write_text(f"def price(self):\n    {body}\n")
+        result = dispatcher.index_file(ctx, path)
+        assert result.error is None and result.semantic["semantic_indexed"] == 1
+        response = payload
+    assert len(generations) == 2
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow", "enforce"])
+@pytest.mark.parametrize("case", ["verified", "stale", "sampling", "busy", "denied"])
+async def test_lazy_generation_uses_only_verified_context(offline, monkeypatch, mode, case):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from mcp_server.indexing.lock_registry import WriteGate
+    from mcp_server.indexing.summarization import LazyChunkWriter
+
+    store, base, args, _, _ = offline
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
+    lines = [PLAIN[0], "NEIGHBOR = 'sibling evidence'", PLAIN[2], TRIVIAL[3]]
+    _rewrite(store, args, lines)
+    if case == "stale":
+        Path(args["file_path"]).write_text(args["file_content"] + "unindexed = 1\n")
+    if case == "denied":
+        monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "lexical_only")
+    decided = _around_decision(monkeypatch)
+    prompts = []
+
+    async def generate(system, prompt):
+        prompts.append(prompt)
+        if case == "sampling":
+            raise RuntimeError("offline")
+        return "Synthetic.", "fixture"
+
+    async def sample(*, messages, **kwargs):
+        prompts.append(messages[0].content.text)
+        return SimpleNamespace(content=SimpleNamespace(text="Sampled."), model="sampled")
+
+    writer = LazyChunkWriter(
+        store.db_path,
+        None,
+        session=SimpleNamespace(
+            client_params=SimpleNamespace(capabilities=SimpleNamespace(sampling=True)),
+            create_message=sample,
+        ),
+        summarization_config=base.summarization_config,
+        decision_fixture=base.decision_fixture,
+    )
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
+    monkeypatch.setattr(writer, "_call_profile_api", bind(_dispatch_provider, generate))
+    writer.BUSY_RETRY_BASE_SECONDS = 0
+    refused = []
+
+    @contextmanager
+    def fence():
+        # Refuse the provider preflight that follows a finished decision.
+        busy = case == "busy" and decided and not refused
+        if busy:
+            refused.append(1)
+        yield WriteGate.BUSY if busy else WriteGate.ALLOWED
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    item = store.find_chunk_at_line(args["file_path"], 1)
+    item.pop("metadata")
+    writer.enqueue(item, write_fence=fence)
+    try:
+        while not writer.queue.empty():
+            await writer._summarize_queued(writer.queue.get_nowait())
+    finally:
+        await writer.stop()
+    supplied = ["sibling evidence" in prompt for prompt in prompts]
+    context = mode == "enforce" and case != "stale"
+    if case == "denied":
+        assert not supplied
+    elif case == "sampling":
+        assert supplied == [context, False]
+    else:
+        assert supplied == [context]
+    assert not any("unindexed" in prompt for prompt in prompts)
+    if mode == "off" or case in ("stale", "denied"):
+        assert not decided
+    else:
+        # Shadow retries a decision which never scored. Enforce has already finished it.
+        assert len(decided) == 1 + (mode == "shadow" and case == "busy")

@@ -1,11 +1,13 @@
 """Tests for semantic preflight readiness checks."""
 
+import http.client
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
 from mcp_server.config.settings import Settings
+from mcp_server.setup import semantic_preflight
 from mcp_server.setup.semantic_preflight import (
     ServiceStatus,
     bootstrap_active_profile_collection,
@@ -567,3 +569,60 @@ def test_run_semantic_preflight_emits_structured_blocker_for_fail_closed_contrac
     assert report.blocker.can_write_semantic_vectors is False
     assert report.blocker.failing_checks[0]["name"] == "embedding_vector"
     assert "Strict semantic mode enabled" in " ".join(report.warnings)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [[], None, "chat", 1, {}, {"data": None}, {"data": {}}, {"data": ["chat"]}, {"data": [{}]}],
+)
+def test_malformed_model_list_is_unverified(monkeypatch, payload):
+    monkeypatch.setattr(semantic_preflight, "_http_request_json", lambda *a, **kw: payload)
+    result = semantic_preflight.resolve_enrichment_model(
+        base_url="http://127.0.0.1:9/v1", configured_model="chat", api_key_env="K", timeout_s=1
+    )
+    assert result.effective_model == "chat" and not result.models_probe_verified
+    assert not result.available_models and result.probe_failure
+
+
+@pytest.mark.parametrize("error", [http.client.IncompleteRead(b""), RecursionError("nested")])
+def test_unreadable_model_list_is_unverified(monkeypatch, error):
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(semantic_preflight, "_http_request_json", fail)
+    result = semantic_preflight.resolve_enrichment_model(
+        base_url="http://127.0.0.1:9/v1", configured_model="chat", api_key_env="K", timeout_s=1
+    )
+    assert not result.models_probe_verified and result.probe_failure
+
+
+@pytest.mark.parametrize("revoke", ["before", "during_probe", None])
+def test_enrichment_smoke_needs_egress_permission(monkeypatch, revoke):
+    monkeypatch.setenv("OPENAI_API_KEY", "offline")
+    monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "commercial")
+    monkeypatch.setenv("MCP_ALLOW_COMMERCIAL_EGRESS", "1")
+    sent = []
+
+    def respond(url, *, method="GET", **kwargs):
+        sent.append(method)
+        if method == "GET":
+            if revoke:
+                monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "fleet_local")
+            return {"data": [{"id": "m"}]}
+        return {"choices": [{}]}
+
+    monkeypatch.setattr(semantic_preflight, "_http_request_json", respond)
+    if revoke == "before":
+        monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "fleet_local")
+    result = check_enrichment_chat(
+        base_url="https://api.openai.com/v1", model="m", api_key_env="OPENAI_API_KEY", timeout_s=1
+    )
+    assert sent == {"before": [], "during_probe": ["GET"], None: ["GET", "POST"]}[revoke]
+    assert result.ok is (revoke is None)
+    if revoke:
+        assert result.details["failure_class"] == "deployment_policy"
+    sent.clear()
+    local = check_enrichment_chat(
+        base_url="http://ai:8002/v1", model="m", api_key_env="OPENAI_API_KEY", timeout_s=1
+    )
+    assert local.ok and sent == ["GET", "POST"]

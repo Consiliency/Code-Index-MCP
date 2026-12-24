@@ -241,6 +241,14 @@ def _digest(*parts: Any) -> str:
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
 
 
+def _mangled(owner: str, name: str) -> str:
+    """Return the attribute Python actually binds for a name in the class body."""
+    owner = owner.lstrip("_")
+    if not owner or not name.startswith("__") or name.endswith("__"):
+        return name
+    return f"_{owner}{name}"
+
+
 def _template(node: ast.stmt, parent: ast.ClassDef | None, generated: bool) -> str | None:
     if isinstance(node, ast.ImportFrom) and len(node.names) == 1:
         name = node.names[0]
@@ -287,14 +295,19 @@ def _template(node: ast.stmt, parent: ast.ClassDef | None, generated: bool) -> s
         return None
     if node.name.startswith("__"):
         return None
-    methods = {n.name for n in parent.body if isinstance(n, ast.FunctionDef)} if parent else set()
+    owner = parent.name if parent else ""
+    methods = {
+        _mangled(owner, n.name)
+        for n in (parent.body if parent else ())
+        if isinstance(n, ast.FunctionDef)
+    }
     if isinstance(body, ast.Return) and names == ["self"]:
         attr = body.value
         if (
             isinstance(attr, ast.Attribute)
             and isinstance(attr.value, ast.Name)
             and attr.value.id == "self"
-            and attr.attr not in methods
+            and _mangled(owner, attr.attr) not in methods
         ):
             return f"Returns the {attr.attr} field."
     if isinstance(body, ast.Assign) and len(body.targets) == 1 and isinstance(body.value, ast.Name):
@@ -304,7 +317,7 @@ def _template(node: ast.stmt, parent: ast.ClassDef | None, generated: bool) -> s
             and isinstance(attr, ast.Attribute)
             and isinstance(attr.value, ast.Name)
             and attr.value.id == "self"
-            and attr.attr not in methods
+            and _mangled(owner, attr.attr) not in methods
         ):
             return f"Sets the {attr.attr} field to {body.value.id}."
     return None
