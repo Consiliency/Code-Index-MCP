@@ -285,17 +285,28 @@ The same permission covers the profile endpoint itself. If the profile names a
 known hosted API, such as the OpenAI endpoint in the bundled `commercial_high`
 profile, any `MCP_DEPLOYMENT_PROFILE` other than an opted-in `commercial` refuses
 it before the model probe, the semantic preflight chat check and each summary
-request. Private and local hosts keep working, and leaving the variable unset
-keeps the earlier unrestricted behavior. A private proxy that forwards to a
-hosted API is not detected.
+request. Private and local hosts still require permission to use learned models.
+Selecting `lexical_only` stops both the enrichment model probe and the chat
+check. Leaving the variable unset keeps the earlier unrestricted behavior.
+The check cannot detect unlisted providers or private forwarding proxies.
 
 After a connection failure, that endpoint is skipped for the rest of the file
 call, or of the single-chunk call when a chunk is summarized on its own. This
 applies to every route that would reach it, including BAML and the direct
 provider. A rate limit skips only the affected model and credential. If a batch
 times out or returns a server error, recovery tries a smaller single-chunk
-request before skipping the endpoint. A blank or malformed batch response still
-allows individual chunk requests.
+request before skipping the endpoint. If a profile batch returns no usable
+summaries, recovery can add one request per selected chunk within the remaining
+limits. A partly successful batch keeps its valid results without retrying the
+missing entries. Recovery skips earlier successful batches.
+
+BAML resolves the Cerebras key when it sends a request. To match a rate limit
+to the key actually used during rotation, each call copies `CEREBRAS_API_KEY`
+to a temporary `MCP_BAML_KEY_*` environment variable. The client references
+that name so opt-in recordings omit the key value. The variable is removed
+when the call ends. Child processes started during the call can inherit it.
+Use an explicit environment allowlist when launching child processes that
+must not receive provider keys.
 
 Two time limits apply to the model probe (`GET /models`). If the file call's own
 deadline passes while the probe is running, or every probe slot is busy, the
