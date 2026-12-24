@@ -8,6 +8,9 @@ scripts/cli/mcp_server_cli.py.
 from __future__ import annotations
 
 import asyncio
+import atexit
+import contextlib
+import faulthandler
 import json
 import logging
 import os
@@ -76,6 +79,11 @@ _PUBLIC_TOOL_NAMES = (
     "handshake",
 )
 _SHUTDOWN_GRACE_SECONDS = 3.0
+# Whole seconds, for a process whose owned resources are already released. A worker
+# thread may still be waiting out a request (by default, model probes time out after
+# 10 seconds).
+_EXIT_GRACE_SECONDS = 15
+_FINALIZE_GRACE_SECONDS = 10
 _SERVER_INSTRUCTIONS = (
     "This server provides a pre-built code index (BM25 + semantic vector search). "
     "Indexed search is authoritative when repository readiness is ready. "
@@ -1454,6 +1462,83 @@ def _force_shutdown() -> None:
         os._exit(1)
 
 
+def _start_shutdown_watchdog() -> threading.Timer:
+    watchdog = threading.Timer(_SHUTDOWN_GRACE_SECONDS, _force_shutdown)
+    watchdog.daemon = True
+    watchdog.start()
+    return watchdog
+
+
+_sigterm_received = False
+
+
+def _runs_as_init() -> bool:
+    return os.getpid() == 1
+
+
+def _limit_exit(seconds: int) -> None:
+    """Let the kernel end a stuck exit with SIGALRM.
+
+    Threads stop during finalization, and native exit hooks run after it. An alarm
+    covers both.
+
+    Linux discards that alarm for PID 1, which the server is in a container without
+    an init process. There a native timer ends the process with status 1 instead,
+    unless the exit is stuck in a native exit hook. It writes nothing to stderr,
+    because a client that stopped reading would block it.
+    """
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.alarm(seconds)
+    if _runs_as_init():
+        # Without a spare descriptor or thread, a healthy exit must still succeed.
+        with contextlib.suppress(OSError, RuntimeError):
+            discard = os.open(os.devnull, os.O_WRONLY)
+            faulthandler.dump_traceback_later(seconds, exit=True, file=discard)
+
+
+def _sigterm_while_exiting(*_args: Any) -> None:
+    """After cleanup, let the exit finish, but bound it: it may be stuck.
+
+    Nothing after this needs a Python handler. One may never run again: a signal
+    that lands just before the interpreter blocks joining a thread is only noted.
+    """
+    _limit_exit(_EXIT_GRACE_SECONDS)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
+
+def _ignore_sigterm_while_finalizing() -> None:
+    """Cover the last window, where Python handlers no longer exist (atexit hook).
+
+    Finalization resets every Python-level handler to SIG_DFL but keeps SIG_IGN.
+    """
+    _limit_exit(_FINALIZE_GRACE_SECONDS)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
+
+def _hold_sigterm(loop: asyncio.AbstractEventLoop, callback: Callable[[], None]) -> None:
+    """Route SIGTERM to ``callback`` without giving the loop ownership of it.
+
+    ``loop.add_signal_handler`` cannot be used: removing the handler, or closing
+    the loop, restores the default action while the process is still alive.
+    """
+
+    global _sigterm_received
+    _sigterm_received = False
+
+    def _on_sigterm(_signum: int, _frame: Any) -> None:
+        global _sigterm_received
+        _sigterm_received = True
+        try:
+            loop.call_soon_threadsafe(callback)
+        except RuntimeError:  # The loop closed before cleanup could take over.
+            _sigterm_while_exiting()
+
+    signal.signal(signal.SIGTERM, _on_sigterm)
+    # Restart interrupted system calls, as add_signal_handler does.
+    signal.siginterrupt(signal.SIGTERM, False)
+    atexit.register(_ignore_sigterm_while_finalizing)
+
+
 #: Verdict for a malformed line that is a response: drop it, never answer it.
 _DROP_LINE: Any = object()
 
@@ -2275,8 +2360,12 @@ def _startup_witness() -> dict[str, Any]:
     }
 
 
-async def _serve(registry_path=None) -> None:
-    """Set up and run the MCP stdio server."""
+async def _serve(registry_path=None, *, owns_process: bool = False) -> None:
+    """Set up and run the MCP stdio server.
+
+    ``owns_process`` is for the standalone CLI only: SIGTERM then stays handled
+    until the process exits. For embedded callers it returns to the default action.
+    """
     from mcp_server.core.logging import configure_private_diagnostics
 
     configure_private_diagnostics()
@@ -2372,9 +2461,7 @@ async def _serve(registry_path=None) -> None:
         nonlocal watchdog
         if watchdog is None:
             logger.info("Transport stopping; shutting down owned resources")
-            watchdog = threading.Timer(_SHUTDOWN_GRACE_SECONDS, _force_shutdown)
-            watchdog.daemon = True
-            watchdog.start()
+            watchdog = _start_shutdown_watchdog()
             # An in-flight reindex runs in a worker thread that the serve scope
             # cannot cancel (abandon_on_cancel=False): without this it kept
             # building, published, and left cleanup too little of the grace
@@ -2385,8 +2472,12 @@ async def _serve(registry_path=None) -> None:
                 request_shutdown()
         serve_scope.cancel()
 
+    hold_sigterm = owns_process and os.name == "posix"
     try:
-        _loop.add_signal_handler(signal.SIGTERM, _handle_signal)
+        if hold_sigterm:
+            _hold_sigterm(_loop, _handle_signal)
+        else:
+            _loop.add_signal_handler(signal.SIGTERM, _handle_signal)
         _loop.add_signal_handler(signal.SIGINT, _handle_signal)
     except NotImplementedError:
         pass
@@ -2454,16 +2545,23 @@ async def _serve(registry_path=None) -> None:
             await _loop.shutdown_default_executor()
             if cleanup_succeeded and watchdog is not None:
                 watchdog.cancel()
-            for sig in (signal.SIGTERM, signal.SIGINT):
+            if hold_sigterm:
+                signal.signal(signal.SIGTERM, _sigterm_while_exiting)
+                if _sigterm_received:
+                    _sigterm_while_exiting()
+            for sig in (signal.SIGINT,) if hold_sigterm else (signal.SIGTERM, signal.SIGINT):
                 try:
                     _loop.remove_signal_handler(sig)
                 except NotImplementedError:
                     pass
 
 
-def run() -> None:
-    """Boot the MCP stdio server."""
-    asyncio.run(_serve())
+def run(*, owns_process: bool = False) -> None:
+    """Boot the MCP stdio server.
+
+    Pass ``owns_process=True`` only when the process exits after this returns.
+    """
+    asyncio.run(_serve(owns_process=owns_process))
 
 
 async def main() -> None:
@@ -2472,4 +2570,4 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    run()
+    run(owns_process=True)

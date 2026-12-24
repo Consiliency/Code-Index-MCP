@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import selectors
 import signal
@@ -254,6 +255,235 @@ def test_parent_signal_leaves_no_live_sandbox_worker(parent_signal):
                 os.kill(child_pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+
+
+# ---------------------------------------------------------------------------
+# A second SIGTERM while the standalone CLI is exiting (#161)
+# ---------------------------------------------------------------------------
+
+_STDIO_EXIT_PROBE = r"""
+import ctypes, os, signal, sys, threading, types
+
+mode, events, release = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+
+def park(name, write=os.write, read=os.read):
+    write(events, name.encode() + b'\n')
+    read(release, 1)
+
+class ParkDuringFinalization:
+    # Runs during module teardown, after CPython has reset Python signal handlers.
+    def __del__(self, park=park):
+        park('finalizing')
+
+def disposition(signum):
+    current = signal.getsignal(signum)
+    return getattr(current, '__name__', None) or signal.Handlers(current).name
+
+code = 0
+if mode == 'embedded':
+    from mcp_server.cli.stdio_runner import run
+    signal.signal(signal.SIGTERM, lambda *_args: None)
+    run()
+else:
+    from mcp_server.cli import cli, stdio_runner
+    if mode.startswith('init-'):
+        # Linux discards a default-action alarm for PID 1. Never fake os.getpid()
+        # itself: the cleanup watchdog kills every child of the process it names.
+        stdio_runner._runs_as_init = lambda: True
+        signal.alarm = lambda _seconds: 0
+        mode = mode.removeprefix('init-')
+    if mode == 'hung':
+        stdio_runner._EXIT_GRACE_SECONDS = 5
+    elif mode.endswith('-hung'):
+        stdio_runner._FINALIZE_GRACE_SECONDS = 2
+    try:
+        cli(['stdio'])
+    except SystemExit as stop:
+        code = stop.code
+if mode.startswith('finalizing'):
+    holder = types.ModuleType('sigterm_probe_holder')
+    holder.parked = ParkDuringFinalization()
+    sys.modules[holder.__name__] = holder
+elif mode == 'native-hung':
+    # C exit hooks run last registered first, after Python has gone: close the
+    # event pipe, so the test sees its end, then block.
+    libc = ctypes.CDLL(None)
+    libc.__cxa_atexit(libc.pause, None, None)
+    libc.__cxa_atexit(libc.close, ctypes.c_void_p(events), None)
+elif mode in ('hung', 'joining'):
+    def join():
+        # Reached once the interpreter has begun joining non-daemon threads.
+        threading.main_thread().join()
+        park('joining')
+    threading.Thread(target=join, daemon=False).start()
+elif mode == 'returned':
+    park('returned')
+else:
+    park(f'{disposition(signal.SIGTERM)} {disposition(signal.SIGINT)}')
+sys.exit(code)
+"""
+
+
+class _StdioExitProbe:
+    """A real STDIO server whose exit stops at a named point until released."""
+
+    def __init__(self, tmp_path, mode: str) -> None:
+        events, child_events = os.pipe()
+        child_release, self._release = os.pipe()
+        self._events = events
+        self._stderr = (tmp_path / "stderr.log").open("w+b")
+        home = tmp_path / "home"
+        home.mkdir()
+        self.proc = subprocess.Popen(
+            [sys.executable, "-c", _STDIO_EXIT_PROBE, mode, str(child_events), str(child_release)],
+            cwd=tmp_path,
+            env={
+                "PATH": os.environ.get("PATH", os.defpath),
+                "HOME": str(home),
+                "PYTHONPATH": os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
+                "PYTHON_DOTENV_DISABLED": "1",
+                "MCP_REPO_REGISTRY": str(tmp_path / "registry.json"),
+                "MCP_INDEX_STORAGE_PATH": str(tmp_path / "indexes"),
+                "MCP_ALLOWED_ROOTS": str(tmp_path),
+                "MCP_WORKSPACE_ROOT": str(tmp_path),
+                "MCP_AUTO_INDEX": "false",
+                "MCP_SKIP_PLUGIN_PREINDEX": "true",
+                "SEMANTIC_SEARCH_ENABLED": "false",
+                "RERANKER_TYPE": "none",
+            },
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=self._stderr,
+            pass_fds=(child_events, child_release),
+        )
+        os.close(child_events)
+        os.close(child_release)
+
+    def __enter__(self) -> "_StdioExitProbe":
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait(timeout=5)
+        for stream in (self.proc.stdin, self.proc.stdout, self._stderr):
+            stream.close()
+        os.close(self._events)
+        os.close(self._release)
+
+    def _line(self, fd: int, timeout: float = 60.0) -> str:
+        """Read one line, or '' if the writer exited first."""
+        line = bytearray()
+        with selectors.DefaultSelector() as selector:
+            selector.register(fd, selectors.EVENT_READ)
+            while not line.endswith(b"\n"):
+                assert selector.select(timeout), f"no event; stderr:\n{self.stderr()}"
+                block = os.read(fd, 1)
+                if not block:
+                    break
+                line += block
+        return line.decode().strip()
+
+    def handshake(self) -> None:
+        def send(message: dict[str, Any]) -> None:
+            self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+            self.proc.stdin.flush()
+
+        send(
+            {
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "sigterm-probe", "version": "1"},
+                },
+            }
+        )
+        reply = json.loads(self._line(self.proc.stdout.fileno()) or "{}")
+        assert "result" in reply, f"{reply}; stderr:\n{self.stderr()}"
+        send({"method": "notifications/initialized"})
+
+    def event(self) -> str:
+        return self._line(self._events)
+
+    def release(self) -> None:
+        try:
+            os.write(self._release, b"x")
+        except BrokenPipeError:
+            pass  # The process already died; its exit status is the evidence.
+
+    def stderr(self) -> str:
+        self._stderr.seek(0)
+        return self._stderr.read().decode(errors="replace")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals required")
+class TestSecondSigtermDuringExit:
+    @pytest.mark.parametrize("point", ["returned", "finalizing"])
+    def test_second_sigterm_cannot_kill_a_finished_shutdown(self, tmp_path, point):
+        """The pipe proves the server passed `point` before the second signal."""
+        with _StdioExitProbe(tmp_path, point) as probe:
+            probe.handshake()
+            probe.proc.send_signal(signal.SIGTERM)
+            assert probe.event() == point, probe.stderr()
+            probe.proc.send_signal(signal.SIGTERM)
+            probe.release()
+            assert probe.proc.wait(timeout=20) == 0, probe.stderr()
+
+    def test_second_sigterm_allows_a_slow_healthy_exit(self, tmp_path):
+        """A worker thread may outlive cleanup by more than the cleanup limit."""
+        with _StdioExitProbe(tmp_path, "joining") as probe:
+            probe.handshake()
+            probe.proc.send_signal(signal.SIGTERM)
+            assert probe.event() == "joining", probe.stderr()
+            probe.proc.send_signal(signal.SIGTERM)
+            with pytest.raises(subprocess.TimeoutExpired):
+                probe.proc.wait(timeout=4)
+            probe.release()
+            assert probe.proc.wait(timeout=20) == 0, probe.stderr()
+
+    @pytest.mark.parametrize(
+        "mode, point",
+        [("hung", "joining"), ("finalizing-hung", "finalizing"), ("native-hung", "")],
+    )
+    def test_a_hung_exit_still_ends_after_sigterm(self, tmp_path, mode, point):
+        """Holding SIGTERM must not leave a stuck process that only SIGKILL ends."""
+        with _StdioExitProbe(tmp_path, mode) as probe:
+            probe.handshake()
+            probe.proc.send_signal(signal.SIGTERM)
+            assert probe.event() == point, probe.stderr()
+            probe.proc.send_signal(signal.SIGTERM)
+            # Never released: only the kernel alarm can end it.
+            assert probe.proc.wait(timeout=20) == -signal.SIGALRM, probe.stderr()
+
+    @pytest.mark.parametrize(
+        "mode, point", [("init-hung", "joining"), ("init-finalizing-hung", "finalizing")]
+    )
+    def test_a_hung_exit_ends_without_an_alarm_as_pid_1(self, tmp_path, mode, point):
+        """A container without an init process runs the server as PID 1."""
+        with _StdioExitProbe(tmp_path, mode) as probe:
+            probe.handshake()
+            probe.proc.send_signal(signal.SIGTERM)
+            assert probe.event() == point, probe.stderr()
+            assert probe.proc.wait(timeout=20) == 1, probe.stderr()
+
+    def test_embedded_run_does_not_keep_sigterm(self, tmp_path):
+        """Only the CLI owns the process; run() still hands both signals back."""
+        with _StdioExitProbe(tmp_path, "embedded") as probe:
+            probe.handshake()
+            probe.proc.send_signal(signal.SIGTERM)
+            assert probe.event() == "SIG_DFL default_int_handler", probe.stderr()
+            probe.release()
+            assert probe.proc.wait(timeout=20) == 0, probe.stderr()
+
+    def test_cli_leaves_sigint_as_before(self, tmp_path):
+        with _StdioExitProbe(tmp_path, "dispositions") as probe:
+            probe.handshake()
+            probe.proc.send_signal(signal.SIGINT)
+            assert probe.event().split()[1] == "default_int_handler", probe.stderr()
+            probe.release()
+            assert probe.proc.wait(timeout=20) == 0, probe.stderr()
 
 
 # ---------------------------------------------------------------------------
