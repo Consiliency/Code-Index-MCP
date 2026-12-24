@@ -1217,9 +1217,7 @@ class SQLiteStore:
         """Reconstruct symbol indexes and retained-document FTS from staged rows."""
         with self._get_connection() as conn:
             conn.execute("INSERT INTO fts_symbols(fts_symbols) VALUES('rebuild')")
-            conn.execute("DELETE FROM symbol_trigrams")
-            for symbol_id, name in conn.execute("SELECT id, name FROM symbols").fetchall():
-                self._store_trigrams(conn, symbol_id, name)
+            self.rebuild_symbol_trigrams()
             staged = admitted_hashes is not None
             orphans: list[int] = []
             owners = self.source_inventory(

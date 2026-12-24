@@ -302,7 +302,13 @@ class RepoResolver:
                 yield ctx
                 if not self._still_targets(target):
                     raise RepositoryWriteRefused(WriteGate.FENCED)
-            if not self._still_targets(target):
+            try:
+                current = self._still_targets(target)
+            except Exception:
+                # The change is committed, so a plain error would hide it.
+                logger.warning("Could not recheck %s after its commit", target.repo_id)
+                current = False
+            if not current:
                 raise RepositoryWriteRefused(WriteGate.FENCED, committed=True)
 
     def mutate(

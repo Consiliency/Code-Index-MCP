@@ -2882,14 +2882,16 @@ def _maintenance_target(request: Request) -> Optional[WriteTarget]:
 
     Nothing is opened here: a store is initialized only under its writer lock.
     None means single-store mode, where the startup-global store is the only
-    index: no selector was given and no repository is registered.
+    index: no selector was given and the registry is readable and empty.
     """
     selector = request.headers.get("X-Repo-Id") or request.query_params.get("repository")
-    if selector is None and (repo_resolver is None or not repo_resolver.has_registrations()):
-        return None
     selected = selector if selector is not None else str(Path.cwd())
     if repo_resolver is None:
+        # The registry could not be loaded, so the startup store may belong to a
+        # registered repository.
         raise HTTPException(503, detail=_repository_unavailable_detail(selected))
+    if selector is None and not repo_resolver.has_registrations():
+        return None
     try:
         readiness = repo_resolver.classify(selected)
         target: Optional[WriteTarget] = (
@@ -3061,7 +3063,8 @@ async def rebuild_search_indexes(
             if index_type in ["all", "fuzzy"]:
                 operations.append(lambda s: s.rebuild_symbol_trigrams())
                 results["fuzzy"] = "rebuilt"
-            await _maintain_generation(target, *operations)
+            store = await _maintain_generation(target, *operations)
+            _clear_generation_search_cache(target.repo_id, store)
         elif index_type != "semantic":
             if index_type in ["all", "bm25"] and bm25_indexer:
                 bm25_indexer.rebuild()

@@ -25,6 +25,7 @@ from mcp_server.core.repo_resolver import RepoResolver
 from mcp_server.indexer.bm25_indexer import BM25Indexer
 from mcp_server.indexer.hybrid_search import HybridSearch, HybridSearchConfig
 from mcp_server.indexing import lock_registry
+from mcp_server.indexing.lock_registry import writer_lock_held
 from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.utils.fuzzy_indexer import FuzzyIndexer
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo, git
@@ -193,7 +194,8 @@ def test_only_the_selected_store_changes(two_repos, monkeypatch, endpoint, selec
     assert _state(repos.global_index) == unrelated
 
 
-def test_optimize_clears_only_the_selected_stores_cache(two_repos):
+@pytest.mark.parametrize("endpoint", [OPTIMIZE, REBUILD])
+def test_only_the_selected_stores_cache_is_cleared(two_repos, endpoint):
     repos = two_repos
     engines = {}
     for repo_id in (repos.id, repos.other_id):
@@ -202,9 +204,15 @@ def test_optimize_clears_only_the_selected_stores_cache(two_repos):
         engines[repo_id]._result_cache["q"] = []
     gateway.hybrid_search._result_cache["q"] = []
 
-    results = repos.client.post(OPTIMIZE, **_select(repos)).json()["results"]
+    response = repos.client.post(endpoint, **_select(repos))
 
-    assert results == {"bm25": "optimized", "fts5": "optimized", "hybrid_cache": "cleared"}
+    assert response.status_code == 200, response.text
+    if endpoint == OPTIMIZE:
+        assert response.json()["results"] == {
+            "bm25": "optimized",
+            "fts5": "optimized",
+            "hybrid_cache": "cleared",
+        }
     assert engines[repos.id]._result_cache == {}
     assert "q" in engines[repos.other_id]._result_cache
     assert "q" in gateway.hybrid_search._result_cache
@@ -240,10 +248,24 @@ def test_an_unresolved_selector_never_falls_back_to_the_global_store(
     # No selector outside every registered checkout: /search refuses this too.
     monkeypatch.chdir(tmp_path)
     assert repos.client.post(endpoint).status_code == 503
-    # A named repository cannot be resolved without a resolver.
+    # A registry that failed to load is not an empty one, so nothing is changed
+    # with or without a selector.
     monkeypatch.setattr(gateway, "repo_resolver", None)
-    assert repos.client.post(endpoint, **_select(repos)).status_code == 503
+    for selected in (_select(repos), {}):
+        assert repos.client.post(endpoint, **selected).status_code == 503
     assert _state(repos.global_index) == unrelated
+
+
+@pytest.mark.parametrize("endpoint", [OPTIMIZE, REBUILD])
+def test_a_registered_repository_that_is_not_ready_is_refused(two_repos, endpoint):
+    repos = two_repos
+    (repos.path / "first_0.py").write_text("def changed():\n    pass\n")
+    git(repos.path, "commit", "-qam", "move HEAD past the index")
+    before = _state(repos.index)
+    response = repos.client.post(endpoint, **_select(repos))
+    assert response.status_code == 503, response.text
+    assert response.json()["detail"]["code"] == "stale_commit"
+    assert _state(repos.index) == before
 
 
 # ---------------------------------------------------------------------------
@@ -271,6 +293,7 @@ def test_publication_before_admission_refuses_the_superseded_target(
         assert not rebuild.is_alive()
         published["index"] = Path(repos.server.registry.get(repos.id).index_path)
         published["before"] = _state(published["index"])
+        published["superseded"] = _state(repos.index)
         if cold:
             repos.server.store_registry.close(repos.id)
         _forbid_store_open(monkeypatch)
@@ -285,6 +308,7 @@ def test_publication_before_admission_refuses_the_superseded_target(
     assert published["index"] != repos.index
     assert repos.server.registry.get(repos.id).last_indexed_commit == commit
     assert _state(published["index"]) == published["before"]
+    assert _state(repos.index) == published["superseded"]
 
 
 @pytest.mark.parametrize("endpoint", [OPTIMIZE, REBUILD])
@@ -455,6 +479,71 @@ def test_file_replaced_during_maintenance_is_not_reported_as_success(two_repos, 
     assert _state(repos.index) == before
 
 
+@pytest.mark.parametrize("fault", ["replaced", "unreadable"])
+def test_a_committed_change_is_never_reported_as_not_performed(two_repos, monkeypatch, fault):
+    """The last check follows the commit, still under the writer lock."""
+    repos = two_repos
+    original = RepoResolver._still_targets
+    checks = []
+
+    def check(self, target):
+        checks.append(writer_lock_held(repos.path))
+        if len(checks) < 3:
+            return original(self, target)
+        assert _maintained(_state(repos.index), OPTIMIZE)
+        if fault == "unreadable":
+            raise OSError("synthetic registry failure")
+        os.replace(_copy_index(repos.index), repos.index)
+        return original(self, target)
+
+    monkeypatch.setattr(RepoResolver, "_still_targets", check)
+    response = repos.client.post(OPTIMIZE, **_select(repos))
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["mutation_performed"] is True
+    assert checks == [True, True, True]
+
+
+def test_bm25_rebuild_repairs_only_the_text_index(two_repos):
+    repos = two_repos
+    with closing(sqlite3.connect(repos.index)) as conn:
+        conn.execute("INSERT INTO fts_symbols(fts_symbols) VALUES('delete-all')")
+        conn.commit()
+
+    def hits():
+        with closing(sqlite3.connect(repos.index)) as conn:
+            return conn.execute(
+                "SELECT COUNT(*) FROM fts_symbols WHERE fts_symbols MATCH 'first_token_0'"
+            ).fetchone()[0]
+
+    assert hits() == 0
+    response = repos.client.post(REBUILD, params={"index_type": "bm25"}, **_select(repos))
+    assert response.status_code == 200, response.text
+    assert response.json()["results"] == {"bm25": "rebuilt"}
+    assert hits() == 1
+    assert _state(repos.index)["trigrams"] == 0
+
+
+@pytest.mark.parametrize(
+    "endpoint,name", [(OPTIMIZE, "optimize_fts_tables"), (REBUILD, "rebuild_fts_tables")]
+)
+def test_a_table_that_cannot_be_maintained_fails_the_request(
+    two_repos, monkeypatch, endpoint, name
+):
+    repos = two_repos
+    original = getattr(SQLiteStore, name)
+
+    def damaged(self, *args, **kwargs):
+        # Lenient maintenance logs this fault and carries on.
+        with self._get_connection() as conn:
+            conn.execute("DROP TABLE fts_code_data")
+            original(self, *args, **kwargs)
+
+    monkeypatch.setattr(SQLiteStore, name, damaged)
+    before = _state(repos.index)
+    assert repos.client.post(endpoint, **_select(repos)).status_code == 500
+    assert _state(repos.index) == before
+
+
 def test_failed_rebuild_rolls_back_as_one_change(two_repos, monkeypatch):
     repos = two_repos
     before = _state(repos.index)
@@ -483,14 +572,12 @@ def test_strict_fts_maintenance_reports_a_table_it_could_not_change(global_store
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("resolver", ["absent", "empty_registry"])
-def test_single_store_mode_is_unchanged(tmp_path, monkeypatch, global_store, resolver):
+def test_single_store_mode_is_unchanged(tmp_path, monkeypatch, global_store):
     monkeypatch.chdir(tmp_path / "global")
     client = _client()
     gateway.hybrid_search._result_cache["q"] = []
     with boot_test_server(tmp_path, []) as server:
-        if resolver == "empty_registry":
-            monkeypatch.setattr(gateway, "repo_resolver", server.repo_resolver)
+        monkeypatch.setattr(gateway, "repo_resolver", server.repo_resolver)
         assert client.post(OPTIMIZE).json() == {
             "status": "success",
             "message": "Search indexes optimized successfully",

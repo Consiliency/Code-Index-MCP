@@ -29,8 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only its published index, in one transaction under the writer lock. They
   return `409` instead of reporting success when a rebuild, another writer or a
   replaced index file would lose the change. Once any repository is registered,
-  a call that selects no ready repository returns `503`; it no longer changes
-  the startup index.
+  or when the registry cannot be read at startup, a call that selects no ready
+  repository returns `503`; it no longer changes the startup index.
 - **BAML 0.28.0.** The Python bridge, generator and checked-in SDK now use
   0.28.0. Generated summarization functions are async by default. Run recording
   remains off unless explicitly enabled through `MCP_BAML_TELEMETRY`.
