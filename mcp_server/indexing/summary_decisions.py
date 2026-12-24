@@ -249,6 +249,12 @@ def _mangled(owner: str, name: str) -> str:
     return f"_{owner}{name}"
 
 
+def _is_field(owner: str, name: str, methods: set[str]) -> bool:
+    """Whether an attribute can only be instance data. Special names bind methods or the class."""
+    special = name.startswith("__") and name.endswith("__")
+    return not special and _mangled(owner, name) not in methods
+
+
 def _template(node: ast.stmt, parent: ast.ClassDef | None, generated: bool) -> str | None:
     if isinstance(node, ast.ImportFrom) and len(node.names) == 1:
         name = node.names[0]
@@ -307,7 +313,7 @@ def _template(node: ast.stmt, parent: ast.ClassDef | None, generated: bool) -> s
             isinstance(attr, ast.Attribute)
             and isinstance(attr.value, ast.Name)
             and attr.value.id == "self"
-            and _mangled(owner, attr.attr) not in methods
+            and _is_field(owner, attr.attr, methods)
         ):
             return f"Returns the {attr.attr} field."
     if isinstance(body, ast.Assign) and len(body.targets) == 1 and isinstance(body.value, ast.Name):
@@ -317,7 +323,7 @@ def _template(node: ast.stmt, parent: ast.ClassDef | None, generated: bool) -> s
             and isinstance(attr, ast.Attribute)
             and isinstance(attr.value, ast.Name)
             and attr.value.id == "self"
-            and _mangled(owner, attr.attr) not in methods
+            and _is_field(owner, attr.attr, methods)
         ):
             return f"Sets the {attr.attr} field to {body.value.id}."
     return None

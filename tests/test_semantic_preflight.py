@@ -638,3 +638,50 @@ def test_enrichment_smoke_needs_egress_permission(monkeypatch, revoke):
         base_url="http://ai:8002/v1", model="m", api_key_env="OPENAI_API_KEY", timeout_s=1
     )
     assert local.ok and sent == ["GET", "POST"]
+
+
+@pytest.mark.parametrize("api_key", ["offline", None])
+@pytest.mark.parametrize("revoke", ["before", "during_probe", None])
+def test_enrichment_smoke_needs_learned_model_permission(monkeypatch, revoke, api_key):
+    """A private endpoint is always egress permitted, but lexical_only allows no model at all."""
+    monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "fleet_local")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    if api_key:
+        monkeypatch.setenv("OPENAI_API_KEY", api_key)
+    sent = []
+
+    def respond(url, *, method="GET", **kwargs):
+        sent.append(method)
+        if method == "GET":
+            if revoke:
+                monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "lexical_only")
+            return {"data": [{"id": "m"}]}
+        return {"choices": [{}]}
+
+    monkeypatch.setattr(semantic_preflight, "_http_request_json", respond)
+    if revoke == "before":
+        monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "lexical_only")
+    result = check_enrichment_chat(
+        base_url="http://ai:8002/v1", model="m", api_key_env="OPENAI_API_KEY", timeout_s=1
+    )
+    denied = revoke == "before" or (revoke and api_key)
+    if not api_key:
+        assert sent == []
+    else:
+        assert sent == {"before": [], "during_probe": ["GET"], None: ["GET", "POST"]}[revoke]
+    assert result.ok is (not denied and api_key is not None)
+    assert (result.details["failure_class"] == "deployment_policy") is bool(denied)
+    if denied:
+        assert "commercial" not in result.message
+
+
+def test_denied_learned_models_never_probe_for_a_model(monkeypatch):
+    monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "lexical_only")
+    monkeypatch.setattr(
+        semantic_preflight, "_http_request_json", lambda *a, **kw: pytest.fail("Unexpected probe")
+    )
+    result = semantic_preflight.resolve_enrichment_model(
+        base_url="http://ai:8002/v1", configured_model="chat", api_key_env="K", timeout_s=1
+    )
+    assert result.resolution_strategy == "deployment_policy" and result.probe_failure
+    assert result.effective_model == "chat" and not result.models_probe_verified

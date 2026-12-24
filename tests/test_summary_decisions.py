@@ -6,6 +6,7 @@ import os
 import re
 import socket
 import sqlite3
+import time
 from contextlib import closing
 from functools import partial as bind
 from pathlib import Path
@@ -1255,6 +1256,44 @@ def test_template_compares_mangled_names(name, method, attr, field, setter):
         assert f" {attr} field" in description
 
 
+@pytest.mark.parametrize("scope", ["class Widget:", "if True:"])
+@pytest.mark.parametrize("attr", ["__str__", "__repr__", "__class__", "__dict__", "__custom__"])
+@pytest.mark.parametrize("accessor", ["(self): return self.{}", "(self, value): self.{} = value"])
+def test_template_never_describes_a_special_attribute_as_a_field(scope, attr, accessor):
+    import ast
+
+    owner = ast.parse(f"{scope}\n    def alias{accessor.format(attr)}\n").body[0]
+    parent = owner if isinstance(owner, ast.ClassDef) else None
+    assert summary_decisions._template(owner.body[0], parent, False) is None
+
+
+@pytest.mark.parametrize(
+    "special",
+    [
+        ("text(self): return self.__str__", "shown(self): return self.__repr__"),
+        ("kind(self, value): self.__class__ = value", "state(self, d): self.__dict__ = d"),
+    ],
+)
+async def test_special_attributes_with_exact_evidence_generate(offline, special):
+    store, writer, args, requests, generations = offline
+    lines = [
+        "class Widget:",
+        *(f"    def {s}" for s in special),
+        "    def own(self): return self.__x",
+    ]
+    _rewrite(store, args, lines)
+    del args["chunks"][0]  # Only the header line, which is not a statement.
+    with store._get_connection() as conn:
+        evidence = summary_decisions.verified_evidence(
+            conn, args["file_id"], args["file_path"], args["file_content"], args["chunks"]
+        )
+    assert list(evidence) == ["id-2", "id-3", "id-4"]
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
+    result = await writer.summarize_file_chunks(**args, persist=False)
+    assert not requests and generations == [["id-2", "id-3"]]
+    assert [d.chunk_id for d in result.local_descriptions] == ["id-4"]
+
+
 async def test_near_miss_templates_generate(offline):
     store, writer, args, requests, generations = offline
     lines = [
@@ -1344,6 +1383,83 @@ async def test_partial_scope_does_not_retry_missing_ids(offline, monkeypatch):
     assert (
         result.remaining_chunks == len(result.missing_chunk_ids) == 3 and not result.scope_drained
     )
+
+
+def _batch_payload(monkeypatch, writer, calls, unusable, on_batch=lambda ids: None):
+    """Answer listed batches with ``unusable`` entries, other batches and single chunks fully."""
+
+    async def generate(system, prompt, **kwargs):
+        ids = re.findall("^chunk_id: (.+)$", prompt, re.M)
+        calls.append(ids or int(re.search(r"\(lines (\d+)-", prompt)[1]))
+        if not ids:
+            return "Single.", "fixture"
+        on_batch(ids)
+        entries = [{"chunk_id": cid, "summary": "Batch."} for cid in ids]
+        return json.dumps({"summaries": unusable if ids[-1] == "id-4" else entries}), "fixture"
+
+    writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
+    monkeypatch.setattr(writer, "_call_profile_api", bind(_dispatch_provider, generate))
+
+
+@pytest.mark.parametrize("window", [4, 2])
+@pytest.mark.parametrize(
+    "unusable",
+    [
+        [None],
+        [],
+        ["text", 1, {}],
+        [{"chunk_id": "id-3"}, {"chunk_id": 4, "summary": "Text."}],
+        [{"chunk_id": "id-3", "summary": " "}, {"chunk_id": "id-4", "summary": ""}],
+        [{"chunk_id": "other", "summary": "Text."}],
+        [{"chunk_id": "id-4", "summary": "One."}, {"chunk_id": "id-4", "summary": "Two."}],
+    ],
+)
+async def test_batch_without_a_usable_summary_recovers(offline, monkeypatch, unusable, window):
+    from mcp_server.indexing import summarization
+
+    _, writer, args, _, calls = offline
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
+    monkeypatch.setattr(summarization, "_PROFILE_BATCH_CHUNK_COUNT", window)
+    _batch_payload(monkeypatch, writer, calls, unusable)
+    result = await writer.summarize_file_chunks(**args)
+    ids = ["id-1", "id-2", "id-3", "id-4"]
+    # A window which already succeeded is never sent again.
+    done = 0 if window == 4 else 2
+    assert calls == [ids[i : i + window] for i in range(0, 4, window)] + [1, 2, 3, 4][done:]
+    assert [s.origin for s in result.summaries] == (
+        ["profile_batch"] * done + ["profile_single"] * (4 - done)
+    )
+    assert result.summaries_committed == 4 and result.scope_drained
+    assert result.work.generation_calls == len(calls)
+
+
+@pytest.mark.parametrize("limit, singles", [("cancel", []), ("deadline", []), ("chunks", [1])])
+async def test_unusable_batch_recovery_keeps_its_limits(offline, monkeypatch, limit, singles):
+    from mcp_server.indexing import summarization
+
+    _, writer, args, _, calls = offline
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
+    stopped = []
+
+    def on_batch(ids):
+        if limit == "cancel":
+            stopped.append(1)
+        if limit == "deadline":
+            time.sleep(0.6)
+
+    if limit == "chunks":
+        monkeypatch.setattr(summarization, "_DOC_TOPOLOGICAL_RECOVERY_CHUNK_LIMIT", 1)
+        args["chunks"] = [{**chunk, "language": "markdown"} for chunk in args["chunks"]]
+    _batch_payload(monkeypatch, writer, calls, [None], on_batch)
+    result = await writer.summarize_file_chunks(
+        **args,
+        call_timeout_seconds=0.5 if limit == "deadline" else None,
+        cancel_check=lambda: bool(stopped),
+    )
+    assert calls == [["id-1", "id-2", "id-3", "id-4"], *singles]
+    assert result.summaries_committed == len(singles)
+    assert result.cancelled is (limit == "cancel")
+    assert (result.blocked_call_reason == "timeout") is (limit == "deadline")
 
 
 @pytest.mark.parametrize(
@@ -2880,6 +2996,327 @@ async def test_failed_transport_is_skipped_by_every_route(
         assert calls == expected
         assert [s.origin for s in result.summaries] == [origin] * 4
         assert "offline-cerebras" not in repr(result)
+
+
+@pytest.fixture
+def keyed(offline, monkeypatch):
+    """Profile and direct routes with one endpoint and model, so only the sent key differs."""
+    from types import SimpleNamespace
+
+    import httpx
+    import openai
+
+    _, writer, _, _, _ = offline
+    monkeypatch.delattr(writer, "_call_profile_api")
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    url = "http://127.0.0.1:9/v1"
+    monkeypatch.setenv("OPENAI_BASE_URL", url)
+    writer.summarization_config.update(
+        base_url=url, model_name="m", openai_model="m", api_key_env="PROFILE_KEY"
+    )
+    writer._profile_model_resolution = EnrichmentModelResolution("m", "m", "configured")
+    sent, limited, rotate = [], set(), {}
+
+    class Client:
+        def __init__(self, *, api_key, **kwargs):
+            self.chat = SimpleNamespace(completions=self)
+            self.send = ("profile" if "base_url" in kwargs else "direct", api_key)
+
+        async def create(self, **kwargs):
+            sent.append(self.send)
+            for name, value in rotate.pop(self.send, {}).items():
+                monkeypatch.setenv(name, value)
+            if self.send[1] in limited:
+                response = httpx.Response(429, request=httpx.Request("POST", url))
+                raise openai.APIStatusError("offline", response=response, body=None)
+            text = SimpleNamespace(content="Single.")
+            return SimpleNamespace(choices=[SimpleNamespace(message=text)])
+
+        async def close(self):
+            pass
+
+    async def sample(**kwargs):
+        return SimpleNamespace(content=SimpleNamespace(text="Sampled."), model="sampled")
+
+    monkeypatch.setattr(openai, "AsyncOpenAI", Client)
+    writer.session = SimpleNamespace(
+        client_params=SimpleNamespace(capabilities=SimpleNamespace(sampling=True)),
+        create_message=sample,
+    )
+    return writer, sent, limited, rotate
+
+
+A, B, C = "synthetic-a", "synthetic-b", "synthetic-c"
+
+
+@pytest.mark.parametrize(
+    "keys, limited, rotate, expected, origins",
+    [
+        # The profile key rotates while its limited request is in flight.
+        (
+            (A, A),
+            {A},
+            {("profile", A): {"PROFILE_KEY": B}},
+            [("profile", A)] + [("profile", B)] * 4,
+            ["profile_single"] * 4,
+        ),
+        (
+            (A, A),
+            {A, B},
+            {("profile", A): {"PROFILE_KEY": B}},
+            [("profile", A), ("profile", B)],
+            ["sampling"] * 4,
+        ),
+        # The direct key rotates, and the limited value moves to the profile.
+        (
+            (C, A),
+            {A, C},
+            {("direct", A): {"OPENAI_API_KEY": B, "PROFILE_KEY": A}},
+            [("profile", C), ("direct", A)] + [("direct", B)] * 3,
+            ["sampling"] + ["direct"] * 3,
+        ),
+        # The keys trade places, so each name now holds the other route's value.
+        (
+            (A, B),
+            {A},
+            {("profile", A): {"PROFILE_KEY": B, "OPENAI_API_KEY": A}},
+            [("profile", A)] + [("profile", B)] * 4,
+            ["profile_single"] * 4,
+        ),
+        # A missing or empty profile key is sent as the local default.
+        ((None, "vllm-local"), {"vllm-local"}, {}, [("profile", "vllm-local")], ["sampling"] * 4),
+        (("", "vllm-local"), {"vllm-local"}, {}, [("profile", "vllm-local")], ["sampling"] * 4),
+        (
+            (None, A),
+            {"vllm-local"},
+            {},
+            [("profile", "vllm-local")] + [("direct", A)] * 4,
+            ["direct"] * 4,
+        ),
+    ],
+)
+async def test_rate_limit_follows_the_credential_which_was_sent(
+    offline, keyed, monkeypatch, caplog, keys, limited, rotate, expected, origins
+):
+    from contextlib import contextmanager
+
+    from mcp_server.indexing import summarization
+
+    writer, sent, limits, rotations = keyed
+    tallies = []
+    call_tally = summarization._call_tally
+
+    @contextmanager
+    def observed():
+        with call_tally() as tally:
+            tallies.append(tally)
+            yield tally
+
+    monkeypatch.setattr(summarization, "_call_tally", observed)
+    limits.update(limited)
+    for _ in range(2):  # Suppression ends with the operation.
+        for name, value in zip(("PROFILE_KEY", "OPENAI_API_KEY"), keys, strict=True):
+            monkeypatch.delenv(name, raising=False)
+            if value is not None:
+                monkeypatch.setenv(name, value)
+        sent.clear()
+        rotations.update(rotate)
+        result = await writer.summarize_file_chunks(**offline[2], persist=False)
+        assert sent == expected
+        assert [s.origin for s in result.summaries] == origins
+        assert result.work.generation_calls == len(sent) + origins.count("sampling")
+        for text in (repr(result), json.dumps(result.to_dict()), repr(tallies), caplog.text):
+            assert not re.search("synthetic-|vllm-local", text)
+    # The same key has an unrelated identity in the next operation.
+    first, second = (tally.outages for tally in tallies)
+    assert first and len(first) == len(second) and not first & second
+
+
+async def test_key_which_becomes_limited_during_the_probe_is_not_sent(keyed, monkeypatch):
+    from mcp_server.indexing import summarization
+
+    writer, sent, limited, _ = keyed
+    limited.add(A)
+    monkeypatch.setenv("PROFILE_KEY", A)
+    monkeypatch.setenv("OPENAI_API_KEY", C)
+
+    def rotate_back(**kwargs):
+        monkeypatch.setenv("PROFILE_KEY", A)
+        return EnrichmentModelResolution("m", "m", "configured")
+
+    monkeypatch.setattr(summarization, "resolve_enrichment_model", rotate_back)
+    with summarization._call_tally() as tally:
+        assert await writer._call_direct_api("system", "prompt") == ("Single.", None)
+        writer._profile_model_resolution = None
+        monkeypatch.setenv("PROFILE_KEY", B)
+        assert await writer._call_direct_api("system", "prompt") == ("Single.", None)
+        assert tally.work.generation_calls == 3
+    assert sent == [("profile", A), ("direct", C), ("direct", C)]
+
+
+async def _rotate_during_baml(offline, monkeypatch, function, restored, send, keys):
+    """Rotate the key just after one BAML call starts, then check what was sent and skipped."""
+    import asyncio
+
+    import baml_sdk
+
+    _, writer, args, _, _ = offline
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
+    monkeypatch.setenv("CEREBRAS_API_KEY", A)
+    writer.summarization_config.pop("base_url")
+    started = []
+
+    async def rotated(**kwargs):
+        call = asyncio.ensure_future(send(**kwargs))
+        await asyncio.sleep(0)
+        if not started:
+            monkeypatch.setenv("CEREBRAS_API_KEY", B)
+        started.append(1)
+        try:
+            return await call
+        finally:
+            if restored:
+                monkeypatch.setenv("CEREBRAS_API_KEY", A)
+
+    async def unavailable(*args):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(baml_sdk, function, rotated)
+    monkeypatch.setattr(writer, "_call_cerebras_api", unavailable)
+    if function == "SummarizeChunkAlone":
+        # Leave the first BAML send to the single-chunk route.
+        monkeypatch.setattr(writer, "_call_batch_api", unavailable)
+    result = await writer.summarize_file_chunks(**args, persist=False)
+    # One limited single-chunk call has already used up its own chunk.
+    served = 0 if restored else 4 if function == "SummarizeFileChunks" else 3
+    assert keys == [A] + [B] * served
+    assert [s.origin for s in result.summaries] == ["baml_single"] * served
+    assert not [name for name in os.environ if name.startswith("MCP_BAML_KEY_")]
+
+
+BAML_ROTATIONS = pytest.mark.parametrize(
+    "function, restored",
+    [(f, r) for f in ("SummarizeFileChunks", "SummarizeChunkAlone") for r in (False, True)],
+)
+
+
+@BAML_ROTATIONS
+async def test_baml_rate_limit_follows_the_credential_which_was_sent(
+    offline, monkeypatch, function, restored
+):
+    import asyncio
+    from types import SimpleNamespace
+
+    from baml_bridge import BamlError
+
+    import baml_sdk
+    from baml_sdk.ai.errors import classify_http_sync
+
+    keys = []
+
+    async def send(client=None, **kwargs):
+        # Like the native client, read the key's variable only after the call has started.
+        await asyncio.sleep(0.01)
+        keys.append(os.environ[client.api_key.name if client else "CEREBRAS_API_KEY"])
+        if keys[-1] == A:
+            raise BamlError(classify_http_sync("openai", 429, "{}"))
+        return SimpleNamespace(summary="BAML.")
+
+    # Neither generated function can reach the network, whatever the test does.
+    monkeypatch.setattr(baml_sdk, "SummarizeFileChunks", send)
+    monkeypatch.setattr(baml_sdk, "SummarizeChunkAlone", send)
+    await _rotate_during_baml(offline, monkeypatch, function, restored, send, keys)
+
+
+@pytest.fixture
+def isolated_cerebras(monkeypatch):
+    """A loopback endpoint for the native client, only where the OS has no other network.
+
+    Rust ignores Python's socket guard, and an ignored client override would reach
+    the hosted API. Run with ``unshare -rn sh -c 'ip link set lo up; pytest ...'``.
+    """
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from mcp_server.indexing import summarization
+
+    if [name for _, name in socket.if_nameindex()] != ["lo"]:
+        pytest.skip("the native BAML client needs a loopback-only network namespace")
+    keys = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["content-length"]))
+            keys.append(self.headers["authorization"].removeprefix("Bearer "))
+            summary = json.dumps({"chunk_id": "name", "summary": "BAML."})
+            message = {"role": "assistant", "content": summary}
+            choice = {"index": 0, "message": message, "finish_reason": "stop"}
+            body = json.dumps({"id": "x", "model": "m", "choices": [choice]}).encode()
+            self.send_response(429 if keys[-1] == A else 200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+    thread.start()
+    monkeypatch.setattr(summarization, "_CEREBRAS_URL", f"http://127.0.0.1:{server.server_port}/v1")
+    yield keys
+    server.shutdown()
+    thread.join()
+    server.server_close()
+
+
+@BAML_ROTATIONS
+async def test_native_baml_sends_the_key_its_rate_limit_names(
+    offline, isolated_cerebras, monkeypatch, function, restored
+):
+    import baml_sdk
+
+    send = getattr(baml_sdk, function)
+    await _rotate_during_baml(offline, monkeypatch, function, restored, send, isolated_cerebras)
+
+
+async def test_pinned_baml_client_matches_the_generated_client(monkeypatch):
+    """Build requests only. Nothing here sends one."""
+    from baml_sdk import SummarizeChunkAlone_spec, SummarizeFileChunks_spec
+    from mcp_server.indexing.summarization import _cerebras_client
+
+    monkeypatch.setenv("CEREBRAS_API_KEY", A)
+    file = dict(language="python", file_path="a.py", file_content="x = 1", chunks=[])
+    chunk = dict(language="python", symbol="x", line_start=1, line_end=1, content="x = 1")
+    chunk.update(parent_context="", file_context="")
+    specs = (await SummarizeFileChunks_spec(**file), await SummarizeChunkAlone_spec(**chunk))
+    with pytest.raises(RuntimeError, match="offline"):
+        async with _cerebras_client(A) as client:
+            assert await client.api_key.get() == A
+            assert A not in repr(client)  # BAML can record this value.
+            for spec in specs:
+                generated = await spec.build_request()
+                pinned = await spec.build_request(client=client)
+                assert generated.url == pinned.url and generated.method == pinned.method
+                assert generated.headers == pinned.headers
+                assert generated.timeout == pinned.timeout
+                assert json.loads(generated.body) == json.loads(pinned.body)
+            raise RuntimeError("offline")
+    assert not [name for name in os.environ if name.startswith("MCP_BAML_KEY_")]
+
+    # Every other setting, such as timeouts and wire capture, is the constructor's default in both.
+    source = Path("baml_src/summarization.baml").read_text()
+    clients = re.findall(r"openai\.GenericClient\.new\((.*?)\n  \)", source, re.S)
+    assert [re.findall(r"^\s*(\w+) = (.+),$", client, re.M) for client in clients] == [
+        [
+            ("model", '"gpt-oss-120b"'),
+            ("base_url", '"https://api.cerebras.ai/v1"'),
+            ("api_key", "env.CEREBRAS_API_KEY"),
+            ("max_tokens", "4096"),
+        ]
+    ] * 2
 
 
 @pytest.mark.parametrize("failure, sends", [(429, 1), ("connection", 1), (503, 1)])

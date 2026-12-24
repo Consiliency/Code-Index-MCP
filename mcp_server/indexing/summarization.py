@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -10,7 +11,7 @@ import time
 import warnings
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import wraps
@@ -18,6 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import (
     Any,
+    AsyncIterator,
     Callable,
     ContextManager,
     Coroutine,
@@ -304,10 +306,16 @@ class _WriteTally:
     revoked: bool = False
     pending: GeneratedSummary | None = None
     decision_done: bool = False
-    #: Failed transports as (endpoint, credential name, model). No name or model
-    #: means the whole endpoint is out. Never holds a credential value.
+    #: Failed transports as (endpoint, credential identity, model). No identity
+    #: or model means the whole endpoint is out. Never holds a credential value.
     outages: set[tuple[str, str | None, str | None]] = field(default_factory=set)
     batch_send_check: Callable[[], bool] | None = None
+    #: Makes credential identities meaningless outside this operation.
+    credential_salt: bytes = field(default_factory=lambda: os.urandom(32), repr=False)
+
+    def credential_identity(self, credential: str) -> str:
+        """Compare one sent key with another without keeping either."""
+        return hmac.new(self.credential_salt, os.fsencode(credential), "sha256").hexdigest()
 
 
 #: The innermost active call's tally. Each call opens its own, and asyncio
@@ -360,6 +368,9 @@ def _record_outage(
     Each provider call can already include retries. Repeating an outage per
     chunk can exhaust the file deadline and lose successful fallbacks. A batch
     timeout or server error still permits a smaller request.
+
+    ``credential`` is the value this request sent. Its variable may have
+    changed since, and another variable may hold the same value.
     """
     tally = _CALL_TALLY.get()
     if tally is None:
@@ -379,7 +390,7 @@ def _record_outage(
     source = failure or getattr(exc, "response", None) or exc
     status = getattr(source, "status_code", None)
     if status == 429:
-        tally.outages.add((_endpoint(url), credential, model))
+        tally.outages.add((_endpoint(url), tally.credential_identity(credential), model))
     elif timed_out or (status is not None and status >= 500):
         if not batch:
             tally.outages.add((_endpoint(url), None, None))
@@ -392,13 +403,9 @@ def _transport_failed(url: str, credential: str, model: str) -> bool:
     tally = _CALL_TALLY.get()
     if tally is None or not tally.outages:
         return False
-    # Two variables can hold one key. Compare them here instead of retaining a value.
-    key = os.environ.get(credential, credential)
-    return any(
-        endpoint == _endpoint(url)
-        and (name is None or (limited == model and os.environ.get(name, name) == key))
-        for endpoint, name, limited in tally.outages
-    )
+    endpoint = _endpoint(url)
+    limited = (endpoint, tally.credential_identity(credential), model)
+    return (endpoint, None, None) in tally.outages or limited in tally.outages
 
 
 def _commercial_allowed() -> bool:
@@ -430,17 +437,59 @@ def _provider_request(
         _PROVIDER_REQUEST.reset(token)
 
 
-async def _dispatch_provider(send: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
-    """Recheck admission and count only a send that actually starts."""
+async def _dispatch_provider(
+    send: Callable[..., Any],
+    /,
+    *args: Any,
+    transport: tuple[str, str, str] | None = None,
+    **kwargs: Any,
+) -> Any:
+    """Recheck admission and count only a send that actually starts.
+
+    ``transport`` is the endpoint, the credential value held by the prepared
+    request and the model. Its failure is remembered, and never repeated.
+    """
     check, batch_size = _PROVIDER_REQUEST.get()
     if _stop_requested(check):
         raise _SendStopped
+    if transport and _transport_failed(*transport):
+        raise _TransportSkipped
     _generation_call(batch_size if batch_size is not None else 1)
-    return await send(*args, **kwargs)
+    try:
+        return await send(*args, **kwargs)
+    except Exception as exc:
+        if transport:
+            _record_outage(*transport, exc, batch=batch_size is not None)
+        raise
 
 
 class _SendStopped(Exception):
     """A prepared provider request lost admission before dispatch."""
+
+
+class _TransportSkipped(Exception):
+    """This operation already saw the same prepared request fail."""
+
+
+@asynccontextmanager
+async def _cerebras_client(api_key: str) -> AsyncIterator[Any]:
+    """Hold one key for a BAML call, with the client settings of baml_src/summarization.baml.
+
+    BAML reads a key's variable when it sends, so a rotation after the call
+    starts would pair its failure with a key which was never sent. Give the call
+    its own variable. A literal key would reach an opt-in BAML recording.
+    """
+    from baml_sdk.baml import env
+    from baml_sdk.vendor.openai import GenericClient
+
+    name = f"MCP_BAML_KEY_{os.urandom(8).hex()}"
+    os.environ[name] = api_key
+    try:
+        yield await GenericClient.new(
+            _BAML_MODEL, base_url=_CEREBRAS_URL, api_key=await env.ref(name), max_tokens=4096
+        )
+    finally:
+        os.environ.pop(name, None)
 
 
 def _database_identity(path: str) -> tuple[int, int] | None:
@@ -753,13 +802,12 @@ class ChunkWriter:
         from openai import AsyncOpenAI
 
         model = self.summarization_config.get("cerebras_model", "llama3.1-8b")
-        client = AsyncOpenAI(
-            api_key=os.environ["CEREBRAS_API_KEY"],
-            base_url=_CEREBRAS_URL,
-        )
+        api_key = os.environ["CEREBRAS_API_KEY"]
+        client = AsyncOpenAI(api_key=api_key, base_url=_CEREBRAS_URL)
         try:
             response = await _dispatch_provider(
                 client.chat.completions.create,
+                transport=(_CEREBRAS_URL, api_key, model),
                 model=model,
                 max_tokens=150,
                 messages=[
@@ -776,26 +824,31 @@ class ChunkWriter:
         import httpx
 
         api_key = os.environ["ANTHROPIC_API_KEY"]
+        model = self.summarization_config.get("anthropic_model", "claude-haiku-4-5-20251001")
         async with httpx.AsyncClient() as client:
+
+            async def post(*args: Any, **kwargs: Any) -> httpx.Response:
+                response = await client.post(*args, **kwargs)
+                response.raise_for_status()
+                return response
+
             resp = await _dispatch_provider(
-                client.post,
+                post,
                 f"{_ANTHROPIC_URL}/messages",
+                transport=(_ANTHROPIC_URL, api_key, model),
                 headers={
                     "x-api-key": api_key,
                     "anthropic-version": "2023-06-01",
                     "content-type": "application/json",
                 },
                 json={
-                    "model": self.summarization_config.get(
-                        "anthropic_model", "claude-haiku-4-5-20251001"
-                    ),
+                    "model": model,
                     "max_tokens": 150,
                     "system": system,
                     "messages": [{"role": "user", "content": prompt}],
                 },
                 timeout=30.0,
             )
-            resp.raise_for_status()
             data = resp.json()
             return str(data["content"][0]["text"])
 
@@ -803,12 +856,16 @@ class ChunkWriter:
         """Call OpenAI API via the openai SDK."""
         from openai import AsyncOpenAI
 
-        client = AsyncOpenAI(api_key=os.environ["OPENAI_API_KEY"])
+        api_key = os.environ["OPENAI_API_KEY"]
+        url = os.getenv("OPENAI_BASE_URL", _OPENAI_URL)
+        model = self.summarization_config.get("openai_model", "gpt-5.4-nano")
+        client = AsyncOpenAI(api_key=api_key)
         try:
             response = await _dispatch_provider(
                 client.chat.completions.create,
-                model=self.summarization_config.get("openai_model", "gpt-5.4-nano"),
-                **chat_token_limit(os.getenv("OPENAI_BASE_URL", _OPENAI_URL), 150),
+                transport=(url, api_key, model),
+                model=model,
+                **chat_token_limit(url, 150),
                 messages=[
                     {"role": "system", "content": system},
                     {"role": "user", "content": prompt},
@@ -835,13 +892,18 @@ class ChunkWriter:
         await self._profile_resolution(cancel_check)
         return _stop_requested(cancel_check) or not self._profile_allowed()
 
+    def _profile_credential(self) -> str:
+        """Return the key a profile request would send right now."""
+        api_key_env = self.summarization_config.get("api_key_env", "OPENAI_API_KEY")
+        return os.environ.get(api_key_env) or "vllm-local"
+
     async def _call_profile_api(
         self, system: str, prompt: str, *, max_tokens: int = 150
     ) -> tuple[str, str]:
         """Call the profile-configured OpenAI-compatible endpoint."""
         if not self._profile_allowed():
             raise RuntimeError("Deployment policy forbids this summarization endpoint")
-        from openai import APIConnectionError, APIStatusError, AsyncOpenAI
+        from openai import AsyncOpenAI
 
         cfg = self.summarization_config
         base_url = cfg["base_url"]
@@ -854,8 +916,7 @@ class ChunkWriter:
         if not self._profile_allowed():
             raise RuntimeError("Deployment policy forbids this summarization endpoint")
         model = self._profile_model()
-        api_key_env = cfg.get("api_key_env", "OPENAI_API_KEY")
-        api_key = os.environ.get(api_key_env) or "vllm-local"
+        api_key = self._profile_credential()
         request_timeout = max(10.0, float(cfg.get("timeout_s", 10.0)) * 3)
 
         def stopped() -> bool:
@@ -867,6 +928,7 @@ class ChunkWriter:
             with _provider_request(stopped, batch_size):
                 response = await _dispatch_provider(
                     client.chat.completions.create,
+                    transport=(base_url, api_key, model),
                     model=model,
                     **chat_token_limit(base_url, max_tokens),
                     messages=[
@@ -875,9 +937,6 @@ class ChunkWriter:
                     ],
                 )
             return str(response.choices[0].message.content or ""), model
-        except (APIConnectionError, APIStatusError) as exc:
-            _record_outage(base_url, api_key_env, model, exc, batch=batch_size is not None)
-            raise
         finally:
             await client.close()
 
@@ -905,11 +964,10 @@ class ChunkWriter:
         if not self._profile_allowed():
             return None, None
         base_url = self.summarization_config.get("base_url")
-        profile_key = self.summarization_config.get("api_key_env", "OPENAI_API_KEY")
         if (
             route != "commercial"
             and base_url
-            and not _transport_failed(base_url, profile_key, self._profile_model())
+            and not _transport_failed(base_url, self._profile_credential(), self._profile_model())
         ):
             if _stop_requested(cancel_check):
                 return None, None
@@ -922,6 +980,8 @@ class ChunkWriter:
                     return await self._call_profile_api(system, prompt)
             except _SendStopped:
                 return None, None
+            except _TransportSkipped:
+                pass
             except _ProbeTimeout:
                 raise
             except Exception as exc:
@@ -935,23 +995,19 @@ class ChunkWriter:
 
         if route == "profile" or stopped():
             return None, None
-        provider, model = self._commercial_model()
-        url, send = {
-            "cerebras": (_CEREBRAS_URL, self._call_cerebras_api),
-            "anthropic": (_ANTHROPIC_URL, self._call_anthropic_api),
-            "openai": (os.getenv("OPENAI_BASE_URL", _OPENAI_URL), self._call_openai_api),
+        provider, _ = self._commercial_model()
+        send = {
+            "cerebras": self._call_cerebras_api,
+            "anthropic": self._call_anthropic_api,
+            "openai": self._call_openai_api,
         }[provider]
-        key = f"{provider.upper()}_API_KEY"
-        if not os.environ.get(key) or _transport_failed(url, key, model):
+        if not os.environ.get(f"{provider.upper()}_API_KEY"):
             return None, None
         try:
             with _provider_request(stopped):
                 return await send(system, prompt), None
-        except _SendStopped:
+        except _SendStopped, _TransportSkipped:
             return None, None
-        except Exception as exc:
-            _record_outage(url, key, model, exc)
-            raise
 
     def _get_model_name(self, *, cancel_check: Optional[Callable[[], bool]] = None) -> str:
         if self.summarization_config.get("model_name"):
@@ -1229,31 +1285,38 @@ class ChunkWriter:
             return answer
 
         # Path 2: BAML SummarizeChunkAlone (Cerebras, cache-friendly prompt structure)
+        api_key = os.environ.get("CEREBRAS_API_KEY")
         if (
             _commercial_allowed()
-            and os.environ.get("CEREBRAS_API_KEY")
-            and not _transport_failed(_CEREBRAS_URL, "CEREBRAS_API_KEY", _BAML_MODEL)
+            and api_key
+            and not _transport_failed(_CEREBRAS_URL, api_key, _BAML_MODEL)
             and not _stop_requested(send_check)
         ):
             try:
                 from baml_sdk import SummarizeChunkAlone
 
-                if _stop_requested(send_check) or not _commercial_allowed():
-                    return None
-                _generation_call()
-                result = await SummarizeChunkAlone(
-                    language=language,
-                    symbol=symbol or "unknown",
-                    line_start=chunk_start,
-                    line_end=chunk_end,
-                    content=content or "",
-                    parent_context=parent_context or "",
-                    file_context=api_file_context,
-                )
+                def stopped() -> bool:
+                    return _stop_requested(send_check) or not _commercial_allowed()
+
+                async with _cerebras_client(api_key) as client:
+                    with _provider_request(stopped):
+                        result = await _dispatch_provider(
+                            SummarizeChunkAlone,
+                            transport=(_CEREBRAS_URL, api_key, _BAML_MODEL),
+                            client=client,
+                            language=language,
+                            symbol=symbol or "unknown",
+                            line_start=chunk_start,
+                            line_end=chunk_end,
+                            content=content or "",
+                            parent_context=parent_context or "",
+                            file_context=api_file_context,
+                        )
                 if answer := answered(result.summary, "cerebras", _BAML_MODEL, "baml_single"):
                     return answer
+            except _SendStopped:
+                return None
             except Exception as exc:
-                _record_outage(_CEREBRAS_URL, "CEREBRAS_API_KEY", _BAML_MODEL, exc)
                 logger.warning(
                     "BAML SummarizeChunkAlone failed (%s), falling back to direct API",
                     type(exc).__name__,
@@ -1623,6 +1686,9 @@ class FileBatchSummarizer(ChunkWriter):
                 if (tally := _CALL_TALLY.get()) and tally.revoked:
                     return []
                 parsed = self._parse_profile_batch_response(response_text)
+                accepted = _accepted_summaries(parsed, batch)
+                if not accepted:
+                    raise ValueError("Profile batch response had no usable summaries")
             except _SendStopped:
                 break
             except TimeoutError:
@@ -1645,7 +1711,6 @@ class FileBatchSummarizer(ChunkWriter):
                     cancel_check=cancel_check,
                 )
                 return [*summaries, *tail]
-            accepted = _accepted_summaries(parsed, batch)
             summaries.extend(
                 replace(
                     item,
@@ -1694,22 +1759,29 @@ class FileBatchSummarizer(ChunkWriter):
             for c in chunks
         ]
 
-        # Imports and input construction can outlive the admitted generation.
-        if (
-            (tally := _CALL_TALLY.get()) and _stop_requested(tally.batch_send_check)
-        ) or not _commercial_allowed():
-            return ()
-        _generation_call(len(chunks))
+        api_key = os.environ.get("CEREBRAS_API_KEY", "")
+        tally = _CALL_TALLY.get()
+
+        def stopped() -> bool:
+            # Imports and request construction can outlive the admitted generation.
+            return (
+                tally is not None and _stop_requested(tally.batch_send_check)
+            ) or not _commercial_allowed()
+
         try:
-            result = await SummarizeFileChunks(
-                language=language,
-                file_path=file_path,
-                file_content=file_content,
-                chunks=chunk_inputs,
-            )
-        except Exception as exc:
-            _record_outage(_CEREBRAS_URL, "CEREBRAS_API_KEY", _BAML_MODEL, exc, batch=True)
-            raise
+            async with _cerebras_client(api_key) as client:
+                with _provider_request(stopped, len(chunks)):
+                    result = await _dispatch_provider(
+                        SummarizeFileChunks,
+                        transport=(_CEREBRAS_URL, api_key, _BAML_MODEL),
+                        client=client,
+                        language=language,
+                        file_path=file_path,
+                        file_content=file_content,
+                        chunks=chunk_inputs,
+                    )
+        except _SendStopped:
+            return ()
         return tuple(
             replace(item, provider_name="cerebras", llm_model=_BAML_MODEL, origin="baml_batch")
             for item in _normalize_generated_summaries(result.summaries)

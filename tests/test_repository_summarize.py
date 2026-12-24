@@ -80,6 +80,8 @@ class _LoopbackSummarizer:
         self.delay_seconds = 0.0
         # Which chunk IDs the "provider" answers for; default: all requested.
         self.answer = None
+        # Text for a single-chunk request, which names no chunk ID; default: the same body.
+        self.single = None
 
     async def __call__(self, writer, system, prompt, *, max_tokens=150):
         chunk_ids = re.findall(r"^chunk_id: (.+)$", prompt, flags=re.MULTILINE)
@@ -88,6 +90,8 @@ class _LoopbackSummarizer:
             self.on_call(len(self.calls))
         if self.delay_seconds:
             await asyncio.sleep(self.delay_seconds)
+        if not chunk_ids and self.single is not None:
+            return self.single, "fixture-summarizer"
         answered = self.answer(chunk_ids) if self.answer is not None else chunk_ids
         body = {
             "summaries": [
@@ -544,6 +548,7 @@ def test_unknown_chunk_ids_are_not_counted_as_written(prefill):
     ctx = prefill
     chunks = _chunk_ids(ctx)
     ctx["summarizer"].answer = lambda ids: [f"{cid}-hallucinated" for cid in ids]
+    ctx["summarizer"].single = ""
 
     result, payload = _summarize(ctx)
 
@@ -753,9 +758,11 @@ def test_window_closing_during_a_failed_batch_starts_no_per_chunk_calls(prefill)
 def test_duplicate_generation_ids_never_consume_the_prefill_budget(prefill):
     ctx = prefill
     ctx["summarizer"].answer = lambda ids: [ids[0], ids[0], "foreign"]
+    ctx["summarizer"].single = ""
     result, payload = _summarize(ctx, "--limit", "2")
     assert result.exit_code == 1
     assert payload["stop_reason"] == "no_progress"
     assert payload["written"] == 0
     assert _summaries(ctx) == {}
-    assert len(ctx["summarizer"].calls) == 1
+    # Recovery asks once for each chunk within the limit, and for no other chunk.
+    assert [len(call) for call in ctx["summarizer"].calls] == [2, 0, 0]
