@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -10,32 +11,45 @@ import time
 import warnings
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from functools import wraps
 from pathlib import Path
 from types import SimpleNamespace
 from typing import (
     Any,
+    AsyncIterator,
     Callable,
     ContextManager,
+    Coroutine,
     Dict,
     Iterator,
     List,
+    Literal,
     Optional,
     Sequence,
     Tuple,
     cast,
 )
+from urllib.parse import urlsplit
 
 import mcp.types as types
 from mcp.shared.exceptions import MCPDeprecationWarning
 from mcp.types.version import HANDSHAKE_PROTOCOL_VERSIONS
 
 from ..config import settings
-from ..config.settings import commercial_egress_allowed, learned_models_allowed
+from ..config.settings import (
+    commercial_egress_allowed,
+    endpoint_egress_allowed,
+    learned_models_allowed,
+)
 from ..indexing.lock_registry import WriteGate
-from ..setup.semantic_preflight import EnrichmentModelResolution, resolve_enrichment_model
+from ..setup.semantic_preflight import (
+    EnrichmentModelResolution,
+    chat_token_limit,
+    resolve_enrichment_model,
+)
 from ..storage.sqlite_store import SQLiteStore, assert_chunk_scheme_readable
 from .decision_policy import SummaryFixture
 from .summary_decisions import (
@@ -77,6 +91,13 @@ _REPO_SCOPE_FILE_LIMIT = 1
 _DOC_TOPOLOGICAL_RECOVERY_CHUNK_LIMIT = 4
 # Keep stopped, provider-only children alive until their cancellation handlers finish.
 _STOPPED_GENERATIONS: set[asyncio.Task] = set()
+
+# Transports of the direct providers. BAML also uses the Cerebras endpoint and key,
+# with this model (baml_src/summarization.baml).
+_CEREBRAS_URL = "https://api.cerebras.ai/v1"
+_ANTHROPIC_URL = "https://api.anthropic.com/v1"
+_OPENAI_URL = "https://api.openai.com/v1"
+_BAML_MODEL = "gpt-oss-120b"
 
 # Files larger than this (in characters) skip the single-batch API call and fall back
 # to the topological per-chunk path.
@@ -285,7 +306,16 @@ class _WriteTally:
     revoked: bool = False
     pending: GeneratedSummary | None = None
     decision_done: bool = False
+    #: Failed transports as (endpoint, credential identity, model). No identity
+    #: or model means the whole endpoint is out. Never holds a credential value.
+    outages: set[tuple[str, str | None, str | None]] = field(default_factory=set)
     batch_send_check: Callable[[], bool] | None = None
+    #: Makes credential identities meaningless outside this operation.
+    credential_salt: bytes = field(default_factory=lambda: os.urandom(32), repr=False)
+
+    def credential_identity(self, credential: str) -> str:
+        """Compare one sent key with another without keeping either."""
+        return hmac.new(self.credential_salt, os.fsencode(credential), "sha256").hexdigest()
 
 
 #: The innermost active call's tally. Each call opens its own, and asyncio
@@ -304,6 +334,84 @@ def _call_tally() -> Iterator[_WriteTally]:
         _CALL_TALLY.reset(token)
 
 
+def _one_operation[**P, R](
+    call: Callable[P, Coroutine[Any, Any, R]],
+) -> Callable[P, Coroutine[Any, Any, R]]:
+    """Give a standalone call its own tally. A call inside an operation shares the caller's."""
+
+    @wraps(call)
+    async def scoped(*args: P.args, **kwargs: P.kwargs) -> R:
+        if _CALL_TALLY.get() is not None:
+            return await call(*args, **kwargs)
+        with _call_tally():
+            return await call(*args, **kwargs)
+
+    return scoped
+
+
+def _endpoint(url: str) -> str:
+    """Name one endpoint the same way for every route which can reach it."""
+    try:
+        parts = urlsplit(url.strip())
+        port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+    except ValueError:
+        return url
+    host = (parts.hostname or "").rstrip(".")
+    return f"{parts.scheme}://{host}:{port}{parts.path.rstrip('/')}"
+
+
+def _record_outage(
+    url: str, credential: str, model: str, exc: Exception, *, batch: bool = False
+) -> None:
+    """Remember a transport failure for the rest of this operation.
+
+    Each provider call can already include retries. Repeating an outage per
+    chunk can exhaust the file deadline and lose successful fallbacks. A batch
+    timeout or server error still permits a smaller request.
+
+    ``credential`` is the value this request sent. Its variable may have
+    changed since, and another variable may hold the same value.
+    """
+    tally = _CALL_TALLY.get()
+    if tally is None:
+        return
+    import httpx
+    from openai import APIConnectionError, APITimeoutError
+
+    unreachable = isinstance(exc, (APIConnectionError, httpx.TransportError))
+    timed_out = isinstance(exc, (APITimeoutError, httpx.TimeoutException))
+    failure = getattr(exc, "value", None)
+    if failure is not None:  # A BamlError wraps the generated, typed failure.
+        from baml_sdk.ai.errors import NetworkFailure
+        from baml_sdk.baml.errors import Timeout
+
+        unreachable = isinstance(failure, NetworkFailure)
+        timed_out = isinstance(failure, Timeout)
+    source = failure or getattr(exc, "response", None) or exc
+    status = getattr(source, "status_code", None)
+    if status == 429:
+        tally.outages.add((_endpoint(url), tally.credential_identity(credential), model))
+    elif timed_out or (status is not None and status >= 500):
+        if not batch:
+            tally.outages.add((_endpoint(url), None, None))
+    elif unreachable and status is None:
+        tally.outages.add((_endpoint(url), None, None))
+
+
+def _transport_failed(url: str, credential: str, model: str) -> bool:
+    """Whether this operation already saw the same transport fail, on any route."""
+    tally = _CALL_TALLY.get()
+    if tally is None or not tally.outages:
+        return False
+    endpoint = _endpoint(url)
+    limited = (endpoint, tally.credential_identity(credential), model)
+    return (endpoint, None, None) in tally.outages or limited in tally.outages
+
+
+def _commercial_allowed() -> bool:
+    return commercial_egress_allowed() and learned_models_allowed()
+
+
 def _generation_call(targets: int = 1) -> None:
     tally = _CALL_TALLY.get()
     if tally is not None:
@@ -313,31 +421,75 @@ def _generation_call(targets: int = 1) -> None:
 
 # Only the transport knows when client and request preparation has completed.
 # Keep admission and target count local to this invocation, including nested calls.
-_PROVIDER_REQUEST: ContextVar[tuple[Callable[[], bool] | None, int]] = ContextVar(
-    "summary_provider_request", default=(None, 1)
+_PROVIDER_REQUEST: ContextVar[tuple[Callable[[], bool] | None, int | None]] = ContextVar(
+    "summary_provider_request", default=(None, None)
 )
 
 
 @contextmanager
-def _provider_request(check: Callable[[], bool] | None, targets: int = 1) -> Iterator[None]:
-    token = _PROVIDER_REQUEST.set((check, targets))
+def _provider_request(
+    check: Callable[[], bool] | None, batch_size: int | None = None
+) -> Iterator[None]:
+    token = _PROVIDER_REQUEST.set((check, batch_size))
     try:
         yield
     finally:
         _PROVIDER_REQUEST.reset(token)
 
 
-async def _dispatch_provider(send: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
-    """Recheck admission and count only a send that actually starts."""
-    check, targets = _PROVIDER_REQUEST.get()
+async def _dispatch_provider(
+    send: Callable[..., Any],
+    /,
+    *args: Any,
+    transport: tuple[str, str, str] | None = None,
+    **kwargs: Any,
+) -> Any:
+    """Recheck admission and count only a send that actually starts.
+
+    ``transport`` is the endpoint, the credential value held by the prepared
+    request and the model. Its failure is remembered, and never repeated.
+    """
+    check, batch_size = _PROVIDER_REQUEST.get()
     if _stop_requested(check):
         raise _SendStopped
-    _generation_call(targets)
-    return await send(*args, **kwargs)
+    if transport and _transport_failed(*transport):
+        raise _TransportSkipped
+    _generation_call(batch_size if batch_size is not None else 1)
+    try:
+        return await send(*args, **kwargs)
+    except Exception as exc:
+        if transport:
+            _record_outage(*transport, exc, batch=batch_size is not None)
+        raise
 
 
 class _SendStopped(Exception):
     """A prepared provider request lost admission before dispatch."""
+
+
+class _TransportSkipped(Exception):
+    """This operation already saw the same prepared request fail."""
+
+
+@asynccontextmanager
+async def _cerebras_client(api_key: str) -> AsyncIterator[Any]:
+    """Hold one key for a BAML call, with the client settings of baml_src/summarization.baml.
+
+    BAML reads a key's variable when it sends, so a rotation after the call
+    starts would pair its failure with a key which was never sent. Give the call
+    its own variable. A literal key would reach an opt-in BAML recording.
+    """
+    from baml_sdk.baml import env
+    from baml_sdk.vendor.openai import GenericClient
+
+    name = f"MCP_BAML_KEY_{os.urandom(8).hex()}"
+    os.environ[name] = api_key
+    try:
+        yield await GenericClient.new(
+            _BAML_MODEL, base_url=_CEREBRAS_URL, api_key=await env.ref(name), max_tokens=4096
+        )
+    finally:
+        os.environ.pop(name, None)
 
 
 def _database_identity(path: str) -> tuple[int, int] | None:
@@ -395,12 +547,16 @@ class _SummaryGuard:
 class ChunkWriter:
     """Base interface for semantic chunk summarization.
 
-    Summarization is attempted via three paths in order:
-    1. MCP ``sampling/createMessage`` — if the connected client declares
-       sampling capability (e.g. Cursor).
+    Each chunk tries the permitted paths in order until one returns text:
+    1. The configured profile endpoint — if the profile sets ``base_url``.
     2. BAML ``SummarizeChunkAlone`` — if ``CEREBRAS_API_KEY`` is set.
-    3. Direct LLM API — if ``ANTHROPIC_API_KEY`` or ``OPENAI_API_KEY`` is
-       set in the environment (works in Claude Code which lacks sampling).
+    3. Direct LLM API — if ``CEREBRAS_API_KEY``, ``ANTHROPIC_API_KEY`` or
+       ``OPENAI_API_KEY`` is set in the environment.
+    4. MCP ``sampling/createMessage`` — if the connected client declares
+       sampling capability (e.g. Cursor).
+
+    A busy or timed-out model probe stops the attempt. A batch timeout or
+    server error still permits a smaller single-chunk request.
     """
 
     finish_in_flight = False
@@ -481,6 +637,16 @@ class ChunkWriter:
         )
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
+    def _profile_allowed(self) -> bool:
+        """Whether policy permits learned models and any configured endpoint right now."""
+        base_url = self.summarization_config.get("base_url")
+        return learned_models_allowed() and (not base_url or endpoint_egress_allowed(str(base_url)))
+
+    def _profile_model(self) -> str:
+        if self._profile_model_resolution is not None:
+            return self._profile_model_resolution.effective_model
+        return str(self.summarization_config.get("model_name", "gpt-4o-mini"))
+
     def _resolve_effective_profile_model(
         self, *, deadline: float | None = None
     ) -> EnrichmentModelResolution:
@@ -502,7 +668,7 @@ class ChunkWriter:
         self, cancel_check: Callable[[], bool] | None = None
     ) -> EnrichmentModelResolution | None:
         """Only the active owner can accept a result, after checking admission again."""
-        if not self.summarization_config.get("base_url") or not learned_models_allowed():
+        if not self.summarization_config.get("base_url") or not self._profile_allowed():
             return None
         if self._profile_model_resolution is not None or _stop_requested(cancel_check):
             return self._profile_model_resolution
@@ -526,7 +692,7 @@ class ChunkWriter:
                 resolution = await asyncio.wrap_future(probe)
         except TimeoutError as exc:
             raise _ProbeTimeout from exc
-        if _stop_requested(cancel_check) or not learned_models_allowed():
+        if _stop_requested(cancel_check) or not self._profile_allowed():
             return None
         if deadline is not None and time.monotonic() >= deadline:
             raise _ProbeTimeout
@@ -617,7 +783,7 @@ class ChunkWriter:
 
     def _has_direct_api(self) -> bool:
         """Return True if any direct LLM API key or profile endpoint is configured."""
-        if not learned_models_allowed():
+        if not self._profile_allowed():
             return False
         if self.summarization_config.get("base_url"):
             return True
@@ -636,13 +802,12 @@ class ChunkWriter:
         from openai import AsyncOpenAI
 
         model = self.summarization_config.get("cerebras_model", "llama3.1-8b")
-        client = AsyncOpenAI(
-            api_key=os.environ["CEREBRAS_API_KEY"],
-            base_url="https://api.cerebras.ai/v1",
-        )
+        api_key = os.environ["CEREBRAS_API_KEY"]
+        client = AsyncOpenAI(api_key=api_key, base_url=_CEREBRAS_URL)
         try:
             response = await _dispatch_provider(
                 client.chat.completions.create,
+                transport=(_CEREBRAS_URL, api_key, model),
                 model=model,
                 max_tokens=150,
                 messages=[
@@ -659,26 +824,31 @@ class ChunkWriter:
         import httpx
 
         api_key = os.environ["ANTHROPIC_API_KEY"]
+        model = self.summarization_config.get("anthropic_model", "claude-haiku-4-5-20251001")
         async with httpx.AsyncClient() as client:
+
+            async def post(*args: Any, **kwargs: Any) -> httpx.Response:
+                response = await client.post(*args, **kwargs)
+                response.raise_for_status()
+                return response
+
             resp = await _dispatch_provider(
-                client.post,
-                "https://api.anthropic.com/v1/messages",
+                post,
+                f"{_ANTHROPIC_URL}/messages",
+                transport=(_ANTHROPIC_URL, api_key, model),
                 headers={
                     "x-api-key": api_key,
                     "anthropic-version": "2023-06-01",
                     "content-type": "application/json",
                 },
                 json={
-                    "model": self.summarization_config.get(
-                        "anthropic_model", "claude-haiku-4-5-20251001"
-                    ),
+                    "model": model,
                     "max_tokens": 150,
                     "system": system,
                     "messages": [{"role": "user", "content": prompt}],
                 },
                 timeout=30.0,
             )
-            resp.raise_for_status()
             data = resp.json()
             return str(data["content"][0]["text"])
 
@@ -686,12 +856,16 @@ class ChunkWriter:
         """Call OpenAI API via the openai SDK."""
         from openai import AsyncOpenAI
 
-        client = AsyncOpenAI(api_key=os.environ["OPENAI_API_KEY"])
+        api_key = os.environ["OPENAI_API_KEY"]
+        url = os.getenv("OPENAI_BASE_URL", _OPENAI_URL)
+        model = self.summarization_config.get("openai_model", "gpt-5.4-nano")
+        client = AsyncOpenAI(api_key=api_key)
         try:
             response = await _dispatch_provider(
                 client.chat.completions.create,
-                model=self.summarization_config.get("openai_model", "gpt-5.4-nano"),
-                max_tokens=150,
+                transport=(url, api_key, model),
+                model=model,
+                **chat_token_limit(url, 150),
                 messages=[
                     {"role": "system", "content": system},
                     {"role": "user", "content": prompt},
@@ -716,63 +890,85 @@ class ChunkWriter:
         if _stop_requested(cancel_check):
             return True
         await self._profile_resolution(cancel_check)
-        return _stop_requested(cancel_check) or not learned_models_allowed()
+        return _stop_requested(cancel_check) or not self._profile_allowed()
+
+    def _profile_credential(self) -> str:
+        """Return the key a profile request would send right now."""
+        api_key_env = self.summarization_config.get("api_key_env", "OPENAI_API_KEY")
+        return os.environ.get(api_key_env) or "vllm-local"
 
     async def _call_profile_api(
         self, system: str, prompt: str, *, max_tokens: int = 150
     ) -> tuple[str, str]:
         """Call the profile-configured OpenAI-compatible endpoint."""
-        if not learned_models_allowed():
-            raise RuntimeError("Deployment policy forbids learned summarization")
+        if not self._profile_allowed():
+            raise RuntimeError("Deployment policy forbids this summarization endpoint")
         from openai import AsyncOpenAI
 
         cfg = self.summarization_config
         base_url = cfg["base_url"]
-        check, _ = _PROVIDER_REQUEST.get()
+        check, batch_size = _PROVIDER_REQUEST.get()
         if _stop_requested(check):
             raise _SendStopped
-        resolution = await self._profile_resolution(check)
+        await self._profile_resolution(check)
         if _stop_requested(check):
             raise _SendStopped
-        model = (
-            resolution.effective_model
-            if resolution is not None
-            else str(cfg.get("model_name", "gpt-4o-mini"))
-        )
-        api_key_env = cfg.get("api_key_env", "OPENAI_API_KEY")
-        api_key = os.environ.get(api_key_env) or "vllm-local"
+        if not self._profile_allowed():
+            raise RuntimeError("Deployment policy forbids this summarization endpoint")
+        model = self._profile_model()
+        api_key = self._profile_credential()
         request_timeout = max(10.0, float(cfg.get("timeout_s", 10.0)) * 3)
+
+        def stopped() -> bool:
+            # Client construction can outlive the permission it started with.
+            return _stop_requested(check) or not self._profile_allowed()
+
         client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=request_timeout)
         try:
-            response = await _dispatch_provider(
-                client.chat.completions.create,
-                model=model,
-                max_tokens=max_tokens,
-                messages=[
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": prompt},
-                ],
-            )
+            with _provider_request(stopped, batch_size):
+                response = await _dispatch_provider(
+                    client.chat.completions.create,
+                    transport=(base_url, api_key, model),
+                    model=model,
+                    **chat_token_limit(base_url, max_tokens),
+                    messages=[
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": prompt},
+                    ],
+                )
             return str(response.choices[0].message.content or ""), model
         finally:
             await client.close()
 
+    @_one_operation
     async def _call_direct_api(
         self,
         system: str,
         prompt: str,
         *,
         cancel_check: Optional[Callable[[], bool]] = None,
+        route: Literal["all", "profile", "commercial"] = "all",
     ) -> tuple[Optional[str], Optional[str]]:
-        """Try profile endpoint first, then Cerebras, Anthropic, OpenAI.
+        """Try the profile endpoint, then one direct provider.
+
+        Only the first of Cerebras, Anthropic and OpenAI with a key is ever used.
+        A transport which already failed in this operation is not tried again.
+
+        ``route`` limits the call to one half of that chain, so a caller that
+        places another path between them never sends to the profile twice.
 
         With ``cancel_check``, no provider call starts once it returns true. A
         call already started runs to completion, including the SDK's own
         short retries.
         """
-        if not learned_models_allowed():
+        if not self._profile_allowed():
             return None, None
-        if self.summarization_config.get("base_url"):
+        base_url = self.summarization_config.get("base_url")
+        if (
+            route != "commercial"
+            and base_url
+            and not _transport_failed(base_url, self._profile_credential(), self._profile_model())
+        ):
             if _stop_requested(cancel_check):
                 return None, None
             try:
@@ -784,6 +980,8 @@ class ChunkWriter:
                     return await self._call_profile_api(system, prompt)
             except _SendStopped:
                 return None, None
+            except _TransportSkipped:
+                pass
             except _ProbeTimeout:
                 raise
             except Exception as exc:
@@ -791,19 +989,25 @@ class ChunkWriter:
                     "Profile summarization endpoint failed (%s)",
                     type(exc).__name__,
                 )
-        if not commercial_egress_allowed() or _stop_requested(cancel_check):
+
+        def stopped() -> bool:
+            return _stop_requested(cancel_check) or not _commercial_allowed()
+
+        if route == "profile" or stopped():
+            return None, None
+        provider, _ = self._commercial_model()
+        send = {
+            "cerebras": self._call_cerebras_api,
+            "anthropic": self._call_anthropic_api,
+            "openai": self._call_openai_api,
+        }[provider]
+        if not os.environ.get(f"{provider.upper()}_API_KEY"):
             return None, None
         try:
-            with _provider_request(cancel_check):
-                if os.environ.get("CEREBRAS_API_KEY"):
-                    return await self._call_cerebras_api(system, prompt), None
-                if os.environ.get("ANTHROPIC_API_KEY"):
-                    return await self._call_anthropic_api(system, prompt), None
-                if os.environ.get("OPENAI_API_KEY"):
-                    return await self._call_openai_api(system, prompt), None
-        except _SendStopped:
+            with _provider_request(stopped):
+                return await send(system, prompt), None
+        except _SendStopped, _TransportSkipped:
             return None, None
-        return None, None
 
     def _get_model_name(self, *, cancel_check: Optional[Callable[[], bool]] = None) -> str:
         if self.summarization_config.get("model_name"):
@@ -854,6 +1058,7 @@ class ChunkWriter:
             ).fetchone()
         return str(row[0]) if row else None
 
+    @_one_operation
     async def summarize_chunk(
         self,
         chunk_hash: str,
@@ -876,8 +1081,10 @@ class ChunkWriter:
     ) -> Optional[str]:
         """Generate a summary for a code chunk and persist it to SQLite.
 
-        Tries MCP sampling first; then BAML ``SummarizeChunkAlone`` (Cerebras);
-        then falls back to a direct LLM API call (Cerebras → Anthropic → OpenAI).
+        Tries the configured profile endpoint first; then BAML
+        ``SummarizeChunkAlone`` (Cerebras); then a direct LLM API call to the
+        first of Cerebras, Anthropic and OpenAI with a key; then MCP sampling as
+        the last fallback.
 
         *parent_context*: pre-computed summary of the enclosing scope, from
         the topological traversal — improves accuracy for nested symbols.
@@ -885,10 +1092,11 @@ class ChunkWriter:
         *file_content*: the full source file text.  When provided, this is
         injected into the prompt so the model understands the chunk in its
         broader file context — especially valuable for cross-reference and
-        import analysis.
+        import analysis. When omitted, an enforced local check that leaves the
+        chunk to generation supplies the source it verified against the index.
 
         *cancel_check*: when set, it is consulted before every provider call
-        in the sampling → BAML → direct-API chain; once it returns true no
+        in the profile → BAML → direct-API → sampling chain; once it returns true no
         further call starts and ``None`` is returned.
 
         Returns the summary text on success, ``None`` otherwise.
@@ -900,10 +1108,8 @@ class ChunkWriter:
             return None
 
         guard = None
-        if admitted_identity or (
-            not is_authoritative
-            and settings.summary_decisions_allowed(settings.summary_decision_mode())
-        ):
+        mode = settings.summary_decision_mode()
+        if admitted_identity or (not is_authoritative and settings.summary_decisions_enabled(mode)):
             guard = _SummaryGuard(
                 self, write_fence or self.write_fence, cancel_check, admitted_identity
             )
@@ -929,8 +1135,12 @@ class ChunkWriter:
                 cancel_check,
                 guard,
             )
-        if guard and not decision_done and settings.summary_decisions_allowed(
-            settings.summary_decision_mode()
+        enforced = mode is settings.DecisionMode.ENFORCE
+        # A retry skips the finished decision, but generation still needs its context.
+        if (
+            guard
+            and settings.summary_decisions_enabled(mode)
+            and (not decision_done or (enforced and not decision_only))
         ):
             target = dict(
                 chunk_id=chunk_hash,
@@ -940,9 +1150,13 @@ class ChunkWriter:
                 language=language,
             )
             snapshot, evidence = self._lazy_evidence(file_id, target)
-            if evidence:
+            if evidence and enforced and not file_content:
+                # Shadow stays observational, so only enforce may change the prompt.
+                file_content = snapshot
+            if evidence and not decision_done:
                 tally = _CALL_TALLY.get()
                 local, _ = await partition(
+                    mode=mode,
                     chunks=[target],
                     source=snapshot,
                     evidence=evidence,
@@ -952,7 +1166,8 @@ class ChunkWriter:
                     stop_reason=guard.stop_reason,
                     fixture=self.decision_fixture,
                 )
-                if tally and tally.work.decision_attempts:
+                # A busy or fenced preflight leaves the local check unfinished.
+                if tally and (tally.work.decision_attempts or (enforced and not guard.refusal)):
                     tally.decision_done = True
                 if local or _stop_requested(send_check):
                     return None
@@ -1037,11 +1252,85 @@ class ChunkWriter:
             content=content,
         )
 
-        summary_text: Optional[str] = None
-        model_name: Optional[str] = None
-        provider, origin = "mcp_sampling", "sampling"
+        def answered(
+            text: str | None, provider: str, model: str | None, origin: str
+        ) -> GeneratedSummary | None:
+            # Blank text is no summary, so the next permitted path may still answer.
+            if not text or not text.strip():
+                return None
+            return GeneratedSummary(chunk_hash, text, provider, model, origin)
 
-        # Path 1: MCP sampling (client performs the inference, no file context)
+        async def direct(route: Literal["profile", "commercial"]) -> GeneratedSummary | None:
+            try:
+                text, profile_model = await self._call_direct_api(
+                    _SYSTEM_PROMPT, api_prompt, route=route, **_stop_kwargs(send_check)
+                )
+            except _ProbeTimeout:
+                raise
+            except Exception as exc:
+                logger.warning("Direct API summarization failed (%s)", type(exc).__name__)
+                return None
+            if profile_model:
+                return answered(text, "openai_compatible", profile_model, "profile_single")
+            provider, model = self._commercial_model()
+            return answered(text, provider, model, "direct")
+
+        # Path 1: the configured profile endpoint, with file context
+        if (
+            self.summarization_config.get("base_url")
+            and self._has_direct_api()
+            and not _stop_requested(send_check)
+            and (answer := await direct("profile"))
+        ):
+            return answer
+
+        # Path 2: BAML SummarizeChunkAlone (Cerebras, cache-friendly prompt structure)
+        api_key = os.environ.get("CEREBRAS_API_KEY")
+        if (
+            _commercial_allowed()
+            and api_key
+            and not _transport_failed(_CEREBRAS_URL, api_key, _BAML_MODEL)
+            and not _stop_requested(send_check)
+        ):
+            try:
+                from baml_sdk import SummarizeChunkAlone
+
+                def stopped() -> bool:
+                    return _stop_requested(send_check) or not _commercial_allowed()
+
+                async with _cerebras_client(api_key) as client:
+                    with _provider_request(stopped):
+                        result = await _dispatch_provider(
+                            SummarizeChunkAlone,
+                            transport=(_CEREBRAS_URL, api_key, _BAML_MODEL),
+                            client=client,
+                            language=language,
+                            symbol=symbol or "unknown",
+                            line_start=chunk_start,
+                            line_end=chunk_end,
+                            content=content or "",
+                            parent_context=parent_context or "",
+                            file_context=api_file_context,
+                        )
+                if answer := answered(result.summary, "cerebras", _BAML_MODEL, "baml_single"):
+                    return answer
+            except _SendStopped:
+                return None
+            except Exception as exc:
+                logger.warning(
+                    "BAML SummarizeChunkAlone failed (%s), falling back to direct API",
+                    type(exc).__name__,
+                )
+
+        # Path 3: Direct commercial API (Cerebras raw, Anthropic or OpenAI)
+        if (
+            self._has_direct_api()
+            and not _stop_requested(send_check)
+            and (answer := await direct("commercial"))
+        ):
+            return answer
+
+        # Path 4: MCP sampling (client performs the inference, no file context)
         if self._has_sampling_capability() and not _stop_requested(send_check):
             try:
                 # mcp 2.x marks sampling deprecated (SEP-2577) but it still works
@@ -1065,70 +1354,16 @@ class ChunkWriter:
                 result = await sampling_call
                 content_block = result.content
                 if hasattr(content_block, "text"):
-                    summary_text = content_block.text
+                    text = content_block.text
                 elif isinstance(content_block, list) and content_block:
                     first = content_block[0]
-                    summary_text = getattr(first, "text", str(first))
+                    text = getattr(first, "text", str(first))
                 else:
-                    summary_text = str(content_block)
-                model_name = result.model or None
+                    text = str(content_block)
+                return answered(text, "mcp_sampling", result.model or None, "sampling")
             except Exception as exc:
                 logger.warning("MCP sampling failed (%s)", type(exc).__name__)
-
-        # Path 2: BAML SummarizeChunkAlone (Cerebras, cache-friendly prompt structure)
-        if (
-            summary_text is None
-            and commercial_egress_allowed()
-            and learned_models_allowed()
-            and os.environ.get("CEREBRAS_API_KEY")
-            and not _stop_requested(send_check)
-        ):
-            try:
-                from baml_sdk import SummarizeChunkAlone
-
-                if _stop_requested(send_check):
-                    return None
-                _generation_call()
-                result = await SummarizeChunkAlone(
-                    language=language,
-                    symbol=symbol or "unknown",
-                    line_start=chunk_start,
-                    line_end=chunk_end,
-                    content=content or "",
-                    parent_context=parent_context or "",
-                    file_context=api_file_context,
-                )
-                summary_text = result.summary
-                provider, model_name, origin = "cerebras", "gpt-oss-120b", "baml_single"
-            except Exception as exc:
-                logger.warning(
-                    "BAML SummarizeChunkAlone failed (%s), falling back to direct API",
-                    type(exc).__name__,
-                )
-
-        # Path 3: Direct API fallback (Anthropic / OpenAI raw call, or Cerebras raw)
-        if summary_text is None and self._has_direct_api() and not _stop_requested(send_check):
-            try:
-                summary_text, resolved_model_name = await self._call_direct_api(
-                    _SYSTEM_PROMPT, api_prompt, **_stop_kwargs(send_check)
-                )
-                if resolved_model_name:
-                    provider, model_name, origin = (
-                        "openai_compatible",
-                        resolved_model_name,
-                        "profile_single",
-                    )
-                else:
-                    provider, model_name = self._commercial_model()
-                    origin = "direct"
-            except _ProbeTimeout:
-                raise
-            except Exception as exc:
-                logger.warning("Direct API summarization failed (%s)", type(exc).__name__)
-
-        if not summary_text or not summary_text.strip():
-            return None
-        return GeneratedSummary(chunk_hash, summary_text, provider, model_name, origin)
+        return None
 
     def _lazy_evidence(
         self, file_id: int, chunk: dict[str, Any]
@@ -1410,7 +1645,7 @@ class FileBatchSummarizer(ChunkWriter):
         summaries: list[GeneratedSummary] = []
 
         for offset in range(0, len(chunks), _PROFILE_BATCH_CHUNK_COUNT):
-            if not learned_models_allowed() or await self._profile_stop_after_resolution(
+            if not self._profile_allowed() or await self._profile_stop_after_resolution(
                 cancel_check
             ):
                 break
@@ -1451,6 +1686,9 @@ class FileBatchSummarizer(ChunkWriter):
                 if (tally := _CALL_TALLY.get()) and tally.revoked:
                     return []
                 parsed = self._parse_profile_batch_response(response_text)
+                accepted = _accepted_summaries(parsed, batch)
+                if not accepted:
+                    raise ValueError("Profile batch response had no usable summaries")
             except _SendStopped:
                 break
             except TimeoutError:
@@ -1473,7 +1711,6 @@ class FileBatchSummarizer(ChunkWriter):
                     cancel_check=cancel_check,
                 )
                 return [*summaries, *tail]
-            accepted = _accepted_summaries(parsed, batch)
             summaries.extend(
                 replace(
                     item,
@@ -1499,7 +1736,7 @@ class FileBatchSummarizer(ChunkWriter):
         Raises ``FileTooLargeError`` when *file_content* exceeds the threshold
         so callers can switch to the per-chunk fallback.
         """
-        if not commercial_egress_allowed() or not learned_models_allowed():
+        if not _commercial_allowed():
             raise RuntimeError("Deployment policy forbids commercial summarization")
         if len(file_content) > _BATCH_FILE_SIZE_THRESHOLD:
             raise FileTooLargeError(
@@ -1522,18 +1759,31 @@ class FileBatchSummarizer(ChunkWriter):
             for c in chunks
         ]
 
-        # Imports and input construction can outlive the admitted generation.
-        if (tally := _CALL_TALLY.get()) and _stop_requested(tally.batch_send_check):
+        api_key = os.environ.get("CEREBRAS_API_KEY", "")
+        tally = _CALL_TALLY.get()
+
+        def stopped() -> bool:
+            # Imports and request construction can outlive the admitted generation.
+            return (
+                tally is not None and _stop_requested(tally.batch_send_check)
+            ) or not _commercial_allowed()
+
+        try:
+            async with _cerebras_client(api_key) as client:
+                with _provider_request(stopped, len(chunks)):
+                    result = await _dispatch_provider(
+                        SummarizeFileChunks,
+                        transport=(_CEREBRAS_URL, api_key, _BAML_MODEL),
+                        client=client,
+                        language=language,
+                        file_path=file_path,
+                        file_content=file_content,
+                        chunks=chunk_inputs,
+                    )
+        except _SendStopped:
             return ()
-        _generation_call(len(chunks))
-        result = await SummarizeFileChunks(
-            language=language,
-            file_path=file_path,
-            file_content=file_content,
-            chunks=chunk_inputs,
-        )
         return tuple(
-            replace(item, provider_name="cerebras", llm_model="gpt-oss-120b", origin="baml_batch")
+            replace(item, provider_name="cerebras", llm_model=_BAML_MODEL, origin="baml_batch")
             for item in _normalize_generated_summaries(result.summaries)
         )
 
@@ -1726,7 +1976,7 @@ class FileBatchSummarizer(ChunkWriter):
         active_chunks = to_summarize[:max_chunks] if max_chunks is not None else to_summarize
         existing_authoritative = len(chunks) - len(to_summarize)
 
-        if not learned_models_allowed() or (
+        if not self._profile_allowed() or (
             not self.summarization_config.get("base_url") and not commercial_egress_allowed()
         ):
             return self._blocked_call_result(
@@ -1776,7 +2026,7 @@ class FileBatchSummarizer(ChunkWriter):
         reused: dict[str, Prior] = {}
         evidence: dict[str, Evidence] = {}
         enabled = mode is not settings.DecisionMode.OFF and self.can_summarize()
-        if enabled and not settings.summary_decisions_allowed(mode):
+        if enabled and not settings.summary_decisions_enabled(mode):
             tally.work.fallback("denied", len(active_chunks))
             enabled = False
         if active_chunks and (persist and self.summarization_config.get("base_url") or enabled):
@@ -1790,7 +2040,7 @@ class FileBatchSummarizer(ChunkWriter):
             and prior_rows
             and prior_rows.path == file_path
             and evidence
-            and settings.summary_decisions_allowed(mode)
+            and settings.summary_decisions_enabled(mode)
             and not stop_generation()
         ):
             try:
@@ -1812,6 +2062,7 @@ class FileBatchSummarizer(ChunkWriter):
             tally.work.fallback("unverified_prior", len(active_chunks))
         if enabled and (not persist or candidates):
             local, reused = await partition(
+                mode=mode,
                 chunks=active_chunks,
                 source=file_content,
                 evidence=evidence,
@@ -2736,7 +2987,7 @@ class LazyChunkWriter(ChunkWriter):
         identity = None
         if "metadata" not in chunk_data or self.decision_fixture is not None:
             identity = _database_identity(self.db_path)
-            if identity is None and settings.summary_decisions_allowed(
+            if identity is None and settings.summary_decisions_enabled(
                 settings.summary_decision_mode()
             ):
                 self.fenced_writes += 1

@@ -274,6 +274,47 @@ Manual summary tools stay separate from the full-sync contract:
 - `summarize_sample` is a diagnostic/sample tool for inspecting summary output
   and does not satisfy the full-sync semantic build contract by itself.
 
+When a chunk is summarized on its own, the configured profile endpoint is tried
+first, with the surrounding file as context. If it gives no summary and
+`CEREBRAS_API_KEY` is set, BAML tries Cerebras next. One direct provider follows:
+the first of Cerebras, Anthropic and OpenAI that has a key. A failure there does
+not move on to the next provider. MCP client sampling is the last fallback. The
+deployment profile must permit commercial egress for all of these fallbacks.
+
+The same permission covers the profile endpoint itself. If the profile names a
+known hosted API, such as the OpenAI endpoint in the bundled `commercial_high`
+profile, any `MCP_DEPLOYMENT_PROFILE` other than an opted-in `commercial` refuses
+it before the model probe, the semantic preflight chat check and each summary
+request. Private and local hosts still require permission to use learned models.
+Selecting `lexical_only` stops both the enrichment model probe and the chat
+check. Leaving the variable unset keeps the earlier unrestricted behavior.
+The check cannot detect unlisted providers or private forwarding proxies.
+
+After a connection failure, that endpoint is skipped for the rest of the file
+call, or of the single-chunk call when a chunk is summarized on its own. This
+applies to every route that would reach it, including BAML and the direct
+provider. A rate limit skips only the affected model and credential. If a batch
+times out or returns a server error, recovery tries a smaller single-chunk
+request before skipping the endpoint. If a profile batch returns no usable
+summaries, recovery can add one request per selected chunk within the remaining
+limits. A partly successful batch keeps its valid results without retrying the
+missing entries. Recovery skips earlier successful batches.
+
+BAML resolves the Cerebras key when it sends a request. To match a rate limit
+to the key actually used during rotation, each call copies `CEREBRAS_API_KEY`
+to a temporary `MCP_BAML_KEY_*` environment variable. The client references
+that name so opt-in recordings omit the key value. The variable is removed
+when the call ends. Child processes started during the call can inherit it.
+Use an explicit environment allowlist when launching child processes that
+must not receive provider keys.
+
+Two time limits apply to the model probe (`GET /models`). If the file call's own
+deadline passes while the probe is running, or every probe slot is busy, the
+attempt stops without a summary request. If only the probe's socket times out, or
+the response is an error or not a model list, the model is unverified: the
+request uses the configured model name, and its summary is not reused later as
+verified evidence.
+
 ## Large First Semantic Build
 
 A full semantic build summarizes every chunk before it writes any vector, and

@@ -2061,9 +2061,12 @@ async def test_explicit_profiles_do_not_leak_summary_egress(
         store.close()
 
 
+@pytest.mark.parametrize("during_probe", [False, True])
 @pytest.mark.asyncio
-async def test_lexical_policy_blocks_profile_client_construction(tmp_path, monkeypatch):
-    monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "lexical_only")
+async def test_lexical_policy_blocks_profile_client_construction(
+    tmp_path, monkeypatch, during_probe
+):
+    monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "fleet_local" if during_probe else "lexical_only")
     constructed = []
 
     def unexpected_client(**kwargs):
@@ -2076,7 +2079,13 @@ async def test_lexical_policy_blocks_profile_client_construction(tmp_path, monke
         None,
         summarization_config={"base_url": "http://127.0.0.1:9/v1"},
     )
-    monkeypatch.setattr(writer, "_resolve_effective_profile_model", lambda: None)
+
+    def revoke_during_probe():
+        assert during_probe
+        monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "lexical_only")
+        return EnrichmentModelResolution("chat", "chat", "configured")
+
+    monkeypatch.setattr(writer, "_resolve_effective_profile_model", revoke_during_probe)
     with pytest.raises(RuntimeError, match="Deployment policy"):
         await writer._call_profile_api("synthetic system", "synthetic input")
     assert constructed == []
@@ -2126,63 +2135,170 @@ async def test_permitted_commercial_summary_fallback_remains_available(
 # --- Stop checks before every outbound summary call (#121, PR #157) ---
 
 
-@pytest.mark.parametrize("stop_set", [True, False])
-@pytest.mark.asyncio
-async def test_stop_during_a_sampling_failure_starts_no_baml_or_direct_call(
-    tmp_path, monkeypatch, stop_set
-):
-    store, file_id = _seed_chunk_summary_tables(tmp_path / "stop.db", tmp_path)
-    store.close()
+_CHUNK_ROUTES = ["profile", "baml", "direct", "sampling"]
+_CHUNK_PROVENANCE = {
+    "profile": ("openai_compatible", "profile-model", "profile_single"),
+    "baml": ("cerebras", "gpt-oss-120b", "baml_single"),
+    "direct": ("cerebras", "llama3.1-8b", "direct"),
+    "sampling": ("mcp_sampling", "sampling-model", "sampling"),
+}
+
+
+def _chunk_route_fixture(tmp_path, monkeypatch, outcomes, *, base_url=True, on_call=None):
+    """A writer with every route available. ``outcomes`` maps a route to its text or error."""
+    from mcp_server.indexing.summarization import _dispatch_provider
+
     monkeypatch.delenv("MCP_DEPLOYMENT_PROFILE", raising=False)
     monkeypatch.setenv("CEREBRAS_API_KEY", "dummy-offline")
-    stop = {"requested": False}
-    calls: list[str] = []
+    store, file_id = _seed_chunk_summary_tables(tmp_path / "routes.db", tmp_path)
+    store.close()
+    calls: list[tuple[str, str]] = []
 
-    class FailingSamplingSession:
-        def create_message(self, **_kwargs):
-            async def fail():
-                calls.append("sampling")
-                stop["requested"] = True
-                raise RuntimeError("sampling failed")
+    def answer(route, prompt):
+        calls.append((route, prompt))
+        if on_call is not None:
+            on_call(route)
+        outcome = outcomes.get(route, RuntimeError(f"{route} unavailable"))
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
 
-            return fail()
+    async def profile(_system, prompt):
+        return answer("profile", prompt), "profile-model"
 
-    async def fake_baml(**_kwargs):
-        calls.append("baml")
-        return SimpleNamespace(summary="Summary from BAML. It is synthetic.")
+    async def direct(_system, prompt):
+        return answer("direct", prompt)
 
-    async def fake_direct(*_args, **_kwargs):
-        calls.append("direct")
-        return "Summary from the direct API. It is synthetic.", None
+    async def baml(**kwargs):
+        return SimpleNamespace(summary=answer("baml", kwargs["file_context"]))
+
+    async def sample(*, messages, **_kwargs):
+        text = answer("sampling", messages[0].content.text)
+        return SimpleNamespace(content=SimpleNamespace(text=text), model="sampling-model")
 
     writer = ChunkWriter(
-        db_path=str(tmp_path / "stop.db"),
+        db_path=str(tmp_path / "routes.db"),
         qdrant_client=None,
-        session=FailingSamplingSession(),
+        session=SimpleNamespace(
+            client_params=SimpleNamespace(capabilities=SimpleNamespace(sampling=object())),
+            create_message=sample,
+        ),
+        summarization_config=(
+            {"base_url": "http://127.0.0.1:9/v1", "model_name": "chat", "profile_id": "fixture"}
+            if base_url
+            else {}
+        ),
     )
-    monkeypatch.setattr(writer, "_has_sampling_capability", lambda: True)
-    monkeypatch.setattr("baml_sdk.SummarizeChunkAlone", fake_baml)
-    monkeypatch.setattr(writer, "_call_direct_api", fake_direct)
-
-    summary = await writer.summarize_chunk(
-        chunk_hash="chunk-stop",
-        file_id=file_id,
-        chunk_start=1,
-        chunk_end=2,
-        symbol="alpha",
-        content="def alpha():\n    return 1\n",
-        language="python",
-        is_authoritative=True,
-        cancel_check=(lambda: stop["requested"]) if stop_set else None,
+    writer._profile_model_resolution = EnrichmentModelResolution(
+        "chat", "profile-model", "single_served_model", ["profile-model"], True
+    )
+    monkeypatch.setattr("baml_sdk.SummarizeChunkAlone", baml)
+    monkeypatch.setattr(
+        writer, "_call_profile_api", lambda *args: _dispatch_provider(profile, *args)
+    )
+    monkeypatch.setattr(
+        writer, "_call_cerebras_api", lambda *args: _dispatch_provider(direct, *args)
     )
 
-    if stop_set:
-        assert summary is None
-        assert calls == ["sampling"]  # neither BAML nor the direct API started
-    else:
-        # Default (no stop check): the chain falls through exactly as before.
-        assert summary == "Summary from BAML. It is synthetic."
-        assert calls == ["sampling", "baml"]
+    async def summarize(**kwargs):
+        return await writer.summarize_chunk(
+            chunk_hash="chunk-route",
+            file_id=file_id,
+            chunk_start=1,
+            chunk_end=2,
+            symbol="alpha",
+            content="def alpha():\n    return 1\n",
+            language="python",
+            file_content="FILE_CONTEXT = 1\ndef alpha():\n    return 1\n",
+            is_authoritative=True,
+            **kwargs,
+        )
+
+    def rows():
+        with sqlite3.connect(tmp_path / "routes.db") as conn:
+            return conn.execute(
+                "SELECT summary_text, provider_name, llm_model, audit_metadata FROM chunk_summaries"
+            ).fetchall()
+
+    return summarize, calls, rows
+
+
+@pytest.mark.parametrize("base_url", [True, False])
+@pytest.mark.parametrize("unusable", ["error", "blank"])
+@pytest.mark.parametrize("winner", [*_CHUNK_ROUTES, None])
+@pytest.mark.asyncio
+async def test_chunk_routes_try_the_profile_first_and_sampling_last(
+    tmp_path, monkeypatch, base_url, unusable, winner
+):
+    from mcp_server.indexing.summarization import _call_tally
+
+    routes = _CHUNK_ROUTES if base_url else _CHUNK_ROUTES[1:]
+    if winner == "profile" and not base_url:
+        pytest.skip("no profile endpoint is configured")
+    outcomes = {} if unusable == "error" else dict.fromkeys(_CHUNK_ROUTES, "  ")
+    if winner:
+        outcomes[winner] = "Synthetic summary."
+    summarize, calls, rows = _chunk_route_fixture(
+        tmp_path, monkeypatch, outcomes, base_url=base_url
+    )
+    with _call_tally() as tally:
+        summary = await summarize()
+
+    expected = routes[: routes.index(winner) + 1] if winner else routes
+    assert [route for route, _ in calls] == expected  # each route at most once
+    assert tally.work.generation_calls == tally.work.generation_targets == len(expected)
+    assert tally.work.generated_targets == int(winner is not None)
+    for route, prompt in calls:
+        assert ("FILE_CONTEXT" in prompt) == (route != "sampling")
+    if winner is None:
+        assert summary is None and rows() == []
+        return
+    assert summary == "Synthetic summary."
+    ((text, provider, model, audit),) = rows()
+    audit = json.loads(audit)
+    assert text == summary
+    assert (provider, model, audit["origin"]) == _CHUNK_PROVENANCE[winner]
+    assert (audit["provider_name"], audit["llm_model"]) == (provider, model)
+    assert bool(audit.get("base_url")) == ("effective_model_name" in audit) == (winner == "profile")
+
+
+@pytest.mark.parametrize("change", ["stop", "local_only", "lexical_only"])
+@pytest.mark.parametrize("during", _CHUNK_ROUTES[:-1])
+@pytest.mark.asyncio
+async def test_stop_or_policy_change_during_a_chunk_route_starts_no_later_route(
+    tmp_path, monkeypatch, during, change
+):
+    """Neither a commercial provider nor client sampling starts after a revocation."""
+    stop = {"requested": False}
+
+    def revoke(route):
+        if route != during:
+            return
+        if change == "stop":
+            stop["requested"] = True
+        else:
+            posture = "standalone_local" if change == "local_only" else change
+            monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", posture)
+
+    summarize, calls, rows = _chunk_route_fixture(
+        tmp_path, monkeypatch, {"sampling": "Unexpected summary."}, on_call=revoke
+    )
+    assert await summarize(cancel_check=lambda: stop["requested"]) is None
+    assert [route for route, _ in calls] == _CHUNK_ROUTES[: _CHUNK_ROUTES.index(during) + 1]
+    assert rows() == []
+
+
+@pytest.mark.asyncio
+async def test_profile_probe_timeout_does_not_fall_through_to_sampling(tmp_path, monkeypatch):
+    from mcp_server.indexing.summarization import _ProbeTimeout
+
+    summarize, calls, rows = _chunk_route_fixture(
+        tmp_path, monkeypatch, {"profile": _ProbeTimeout(), "sampling": "Unexpected summary."}
+    )
+    with pytest.raises(_ProbeTimeout):
+        await summarize()
+    assert [route for route, _ in calls] == ["profile"]
+    assert rows() == []
 
 
 @pytest.mark.parametrize("stop_set", [True, False])
@@ -2238,10 +2354,10 @@ async def test_stop_during_profile_recovery_starts_no_next_batch(tmp_path, monke
 
 @pytest.mark.parametrize("stop_set", [True, False])
 @pytest.mark.asyncio
-async def test_stop_before_model_resolution_never_starts_the_models_probe(
+async def test_stop_after_a_failed_probe_neither_probes_again_nor_stores(
     tmp_path, monkeypatch, stop_set
 ):
-    """A stop while a generation runs prevents both probing and storage."""
+    """A stop while a fallback generation runs prevents both probing and storage."""
     from mcp_server.indexing import summarization
 
     store, file_id = _seed_chunk_summary_tables(tmp_path / "probe.db", tmp_path)
@@ -2253,12 +2369,7 @@ async def test_stop_before_model_resolution_never_starts_the_models_probe(
 
     def fake_resolve(**kwargs):
         probes.append(kwargs["base_url"])
-        return EnrichmentModelResolution(
-            configured_model=kwargs["configured_model"],
-            effective_model="served-model",
-            resolution_strategy="single_served_model",
-            available_models=["served-model"],
-        )
+        raise ConnectionError("profile endpoint unavailable")
 
     async def baml_succeeds_after_stop(**_kwargs):
         stop["requested"] = True  # the stop arrives while BAML is in flight
@@ -2294,13 +2405,12 @@ async def test_stop_before_model_resolution_never_starts_the_models_probe(
             "SELECT llm_model, audit_metadata FROM chunk_summaries WHERE chunk_hash = ?",
             ("chunk-probe",),
         ).fetchone()
+    assert probes == ["http://127.0.0.1:9/v1"]
     if stop_set:
         assert summary is None and row is None
-        assert probes == []
     else:
         assert summary == "Summary from BAML. It is synthetic."
-        # BAML owns this answer. A configured profile endpoint was never involved.
-        assert probes == []
+        # BAML owns this answer. The failed profile endpoint is not credited.
         assert row[0] == "gpt-oss-120b"
         audit = json.loads(row[1])
         assert audit["provider_name"] == "cerebras"

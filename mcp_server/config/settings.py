@@ -1150,6 +1150,83 @@ def commercial_egress_allowed(env: Optional[Mapping[str, str]] = None) -> bool:
     return _env_truthy(environ.get(ALLOW_COMMERCIAL_EGRESS_ENV))
 
 
+#: Domains of hosted model APIs. A profile that names one, or a subdomain, is
+#: commercial whatever its ID or provider label says.
+_COMMERCIAL_MODEL_DOMAINS = (
+    "ai21.com",
+    "ai-gateway.vercel.sh",
+    "anthropic.com",
+    "api.cloudflare.com",
+    "api.nvidia.com",
+    "baseten.co",
+    "bigmodel.cn",
+    "cerebras.ai",
+    "cognitiveservices.azure.com",
+    "cohere.ai",
+    "cohere.com",
+    "dashscope.aliyuncs.com",
+    "dashscope-intl.aliyuncs.com",
+    "deepinfra.com",
+    "deepseek.com",
+    "fireworks.ai",
+    "gateway.ai.cloudflare.com",
+    "githubcopilot.com",
+    "googleapis.com",
+    "groq.com",
+    "huggingface.co",
+    "hyperbolic.xyz",
+    "inference.ai.azure.com",
+    "minimax.io",
+    "mistral.ai",
+    "models.ai.azure.com",
+    "models.github.ai",
+    "moonshot.ai",
+    "moonshot.cn",
+    "novita.ai",
+    "openai.azure.com",
+    "openai.com",
+    "openrouter.ai",
+    "perplexity.ai",
+    "replicate.com",
+    "sambanova.ai",
+    "services.ai.azure.com",
+    "siliconflow.cn",
+    "siliconflow.com",
+    "together.ai",
+    "together.xyz",
+    "voyageai.com",
+    "x.ai",
+    "z.ai",
+)
+
+
+def _is_commercial_endpoint(url: str) -> bool:
+    """Recognize hosted model APIs. An unreadable destination is never assumed private."""
+    try:
+        host = (urlparse(url.strip()).hostname or "").rstrip(".")
+    except ValueError:
+        return True
+    return (
+        not host
+        or any(
+            host == domain or host.endswith(f".{domain}") for domain in _COMMERCIAL_MODEL_DOMAINS
+        )
+        # Other amazonaws.com names can be the operator's own servers.
+        or (host.startswith("bedrock") and host.endswith(".amazonaws.com"))
+    )
+
+
+def endpoint_egress_allowed(url: str, env: Optional[Mapping[str, str]] = None) -> bool:
+    """Return whether a configured model endpoint may receive source code.
+
+    Permitted commercial egress, including the unset legacy posture, allows any
+    endpoint. Otherwise only known hosted APIs are refused, so an operator's own
+    host keeps working under any name. A private proxy to a hosted API cannot be
+    recognized here. Check :func:`learned_models_allowed` separately.
+    """
+    return commercial_egress_allowed(env) or not _is_commercial_endpoint(url)
+
+
 def learned_models_allowed(env: Optional[Mapping[str, str]] = None) -> bool:
     """Return ``True`` unless the profile is EXPLICITLY ``lexical_only``.
 
@@ -1213,6 +1290,13 @@ def summary_decisions_allowed(mode: DecisionMode) -> bool:
         and summary_decision_mode() is mode
         and _jev_allowed("MCP_SUMMARY_DECISION_PROVIDER")
     )
+
+
+def summary_decisions_enabled(mode: DecisionMode) -> bool:
+    """Admit local enforce on its opt-in alone. Shadow sends source and keeps every gate."""
+    if mode is DecisionMode.ENFORCE:
+        return summary_decision_mode() is mode
+    return summary_decisions_allowed(mode)
 
 
 def role_decisions_allowed(mode: DecisionMode) -> bool:

@@ -484,6 +484,32 @@ def summary_opt_in(monkeypatch):
     monkeypatch.setenv("TYPESAFE_API_KEY", "offline-only")
 
 
+@pytest.mark.parametrize("mode", ["off", "unknown", "shadow", "enforce"])
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("MCP_SUMMARY_DECISION_PROVIDER", "openai"),
+        ("MCP_DEPLOYMENT_PROFILE", "fleet_local"),
+        ("MCP_ALLOW_COMMERCIAL_EGRESS", "0"),
+        ("TYPESAFE_API_KEY", ""),
+    ],
+)
+def test_local_summary_enforce_grants_no_provider_access(
+    summary_opt_in, monkeypatch, mode, key, value
+):
+    from mcp_server.config import settings
+
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
+    monkeypatch.setenv(key, value)
+    current = settings.summary_decision_mode()
+    denied = key != "TYPESAFE_API_KEY"  # The adapter checks the credential at dispatch.
+    provider = mode in ("shadow", "enforce") and not denied
+    assert settings.summary_decisions_allowed(current) is provider
+    assert settings.summary_decisions_enabled(current) is (mode == "enforce" or provider)
+    monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
+    assert not settings.summary_decisions_enabled(current)
+
+
 @pytest.mark.parametrize("mode", ["shadow", "enforce"])
 @pytest.mark.parametrize(
     "key,value",
@@ -564,3 +590,38 @@ async def test_denied_decision_never_accesses_provider(
         decision = await decide(**kwargs, deadline=time.monotonic() + 1, fixture=injection)
         assert decision.reason == ("off" if key == f"MCP_{feature}_DECISIONS" else "denied")
         assert not decision.attempted and not decision.scores and not decision.can_enforce
+
+
+@pytest.mark.parametrize("profile", ["fleet_local", "standalone_local", "lexical_only", "unknown"])
+@pytest.mark.parametrize(
+    "url,local",
+    [
+        ("https://api.openai.com/v1", False),
+        ("https://API.OpenAI.com.:443/v1/", False),
+        ("https://user@eu.api.openai.com/v1", False),
+        ("https://team.openai.azure.com/openai/v1", False),
+        ("https://api.cerebras.ai/v1", False),
+        ("https://api.anthropic.com/v1", False),
+        ("https://openrouter.ai/api/v1", False),
+        ("https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1", False),
+        ("https://generativelanguage.googleapis.com/v1beta/openai", False),
+        ("api.openai.com/v1", False),
+        ("http://[broken/v1", False),
+        ("http://ai:8002/v1", True),
+        ("http://127.0.0.1:9/v1", True),
+        ("http://[::1]:8002/v1", True),
+        ("http://10.0.0.4:8002/v1", True),
+        ("https://vllm.corp.example/v1", True),
+        ("https://ec2-1-2-3-4.compute-1.amazonaws.com/v1", True),
+        ("https://notopenai.com/v1", True),
+        ("https://api.openai.com.corp.example/v1", True),
+    ],
+)
+def test_endpoint_permission_follows_its_destination(profile, url, local):
+    from mcp_server.config.settings import endpoint_egress_allowed
+
+    assert endpoint_egress_allowed(url, {"MCP_DEPLOYMENT_PROFILE": profile}) is local
+    assert endpoint_egress_allowed(url, {})
+    commercial = {"MCP_DEPLOYMENT_PROFILE": "commercial"}
+    assert endpoint_egress_allowed(url, commercial) is local
+    assert endpoint_egress_allowed(url, {**commercial, "MCP_ALLOW_COMMERCIAL_EGRESS": "1"})

@@ -141,6 +141,20 @@ class TestDocumentCategoryDetection:
         assert category2 == DocumentCategory.TUTORIAL
 
 
+class TestDefaultModel:
+    """Test the model used when the caller does not choose one."""
+
+    def test_default_matches_supported_light_model(self, tmp_path):
+        from mcp_server.config.settings import SummarizationSettings
+
+        service = ContextualEmbeddingService(api_key="test", cache_dir=tmp_path)
+        assert service.model == SummarizationSettings().anthropic_model
+
+    def test_explicit_model_is_kept(self, tmp_path):
+        service = ContextualEmbeddingService(api_key="test", model="chosen", cache_dir=tmp_path)
+        assert service.model == "chosen"
+
+
 class TestContextCache:
     """Test context caching functionality."""
 
@@ -324,11 +338,11 @@ class TestContextGenerationMetrics:
         assert metrics.total_tokens_input == 1000
         assert metrics.total_tokens_output == 500
 
-        # Check cost calculation (based on Claude 3.5 Sonnet pricing)
-        # Input: $3 per million tokens = 0.003 per 1000
-        # Output: $15 per million tokens = 0.015 per 1000
-        expected_cost = (1000 * 0.003 + 500 * 0.015) / 1000
-        assert abs(metrics.total_cost - expected_cost) < 0.0001
+        # Check cost calculation (based on Claude Haiku 4.5 pricing)
+        # Input: $1 per million tokens = 0.001 per 1000
+        # Output: $5 per million tokens = 0.005 per 1000
+        expected_cost = (1000 * 0.001 + 500 * 0.005) / 1000
+        assert abs(metrics.total_cost - expected_cost) < 1e-9
 
         # Add more usage
         metrics.add_usage(500, 250)
