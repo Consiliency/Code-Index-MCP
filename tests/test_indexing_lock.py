@@ -1,12 +1,18 @@
 """Tests for SL-2: per-repo reentrant indexing lock registry (IF-0-P12-2)."""
 
+import fcntl
 import multiprocessing
 import threading
+import time
 from contextlib import AbstractContextManager
 
 import pytest
 
-from mcp_server.indexing.lock_registry import IndexingLockRegistry, lock_registry
+from mcp_server.indexing.lock_registry import (
+    IndexingLockRegistry,
+    WriterWaitCancelled,
+    lock_registry,
+)
 
 
 class TestIndexingLockRegistryReentrancy:
@@ -182,3 +188,65 @@ def test_process_writer_exclusion_and_crash_release(tmp_path):
             worker.terminate()
         worker.join(5)
         worker.close()
+
+
+class TestShutdownEndsTheWait:
+    """A shutdown ends a blocked writer without ever admitting it."""
+
+    @staticmethod
+    def _blocked_writer(registry, repo):
+        outcome = []
+
+        def write():
+            try:
+                with registry.acquire("repo", repo_path=repo):
+                    outcome.append("admitted")
+            except TimeoutError as exc:
+                outcome.append(type(exc))
+
+        thread = threading.Thread(target=write, daemon=True)
+        thread.start()
+        time.sleep(0.2)
+        assert thread.is_alive() and not outcome
+        return thread, outcome
+
+    @pytest.mark.parametrize("holder", ["process", "thread"])
+    def test_cancelled_wait_is_not_admission(self, tmp_path, holder):
+        registry = IndexingLockRegistry()
+        lock_path = tmp_path / ".mcp-index" / "writer.lock"
+        lock_path.parent.mkdir()
+        with lock_path.open("w") as other:
+            if holder == "process":
+                # A separate open file description conflicts as another process does.
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                thread, outcome = self._blocked_writer(registry, tmp_path)
+                registry.cancel_waits()
+                thread.join(timeout=10)
+            else:
+                with registry.acquire("repo", repo_path=tmp_path):
+                    thread, outcome = self._blocked_writer(registry, tmp_path)
+                    registry.cancel_waits()
+                    thread.join(timeout=10)
+                    # The holder keeps its lock and may still enter it again.
+                    with registry.acquire("repo", repo_path=tmp_path):
+                        pass
+            assert outcome == [WriterWaitCancelled]
+
+        # The abandoned wait left nothing behind: a free lock can be taken.
+        with registry.acquire("repo", repo_path=tmp_path, timeout=0):
+            pass
+
+    def test_probe_still_reports_busy_and_waits_can_be_allowed_again(self, tmp_path):
+        registry = IndexingLockRegistry()
+        lock_path = tmp_path / ".mcp-index" / "writer.lock"
+        lock_path.parent.mkdir()
+        registry.cancel_waits()
+        with lock_path.open("w") as other:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with pytest.raises(TimeoutError, match="busy"):
+                with registry.acquire("repo", repo_path=tmp_path, timeout=0):
+                    pytest.fail("the lock is held elsewhere")
+            registry.allow_waits()
+            thread, outcome = self._blocked_writer(registry, tmp_path)
+        thread.join(timeout=10)
+        assert outcome == ["admitted"]

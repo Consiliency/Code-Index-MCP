@@ -13,6 +13,16 @@ from enum import Enum
 from pathlib import Path
 from typing import Dict, Optional
 
+#: How often a blocked writer retries, and so how soon it notices a shutdown.
+_WAIT_POLL_SECONDS = 0.05
+
+
+class WriterWaitCancelled(TimeoutError):
+    """Shutdown ended a wait for the writer lock; the lock was never held.
+
+    A ``TimeoutError``, so callers treat it like any other busy writer.
+    """
+
 
 class IndexingLockRegistry:
     """Thread-safe registry of per-repo RLocks.
@@ -26,6 +36,32 @@ class IndexingLockRegistry:
         self._locks: Dict[str, threading.RLock] = {}
         self._registry_lock = threading.Lock()
         self._held = threading.local()
+        self._waits_cancelled = threading.Event()
+
+    def cancel_waits(self) -> None:
+        """End every current and later wait for a contended lock (shutdown).
+
+        Locks already held and locks that are free are not affected: cleanup
+        may still need them.
+        """
+        self._waits_cancelled.set()
+
+    def allow_waits(self) -> None:
+        """Undo ``cancel_waits`` for a process that outlives its server.
+
+        Call it only once the cancelled writers have ended: a waiter polls, so
+        it can miss a cancellation that is undone at once.
+        """
+        self._waits_cancelled.clear()
+
+    def _check_wait(self, repo_id: str, deadline: float) -> float:
+        """Return how long a blocked writer may wait before it tries again."""
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"Index writer busy for {repo_id}")
+        if self._waits_cancelled.is_set():
+            raise WriterWaitCancelled(f"Shutdown ended the index writer wait for {repo_id}")
+        return min(_WAIT_POLL_SECONDS, remaining)
 
     @contextmanager
     def acquire(self, repo_id: str, *, repo_path: Optional[Path] = None, timeout: float = 30.0):
@@ -40,8 +76,9 @@ class IndexingLockRegistry:
                 self._locks[key] = threading.RLock()
             lock = self._locks[key]
         deadline = time.monotonic() + timeout
-        if not lock.acquire(timeout=timeout):
-            raise TimeoutError(f"Index writer busy for {repo_id}")
+        if not lock.acquire(timeout=0):
+            while not lock.acquire(timeout=self._check_wait(repo_id, deadline)):
+                pass
         try:
             if repo_path is None:
                 yield
@@ -61,9 +98,7 @@ class IndexingLockRegistry:
                         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         break
                     except BlockingIOError:
-                        if time.monotonic() >= deadline:
-                            raise TimeoutError(f"Index writer busy for {repo_id}")
-                        time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+                        self._waits_cancelled.wait(self._check_wait(repo_id, deadline))
                 held.add(lock_path)
                 try:
                     yield

@@ -510,7 +510,8 @@ async def serve(args: argparse.Namespace, publish: Callable) -> None:
         arm_key=args.arm_key,
     )
     with adapter.install(stdio_runner):
-        await stdio_runner._serve(registry_path=args.registry)
+        # This process exits once the report is out: a late SIGTERM must not lose it.
+        await stdio_runner._serve(registry_path=args.registry, owns_process=True)
     # An empty report also closes the arm. A competing launcher cannot
     # publish an empty report over the launcher that owns the writer.
     if not adapter.requests and not claim_mutation(mutation_claim):

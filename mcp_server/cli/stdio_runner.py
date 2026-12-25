@@ -51,6 +51,7 @@ from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
 from mcp_server.dispatcher.simple_dispatcher import SimpleDispatcher
 from mcp_server.health.repository_readiness import ReadinessClassifier, RepositoryReadinessState
 from mcp_server.indexing.decision_policy import ROLES
+from mcp_server.indexing.lock_registry import lock_registry
 from mcp_server.metrics.prometheus_exporter import (
     PrometheusExporter,
     get_prometheus_exporter,
@@ -2375,6 +2376,7 @@ async def _serve(registry_path=None, *, owns_process: bool = False) -> None:
     global _git_index_manager, dispatcher
 
     _shutdown_called = False
+    lock_registry.allow_waits()
 
     from dotenv import load_dotenv
 
@@ -2472,6 +2474,9 @@ async def _serve(registry_path=None, *, owns_process: bool = False) -> None:
             request_shutdown = getattr(git_index_manager, "request_shutdown", None)
             if callable(request_shutdown):
                 request_shutdown()
+            # A writer still waiting for another process's rebuild cannot see
+            # that request: it would outlast the grace window the same way.
+            lock_registry.cancel_waits()
         serve_scope.cancel()
 
     hold_sigterm = owns_process and os.name == "posix"
@@ -2545,6 +2550,9 @@ async def _serve(registry_path=None, *, owns_process: bool = False) -> None:
             for transport in transports:
                 transport.close()
             await _loop.shutdown_default_executor()
+            if cleanup_succeeded:
+                # Nothing of this server waits any more; an embedding process may.
+                lock_registry.allow_waits()
             if cleanup_succeeded and watchdog is not None:
                 watchdog.cancel()
             if hold_sigterm:
