@@ -7,6 +7,10 @@ process.
 
 import asyncio
 import os
+import runpy
+import shutil
+import sys
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -186,3 +190,24 @@ def test_embedded_stdio_server_loads_the_same_files(loading_checkout, monkeypatc
     monkeypatch.setattr(stdio_runner, "initialize_stateless_services", started)
     with pytest.raises(Stop, match="r.json"):
         asyncio.run(stdio_runner._serve())
+
+
+def test_cli_script_uses_the_same_files(loading_checkout, monkeypatch):
+    """`make semantic-setup` and docs/tools/cli-setup-reference.md start the CLI this way."""
+    source = Path(__file__).resolve().parents[1] / "scripts" / "cli" / "mcp_cli.py"
+    script = loading_checkout / "scripts" / "cli" / "mcp_cli.py"
+    script.parent.mkdir(parents=True)
+    shutil.copy(source, script)
+    (loading_checkout / ".env.local").write_text("MCP_REPO_REGISTRY=state/registry.json\n")
+    (loading_checkout / ".env").write_text("MCP_REPO_REGISTRY=other.json\n")
+    repo, _ = build_temp_repo(loading_checkout, "sample", seed_files={"a.py": "x = 1\n"})
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(sys, "argv", [str(script), "repository", "register", "."])
+
+    with pytest.raises(SystemExit) as exited:
+        runpy.run_path(str(script), run_name="__main__")
+
+    assert exited.value.code == 0
+    assert str(repo) in (loading_checkout / "state" / "registry.json").read_text()
+    assert not (repo / "other.json").exists()
