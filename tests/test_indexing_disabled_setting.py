@@ -90,7 +90,7 @@ def registered(tmp_path) -> SimpleNamespace:
 
 
 def _run(command, capsys, *args: str) -> tuple[int, str]:
-    # Not CliRunner: pytest.ini's live logging resets sys.stdout and loses its output.
+    # Not CliRunner: live logging (``-o log_cli=true``) resets sys.stdout and loses its output.
     capsys.readouterr()
     with pytest.raises(SystemExit) as exited:
         command.main([*args], prog_name="mcp-index")

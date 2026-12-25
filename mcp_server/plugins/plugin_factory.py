@@ -239,9 +239,9 @@ except ImportError:
 class PluginFactory:
     """Factory for creating language plugins."""
 
-    # Cache of in-flight/completed futures keyed by (language, repo_id).
+    # Cache of in-flight/completed futures keyed by (language, repo_id, semantic).
     # Prevents duplicate cold-starts for concurrent requests to the same plugin.
-    _async_cache: Dict[Tuple[str, str], "asyncio.Future"] = {}
+    _async_cache: Dict[Tuple[str, str, bool], "asyncio.Future"] = {}
 
     @staticmethod
     def _sandbox_enabled(sandbox_enabled: bool | None = None) -> bool:
