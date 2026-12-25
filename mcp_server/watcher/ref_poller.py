@@ -68,6 +68,10 @@ class RefPoller:
             return
 
         repo_id = repo_info.repository_id
+        owner = getattr(repo_info, "registration_id", None)
+        if not owner:
+            logger.warning("ref_poller: skipping unbound registration for %s", repo_id)
+            return
         repo_path = Path(repo_info.path)
         if self._is_unsupported_worktree(repo_path):
             logger.warning("ref_poller: unsupported worktree for %s; skipping", repo_id)
@@ -122,7 +126,9 @@ class RefPoller:
                 # Grammars for languages the published generation left out
                 # now load; sync indexes only their files (#117).
                 logger.info("ref_poller: repairing degraded grammar coverage of %s", repo_id)
-                self._git_index_manager.sync_repository_index(repo_id)
+                self._git_index_manager.sync_repository_index(
+                    repo_id, expected_registration_id=owner, require_auto_sync=True
+                )
             return  # nothing changed
 
         # --- Force-push detection ---
@@ -135,11 +141,15 @@ class RefPoller:
                     last,
                     tip_sha,
                 )
-                self._git_index_manager.enqueue_full_rescan(repo_id)
+                self._git_index_manager.enqueue_full_rescan(
+                    repo_id, expected_registration_id=owner, require_auto_sync=True
+                )
                 return
 
         # Normal fast-forward advance
-        self._git_index_manager.sync_repository_index(repo_id)
+        self._git_index_manager.sync_repository_index(
+            repo_id, expected_registration_id=owner, require_auto_sync=True
+        )
 
     def _coverage_recoverable(self, repo_info: Any) -> bool:
         check = getattr(self._git_index_manager, "recoverable_degraded_languages", None)

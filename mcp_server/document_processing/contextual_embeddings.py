@@ -23,6 +23,9 @@ from .document_interfaces import ChunkType, DocumentChunk
 
 logger = logging.getLogger(__name__)
 
+# Same lightweight Claude model as SummarizationSettings.anthropic_model.
+DEFAULT_CONTEXT_MODEL = "claude-haiku-4-5-20251001"
+
 
 class DocumentCategory(Enum):
     """Categories of documents for context generation."""
@@ -52,9 +55,9 @@ class ContextGenerationMetrics:
         """Add token usage and calculate cost."""
         self.total_tokens_input += input_tokens
         self.total_tokens_output += output_tokens
-        # Claude 3.5 Sonnet pricing (as of 2024)
-        # Input: $3 per million tokens, Output: $15 per million tokens
-        self.total_cost += (input_tokens * 0.003 + output_tokens * 0.015) / 1000
+        # Estimate at the default model's (Claude Haiku 4.5) list price
+        # Input: $1 per million tokens, Output: $5 per million tokens
+        self.total_cost += (input_tokens * 0.001 + output_tokens * 0.005) / 1000
 
 
 @dataclass
@@ -248,7 +251,7 @@ class ContextualEmbeddingService:
     def __init__(
         self,
         api_key: Optional[str] = None,
-        model: str = "claude-3-5-sonnet-20241022",
+        model: str = DEFAULT_CONTEXT_MODEL,
         max_concurrent_requests: int = 5,
         cache_dir: Optional[Path] = None,
         enable_prompt_caching: bool = True,

@@ -172,7 +172,9 @@ gate-counting numbers. Steps:
    index.)
 2. **Bring up the live services.** Qdrant on `localhost:6333`, the OpenAI-compatible
    embedding endpoint, and (for `hybrid_rerank`) a `rerank.v1` endpoint. Export:
-   - `SEMANTIC_COLLECTION_NAME` — the collection to score;
+   - `SEMANTIC_COLLECTION_NAME` — a dedicated evaluation collection. The
+     December 12 driver refuses `code-embeddings`. Without a name the driver
+     skips all network probes and runs only the path control.
    - `SEMANTIC_EMBEDDING_HOST` / `SEMANTIC_EMBEDDING_PORT` / `SEMANTIC_EMBEDDING_BASE_URL`;
    - `SEMANTIC_EMBEDDING_MODEL`, `SEMANTIC_VECTOR_DIMENSION`, `OPENAI_API_KEY`;
    - `RERANK_ENDPOINT_URL`;
@@ -184,8 +186,11 @@ gate-counting numbers. Steps:
      `EXPECTED_PROFILE_FINGERPRINT` / `EXPECTED_PROVIDER_ID` /
      `EXPECTED_PROVIDER_REVISION` match the corresponding recorded fields. The
      run's target `SEMANTIC_COLLECTION_NAME` is always matched against the
-     recorded `collection`. Expectations that are not supplied are only required
-     to be recorded, not matched.
+     recorded `collection`. The current default profile fingerprint includes
+     the embedding recipe. It must match even without an operator pin. Check
+     the served embedding identity per query and the stable reranker provider,
+     model and revision throughout. The driver rereads the collection binding
+     before counting provider results.
 3. **Run the gate driver:**
    ```
    uv run --no-sync python benchmarks/retrieval_eval/runs/inferbound-v10/run_inference_gate.py
@@ -317,6 +322,8 @@ no thresholds were authored or changed in this phase. Holdout ids (reserved):
 uv run --no-sync python benchmarks/retrieval_eval/runs/inferbound-v10/run_inference_gate.py
 ```
 
-Driver and machine-readable artifact:
-`benchmarks/retrieval_eval/runs/inferbound-v10/run_inference_gate.py` and
-`benchmarks/retrieval_eval/runs/inferbound-v10/result.json`.
+The archived artifact remains at
+`benchmarks/retrieval_eval/runs/inferbound-v10/result.json`. The successor
+driver creates `inference-gate-candidate.json` in the current directory or
+a fresh path selected by `INFERENCE_GATE_OUTPUT`. It refuses to overwrite
+existing evidence. See also the [main-split lexical study](../../plans/dec12-lexical-comparison.md).

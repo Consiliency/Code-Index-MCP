@@ -50,18 +50,30 @@ class Future(pydantic.BaseModel, typing.Generic[T, E]):
         extra="ignore",
         populate_by_name=True,
     )
-    cancel       = _define_function("baml.future.Future.cancel", "sync",  ["self"], binding_name="cancel", binding_qualname="Future.cancel", binding_module=__name__, class_type_params=["T", "E"])
-    cancel_async = _define_function("baml.future.Future.cancel", "async", ["self"], binding_name="cancel_async", binding_qualname="Future.cancel_async", binding_module=__name__, class_type_params=["T", "E"])
-    is_settled       = _define_function("baml.future.Future.is_settled", "sync",  ["self"], binding_name="is_settled", binding_qualname="Future.is_settled", binding_module=__name__, class_type_params=["T", "E"])
-    is_settled_async = _define_function("baml.future.Future.is_settled", "async", ["self"], binding_name="is_settled_async", binding_qualname="Future.is_settled_async", binding_module=__name__, class_type_params=["T", "E"])
-    is_cancelled       = _define_function("baml.future.Future.is_cancelled", "sync",  ["self"], binding_name="is_cancelled", binding_qualname="Future.is_cancelled", binding_module=__name__, class_type_params=["T", "E"])
-    is_cancelled_async = _define_function("baml.future.Future.is_cancelled", "async", ["self"], binding_name="is_cancelled_async", binding_qualname="Future.is_cancelled_async", binding_module=__name__, class_type_params=["T", "E"])
-    is_result       = _define_function("baml.future.Future.is_result", "sync",  ["self"], binding_name="is_result", binding_qualname="Future.is_result", binding_module=__name__, class_type_params=["T", "E"])
-    is_result_async = _define_function("baml.future.Future.is_result", "async", ["self"], binding_name="is_result_async", binding_qualname="Future.is_result_async", binding_module=__name__, class_type_params=["T", "E"])
-    is_error       = _define_function("baml.future.Future.is_error", "sync",  ["self"], binding_name="is_error", binding_qualname="Future.is_error", binding_module=__name__, class_type_params=["T", "E"])
-    is_error_async = _define_function("baml.future.Future.is_error", "async", ["self"], binding_name="is_error_async", binding_qualname="Future.is_error_async", binding_module=__name__, class_type_params=["T", "E"])
-    state       = _define_function("baml.future.Future.state", "sync",  ["self"], binding_name="state", binding_qualname="Future.state", binding_module=__name__, class_type_params=["T", "E"])
-    state_async = _define_function("baml.future.Future.state", "async", ["self"], binding_name="state_async", binding_qualname="Future.state_async", binding_module=__name__, class_type_params=["T", "E"])
+    cancel      = _define_function("baml.future.Future.cancel", "async", ["self"], binding_name="cancel", binding_qualname="Future.cancel", binding_module=__name__, class_type_params=["T", "E"])
+    cancel_sync = _define_function("baml.future.Future.cancel", "sync",  ["self"], binding_name="cancel_sync", binding_qualname="Future.cancel_sync", binding_module=__name__, class_type_params=["T", "E"])
+    is_settled      = _define_function("baml.future.Future.is_settled", "async", ["self"], binding_name="is_settled", binding_qualname="Future.is_settled", binding_module=__name__, class_type_params=["T", "E"])
+    is_settled_sync = _define_function("baml.future.Future.is_settled", "sync",  ["self"], binding_name="is_settled_sync", binding_qualname="Future.is_settled_sync", binding_module=__name__, class_type_params=["T", "E"])
+    is_cancelled      = _define_function("baml.future.Future.is_cancelled", "async", ["self"], binding_name="is_cancelled", binding_qualname="Future.is_cancelled", binding_module=__name__, class_type_params=["T", "E"])
+    is_cancelled_sync = _define_function("baml.future.Future.is_cancelled", "sync",  ["self"], binding_name="is_cancelled_sync", binding_qualname="Future.is_cancelled_sync", binding_module=__name__, class_type_params=["T", "E"])
+    is_result      = _define_function("baml.future.Future.is_result", "async", ["self"], binding_name="is_result", binding_qualname="Future.is_result", binding_module=__name__, class_type_params=["T", "E"])
+    is_result_sync = _define_function("baml.future.Future.is_result", "sync",  ["self"], binding_name="is_result_sync", binding_qualname="Future.is_result_sync", binding_module=__name__, class_type_params=["T", "E"])
+    is_error      = _define_function("baml.future.Future.is_error", "async", ["self"], binding_name="is_error", binding_qualname="Future.is_error", binding_module=__name__, class_type_params=["T", "E"])
+    is_error_sync = _define_function("baml.future.Future.is_error", "sync",  ["self"], binding_name="is_error_sync", binding_qualname="Future.is_error_sync", binding_module=__name__, class_type_params=["T", "E"])
+    state      = _define_function("baml.future.Future.state", "async", ["self"], binding_name="state", binding_qualname="Future.state", binding_module=__name__, class_type_params=["T", "E"])
+    state_sync = _define_function("baml.future.Future.state", "sync",  ["self"], binding_name="state_sync", binding_qualname="Future.state_sync", binding_module=__name__, class_type_params=["T", "E"])
+    stack_trace      = _define_function("baml.future.Future.stack_trace", "async", ["self"], binding_name="stack_trace", binding_qualname="Future.stack_trace", binding_module=__name__, class_type_params=["T", "E"])
+    stack_trace_sync = _define_function("baml.future.Future.stack_trace", "sync",  ["self"], binding_name="stack_trace_sync", binding_qualname="Future.stack_trace_sync", binding_module=__name__, class_type_params=["T", "E"])
+    _id_      = _define_function("baml.future.Future._id", "async", ["self"], binding_name="_id_", binding_qualname="Future._id_", binding_module=__name__, class_type_params=["T", "E"])
+    _id__sync = _define_function("baml.future.Future._id", "sync",  ["self"], binding_name="_id__sync", binding_qualname="Future._id__sync", binding_module=__name__, class_type_params=["T", "E"])
+
+
+_task_report      = _define_function("baml.future._task_report", "async", ["future_id"], binding_name="_task_report", binding_qualname="_task_report", binding_module=__name__)
+_task_report_sync = _define_function("baml.future._task_report", "sync",  ["future_id"], binding_name="_task_report_sync", binding_qualname="_task_report_sync", binding_module=__name__)
+
+
+_task_stack      = _define_function("baml.future._task_stack", "async", ["future_id"], binding_name="_task_stack", binding_qualname="_task_stack", binding_module=__name__)
+_task_stack_sync = _define_function("baml.future._task_stack", "sync",  ["future_id"], binding_name="_task_stack_sync", binding_qualname="_task_stack_sync", binding_module=__name__)
 
 
 class Success(pydantic.BaseModel, typing.Generic[T]):
@@ -95,12 +107,12 @@ class Panicked(pydantic.BaseModel):
     context: baml.errors.Context
 
 
-all_settled       = _define_function("baml.future.all_settled", "sync",  ["futures"], binding_name="all_settled", binding_qualname="all_settled", binding_module=__name__, type_params=["T", "E"])
-all_settled_async = _define_function("baml.future.all_settled", "async", ["futures"], binding_name="all_settled_async", binding_qualname="all_settled_async", binding_module=__name__, type_params=["T", "E"])
+all_settled      = _define_function("baml.future.all_settled", "async", ["futures"], binding_name="all_settled", binding_qualname="all_settled", binding_module=__name__, type_params=["T", "E"])
+all_settled_sync = _define_function("baml.future.all_settled", "sync",  ["futures"], binding_name="all_settled_sync", binding_qualname="all_settled_sync", binding_module=__name__, type_params=["T", "E"])
 
 
-all       = _define_function("baml.future.all", "sync",  ["futures"], binding_name="all", binding_qualname="all", binding_module=__name__, type_params=["T", "E"])
-all_async = _define_function("baml.future.all", "async", ["futures"], binding_name="all_async", binding_qualname="all_async", binding_module=__name__, type_params=["T", "E"])
+all      = _define_function("baml.future.all", "async", ["futures"], binding_name="all", binding_qualname="all", binding_module=__name__, type_params=["T", "E"])
+all_sync = _define_function("baml.future.all", "sync",  ["futures"], binding_name="all_sync", binding_qualname="all_sync", binding_module=__name__, type_params=["T", "E"])
 
 
 class AllFailed(pydantic.BaseModel, typing.Generic[E]):
@@ -116,19 +128,19 @@ class AllFailed(pydantic.BaseModel, typing.Generic[E]):
     errors: typing.List[E]
 
 
-__await_any       = _define_function("baml.future.__await_any", "sync",  ["futures"], binding_name="__await_any", binding_qualname="__await_any", binding_module=__name__, type_params=["T", "E"])
-__await_any_async = _define_function("baml.future.__await_any", "async", ["futures"], binding_name="__await_any_async", binding_qualname="__await_any_async", binding_module=__name__, type_params=["T", "E"])
+__await_any      = _define_function("baml.future.__await_any", "async", ["futures"], binding_name="__await_any", binding_qualname="__await_any", binding_module=__name__, type_params=["T", "E"])
+__await_any_sync = _define_function("baml.future.__await_any", "sync",  ["futures"], binding_name="__await_any_sync", binding_qualname="__await_any_sync", binding_module=__name__, type_params=["T", "E"])
 
 
-race       = _define_function("baml.future.race", "sync",  ["futures"], binding_name="race", binding_qualname="race", binding_module=__name__, type_params=["T", "E"])
-race_async = _define_function("baml.future.race", "async", ["futures"], binding_name="race_async", binding_qualname="race_async", binding_module=__name__, type_params=["T", "E"])
+race      = _define_function("baml.future.race", "async", ["futures"], binding_name="race", binding_qualname="race", binding_module=__name__, type_params=["T", "E"])
+race_sync = _define_function("baml.future.race", "sync",  ["futures"], binding_name="race_sync", binding_qualname="race_sync", binding_module=__name__, type_params=["T", "E"])
 
 
-any       = _define_function("baml.future.any", "sync",  ["futures"], binding_name="any", binding_qualname="any", binding_module=__name__, type_params=["T", "Err"])
-any_async = _define_function("baml.future.any", "async", ["futures"], binding_name="any_async", binding_qualname="any_async", binding_module=__name__, type_params=["T", "Err"])
+any      = _define_function("baml.future.any", "async", ["futures"], binding_name="any", binding_qualname="any", binding_module=__name__, type_params=["T", "Err"])
+any_sync = _define_function("baml.future.any", "sync",  ["futures"], binding_name="any_sync", binding_qualname="any_sync", binding_module=__name__, type_params=["T", "Err"])
 
 
-with_timeout       = _define_function("baml.future.with_timeout", "sync",  ["limit", "body"], binding_name="with_timeout", binding_qualname="with_timeout", binding_module=__name__, type_params=["T", "E"])
+with_timeout      = _define_function("baml.future.with_timeout", "async", ["limit", "body"], binding_name="with_timeout", binding_qualname="with_timeout", binding_module=__name__, type_params=["T", "E"])
 with_timeout.__doc__ = """Run `body` under a deadline.
 
 # Throws
@@ -144,8 +156,8 @@ with_timeout.__doc__ = """Run `body` under a deadline.
 
 Raises:
     Timeout"""
-with_timeout_async = _define_function("baml.future.with_timeout", "async", ["limit", "body"], binding_name="with_timeout_async", binding_qualname="with_timeout_async", binding_module=__name__, type_params=["T", "E"])
-with_timeout_async.__doc__ = """Run `body` under a deadline.
+with_timeout_sync = _define_function("baml.future.with_timeout", "sync",  ["limit", "body"], binding_name="with_timeout_sync", binding_qualname="with_timeout_sync", binding_module=__name__, type_params=["T", "E"])
+with_timeout_sync.__doc__ = """Run `body` under a deadline.
 
 # Throws
 
@@ -169,14 +181,14 @@ __all__ = [
     "Failure",
     "Panicked",
     "all_settled",
-    "all_settled_async",
+    "all_settled_sync",
     "all",
-    "all_async",
+    "all_sync",
     "AllFailed",
     "race",
-    "race_async",
+    "race_sync",
     "any",
-    "any_async",
+    "any_sync",
     "with_timeout",
-    "with_timeout_async",
+    "with_timeout_sync",
 ]

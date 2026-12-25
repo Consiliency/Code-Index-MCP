@@ -678,27 +678,6 @@ February 5, 2024 - Progress Review
 
             assert author_found, f"Author {author} not found in results"
 
-    def test_search_by_category(self, metadata_setup):
-        """Test finding documents by category."""
-        dispatcher = metadata_setup["dispatcher"]
-
-        # Search for categories
-        category_queries = [
-            "architecture",
-            "tutorial",
-            "api-reference",
-            "technical-specification",
-            "release-notes",
-        ]
-
-        for category in category_queries:
-            results = dispatcher.search(category)
-
-            # Should find categorized documents
-            if len(results) > 0:
-                # Categories often appear in metadata or content
-                assert True, f"Found documents for category: {category}"
-
     def test_search_by_tags(self, metadata_setup):
         """Test finding documents by tags."""
         dispatcher = metadata_setup["dispatcher"]
@@ -721,26 +700,6 @@ February 5, 2024 - Progress Review
                     break
 
             assert tag_found, f"Tag {tag} content not found"
-
-    def test_search_by_difficulty(self, metadata_setup):
-        """Test finding documents by difficulty level."""
-        dispatcher = metadata_setup["dispatcher"]
-
-        # Search for difficulty levels
-        difficulty_queries = [
-            "beginner tutorial",
-            "intermediate guide",
-            "beginner docker",
-            "intermediate microservices",
-        ]
-
-        for query in difficulty_queries:
-            results = dispatcher.search(query)
-
-            # Should find appropriately leveled content
-            if len(results) > 0:
-                # Difficulty often mentioned in tutorials
-                assert True, f"Found content for: {query}"
 
     def test_search_by_document_type(self, metadata_setup):
         """Test finding documents by type."""
@@ -770,58 +729,6 @@ February 5, 2024 - Progress Review
                     break
 
             assert type_found, f"Document type {doc_type} not found"
-
-    def test_search_by_version(self, metadata_setup):
-        """Test finding documents by version."""
-        dispatcher = metadata_setup["dispatcher"]
-
-        # Search for versioned content
-        version_queries = ["version 3.0", "v2 documentation", "api version 2", "version 3.1"]
-
-        for query in version_queries:
-            results = dispatcher.search(query)
-
-            # Should find versioned documents
-            if len(results) > 0:
-                assert True, f"Found versioned content: {query}"
-
-    def test_search_by_date_references(self, metadata_setup):
-        """Test finding documents with date references."""
-        dispatcher = metadata_setup["dispatcher"]
-
-        # Search for date-related content
-        date_queries = ["January 2024", "2024-01-15", "last updated 2024", "release date January"]
-
-        for query in date_queries:
-            results = dispatcher.search(query)
-
-            # Should find dated documents
-            if len(results) > 0:
-                # Dates appear in many contexts
-                assert True, f"Found dated content: {query}"
-
-    def test_search_by_status(self, metadata_setup):
-        """Test finding documents by status."""
-        dispatcher = metadata_setup["dispatcher"]
-
-        # Search for document status
-        status_queries = [
-            "published",
-            "stable api",
-            "deprecated endpoints",
-            "approved specification",
-            "breaking changes",
-        ]
-
-        for query in status_queries:
-            results = dispatcher.search(query)
-
-            # Should find status-related content
-            assert len(results) >= 0, f"Should handle status query: {query}"
-
-            if len(results) > 0:
-                # Status information is important
-                assert True, f"Found status information: {query}"
 
     def test_combined_metadata_search(self, metadata_setup):
         """Test searching with multiple metadata criteria."""

@@ -23,15 +23,14 @@ from __future__ import annotations
 
 import typing
 import typing_extensions
-import pydantic
 
 from baml_bridge import (
-    BamlPyHandle as _BamlPyHandle,
+    BamlOpaque as _BamlOpaque,
     define_function as _define_function,
 )
 
 
-class DefaultHasher(pydantic.BaseModel):
+class DefaultHasher(_BamlOpaque):
     """
     The built-in non-cryptographic hasher.
 
@@ -48,16 +47,26 @@ class DefaultHasher(pydantic.BaseModel):
     let result = state.finish();
     ```
     """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_state: _BamlPyHandle = pydantic.Field(alias="_state")
-    new       = staticmethod(_define_function("baml.hash.DefaultHasher.new", "sync",  [], binding_name="new", binding_qualname="DefaultHasher.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("baml.hash.DefaultHasher.new", "async", [], binding_name="new_async", binding_qualname="DefaultHasher.new_async", binding_module=__name__))
+    __slots__ = ()
+    new      = staticmethod(_define_function("baml.hash.DefaultHasher.new", "async", [], binding_name="new", binding_qualname="DefaultHasher.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("baml.hash.DefaultHasher.new", "sync",  [], binding_name="new_sync", binding_qualname="DefaultHasher.new_sync", binding_module=__name__))
 
 
 __all__ = [
     "DefaultHasher",
 ]
+
+class Hasher:
+    """Erased runtime token for BAML interface `baml.hash.Hasher`."""
+    __baml_interface_fqn__ = "baml.hash.Hasher"
+
+    def __new__(cls, *args, **kwargs):
+        raise TypeError("BAML interface tokens cannot be instantiated")
+
+    @classmethod
+    def __class_getitem__(cls, args):
+        import types
+        return types.GenericAlias(cls, args)
+
+
+__all__ += ["Hasher"]

@@ -39,17 +39,6 @@ class CompilationError(pydantic.BaseModel):
     diagnostics: typing.List[reflect.Diagnostic]
 
 
-class EvaluationError(pydantic.BaseModel):
-    """Runtime evaluation failed after successful construction/compilation."""
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    message: str
-    cause: typing.Any
-
-
 class NotFound(pydantic.BaseModel):
     """
     A lookup by name found nothing: a `get_*` lookup on a `reflect.Package`
@@ -88,8 +77,8 @@ class TypeMismatch(pydantic.BaseModel):
 class InvalidArgument(pydantic.BaseModel):
     """
     A reflection call got an argument it cannot accept: `Enum.get_value` given
-    a value that is not an enum value, or a `reflect.Package` or
-    `reflect.Session` that holds no package.
+    a value that is not an enum value, or a `reflect.Package` that holds no
+    package.
 
     The `reflect` counterpart of `baml.errors.InvalidArgument`, with the same
     shape: `reflect` does not depend on `baml`, so it cannot name that class.
@@ -102,21 +91,9 @@ class InvalidArgument(pydantic.BaseModel):
     message: str
 
 
-class SessionBusy(pydantic.BaseModel):
-    """A session rejected concurrent use."""
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    message: str
-
-
 __all__ = [
     "CompilationError",
-    "EvaluationError",
     "NotFound",
     "TypeMismatch",
     "InvalidArgument",
-    "SessionBusy",
 ]

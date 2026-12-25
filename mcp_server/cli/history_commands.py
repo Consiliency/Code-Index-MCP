@@ -3,17 +3,138 @@
 from __future__ import annotations
 
 import json
+import re
+from contextlib import closing
 from pathlib import Path
 
 import click
 
+from mcp_server.core.repo_context import RepoContext
+from mcp_server.health.repository_readiness import ReadinessClassifier, RepositoryReadinessState
 from mcp_server.indexing.github_issues import (
     GitHubIssueFetchOptions,
     fetch_github_issues,
     normalize_github_issue,
 )
+from mcp_server.indexing.source_metadata import HistoryIssueRecord
+from mcp_server.storage.repository_registry import RepositoryRegistry
 from mcp_server.storage.sqlite_store import SQLiteStore
+from mcp_server.storage.store_registry import StoreRegistry
 from mcp_server.utils.subprocess_env import get_command_availability
+
+
+def _store_local(
+    registry: RepositoryRegistry, cwd: Path, records: list[HistoryIssueRecord]
+) -> dict:
+    """Keep registration from claiming current.db during a legacy import."""
+    index_path = cwd / ".mcp-index" / "current.db"
+    with registry._transaction():
+        target = ReadinessClassifier.classify_path(registry, cwd)
+        if (
+            target.state != RepositoryReadinessState.UNREGISTERED_REPOSITORY
+            or target.repository_id is not None
+            or index_path.parent.is_symlink()
+            or index_path.is_symlink()
+            or (index_path.exists() and index_path.stat().st_nlink != 1)
+            or any(Path(info.index_path).resolve() == index_path for info in registry.list_all())
+        ):
+            raise click.ClickException(
+                "History destination changed or is registered. Retry from the checkout."
+            )
+        index_path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(SQLiteStore(str(index_path))) as store:
+            with store._get_connection():
+                row = store.get_repository(str(cwd))
+                repository_id = row["id"] if row else store.create_repository(str(cwd), cwd.name)
+                summary = store.upsert_history_issue_documents(repository_id, records)
+    return {**summary, "storage_surface": ".mcp-index/current.db"}
+
+
+def _import_history(options: GitHubIssueFetchOptions) -> dict:
+    from mcp_server.client import open_client
+
+    cwd = Path.cwd().resolve()
+    registry = RepositoryRegistry()
+    target = ReadinessClassifier.classify_path(registry, cwd)
+    local = (
+        target.state == RepositoryReadinessState.UNREGISTERED_REPOSITORY
+        and target.repository_id is None
+    )
+    if not local and not target.ready:
+        raise click.ClickException(
+            f"History requires a ready registered checkout ({target.state.value}). "
+            "Check the tracked branch and sync first."
+        )
+    owner = registry.get(target.repository_id) if target.repository_id else None
+    if not local and (owner is None or not cwd.is_relative_to(Path(owner.path).resolve())):
+        raise click.ClickException("Could not identify the registered checkout.")
+
+    binding = StoreRegistry.binding(owner) if owner else None
+
+    try:
+        records = [
+            normalize_github_issue(
+                issue, repo=options.repo, include_body_learnings=options.include_body_learnings
+            )
+            for issue in fetch_github_issues(options)
+        ]
+        if any(record["number"] <= 0 for record in records):
+            raise ValueError("Invalid GitHub issue number")
+    except Exception:
+        # gh errors can include its raw response or credentials.
+        raise click.ClickException("Could not fetch issue metadata. Check gh and --repo.") from None
+
+    if owner is None:
+        return {**_store_local(registry, cwd, records), "fetched": len(records)}
+
+    def write(stage: RepoContext) -> dict:
+        if not stage.staging:
+            raise RuntimeError("History requires an unpublished generation")
+        store = stage.sqlite_store
+        root = Path(stage.registry_entry.path).resolve()
+        row = store.get_repository(str(root))
+        repository_id = (
+            row["id"]
+            if row
+            else store.ensure_repository_row(
+                root, name=stage.registry_entry.name, metadata={"repo_id": stage.repo_id}
+            )
+        )
+        summary = store.upsert_history_issue_documents(repository_id, records)
+        return {**summary, "index_generation": stage.registry_entry.index_generation}
+
+    # Fetch outside writer admission. Recheck ownership before staging and
+    # require the new published generation to resolve before reporting success.
+    with open_client(workspace_root=cwd, registry_path=registry.registry_path) as client:
+        resolver = client.repo_resolver
+        current = resolver.resolve_ready(cwd)
+        if (
+            current is None
+            or current.repo_id != owner.repository_id
+            or current.sqlite_store.registry_binding != binding
+        ):
+            raise click.ClickException(
+                "History destination changed during fetch. Retry the import."
+            )
+        if not records:
+            return {
+                "fetched": 0,
+                "stored": 0,
+                "skipped": 0,
+                "storage_surface": "registered_generation",
+                "index_generation": owner.index_generation,
+            }
+        summary = resolver.mutate(current, write)
+        published = resolver.resolve_ready(cwd)
+        if (
+            published is None
+            or published.repo_id != owner.repository_id
+            or published.registry_entry.registration_id != owner.registration_id
+            or published.registry_entry.index_generation != summary["index_generation"]
+            or published.registry_entry.index_generation == owner.index_generation
+        ):
+            raise click.ClickException("Could not confirm the published history generation.")
+    return {**summary, "storage_surface": "registered_generation", "fetched": len(records)}
 
 
 @click.group()
@@ -47,7 +168,11 @@ def ingest_history(
     state: str,
     include_body_learnings: bool,
 ) -> None:
-    """Fetch GitHub issues through gh and store metadata-only history documents."""
+    """Import issue metadata into the checkout containing the working directory.
+
+    A registered checkout must be ready. Unregistered directories use
+    .mcp-index/current.db locally. --repo selects the GitHub source.
+    """
     availability = get_command_availability("gh")
     options = GitHubIssueFetchOptions(
         repo=github_repo,
@@ -58,22 +183,16 @@ def ingest_history(
         include_body_learnings=include_body_learnings,
     )
 
-    raw_issues = fetch_github_issues(options)
-    normalized_records = [
-        normalize_github_issue(
-            issue,
-            repo=github_repo,
-            include_body_learnings=include_body_learnings,
-        )
-        for issue in raw_issues
-    ]
-
-    index_path = Path(".mcp-index") / "current.db"
-    index_path.parent.mkdir(parents=True, exist_ok=True)
-    store = SQLiteStore(str(index_path))
-    repo_root = Path.cwd().resolve()
-    repository_id = store.create_repository(str(repo_root), repo_root.name)
-    write_summary = store.upsert_history_issue_documents(repository_id, normalized_records)
+    if not re.fullmatch(r"[A-Za-z0-9-]+/(?!\.{1,2}$)[A-Za-z0-9_.-]+", github_repo):
+        raise click.BadParameter("Expected owner/repo.", param_hint="--repo")
+    try:
+        write_summary = _import_history(options)
+    except click.ClickException:
+        raise
+    except Exception:
+        raise click.ClickException(
+            "History import could not be confirmed. Check repository status and rebuild if needed."
+        ) from None
 
     click.echo(
         json.dumps(
@@ -90,10 +209,11 @@ def ingest_history(
                     "resolved_path": availability.resolved_path,
                 },
                 "include_body_learnings": include_body_learnings,
-                "fetched_count": len(raw_issues),
+                "fetched_count": write_summary["fetched"],
                 "stored_count": write_summary["stored"],
                 "skipped_count": write_summary["skipped"],
-                "storage_surface": ".mcp-index/current.db",
+                "storage_surface": write_summary["storage_surface"],
+                "index_generation": write_summary.get("index_generation"),
                 "redaction_posture": "metadata_only",
             },
             indent=2,

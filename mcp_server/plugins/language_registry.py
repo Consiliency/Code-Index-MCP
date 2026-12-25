@@ -4,6 +4,8 @@ Note: Tree-sitter parsing is now handled by the treesitter-chunker package.
 This registry only maintains language codes, names, and file extensions.
 """
 
+from itertools import product
+
 LANGUAGE_CONFIGS = {
     # System Programming Languages
     "c": {
@@ -45,7 +47,7 @@ LANGUAGE_CONFIGS = {
     "javascript": {
         "code": "javascript",
         "name": "JavaScript",
-        "extensions": [".js", ".mjs", ".cjs"],
+        "extensions": [".js", ".jsx", ".mjs", ".cjs"],
     },
     "typescript": {
         "code": "typescript",
@@ -289,22 +291,28 @@ LANGUAGE_CONFIGS = {
 }
 
 
-# Helper function to get all supported extensions
+# The first declaration owns shared suffixes, e.g. C owns .h. Plugin load
+# order must never change the language attached to an indexed file.
+EXTENSION_OWNERS: dict[str, str] = {}
+for _language, _config in LANGUAGE_CONFIGS.items():
+    for _extension in _config["extensions"]:
+        EXTENSION_OWNERS.setdefault(_extension, _language)
+        # Git and watcher filters use exact set membership. Include the case
+        # variants already accepted by both JS/TS workers (2–3 ASCII letters)
+        # without case-folding sensitive extensions such as Python's .py.
+        if _language in {"javascript", "typescript"}:
+            for _letters in product(*[(c, c.upper()) for c in _extension[1:]]):
+                EXTENSION_OWNERS.setdefault("." + "".join(_letters), _language)
+
+
 def get_all_extensions() -> set[str]:
     """Get all supported file extensions."""
-    extensions = set()
-    for config in LANGUAGE_CONFIGS.values():
-        extensions.update(config["extensions"])
-    return extensions
+    return set(EXTENSION_OWNERS)
 
 
-# Helper function to get language by extension
 def get_language_by_extension(extension: str) -> str | None:
     """Get language code by file extension."""
-    for lang_code, config in LANGUAGE_CONFIGS.items():
-        if extension in config["extensions"]:
-            return lang_code
-    return None
+    return EXTENSION_OWNERS.get(extension)
 
 
 #: Registry languages that are not backed by a tree-sitter grammar.
@@ -328,7 +336,12 @@ EXTRA_PLUGIN_GRAMMAR_LANGUAGES = {"tsx": "typescript"}
 #: when it is constructed and parses ``.tsx`` with ``tsx``, so ``.ts`` and
 #: ``.tsx`` files need all three; a missing one must not be papered over by
 #: parsing ``.tsx`` with the TypeScript grammar.
-PLUGIN_EXTRA_GRAMMARS_BY_LANGUAGE = {"typescript": ("tsx", "javascript")}
+#: The shared HTML/CSS constructor also loads both of its grammars.
+PLUGIN_EXTRA_GRAMMARS_BY_LANGUAGE = {
+    "typescript": ("tsx", "javascript"),
+    "html": ("css",),
+    "css": ("html",),
+}
 
 
 def get_grammar_name(language: str) -> str | None:

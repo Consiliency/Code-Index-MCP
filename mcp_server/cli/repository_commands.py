@@ -28,7 +28,7 @@ from mcp_server.health.repo_status import build_health_row  # noqa: E402
 from mcp_server.health.repository_readiness import ReadinessClassifier  # noqa: E402
 from mcp_server.indexing.summarization import ComprehensiveChunkWriter  # noqa: E402
 from mcp_server.setup.semantic_preflight import run_semantic_preflight  # noqa: E402
-from mcp_server.storage.git_index_manager import GitAwareIndexManager  # noqa: E402
+from mcp_server.storage.git_index_manager import GitAwareIndexManager, IndexSyncResult  # noqa: E402
 from mcp_server.storage.repository_registry import (  # noqa: E402
     MultipleWorktreesUnsupportedError,
     RepositoryRegistry,
@@ -1063,128 +1063,90 @@ def unregister(repo_id: str):
         sys.exit(1)
 
 
+def _show_sync_outcome(result: IndexSyncResult, *, name: str = "") -> bool:
+    """Display a completed sync and return whether it confirms a usable outcome."""
+    prefix = f"{name}: " if name else ""
+    if result.action == "up_to_date":
+        message = "Already up to date" if name else "Repository is already up to date"
+    elif result.action in {"indexed", "incremental_update", "full_index"}:
+        message = f"Indexed {result.files_processed} files in {result.duration_seconds:.1f}s"
+    elif result.action == "downloaded":
+        message = "Downloaded index from artifact"
+    else:
+        _print_sync_semantic_details("  ", result.semantic)
+        detail = result.error or (result.readiness or {}).get("remediation") or result.code
+        message = f"✗ {prefix}Sync {result.action}"
+        if detail:
+            message += f": {detail}"
+        click.echo(click.style(message, fg="red"), err=True)
+        return False
+
+    click.echo(click.style(f"✓ {prefix}{message}", fg="green"))
+    if result.action == "downloaded" and not name:
+        click.echo(
+            "  Next step: run 'mcp-index artifact reconcile-workspace' if you manage multiple local repositories."
+        )
+    return True
+
+
 @repository.command()
 @click.option("--repo-id", help="Repository ID (default: current directory)")
 @click.option("--force-full", is_flag=True, help="Force full reindex instead of incremental")
-@click.option("--all", "sync_all", is_flag=True, help="Sync all repositories")
+@click.option("--all", "sync_all", is_flag=True, help="Sync every active auto-sync repository")
 def sync(repo_id: Optional[str], force_full: bool, sync_all: bool):
     """Synchronize repository index with current git state."""
+    if sync_all and repo_id:
+        raise click.UsageError("--all and --repo-id cannot be combined")
     try:
         registry = RepositoryRegistry()
         store_registry = StoreRegistry.for_registry(registry)
         repo_resolver = RepoResolver(registry, store_registry)
-
-        if sync_all:
-            # Sync all repositories
-            click.echo("Synchronizing all repositories...")
-
-            # Create index manager
-            dispatcher = EnhancedDispatcher(
-                semantic_search_enabled=reload_settings().semantic_search_enabled
-            )
-            index_manager = GitAwareIndexManager(
-                registry,
-                dispatcher,
-                repo_resolver=repo_resolver,
-                store_registry=store_registry,
-            )
-            results = index_manager.sync_all_repositories()
-
-            for rid, result in results.items():
-                repo_info = registry.get_repository(rid)
-                if repo_info:
-                    if result.action == "up_to_date":
-                        click.echo(
-                            click.style(f"✓ {repo_info.name}: Already up to date", fg="green")
-                        )
-                    elif result.action in {"indexed", "incremental_update", "full_index"}:
-                        click.echo(
-                            click.style(
-                                f"✓ {repo_info.name}: Indexed {result.files_processed} files in {result.duration_seconds:.1f}s",
-                                fg="green",
-                            )
-                        )
-                    elif result.action == "downloaded":
-                        click.echo(
-                            click.style(
-                                f"✓ {repo_info.name}: Downloaded from artifact",
-                                fg="green",
-                            )
-                        )
-                    else:
-                        click.echo(click.style(f"✗ {repo_info.name}: {result.error}", fg="red"))
-
-        else:
-            # Sync single repository
+        if not sync_all:
             if not repo_id:
-                # Try current directory
-                repo_info = registry.get_repository_by_path(os.getcwd())
-                if repo_info:
-                    repo_id = repo_info.repository_id
-                else:
-                    click.echo(
-                        click.style(
-                            "✗ Current directory is not a registered repository",
-                            fg="red",
-                        ),
-                        err=True,
-                    )
-                    click.echo("Register with: mcp repository register .")
+                current = registry.get_repository_by_path(os.getcwd())
+                if not current:
+                    click.echo("✗ Current directory is not a registered repository", err=True)
+                    click.echo("Register with: mcp-index repository register .")
                     sys.exit(1)
-
-            assert repo_id is not None
-
-            # Create dispatcher and index manager
+                repo_id = current.repository_id
             repo_info = registry.get_repository(repo_id)
             if not repo_info:
-                click.echo(
-                    click.style(f"✗ Repository not found: {repo_id}", fg="red"),
-                    err=True,
-                )
+                click.echo(f"✗ Repository not found: {repo_id}", err=True)
                 sys.exit(1)
 
-            # Create necessary components
-            dispatcher = EnhancedDispatcher(
-                semantic_search_enabled=reload_settings().semantic_search_enabled
-            )
-            index_manager = GitAwareIndexManager(
-                registry,
-                dispatcher,
-                repo_resolver=repo_resolver,
-                store_registry=store_registry,
-            )
-
-            click.echo(f"Synchronizing {repo_info.name}...")
-
-            # Update current commit
-            registry.update_current_commit(repo_id)
-
-            # Sync the repository
-            result = index_manager.sync_repository_index(
-                repo_id,
-                force_full=force_full,
-                **({"reason": "operator requested --force-full"} if force_full else {}),
-            )
-
-            if result.action == "up_to_date":
-                click.echo(click.style("✓ Repository is already up to date", fg="green"))
-            elif result.action in {"indexed", "incremental_update", "full_index"}:
-                click.echo(
-                    click.style(
-                        f"✓ Indexed {result.files_processed} files in {result.duration_seconds:.1f}s",
-                        fg="green",
-                    )
-                )
-            elif result.action == "downloaded":
-                click.echo(click.style("✓ Downloaded index from artifact", fg="green"))
-                click.echo(
-                    "  Next step: run 'mcp-index artifact reconcile-workspace' if you manage multiple local repositories."
-                )
-            elif result.action == "failed":
-                _print_sync_semantic_details("  ", result.semantic)
-                click.echo(click.style(f"✗ Sync failed: {result.error}", fg="red"), err=True)
+        dispatcher = EnhancedDispatcher(
+            semantic_search_enabled=reload_settings().semantic_search_enabled
+        )
+        index_manager = GitAwareIndexManager(
+            registry, dispatcher, repo_resolver=repo_resolver, store_registry=store_registry
+        )
+        if sync_all:
+            click.echo("Synchronizing all active auto-sync repositories...")
+            failed = False
+            attempted = 0
+            for _, name, result in index_manager.iter_repository_sync(force_full=force_full):
+                if result is None:
+                    click.echo(f"Skipped {name} (inactive or auto-sync disabled)")
+                    continue
+                attempted += 1
+                if not _show_sync_outcome(result, name=name):
+                    failed = True
+            if not attempted:
+                click.echo("No active auto-sync repositories.")
+            if failed:
                 sys.exit(1)
+            return
 
+        assert repo_id is not None
+        click.echo(f"Synchronizing {repo_info.name}...")
+        result = index_manager.sync_repository_index(
+            repo_id,
+            force_full=force_full,
+            expected_registration_id=repo_info.registration_id,
+            reason="operator requested --force-full" if force_full else None,
+        )
+        if not _show_sync_outcome(result):
+            sys.exit(1)
     except Exception as e:
         click.echo(click.style(f"✗ Sync failed: {e}", fg="red"), err=True)
         sys.exit(1)
@@ -1468,6 +1430,9 @@ class _PublishedCommitChunkWriter(ComprehensiveChunkWriter):
     checkouts during a window therefore cannot leak into a stored summary.
     """
 
+    # The first interrupt or elapsed window drains only the generation in flight.
+    finish_in_flight = True
+
     def __init__(self, *args: Any, repo_path: Path, commit: str, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._repo_path = Path(repo_path).resolve()
@@ -1630,10 +1595,8 @@ async def _run_summary_prefill(
 ) -> dict[str, Any]:
     """Summarize in passes, counting progress from durable missing counts.
 
-    ``SummaryGenerationResult.summaries_written`` counts what the provider
-    returned, including chunk IDs that were never stored, so progress, the
-    ``--limit`` budget and stall detection use the drop in chunks still
-    missing a current summary instead.
+    The writer reports its own committed rows. Keep measuring the published
+    backlog directly for progress, the ``--limit`` budget and stall detection.
     """
     import time
 

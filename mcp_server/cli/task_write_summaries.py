@@ -11,7 +11,8 @@ import mcp.types as types
 
 from mcp_server.cli.task_runtime import SafeTaskProtocolError, TaskContext
 from mcp_server.config.settings import Settings
-from mcp_server.indexing.summarization import ComprehensiveChunkWriter
+from mcp_server.indexing.summarization import ComprehensiveChunkWriter, merge_committed_model
+from mcp_server.indexing.summary_decisions import SummaryWork
 from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
 
 logger = logging.getLogger(__name__)
@@ -129,12 +130,15 @@ async def run_write_summaries_task(
             },
             write_fence=write_fence,
         )
+        # A task cancellation drains an atomic batch once its first row is
+        # stored. Deadlines and generation loss still force a rollback.
+        writer.finish_started_transaction = True
     except SafeTaskProtocolError:
         raise
     except Exception as exc:
         return _summary_execution_failure(exc)
 
-
+    work = SummaryWork()
     total_written = 0
     total_committed = 0
     total_attempted = 0
@@ -176,12 +180,14 @@ async def run_write_summaries_task(
                 return _summary_execution_failure(exc)
             write_fenced = write_fenced or bool(getattr(result, "write_fenced", False))
             write_busy = write_busy or bool(getattr(result, "write_busy", False))
+            work.add(getattr(result, "work", SummaryWork()))
+            model_used = merge_committed_model(model_used, total_committed, result)
             total_written += result.summaries_written
             total_committed += int(getattr(result, "summaries_committed", 0) or 0)
             total_attempted += result.chunks_attempted
             total_missing = result.remaining_chunks
             missing_from_attempts += len(getattr(result, "missing_chunk_ids", ()))
-            persisted_any = persisted_any or result.summaries_written > 0
+            persisted_any = total_committed > 0
             remaining_budget = max(0, remaining_budget - result.summaries_written)
             await registry.record_progress(
                 task.task_id,
@@ -190,7 +196,8 @@ async def run_write_summaries_task(
                     f"remaining chunks: {total_missing}"
                 ),
                 progress={
-                    "chunks_summarized": total_written,
+                    "chunks_summarized": total_committed,
+                    "summary_work": work.to_dict(),
                     "summary_chunks_attempted": total_attempted,
                     "summary_missing_chunks": total_missing,
                     "model_used": model_used,
@@ -199,7 +206,11 @@ async def run_write_summaries_task(
             )
             if result.cancelled or task.is_cancelled or write_fenced or write_busy:
                 break
-            if result.summaries_written == 0 or result.remaining_chunks == 0:
+            if (
+                getattr(result, "missing_chunk_ids", ())
+                or result.summaries_written == 0
+                or result.remaining_chunks == 0
+            ):
                 break
         tg.cancel_scope.cancel()
 
@@ -214,7 +225,10 @@ async def run_write_summaries_task(
         "semantic_vectors_written": False,
         "summary_chunks_attempted": total_attempted,
         # Routed terminal replies count missing chunks among the attempted work.
-        "summary_missing_chunks": missing_from_attempts if classify_readiness is not None else total_missing,
+        "summary_missing_chunks": (
+            missing_from_attempts if classify_readiness is not None else total_missing
+        ),
+        "summary_work": work.to_dict(),
     }
     refusal = (
         REBUILD_IN_PROGRESS

@@ -56,8 +56,8 @@ class Naming(str, enum.Enum):
     Aliased = "Aliased"
 
 
-_aliased       = _define_function("baml.json._aliased", "sync",  ["naming"], binding_name="_aliased", binding_qualname="_aliased", binding_module=__name__)
-_aliased_async = _define_function("baml.json._aliased", "async", ["naming"], binding_name="_aliased_async", binding_qualname="_aliased_async", binding_module=__name__)
+_aliased      = _define_function("baml.json._aliased", "async", ["naming"], binding_name="_aliased", binding_qualname="_aliased", binding_module=__name__)
+_aliased_sync = _define_function("baml.json._aliased", "sync",  ["naming"], binding_name="_aliased_sync", binding_qualname="_aliased_sync", binding_module=__name__)
 
 
 class ParseError(pydantic.BaseModel):
@@ -125,7 +125,7 @@ class SerializationError(pydantic.BaseModel):
     reason: str
 
 
-parse       = _define_function("baml.json.parse", "sync",  ["s"], binding_name="parse", binding_qualname="parse", binding_module=__name__)
+parse      = _define_function("baml.json.parse", "async", ["s"], binding_name="parse", binding_qualname="parse", binding_module=__name__)
 parse.__doc__ = """Parses one JSON document into an untyped `json` value.
 
 The whole string must be that document; trailing content is a syntax error,
@@ -142,8 +142,8 @@ is a `bigint`.
 
 Raises:
     ParseError"""
-parse_async = _define_function("baml.json.parse", "async", ["s"], binding_name="parse_async", binding_qualname="parse_async", binding_module=__name__)
-parse_async.__doc__ = """Parses one JSON document into an untyped `json` value.
+parse_sync = _define_function("baml.json.parse", "sync",  ["s"], binding_name="parse_sync", binding_qualname="parse_sync", binding_module=__name__)
+parse_sync.__doc__ = """Parses one JSON document into an untyped `json` value.
 
 The whole string must be that document; trailing content is a syntax error,
 not a stopping point. To land in a declared type instead, use `decode<T>`.
@@ -161,10 +161,10 @@ Raises:
     ParseError"""
 
 
-decode       = _define_function("baml.json.decode", "sync",  ["s"], ["naming"], binding_name="decode", binding_qualname="decode", binding_module=__name__, type_params=["T"])
+decode      = _define_function("baml.json.decode", "async", ["s"], ["naming"], binding_name="decode", binding_qualname="decode", binding_module=__name__, type_params=["T"])
 decode.__doc__ = """Parses JSON text and decodes it into `T`.
 
-`decode<T>(s)` is `to<T>(parse(s))`: the text is parsed first, then `T`
+For standard JSON, `decode<T>(s)` is `to<T>(parse(s))`: the text is parsed first, then `T`
 drives the walk by the rules of `to<T>`, `baml.FromJson` overrides
 included. The walk is a shape check rather than a coercion, so
 `decode<int>("\\"5\\"")` fails: a JSON string does not become an `int`.
@@ -174,11 +174,16 @@ A union decodes as the member the value matches best, as `to<T>` says:
 class that uses the most of its keys. A class field whose type admits
 `null` may be missing from the text, and is then `null`.
 
+Positional data also accepts tuple parentheses: `(1, "a")` and `(1,)`.
+A tuple target requires exactly one value per slot, including nullable
+slots. Encoding always writes JSON arrays. `parse` itself accepts standard
+JSON only.
+
 `naming` picks the names fields and variants go by; see `to<T>`.
 
 # Throws
 
-- `baml.json.ParseError` if `s` is not valid JSON, or holds a number with
+- `baml.json.ParseError` if `s` is not valid JSON or parenthesized positional data, or holds a number with
   a fraction or exponent too large for a `float`, such as `1e400`.
 - `baml.json.DecodeError` if the parsed JSON does not fit `T`, or if a
   `baml.FromJson` override rejects it. `path` locates the offending node.
@@ -197,10 +202,10 @@ assert.equal(user.age, 36);
 
 Raises:
     ParseError, DecodeError"""
-decode_async = _define_function("baml.json.decode", "async", ["s"], ["naming"], binding_name="decode_async", binding_qualname="decode_async", binding_module=__name__, type_params=["T"])
-decode_async.__doc__ = """Parses JSON text and decodes it into `T`.
+decode_sync = _define_function("baml.json.decode", "sync",  ["s"], ["naming"], binding_name="decode_sync", binding_qualname="decode_sync", binding_module=__name__, type_params=["T"])
+decode_sync.__doc__ = """Parses JSON text and decodes it into `T`.
 
-`decode<T>(s)` is `to<T>(parse(s))`: the text is parsed first, then `T`
+For standard JSON, `decode<T>(s)` is `to<T>(parse(s))`: the text is parsed first, then `T`
 drives the walk by the rules of `to<T>`, `baml.FromJson` overrides
 included. The walk is a shape check rather than a coercion, so
 `decode<int>("\\"5\\"")` fails: a JSON string does not become an `int`.
@@ -210,11 +215,16 @@ A union decodes as the member the value matches best, as `to<T>` says:
 class that uses the most of its keys. A class field whose type admits
 `null` may be missing from the text, and is then `null`.
 
+Positional data also accepts tuple parentheses: `(1, "a")` and `(1,)`.
+A tuple target requires exactly one value per slot, including nullable
+slots. Encoding always writes JSON arrays. `parse` itself accepts standard
+JSON only.
+
 `naming` picks the names fields and variants go by; see `to<T>`.
 
 # Throws
 
-- `baml.json.ParseError` if `s` is not valid JSON, or holds a number with
+- `baml.json.ParseError` if `s` is not valid JSON or parenthesized positional data, or holds a number with
   a fraction or exponent too large for a `float`, such as `1e400`.
 - `baml.json.DecodeError` if the parsed JSON does not fit `T`, or if a
   `baml.FromJson` override rejects it. `path` locates the offending node.
@@ -235,37 +245,21 @@ Raises:
     ParseError, DecodeError"""
 
 
-_decode       = _define_function("baml.json._decode", "sync",  ["s", "aliased"], binding_name="_decode", binding_qualname="_decode", binding_module=__name__, type_params=["T"])
+_decode      = _define_function("baml.json._decode", "async", ["s", "aliased"], binding_name="_decode", binding_qualname="_decode", binding_module=__name__, type_params=["T"])
 _decode.__doc__ = """(internal) `decode<T>`, with `naming` as a flag: aliased names when
 `aliased` holds.
 
 Raises:
     ParseError, DecodeError"""
-_decode_async = _define_function("baml.json._decode", "async", ["s", "aliased"], binding_name="_decode_async", binding_qualname="_decode_async", binding_module=__name__, type_params=["T"])
-_decode_async.__doc__ = """(internal) `decode<T>`, with `naming` as a flag: aliased names when
+_decode_sync = _define_function("baml.json._decode", "sync",  ["s", "aliased"], binding_name="_decode_sync", binding_qualname="_decode_sync", binding_module=__name__, type_params=["T"])
+_decode_sync.__doc__ = """(internal) `decode<T>`, with `naming` as a flag: aliased names when
 `aliased` holds.
 
 Raises:
     ParseError, DecodeError"""
 
 
-_decode_structural       = _define_function("baml.json._decode_structural", "sync",  ["s", "aliased"], binding_name="_decode_structural", binding_qualname="_decode_structural", binding_module=__name__, type_params=["T"])
-_decode_structural.__doc__ = """(internal) `decode<T>` without `baml.FromJson` overrides: every class and
-enum decodes by its fields and variants. Names go by `@alias` when
-`aliased` holds.
-
-Raises:
-    ParseError, DecodeError"""
-_decode_structural_async = _define_function("baml.json._decode_structural", "async", ["s", "aliased"], binding_name="_decode_structural_async", binding_qualname="_decode_structural_async", binding_module=__name__, type_params=["T"])
-_decode_structural_async.__doc__ = """(internal) `decode<T>` without `baml.FromJson` overrides: every class and
-enum decodes by its fields and variants. Names go by `@alias` when
-`aliased` holds.
-
-Raises:
-    ParseError, DecodeError"""
-
-
-stringify       = _define_function("baml.json.stringify", "sync",  ["value"], ["naming", "indent", "omit_nulls"], binding_name="stringify", binding_qualname="stringify", binding_module=__name__)
+stringify      = _define_function("baml.json.stringify", "async", ["value"], ["naming", "indent", "omit_nulls"], binding_name="stringify", binding_qualname="stringify", binding_module=__name__)
 stringify.__doc__ = """Writes any BAML value as JSON text.
 
 The value is converted the way `from` converts it, `baml.ToJson`
@@ -301,8 +295,8 @@ assert.equal(baml.json.stringify([1], indent = 2), "[\\n  1\\n]");
 
 Raises:
     SerializationError"""
-stringify_async = _define_function("baml.json.stringify", "async", ["value"], ["naming", "indent", "omit_nulls"], binding_name="stringify_async", binding_qualname="stringify_async", binding_module=__name__)
-stringify_async.__doc__ = """Writes any BAML value as JSON text.
+stringify_sync = _define_function("baml.json.stringify", "sync",  ["value"], ["naming", "indent", "omit_nulls"], binding_name="stringify_sync", binding_qualname="stringify_sync", binding_module=__name__)
+stringify_sync.__doc__ = """Writes any BAML value as JSON text.
 
 The value is converted the way `from` converts it, `baml.ToJson`
 overrides included, and then written out. Not to be confused with
@@ -339,21 +333,21 @@ Raises:
     SerializationError"""
 
 
-_stringify       = _define_function("baml.json._stringify", "sync",  ["value", "aliased", "indent", "omit_nulls"], binding_name="_stringify", binding_qualname="_stringify", binding_module=__name__)
+_stringify      = _define_function("baml.json._stringify", "async", ["value", "aliased", "indent", "omit_nulls"], binding_name="_stringify", binding_qualname="_stringify", binding_module=__name__)
 _stringify.__doc__ = """(internal) `stringify`, with `naming` as a flag: aliased names when
 `aliased` holds.
 
 Raises:
     SerializationError"""
-_stringify_async = _define_function("baml.json._stringify", "async", ["value", "aliased", "indent", "omit_nulls"], binding_name="_stringify_async", binding_qualname="_stringify_async", binding_module=__name__)
-_stringify_async.__doc__ = """(internal) `stringify`, with `naming` as a flag: aliased names when
+_stringify_sync = _define_function("baml.json._stringify", "sync",  ["value", "aliased", "indent", "omit_nulls"], binding_name="_stringify_sync", binding_qualname="_stringify_sync", binding_module=__name__)
+_stringify_sync.__doc__ = """(internal) `stringify`, with `naming` as a flag: aliased names when
 `aliased` holds.
 
 Raises:
     SerializationError"""
 
 
-from_       = _define_function("baml.json.from", "sync",  ["value"], ["naming", "omit_nulls"], binding_name="from_", binding_qualname="from_", binding_module=__name__)
+from_      = _define_function("baml.json.from", "async", ["value"], ["naming", "omit_nulls"], binding_name="from_", binding_qualname="from_", binding_module=__name__)
 from_.__doc__ = """Converts any BAML value to a `json` value.
 
 The conversion follows the value's runtime type. Primitives, lists, and
@@ -392,8 +386,8 @@ stay, because there `null` is data.
 
 Raises:
     SerializationError"""
-from__async = _define_function("baml.json.from", "async", ["value"], ["naming", "omit_nulls"], binding_name="from__async", binding_qualname="from__async", binding_module=__name__)
-from__async.__doc__ = """Converts any BAML value to a `json` value.
+from__sync = _define_function("baml.json.from", "sync",  ["value"], ["naming", "omit_nulls"], binding_name="from__sync", binding_qualname="from__sync", binding_module=__name__)
+from__sync.__doc__ = """Converts any BAML value to a `json` value.
 
 The conversion follows the value's runtime type. Primitives, lists, and
 maps take their natural JSON shape. A class instance becomes an object of
@@ -433,21 +427,21 @@ Raises:
     SerializationError"""
 
 
-_from       = _define_function("baml.json._from", "sync",  ["value", "aliased", "omit_nulls"], binding_name="_from", binding_qualname="_from", binding_module=__name__)
+_from      = _define_function("baml.json._from", "async", ["value", "aliased", "omit_nulls"], binding_name="_from", binding_qualname="_from", binding_module=__name__)
 _from.__doc__ = """(internal) `from`, with `naming` as a flag: aliased names when `aliased`
 holds.
 
 Raises:
     SerializationError"""
-_from_async = _define_function("baml.json._from", "async", ["value", "aliased", "omit_nulls"], binding_name="_from_async", binding_qualname="_from_async", binding_module=__name__)
-_from_async.__doc__ = """(internal) `from`, with `naming` as a flag: aliased names when `aliased`
+_from_sync = _define_function("baml.json._from", "sync",  ["value", "aliased", "omit_nulls"], binding_name="_from_sync", binding_qualname="_from_sync", binding_module=__name__)
+_from_sync.__doc__ = """(internal) `from`, with `naming` as a flag: aliased names when `aliased`
 holds.
 
 Raises:
     SerializationError"""
 
 
-to       = _define_function("baml.json.to", "sync",  ["j"], ["naming"], binding_name="to", binding_qualname="to", binding_module=__name__, type_params=["T"])
+to      = _define_function("baml.json.to", "async", ["j"], ["naming"], binding_name="to", binding_qualname="to", binding_module=__name__, type_params=["T"])
 to.__doc__ = """Decodes a `json` value into `T`.
 
 `T` drives the walk. Wherever the walk meets a class or enum — at the
@@ -459,7 +453,7 @@ does not reach inside it. It is found from `T`, so one declared in any
 package is honored.
 
 The walk is a shape check rather than a coercion. A JSON string does not
-become an `int`, and a number outside BAML's 63-bit `int` is rejected
+become an `int`, and a number outside BAML's 64-bit `int` is rejected
 rather than widened to `float`. A `bigint` decodes from an integral JSON
 number, or from a JSON string holding an optional sign and ASCII decimal
 digits; leading zeroes and negative zero are normalized, and fractions,
@@ -467,7 +461,8 @@ exponents, whitespace, and other bases are rejected.
 
 A class field whose type admits `null` may be absent, and then decodes to
 `null`: `T?`, `unknown`, and `json` all admit it. Every other field must
-be present. Unrecognized keys are ignored. A recursive alias decodes as
+be present. Unrecognized keys are ignored, unless a `@json.flatten` field
+holds them. A field reads from its `@json.rename` key. A recursive alias decodes as
 its definition. A `float` target takes a NaN or infinite `float` as it
 is.
 
@@ -493,6 +488,11 @@ Ties go to declaration order. When the most specific candidate fails
 deeper in, the next one is tried. A union inside a member resolves by the
 same rule.
 
+A union with a `@json.fallback` member reads an object by its tag instead:
+the fallback class's literal fields name the tag, and the member holding
+that value is the one, read by the next literal field when several do.
+Failing after that is an error. A tag value no member has is the fallback.
+
 `T` matters here in a way it does not for `from`: decoding has only the
 target type to go on, so a wider `T` changes the result, not just its
 static type.
@@ -514,8 +514,8 @@ no `@skip` member. A `@skip` field then holds its type's empty value
 
 Raises:
     DecodeError"""
-to_async = _define_function("baml.json.to", "async", ["j"], ["naming"], binding_name="to_async", binding_qualname="to_async", binding_module=__name__, type_params=["T"])
-to_async.__doc__ = """Decodes a `json` value into `T`.
+to_sync = _define_function("baml.json.to", "sync",  ["j"], ["naming"], binding_name="to_sync", binding_qualname="to_sync", binding_module=__name__, type_params=["T"])
+to_sync.__doc__ = """Decodes a `json` value into `T`.
 
 `T` drives the walk. Wherever the walk meets a class or enum — at the
 root, as a field, under an optional, in a list, in a map — a type that
@@ -526,7 +526,7 @@ does not reach inside it. It is found from `T`, so one declared in any
 package is honored.
 
 The walk is a shape check rather than a coercion. A JSON string does not
-become an `int`, and a number outside BAML's 63-bit `int` is rejected
+become an `int`, and a number outside BAML's 64-bit `int` is rejected
 rather than widened to `float`. A `bigint` decodes from an integral JSON
 number, or from a JSON string holding an optional sign and ASCII decimal
 digits; leading zeroes and negative zero are normalized, and fractions,
@@ -534,7 +534,8 @@ exponents, whitespace, and other bases are rejected.
 
 A class field whose type admits `null` may be absent, and then decodes to
 `null`: `T?`, `unknown`, and `json` all admit it. Every other field must
-be present. Unrecognized keys are ignored. A recursive alias decodes as
+be present. Unrecognized keys are ignored, unless a `@json.flatten` field
+holds them. A field reads from its `@json.rename` key. A recursive alias decodes as
 its definition. A `float` target takes a NaN or infinite `float` as it
 is.
 
@@ -560,6 +561,11 @@ Ties go to declaration order. When the most specific candidate fails
 deeper in, the next one is tried. A union inside a member resolves by the
 same rule.
 
+A union with a `@json.fallback` member reads an object by its tag instead:
+the fallback class's literal fields name the tag, and the member holding
+that value is the one, read by the next literal field when several do.
+Failing after that is an error. A tag value no member has is the fallback.
+
 `T` matters here in a way it does not for `from`: decoding has only the
 target type to go on, so a wider `T` changes the result, not just its
 static type.
@@ -583,22 +589,22 @@ Raises:
     DecodeError"""
 
 
-_to       = _define_function("baml.json._to", "sync",  ["j", "aliased"], binding_name="_to", binding_qualname="_to", binding_module=__name__, type_params=["T"])
+_to      = _define_function("baml.json._to", "async", ["j", "aliased"], binding_name="_to", binding_qualname="_to", binding_module=__name__, type_params=["T"])
 _to.__doc__ = """(internal) `to<T>`, with `naming` as a flag: aliased names when `aliased`
 holds.
 
 Raises:
     DecodeError"""
-_to_async = _define_function("baml.json._to", "async", ["j", "aliased"], binding_name="_to_async", binding_qualname="_to_async", binding_module=__name__, type_params=["T"])
-_to_async.__doc__ = """(internal) `to<T>`, with `naming` as a flag: aliased names when `aliased`
+_to_sync = _define_function("baml.json._to", "sync",  ["j", "aliased"], binding_name="_to_sync", binding_qualname="_to_sync", binding_module=__name__, type_params=["T"])
+_to_sync.__doc__ = """(internal) `to<T>`, with `naming` as a flag: aliased names when `aliased`
 holds.
 
 Raises:
     DecodeError"""
 
 
-field       = _define_function("baml.json.field", "sync",  ["j", "key"], binding_name="field", binding_qualname="field", binding_module=__name__)
-field_async = _define_function("baml.json.field", "async", ["j", "key"], binding_name="field_async", binding_qualname="field_async", binding_module=__name__)
+field      = _define_function("baml.json.field", "async", ["j", "key"], binding_name="field", binding_qualname="field", binding_module=__name__)
+field_sync = _define_function("baml.json.field", "sync",  ["j", "key"], binding_name="field_sync", binding_qualname="field_sync", binding_module=__name__)
 
 
 class PathError(pydantic.BaseModel):
@@ -620,21 +626,21 @@ class PathError(pydantic.BaseModel):
     selector: str
 
 
-_path       = _define_function("baml.json._path", "sync",  ["j", "selector"], binding_name="_path", binding_qualname="_path", binding_module=__name__)
+_path      = _define_function("baml.json._path", "async", ["j", "selector"], binding_name="_path", binding_qualname="_path", binding_module=__name__)
 _path.__doc__ = """(internal) The node `selector` picks out of `j`: the walk `path` runs
 before it decodes the leaf. Use `path`.
 
 Raises:
     PathError"""
-_path_async = _define_function("baml.json._path", "async", ["j", "selector"], binding_name="_path_async", binding_qualname="_path_async", binding_module=__name__)
-_path_async.__doc__ = """(internal) The node `selector` picks out of `j`: the walk `path` runs
+_path_sync = _define_function("baml.json._path", "sync",  ["j", "selector"], binding_name="_path_sync", binding_qualname="_path_sync", binding_module=__name__)
+_path_sync.__doc__ = """(internal) The node `selector` picks out of `j`: the walk `path` runs
 before it decodes the leaf. Use `path`.
 
 Raises:
     PathError"""
 
 
-path       = _define_function("baml.json.path", "sync",  ["j", "selector"], binding_name="path", binding_qualname="path", binding_module=__name__, type_params=["T"])
+path      = _define_function("baml.json.path", "async", ["j", "selector"], binding_name="path", binding_qualname="path", binding_module=__name__, type_params=["T"])
 path.__doc__ = """Navigates a jq-style selector into a `json` value and coerces the leaf to
 `T`.
 
@@ -668,8 +674,8 @@ assert.equal(baml.json.path<int>(doc, "[\\"users\\"][0][\\"age\\"]"), 36);
 
 Raises:
     PathError"""
-path_async = _define_function("baml.json.path", "async", ["j", "selector"], binding_name="path_async", binding_qualname="path_async", binding_module=__name__, type_params=["T"])
-path_async.__doc__ = """Navigates a jq-style selector into a `json` value and coerces the leaf to
+path_sync = _define_function("baml.json.path", "sync",  ["j", "selector"], binding_name="path_sync", binding_qualname="path_sync", binding_module=__name__, type_params=["T"])
+path_sync.__doc__ = """Navigates a jq-style selector into a `json` value and coerces the leaf to
 `T`.
 
 Selectors start with `.` or `[`. Dot and quoted-bracket steps address
@@ -704,21 +710,26 @@ Raises:
     PathError"""
 
 
-path_or       = _define_function("baml.json.path_or", "sync",  ["j", "selector", "default"], binding_name="path_or", binding_qualname="path_or", binding_module=__name__, type_params=["T"])
-path_or_async = _define_function("baml.json.path_or", "async", ["j", "selector", "default"], binding_name="path_or_async", binding_qualname="path_or_async", binding_module=__name__, type_params=["T"])
+path_or      = _define_function("baml.json.path_or", "async", ["j", "selector", "default"], binding_name="path_or", binding_qualname="path_or", binding_module=__name__, type_params=["T"])
+path_or_sync = _define_function("baml.json.path_or", "sync",  ["j", "selector", "default"], binding_name="path_or_sync", binding_qualname="path_or_sync", binding_module=__name__, type_params=["T"])
 
 
-schema       = _define_function("baml.json.schema", "sync",  ["t"], ["naming"], binding_name="schema", binding_qualname="schema", binding_module=__name__)
+schema      = _define_function("baml.json.schema", "async", ["t"], ["naming"], binding_name="schema", binding_qualname="schema", binding_module=__name__)
 schema.__doc__ = """Lowers a BAML type to ordinary, provider-neutral JSON Schema.
 
 The type-level counterpart to the value conversions above: they move a
 *value* between BAML and `json`, while this describes the *shape* a value
 of `t` would take.
 
+The schema describes what a model writes. A type that implements
+`baml.FromLlmOutput` is described as its `Shape`, with its `@@description`
+as the `description`; its fields and its `///` docs are left out. So a
+`baml.time.Instant` field is a string, the form `baml.sap.coerce` reads.
+The schema does not describe what `baml.json.from` writes when a type
+implements `baml.ToJson`.
+
 A field whose type admits `null` (`T?`, `json`) is omitted from
 `required`, as the decoder lets it be missing. Maps use schema-valued
-`additionalProperties`, and unions use `anyOf`. Enums lower to a string
-`enum` of their variant names. A nullable type becomes a `["T", "null"]`
 type list where it can, and `anyOf` otherwise. A nullable enum also lists
 `null` in its `enum`, and a nullable literal uses `anyOf`, because `enum`
 and `const` restrict the value whatever `type` says.
@@ -782,17 +793,22 @@ two share one, the later gets a `_2` (then `_3`, ...) suffix.
 
 Raises:
     Unsupported"""
-schema_async = _define_function("baml.json.schema", "async", ["t"], ["naming"], binding_name="schema_async", binding_qualname="schema_async", binding_module=__name__)
-schema_async.__doc__ = """Lowers a BAML type to ordinary, provider-neutral JSON Schema.
+schema_sync = _define_function("baml.json.schema", "sync",  ["t"], ["naming"], binding_name="schema_sync", binding_qualname="schema_sync", binding_module=__name__)
+schema_sync.__doc__ = """Lowers a BAML type to ordinary, provider-neutral JSON Schema.
 
 The type-level counterpart to the value conversions above: they move a
 *value* between BAML and `json`, while this describes the *shape* a value
 of `t` would take.
 
+The schema describes what a model writes. A type that implements
+`baml.FromLlmOutput` is described as its `Shape`, with its `@@description`
+as the `description`; its fields and its `///` docs are left out. So a
+`baml.time.Instant` field is a string, the form `baml.sap.coerce` reads.
+The schema does not describe what `baml.json.from` writes when a type
+implements `baml.ToJson`.
+
 A field whose type admits `null` (`T?`, `json`) is omitted from
 `required`, as the decoder lets it be missing. Maps use schema-valued
-`additionalProperties`, and unions use `anyOf`. Enums lower to a string
-`enum` of their variant names. A nullable type becomes a `["T", "null"]`
 type list where it can, and `anyOf` otherwise. A nullable enum also lists
 `null` in its `enum`, and a nullable literal uses `anyOf`, because `enum`
 and `const` restrict the value whatever `type` says.
@@ -858,13 +874,13 @@ Raises:
     Unsupported"""
 
 
-_schema       = _define_function("baml.json._schema", "sync",  ["t", "aliased"], binding_name="_schema", binding_qualname="_schema", binding_module=__name__)
+_schema      = _define_function("baml.json._schema", "async", ["t", "aliased"], binding_name="_schema", binding_qualname="_schema", binding_module=__name__)
 _schema.__doc__ = """`schema`, with `naming` as a flag: aliased names when `aliased` holds.
 
 Raises:
     Unsupported"""
-_schema_async = _define_function("baml.json._schema", "async", ["t", "aliased"], binding_name="_schema_async", binding_qualname="_schema_async", binding_module=__name__)
-_schema_async.__doc__ = """`schema`, with `naming` as a flag: aliased names when `aliased` holds.
+_schema_sync = _define_function("baml.json._schema", "sync",  ["t", "aliased"], binding_name="_schema_sync", binding_qualname="_schema_sync", binding_module=__name__)
+_schema_sync.__doc__ = """`schema`, with `naming` as a flag: aliased names when `aliased` holds.
 
 Raises:
     Unsupported"""
@@ -877,22 +893,22 @@ __all__ = [
     "DecodeError",
     "SerializationError",
     "parse",
-    "parse_async",
+    "parse_sync",
     "decode",
-    "decode_async",
+    "decode_sync",
     "stringify",
-    "stringify_async",
+    "stringify_sync",
     "from_",
-    "from__async",
+    "from__sync",
     "to",
-    "to_async",
+    "to_sync",
     "field",
-    "field_async",
+    "field_sync",
     "PathError",
     "path",
-    "path_async",
+    "path_sync",
     "path_or",
-    "path_or_async",
+    "path_or_sync",
     "schema",
-    "schema_async",
+    "schema_sync",
 ]

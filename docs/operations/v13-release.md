@@ -10,8 +10,12 @@ watcher sweep, incremental sync and generation-retention fixes
 published, with partial delivered acceptance (wheel, image, co-installs and PMCP
 prepare and offline passed; PMCP rehearsal and browser not run), and not
 deployed; see "1.6.0 Delivered Acceptance" below. Install it with
-`pip install index-it-mcp==1.6.0`. The PMCP pilot still runs pmcp 2.7.3
-(Code-Index-MCP#133).
+`pip install index-it-mcp==1.6.0`. The delivered offline pilot
+recorded PMCP 2.7.3. The current pilot pins PMCP 3.0.3 and isolates the
+Qdrant HTTP and gRPC ports by default. The current source requires Python
+3.14 and uses a different chunker generation. Its version string alone
+does not transfer acceptance. Preserve the historical result below. New
+qualification needs its own candidate, checksums, review and evidence.
 
 `1.5.1` is published. It is the corrective release for `1.5.0` and caps `mcp`
 below 2. It is recorded as published with partial delivered acceptance (wheel
@@ -30,7 +34,7 @@ resolves `mcp` 2.x and `index-it-mcp stdio` fails at import
 PMCP pilot installed under the lock (`mcp` 1.27.0), so neither saw it. `1.5.1`
 caps `mcp>=1.27,<2`, and `release_smoke.py --unconstrained` (part of
 `make release-smoke`) now installs the wheel with no lock constraints on Python
-3.12 and starts STDIO. Porting to `mcp` 2.x is Code-Index-MCP#124, prepared in
+3.14 and starts STDIO. The port to `mcp` 2.x was Code-Index-MCP#124, delivered in
 `1.6.0`. After `1.5.1` was published, `1.3.0` through `1.5.0` (including
 `1.4.1`) were yanked on PyPI for the unbounded `mcp` requirement. After
 `1.6.0` was published, `1.2.0` and its release candidates were yanked for the
@@ -180,7 +184,10 @@ with only a short allowlist of environment variables, so operator mirror,
 offline or date-cutoff settings cannot make it pass on older versions. If it
 fails in the release gates, the fix is a dependency bound in a new reviewed
 change, never a rerun of the same dispatch.
-For PMCP, run `v13_pmcp_pilot.py --mode prepare --root <owned-root> --wheel
+For current candidate acceptance, confirm the wheel supports the pilot
+interpreter and gateway first. Historical replay requires the delivered
+bytes and a compatible reviewed harness. A new build cannot complete a
+historical evidence gap. For PMCP, run `v13_pmcp_pilot.py --mode prepare --root <owned-root> --wheel
 <downloaded-wheel> --wheel-sha256 <registry-sha256>`, then offline, rehearsal and
 browser modes against that manifest. These supplied-artifact paths never build
 a replacement wheel or image. Record the registry digest independently before

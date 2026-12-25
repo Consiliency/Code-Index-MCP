@@ -2263,7 +2263,7 @@ def test_claims_matrix_wrong_group_and_missing_witness(tmp_path, monkeypatch, ca
         root = Path(directory)
         for path in sorted(before):
             if path.is_file():
-                shutil.copyfile(path, root / path.name)
+                shutil.copy2(path, root / path.name)
                 (root / path.name).chmod(0o600)
         passing = root / "pytest-claims-tools.json"
         report_sha = receipts.digest(passing)
@@ -2271,19 +2271,33 @@ def test_claims_matrix_wrong_group_and_missing_witness(tmp_path, monkeypatch, ca
         assert intact["integrated_matrix"]["rows"] == 373
         july = next(row for row in intact["rows"] if row["case"] == "july-declaration")
         wire = Path(manifest["replay"]["manifest"]).with_name("wire.json")
-        assert july["verified_receipt"] == receipts.digest(wire)
-        assert july["client"] == "Raw STDIO wire-probe/0"
-        assert july["evidence_tier"] == "installed wheel"
-        assert july["verdict"] == "Three correlated synchronous complete fixture hits"
-        assert receipts.load(wire)["probe"]["versions"]["index-it-mcp"] in july["runtime"]
+        wire_sha = receipts.digest(wire)
+        if manifest["schema"] == "mcp_claims_run.v2":
+            # The controls report is still pending. Only the independent replay
+            # can be verified here, and the December 3 row must remain open.
+            assert july["date"] == "2026-12-03" and july["intake"] == "open"
+            assert "verified_receipt" not in july and "current_rows" not in intact
+            installed = intact["integrated_wire"]
+            capture = receipts.load(wire)
+            assert installed["sha256"] == wire_sha
+            assert installed["versions"] == capture["probe"]["versions"]
+            assert installed["observations"] == {
+                entry["case_id"]: entry["observation_id"] for entry in capture["declarations"]
+            }
+            assert set(installed["observations"]) == set(receipts.CLAIMS_DECLARATIONS)
+            assert len(set(installed["observations"].values())) == 3
+        else:
+            assert july["verified_receipt"] == wire_sha
+            assert july["client"] == "Raw STDIO wire-probe/0"
+            assert july["evidence_tier"] == "installed wheel"
+            assert july["verdict"] == "Three correlated synchronous complete fixture hits"
+            assert receipts.load(wire)["probe"]["versions"]["index-it-mcp"] in july["runtime"]
         witness = root / min(receipts.CLAIMS_MATRIX_WITNESSES)
-        original = witness.read_bytes()
         witness.unlink()
         with pytest.raises(receipts.ReceiptError, match="^claims_matrix_witness_missing$"):
             receipts.reconcile_claims(manifest_path, root, "final")
         assert receipts.digest(passing) == report_sha
-        with open(witness, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as out:
-            out.write(original)
+        shutil.copy2(source / witness.name, witness)
         assert receipts.reconcile_claims(manifest_path, root, "final") == intact
 
         # Attempt the genuine installed driver against the already-used sibling,
@@ -2306,7 +2320,7 @@ def test_claims_matrix_wrong_group_and_missing_witness(tmp_path, monkeypatch, ca
         receipts.run_claims_replay(fresh_path, root, fresh)
         assert "CLAIMS installed replay failed (claims_replay_root_used)" in capsys.readouterr().out
         assert receipts.load(root / "replay.status")["exit_status"] == 1
-        assert receipts.digest(wire) == july["verified_receipt"]
+        assert receipts.digest(wire) == wire_sha
         rejected = receipts.reconcile_claims(fresh_path, root, "final")
         assert set(rejected["reports"]) == {group}
         assert "integrated_wire" not in rejected

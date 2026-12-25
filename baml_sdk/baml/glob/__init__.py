@@ -26,7 +26,7 @@ import typing_extensions
 import pydantic
 
 from baml_bridge import (
-    BamlPyHandle as _BamlPyHandle,
+    BamlOpaque as _BamlOpaque,
     define_function as _define_function,
 )
 
@@ -56,21 +56,16 @@ class ScanOptions(pydantic.BaseModel):
     only_files: typing.Optional[bool] = None
 
 
-class Glob(pydantic.BaseModel):
+class Glob(_BamlOpaque):
     """A compiled glob pattern. Create one with `baml.glob.new(pattern)`."""
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    scan       = _define_function("baml.glob.Glob.scan", "sync",  ["self", "start"], binding_name="scan", binding_qualname="Glob.scan", binding_module=__name__)
-    scan_async = _define_function("baml.glob.Glob.scan", "async", ["self", "start"], binding_name="scan_async", binding_qualname="Glob.scan_async", binding_module=__name__)
-    matches       = _define_function("baml.glob.Glob.matches", "sync",  ["self", "path"], binding_name="matches", binding_qualname="Glob.matches", binding_module=__name__)
-    matches_async = _define_function("baml.glob.Glob.matches", "async", ["self", "path"], binding_name="matches_async", binding_qualname="Glob.matches_async", binding_module=__name__)
+    __slots__ = ()
+    scan      = _define_function("baml.glob.Glob.scan", "async", ["self", "start"], binding_name="scan", binding_qualname="Glob.scan", binding_module=__name__)
+    scan_sync = _define_function("baml.glob.Glob.scan", "sync",  ["self", "start"], binding_name="scan_sync", binding_qualname="Glob.scan_sync", binding_module=__name__)
+    matches      = _define_function("baml.glob.Glob.matches", "async", ["self", "path"], binding_name="matches", binding_qualname="Glob.matches", binding_module=__name__)
+    matches_sync = _define_function("baml.glob.Glob.matches", "sync",  ["self", "path"], binding_name="matches_sync", binding_qualname="Glob.matches_sync", binding_module=__name__)
 
 
-new       = _define_function("baml.glob.new", "sync",  ["pattern"], binding_name="new", binding_qualname="new", binding_module=__name__)
+new      = _define_function("baml.glob.new", "async", ["pattern"], binding_name="new", binding_qualname="new", binding_module=__name__)
 new.__doc__ = """Compiles a glob `pattern` and returns a `Glob` object for scanning or matching.
 
 # Throws
@@ -79,8 +74,8 @@ new.__doc__ = """Compiles a glob `pattern` and returns a `Glob` object for scann
 
 Raises:
     ParseError"""
-new_async = _define_function("baml.glob.new", "async", ["pattern"], binding_name="new_async", binding_qualname="new_async", binding_module=__name__)
-new_async.__doc__ = """Compiles a glob `pattern` and returns a `Glob` object for scanning or matching.
+new_sync = _define_function("baml.glob.new", "sync",  ["pattern"], binding_name="new_sync", binding_qualname="new_sync", binding_module=__name__)
+new_sync.__doc__ = """Compiles a glob `pattern` and returns a `Glob` object for scanning or matching.
 
 # Throws
 
@@ -94,5 +89,5 @@ __all__ = [
     "ScanOptions",
     "Glob",
     "new",
-    "new_async",
+    "new_sync",
 ]

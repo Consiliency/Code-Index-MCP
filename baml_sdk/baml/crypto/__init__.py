@@ -26,12 +26,12 @@ import typing_extensions
 import pydantic
 
 from baml_bridge import (
-    BamlPyHandle as _BamlPyHandle,
+    BamlOpaque as _BamlOpaque,
     define_function as _define_function,
 )
 
 
-class Aes256GcmSiv(pydantic.BaseModel):
+class Aes256GcmSiv(_BamlOpaque):
     """
     AES-256-GCM-SIV: nonce-misuse-resistant authenticated encryption (RFC 8452)
     under a 256-bit key.
@@ -57,52 +57,32 @@ class Aes256GcmSiv(pydantic.BaseModel):
 
     The nonce is not part of the ciphertext. Store or transmit it alongside.
 
-    Attributes:
-        field_cipher: Opaque, runtime-owned cipher state: the expanded AES key schedule.
-
-            The key lives here rather than in a `uint8array` field so that a cipher
-            carrying a wrong-length key cannot be constructed, and so key material
-            stays unreachable from BAML. It cannot be read back, rendered by
-            `string.from`, or serialized by `baml.json.from`.
+    The expanded key schedule is runtime-owned: a cipher carrying a wrong-length
+    key cannot be constructed, and key material stays unreachable from BAML. It
+    cannot be read back, rendered by `string.from`, or serialized by
+    `baml.json.from`.
     """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_cipher: _BamlPyHandle = pydantic.Field(alias="_cipher")
-    new       = staticmethod(_define_function("baml.crypto.Aes256GcmSiv.new", "sync",  ["key"], binding_name="new", binding_qualname="Aes256GcmSiv.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("baml.crypto.Aes256GcmSiv.new", "async", ["key"], binding_name="new_async", binding_qualname="Aes256GcmSiv.new_async", binding_module=__name__))
+    __slots__ = ()
+    new      = staticmethod(_define_function("baml.crypto.Aes256GcmSiv.new", "async", ["key"], binding_name="new", binding_qualname="Aes256GcmSiv.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("baml.crypto.Aes256GcmSiv.new", "sync",  ["key"], binding_name="new_sync", binding_qualname="Aes256GcmSiv.new_sync", binding_module=__name__))
 
 
-class Aes128GcmSiv(pydantic.BaseModel):
+class Aes128GcmSiv(_BamlOpaque):
     """
     AES-128-GCM-SIV: nonce-misuse-resistant authenticated encryption (RFC 8452)
     under a 128-bit key.
 
     Identical in construction and guarantees to [`Aes256GcmSiv`], with a shorter
     key. Prefer `Aes256GcmSiv` unless a 128-bit key is dictated by an existing
-    format or peer.
-
-    Attributes:
-        field_cipher: Opaque, runtime-owned cipher state: the expanded AES key schedule.
-
-            The key lives here rather than in a `uint8array` field so that a cipher
-            carrying a wrong-length key cannot be constructed, and so key material
-            stays unreachable from BAML. It cannot be read back, rendered by
-            `string.from`, or serialized by `baml.json.from`.
+    format or peer. The key is runtime-owned and unreachable from BAML, as for
+    `Aes256GcmSiv`.
     """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_cipher: _BamlPyHandle = pydantic.Field(alias="_cipher")
-    new       = staticmethod(_define_function("baml.crypto.Aes128GcmSiv.new", "sync",  ["key"], binding_name="new", binding_qualname="Aes128GcmSiv.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("baml.crypto.Aes128GcmSiv.new", "async", ["key"], binding_name="new_async", binding_qualname="Aes128GcmSiv.new_async", binding_module=__name__))
+    __slots__ = ()
+    new      = staticmethod(_define_function("baml.crypto.Aes128GcmSiv.new", "async", ["key"], binding_name="new", binding_qualname="Aes128GcmSiv.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("baml.crypto.Aes128GcmSiv.new", "sync",  ["key"], binding_name="new_sync", binding_qualname="Aes128GcmSiv.new_sync", binding_module=__name__))
 
 
-class ChaCha20Poly1305(pydantic.BaseModel):
+class ChaCha20Poly1305(_BamlOpaque):
     """
     ChaCha20-Poly1305 (RFC 8439): authenticated encryption under a 256-bit key
     with a 96-bit nonce.
@@ -138,25 +118,16 @@ class ChaCha20Poly1305(pydantic.BaseModel):
 
     The nonce is not part of the ciphertext. Store or transmit it alongside.
 
-    Attributes:
-        field_cipher: Opaque, runtime-owned cipher state.
-
-            The key lives here rather than in a `uint8array` field so that a cipher
-            carrying a wrong-length key cannot be constructed, and so key material
-            stays unreachable from BAML. It cannot be read back, rendered by
-            `string.from`, or serialized by `baml.json.from`.
+    The key is runtime-owned: a cipher carrying a wrong-length key cannot be
+    constructed, and key material stays unreachable from BAML. It cannot be read
+    back, rendered by `string.from`, or serialized by `baml.json.from`.
     """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_cipher: _BamlPyHandle = pydantic.Field(alias="_cipher")
-    new       = staticmethod(_define_function("baml.crypto.ChaCha20Poly1305.new", "sync",  ["key"], binding_name="new", binding_qualname="ChaCha20Poly1305.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("baml.crypto.ChaCha20Poly1305.new", "async", ["key"], binding_name="new_async", binding_qualname="ChaCha20Poly1305.new_async", binding_module=__name__))
+    __slots__ = ()
+    new      = staticmethod(_define_function("baml.crypto.ChaCha20Poly1305.new", "async", ["key"], binding_name="new", binding_qualname="ChaCha20Poly1305.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("baml.crypto.ChaCha20Poly1305.new", "sync",  ["key"], binding_name="new_sync", binding_qualname="ChaCha20Poly1305.new_sync", binding_module=__name__))
 
 
-class XChaCha20Poly1305(pydantic.BaseModel):
+class XChaCha20Poly1305(_BamlOpaque):
     """
     XChaCha20-Poly1305: [`ChaCha20Poly1305`] with a 192-bit nonce.
 
@@ -186,22 +157,13 @@ class XChaCha20Poly1305(pydantic.BaseModel):
 
     The nonce is not part of the ciphertext. Store or transmit it alongside.
 
-    Attributes:
-        field_cipher: Opaque, runtime-owned cipher state.
-
-            The key lives here rather than in a `uint8array` field so that a cipher
-            carrying a wrong-length key cannot be constructed, and so key material
-            stays unreachable from BAML. It cannot be read back, rendered by
-            `string.from`, or serialized by `baml.json.from`.
+    The key is runtime-owned: a cipher carrying a wrong-length key cannot be
+    constructed, and key material stays unreachable from BAML. It cannot be read
+    back, rendered by `string.from`, or serialized by `baml.json.from`.
     """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_cipher: _BamlPyHandle = pydantic.Field(alias="_cipher")
-    new       = staticmethod(_define_function("baml.crypto.XChaCha20Poly1305.new", "sync",  ["key"], binding_name="new", binding_qualname="XChaCha20Poly1305.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("baml.crypto.XChaCha20Poly1305.new", "async", ["key"], binding_name="new_async", binding_qualname="XChaCha20Poly1305.new_async", binding_module=__name__))
+    __slots__ = ()
+    new      = staticmethod(_define_function("baml.crypto.XChaCha20Poly1305.new", "async", ["key"], binding_name="new", binding_qualname="XChaCha20Poly1305.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("baml.crypto.XChaCha20Poly1305.new", "sync",  ["key"], binding_name="new_sync", binding_qualname="XChaCha20Poly1305.new_sync", binding_module=__name__))
 
 
 class DecryptionFailure(pydantic.BaseModel):
@@ -230,7 +192,7 @@ class DecryptionFailure(pydantic.BaseModel):
     reason: str
 
 
-class Sha256(pydantic.BaseModel):
+class Sha256(_BamlOpaque):
     """
     SHA-256, the 256-bit member of the SHA-2 family (FIPS 180-4).
 
@@ -253,18 +215,13 @@ class Sha256(pydantic.BaseModel):
     it to check that a message came from who you think, and do not hash passwords
     with it.
 
-    Attributes:
-        field_state: Opaque, runtime-owned hasher state: the SHA-256 compression state and
-            the buffered tail of the message so far.
+    The compression state and the buffered tail of the message so far are
+    runtime-owned; a hasher cannot be constructed from a literal, read back, or
+    serialized.
     """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_state: _BamlPyHandle = pydantic.Field(alias="_state")
-    new       = staticmethod(_define_function("baml.crypto.Sha256.new", "sync",  [], binding_name="new", binding_qualname="Sha256.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("baml.crypto.Sha256.new", "async", [], binding_name="new_async", binding_qualname="Sha256.new_async", binding_module=__name__))
+    __slots__ = ()
+    new      = staticmethod(_define_function("baml.crypto.Sha256.new", "async", [], binding_name="new", binding_qualname="Sha256.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("baml.crypto.Sha256.new", "sync",  [], binding_name="new_sync", binding_qualname="Sha256.new_sync", binding_module=__name__))
 
 
 __all__ = [

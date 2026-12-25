@@ -34,7 +34,10 @@ if typing.TYPE_CHECKING:
 from ...._invocation_types import BamlOptions as _BamlOptions
 
 
-def gcp_access_token(credentials_json: typing.Optional[str], scope: str, *, _baml: _BamlOptions | None = None) -> str:
+VertexCredentials: typing.TypeAlias = typing.Tuple[typing.Optional[str], str]
+
+
+async def gcp_access_token(credentials_json: typing.Optional[str], scope: str, *, _baml: _BamlOptions | None = None) -> str:
     """Mints a Google Cloud OAuth2 access token for `scope`, returning the bare
     token (build `Bearer ${token}` yourself). Raises if no usable credential is
     found.
@@ -52,7 +55,7 @@ def gcp_access_token(credentials_json: typing.Optional[str], scope: str, *, _bam
 
     Raises:
         AccessError, Io"""
-async def gcp_access_token_async(credentials_json: typing.Optional[str], scope: str, *, _baml: _BamlOptions | None = None) -> str:
+def gcp_access_token_sync(credentials_json: typing.Optional[str], scope: str, *, _baml: _BamlOptions | None = None) -> str:
     """Mints a Google Cloud OAuth2 access token for `scope`, returning the bare
     token (build `Bearer ${token}` yourself). Raises if no usable credential is
     found.
@@ -72,23 +75,33 @@ async def gcp_access_token_async(credentials_json: typing.Optional[str], scope: 
         AccessError, Io"""
 
 
-def gcp_project_id(credentials_json: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+async def gcp_project_id(credentials_json: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """Resolves the project id from `credentials_json` when it carries one, else
     from the google-auth chain (`GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT`, the
-    ADC and gcloud config files, the GCE metadata server). `null` means "not
-    discoverable" — the caller reports it."""
-async def gcp_project_id_async(credentials_json: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+    ADC and gcloud config files, the GCE metadata server; the ADC credential
+    files only without `credentials_json`). `null` means "not
+    discoverable" — the caller reports it. A credential that cannot be used
+    raises the error `gcp_access_token` would.
+
+    Raises:
+        AccessError, Io"""
+def gcp_project_id_sync(credentials_json: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """Resolves the project id from `credentials_json` when it carries one, else
     from the google-auth chain (`GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT`, the
-    ADC and gcloud config files, the GCE metadata server). `null` means "not
-    discoverable" — the caller reports it."""
+    ADC and gcloud config files, the GCE metadata server; the ADC credential
+    files only without `credentials_json`). `null` means "not
+    discoverable" — the caller reports it. A credential that cannot be used
+    raises the error `gcp_access_token` would.
+
+    Raises:
+        AccessError, Io"""
 
 
-def gcp_quota_project_id(credentials_json: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+async def gcp_quota_project_id(credentials_json: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """Resolves the quota/billing project for the `x-goog-user-project` header,
     matching google-auth's `Credentials.apply`: `GOOGLE_CLOUD_QUOTA_PROJECT`
     always wins, then the credential document's `quota_project_id`."""
-async def gcp_quota_project_id_async(credentials_json: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+def gcp_quota_project_id_sync(credentials_json: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """Resolves the quota/billing project for the `x-goog-user-project` header,
     matching google-auth's `Credentials.apply`: `GOOGLE_CLOUD_QUOTA_PROJECT`
     always wins, then the credential document's `quota_project_id`."""
@@ -123,31 +136,31 @@ class GmPart(pydantic.BaseModel):
     functionResponse: typing.Optional[GmFunctionResponse] = None
     thoughtSignature: typing.Optional[str] = None
     @staticmethod
-    def of_text(text: str, *, _baml: _BamlOptions | None = None) -> GmPart: ...
+    async def of_text(text: str, *, _baml: _BamlOptions | None = None) -> GmPart: ...
     @staticmethod
-    async def of_text_async(text: str, *, _baml: _BamlOptions | None = None) -> GmPart: ...
+    def of_text_sync(text: str, *, _baml: _BamlOptions | None = None) -> GmPart: ...
     @staticmethod
-    def of_inline_data(data: GmInlineData, *, _baml: _BamlOptions | None = None) -> GmPart: ...
+    async def of_inline_data(data: GmInlineData, *, _baml: _BamlOptions | None = None) -> GmPart: ...
     @staticmethod
-    async def of_inline_data_async(data: GmInlineData, *, _baml: _BamlOptions | None = None) -> GmPart: ...
+    def of_inline_data_sync(data: GmInlineData, *, _baml: _BamlOptions | None = None) -> GmPart: ...
     @staticmethod
-    def of_file_data(data: GmFileData, *, _baml: _BamlOptions | None = None) -> GmPart: ...
+    async def of_file_data(data: GmFileData, *, _baml: _BamlOptions | None = None) -> GmPart: ...
     @staticmethod
-    async def of_file_data_async(data: GmFileData, *, _baml: _BamlOptions | None = None) -> GmPart: ...
+    def of_file_data_sync(data: GmFileData, *, _baml: _BamlOptions | None = None) -> GmPart: ...
     @staticmethod
-    def of_function_call(call: GmFunctionCall, signature: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> GmPart:
+    async def of_function_call(call: GmFunctionCall, signature: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> GmPart:
         """`signature` is the `thoughtSignature` Gemini issued alongside this call
         (null for a model that issues none, and for a call replayed from a
         journal written before it existed)."""
     @staticmethod
-    async def of_function_call_async(call: GmFunctionCall, signature: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> GmPart:
+    def of_function_call_sync(call: GmFunctionCall, signature: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> GmPart:
         """`signature` is the `thoughtSignature` Gemini issued alongside this call
         (null for a model that issues none, and for a call replayed from a
         journal written before it existed)."""
     @staticmethod
-    def of_function_response(response: GmFunctionResponse, *, _baml: _BamlOptions | None = None) -> GmPart: ...
+    async def of_function_response(response: GmFunctionResponse, *, _baml: _BamlOptions | None = None) -> GmPart: ...
     @staticmethod
-    async def of_function_response_async(response: GmFunctionResponse, *, _baml: _BamlOptions | None = None) -> GmPart: ...
+    def of_function_response_sync(response: GmFunctionResponse, *, _baml: _BamlOptions | None = None) -> GmPart: ...
 
 
 class GmContent(pydantic.BaseModel):
@@ -264,79 +277,79 @@ class GmResponse(pydantic.BaseModel):
     error: typing.Optional[GmError] = None
 
 
-def _gm_is_opaque_key(key: str, *, _baml: _BamlOptions | None = None) -> bool:
+async def _gm_is_opaque_key(key: str, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) Keys whose values are documents supplied by the caller or by reflection, not
     wire fields we own: a `null` inside them is DATA (a JSON Schema default, a
     tool argument) and must survive."""
-async def _gm_is_opaque_key_async(key: str, *, _baml: _BamlOptions | None = None) -> bool:
+def _gm_is_opaque_key_sync(key: str, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) Keys whose values are documents supplied by the caller or by reflection, not
     wire fields we own: a `null` inside them is DATA (a JSON Schema default, a
     tool argument) and must survive."""
 
 
-def _gm_strip_nulls(value: baml.json.json, opaque: bool, *, _baml: _BamlOptions | None = None) -> baml.json.json:
+async def _gm_strip_nulls(value: baml.json.json, opaque: bool, *, _baml: _BamlOptions | None = None) -> baml.json.json:
     """(internal) Drop every null-valued object entry, recursively — the BAML equivalent of
     serde's `skip_serializing_if = "Option::is_none"`. Array ELEMENTS are never
     dropped (a null element is a positional value), and `_gm_is_opaque_key`
     subtrees are copied verbatim."""
-async def _gm_strip_nulls_async(value: baml.json.json, opaque: bool, *, _baml: _BamlOptions | None = None) -> baml.json.json:
+def _gm_strip_nulls_sync(value: baml.json.json, opaque: bool, *, _baml: _BamlOptions | None = None) -> baml.json.json:
     """(internal) Drop every null-valued object entry, recursively — the BAML equivalent of
     serde's `skip_serializing_if = "Option::is_none"`. Array ELEMENTS are never
     dropped (a null element is a positional value), and `_gm_is_opaque_key`
     subtrees are copied verbatim."""
 
 
-def _gm_encode_query(value: str, *, _baml: _BamlOptions | None = None) -> str:
+async def _gm_encode_query(value: str, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) A query-string component. There is no percent-encoder in the stdlib, so this
     covers the characters that would otherwise change the URL's structure plus
     the ones that are simply illegal in a query. Values that need more than this
     (raw UTF-8, control characters) should be encoded by the caller."""
-async def _gm_encode_query_async(value: str, *, _baml: _BamlOptions | None = None) -> str:
+def _gm_encode_query_sync(value: str, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) A query-string component. There is no percent-encoder in the stdlib, so this
     covers the characters that would otherwise change the URL's structure plus
     the ones that are simply illegal in a query. Values that need more than this
     (raw UTF-8, control characters) should be encoded by the caller."""
 
 
-def _gm_apply_query(url: str, params: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> str:
+async def _gm_apply_query(url: str, params: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> str:
     """(internal) Append `params` to `url`, respecting a query string the URL already has
     (`:streamGenerateContent?alt=sse`)."""
-async def _gm_apply_query_async(url: str, params: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> str:
+def _gm_apply_query_sync(url: str, params: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> str:
     """(internal) Append `params` to `url`, respecting a query string the URL already has
     (`:streamGenerateContent?alt=sse`)."""
 
 
-def _gm_apply_headers(headers: typing.Dict[str, str], extra: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> typing.Dict[str, str]:
+async def _gm_apply_headers(headers: typing.Dict[str, str], extra: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> typing.Dict[str, str]:
     """(internal) Apply the caller's `headers` option over the provider defaults. Header names
     are lower-cased, matching what the HTTP layer does on the wire. Auth headers
     are set AFTER this, so a user header can never displace credentials."""
-async def _gm_apply_headers_async(headers: typing.Dict[str, str], extra: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> typing.Dict[str, str]:
+def _gm_apply_headers_sync(headers: typing.Dict[str, str], extra: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> typing.Dict[str, str]:
     """(internal) Apply the caller's `headers` option over the provider defaults. Header names
     are lower-cased, matching what the HTTP layer does on the wire. Auth headers
     are set AFTER this, so a user header can never displace credentials."""
 
 
-def _gm_generation_config(temperature: typing.Optional[float], max_output_tokens: typing.Optional[int], top_p: typing.Optional[float], top_k: typing.Optional[int], stop_sequences: typing.Optional[typing.List[str]], response_modalities: typing.Optional[typing.List[str]], *, _baml: _BamlOptions | None = None) -> typing.Optional[GmGenerationConfig]:
+async def _gm_generation_config(temperature: typing.Optional[float], max_output_tokens: typing.Optional[int], top_p: typing.Optional[float], top_k: typing.Optional[int], stop_sequences: typing.Optional[typing.List[str]], response_modalities: typing.Optional[typing.List[str]], *, _baml: _BamlOptions | None = None) -> typing.Optional[GmGenerationConfig]:
     """(internal) The typed `generationConfig`, or null when the client set none of its
     fields — an empty object would still be a wire difference."""
-async def _gm_generation_config_async(temperature: typing.Optional[float], max_output_tokens: typing.Optional[int], top_p: typing.Optional[float], top_k: typing.Optional[int], stop_sequences: typing.Optional[typing.List[str]], response_modalities: typing.Optional[typing.List[str]], *, _baml: _BamlOptions | None = None) -> typing.Optional[GmGenerationConfig]:
+def _gm_generation_config_sync(temperature: typing.Optional[float], max_output_tokens: typing.Optional[int], top_p: typing.Optional[float], top_k: typing.Optional[int], stop_sequences: typing.Optional[typing.List[str]], response_modalities: typing.Optional[typing.List[str]], *, _baml: _BamlOptions | None = None) -> typing.Optional[GmGenerationConfig]:
     """(internal) The typed `generationConfig`, or null when the client set none of its
     fields — an empty object would still be a wire difference."""
 
 
-def _gm_media_url(media: ai.MediaPart, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+async def _gm_media_url(media: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """(internal) The URL a media part was built from, if it was built from one at all."""
-async def _gm_media_url_async(media: ai.MediaPart, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+def _gm_media_url_sync(media: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """(internal) The URL a media part was built from, if it was built from one at all."""
 
 
-def _gm_is_provider_uri(url: str, *, _baml: _BamlOptions | None = None) -> bool:
+async def _gm_is_provider_uri(url: str, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) URLs the API resolves SERVER-SIDE and that must therefore never be fetched
     and inlined: `gs://` Cloud Storage objects (handled inside `resolve_media`
     itself), Files-API handles, and YouTube videos — a documented `fileData`
     input on both backends. Fetching a YouTube watch URL inlines the watch
     PAGE's HTML as base64 "video", which is garbage on the wire."""
-async def _gm_is_provider_uri_async(url: str, *, _baml: _BamlOptions | None = None) -> bool:
+def _gm_is_provider_uri_sync(url: str, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) URLs the API resolves SERVER-SIDE and that must therefore never be fetched
     and inlined: `gs://` Cloud Storage objects (handled inside `resolve_media`
     itself), Files-API handles, and YouTube videos — a documented `fileData`
@@ -344,17 +357,17 @@ async def _gm_is_provider_uri_async(url: str, *, _baml: _BamlOptions | None = No
     PAGE's HTML as base64 "video", which is garbage on the wire."""
 
 
-def _gm_mime_for_uri(url: str, mime: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+async def _gm_mime_for_uri(url: str, mime: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """(internal) A `fileData` URI Gemini resolves by itself carries no MIME type we can know
     (a YouTube watch URL has no extension), so send none rather than the guess
     `resolve_media` derives from the URL's spelling."""
-async def _gm_mime_for_uri_async(url: str, mime: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+def _gm_mime_for_uri_sync(url: str, mime: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """(internal) A `fileData` URI Gemini resolves by itself carries no MIME type we can know
     (a YouTube watch URL has no extension), so send none rather than the guess
     `resolve_media` derives from the URL's spelling."""
 
 
-def _gm_media_part(media: ai.MediaPart, fetch_url: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> GmPart:
+async def _gm_media_part(media: ai.MediaPart, fetch_url: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> GmPart:
     """(internal) One prompt media part -> `inlineData` (base64) or `fileData` (a URI the API
     resolves itself).
 
@@ -368,7 +381,7 @@ def _gm_media_part(media: ai.MediaPart, fetch_url: bool, *, preview: typing.Unio
 
     Raises:
         InvalidArgument, Timeout, NetworkFailure, PreviewUnsupported"""
-async def _gm_media_part_async(media: ai.MediaPart, fetch_url: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> GmPart:
+def _gm_media_part_sync(media: ai.MediaPart, fetch_url: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> GmPart:
     """(internal) One prompt media part -> `inlineData` (base64) or `fileData` (a URI the API
     resolves itself).
 
@@ -384,7 +397,7 @@ async def _gm_media_part_async(media: ai.MediaPart, fetch_url: bool, *, preview:
         InvalidArgument, Timeout, NetworkFailure, PreviewUnsupported"""
 
 
-def _lower_block(block: ai.content.Block, fetch_url: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> GmPart:
+async def _lower_block(block: ai.content.Block, fetch_url: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> GmPart:
     """One content block -> one `Part`. Gemini takes every media kind at every
     position, so the table is all Accept and no position is passed:
 
@@ -399,7 +412,7 @@ def _lower_block(block: ai.content.Block, fetch_url: bool, *, preview: typing.Un
 
     Raises:
         InvalidArgument, Timeout, NetworkFailure, PreviewUnsupported"""
-async def _lower_block_async(block: ai.content.Block, fetch_url: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> GmPart:
+def _lower_block_sync(block: ai.content.Block, fetch_url: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> GmPart:
     """One content block -> one `Part`. Gemini takes every media kind at every
     position, so the table is all Accept and no position is passed:
 
@@ -416,10 +429,10 @@ async def _lower_block_async(block: ai.content.Block, fetch_url: bool, *, previe
         InvalidArgument, Timeout, NetworkFailure, PreviewUnsupported"""
 
 
-def _lower_blocks(blocks: typing.List[ai.content.Block], fetch_url: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.List[GmPart]:
+async def _lower_blocks(blocks: typing.List[ai.content.Block], fetch_url: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.List[GmPart]:
     """Raises:
         InvalidArgument, Timeout, NetworkFailure, PreviewUnsupported"""
-async def _lower_blocks_async(blocks: typing.List[ai.content.Block], fetch_url: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.List[GmPart]:
+def _lower_blocks_sync(blocks: typing.List[ai.content.Block], fetch_url: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.List[GmPart]:
     """Raises:
         InvalidArgument, Timeout, NetworkFailure, PreviewUnsupported"""
 
@@ -429,7 +442,7 @@ class Prompt(pydantic.BaseModel):
     contents: typing.List[GmContent]
 
 
-def lower_prompt(prompt: ai.Prompt, *, fetch_url: typing.Union[bool, UNSET] = True, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> Prompt:
+async def lower_prompt(prompt: ai.Prompt, *, fetch_url: typing.Union[bool, UNSET] = True, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> Prompt:
     """Gemini spells assistant as `model` and carries system instructions outside
     `contents`. Role-less prompt content is an ordinary user turn.
 
@@ -439,7 +452,7 @@ def lower_prompt(prompt: ai.Prompt, *, fetch_url: typing.Union[bool, UNSET] = Tr
 
     Raises:
         InvalidArgument, Timeout, NetworkFailure, PreviewUnsupported"""
-async def lower_prompt_async(prompt: ai.Prompt, *, fetch_url: typing.Union[bool, UNSET] = True, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> Prompt:
+def lower_prompt_sync(prompt: ai.Prompt, *, fetch_url: typing.Union[bool, UNSET] = True, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> Prompt:
     """Gemini spells assistant as `model` and carries system instructions outside
     `contents`. Role-less prompt content is an ordinary user turn.
 
@@ -451,7 +464,7 @@ async def lower_prompt_async(prompt: ai.Prompt, *, fetch_url: typing.Union[bool,
         InvalidArgument, Timeout, NetworkFailure, PreviewUnsupported"""
 
 
-def _gm_sig_marker(*, _baml: _BamlOptions | None = None) -> str:
+async def _gm_sig_marker(*, _baml: _BamlOptions | None = None) -> str:
     """(internal) ---------------------------------------------------------------------------
     Thought signatures (Gemini 3.x).
 
@@ -475,7 +488,7 @@ def _gm_sig_marker(*, _baml: _BamlOptions | None = None) -> str:
     Signatures are base64, which cannot contain `~`, so the marker is
     unambiguous; an id without it (another provider's journal, a journal written
     before this existed, a 2.x model) simply yields no signature."""
-async def _gm_sig_marker_async(*, _baml: _BamlOptions | None = None) -> str:
+def _gm_sig_marker_sync(*, _baml: _BamlOptions | None = None) -> str:
     """(internal) ---------------------------------------------------------------------------
     Thought signatures (Gemini 3.x).
 
@@ -501,17 +514,17 @@ async def _gm_sig_marker_async(*, _baml: _BamlOptions | None = None) -> str:
     before this existed, a 2.x model) simply yields no signature."""
 
 
-def _gm_encode_call_id(id: str, signature: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> str: ...
-async def _gm_encode_call_id_async(id: str, signature: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> str: ...
+async def _gm_encode_call_id(id: str, signature: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> str: ...
+def _gm_encode_call_id_sync(id: str, signature: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> str: ...
 
 
-def _gm_call_id_signature(id: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+async def _gm_call_id_signature(id: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """(internal) The `thoughtSignature` carried by a synthesized call id, if it carries one."""
-async def _gm_call_id_signature_async(id: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+def _gm_call_id_signature_sync(id: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """(internal) The `thoughtSignature` carried by a synthesized call id, if it carries one."""
 
 
-def lower_journal(j: ai.Journal, fetch_url: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.List[GmContent]:
+async def lower_journal(j: ai.Journal, fetch_url: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.List[GmContent]:
     """ai.Journal -> generateContent `contents`. Only promptable events lower;
     ai.RunStarted, ai.ToolRequested, ai.Usage, and ai.FinalProduced are journal-only.
     Consecutive tool results merge into ONE user content of functionResponse
@@ -520,7 +533,7 @@ def lower_journal(j: ai.Journal, fetch_url: bool, *, preview: typing.Union[bool,
 
     Raises:
         InvalidArgument, Timeout, NetworkFailure, PreviewUnsupported"""
-async def lower_journal_async(j: ai.Journal, fetch_url: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.List[GmContent]:
+def lower_journal_sync(j: ai.Journal, fetch_url: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.List[GmContent]:
     """ai.Journal -> generateContent `contents`. Only promptable events lower;
     ai.RunStarted, ai.ToolRequested, ai.Usage, and ai.FinalProduced are journal-only.
     Consecutive tool results merge into ONE user content of functionResponse
@@ -531,7 +544,7 @@ async def lower_journal_async(j: ai.Journal, fetch_url: bool, *, preview: typing
         InvalidArgument, Timeout, NetworkFailure, PreviewUnsupported"""
 
 
-def gemini_build_body(input: ai.ModelTurnInput, provider: str, requested_model: str, generation_config: typing.Optional[GmGenerationConfig], safety_settings: typing.Optional[typing.List[vendor.google.SafetySetting]], request_body: typing.Optional[baml.json.json], *, fetch_url: typing.Union[bool, UNSET] = True, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
+async def gemini_build_body(input: ai.ModelTurnInput, provider: str, requested_model: str, generation_config: typing.Optional[GmGenerationConfig], safety_settings: typing.Optional[typing.List[vendor.google.SafetySetting]], request_body: typing.Optional[baml.json.json], *, fetch_url: typing.Union[bool, UNSET] = True, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
     """ai.ModelTurnInput -> the serialized generateContent body.
 
     The last step is always `ai.wire.merge_request_body`, so `request_body`
@@ -543,7 +556,7 @@ def gemini_build_body(input: ai.ModelTurnInput, provider: str, requested_model: 
 
     Raises:
         InvalidArgument, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-async def gemini_build_body_async(input: ai.ModelTurnInput, provider: str, requested_model: str, generation_config: typing.Optional[GmGenerationConfig], safety_settings: typing.Optional[typing.List[vendor.google.SafetySetting]], request_body: typing.Optional[baml.json.json], *, fetch_url: typing.Union[bool, UNSET] = True, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
+def gemini_build_body_sync(input: ai.ModelTurnInput, provider: str, requested_model: str, generation_config: typing.Optional[GmGenerationConfig], safety_settings: typing.Optional[typing.List[vendor.google.SafetySetting]], request_body: typing.Optional[baml.json.json], *, fetch_url: typing.Union[bool, UNSET] = True, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
     """ai.ModelTurnInput -> the serialized generateContent body.
 
     The last step is always `ai.wire.merge_request_body`, so `request_body`
@@ -557,39 +570,39 @@ async def gemini_build_body_async(input: ai.ModelTurnInput, provider: str, reque
         InvalidArgument, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-def gemini_method(stream: bool, *, _baml: _BamlOptions | None = None) -> str:
+async def gemini_method(stream: bool, *, _baml: _BamlOptions | None = None) -> str:
     """The RPC verb for one call: `:generateContent`, or the SSE streaming variant."""
-async def gemini_method_async(stream: bool, *, _baml: _BamlOptions | None = None) -> str:
+def gemini_method_sync(stream: bool, *, _baml: _BamlOptions | None = None) -> str:
     """The RPC verb for one call: `:generateContent`, or the SSE streaming variant."""
 
 
-def _gm_output_media(mime: str, data: str, *, _baml: _BamlOptions | None = None) -> ai.content.Media:
+async def _gm_output_media(mime: str, data: str, *, _baml: _BamlOptions | None = None) -> ai.content.Media:
     """(internal) One base64 payload from an `inlineData` response part -> a media block. The
     media kind follows the MIME type; `ai.content.Media.new` is the only
     supported way to build one (a primitive media value is not assignable to a
     baml.media.* field)."""
-async def _gm_output_media_async(mime: str, data: str, *, _baml: _BamlOptions | None = None) -> ai.content.Media:
+def _gm_output_media_sync(mime: str, data: str, *, _baml: _BamlOptions | None = None) -> ai.content.Media:
     """(internal) One base64 payload from an `inlineData` response part -> a media block. The
     media kind follows the MIME type; `ai.content.Media.new` is the only
     supported way to build one (a primitive media value is not assignable to a
     baml.media.* field)."""
 
 
-def _gm_is_blocked(finish: str, *, _baml: _BamlOptions | None = None) -> bool:
+async def _gm_is_blocked(finish: str, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) The finish reasons that mean "the model refused / was blocked" rather than
     "the model finished". Everything else is Complete (an unknown reason must
     never masquerade as a refusal)."""
-async def _gm_is_blocked_async(finish: str, *, _baml: _BamlOptions | None = None) -> bool:
+def _gm_is_blocked_sync(finish: str, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) The finish reasons that mean "the model refused / was blocked" rather than
     "the model finished". Everything else is Complete (an unknown reason must
     never masquerade as a refusal)."""
 
 
-def _gm_usage(usage: typing.Optional[GmUsageMetadata], *, _baml: _BamlOptions | None = None) -> typing.Optional[ai.events.Usage]: ...
-async def _gm_usage_async(usage: typing.Optional[GmUsageMetadata], *, _baml: _BamlOptions | None = None) -> typing.Optional[ai.events.Usage]: ...
+async def _gm_usage(usage: typing.Optional[GmUsageMetadata], *, _baml: _BamlOptions | None = None) -> typing.Optional[ai.events.Usage]: ...
+def _gm_usage_sync(usage: typing.Optional[GmUsageMetadata], *, _baml: _BamlOptions | None = None) -> typing.Optional[ai.events.Usage]: ...
 
 
-def parse(resp: GmResponse, seq: int, *, provider: typing.Union[str, UNSET] = "google", _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+async def parse(resp: GmResponse, seq: int, *, provider: typing.Union[str, UNSET] = "google", _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """One decoded response -> canonical content blocks and a stop reason.
     Gemini sends no call ids; synthesize `call_<seq>_<i>` from the journal
     position and the call's index within the turn (plus the `thoughtSignature`
@@ -602,7 +615,7 @@ def parse(resp: GmResponse, seq: int, *, provider: typing.Union[str, UNSET] = "g
 
     Raises:
         SerializationError, InvalidResponse, ProviderError"""
-async def parse_async(resp: GmResponse, seq: int, *, provider: typing.Union[str, UNSET] = "google", _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+def parse_sync(resp: GmResponse, seq: int, *, provider: typing.Union[str, UNSET] = "google", _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """One decoded response -> canonical content blocks and a stop reason.
     Gemini sends no call ids; synthesize `call_<seq>_<i>` from the journal
     position and the call's index within the turn (plus the `thoughtSignature`
@@ -617,49 +630,35 @@ async def parse_async(resp: GmResponse, seq: int, *, provider: typing.Union[str,
         SerializationError, InvalidResponse, ProviderError"""
 
 
-def _gm_sse_failure(provider: str, error: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
-    """(internal) `baml.http.send_sse` rejects a non-2xx response by throwing an
-    `baml.errors.Io` whose message embeds the status and the body
-    (sys_native/src/io_impls.rs). Recover that status so an SSE failure lands in
-    the SAME taxonomy as a unary one: a 400 must NOT become a retry-safe
-    NetworkFailure, or a Retry policy would replay an invalid request forever."""
-async def _gm_sse_failure_async(provider: str, error: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
-    """(internal) `baml.http.send_sse` rejects a non-2xx response by throwing an
-    `baml.errors.Io` whose message embeds the status and the body
-    (sys_native/src/io_impls.rs). Recover that status so an SSE failure lands in
-    the SAME taxonomy as a unary one: a 400 must NOT become a retry-safe
-    NetworkFailure, or a Retry policy would replay an invalid request forever."""
-
-
-def _gm_route_sse_open(provider: str, open: typing.Callable[[], baml.http.SseStream], *, _baml: _BamlOptions | None = None) -> baml.http.SseStream:
+async def _gm_route_sse_open(provider: str, open: typing.Callable[[], typing.Union[baml.http.SseStream, typing.Coroutine[typing.Any, typing.Any, baml.http.SseStream]]], *, _baml: _BamlOptions | None = None) -> baml.http.SseStream:
     """(internal) Route failures from the shared Google / Vertex stream opener. Timeout and
     cancellation keep their typed control-flow meaning; only transport errors
     enter the provider failure taxonomy.
 
     Raises:
-        Timeout"""
-async def _gm_route_sse_open_async(provider: str, open: typing.Callable[[], baml.http.SseStream], *, _baml: _BamlOptions | None = None) -> baml.http.SseStream:
+        InvalidArgument, Timeout"""
+def _gm_route_sse_open_sync(provider: str, open: typing.Callable[[], typing.Union[baml.http.SseStream, typing.Coroutine[typing.Any, typing.Any, baml.http.SseStream]]], *, _baml: _BamlOptions | None = None) -> baml.http.SseStream:
     """(internal) Route failures from the shared Google / Vertex stream opener. Timeout and
     cancellation keep their typed control-flow meaning; only transport errors
     enter the provider failure taxonomy.
 
     Raises:
-        Timeout"""
+        InvalidArgument, Timeout"""
 
 
-def _gm_open_sse(req: baml.http.Request, provider: str, *, _baml: _BamlOptions | None = None) -> baml.http.SseStream:
+async def _gm_open_sse(req: baml.http.Request, provider: str, *, _baml: _BamlOptions | None = None) -> baml.http.SseStream:
     """(internal) Open the SSE connection, classifying the failure precisely.
 
     Raises:
-        Timeout"""
-async def _gm_open_sse_async(req: baml.http.Request, provider: str, *, _baml: _BamlOptions | None = None) -> baml.http.SseStream:
+        InvalidArgument, Timeout"""
+def _gm_open_sse_sync(req: baml.http.Request, provider: str, *, _baml: _BamlOptions | None = None) -> baml.http.SseStream:
     """(internal) Open the SSE connection, classifying the failure precisely.
 
     Raises:
-        Timeout"""
+        InvalidArgument, Timeout"""
 
 
-def _gm_decode_batch(batch: str, provider: str, *, _baml: _BamlOptions | None = None) -> typing.List[ai.stream.Event]:
+async def _gm_decode_batch(batch: str, provider: str, *, _baml: _BamlOptions | None = None) -> typing.List[ai.stream.Event]:
     """(internal) One SseStream batch -> provider-agnostic stream events.
 
     Wire shape: each SSE `data:` payload is a GmResponse fragment; text deltas
@@ -678,7 +677,7 @@ def _gm_decode_batch(batch: str, provider: str, *, _baml: _BamlOptions | None = 
 
     Raises:
         DecodeError, ParseError, InvalidResponse, ProviderError"""
-async def _gm_decode_batch_async(batch: str, provider: str, *, _baml: _BamlOptions | None = None) -> typing.List[ai.stream.Event]:
+def _gm_decode_batch_sync(batch: str, provider: str, *, _baml: _BamlOptions | None = None) -> typing.List[ai.stream.Event]:
     """(internal) One SseStream batch -> provider-agnostic stream events.
 
     Wire shape: each SSE `data:` payload is a GmResponse fragment; text deltas
@@ -699,25 +698,25 @@ async def _gm_decode_batch_async(batch: str, provider: str, *, _baml: _BamlOptio
         DecodeError, ParseError, InvalidResponse, ProviderError"""
 
 
-def render(c: vendor.google.GeminiClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
+async def render(c: vendor.google.GeminiClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """ai.ModelTurnInput -> one generateContent request.
 
     Raises:
         InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-async def render_async(c: vendor.google.GeminiClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
+def render_sync(c: vendor.google.GeminiClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """ai.ModelTurnInput -> one generateContent request.
 
     Raises:
         InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-def preview(c: vendor.google.GeminiClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
+async def preview(c: vendor.google.GeminiClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """The request one `render` would send. URL media unsupported by the Gemini
     Developer API is rejected before any download is attempted.
 
     Raises:
         InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-async def preview_async(c: vendor.google.GeminiClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
+def preview_sync(c: vendor.google.GeminiClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """The request one `render` would send. URL media unsupported by the Gemini
     Developer API is rejected before any download is attempted.
 
@@ -725,13 +724,13 @@ async def preview_async(c: vendor.google.GeminiClient, input: ai.ModelTurnInput,
         InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-def _request(c: vendor.google.GeminiClient, input: ai.ModelTurnInput, stream: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> baml.http.Request:
+async def _request(c: vendor.google.GeminiClient, input: ai.ModelTurnInput, stream: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """(internal) The shared request builder: identical body for both paths; streaming swaps
     the RPC verb for `:streamGenerateContent?alt=sse`.
 
     Raises:
         InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-async def _request_async(c: vendor.google.GeminiClient, input: ai.ModelTurnInput, stream: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> baml.http.Request:
+def _request_sync(c: vendor.google.GeminiClient, input: ai.ModelTurnInput, stream: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """(internal) The shared request builder: identical body for both paths; streaming swaps
     the RPC verb for `:streamGenerateContent?alt=sse`.
 
@@ -739,33 +738,33 @@ async def _request_async(c: vendor.google.GeminiClient, input: ai.ModelTurnInput
         InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-def gemini_invoke(c: vendor.google.GeminiClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+async def gemini_invoke(c: vendor.google.GeminiClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """The one internal entry point: render, send, normalize — one model turn.
 
     Raises:
         InvalidArgument, Io, ParseError, Timeout, SerializationError"""
-async def gemini_invoke_async(c: vendor.google.GeminiClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+def gemini_invoke_sync(c: vendor.google.GeminiClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """The one internal entry point: render, send, normalize — one model turn.
 
     Raises:
         InvalidArgument, Io, ParseError, Timeout, SerializationError"""
 
 
-def _decode_batch(batch: str, *, _baml: _BamlOptions | None = None) -> typing.List[ai.stream.Event]:
+async def _decode_batch(batch: str, *, _baml: _BamlOptions | None = None) -> typing.List[ai.stream.Event]:
     """Raises:
         DecodeError, ParseError, InvalidResponse, ProviderError"""
-async def _decode_batch_async(batch: str, *, _baml: _BamlOptions | None = None) -> typing.List[ai.stream.Event]:
+def _decode_batch_sync(batch: str, *, _baml: _BamlOptions | None = None) -> typing.List[ai.stream.Event]:
     """Raises:
         DecodeError, ParseError, InvalidResponse, ProviderError"""
 
 
-def gemini_invoke_stream(c: vendor.google.GeminiClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.stream.TurnStream:
+async def gemini_invoke_stream(c: vendor.google.GeminiClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.stream.TurnStream:
     """The streaming entry point: the same request body as `gemini_invoke` against
     the `:streamGenerateContent?alt=sse` verb, wrapped in an ai.TurnStream.
 
     Raises:
         InvalidArgument, Io, ParseError, Timeout, SerializationError"""
-async def gemini_invoke_stream_async(c: vendor.google.GeminiClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.stream.TurnStream:
+def gemini_invoke_stream_sync(c: vendor.google.GeminiClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.stream.TurnStream:
     """The streaming entry point: the same request body as `gemini_invoke` against
     the `:streamGenerateContent?alt=sse` verb, wrapped in an ai.TurnStream.
 
@@ -773,52 +772,54 @@ async def gemini_invoke_stream_async(c: vendor.google.GeminiClient, input: ai.Mo
         InvalidArgument, Io, ParseError, Timeout, SerializationError"""
 
 
-def _vertex_scope(*, _baml: _BamlOptions | None = None) -> str:
+async def _vertex_scope(*, _baml: _BamlOptions | None = None) -> str:
     """(internal) The OAuth2 scope every Vertex call is minted for."""
-async def _vertex_scope_async(*, _baml: _BamlOptions | None = None) -> str:
+def _vertex_scope_sync(*, _baml: _BamlOptions | None = None) -> str:
     """(internal) The OAuth2 scope every Vertex call is minted for."""
 
 
-def _vertex_unwrap_json(document: str, *, _baml: _BamlOptions | None = None) -> str:
-    """(internal) `vercel env pull` and friends store a credential document as a JSON *string*
-    (`"{\\"type\\": …}"`). Unwrap that one level so both spellings work; anything
-    else is returned untouched."""
-async def _vertex_unwrap_json_async(document: str, *, _baml: _BamlOptions | None = None) -> str:
-    """(internal) `vercel env pull` and friends store a credential document as a JSON *string*
-    (`"{\\"type\\": …}"`). Unwrap that one level so both spellings work; anything
-    else is returned untouched."""
+async def _vertex_credentials(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> VertexCredentials:
+    """(internal) The credential to authenticate with, in the client's order:
+    `credentials_json`, the file `credentials_file` names, the
+    `GOOGLE_APPLICATION_CREDENTIALS_CONTENT` env var, else Application Default
+    Credentials (a null `document`).
 
-
-def _vertex_credentials(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
-    """(internal) The credential document to authenticate with, or null to run the Rust
-    Application Default Credentials chain (GOOGLE_APPLICATION_CREDENTIALS, the
-    well-known ADC file, the gcloud config file, the GCE metadata server).
-
-    An explicitly configured source is used AS-IS: a broken value raises rather
-    than silently cascading to the next one.
+    A configured source is used AS-IS: a broken value raises rather than
+    silently cascading to the next one. A source whose `env.NAME` is unset or
+    blank is not configured (see `ai.wire.resolve_credential`).
 
     Raises:
         Io, ParseError, InvalidRequest"""
-async def _vertex_credentials_async(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
-    """(internal) The credential document to authenticate with, or null to run the Rust
-    Application Default Credentials chain (GOOGLE_APPLICATION_CREDENTIALS, the
-    well-known ADC file, the gcloud config file, the GCE metadata server).
+def _vertex_credentials_sync(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> VertexCredentials:
+    """(internal) The credential to authenticate with, in the client's order:
+    `credentials_json`, the file `credentials_file` names, the
+    `GOOGLE_APPLICATION_CREDENTIALS_CONTENT` env var, else Application Default
+    Credentials (a null `document`).
 
-    An explicitly configured source is used AS-IS: a broken value raises rather
-    than silently cascading to the next one.
+    A configured source is used AS-IS: a broken value raises rather than
+    silently cascading to the next one. A source whose `env.NAME` is unset or
+    blank is not configured (see `ai.wire.resolve_credential`).
 
     Raises:
         Io, ParseError, InvalidRequest"""
 
 
-def _vertex_express_key(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+async def _vertex_auth_failure(error: typing.Union[baml.errors.Io, baml.errors.AccessError], skipped: str, *, _baml: _BamlOptions | None = None) -> ai.errors.InvalidRequest:
+    """(internal) The failure for a credential that could not be used, from the
+    project lookup or the token mint alike."""
+def _vertex_auth_failure_sync(error: typing.Union[baml.errors.Io, baml.errors.AccessError], skipped: str, *, _baml: _BamlOptions | None = None) -> ai.errors.InvalidRequest:
+    """(internal) The failure for a credential that could not be used, from the
+    project lookup or the token mint alike."""
+
+
+async def _vertex_express_key(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """(internal) Express mode: a Vertex API key, which replaces the whole OAuth2 flow with a
     `key` query parameter. Opt-in only — an ambient GOOGLE_API_KEY must never
     silently downgrade a project-scoped client.
 
     Raises:
         Io, ParseError"""
-async def _vertex_express_key_async(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+def _vertex_express_key_sync(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """(internal) Express mode: a Vertex API key, which replaces the whole OAuth2 flow with a
     `key` query parameter. Opt-in only — an ambient GOOGLE_API_KEY must never
     silently downgrade a project-scoped client.
@@ -827,33 +828,33 @@ async def _vertex_express_key_async(c: vendor.google.VertexClient, *, _baml: _Ba
         Io, ParseError"""
 
 
-def _vertex_key_in_query(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> bool:
+async def _vertex_key_in_query(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) A `key` the caller put in `query_params` directly is express mode too (the
     spelling sys_llm and the old engine used)."""
-async def _vertex_key_in_query_async(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> bool:
+def _vertex_key_in_query_sync(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) A `key` the caller put in `query_params` directly is express mode too (the
     spelling sys_llm and the old engine used)."""
 
 
-def _vertex_has_configured_express_key(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> bool:
+async def _vertex_has_configured_express_key(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) Preview only needs to know that a key was configured. Inspecting the
     Credential union avoids reading an env.Ref whose value may be absent or
     secret; the live request still resolves it normally."""
-async def _vertex_has_configured_express_key_async(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> bool:
+def _vertex_has_configured_express_key_sync(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) Preview only needs to know that a key was configured. Inspecting the
     Credential union avoids reading an env.Ref whose value may be absent or
     secret; the live request still resolves it normally."""
 
 
-def _vertex_is_express(c: vendor.google.VertexClient, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> bool:
+async def _vertex_is_express(c: vendor.google.VertexClient, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> bool:
     """Raises:
         Io, ParseError"""
-async def _vertex_is_express_async(c: vendor.google.VertexClient, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> bool:
+def _vertex_is_express_sync(c: vendor.google.VertexClient, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> bool:
     """Raises:
         Io, ParseError"""
 
 
-def vertex_location(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> str:
+async def vertex_location(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> str:
     """The region the request is routed to: the explicit option, else
     `GOOGLE_CLOUD_LOCATION` / `GOOGLE_CLOUD_REGION`, else the multi-region
     `global` endpoint (google-genai's default for the Vertex backend).
@@ -864,7 +865,7 @@ def vertex_location(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None
 
     Raises:
         Io, ParseError"""
-async def vertex_location_async(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> str:
+def vertex_location_sync(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> str:
     """The region the request is routed to: the explicit option, else
     `GOOGLE_CLOUD_LOCATION` / `GOOGLE_CLOUD_REGION`, else the multi-region
     `global` endpoint (google-genai's default for the Vertex backend).
@@ -877,7 +878,7 @@ async def vertex_location_async(c: vendor.google.VertexClient, *, _baml: _BamlOp
         Io, ParseError"""
 
 
-def vertex_project_id(c: vendor.google.VertexClient, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+async def vertex_project_id(c: vendor.google.VertexClient, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """The project the request is billed to: the explicit option, else
     `GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT`, else whatever the credential
     document and the google-auth chain report. Null means "not discoverable".
@@ -893,7 +894,7 @@ def vertex_project_id(c: vendor.google.VertexClient, *, preview: typing.Union[bo
 
     Raises:
         Io, ParseError, InvalidRequest"""
-async def vertex_project_id_async(c: vendor.google.VertexClient, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+def vertex_project_id_sync(c: vendor.google.VertexClient, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """The project the request is billed to: the explicit option, else
     `GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT`, else whatever the credential
     document and the google-auth chain report. Null means "not discoverable".
@@ -911,25 +912,25 @@ async def vertex_project_id_async(c: vendor.google.VertexClient, *, preview: typ
         Io, ParseError, InvalidRequest"""
 
 
-def _vertex_publisher(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> str:
+async def _vertex_publisher(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) The publisher segment of the model path. Anthropic models are served by
     their own publisher with the Anthropic Messages wire format."""
-async def _vertex_publisher_async(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> str:
+def _vertex_publisher_sync(c: vendor.google.VertexClient, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) The publisher segment of the model path. Anthropic models are served by
     their own publisher with the Anthropic Messages wire format."""
 
 
-def _vertex_is_multi_region(location: str, *, _baml: _BamlOptions | None = None) -> bool:
+async def _vertex_is_multi_region(location: str, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) The multi-region (data-residency) endpoints. `us` and `eu` are not regions
     in the `{region}-aiplatform.googleapis.com` sense: they are served by
     `aiplatform.{us|eu}.rep.googleapis.com`."""
-async def _vertex_is_multi_region_async(location: str, *, _baml: _BamlOptions | None = None) -> bool:
+def _vertex_is_multi_region_sync(location: str, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) The multi-region (data-residency) endpoints. `us` and `eu` are not regions
     in the `{region}-aiplatform.googleapis.com` sense: they are served by
     `aiplatform.{us|eu}.rep.googleapis.com`."""
 
 
-def _vertex_models_base(c: vendor.google.VertexClient, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
+async def _vertex_models_base(c: vendor.google.VertexClient, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
     """(internal) The `.../publishers/<publisher>/models` prefix a model name is appended to.
 
     An explicit base_url replaces the whole prefix (the caller owns the path),
@@ -937,7 +938,7 @@ def _vertex_models_base(c: vendor.google.VertexClient, *, preview: typing.Union[
 
     Raises:
         Io, ParseError, InvalidRequest"""
-async def _vertex_models_base_async(c: vendor.google.VertexClient, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
+def _vertex_models_base_sync(c: vendor.google.VertexClient, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
     """(internal) The `.../publishers/<publisher>/models` prefix a model name is appended to.
 
     An explicit base_url replaces the whole prefix (the caller owns the path),
@@ -947,27 +948,27 @@ async def _vertex_models_base_async(c: vendor.google.VertexClient, *, preview: t
         Io, ParseError, InvalidRequest"""
 
 
-def _vertex_method(c: vendor.google.VertexClient, stream: bool, *, _baml: _BamlOptions | None = None) -> str:
+async def _vertex_method(c: vendor.google.VertexClient, stream: bool, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) The method suffix: generateContent verbs for Gemini, rawPredict verbs for
     the Anthropic publisher."""
-async def _vertex_method_async(c: vendor.google.VertexClient, stream: bool, *, _baml: _BamlOptions | None = None) -> str:
+def _vertex_method_sync(c: vendor.google.VertexClient, stream: bool, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) The method suffix: generateContent verbs for Gemini, rawPredict verbs for
     the Anthropic publisher."""
 
 
-def vertex_url(c: vendor.google.VertexClient, stream: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
+async def vertex_url(c: vendor.google.VertexClient, stream: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
     """The full endpoint for one call, query parameters included.
 
     Raises:
         Io, ParseError, InvalidRequest"""
-async def vertex_url_async(c: vendor.google.VertexClient, stream: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
+def vertex_url_sync(c: vendor.google.VertexClient, stream: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
     """The full endpoint for one call, query parameters included.
 
     Raises:
         Io, ParseError, InvalidRequest"""
 
 
-def _vertex_anthropic_body(c: vendor.google.VertexClient, input: ai.ModelTurnInput, stream: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
+async def _vertex_anthropic_body(c: vendor.google.VertexClient, input: ai.ModelTurnInput, stream: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
     """(internal) Claude on Vertex is served by `publishers/anthropic` through `:rawPredict`,
     whose body is the Anthropic Messages format rather than generateContent.
     The body is built by the anthropic package's lowering (kept factored from
@@ -980,7 +981,7 @@ def _vertex_anthropic_body(c: vendor.google.VertexClient, input: ai.ModelTurnInp
 
     Raises:
         InvalidArgument, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-async def _vertex_anthropic_body_async(c: vendor.google.VertexClient, input: ai.ModelTurnInput, stream: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
+def _vertex_anthropic_body_sync(c: vendor.google.VertexClient, input: ai.ModelTurnInput, stream: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
     """(internal) Claude on Vertex is served by `publishers/anthropic` through `:rawPredict`,
     whose body is the Anthropic Messages format rather than generateContent.
     The body is built by the anthropic package's lowering (kept factored from
@@ -995,25 +996,25 @@ async def _vertex_anthropic_body_async(c: vendor.google.VertexClient, input: ai.
         InvalidArgument, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-def vertex_render(c: vendor.google.VertexClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
+async def vertex_render(c: vendor.google.VertexClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """ai.ModelTurnInput -> one Vertex generateContent request.
 
     Raises:
         InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-async def vertex_render_async(c: vendor.google.VertexClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
+def vertex_render_sync(c: vendor.google.VertexClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """ai.ModelTurnInput -> one Vertex generateContent request.
 
     Raises:
         InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-def vertex_preview(c: vendor.google.VertexClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
+async def vertex_preview(c: vendor.google.VertexClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """The request one Vertex `render` would send. Preview skips ADC, credential
     file, and metadata-server access and uses a deterministic bearer marker.
 
     Raises:
         InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-async def vertex_preview_async(c: vendor.google.VertexClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
+def vertex_preview_sync(c: vendor.google.VertexClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """The request one Vertex `render` would send. Preview skips ADC, credential
     file, and metadata-server access and uses a deterministic bearer marker.
 
@@ -1021,13 +1022,13 @@ async def vertex_preview_async(c: vendor.google.VertexClient, input: ai.ModelTur
         InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-def _vertex_request(c: vendor.google.VertexClient, input: ai.ModelTurnInput, stream: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> baml.http.Request:
+async def _vertex_request(c: vendor.google.VertexClient, input: ai.ModelTurnInput, stream: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """(internal) The shared request builder: the Gemini body, the Vertex URL, and either a
     bearer token or an express key.
 
     Raises:
         InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-async def _vertex_request_async(c: vendor.google.VertexClient, input: ai.ModelTurnInput, stream: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> baml.http.Request:
+def _vertex_request_sync(c: vendor.google.VertexClient, input: ai.ModelTurnInput, stream: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """(internal) The shared request builder: the Gemini body, the Vertex URL, and either a
     bearer token or an express key.
 
@@ -1035,13 +1036,13 @@ async def _vertex_request_async(c: vendor.google.VertexClient, input: ai.ModelTu
         InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-def vertex_invoke(c: vendor.google.VertexClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+async def vertex_invoke(c: vendor.google.VertexClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """The one internal entry point: render, send, normalize — one model turn.
     Claude models round-trip the Anthropic Messages format instead.
 
     Raises:
         InvalidArgument, Io, ParseError, Timeout, SerializationError"""
-async def vertex_invoke_async(c: vendor.google.VertexClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+def vertex_invoke_sync(c: vendor.google.VertexClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """The one internal entry point: render, send, normalize — one model turn.
     Claude models round-trip the Anthropic Messages format instead.
 
@@ -1049,15 +1050,15 @@ async def vertex_invoke_async(c: vendor.google.VertexClient, input: ai.ModelTurn
         InvalidArgument, Io, ParseError, Timeout, SerializationError"""
 
 
-def _vertex_decode_batch(batch: str, *, _baml: _BamlOptions | None = None) -> typing.List[ai.stream.Event]:
+async def _vertex_decode_batch(batch: str, *, _baml: _BamlOptions | None = None) -> typing.List[ai.stream.Event]:
     """Raises:
         DecodeError, ParseError, InvalidResponse, ProviderError"""
-async def _vertex_decode_batch_async(batch: str, *, _baml: _BamlOptions | None = None) -> typing.List[ai.stream.Event]:
+def _vertex_decode_batch_sync(batch: str, *, _baml: _BamlOptions | None = None) -> typing.List[ai.stream.Event]:
     """Raises:
         DecodeError, ParseError, InvalidResponse, ProviderError"""
 
 
-def vertex_invoke_stream(c: vendor.google.VertexClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.stream.TurnStream:
+async def vertex_invoke_stream(c: vendor.google.VertexClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.stream.TurnStream:
     """The streaming entry point: the same request against
     `:streamGenerateContent?alt=sse` (Gemini) or `:streamRawPredict` (Claude,
     which streams Anthropic Messages SSE and reuses that decoder), wrapped in
@@ -1065,7 +1066,7 @@ def vertex_invoke_stream(c: vendor.google.VertexClient, input: ai.ModelTurnInput
 
     Raises:
         InvalidArgument, Io, ParseError, Timeout, SerializationError"""
-async def vertex_invoke_stream_async(c: vendor.google.VertexClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.stream.TurnStream:
+def vertex_invoke_stream_sync(c: vendor.google.VertexClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.stream.TurnStream:
     """The streaming entry point: the same request against
     `:streamGenerateContent?alt=sse` (Gemini) or `:streamRawPredict` (Claude,
     which streams Anthropic Messages SSE and reuses that decoder), wrapped in
@@ -1076,12 +1077,13 @@ async def vertex_invoke_stream_async(c: vendor.google.VertexClient, input: ai.Mo
 
 
 __all__ = [
+    "VertexCredentials",
     "gcp_access_token",
-    "gcp_access_token_async",
+    "gcp_access_token_sync",
     "gcp_project_id",
-    "gcp_project_id_async",
+    "gcp_project_id_sync",
     "gcp_quota_project_id",
-    "gcp_quota_project_id_async",
+    "gcp_quota_project_id_sync",
     "GmInlineData",
     "GmFileData",
     "GmFunctionCall",
@@ -1107,35 +1109,35 @@ __all__ = [
     "GmResponse",
     "Prompt",
     "lower_prompt",
-    "lower_prompt_async",
+    "lower_prompt_sync",
     "lower_journal",
-    "lower_journal_async",
+    "lower_journal_sync",
     "gemini_build_body",
-    "gemini_build_body_async",
+    "gemini_build_body_sync",
     "gemini_method",
-    "gemini_method_async",
+    "gemini_method_sync",
     "parse",
-    "parse_async",
+    "parse_sync",
     "render",
-    "render_async",
+    "render_sync",
     "preview",
-    "preview_async",
+    "preview_sync",
     "gemini_invoke",
-    "gemini_invoke_async",
+    "gemini_invoke_sync",
     "gemini_invoke_stream",
-    "gemini_invoke_stream_async",
+    "gemini_invoke_stream_sync",
     "vertex_location",
-    "vertex_location_async",
+    "vertex_location_sync",
     "vertex_project_id",
-    "vertex_project_id_async",
+    "vertex_project_id_sync",
     "vertex_url",
-    "vertex_url_async",
+    "vertex_url_sync",
     "vertex_render",
-    "vertex_render_async",
+    "vertex_render_sync",
     "vertex_preview",
-    "vertex_preview_async",
+    "vertex_preview_sync",
     "vertex_invoke",
-    "vertex_invoke_async",
+    "vertex_invoke_sync",
     "vertex_invoke_stream",
-    "vertex_invoke_stream_async",
+    "vertex_invoke_stream_sync",
 ]

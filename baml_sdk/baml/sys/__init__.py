@@ -21,32 +21,39 @@
 
 from __future__ import annotations
 
-import enum
 import typing
 import typing_extensions
 import pydantic
 
-if typing.TYPE_CHECKING:
-    from ... import baml
+from ... import baml
 
 from baml_bridge import (
-    BamlPyHandle as _BamlPyHandle,
+    BamlOpaque as _BamlOpaque,
     define_function as _define_function,
 )
 
 
-class ProcessOptions(pydantic.BaseModel):
+ProcessInput: typing.TypeAlias = typing.Union[str, bytes]
+
+
+Stdio: typing.TypeAlias = typing.Union[typing.Literal["inherit"], typing.Literal["pipe"], typing.Literal["ignore"]]
+
+
+class _ProcessOptions(pydantic.BaseModel):
     """
-    Options for `exec`, `start_process`, and `shell`.
+    (internal) Resolved arguments for the native process operations.
 
     Attributes:
-        cwd: Working directory for the child process.
-        env: Environment variables to set for the child process.
-        timeout_ms: Maximum time in milliseconds to wait for the process to complete.
-        stdin: The child process's complete stdin. `start_process` writes it and then
-            closes the pipe. Leave it unset to drive `Process.stdin` incrementally.
-        stderr: Where the child's stderr goes. `null` means `StderrMode.Inherit`, and
-            only `StderrMode.Pipe` populates `Process.stderr`.
+        cwd
+        env: Set environment overrides; null removes a variable.
+        inherit_env: Start with the parent environment before applying overrides.
+        timeout
+        input
+        stdin
+        stdout
+        stderr
+        detached
+        forward_signals
     """
     model_config = pydantic.ConfigDict(
         arbitrary_types_allowed=True,
@@ -54,29 +61,27 @@ class ProcessOptions(pydantic.BaseModel):
         populate_by_name=True,
     )
     cwd: typing.Optional[str] = None
-    env: typing.Optional[typing.Dict[str, str]] = None
-    timeout_ms: typing.Optional[int] = None
-    stdin: typing.Optional[str] = None
-    stderr: typing.Optional[StderrMode] = None
+    env: typing.Optional[typing.Dict[str, typing.Optional[str]]] = None
+    inherit_env: bool
+    timeout: typing.Optional[baml.time.Duration] = None
+    input: typing.Optional[ProcessInput] = None
+    stdin: Stdio
+    stdout: Stdio
+    stderr: Stdio
+    detached: bool
+    forward_signals: bool
 
 
-class StderrMode(str, enum.Enum):
+class ProcessOutput(pydantic.BaseModel):
     """
-    Where a child process's standard error goes.
+    A completed command. Uncaptured output streams contain empty bytes.
 
-    Members:
-        Inherit: The child writes to this process's stderr. This is the default.
-        Pipe: The child's stderr becomes `Process.stderr`. The caller must drain it
-            concurrently with stdout to prevent the child from blocking.
-        Discard: The child's stderr is discarded.
+    Attributes:
+        stdout
+        stderr
+        exit_code
+        signal: Unix signal number, when terminated by a signal.
     """
-    Inherit = "Inherit"
-    Pipe = "Pipe"
-    Discard = "Discard"
-
-
-class ShellOutput(pydantic.BaseModel):
-    """The result of running an external process with `exec` or `shell`."""
     model_config = pydantic.ConfigDict(
         arbitrary_types_allowed=True,
         extra="ignore",
@@ -85,17 +90,18 @@ class ShellOutput(pydantic.BaseModel):
     stdout: bytes
     stderr: bytes
     exit_code: int
-    ok       = _define_function("baml.sys.ShellOutput.ok", "sync",  ["self"], binding_name="ok", binding_qualname="ShellOutput.ok", binding_module=__name__)
-    ok_async = _define_function("baml.sys.ShellOutput.ok", "async", ["self"], binding_name="ok_async", binding_qualname="ShellOutput.ok_async", binding_module=__name__)
+    signal: typing.Optional[int] = None
+    ok      = _define_function("baml.sys.ProcessOutput.ok", "async", ["self"], binding_name="ok", binding_qualname="ProcessOutput.ok", binding_module=__name__)
+    ok_sync = _define_function("baml.sys.ProcessOutput.ok", "sync",  ["self"], binding_name="ok_sync", binding_qualname="ProcessOutput.ok_sync", binding_module=__name__)
 
 
 class ProcessExit(pydantic.BaseModel):
     """
-    The terminal status of a process created with `start_process`.
+    The exit status of a subprocess.
 
     Attributes:
-        exit_code: The exit code of the process.
-        signal: The signal that caused the process to exit, if any.
+        exit_code: Exit code, or 128 + signal number on Unix when terminated by a signal.
+        signal
     """
     model_config = pydantic.ConfigDict(
         arbitrary_types_allowed=True,
@@ -103,9 +109,9 @@ class ProcessExit(pydantic.BaseModel):
         populate_by_name=True,
     )
     exit_code: int
-    signal: typing.Optional[str] = None
-    ok       = _define_function("baml.sys.ProcessExit.ok", "sync",  ["self"], binding_name="ok", binding_qualname="ProcessExit.ok", binding_module=__name__)
-    ok_async = _define_function("baml.sys.ProcessExit.ok", "async", ["self"], binding_name="ok_async", binding_qualname="ProcessExit.ok_async", binding_module=__name__)
+    signal: typing.Optional[int] = None
+    ok      = _define_function("baml.sys.ProcessExit.ok", "async", ["self"], binding_name="ok", binding_qualname="ProcessExit.ok", binding_module=__name__)
+    ok_sync = _define_function("baml.sys.ProcessExit.ok", "sync",  ["self"], binding_name="ok_sync", binding_qualname="ProcessExit.ok_sync", binding_module=__name__)
 
 
 class ReadPipeLines(pydantic.BaseModel):
@@ -125,159 +131,343 @@ class ReadPipeLines(pydantic.BaseModel):
     field_pending: bytes = pydantic.Field(alias="_pending")
 
 
-_strip_carriage_return       = _define_function("baml.sys._strip_carriage_return", "sync",  ["line"], binding_name="_strip_carriage_return", binding_qualname="_strip_carriage_return", binding_module=__name__)
-_strip_carriage_return_async = _define_function("baml.sys._strip_carriage_return", "async", ["line"], binding_name="_strip_carriage_return_async", binding_qualname="_strip_carriage_return_async", binding_module=__name__)
+_strip_carriage_return      = _define_function("baml.sys._strip_carriage_return", "async", ["line"], binding_name="_strip_carriage_return", binding_qualname="_strip_carriage_return", binding_module=__name__)
+_strip_carriage_return_sync = _define_function("baml.sys._strip_carriage_return", "sync",  ["line"], binding_name="_strip_carriage_return_sync", binding_qualname="_strip_carriage_return_sync", binding_module=__name__)
 
 
-class Process(pydantic.BaseModel):
+class Subprocess(pydantic.BaseModel):
     """
-    A live child process created with `start_process`.
+    A handle to an OS process. Releasing or collecting this handle does not
+    terminate the process and does not wait for it. Use `defer { child.kill() }`
+    when termination should follow a BAML scope's lifetime.
 
-    `stdin` and `stdout` are always caller-owned pipes. `stderr` is populated
-    only when `ProcessOptions.stderr` is `StderrMode.Pipe`.
+    Attributes:
+        field_state
+        field_pid
+        stdin: A stream is present only when its configuration is "pipe".
+        stdout
+        stderr
     """
     model_config = pydantic.ConfigDict(
         arbitrary_types_allowed=True,
         extra="ignore",
         populate_by_name=True,
     )
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    stdin: WritePipe
-    stdout: ReadPipe
+    field_state: _SubprocessState = pydantic.Field(alias="_state")
+    field_pid: int = pydantic.Field(alias="_pid")
+    stdin: typing.Optional[WritePipe] = None
+    stdout: typing.Optional[ReadPipe] = None
     stderr: typing.Optional[ReadPipe] = None
-    wait       = _define_function("baml.sys.Process.wait", "sync",  ["self"], binding_name="wait", binding_qualname="Process.wait", binding_module=__name__)
-    wait_async = _define_function("baml.sys.Process.wait", "async", ["self"], binding_name="wait_async", binding_qualname="Process.wait_async", binding_module=__name__)
-    kill       = _define_function("baml.sys.Process.kill", "sync",  ["self"], binding_name="kill", binding_qualname="Process.kill", binding_module=__name__)
-    kill_async = _define_function("baml.sys.Process.kill", "async", ["self"], binding_name="kill_async", binding_qualname="Process.kill_async", binding_module=__name__)
-    close       = _define_function("baml.sys.Process.close", "sync",  ["self"], binding_name="close", binding_qualname="Process.close", binding_module=__name__)
-    close_async = _define_function("baml.sys.Process.close", "async", ["self"], binding_name="close_async", binding_qualname="Process.close_async", binding_module=__name__)
+    pid      = _define_function("baml.sys.Subprocess.pid", "async", ["self"], binding_name="pid", binding_qualname="Subprocess.pid", binding_module=__name__)
+    pid_sync = _define_function("baml.sys.Subprocess.pid", "sync",  ["self"], binding_name="pid_sync", binding_qualname="Subprocess.pid_sync", binding_module=__name__)
+    wait      = _define_function("baml.sys.Subprocess.wait", "async", ["self"], ["timeout"], binding_name="wait", binding_qualname="Subprocess.wait", binding_module=__name__)
+    wait_sync = _define_function("baml.sys.Subprocess.wait", "sync",  ["self"], ["timeout"], binding_name="wait_sync", binding_qualname="Subprocess.wait_sync", binding_module=__name__)
+    kill      = _define_function("baml.sys.Subprocess.kill", "async", ["self"], binding_name="kill", binding_qualname="Subprocess.kill", binding_module=__name__)
+    kill_sync = _define_function("baml.sys.Subprocess.kill", "sync",  ["self"], binding_name="kill_sync", binding_qualname="Subprocess.kill_sync", binding_module=__name__)
+    close      = _define_function("baml.sys.Subprocess.close", "async", ["self"], binding_name="close", binding_qualname="Subprocess.close", binding_module=__name__)
+    close_sync = _define_function("baml.sys.Subprocess.close", "sync",  ["self"], binding_name="close_sync", binding_qualname="Subprocess.close_sync", binding_module=__name__)
+    cleanup      = _define_function("baml.sys.Subprocess.cleanup", "async", ["self"], binding_name="cleanup", binding_qualname="Subprocess.cleanup", binding_module=__name__)
+    cleanup_sync = _define_function("baml.sys.Subprocess.cleanup", "sync",  ["self"], binding_name="cleanup_sync", binding_qualname="Subprocess.cleanup_sync", binding_module=__name__)
 
 
-class ReadPipe(pydantic.BaseModel):
+class _SubprocessState(_BamlOpaque):
+    """(internal) The OS process behind a `Subprocess`."""
+    __slots__ = ()
+    wait      = _define_function("baml.sys._SubprocessState.wait", "async", ["self", "timeout_nanos"], binding_name="wait", binding_qualname="_SubprocessState.wait", binding_module=__name__)
+    wait_sync = _define_function("baml.sys._SubprocessState.wait", "sync",  ["self", "timeout_nanos"], binding_name="wait_sync", binding_qualname="_SubprocessState.wait_sync", binding_module=__name__)
+    kill      = _define_function("baml.sys._SubprocessState.kill", "async", ["self"], binding_name="kill", binding_qualname="_SubprocessState.kill", binding_module=__name__)
+    kill_sync = _define_function("baml.sys._SubprocessState.kill", "sync",  ["self"], binding_name="kill_sync", binding_qualname="_SubprocessState.kill_sync", binding_module=__name__)
+    close      = _define_function("baml.sys._SubprocessState.close", "async", ["self"], binding_name="close", binding_qualname="_SubprocessState.close", binding_module=__name__)
+    close_sync = _define_function("baml.sys._SubprocessState.close", "sync",  ["self"], binding_name="close_sync", binding_qualname="_SubprocessState.close_sync", binding_module=__name__)
+
+
+class ReadPipe(_BamlOpaque):
     """A system pipe for reading data, typically from another process."""
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_pipe: _BamlPyHandle = pydantic.Field(alias="_pipe")
-    close       = _define_function("baml.sys.ReadPipe.close", "sync",  ["self"], binding_name="close", binding_qualname="ReadPipe.close", binding_module=__name__)
-    close_async = _define_function("baml.sys.ReadPipe.close", "async", ["self"], binding_name="close_async", binding_qualname="ReadPipe.close_async", binding_module=__name__)
-    lines       = _define_function("baml.sys.ReadPipe.lines", "sync",  ["self"], binding_name="lines", binding_qualname="ReadPipe.lines", binding_module=__name__)
-    lines_async = _define_function("baml.sys.ReadPipe.lines", "async", ["self"], binding_name="lines_async", binding_qualname="ReadPipe.lines_async", binding_module=__name__)
+    __slots__ = ()
+    close      = _define_function("baml.sys.ReadPipe.close", "async", ["self"], binding_name="close", binding_qualname="ReadPipe.close", binding_module=__name__)
+    close_sync = _define_function("baml.sys.ReadPipe.close", "sync",  ["self"], binding_name="close_sync", binding_qualname="ReadPipe.close_sync", binding_module=__name__)
+    lines      = _define_function("baml.sys.ReadPipe.lines", "async", ["self"], binding_name="lines", binding_qualname="ReadPipe.lines", binding_module=__name__)
+    lines_sync = _define_function("baml.sys.ReadPipe.lines", "sync",  ["self"], binding_name="lines_sync", binding_qualname="ReadPipe.lines_sync", binding_module=__name__)
 
 
-class WritePipe(pydantic.BaseModel):
+class WritePipe(_BamlOpaque):
     """A system pipe for writing data, typically to another process."""
+    __slots__ = ()
+    close      = _define_function("baml.sys.WritePipe.close", "async", ["self"], binding_name="close", binding_qualname="WritePipe.close", binding_module=__name__)
+    close_sync = _define_function("baml.sys.WritePipe.close", "sync",  ["self"], binding_name="close_sync", binding_qualname="WritePipe.close_sync", binding_module=__name__)
+
+
+run      = _define_function("baml.sys.run", "async", ["program"], ["args", "cwd", "env", "inherit_env", "timeout", "input", "stdin", "stdout", "stderr", "capture_output", "forward_signals"], binding_name="run", binding_qualname="run", binding_module=__name__)
+run.__doc__ = """Execute a program directly and wait for its result. Arguments are passed
+literally. Standard streams inherit by default; `capture_output = true`
+collects both stdout and stderr. Nonzero exit codes are returned normally.
+A timeout terminates this command; cancelling the call releases the child
+handle without killing the process. Explicit `input` is written to a pipe.
+The parent environment is inherited by default. `env` overrides variables;
+null values remove them. `inherit_env = false` starts with an empty environment.
+With `forward_signals = true`, Unix SIGINT, SIGTERM and SIGHUP are forwarded
+to this direct child until it exits. The CLI/pack host keeps waiting instead
+of cancelling the root call. Terminal SIGINT already reaches children in
+the same foreground process group and is not duplicated. A SIGINT sent
+directly to the host is forwarded even when stdin is a terminal.
+On Windows, console Ctrl-C/Break handling is left to the attached child.
+Signal handling is process-wide: multiple opted-in children all receive it.
+SIGKILL, abrupt host death and descendant termination are not covered.
+Requires the `baml run`/pack host or an embedder with a signal dispatcher;
+otherwise an `InvalidArgument` error is raised before spawning the child.
+
+Raises:
+    Io, Timeout, InvalidArgument"""
+run_sync = _define_function("baml.sys.run", "sync",  ["program"], ["args", "cwd", "env", "inherit_env", "timeout", "input", "stdin", "stdout", "stderr", "capture_output", "forward_signals"], binding_name="run_sync", binding_qualname="run_sync", binding_module=__name__)
+run_sync.__doc__ = """Execute a program directly and wait for its result. Arguments are passed
+literally. Standard streams inherit by default; `capture_output = true`
+collects both stdout and stderr. Nonzero exit codes are returned normally.
+A timeout terminates this command; cancelling the call releases the child
+handle without killing the process. Explicit `input` is written to a pipe.
+The parent environment is inherited by default. `env` overrides variables;
+null values remove them. `inherit_env = false` starts with an empty environment.
+With `forward_signals = true`, Unix SIGINT, SIGTERM and SIGHUP are forwarded
+to this direct child until it exits. The CLI/pack host keeps waiting instead
+of cancelling the root call. Terminal SIGINT already reaches children in
+the same foreground process group and is not duplicated. A SIGINT sent
+directly to the host is forwarded even when stdin is a terminal.
+On Windows, console Ctrl-C/Break handling is left to the attached child.
+Signal handling is process-wide: multiple opted-in children all receive it.
+SIGKILL, abrupt host death and descendant termination are not covered.
+Requires the `baml run`/pack host or an embedder with a signal dispatcher;
+otherwise an `InvalidArgument` error is raised before spawning the child.
+
+Raises:
+    Io, Timeout, InvalidArgument"""
+
+
+_run      = _define_function("baml.sys._run", "async", ["program", "args", "options"], binding_name="_run", binding_qualname="_run", binding_module=__name__)
+_run.__doc__ = """(internal) Direct command execution with resolved defaults.
+
+Raises:
+    Io, Timeout, InvalidArgument"""
+_run_sync = _define_function("baml.sys._run", "sync",  ["program", "args", "options"], binding_name="_run_sync", binding_qualname="_run_sync", binding_module=__name__)
+_run_sync.__doc__ = """(internal) Direct command execution with resolved defaults.
+
+Raises:
+    Io, Timeout, InvalidArgument"""
+
+
+shell      = _define_function("baml.sys.shell", "async", ["command"], ["cwd", "env", "inherit_env", "timeout", "input", "stdin", "stdout", "stderr", "capture_output", "forward_signals"], binding_name="shell", binding_qualname="shell", binding_module=__name__)
+shell.__doc__ = """Interpret a command string in the host's shell and wait for its result.
+Supports pipes, redirection and other shell syntax. Output and timeout
+behavior and environment options are the same as `run`; this function
+always uses a shell. `forward_signals` has the same behavior as `run`;
+signals target the shell, which is responsible for handling its children.
+
+Raises:
+    Io, Timeout, InvalidArgument"""
+shell_sync = _define_function("baml.sys.shell", "sync",  ["command"], ["cwd", "env", "inherit_env", "timeout", "input", "stdin", "stdout", "stderr", "capture_output", "forward_signals"], binding_name="shell_sync", binding_qualname="shell_sync", binding_module=__name__)
+shell_sync.__doc__ = """Interpret a command string in the host's shell and wait for its result.
+Supports pipes, redirection and other shell syntax. Output and timeout
+behavior and environment options are the same as `run`; this function
+always uses a shell. `forward_signals` has the same behavior as `run`;
+signals target the shell, which is responsible for handling its children.
+
+Raises:
+    Io, Timeout, InvalidArgument"""
+
+
+_shell      = _define_function("baml.sys._shell", "async", ["command", "options"], binding_name="_shell", binding_qualname="_shell", binding_module=__name__)
+_shell.__doc__ = """(internal) Shell execution with resolved defaults.
+
+Raises:
+    Io, Timeout, InvalidArgument"""
+_shell_sync = _define_function("baml.sys._shell", "sync",  ["command", "options"], binding_name="_shell_sync", binding_qualname="_shell_sync", binding_module=__name__)
+_shell_sync.__doc__ = """(internal) Shell execution with resolved defaults.
+
+Raises:
+    Io, Timeout, InvalidArgument"""
+
+
+subprocess      = _define_function("baml.sys.subprocess", "async", ["program"], ["args", "cwd", "env", "inherit_env", "input", "stdin", "stdout", "stderr", "detached", "forward_signals"], binding_name="subprocess", binding_qualname="subprocess", binding_module=__name__)
+subprocess.__doc__ = """Start a process and return its handle immediately. Only "pipe" streams
+are exposed on the handle; callers must drain piped outputs concurrently.
+Dropping, closing or collecting the handle never kills or waits for the
+process. Use `child.wait(timeout = ...)` to limit a wait without terminating it.
+`detached = true` creates a new session on Unix or detaches from the
+Windows console. It does not change GC behavior or stream configuration.
+Environment options are the same as `run`: inheritance is enabled by
+default, then `env` overrides are applied.
+`forward_signals` has the same behavior as `run` and remains active until
+the child exits, including after closing or collecting its BAML handle.
+On Windows it cannot be combined with `detached = true`.
+
+Raises:
+    Io, InvalidArgument"""
+subprocess_sync = _define_function("baml.sys.subprocess", "sync",  ["program"], ["args", "cwd", "env", "inherit_env", "input", "stdin", "stdout", "stderr", "detached", "forward_signals"], binding_name="subprocess_sync", binding_qualname="subprocess_sync", binding_module=__name__)
+subprocess_sync.__doc__ = """Start a process and return its handle immediately. Only "pipe" streams
+are exposed on the handle; callers must drain piped outputs concurrently.
+Dropping, closing or collecting the handle never kills or waits for the
+process. Use `child.wait(timeout = ...)` to limit a wait without terminating it.
+`detached = true` creates a new session on Unix or detaches from the
+Windows console. It does not change GC behavior or stream configuration.
+Environment options are the same as `run`: inheritance is enabled by
+default, then `env` overrides are applied.
+`forward_signals` has the same behavior as `run` and remains active until
+the child exits, including after closing or collecting its BAML handle.
+On Windows it cannot be combined with `detached = true`.
+
+Raises:
+    Io, InvalidArgument"""
+
+
+_subprocess      = _define_function("baml.sys._subprocess", "async", ["program", "args", "options"], binding_name="_subprocess", binding_qualname="_subprocess", binding_module=__name__)
+_subprocess.__doc__ = """(internal) Subprocess creation with resolved defaults.
+
+Raises:
+    Io, InvalidArgument"""
+_subprocess_sync = _define_function("baml.sys._subprocess", "sync",  ["program", "args", "options"], binding_name="_subprocess_sync", binding_qualname="_subprocess_sync", binding_module=__name__)
+_subprocess_sync.__doc__ = """(internal) Subprocess creation with resolved defaults.
+
+Raises:
+    Io, InvalidArgument"""
+
+
+sleep      = _define_function("baml.sys.sleep", "async", ["delay"], binding_name="sleep", binding_qualname="sleep", binding_module=__name__)
+sleep_sync = _define_function("baml.sys.sleep", "sync",  ["delay"], binding_name="sleep_sync", binding_qualname="sleep_sync", binding_module=__name__)
+
+
+_sleep      = _define_function("baml.sys._sleep", "async", ["delay_nanos"], binding_name="_sleep", binding_qualname="_sleep", binding_module=__name__)
+_sleep_sync = _define_function("baml.sys._sleep", "sync",  ["delay_nanos"], binding_name="_sleep_sync", binding_qualname="_sleep_sync", binding_module=__name__)
+
+
+collect_garbage      = _define_function("baml.sys.collect_garbage", "async", [], binding_name="collect_garbage", binding_qualname="collect_garbage", binding_module=__name__)
+collect_garbage_sync = _define_function("baml.sys.collect_garbage", "sync",  [], binding_name="collect_garbage_sync", binding_qualname="collect_garbage_sync", binding_module=__name__)
+
+
+panic      = _define_function("baml.sys.panic", "async", ["message"], binding_name="panic", binding_qualname="panic", binding_module=__name__)
+panic_sync = _define_function("baml.sys.panic", "sync",  ["message"], binding_name="panic_sync", binding_qualname="panic_sync", binding_module=__name__)
+
+
+exit      = _define_function("baml.sys.exit", "async", ["code"], binding_name="exit", binding_qualname="exit", binding_module=__name__)
+exit_sync = _define_function("baml.sys.exit", "sync",  ["code"], binding_name="exit_sync", binding_qualname="exit_sync", binding_module=__name__)
+
+
+argv      = _define_function("baml.sys.argv", "async", [], binding_name="argv", binding_qualname="argv", binding_module=__name__)
+argv_sync = _define_function("baml.sys.argv", "sync",  [], binding_name="argv_sync", binding_qualname="argv_sync", binding_module=__name__)
+
+
+pid      = _define_function("baml.sys.pid", "async", [], binding_name="pid", binding_qualname="pid", binding_module=__name__)
+pid_sync = _define_function("baml.sys.pid", "sync",  [], binding_name="pid_sync", binding_qualname="pid_sync", binding_module=__name__)
+
+
+current_dir      = _define_function("baml.sys.current_dir", "async", [], binding_name="current_dir", binding_qualname="current_dir", binding_module=__name__)
+current_dir.__doc__ = """The program's working directory (the project directory for an embedded host).
+
+Raises:
+    Io"""
+current_dir_sync = _define_function("baml.sys.current_dir", "sync",  [], binding_name="current_dir_sync", binding_qualname="current_dir_sync", binding_module=__name__)
+current_dir_sync.__doc__ = """The program's working directory (the project directory for an embedded host).
+
+Raises:
+    Io"""
+
+
+current_exe      = _define_function("baml.sys.current_exe", "async", [], binding_name="current_exe", binding_qualname="current_exe", binding_module=__name__)
+current_exe.__doc__ = """The running host executable's absolute path.
+
+Raises:
+    Io"""
+current_exe_sync = _define_function("baml.sys.current_exe", "sync",  [], binding_name="current_exe_sync", binding_qualname="current_exe_sync", binding_module=__name__)
+current_exe_sync.__doc__ = """The running host executable's absolute path.
+
+Raises:
+    Io"""
+
+
+home_dir      = _define_function("baml.sys.home_dir", "async", [], binding_name="home_dir", binding_qualname="home_dir", binding_module=__name__)
+home_dir.__doc__ = """The current user's home directory, when available.
+
+Raises:
+    Io"""
+home_dir_sync = _define_function("baml.sys.home_dir", "sync",  [], binding_name="home_dir_sync", binding_qualname="home_dir_sync", binding_module=__name__)
+home_dir_sync.__doc__ = """The current user's home directory, when available.
+
+Raises:
+    Io"""
+
+
+platform      = _define_function("baml.sys.platform", "async", [], binding_name="platform", binding_qualname="platform", binding_module=__name__)
+platform_sync = _define_function("baml.sys.platform", "sync",  [], binding_name="platform_sync", binding_qualname="platform_sync", binding_module=__name__)
+
+
+host_target      = _define_function("baml.sys.host_target", "async", [], binding_name="host_target", binding_qualname="host_target", binding_module=__name__)
+host_target.__doc__ = """Target triple for this native host, including its libc.
+
+Raises:
+    Io"""
+host_target_sync = _define_function("baml.sys.host_target", "sync",  [], binding_name="host_target_sync", binding_qualname="host_target_sync", binding_module=__name__)
+host_target_sync.__doc__ = """Target triple for this native host, including its libc.
+
+Raises:
+    Io"""
+
+
+class HostInfo(pydantic.BaseModel):
+    """Coarse host information for telemetry without spawning a program."""
     model_config = pydantic.ConfigDict(
         arbitrary_types_allowed=True,
         extra="ignore",
         populate_by_name=True,
     )
-    field_pipe: _BamlPyHandle = pydantic.Field(alias="_pipe")
-    close       = _define_function("baml.sys.WritePipe.close", "sync",  ["self"], binding_name="close", binding_qualname="WritePipe.close", binding_module=__name__)
-    close_async = _define_function("baml.sys.WritePipe.close", "async", ["self"], binding_name="close_async", binding_qualname="WritePipe.close_async", binding_module=__name__)
+    platform: str
+    architecture: str
+    cpu_count: int
+    stderr_is_terminal: bool
 
 
-exec       = _define_function("baml.sys.exec", "sync",  ["program", "args", "options"], binding_name="exec", binding_qualname="exec", binding_module=__name__)
-exec.__doc__ = """Runs `program` with the given `args` and returns its output. Throws on I/O failure or timeout.
-
-Raises:
-    Io, Timeout"""
-exec_async = _define_function("baml.sys.exec", "async", ["program", "args", "options"], binding_name="exec_async", binding_qualname="exec_async", binding_module=__name__)
-exec_async.__doc__ = """Runs `program` with the given `args` and returns its output. Throws on I/O failure or timeout.
-
-Raises:
-    Io, Timeout"""
-
-
-start_process       = _define_function("baml.sys.start_process", "sync",  ["program", "args", "options"], binding_name="start_process", binding_qualname="start_process", binding_module=__name__)
-start_process.__doc__ = """Starts `program` and returns a live process with caller-owned pipes.
-
-Unlike `exec`, output is not buffered until process exit. Reading
-`process.stdout` suspends only the current BAML green thread. If
-`ProcessOptions.stdin` is set, this call writes that input and waits for the
-child to consume it, bounded by `ProcessOptions.timeout_ms`.
-
-Raises:
+host_info      = _define_function("baml.sys.host_info", "async", [], binding_name="host_info", binding_qualname="host_info", binding_module=__name__)
+host_info.__doc__ = """Raises:
     Io"""
-start_process_async = _define_function("baml.sys.start_process", "async", ["program", "args", "options"], binding_name="start_process_async", binding_qualname="start_process_async", binding_module=__name__)
-start_process_async.__doc__ = """Starts `program` and returns a live process with caller-owned pipes.
-
-Unlike `exec`, output is not buffered until process exit. Reading
-`process.stdout` suspends only the current BAML green thread. If
-`ProcessOptions.stdin` is set, this call writes that input and waits for the
-child to consume it, bounded by `ProcessOptions.timeout_ms`.
-
-Raises:
+host_info_sync = _define_function("baml.sys.host_info", "sync",  [], binding_name="host_info_sync", binding_qualname="host_info_sync", binding_module=__name__)
+host_info_sync.__doc__ = """Raises:
     Io"""
-
-
-shell       = _define_function("baml.sys.shell", "sync",  ["command", "options"], binding_name="shell", binding_qualname="shell", binding_module=__name__)
-shell.__doc__ = """Runs a shell `command` string (passed to `/bin/sh -c`) and returns its output.
-
-Raises:
-    Io, Timeout"""
-shell_async = _define_function("baml.sys.shell", "async", ["command", "options"], binding_name="shell_async", binding_qualname="shell_async", binding_module=__name__)
-shell_async.__doc__ = """Runs a shell `command` string (passed to `/bin/sh -c`) and returns its output.
-
-Raises:
-    Io, Timeout"""
-
-
-sleep       = _define_function("baml.sys.sleep", "sync",  ["delay"], binding_name="sleep", binding_qualname="sleep", binding_module=__name__)
-sleep_async = _define_function("baml.sys.sleep", "async", ["delay"], binding_name="sleep_async", binding_qualname="sleep_async", binding_module=__name__)
-
-
-_sleep       = _define_function("baml.sys._sleep", "sync",  ["delay_nanos"], binding_name="_sleep", binding_qualname="_sleep", binding_module=__name__)
-_sleep_async = _define_function("baml.sys._sleep", "async", ["delay_nanos"], binding_name="_sleep_async", binding_qualname="_sleep_async", binding_module=__name__)
-
-
-collect_garbage       = _define_function("baml.sys.collect_garbage", "sync",  [], binding_name="collect_garbage", binding_qualname="collect_garbage", binding_module=__name__)
-collect_garbage_async = _define_function("baml.sys.collect_garbage", "async", [], binding_name="collect_garbage_async", binding_qualname="collect_garbage_async", binding_module=__name__)
-
-
-panic       = _define_function("baml.sys.panic", "sync",  ["message"], binding_name="panic", binding_qualname="panic", binding_module=__name__)
-panic_async = _define_function("baml.sys.panic", "async", ["message"], binding_name="panic_async", binding_qualname="panic_async", binding_module=__name__)
-
-
-exit       = _define_function("baml.sys.exit", "sync",  ["code"], binding_name="exit", binding_qualname="exit", binding_module=__name__)
-exit_async = _define_function("baml.sys.exit", "async", ["code"], binding_name="exit_async", binding_qualname="exit_async", binding_module=__name__)
-
-
-argv       = _define_function("baml.sys.argv", "sync",  [], binding_name="argv", binding_qualname="argv", binding_module=__name__)
-argv_async = _define_function("baml.sys.argv", "async", [], binding_name="argv_async", binding_qualname="argv_async", binding_module=__name__)
-
-
-pid       = _define_function("baml.sys.pid", "sync",  [], binding_name="pid", binding_qualname="pid", binding_module=__name__)
-pid_async = _define_function("baml.sys.pid", "async", [], binding_name="pid_async", binding_qualname="pid_async", binding_module=__name__)
 
 
 __all__ = [
-    "ProcessOptions",
-    "StderrMode",
-    "ShellOutput",
+    "ProcessInput",
+    "Stdio",
+    "ProcessOutput",
     "ProcessExit",
     "ReadPipeLines",
-    "Process",
+    "Subprocess",
     "ReadPipe",
     "WritePipe",
-    "exec",
-    "exec_async",
-    "start_process",
-    "start_process_async",
+    "run",
+    "run_sync",
     "shell",
-    "shell_async",
+    "shell_sync",
+    "subprocess",
+    "subprocess_sync",
     "sleep",
-    "sleep_async",
+    "sleep_sync",
     "collect_garbage",
-    "collect_garbage_async",
+    "collect_garbage_sync",
     "panic",
-    "panic_async",
+    "panic_sync",
     "exit",
-    "exit_async",
+    "exit_sync",
     "argv",
-    "argv_async",
+    "argv_sync",
     "pid",
-    "pid_async",
+    "pid_sync",
+    "current_dir",
+    "current_dir_sync",
+    "current_exe",
+    "current_exe_sync",
+    "home_dir",
+    "home_dir_sync",
+    "platform",
+    "platform_sync",
+    "host_target",
+    "host_target_sync",
+    "HostInfo",
+    "host_info",
+    "host_info_sync",
 ]

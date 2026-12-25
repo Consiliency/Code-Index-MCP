@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+from mcp_server.config.settings import resolve_inference_policy
 from mcp_server.core.errors import MCPError, record_handled_error
 from mcp_server.dependency_graph.aggregator import DependencyGraphAnalyzer
 from mcp_server.health.repository_readiness import ReadinessClassifier
@@ -152,6 +153,10 @@ class CrossRepositoryCoordinator:
             reranker: Optional IReranker to inject; if None and enable_reranking is True,
                       RerankerFactory.create_default() is attempted.
         """
+        if resolve_inference_policy().lexical_only:
+            if reranker is not None:
+                raise ValueError("lexical_only conflicts with an injected reranker")
+            enable_semantic = enable_reranking = False
         self.multi_repo_manager = multi_repo_manager or get_multi_repo_manager()
         self.plugin_loader = get_repository_plugin_loader()
         self.enable_semantic = enable_semantic

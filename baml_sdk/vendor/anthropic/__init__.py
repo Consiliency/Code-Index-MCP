@@ -26,12 +26,6 @@ _LAZY_CHILDREN = frozenset({
 })
 
 def __getattr__(name):
-    if name == "experimental" and __name__ == "baml_sdk":
-        import importlib
-        return importlib.import_module(".experimental", __name__)
-    if name == "trace" and __name__ == "baml_sdk":
-        import importlib
-        return importlib.import_module(".vendor.trace", __name__)
     if name in _LAZY_CHILDREN:
         import importlib
         return importlib.import_module(f".{name}", __name__)
@@ -66,10 +60,10 @@ class ThinkingConfig(pydantic.BaseModel):
     )
     type: str
     budget_tokens: typing.Optional[int] = None
-    enabled       = staticmethod(_define_function("anthropic.ThinkingConfig.enabled", "sync",  ["budget_tokens"], binding_name="enabled", binding_qualname="ThinkingConfig.enabled", binding_module=__name__))
-    enabled_async = staticmethod(_define_function("anthropic.ThinkingConfig.enabled", "async", ["budget_tokens"], binding_name="enabled_async", binding_qualname="ThinkingConfig.enabled_async", binding_module=__name__))
-    disabled       = staticmethod(_define_function("anthropic.ThinkingConfig.disabled", "sync",  [], binding_name="disabled", binding_qualname="ThinkingConfig.disabled", binding_module=__name__))
-    disabled_async = staticmethod(_define_function("anthropic.ThinkingConfig.disabled", "async", [], binding_name="disabled_async", binding_qualname="ThinkingConfig.disabled_async", binding_module=__name__))
+    enabled      = staticmethod(_define_function("anthropic.ThinkingConfig.enabled", "async", ["budget_tokens"], binding_name="enabled", binding_qualname="ThinkingConfig.enabled", binding_module=__name__))
+    enabled_sync = staticmethod(_define_function("anthropic.ThinkingConfig.enabled", "sync",  ["budget_tokens"], binding_name="enabled_sync", binding_qualname="ThinkingConfig.enabled_sync", binding_module=__name__))
+    disabled      = staticmethod(_define_function("anthropic.ThinkingConfig.disabled", "async", [], binding_name="disabled", binding_qualname="ThinkingConfig.disabled", binding_module=__name__))
+    disabled_sync = staticmethod(_define_function("anthropic.ThinkingConfig.disabled", "sync",  [], binding_name="disabled_sync", binding_qualname="ThinkingConfig.disabled_sync", binding_module=__name__))
 
 
 class ToolChoice(pydantic.BaseModel):
@@ -90,14 +84,14 @@ class ToolChoice(pydantic.BaseModel):
     type: str
     name: typing.Optional[str] = None
     disable_parallel_tool_use: typing.Optional[bool] = None
-    auto       = staticmethod(_define_function("anthropic.ToolChoice.auto", "sync",  [], ["disable_parallel_tool_use"], binding_name="auto", binding_qualname="ToolChoice.auto", binding_module=__name__))
-    auto_async = staticmethod(_define_function("anthropic.ToolChoice.auto", "async", [], ["disable_parallel_tool_use"], binding_name="auto_async", binding_qualname="ToolChoice.auto_async", binding_module=__name__))
-    any       = staticmethod(_define_function("anthropic.ToolChoice.any", "sync",  [], ["disable_parallel_tool_use"], binding_name="any", binding_qualname="ToolChoice.any", binding_module=__name__))
-    any_async = staticmethod(_define_function("anthropic.ToolChoice.any", "async", [], ["disable_parallel_tool_use"], binding_name="any_async", binding_qualname="ToolChoice.any_async", binding_module=__name__))
-    tool       = staticmethod(_define_function("anthropic.ToolChoice.tool", "sync",  ["name"], ["disable_parallel_tool_use"], binding_name="tool", binding_qualname="ToolChoice.tool", binding_module=__name__))
-    tool_async = staticmethod(_define_function("anthropic.ToolChoice.tool", "async", ["name"], ["disable_parallel_tool_use"], binding_name="tool_async", binding_qualname="ToolChoice.tool_async", binding_module=__name__))
-    none       = staticmethod(_define_function("anthropic.ToolChoice.none", "sync",  [], binding_name="none", binding_qualname="ToolChoice.none", binding_module=__name__))
-    none_async = staticmethod(_define_function("anthropic.ToolChoice.none", "async", [], binding_name="none_async", binding_qualname="ToolChoice.none_async", binding_module=__name__))
+    auto      = staticmethod(_define_function("anthropic.ToolChoice.auto", "async", [], ["disable_parallel_tool_use"], binding_name="auto", binding_qualname="ToolChoice.auto", binding_module=__name__))
+    auto_sync = staticmethod(_define_function("anthropic.ToolChoice.auto", "sync",  [], ["disable_parallel_tool_use"], binding_name="auto_sync", binding_qualname="ToolChoice.auto_sync", binding_module=__name__))
+    any      = staticmethod(_define_function("anthropic.ToolChoice.any", "async", [], ["disable_parallel_tool_use"], binding_name="any", binding_qualname="ToolChoice.any", binding_module=__name__))
+    any_sync = staticmethod(_define_function("anthropic.ToolChoice.any", "sync",  [], ["disable_parallel_tool_use"], binding_name="any_sync", binding_qualname="ToolChoice.any_sync", binding_module=__name__))
+    tool      = staticmethod(_define_function("anthropic.ToolChoice.tool", "async", ["name"], ["disable_parallel_tool_use"], binding_name="tool", binding_qualname="ToolChoice.tool", binding_module=__name__))
+    tool_sync = staticmethod(_define_function("anthropic.ToolChoice.tool", "sync",  ["name"], ["disable_parallel_tool_use"], binding_name="tool_sync", binding_qualname="ToolChoice.tool_sync", binding_module=__name__))
+    none      = staticmethod(_define_function("anthropic.ToolChoice.none", "async", [], binding_name="none", binding_qualname="ToolChoice.none", binding_module=__name__))
+    none_sync = staticmethod(_define_function("anthropic.ToolChoice.none", "sync",  [], binding_name="none_sync", binding_qualname="ToolChoice.none_sync", binding_module=__name__))
 
 
 class Client(pydantic.BaseModel):
@@ -128,12 +122,12 @@ class Client(pydantic.BaseModel):
     headers: typing.Optional[typing.Dict[str, str]] = None
     query_params: typing.Optional[typing.Dict[str, str]] = None
     capture_wire: bool
-    new       = staticmethod(_define_function("anthropic.Client.new", "sync",  [], ["model", "api_key", "base_url", "timeout", "max_tokens", "temperature", "top_p", "top_k", "stop_sequences", "thinking", "tool_choice", "request_body", "headers", "query_params", "capture_wire"], binding_name="new", binding_qualname="Client.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("anthropic.Client.new", "async", [], ["model", "api_key", "base_url", "timeout", "max_tokens", "temperature", "top_p", "top_k", "stop_sequences", "thinking", "tool_choice", "request_body", "headers", "query_params", "capture_wire"], binding_name="new_async", binding_qualname="Client.new_async", binding_module=__name__))
-    resolved_api_key       = _define_function("anthropic.Client.resolved_api_key", "sync",  ["self"], binding_name="resolved_api_key", binding_qualname="Client.resolved_api_key", binding_module=__name__)
-    resolved_api_key_async = _define_function("anthropic.Client.resolved_api_key", "async", ["self"], binding_name="resolved_api_key_async", binding_qualname="Client.resolved_api_key_async", binding_module=__name__)
-    resolved_base_url       = _define_function("anthropic.Client.resolved_base_url", "sync",  ["self"], binding_name="resolved_base_url", binding_qualname="Client.resolved_base_url", binding_module=__name__)
-    resolved_base_url_async = _define_function("anthropic.Client.resolved_base_url", "async", ["self"], binding_name="resolved_base_url_async", binding_qualname="Client.resolved_base_url_async", binding_module=__name__)
+    new      = staticmethod(_define_function("anthropic.Client.new", "async", [], ["model", "api_key", "base_url", "timeout", "max_tokens", "temperature", "top_p", "top_k", "stop_sequences", "thinking", "tool_choice", "request_body", "headers", "query_params", "capture_wire"], binding_name="new", binding_qualname="Client.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("anthropic.Client.new", "sync",  [], ["model", "api_key", "base_url", "timeout", "max_tokens", "temperature", "top_p", "top_k", "stop_sequences", "thinking", "tool_choice", "request_body", "headers", "query_params", "capture_wire"], binding_name="new_sync", binding_qualname="Client.new_sync", binding_module=__name__))
+    resolved_api_key      = _define_function("anthropic.Client.resolved_api_key", "async", ["self"], binding_name="resolved_api_key", binding_qualname="Client.resolved_api_key", binding_module=__name__)
+    resolved_api_key_sync = _define_function("anthropic.Client.resolved_api_key", "sync",  ["self"], binding_name="resolved_api_key_sync", binding_qualname="Client.resolved_api_key_sync", binding_module=__name__)
+    resolved_base_url      = _define_function("anthropic.Client.resolved_base_url", "async", ["self"], binding_name="resolved_base_url", binding_qualname="Client.resolved_base_url", binding_module=__name__)
+    resolved_base_url_sync = _define_function("anthropic.Client.resolved_base_url", "sync",  ["self"], binding_name="resolved_base_url_sync", binding_qualname="Client.resolved_base_url_sync", binding_module=__name__)
 
 
 __all__ = [

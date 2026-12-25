@@ -44,9 +44,9 @@ class Naming(str, enum.Enum):
     Aliased = "Aliased"
 
 
-def _aliased(naming: Naming, *, _baml: _BamlOptions | None = None) -> bool:
+async def _aliased(naming: Naming, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) Whether `naming` is `Naming.Aliased`."""
-async def _aliased_async(naming: Naming, *, _baml: _BamlOptions | None = None) -> bool:
+def _aliased_sync(naming: Naming, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) Whether `naming` is `Naming.Aliased`."""
 
 
@@ -65,7 +65,7 @@ class SerializationError(pydantic.BaseModel):
     reason: str
 
 
-def parse(s: str, *, _baml: _BamlOptions | None = None) -> json:
+async def parse(s: str, *, _baml: _BamlOptions | None = None) -> json:
     """Parses one JSON document into an untyped `json` value.
 
     The whole string must be that document; trailing content is a syntax error,
@@ -82,7 +82,7 @@ def parse(s: str, *, _baml: _BamlOptions | None = None) -> json:
 
     Raises:
         ParseError"""
-async def parse_async(s: str, *, _baml: _BamlOptions | None = None) -> json:
+def parse_sync(s: str, *, _baml: _BamlOptions | None = None) -> json:
     """Parses one JSON document into an untyped `json` value.
 
     The whole string must be that document; trailing content is a syntax error,
@@ -101,10 +101,10 @@ async def parse_async(s: str, *, _baml: _BamlOptions | None = None) -> json:
         ParseError"""
 
 
-def decode(s: str, *, naming: typing.Union[Naming, UNSET] = UNSET, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+async def decode(s: str, *, naming: typing.Union[Naming, UNSET] = UNSET, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
     """Parses JSON text and decodes it into `T`.
 
-    `decode<T>(s)` is `to<T>(parse(s))`: the text is parsed first, then `T`
+    For standard JSON, `decode<T>(s)` is `to<T>(parse(s))`: the text is parsed first, then `T`
     drives the walk by the rules of `to<T>`, `baml.FromJson` overrides
     included. The walk is a shape check rather than a coercion, so
     `decode<int>("\\"5\\"")` fails: a JSON string does not become an `int`.
@@ -114,11 +114,16 @@ def decode(s: str, *, naming: typing.Union[Naming, UNSET] = UNSET, _types: dict[
     class that uses the most of its keys. A class field whose type admits
     `null` may be missing from the text, and is then `null`.
 
+    Positional data also accepts tuple parentheses: `(1, "a")` and `(1,)`.
+    A tuple target requires exactly one value per slot, including nullable
+    slots. Encoding always writes JSON arrays. `parse` itself accepts standard
+    JSON only.
+
     `naming` picks the names fields and variants go by; see `to<T>`.
 
     # Throws
 
-    - `baml.json.ParseError` if `s` is not valid JSON, or holds a number with
+    - `baml.json.ParseError` if `s` is not valid JSON or parenthesized positional data, or holds a number with
       a fraction or exponent too large for a `float`, such as `1e400`.
     - `baml.json.DecodeError` if the parsed JSON does not fit `T`, or if a
       `baml.FromJson` override rejects it. `path` locates the offending node.
@@ -137,10 +142,10 @@ def decode(s: str, *, naming: typing.Union[Naming, UNSET] = UNSET, _types: dict[
 
     Raises:
         ParseError, DecodeError"""
-async def decode_async(s: str, *, naming: typing.Union[Naming, UNSET] = UNSET, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+def decode_sync(s: str, *, naming: typing.Union[Naming, UNSET] = UNSET, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
     """Parses JSON text and decodes it into `T`.
 
-    `decode<T>(s)` is `to<T>(parse(s))`: the text is parsed first, then `T`
+    For standard JSON, `decode<T>(s)` is `to<T>(parse(s))`: the text is parsed first, then `T`
     drives the walk by the rules of `to<T>`, `baml.FromJson` overrides
     included. The walk is a shape check rather than a coercion, so
     `decode<int>("\\"5\\"")` fails: a JSON string does not become an `int`.
@@ -150,11 +155,16 @@ async def decode_async(s: str, *, naming: typing.Union[Naming, UNSET] = UNSET, _
     class that uses the most of its keys. A class field whose type admits
     `null` may be missing from the text, and is then `null`.
 
+    Positional data also accepts tuple parentheses: `(1, "a")` and `(1,)`.
+    A tuple target requires exactly one value per slot, including nullable
+    slots. Encoding always writes JSON arrays. `parse` itself accepts standard
+    JSON only.
+
     `naming` picks the names fields and variants go by; see `to<T>`.
 
     # Throws
 
-    - `baml.json.ParseError` if `s` is not valid JSON, or holds a number with
+    - `baml.json.ParseError` if `s` is not valid JSON or parenthesized positional data, or holds a number with
       a fraction or exponent too large for a `float`, such as `1e400`.
     - `baml.json.DecodeError` if the parsed JSON does not fit `T`, or if a
       `baml.FromJson` override rejects it. `path` locates the offending node.
@@ -175,13 +185,13 @@ async def decode_async(s: str, *, naming: typing.Union[Naming, UNSET] = UNSET, _
         ParseError, DecodeError"""
 
 
-def _decode(s: str, aliased: bool, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+async def _decode(s: str, aliased: bool, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
     """(internal) `decode<T>`, with `naming` as a flag: aliased names when
     `aliased` holds.
 
     Raises:
         ParseError, DecodeError"""
-async def _decode_async(s: str, aliased: bool, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+def _decode_sync(s: str, aliased: bool, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
     """(internal) `decode<T>`, with `naming` as a flag: aliased names when
     `aliased` holds.
 
@@ -189,23 +199,7 @@ async def _decode_async(s: str, aliased: bool, *, _types: dict[str, typing.Any],
         ParseError, DecodeError"""
 
 
-def _decode_structural(s: str, aliased: bool, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
-    """(internal) `decode<T>` without `baml.FromJson` overrides: every class and
-    enum decodes by its fields and variants. Names go by `@alias` when
-    `aliased` holds.
-
-    Raises:
-        ParseError, DecodeError"""
-async def _decode_structural_async(s: str, aliased: bool, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
-    """(internal) `decode<T>` without `baml.FromJson` overrides: every class and
-    enum decodes by its fields and variants. Names go by `@alias` when
-    `aliased` holds.
-
-    Raises:
-        ParseError, DecodeError"""
-
-
-def stringify(value: typing.Any, *, naming: typing.Union[Naming, UNSET] = UNSET, indent: typing.Union[int, str, UNSET] = 0, omit_nulls: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
+async def stringify(value: typing.Any, *, naming: typing.Union[Naming, UNSET] = UNSET, indent: typing.Union[int, str, UNSET] = 0, omit_nulls: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
     """Writes any BAML value as JSON text.
 
     The value is converted the way `from` converts it, `baml.ToJson`
@@ -241,7 +235,7 @@ def stringify(value: typing.Any, *, naming: typing.Union[Naming, UNSET] = UNSET,
 
     Raises:
         SerializationError"""
-async def stringify_async(value: typing.Any, *, naming: typing.Union[Naming, UNSET] = UNSET, indent: typing.Union[int, str, UNSET] = 0, omit_nulls: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
+def stringify_sync(value: typing.Any, *, naming: typing.Union[Naming, UNSET] = UNSET, indent: typing.Union[int, str, UNSET] = 0, omit_nulls: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
     """Writes any BAML value as JSON text.
 
     The value is converted the way `from` converts it, `baml.ToJson`
@@ -279,13 +273,13 @@ async def stringify_async(value: typing.Any, *, naming: typing.Union[Naming, UNS
         SerializationError"""
 
 
-def _stringify(value: typing.Any, aliased: bool, indent: typing.Union[int, str], omit_nulls: bool, *, _baml: _BamlOptions | None = None) -> str:
+async def _stringify(value: typing.Any, aliased: bool, indent: typing.Union[int, str], omit_nulls: bool, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) `stringify`, with `naming` as a flag: aliased names when
     `aliased` holds.
 
     Raises:
         SerializationError"""
-async def _stringify_async(value: typing.Any, aliased: bool, indent: typing.Union[int, str], omit_nulls: bool, *, _baml: _BamlOptions | None = None) -> str:
+def _stringify_sync(value: typing.Any, aliased: bool, indent: typing.Union[int, str], omit_nulls: bool, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) `stringify`, with `naming` as a flag: aliased names when
     `aliased` holds.
 
@@ -293,7 +287,7 @@ async def _stringify_async(value: typing.Any, aliased: bool, indent: typing.Unio
         SerializationError"""
 
 
-def from_(value: typing.Any, *, naming: typing.Union[Naming, UNSET] = UNSET, omit_nulls: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> json:
+async def from_(value: typing.Any, *, naming: typing.Union[Naming, UNSET] = UNSET, omit_nulls: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> json:
     """Converts any BAML value to a `json` value.
 
     The conversion follows the value's runtime type. Primitives, lists, and
@@ -332,7 +326,7 @@ def from_(value: typing.Any, *, naming: typing.Union[Naming, UNSET] = UNSET, omi
 
     Raises:
         SerializationError"""
-async def from__async(value: typing.Any, *, naming: typing.Union[Naming, UNSET] = UNSET, omit_nulls: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> json:
+def from__sync(value: typing.Any, *, naming: typing.Union[Naming, UNSET] = UNSET, omit_nulls: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> json:
     """Converts any BAML value to a `json` value.
 
     The conversion follows the value's runtime type. Primitives, lists, and
@@ -373,13 +367,13 @@ async def from__async(value: typing.Any, *, naming: typing.Union[Naming, UNSET] 
         SerializationError"""
 
 
-def _from(value: typing.Any, aliased: bool, omit_nulls: bool, *, _baml: _BamlOptions | None = None) -> json:
+async def _from(value: typing.Any, aliased: bool, omit_nulls: bool, *, _baml: _BamlOptions | None = None) -> json:
     """(internal) `from`, with `naming` as a flag: aliased names when `aliased`
     holds.
 
     Raises:
         SerializationError"""
-async def _from_async(value: typing.Any, aliased: bool, omit_nulls: bool, *, _baml: _BamlOptions | None = None) -> json:
+def _from_sync(value: typing.Any, aliased: bool, omit_nulls: bool, *, _baml: _BamlOptions | None = None) -> json:
     """(internal) `from`, with `naming` as a flag: aliased names when `aliased`
     holds.
 
@@ -387,7 +381,7 @@ async def _from_async(value: typing.Any, aliased: bool, omit_nulls: bool, *, _ba
         SerializationError"""
 
 
-def to(j: json, *, naming: typing.Union[Naming, UNSET] = UNSET, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+async def to(j: json, *, naming: typing.Union[Naming, UNSET] = UNSET, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
     """Decodes a `json` value into `T`.
 
     `T` drives the walk. Wherever the walk meets a class or enum — at the
@@ -399,7 +393,7 @@ def to(j: json, *, naming: typing.Union[Naming, UNSET] = UNSET, _types: dict[str
     package is honored.
 
     The walk is a shape check rather than a coercion. A JSON string does not
-    become an `int`, and a number outside BAML's 63-bit `int` is rejected
+    become an `int`, and a number outside BAML's 64-bit `int` is rejected
     rather than widened to `float`. A `bigint` decodes from an integral JSON
     number, or from a JSON string holding an optional sign and ASCII decimal
     digits; leading zeroes and negative zero are normalized, and fractions,
@@ -407,7 +401,8 @@ def to(j: json, *, naming: typing.Union[Naming, UNSET] = UNSET, _types: dict[str
 
     A class field whose type admits `null` may be absent, and then decodes to
     `null`: `T?`, `unknown`, and `json` all admit it. Every other field must
-    be present. Unrecognized keys are ignored. A recursive alias decodes as
+    be present. Unrecognized keys are ignored, unless a `@json.flatten` field
+    holds them. A field reads from its `@json.rename` key. A recursive alias decodes as
     its definition. A `float` target takes a NaN or infinite `float` as it
     is.
 
@@ -433,6 +428,11 @@ def to(j: json, *, naming: typing.Union[Naming, UNSET] = UNSET, _types: dict[str
     deeper in, the next one is tried. A union inside a member resolves by the
     same rule.
 
+    A union with a `@json.fallback` member reads an object by its tag instead:
+    the fallback class's literal fields name the tag, and the member holding
+    that value is the one, read by the next literal field when several do.
+    Failing after that is an error. A tag value no member has is the fallback.
+
     `T` matters here in a way it does not for `from`: decoding has only the
     target type to go on, so a wider `T` changes the result, not just its
     static type.
@@ -454,7 +454,7 @@ def to(j: json, *, naming: typing.Union[Naming, UNSET] = UNSET, _types: dict[str
 
     Raises:
         DecodeError"""
-async def to_async(j: json, *, naming: typing.Union[Naming, UNSET] = UNSET, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+def to_sync(j: json, *, naming: typing.Union[Naming, UNSET] = UNSET, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
     """Decodes a `json` value into `T`.
 
     `T` drives the walk. Wherever the walk meets a class or enum — at the
@@ -466,7 +466,7 @@ async def to_async(j: json, *, naming: typing.Union[Naming, UNSET] = UNSET, _typ
     package is honored.
 
     The walk is a shape check rather than a coercion. A JSON string does not
-    become an `int`, and a number outside BAML's 63-bit `int` is rejected
+    become an `int`, and a number outside BAML's 64-bit `int` is rejected
     rather than widened to `float`. A `bigint` decodes from an integral JSON
     number, or from a JSON string holding an optional sign and ASCII decimal
     digits; leading zeroes and negative zero are normalized, and fractions,
@@ -474,7 +474,8 @@ async def to_async(j: json, *, naming: typing.Union[Naming, UNSET] = UNSET, _typ
 
     A class field whose type admits `null` may be absent, and then decodes to
     `null`: `T?`, `unknown`, and `json` all admit it. Every other field must
-    be present. Unrecognized keys are ignored. A recursive alias decodes as
+    be present. Unrecognized keys are ignored, unless a `@json.flatten` field
+    holds them. A field reads from its `@json.rename` key. A recursive alias decodes as
     its definition. A `float` target takes a NaN or infinite `float` as it
     is.
 
@@ -500,6 +501,11 @@ async def to_async(j: json, *, naming: typing.Union[Naming, UNSET] = UNSET, _typ
     deeper in, the next one is tried. A union inside a member resolves by the
     same rule.
 
+    A union with a `@json.fallback` member reads an object by its tag instead:
+    the fallback class's literal fields name the tag, and the member holding
+    that value is the one, read by the next literal field when several do.
+    Failing after that is an error. A tag value no member has is the fallback.
+
     `T` matters here in a way it does not for `from`: decoding has only the
     target type to go on, so a wider `T` changes the result, not just its
     static type.
@@ -523,13 +529,13 @@ async def to_async(j: json, *, naming: typing.Union[Naming, UNSET] = UNSET, _typ
         DecodeError"""
 
 
-def _to(j: json, aliased: bool, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+async def _to(j: json, aliased: bool, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
     """(internal) `to<T>`, with `naming` as a flag: aliased names when `aliased`
     holds.
 
     Raises:
         DecodeError"""
-async def _to_async(j: json, aliased: bool, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+def _to_sync(j: json, aliased: bool, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
     """(internal) `to<T>`, with `naming` as a flag: aliased names when `aliased`
     holds.
 
@@ -537,7 +543,7 @@ async def _to_async(j: json, aliased: bool, *, _types: dict[str, typing.Any], _b
         DecodeError"""
 
 
-def field(j: json, key: str, *, _baml: _BamlOptions | None = None) -> json:
+async def field(j: json, key: str, *, _baml: _BamlOptions | None = None) -> json:
     """Looks up `key` in a `json` value, or `null` if `j` is not a map or the key
     is absent.
 
@@ -546,7 +552,7 @@ def field(j: json, key: str, *, _baml: _BamlOptions | None = None) -> json:
     field read. The cost is that an absent key and a present `null` one look
     the same — when you need that distinction, narrow and use `map.has`
     yourself."""
-async def field_async(j: json, key: str, *, _baml: _BamlOptions | None = None) -> json:
+def field_sync(j: json, key: str, *, _baml: _BamlOptions | None = None) -> json:
     """Looks up `key` in a `json` value, or `null` if `j` is not a map or the key
     is absent.
 
@@ -562,13 +568,13 @@ class PathError(pydantic.BaseModel):
     selector: str
 
 
-def _path(j: json, selector: str, *, _baml: _BamlOptions | None = None) -> json:
+async def _path(j: json, selector: str, *, _baml: _BamlOptions | None = None) -> json:
     """(internal) The node `selector` picks out of `j`: the walk `path` runs
     before it decodes the leaf. Use `path`.
 
     Raises:
         PathError"""
-async def _path_async(j: json, selector: str, *, _baml: _BamlOptions | None = None) -> json:
+def _path_sync(j: json, selector: str, *, _baml: _BamlOptions | None = None) -> json:
     """(internal) The node `selector` picks out of `j`: the walk `path` runs
     before it decodes the leaf. Use `path`.
 
@@ -576,7 +582,7 @@ async def _path_async(j: json, selector: str, *, _baml: _BamlOptions | None = No
         PathError"""
 
 
-def path(j: json, selector: str, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+async def path(j: json, selector: str, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
     """Navigates a jq-style selector into a `json` value and coerces the leaf to
     `T`.
 
@@ -610,7 +616,7 @@ def path(j: json, selector: str, *, _types: dict[str, typing.Any], _baml: _BamlO
 
     Raises:
         PathError"""
-async def path_async(j: json, selector: str, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
+def path_sync(j: json, selector: str, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> T:
     """Navigates a jq-style selector into a `json` value and coerces the leaf to
     `T`.
 
@@ -646,13 +652,13 @@ async def path_async(j: json, selector: str, *, _types: dict[str, typing.Any], _
         PathError"""
 
 
-def path_or(j: json, selector: str, default: T, *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> T:
+async def path_or(j: json, selector: str, default: T, *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> T:
     """Returns `default` when `path` cannot resolve or coerce the selected value.
 
     Swallows every `PathError`, a misspelled selector included. That makes it
     the wrong tool while you are still getting a selector right: a typo is
     indistinguishable from a genuinely absent field."""
-async def path_or_async(j: json, selector: str, default: T, *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> T:
+def path_or_sync(j: json, selector: str, default: T, *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> T:
     """Returns `default` when `path` cannot resolve or coerce the selected value.
 
     Swallows every `PathError`, a misspelled selector included. That makes it
@@ -660,17 +666,22 @@ async def path_or_async(j: json, selector: str, default: T, *, _types: dict[str,
     indistinguishable from a genuinely absent field."""
 
 
-def schema(t: typing.Any, *, naming: typing.Union[Naming, UNSET] = UNSET, _baml: _BamlOptions | None = None) -> json:
+async def schema(t: typing.Any, *, naming: typing.Union[Naming, UNSET] = UNSET, _baml: _BamlOptions | None = None) -> json:
     """Lowers a BAML type to ordinary, provider-neutral JSON Schema.
 
     The type-level counterpart to the value conversions above: they move a
     *value* between BAML and `json`, while this describes the *shape* a value
     of `t` would take.
 
+    The schema describes what a model writes. A type that implements
+    `baml.FromLlmOutput` is described as its `Shape`, with its `@@description`
+    as the `description`; its fields and its `///` docs are left out. So a
+    `baml.time.Instant` field is a string, the form `baml.sap.coerce` reads.
+    The schema does not describe what `baml.json.from` writes when a type
+    implements `baml.ToJson`.
+
     A field whose type admits `null` (`T?`, `json`) is omitted from
     `required`, as the decoder lets it be missing. Maps use schema-valued
-    `additionalProperties`, and unions use `anyOf`. Enums lower to a string
-    `enum` of their variant names. A nullable type becomes a `["T", "null"]`
     type list where it can, and `anyOf` otherwise. A nullable enum also lists
     `null` in its `enum`, and a nullable literal uses `anyOf`, because `enum`
     and `const` restrict the value whatever `type` says.
@@ -734,17 +745,22 @@ def schema(t: typing.Any, *, naming: typing.Union[Naming, UNSET] = UNSET, _baml:
 
     Raises:
         Unsupported"""
-async def schema_async(t: typing.Any, *, naming: typing.Union[Naming, UNSET] = UNSET, _baml: _BamlOptions | None = None) -> json:
+def schema_sync(t: typing.Any, *, naming: typing.Union[Naming, UNSET] = UNSET, _baml: _BamlOptions | None = None) -> json:
     """Lowers a BAML type to ordinary, provider-neutral JSON Schema.
 
     The type-level counterpart to the value conversions above: they move a
     *value* between BAML and `json`, while this describes the *shape* a value
     of `t` would take.
 
+    The schema describes what a model writes. A type that implements
+    `baml.FromLlmOutput` is described as its `Shape`, with its `@@description`
+    as the `description`; its fields and its `///` docs are left out. So a
+    `baml.time.Instant` field is a string, the form `baml.sap.coerce` reads.
+    The schema does not describe what `baml.json.from` writes when a type
+    implements `baml.ToJson`.
+
     A field whose type admits `null` (`T?`, `json`) is omitted from
     `required`, as the decoder lets it be missing. Maps use schema-valued
-    `additionalProperties`, and unions use `anyOf`. Enums lower to a string
-    `enum` of their variant names. A nullable type becomes a `["T", "null"]`
     type list where it can, and `anyOf` otherwise. A nullable enum also lists
     `null` in its `enum`, and a nullable literal uses `anyOf`, because `enum`
     and `const` restrict the value whatever `type` says.
@@ -810,12 +826,12 @@ async def schema_async(t: typing.Any, *, naming: typing.Union[Naming, UNSET] = U
         Unsupported"""
 
 
-def _schema(t: typing.Any, aliased: bool, *, _baml: _BamlOptions | None = None) -> json:
+async def _schema(t: typing.Any, aliased: bool, *, _baml: _BamlOptions | None = None) -> json:
     """`schema`, with `naming` as a flag: aliased names when `aliased` holds.
 
     Raises:
         Unsupported"""
-async def _schema_async(t: typing.Any, aliased: bool, *, _baml: _BamlOptions | None = None) -> json:
+def _schema_sync(t: typing.Any, aliased: bool, *, _baml: _BamlOptions | None = None) -> json:
     """`schema`, with `naming` as a flag: aliased names when `aliased` holds.
 
     Raises:
@@ -829,22 +845,22 @@ __all__ = [
     "DecodeError",
     "SerializationError",
     "parse",
-    "parse_async",
+    "parse_sync",
     "decode",
-    "decode_async",
+    "decode_sync",
     "stringify",
-    "stringify_async",
+    "stringify_sync",
     "from_",
-    "from__async",
+    "from__sync",
     "to",
-    "to_async",
+    "to_sync",
     "field",
-    "field_async",
+    "field_sync",
     "PathError",
     "path",
-    "path_async",
+    "path_sync",
     "path_or",
-    "path_or_async",
+    "path_or_sync",
     "schema",
-    "schema_async",
+    "schema_sync",
 ]

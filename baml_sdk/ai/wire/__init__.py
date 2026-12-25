@@ -36,7 +36,7 @@ from baml_bridge import define_function as _define_function
 T = typing.TypeVar("T")
 
 
-resolve_credential       = _define_function("ai.wire.resolve_credential", "sync",  ["cred", "env_fallback"], binding_name="resolve_credential", binding_qualname="resolve_credential", binding_module=__name__)
+resolve_credential      = _define_function("ai.wire.resolve_credential", "async", ["cred", "env_fallback"], binding_name="resolve_credential", binding_qualname="resolve_credential", binding_module=__name__)
 resolve_credential.__doc__ = """Collapse a client's `ai.Credential?` option to the value to put on the
 wire, reading the environment at REQUEST time (never at construction).
 
@@ -61,8 +61,8 @@ This IS the whole chain a client needs: explicit credential (a literal or an
 
 Raises:
     Io, ParseError"""
-resolve_credential_async = _define_function("ai.wire.resolve_credential", "async", ["cred", "env_fallback"], binding_name="resolve_credential_async", binding_qualname="resolve_credential_async", binding_module=__name__)
-resolve_credential_async.__doc__ = """Collapse a client's `ai.Credential?` option to the value to put on the
+resolve_credential_sync = _define_function("ai.wire.resolve_credential", "sync",  ["cred", "env_fallback"], binding_name="resolve_credential_sync", binding_qualname="resolve_credential_sync", binding_module=__name__)
+resolve_credential_sync.__doc__ = """Collapse a client's `ai.Credential?` option to the value to put on the
 wire, reading the environment at REQUEST time (never at construction).
 
   * a literal string resolves to itself, unless it is blank — a
@@ -88,34 +88,64 @@ Raises:
     Io, ParseError"""
 
 
-redact_url_secrets       = _define_function("ai.wire.redact_url_secrets", "sync",  ["text"], binding_name="redact_url_secrets", binding_qualname="redact_url_secrets", binding_module=__name__)
-redact_url_secrets_async = _define_function("ai.wire.redact_url_secrets", "async", ["text"], binding_name="redact_url_secrets_async", binding_qualname="redact_url_secrets_async", binding_module=__name__)
+redact_url_secrets      = _define_function("ai.wire.redact_url_secrets", "async", ["text"], binding_name="redact_url_secrets", binding_qualname="redact_url_secrets", binding_module=__name__)
+redact_url_secrets_sync = _define_function("ai.wire.redact_url_secrets", "sync",  ["text"], binding_name="redact_url_secrets_sync", binding_qualname="redact_url_secrets_sync", binding_module=__name__)
 
 
-redact_request_headers       = _define_function("ai.wire.redact_request_headers", "sync",  ["headers"], binding_name="redact_request_headers", binding_qualname="redact_request_headers", binding_module=__name__)
-redact_request_headers_async = _define_function("ai.wire.redact_request_headers", "async", ["headers"], binding_name="redact_request_headers_async", binding_qualname="redact_request_headers_async", binding_module=__name__)
+transport_failure      = _define_function("ai.wire.transport_failure", "async", ["provider", "error"], binding_name="transport_failure", binding_qualname="transport_failure", binding_module=__name__)
+transport_failure_sync = _define_function("ai.wire.transport_failure", "sync",  ["provider", "error"], binding_name="transport_failure_sync", binding_qualname="transport_failure_sync", binding_module=__name__)
 
 
-credential_sources       = _define_function("ai.wire.credential_sources", "sync",  ["cred", "canonical_env"], binding_name="credential_sources", binding_qualname="credential_sources", binding_module=__name__)
-credential_sources_async = _define_function("ai.wire.credential_sources", "async", ["cred", "canonical_env"], binding_name="credential_sources_async", binding_qualname="credential_sources_async", binding_module=__name__)
+sse_failure      = _define_function("ai.wire.sse_failure", "async", ["provider", "error"], binding_name="sse_failure", binding_qualname="sse_failure", binding_module=__name__)
+sse_failure_sync = _define_function("ai.wire.sse_failure", "sync",  ["provider", "error"], binding_name="sse_failure_sync", binding_qualname="sse_failure_sync", binding_module=__name__)
 
 
-send_as       = _define_function("ai.wire.send_as", "sync",  ["req", "provider"], binding_name="send_as", binding_qualname="send_as", binding_module=__name__, type_params=["T"])
+redact_request_headers      = _define_function("ai.wire.redact_request_headers", "async", ["headers"], binding_name="redact_request_headers", binding_qualname="redact_request_headers", binding_module=__name__)
+redact_request_headers_sync = _define_function("ai.wire.redact_request_headers", "sync",  ["headers"], binding_name="redact_request_headers_sync", binding_qualname="redact_request_headers_sync", binding_module=__name__)
+
+
+credential_sources      = _define_function("ai.wire.credential_sources", "async", ["cred", "canonical_env"], binding_name="credential_sources", binding_qualname="credential_sources", binding_module=__name__)
+credential_sources_sync = _define_function("ai.wire.credential_sources", "sync",  ["cred", "canonical_env"], binding_name="credential_sources_sync", binding_qualname="credential_sources_sync", binding_module=__name__)
+
+
+unset_credentials_note      = _define_function("ai.wire.unset_credentials_note", "async", ["options"], binding_name="unset_credentials_note", binding_qualname="unset_credentials_note", binding_module=__name__)
+unset_credentials_note.__doc__ = """A note for an error raised after a client moved past credential options
+that were configured as `env.NAME` but read nothing: such an option counts
+as not configured (see `resolve_credential`), so the error comes from a
+later source and would not otherwise mention it. `options` maps each
+option's name to its value. Empty when no option is affected. Only
+variable names are included, never values.
+
+Raises:
+    Io, ParseError"""
+unset_credentials_note_sync = _define_function("ai.wire.unset_credentials_note", "sync",  ["options"], binding_name="unset_credentials_note_sync", binding_qualname="unset_credentials_note_sync", binding_module=__name__)
+unset_credentials_note_sync.__doc__ = """A note for an error raised after a client moved past credential options
+that were configured as `env.NAME` but read nothing: such an option counts
+as not configured (see `resolve_credential`), so the error comes from a
+later source and would not otherwise mention it. `options` maps each
+option's name to its value. Empty when no option is affected. Only
+variable names are included, never values.
+
+Raises:
+    Io, ParseError"""
+
+
+send_as      = _define_function("ai.wire.send_as", "async", ["req", "provider"], binding_name="send_as", binding_qualname="send_as", binding_module=__name__, type_params=["T"])
 send_as.__doc__ = """Send, classify non-2xx via `ai.errors.classify_http`, decode the body as T.
 T = json-shaped envelope class; unknown fields are ignored by the decoder.
 The request runs under its own `timeout` and `connect_timeout` (see
 `baml.http.Request`); a client puts its `ai.LlmTimeoutOptions` there.
 
 Raises:
-    Timeout"""
-send_as_async = _define_function("ai.wire.send_as", "async", ["req", "provider"], binding_name="send_as_async", binding_qualname="send_as_async", binding_module=__name__, type_params=["T"])
-send_as_async.__doc__ = """Send, classify non-2xx via `ai.errors.classify_http`, decode the body as T.
+    InvalidArgument, Timeout"""
+send_as_sync = _define_function("ai.wire.send_as", "sync",  ["req", "provider"], binding_name="send_as_sync", binding_qualname="send_as_sync", binding_module=__name__, type_params=["T"])
+send_as_sync.__doc__ = """Send, classify non-2xx via `ai.errors.classify_http`, decode the body as T.
 T = json-shaped envelope class; unknown fields are ignored by the decoder.
 The request runs under its own `timeout` and `connect_timeout` (see
 `baml.http.Request`); a client puts its `ai.LlmTimeoutOptions` there.
 
 Raises:
-    Timeout"""
+    InvalidArgument, Timeout"""
 
 
 class SentAs(pydantic.BaseModel, typing.Generic[T]):
@@ -129,7 +159,7 @@ class SentAs(pydantic.BaseModel, typing.Generic[T]):
     call: ai.events.ModelCall
 
 
-send_as_with_wire       = _define_function("ai.wire.send_as_with_wire", "sync",  ["req", "model"], ["capture_wire"], binding_name="send_as_with_wire", binding_qualname="send_as_with_wire", binding_module=__name__, type_params=["T"])
+send_as_with_wire      = _define_function("ai.wire.send_as_with_wire", "async", ["req", "model"], ["capture_wire"], binding_name="send_as_with_wire", binding_qualname="send_as_with_wire", binding_module=__name__, type_params=["T"])
 send_as_with_wire.__doc__ = """Same contract as `send_as`, plus the ModelCall record billed to `model`;
 its `usage` and resolved model are the caller's to fill once it decodes the
 response (`ai.internal.with_own_call`). On a non-2xx or transport failure
@@ -137,34 +167,36 @@ this still throws the same classified error `send_as` throws — composite
 clients build failed attempts from the error itself (`_failed_attempt`),
 so no record accompanies a throw. `capture_wire`
 gates the request/response bodies; status, headers, and timing are always
-recorded. The request URL and captured response body are redacted with
-`redact_url_secrets` before storing.
+recorded. The request's URL and headers are redacted
+(`redact_url_secrets`, `redact_request_headers`) before storing; bodies are
+stored as sent and received.
 
 Raises:
-    Timeout"""
-send_as_with_wire_async = _define_function("ai.wire.send_as_with_wire", "async", ["req", "model"], ["capture_wire"], binding_name="send_as_with_wire_async", binding_qualname="send_as_with_wire_async", binding_module=__name__, type_params=["T"])
-send_as_with_wire_async.__doc__ = """Same contract as `send_as`, plus the ModelCall record billed to `model`;
+    InvalidArgument, Timeout"""
+send_as_with_wire_sync = _define_function("ai.wire.send_as_with_wire", "sync",  ["req", "model"], ["capture_wire"], binding_name="send_as_with_wire_sync", binding_qualname="send_as_with_wire_sync", binding_module=__name__, type_params=["T"])
+send_as_with_wire_sync.__doc__ = """Same contract as `send_as`, plus the ModelCall record billed to `model`;
 its `usage` and resolved model are the caller's to fill once it decodes the
 response (`ai.internal.with_own_call`). On a non-2xx or transport failure
 this still throws the same classified error `send_as` throws — composite
 clients build failed attempts from the error itself (`_failed_attempt`),
 so no record accompanies a throw. `capture_wire`
 gates the request/response bodies; status, headers, and timing are always
-recorded. The request URL and captured response body are redacted with
-`redact_url_secrets` before storing.
+recorded. The request's URL and headers are redacted
+(`redact_url_secrets`, `redact_request_headers`) before storing; bodies are
+stored as sent and received.
 
 Raises:
-    Timeout"""
+    InvalidArgument, Timeout"""
 
 
-render_output_format       = _define_function("ai.wire.render_output_format", "sync",  ["t"], binding_name="render_output_format", binding_qualname="render_output_format", binding_module=__name__)
+render_output_format      = _define_function("ai.wire.render_output_format", "async", ["t"], binding_name="render_output_format", binding_qualname="render_output_format", binding_module=__name__)
 render_output_format.__doc__ = """The return type's schema as prompt text, in the standard dialect —
 exactly what ${ctx.output_format()} renders in an LLM function block.
 
 Raises:
     CompilationError"""
-render_output_format_async = _define_function("ai.wire.render_output_format", "async", ["t"], binding_name="render_output_format_async", binding_qualname="render_output_format_async", binding_module=__name__)
-render_output_format_async.__doc__ = """The return type's schema as prompt text, in the standard dialect —
+render_output_format_sync = _define_function("ai.wire.render_output_format", "sync",  ["t"], binding_name="render_output_format_sync", binding_qualname="render_output_format_sync", binding_module=__name__)
+render_output_format_sync.__doc__ = """The return type's schema as prompt text, in the standard dialect —
 exactly what ${ctx.output_format()} renders in an LLM function block.
 
 Raises:
@@ -186,33 +218,35 @@ class ResolvedMedia(pydantic.BaseModel):
     mime_type: str
 
 
-resolve_media       = _define_function("ai.wire.resolve_media", "sync",  ["media", "fetch_url"], binding_name="resolve_media", binding_qualname="resolve_media", binding_module=__name__)
+resolve_media      = _define_function("ai.wire.resolve_media", "async", ["media", "fetch_url"], binding_name="resolve_media", binding_qualname="resolve_media", binding_module=__name__)
 resolve_media.__doc__ = """Resolve BAML media for provider request lowering. This mirrors the media
-resolution pass in `sys_llm`: existing base64 is retained, and URL fetching
-is selected by the provider. Media built from a file already holds its
-content as base64.
+resolution pass in `sys_llm`: content the value holds is used, and URL
+fetching is selected by the provider. A URL the provider takes as is is
+never fetched, and content already loaded from a URL is sent only to a
+provider that wants bytes.
 
 Raises:
     InvalidArgument, Timeout, NetworkFailure"""
-resolve_media_async = _define_function("ai.wire.resolve_media", "async", ["media", "fetch_url"], binding_name="resolve_media_async", binding_qualname="resolve_media_async", binding_module=__name__)
-resolve_media_async.__doc__ = """Resolve BAML media for provider request lowering. This mirrors the media
-resolution pass in `sys_llm`: existing base64 is retained, and URL fetching
-is selected by the provider. Media built from a file already holds its
-content as base64.
+resolve_media_sync = _define_function("ai.wire.resolve_media", "sync",  ["media", "fetch_url"], binding_name="resolve_media_sync", binding_qualname="resolve_media_sync", binding_module=__name__)
+resolve_media_sync.__doc__ = """Resolve BAML media for provider request lowering. This mirrors the media
+resolution pass in `sys_llm`: content the value holds is used, and URL
+fetching is selected by the provider. A URL the provider takes as is is
+never fetched, and content already loaded from a URL is sent only to a
+provider that wants bytes.
 
 Raises:
     InvalidArgument, Timeout, NetworkFailure"""
 
 
-resolve_media_preview       = _define_function("ai.wire.resolve_media_preview", "sync",  ["media"], binding_name="resolve_media_preview", binding_qualname="resolve_media_preview", binding_module=__name__)
+resolve_media_preview      = _define_function("ai.wire.resolve_media_preview", "async", ["media"], binding_name="resolve_media_preview", binding_qualname="resolve_media_preview", binding_module=__name__)
 resolve_media_preview.__doc__ = """Resolve media for a request preview without fetching a URL. Existing base64
 and `data:` payloads are preserved; provider-specific renderers decide
 whether an ordinary URL is supported on their wire form.
 
 Raises:
     PreviewUnsupported"""
-resolve_media_preview_async = _define_function("ai.wire.resolve_media_preview", "async", ["media"], binding_name="resolve_media_preview_async", binding_qualname="resolve_media_preview_async", binding_module=__name__)
-resolve_media_preview_async.__doc__ = """Resolve media for a request preview without fetching a URL. Existing base64
+resolve_media_preview_sync = _define_function("ai.wire.resolve_media_preview", "sync",  ["media"], binding_name="resolve_media_preview_sync", binding_qualname="resolve_media_preview_sync", binding_module=__name__)
+resolve_media_preview_sync.__doc__ = """Resolve media for a request preview without fetching a URL. Existing base64
 and `data:` payloads are preserved; provider-specific renderers decide
 whether an ordinary URL is supported on their wire form.
 
@@ -220,61 +254,67 @@ Raises:
     PreviewUnsupported"""
 
 
-merge_request_body       = _define_function("ai.wire.merge_request_body", "sync",  ["base", "overrides"], binding_name="merge_request_body", binding_qualname="merge_request_body", binding_module=__name__)
-merge_request_body_async = _define_function("ai.wire.merge_request_body", "async", ["base", "overrides"], binding_name="merge_request_body_async", binding_qualname="merge_request_body_async", binding_module=__name__)
+merge_request_body      = _define_function("ai.wire.merge_request_body", "async", ["base", "overrides"], binding_name="merge_request_body", binding_qualname="merge_request_body", binding_module=__name__)
+merge_request_body_sync = _define_function("ai.wire.merge_request_body", "sync",  ["base", "overrides"], binding_name="merge_request_body_sync", binding_qualname="merge_request_body_sync", binding_module=__name__)
 
 
-prompt_blocks       = _define_function("ai.wire.prompt_blocks", "sync",  ["message"], binding_name="prompt_blocks", binding_qualname="prompt_blocks", binding_module=__name__)
-prompt_blocks_async = _define_function("ai.wire.prompt_blocks", "async", ["message"], binding_name="prompt_blocks_async", binding_qualname="prompt_blocks_async", binding_module=__name__)
+prompt_blocks      = _define_function("ai.wire.prompt_blocks", "async", ["message"], binding_name="prompt_blocks", binding_qualname="prompt_blocks", binding_module=__name__)
+prompt_blocks_sync = _define_function("ai.wire.prompt_blocks", "sync",  ["message"], binding_name="prompt_blocks_sync", binding_qualname="prompt_blocks_sync", binding_module=__name__)
 
 
-prompt_parts       = _define_function("ai.wire.prompt_parts", "sync",  ["message"], ["default_cache_args"], binding_name="prompt_parts", binding_qualname="prompt_parts", binding_module=__name__)
-prompt_parts_async = _define_function("ai.wire.prompt_parts", "async", ["message"], ["default_cache_args"], binding_name="prompt_parts_async", binding_qualname="prompt_parts_async", binding_module=__name__)
+prompt_parts      = _define_function("ai.wire.prompt_parts", "async", ["message"], ["default_cache_args"], binding_name="prompt_parts", binding_qualname="prompt_parts", binding_module=__name__)
+prompt_parts_sync = _define_function("ai.wire.prompt_parts", "sync",  ["message"], ["default_cache_args"], binding_name="prompt_parts_sync", binding_qualname="prompt_parts_sync", binding_module=__name__)
 
 
-tool_name       = _define_function("ai.wire.tool_name", "sync",  ["j", "id"], binding_name="tool_name", binding_qualname="tool_name", binding_module=__name__)
-tool_name_async = _define_function("ai.wire.tool_name", "async", ["j", "id"], binding_name="tool_name_async", binding_qualname="tool_name_async", binding_module=__name__)
+tool_name      = _define_function("ai.wire.tool_name", "async", ["j", "id"], binding_name="tool_name", binding_qualname="tool_name", binding_module=__name__)
+tool_name_sync = _define_function("ai.wire.tool_name", "sync",  ["j", "id"], binding_name="tool_name_sync", binding_qualname="tool_name_sync", binding_module=__name__)
 
 
-degrade_tool_media       = _define_function("ai.wire.degrade_tool_media", "sync",  ["j", "carries"], binding_name="degrade_tool_media", binding_qualname="degrade_tool_media", binding_module=__name__)
-degrade_tool_media_async = _define_function("ai.wire.degrade_tool_media", "async", ["j", "carries"], binding_name="degrade_tool_media_async", binding_qualname="degrade_tool_media_async", binding_module=__name__)
+degrade_tool_media      = _define_function("ai.wire.degrade_tool_media", "async", ["j", "carries"], binding_name="degrade_tool_media", binding_qualname="degrade_tool_media", binding_module=__name__)
+degrade_tool_media_sync = _define_function("ai.wire.degrade_tool_media", "sync",  ["j", "carries"], binding_name="degrade_tool_media_sync", binding_qualname="degrade_tool_media_sync", binding_module=__name__)
 
 
-sanitize_for_client       = _define_function("ai.wire.sanitize_for_client", "sync",  ["j", "provider", "requested_model"], binding_name="sanitize_for_client", binding_qualname="sanitize_for_client", binding_module=__name__)
-sanitize_for_client_async = _define_function("ai.wire.sanitize_for_client", "async", ["j", "provider", "requested_model"], binding_name="sanitize_for_client_async", binding_qualname="sanitize_for_client_async", binding_module=__name__)
+sanitize_for_client      = _define_function("ai.wire.sanitize_for_client", "async", ["j", "provider", "requested_model"], binding_name="sanitize_for_client", binding_qualname="sanitize_for_client", binding_module=__name__)
+sanitize_for_client_sync = _define_function("ai.wire.sanitize_for_client", "sync",  ["j", "provider", "requested_model"], binding_name="sanitize_for_client_sync", binding_qualname="sanitize_for_client_sync", binding_module=__name__)
 
 
 __all__ = [
     "resolve_credential",
-    "resolve_credential_async",
+    "resolve_credential_sync",
     "redact_url_secrets",
-    "redact_url_secrets_async",
+    "redact_url_secrets_sync",
+    "transport_failure",
+    "transport_failure_sync",
+    "sse_failure",
+    "sse_failure_sync",
     "redact_request_headers",
-    "redact_request_headers_async",
+    "redact_request_headers_sync",
     "credential_sources",
-    "credential_sources_async",
+    "credential_sources_sync",
+    "unset_credentials_note",
+    "unset_credentials_note_sync",
     "send_as",
-    "send_as_async",
+    "send_as_sync",
     "SentAs",
     "send_as_with_wire",
-    "send_as_with_wire_async",
+    "send_as_with_wire_sync",
     "render_output_format",
-    "render_output_format_async",
+    "render_output_format_sync",
     "ResolvedMedia",
     "resolve_media",
-    "resolve_media_async",
+    "resolve_media_sync",
     "resolve_media_preview",
-    "resolve_media_preview_async",
+    "resolve_media_preview_sync",
     "merge_request_body",
-    "merge_request_body_async",
+    "merge_request_body_sync",
     "prompt_blocks",
-    "prompt_blocks_async",
+    "prompt_blocks_sync",
     "prompt_parts",
-    "prompt_parts_async",
+    "prompt_parts_sync",
     "tool_name",
-    "tool_name_async",
+    "tool_name_sync",
     "degrade_tool_media",
-    "degrade_tool_media_async",
+    "degrade_tool_media_sync",
     "sanitize_for_client",
-    "sanitize_for_client_async",
+    "sanitize_for_client_sync",
 ]

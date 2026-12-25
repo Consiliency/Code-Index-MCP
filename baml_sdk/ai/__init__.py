@@ -34,12 +34,6 @@ _LAZY_CHILDREN = frozenset({
 })
 
 def __getattr__(name):
-    if name == "experimental" and __name__ == "baml_sdk":
-        import importlib
-        return importlib.import_module(".experimental", __name__)
-    if name == "trace" and __name__ == "baml_sdk":
-        import importlib
-        return importlib.import_module(".vendor.trace", __name__)
     if name in _LAZY_CHILDREN:
         import importlib
         return importlib.import_module(f".{name}", __name__)
@@ -53,7 +47,7 @@ from .. import ai
 from .. import baml
 
 from baml_bridge import (
-    BamlPyHandle as _BamlPyHandle,
+    BamlOpaque as _BamlOpaque,
     define_function as _define_function,
 )
 
@@ -69,19 +63,14 @@ Credential: typing.TypeAlias = typing.Union[str, baml.env.Ref]
 MediaPart: typing.TypeAlias = typing.Union[baml.media.Image, baml.media.Audio, baml.media.Video, baml.media.Pdf]
 
 
-class OutputFormat(pydantic.BaseModel):
+class OutputFormat(_BamlOpaque):
     """
     Opaque handle to a prebuilt output-format schema. This supports the
     standalone `prompt` tag's parameterized output-format rendering.
     """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_data: _BamlPyHandle = pydantic.Field(alias="_data")
-    _render_       = _define_function("ai.OutputFormat._render", "sync",  ["self"], ["prefix", "or_splitter", "enum_value_prefix", "hoisted_class_prefix", "always_hoist_enums", "quote_class_fields", "hoist_classes", "map_style", "render_null_as"], binding_name="_render_", binding_qualname="OutputFormat._render_", binding_module=__name__)
-    _render__async = _define_function("ai.OutputFormat._render", "async", ["self"], ["prefix", "or_splitter", "enum_value_prefix", "hoisted_class_prefix", "always_hoist_enums", "quote_class_fields", "hoist_classes", "map_style", "render_null_as"], binding_name="_render__async", binding_qualname="OutputFormat._render__async", binding_module=__name__)
+    __slots__ = ()
+    _render      = _define_function("ai.OutputFormat._render", "async", ["self", "prefix", "or_splitter", "enum_value_prefix", "hoisted_class_prefix", "always_hoist_enums", "quote_class_fields", "hoist_classes", "map_style", "render_null_as"], binding_name="_render", binding_qualname="OutputFormat._render", binding_module=__name__)
+    _render_sync = _define_function("ai.OutputFormat._render", "sync",  ["self", "prefix", "or_splitter", "enum_value_prefix", "hoisted_class_prefix", "always_hoist_enums", "quote_class_fields", "hoist_classes", "map_style", "render_null_as"], binding_name="_render_sync", binding_qualname="OutputFormat._render_sync", binding_module=__name__)
 
 
 class Role(pydantic.BaseModel):
@@ -125,8 +114,8 @@ class Context(pydantic.BaseModel):
     client: ContextClient
     tags: typing.Dict[str, typing.Any]
     field_output_format: OutputFormat = pydantic.Field(alias="_output_format")
-    output_format       = _define_function("ai.Context.output_format", "sync",  ["self"], ["prefix", "or_splitter", "enum_value_prefix", "hoisted_class_prefix", "always_hoist_enums", "quote_class_fields", "hoist_classes", "map_style", "render_null_as"], binding_name="output_format", binding_qualname="Context.output_format", binding_module=__name__)
-    output_format_async = _define_function("ai.Context.output_format", "async", ["self"], ["prefix", "or_splitter", "enum_value_prefix", "hoisted_class_prefix", "always_hoist_enums", "quote_class_fields", "hoist_classes", "map_style", "render_null_as"], binding_name="output_format_async", binding_qualname="Context.output_format_async", binding_module=__name__)
+    output_format      = _define_function("ai.Context.output_format", "async", ["self"], ["prefix", "or_splitter", "enum_value_prefix", "hoisted_class_prefix", "always_hoist_enums", "quote_class_fields", "hoist_classes", "map_style", "render_null_as"], binding_name="output_format", binding_qualname="Context.output_format", binding_module=__name__)
+    output_format_sync = _define_function("ai.Context.output_format", "sync",  ["self"], ["prefix", "or_splitter", "enum_value_prefix", "hoisted_class_prefix", "always_hoist_enums", "quote_class_fields", "hoist_classes", "map_style", "render_null_as"], binding_name="output_format_sync", binding_qualname="Context.output_format_sync", binding_module=__name__)
 
 
 class Journal(pydantic.BaseModel):
@@ -140,12 +129,12 @@ class Journal(pydantic.BaseModel):
         populate_by_name=True,
     )
     log: typing.List[ai.events.Event]
-    new       = staticmethod(_define_function("ai.Journal.new", "sync",  ["spec"], binding_name="new", binding_qualname="Journal.new", binding_module=__name__, type_params=["Out"]))
-    new_async = staticmethod(_define_function("ai.Journal.new", "async", ["spec"], binding_name="new_async", binding_qualname="Journal.new_async", binding_module=__name__, type_params=["Out"]))
-    entries       = _define_function("ai.Journal.entries", "sync",  ["self"], binding_name="entries", binding_qualname="Journal.entries", binding_module=__name__)
-    entries_async = _define_function("ai.Journal.entries", "async", ["self"], binding_name="entries_async", binding_qualname="Journal.entries_async", binding_module=__name__)
-    append_all       = _define_function("ai.Journal.append_all", "sync",  ["self", "events"], binding_name="append_all", binding_qualname="Journal.append_all", binding_module=__name__)
-    append_all_async = _define_function("ai.Journal.append_all", "async", ["self", "events"], binding_name="append_all_async", binding_qualname="Journal.append_all_async", binding_module=__name__)
+    new      = staticmethod(_define_function("ai.Journal.new", "async", ["spec"], binding_name="new", binding_qualname="Journal.new", binding_module=__name__, type_params=["Out"]))
+    new_sync = staticmethod(_define_function("ai.Journal.new", "sync",  ["spec"], binding_name="new_sync", binding_qualname="Journal.new_sync", binding_module=__name__, type_params=["Out"]))
+    entries      = _define_function("ai.Journal.entries", "async", ["self"], binding_name="entries", binding_qualname="Journal.entries", binding_module=__name__)
+    entries_sync = _define_function("ai.Journal.entries", "sync",  ["self"], binding_name="entries_sync", binding_qualname="Journal.entries_sync", binding_module=__name__)
+    append_all      = _define_function("ai.Journal.append_all", "async", ["self", "events"], binding_name="append_all", binding_qualname="Journal.append_all", binding_module=__name__)
+    append_all_sync = _define_function("ai.Journal.append_all", "sync",  ["self", "events"], binding_name="append_all_sync", binding_qualname="Journal.append_all_sync", binding_module=__name__)
 
 
 class RunResult(pydantic.BaseModel, typing.Generic[Out]):
@@ -172,21 +161,6 @@ class _Delivered(pydantic.BaseModel):
     count: int
 
 
-class _AcceptedTurn(pydantic.BaseModel):
-    """
-    (internal) A turn `Agent._attempt_turn` accepted. When parsing its terminal
-    text is what accepted it, `text_output` holds that parse, so `Agent.run`
-    does not parse the same text a second time.
-    """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    turn: ModelTurn
-    text_output: typing.Optional[ParsedOutput] = None
-
-
 class Agent(pydantic.BaseModel):
     """
     The default runner. A spec-mode LLM function's direct call runs
@@ -197,6 +171,11 @@ class Agent(pydantic.BaseModel):
     The class itself is not generic: none of its configuration involves the
     output type. `Out` lives on `run`, where it is inferred from the spec
     argument, so no call site needs to name it.
+
+    By default (`schema_attempts = 1`) a complete reply that does not fit the
+    output type throws `errors.ParseFailed` carrying that reply, so a direct
+    call makes one request. `schema_attempts = 2` or more opts in to
+    correction re-asks.
 
     `on_event` gets every event of the run's journal, in journal order, one
     time each. A run that ends with an error has delivered everything it
@@ -214,27 +193,27 @@ class Agent(pydantic.BaseModel):
     schema_attempts: int
     client: typing.Optional[typing.Any] = None
     tool_errors: ai.tools.ErrorMode
-    on_event: typing.Optional[typing.Callable[[ai.events.Event], None]] = None
-    new       = staticmethod(_define_function("ai.Agent.new", "sync",  [], ["max_steps", "schema_attempts", "client", "tool_errors", "on_event"], binding_name="new", binding_qualname="Agent.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("ai.Agent.new", "async", [], ["max_steps", "schema_attempts", "client", "tool_errors", "on_event"], binding_name="new_async", binding_qualname="Agent.new_async", binding_module=__name__))
-    _validated_schema_attempts_       = _define_function("ai.Agent._validated_schema_attempts", "sync",  ["self"], binding_name="_validated_schema_attempts_", binding_qualname="Agent._validated_schema_attempts_", binding_module=__name__)
-    _validated_schema_attempts__async = _define_function("ai.Agent._validated_schema_attempts", "async", ["self"], binding_name="_validated_schema_attempts__async", binding_qualname="Agent._validated_schema_attempts__async", binding_module=__name__)
-    _run_one_tool_       = _define_function("ai.Agent._run_one_tool", "sync",  ["self", "tb", "call", "j"], binding_name="_run_one_tool_", binding_qualname="Agent._run_one_tool_", binding_module=__name__)
-    _run_one_tool__async = _define_function("ai.Agent._run_one_tool", "async", ["self", "tb", "call", "j"], binding_name="_run_one_tool__async", binding_qualname="Agent._run_one_tool__async", binding_module=__name__)
-    _has_media_output_       = _define_function("ai.Agent._has_media_output", "sync",  ["self", "turn"], binding_name="_has_media_output_", binding_qualname="Agent._has_media_output_", binding_module=__name__, type_params=["Out"])
-    _has_media_output__async = _define_function("ai.Agent._has_media_output", "async", ["self", "turn"], binding_name="_has_media_output__async", binding_qualname="Agent._has_media_output__async", binding_module=__name__, type_params=["Out"])
-    _media_value_       = _define_function("ai.Agent._media_value", "sync",  ["self", "turn", "provider"], binding_name="_media_value_", binding_qualname="Agent._media_value_", binding_module=__name__, type_params=["Out"])
-    _media_value__async = _define_function("ai.Agent._media_value", "async", ["self", "turn", "provider"], binding_name="_media_value__async", binding_qualname="Agent._media_value__async", binding_module=__name__, type_params=["Out"])
-    _fits_without_text_       = _define_function("ai.Agent._fits_without_text", "sync",  ["self", "turn"], binding_name="_fits_without_text_", binding_qualname="Agent._fits_without_text_", binding_module=__name__, type_params=["Out"])
-    _fits_without_text__async = _define_function("ai.Agent._fits_without_text", "async", ["self", "turn"], binding_name="_fits_without_text__async", binding_qualname="Agent._fits_without_text__async", binding_module=__name__, type_params=["Out"])
-    _parse_text_       = _define_function("ai.Agent._parse_text", "sync",  ["self", "candidate"], binding_name="_parse_text_", binding_qualname="Agent._parse_text_", binding_module=__name__, type_params=["Out"])
-    _parse_text__async = _define_function("ai.Agent._parse_text", "async", ["self", "candidate"], binding_name="_parse_text__async", binding_qualname="Agent._parse_text__async", binding_module=__name__, type_params=["Out"])
-    _attempt_turn_       = _define_function("ai.Agent._attempt_turn", "sync",  ["self", "c", "spec", "j", "total", "attempts_left"], binding_name="_attempt_turn_", binding_qualname="Agent._attempt_turn_", binding_module=__name__, type_params=["Out"])
-    _attempt_turn__async = _define_function("ai.Agent._attempt_turn", "async", ["self", "c", "spec", "j", "total", "attempts_left"], binding_name="_attempt_turn__async", binding_qualname="Agent._attempt_turn__async", binding_module=__name__, type_params=["Out"])
-    _deliver_       = _define_function("ai.Agent._deliver", "sync",  ["self", "j", "delivered"], binding_name="_deliver_", binding_qualname="Agent._deliver_", binding_module=__name__)
-    _deliver__async = _define_function("ai.Agent._deliver", "async", ["self", "j", "delivered"], binding_name="_deliver__async", binding_qualname="Agent._deliver__async", binding_module=__name__)
-    _run_steps_       = _define_function("ai.Agent._run_steps", "sync",  ["self", "selected", "spec", "j", "delivered", "schema_attempts"], binding_name="_run_steps_", binding_qualname="Agent._run_steps_", binding_module=__name__, type_params=["Out"])
-    _run_steps__async = _define_function("ai.Agent._run_steps", "async", ["self", "selected", "spec", "j", "delivered", "schema_attempts"], binding_name="_run_steps__async", binding_qualname="Agent._run_steps__async", binding_module=__name__, type_params=["Out"])
+    on_event: typing.Optional[typing.Callable[[ai.events.Event], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]]] = None
+    new      = staticmethod(_define_function("ai.Agent.new", "async", [], ["max_steps", "schema_attempts", "client", "tool_errors", "on_event"], binding_name="new", binding_qualname="Agent.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("ai.Agent.new", "sync",  [], ["max_steps", "schema_attempts", "client", "tool_errors", "on_event"], binding_name="new_sync", binding_qualname="Agent.new_sync", binding_module=__name__))
+    _validated_schema_attempts_      = _define_function("ai.Agent._validated_schema_attempts", "async", ["self"], binding_name="_validated_schema_attempts_", binding_qualname="Agent._validated_schema_attempts_", binding_module=__name__)
+    _validated_schema_attempts__sync = _define_function("ai.Agent._validated_schema_attempts", "sync",  ["self"], binding_name="_validated_schema_attempts__sync", binding_qualname="Agent._validated_schema_attempts__sync", binding_module=__name__)
+    _run_one_tool_      = _define_function("ai.Agent._run_one_tool", "async", ["self", "tb", "call", "j"], binding_name="_run_one_tool_", binding_qualname="Agent._run_one_tool_", binding_module=__name__)
+    _run_one_tool__sync = _define_function("ai.Agent._run_one_tool", "sync",  ["self", "tb", "call", "j"], binding_name="_run_one_tool__sync", binding_qualname="Agent._run_one_tool__sync", binding_module=__name__)
+    _has_media_output_      = _define_function("ai.Agent._has_media_output", "async", ["self", "turn"], binding_name="_has_media_output_", binding_qualname="Agent._has_media_output_", binding_module=__name__, type_params=["Out"])
+    _has_media_output__sync = _define_function("ai.Agent._has_media_output", "sync",  ["self", "turn"], binding_name="_has_media_output__sync", binding_qualname="Agent._has_media_output__sync", binding_module=__name__, type_params=["Out"])
+    _media_value_      = _define_function("ai.Agent._media_value", "async", ["self", "turn", "provider"], binding_name="_media_value_", binding_qualname="Agent._media_value_", binding_module=__name__, type_params=["Out"])
+    _media_value__sync = _define_function("ai.Agent._media_value", "sync",  ["self", "turn", "provider"], binding_name="_media_value__sync", binding_qualname="Agent._media_value__sync", binding_module=__name__, type_params=["Out"])
+    _fits_without_text_      = _define_function("ai.Agent._fits_without_text", "async", ["self", "turn"], binding_name="_fits_without_text_", binding_qualname="Agent._fits_without_text_", binding_module=__name__, type_params=["Out"])
+    _fits_without_text__sync = _define_function("ai.Agent._fits_without_text", "sync",  ["self", "turn"], binding_name="_fits_without_text__sync", binding_qualname="Agent._fits_without_text__sync", binding_module=__name__, type_params=["Out"])
+    _parse_text_      = _define_function("ai.Agent._parse_text", "async", ["self", "candidate"], binding_name="_parse_text_", binding_qualname="Agent._parse_text_", binding_module=__name__, type_params=["Out"])
+    _parse_text__sync = _define_function("ai.Agent._parse_text", "sync",  ["self", "candidate"], binding_name="_parse_text__sync", binding_qualname="Agent._parse_text__sync", binding_module=__name__, type_params=["Out"])
+    _attempt_turn_      = _define_function("ai.Agent._attempt_turn", "async", ["self", "c", "spec", "j", "total", "attempts_left"], binding_name="_attempt_turn_", binding_qualname="Agent._attempt_turn_", binding_module=__name__, type_params=["Out"])
+    _attempt_turn__sync = _define_function("ai.Agent._attempt_turn", "sync",  ["self", "c", "spec", "j", "total", "attempts_left"], binding_name="_attempt_turn__sync", binding_qualname="Agent._attempt_turn__sync", binding_module=__name__, type_params=["Out"])
+    _deliver_      = _define_function("ai.Agent._deliver", "async", ["self", "j", "delivered"], binding_name="_deliver_", binding_qualname="Agent._deliver_", binding_module=__name__)
+    _deliver__sync = _define_function("ai.Agent._deliver", "sync",  ["self", "j", "delivered"], binding_name="_deliver__sync", binding_qualname="Agent._deliver__sync", binding_module=__name__)
+    _run_steps_      = _define_function("ai.Agent._run_steps", "async", ["self", "selected", "spec", "j", "delivered", "schema_attempts"], binding_name="_run_steps_", binding_qualname="Agent._run_steps_", binding_module=__name__, type_params=["Out"])
+    _run_steps__sync = _define_function("ai.Agent._run_steps", "sync",  ["self", "selected", "spec", "j", "delivered", "schema_attempts"], binding_name="_run_steps__sync", binding_qualname="Agent._run_steps__sync", binding_module=__name__, type_params=["Out"])
 
 
 class CacheDelimiter(pydantic.BaseModel):
@@ -311,15 +290,14 @@ class Prompt(pydantic.BaseModel):
         extra="ignore",
         populate_by_name=True,
     )
-    field_data: _BamlPyHandle = pydantic.Field(alias="_data")
-    text       = _define_function("ai.Prompt.text", "sync",  ["self"], binding_name="text", binding_qualname="Prompt.text", binding_module=__name__)
-    text_async = _define_function("ai.Prompt.text", "async", ["self"], binding_name="text_async", binding_qualname="Prompt.text_async", binding_module=__name__)
-    messages       = _define_function("ai.Prompt.messages", "sync",  ["self"], binding_name="messages", binding_qualname="Prompt.messages", binding_module=__name__)
-    messages_async = _define_function("ai.Prompt.messages", "async", ["self"], binding_name="messages_async", binding_qualname="Prompt.messages_async", binding_module=__name__)
+    text      = _define_function("ai.Prompt.text", "async", ["self"], binding_name="text", binding_qualname="Prompt.text", binding_module=__name__)
+    text_sync = _define_function("ai.Prompt.text", "sync",  ["self"], binding_name="text_sync", binding_qualname="Prompt.text_sync", binding_module=__name__)
+    messages      = _define_function("ai.Prompt.messages", "async", ["self"], binding_name="messages", binding_qualname="Prompt.messages", binding_module=__name__)
+    messages_sync = _define_function("ai.Prompt.messages", "sync",  ["self"], binding_name="messages_sync", binding_qualname="Prompt.messages_sync", binding_module=__name__)
 
 
-prompt       = _define_function("ai.prompt", "sync",  ["body"], binding_name="prompt", binding_qualname="prompt", binding_module=__name__)
-prompt_async = _define_function("ai.prompt", "async", ["body"], binding_name="prompt_async", binding_qualname="prompt_async", binding_module=__name__)
+prompt      = _define_function("ai.prompt", "async", ["body"], binding_name="prompt", binding_qualname="prompt", binding_module=__name__)
+prompt_sync = _define_function("ai.prompt", "sync",  ["body"], binding_name="prompt_sync", binding_qualname="prompt_sync", binding_module=__name__)
 
 
 class LlmTimeoutOptions(pydantic.BaseModel):
@@ -363,10 +341,10 @@ class LlmTimeoutOptions(pydantic.BaseModel):
     connect_timeout: typing.Optional[baml.time.Duration] = None
     first_token_timeout: typing.Optional[baml.time.Duration] = None
     stream_token_timeout: typing.Optional[baml.time.Duration] = None
-    _resolve_       = staticmethod(_define_function("ai.LlmTimeoutOptions._resolve", "sync",  ["timeout"], binding_name="_resolve_", binding_qualname="LlmTimeoutOptions._resolve_", binding_module=__name__))
-    _resolve__async = staticmethod(_define_function("ai.LlmTimeoutOptions._resolve", "async", ["timeout"], binding_name="_resolve__async", binding_qualname="LlmTimeoutOptions._resolve__async", binding_module=__name__))
-    _apply_       = _define_function("ai.LlmTimeoutOptions._apply", "sync",  ["self", "request"], binding_name="_apply_", binding_qualname="LlmTimeoutOptions._apply_", binding_module=__name__)
-    _apply__async = _define_function("ai.LlmTimeoutOptions._apply", "async", ["self", "request"], binding_name="_apply__async", binding_qualname="LlmTimeoutOptions._apply__async", binding_module=__name__)
+    _resolve_      = staticmethod(_define_function("ai.LlmTimeoutOptions._resolve", "async", ["timeout"], binding_name="_resolve_", binding_qualname="LlmTimeoutOptions._resolve_", binding_module=__name__))
+    _resolve__sync = staticmethod(_define_function("ai.LlmTimeoutOptions._resolve", "sync",  ["timeout"], binding_name="_resolve__sync", binding_qualname="LlmTimeoutOptions._resolve__sync", binding_module=__name__))
+    _apply_      = _define_function("ai.LlmTimeoutOptions._apply", "async", ["self", "request"], binding_name="_apply_", binding_qualname="LlmTimeoutOptions._apply_", binding_module=__name__)
+    _apply__sync = _define_function("ai.LlmTimeoutOptions._apply", "sync",  ["self", "request"], binding_name="_apply__sync", binding_qualname="LlmTimeoutOptions._apply__sync", binding_module=__name__)
 
 
 class ModelTurnInput(pydantic.BaseModel):
@@ -375,7 +353,7 @@ class ModelTurnInput(pydantic.BaseModel):
         extra="ignore",
         populate_by_name=True,
     )
-    prompt: typing.Callable[[OutputFormat], Prompt]
+    prompt: typing.Callable[[OutputFormat], typing.Union[Prompt, typing.Coroutine[typing.Any, typing.Any, Prompt]]]
     journal: Journal
     toolbox: ai.tools.Toolbox
     output_type: typing.Any
@@ -413,14 +391,17 @@ class ModelTurn(pydantic.BaseModel):
     calls: typing.List[ai.events.ModelCall]
     child_turns: typing.List[ModelTurn]
     error: typing.Union[typing.Any, baml.errors.Timeout, None] = None
-    all_calls       = _define_function("ai.ModelTurn.all_calls", "sync",  ["self"], binding_name="all_calls", binding_qualname="ModelTurn.all_calls", binding_module=__name__)
-    all_calls_async = _define_function("ai.ModelTurn.all_calls", "async", ["self"], binding_name="all_calls_async", binding_qualname="ModelTurn.all_calls_async", binding_module=__name__)
-    terminal_text       = _define_function("ai.ModelTurn.terminal_text", "sync",  ["self"], binding_name="terminal_text", binding_qualname="ModelTurn.terminal_text", binding_module=__name__)
-    terminal_text_async = _define_function("ai.ModelTurn.terminal_text", "async", ["self"], binding_name="terminal_text_async", binding_qualname="ModelTurn.terminal_text_async", binding_module=__name__)
-    media       = _define_function("ai.ModelTurn.media", "sync",  ["self"], binding_name="media", binding_qualname="ModelTurn.media", binding_module=__name__)
-    media_async = _define_function("ai.ModelTurn.media", "async", ["self"], binding_name="media_async", binding_qualname="ModelTurn.media_async", binding_module=__name__)
-    tool_uses       = _define_function("ai.ModelTurn.tool_uses", "sync",  ["self"], binding_name="tool_uses", binding_qualname="ModelTurn.tool_uses", binding_module=__name__)
-    tool_uses_async = _define_function("ai.ModelTurn.tool_uses", "async", ["self"], binding_name="tool_uses_async", binding_qualname="ModelTurn.tool_uses_async", binding_module=__name__)
+    all_calls      = _define_function("ai.ModelTurn.all_calls", "async", ["self"], binding_name="all_calls", binding_qualname="ModelTurn.all_calls", binding_module=__name__)
+    all_calls_sync = _define_function("ai.ModelTurn.all_calls", "sync",  ["self"], binding_name="all_calls_sync", binding_qualname="ModelTurn.all_calls_sync", binding_module=__name__)
+    terminal_text      = _define_function("ai.ModelTurn.terminal_text", "async", ["self"], binding_name="terminal_text", binding_qualname="ModelTurn.terminal_text", binding_module=__name__)
+    terminal_text_sync = _define_function("ai.ModelTurn.terminal_text", "sync",  ["self"], binding_name="terminal_text_sync", binding_qualname="ModelTurn.terminal_text_sync", binding_module=__name__)
+    media      = _define_function("ai.ModelTurn.media", "async", ["self"], binding_name="media", binding_qualname="ModelTurn.media", binding_module=__name__)
+    media_sync = _define_function("ai.ModelTurn.media", "sync",  ["self"], binding_name="media_sync", binding_qualname="ModelTurn.media_sync", binding_module=__name__)
+    tool_uses      = _define_function("ai.ModelTurn.tool_uses", "async", ["self"], binding_name="tool_uses", binding_qualname="ModelTurn.tool_uses", binding_module=__name__)
+    tool_uses_sync = _define_function("ai.ModelTurn.tool_uses", "sync",  ["self"], binding_name="tool_uses_sync", binding_qualname="ModelTurn.tool_uses_sync", binding_module=__name__)
+
+
+_AcceptedTurn: typing.TypeAlias = typing.Tuple[ModelTurn, typing.Optional[ParsedOutput]]
 
 
 Selector: typing.TypeAlias = ai.clients.Selector
@@ -443,7 +424,7 @@ __all__ = [
     "PromptMessage",
     "Prompt",
     "prompt",
-    "prompt_async",
+    "prompt_sync",
     "FunctionSpec",
     "LlmTimeoutOptions",
     "ModelTurnInput",
@@ -466,7 +447,4 @@ class Client:
         return types.GenericAlias(cls, args)
 
 
-try:
-    __all__.extend(["Client"])
-except NameError:
-    __all__ = ["Client"]
+__all__ += ["Client"]

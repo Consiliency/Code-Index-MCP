@@ -33,12 +33,12 @@ if typing.TYPE_CHECKING:
 from ..._invocation_types import BamlOptions as _BamlOptions
 
 
-def rpc_line(id: typing.Optional[int], method: str, params: typing.Optional[typing.Dict[str, typing.Any]], *, _baml: _BamlOptions | None = None) -> str:
+async def rpc_line(id: typing.Optional[int], method: str, params: typing.Optional[typing.Dict[str, typing.Any]], *, _baml: _BamlOptions | None = None) -> str:
     """One JSON-RPC message as one line. Pure; tested with literal values.
 
     Raises:
         SerializationError"""
-async def rpc_line_async(id: typing.Optional[int], method: str, params: typing.Optional[typing.Dict[str, typing.Any]], *, _baml: _BamlOptions | None = None) -> str:
+def rpc_line_sync(id: typing.Optional[int], method: str, params: typing.Optional[typing.Dict[str, typing.Any]], *, _baml: _BamlOptions | None = None) -> str:
     """One JSON-RPC message as one line. Pure; tested with literal values.
 
     Raises:
@@ -47,74 +47,83 @@ async def rpc_line_async(id: typing.Optional[int], method: str, params: typing.O
 
 class Connection(pydantic.BaseModel):
     server_name: str
-    p: baml.sys.Process
+    p: baml.sys.Subprocess
     out: baml.sys.ReadPipeLines
     timeout_ms: int
     next_id: int
+    field_closed: bool = pydantic.Field(alias="_closed")
     @staticmethod
-    def connect(name: str, command: str, args: typing.List[str], *, timeout_ms: typing.Union[int, UNSET] = 30000, _baml: _BamlOptions | None = None) -> Connection:
+    async def connect(name: str, command: str, args: typing.List[str], *, timeout_ms: typing.Union[int, UNSET] = 30000, _baml: _BamlOptions | None = None) -> Connection:
         """Spawn the server and perform the initialize handshake. The connection
         is live until close(); the caller owns the lifetime.
 
         Raises:
-            SerializationError, InvalidRequest, NetworkFailure"""
+            Io, SerializationError, InvalidRequest, NetworkFailure"""
     @staticmethod
-    async def connect_async(name: str, command: str, args: typing.List[str], *, timeout_ms: typing.Union[int, UNSET] = 30000, _baml: _BamlOptions | None = None) -> Connection:
+    def connect_sync(name: str, command: str, args: typing.List[str], *, timeout_ms: typing.Union[int, UNSET] = 30000, _baml: _BamlOptions | None = None) -> Connection:
         """Spawn the server and perform the initialize handshake. The connection
         is live until close(); the caller owns the lifetime.
 
         Raises:
-            SerializationError, InvalidRequest, NetworkFailure"""
-    def _send_(self, line: str, *, _baml: _BamlOptions | None = None) -> None:
+            Io, SerializationError, InvalidRequest, NetworkFailure"""
+    async def _send_(self, line: str, *, _baml: _BamlOptions | None = None) -> None:
         """Raises:
             NetworkFailure"""
-    async def _send__async(self, line: str, *, _baml: _BamlOptions | None = None) -> None:
+    def _send__sync(self, line: str, *, _baml: _BamlOptions | None = None) -> None:
         """Raises:
             NetworkFailure"""
-    def _request_(self, method: str, params: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> baml.json.json:
+    async def _request_(self, method: str, params: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> baml.json.json:
         """(internal) One request/response round-trip. Server notifications and unrelated
         ids are skipped; a JSON-RPC error object throws.
 
         Raises:
             SerializationError, InvalidRequest, NetworkFailure"""
-    async def _request__async(self, method: str, params: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> baml.json.json:
+    def _request__sync(self, method: str, params: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> baml.json.json:
         """(internal) One request/response round-trip. Server notifications and unrelated
         ids are skipped; a JSON-RPC error object throws.
 
         Raises:
             SerializationError, InvalidRequest, NetworkFailure"""
-    def tools(self, *, _baml: _BamlOptions | None = None) -> typing.List[ai.tools.Tool]:
+    async def tools(self, *, _baml: _BamlOptions | None = None) -> typing.List[ai.tools.Tool]:
         """The server's catalog as ordinary tools. Each tool's inputSchema is
         already JSON Schema, so it carries into Tool.input_schema unchanged;
         the handler proxies tools/call over this connection.
 
         Raises:
             InvalidArgument, SerializationError, InvalidRequest, NetworkFailure"""
-    async def tools_async(self, *, _baml: _BamlOptions | None = None) -> typing.List[ai.tools.Tool]:
+    def tools_sync(self, *, _baml: _BamlOptions | None = None) -> typing.List[ai.tools.Tool]:
         """The server's catalog as ordinary tools. Each tool's inputSchema is
         already JSON Schema, so it carries into Tool.input_schema unchanged;
         the handler proxies tools/call over this connection.
 
         Raises:
             InvalidArgument, SerializationError, InvalidRequest, NetworkFailure"""
-    def call_tool(self, name: str, args: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> str:
+    async def call_tool(self, name: str, args: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> str:
         """One tools/call. Text content items join as the tool's result; an
         isError result throws, which the runner journals as ToolFailed.
 
         Raises:
             InvalidArgument, SerializationError, InvalidRequest, NetworkFailure"""
-    async def call_tool_async(self, name: str, args: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> str:
+    def call_tool_sync(self, name: str, args: typing.Dict[str, typing.Any], *, _baml: _BamlOptions | None = None) -> str:
         """One tools/call. Text content items join as the tool's result; an
         isError result throws, which the runner journals as ToolFailed.
 
         Raises:
             InvalidArgument, SerializationError, InvalidRequest, NetworkFailure"""
-    def close(self, *, _baml: _BamlOptions | None = None) -> None: ...
-    async def close_async(self, *, _baml: _BamlOptions | None = None) -> None: ...
+    async def close(self, *, _baml: _BamlOptions | None = None) -> None:
+        """Terminate the server and release its independently owned pipes, even after a kill error.
+
+        Raises:
+            Io"""
+    def close_sync(self, *, _baml: _BamlOptions | None = None) -> None:
+        """Terminate the server and release its independently owned pipes, even after a kill error.
+
+        Raises:
+            Io"""
 
 
 __all__ = [
     "rpc_line",
-    "rpc_line_async",
+    "rpc_line_sync",
     "Connection",
 ]

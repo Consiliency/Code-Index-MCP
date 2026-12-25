@@ -336,6 +336,7 @@ def test_incremental_repair_revert_rename_and_delete_match_durable_index(tmp_pat
 
 def test_force_push_ref_movement_queues_full_rescan_instead_of_incremental_sync():
     repo = SimpleNamespace(
+        registration_id="snapshot",
         repository_id="repo-p33",
         path="/tmp/p33-repo",
         tracked_branch="main",
@@ -362,7 +363,9 @@ def test_force_push_ref_movement_queues_full_rescan_instead_of_incremental_sync(
     ):
         poller._poll_one(repo)
 
-    manager.enqueue_full_rescan.assert_called_once_with("repo-p33")
+    manager.enqueue_full_rescan.assert_called_once_with(
+        "repo-p33", expected_registration_id="snapshot", require_auto_sync=True
+    )
     manager.sync_repository_index.assert_not_called()
 
 

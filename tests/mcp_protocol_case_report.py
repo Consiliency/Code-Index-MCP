@@ -34,8 +34,12 @@ from scripts.protocol_receipts import (
     tools_verifier_binding,
 )
 
-if (os.getenv("MCP_PROTOCOL_RUN_MANIFEST") or os.getenv("MCP_TOOLS_RUN_MANIFEST")
-        or os.getenv("MCP_CLAIMS_REPORT_MANIFEST")):
+if (
+    os.getenv("MCP_PROTOCOL_COLLECTION")
+    or os.getenv("MCP_PROTOCOL_RUN_MANIFEST")
+    or os.getenv("MCP_TOOLS_RUN_MANIFEST")
+    or os.getenv("MCP_CLAIMS_REPORT_MANIFEST")
+):
     verifier = Path(__file__).resolve().parents[1]
     if (
         Path(__file__) != verifier / "tests/mcp_protocol_case_report.py"
@@ -53,6 +57,26 @@ if (os.getenv("MCP_PROTOCOL_RUN_MANIFEST") or os.getenv("MCP_TOOLS_RUN_MANIFEST"
 
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config):
+    if os.getenv("MCP_PROTOCOL_COLLECTION"):
+        name = os.environ["MCP_PROTOCOL_PYTEST_INVOCATION"]
+        groups = {
+            "TASKS": TASKS_SELECTORS,
+            "CLAIMS": {
+                **protocol_receipts.claims_selectors("final"),
+                "claims-progress": protocol_receipts.CLAIMS_PROGRESS,
+            },
+        }
+        selectors = groups.get(os.getenv("MCP_PROTOCOL_PHASE"), {}).get(name)
+        protocol_receipts.require(
+            selectors
+            and config.option.collectonly
+            and config.invocation_params.args == PYTEST_OPTIONS + ("--collect-only",) + selectors
+            and config.inipath == verifier / "pytest.ini"
+            and config.rootpath == verifier,
+            "collection_invocation",
+        )
+        config.pluginmanager.register(CollectionReport(name), "protocol-collection")
+        return
     if os.getenv("MCP_PROTOCOL_PHASE") == "CLAIMS" and os.getenv("MCP_CLAIMS_REPORT_MANIFEST"):
         config.pluginmanager.register(ClaimsCaseReport(config), "claims-case-report")
         terminal = config.pluginmanager.get_plugin("terminalreporter")
@@ -100,6 +124,27 @@ def pytest_configure(config):
             config.pluginmanager.unregister(terminal)
 
 
+class CollectionReport:
+    """Emit only a digest in disposable scratch, never an execution receipt."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def pytest_deselected(self, items: list[pytest.Item]) -> None:
+        protocol_receipts.require(not items, "collection_deselected")
+
+    def pytest_collection_finish(self, session: pytest.Session) -> None:
+        nodes = sorted(item.nodeid for item in session.items)
+        protocol_receipts.require(nodes and len(nodes) == len(set(nodes)), "collection_inventory")
+        publish(
+            Path(os.environ["MCP_PROTOCOL_COLLECTION"]),
+            {
+                "group": self.name,
+                "nodes_sha256": protocol_receipts.projection_digest(nodes),
+            },
+        )
+
+
 class ClaimsCaseReport:
     def __init__(self, config):
         self.name = os.environ["MCP_PROTOCOL_PYTEST_INVOCATION"]
@@ -107,7 +152,7 @@ class ClaimsCaseReport:
         path = Path(os.environ["MCP_CLAIMS_REPORT_MANIFEST"])
         mode = os.environ.get("MCP_CLAIMS_MODE", "interim")
         manifest = protocol_receipts.admit_claims(path, self.root, mode)
-        selectors = protocol_receipts.claims_selectors(mode)
+        selectors = protocol_receipts.claims_selectors(mode, manifest)
         protocol_receipts.require(
             self.name in selectors
             and config.invocation_params.args == PYTEST_OPTIONS + selectors[self.name]
@@ -134,7 +179,7 @@ class ClaimsCaseReport:
             and os.environ.get("MCP_PROTOCOL_EVIDENCE_ROOT") == str(evidence_root),
             "claims_report_read_binding",
         )
-        if self.name in {"claims-tools", "claims-measure-storage"}:
+        if self.name in {"claims-tools", "claims-measure-storage", "claims-progress"}:
             _, candidate = protocol_receipts.verify_claims_installed_replay(manifest)
             protocol_receipts.require(all(
                 os.environ.get(f"MCP_PROTOCOL_{key.upper()}") == candidate[key]
@@ -147,7 +192,7 @@ class ClaimsCaseReport:
             ), "claims_matrix_root_used")
         self.binding = protocol_receipts.claims_report_binding(path, manifest, self.name)
         self.property, self.observation_cases, self.verify_observation = (
-            protocol_receipts.claims_observation_contract(self.name)
+            protocol_receipts.claims_observation_contract(self.name, manifest)
         )
         self.observations = {}
         self.nodes = manifest["nodes"][self.name]
@@ -192,14 +237,25 @@ class ClaimsCaseReport:
             return
         protocol_receipts.require(self.cases == dict.fromkeys(self.nodes, ["passed"] * 3),
                                   "claims_executed_nodes")
-        publish(self.root / f"pytest-{self.name}.json", {
-            "schema": "mcp_claims_pytest.v1", "binding": self.binding,
-            "cases": self.cases, "exit_status": 0,
-            **({"witness_sha256": protocol_receipts.claims_matrix_witnesses(self.root)}
-               if self.name == "claims-tools" else {}),
-            **({"observations": self.observations}
-               if self.name in protocol_receipts.CLAIMS_FINAL_SELECTORS else {}),
-        })
+        publish(
+            self.root / f"pytest-{self.name}.json",
+            {
+                "schema": "mcp_claims_pytest.v1",
+                "binding": self.binding,
+                "cases": self.cases,
+                "exit_status": 0,
+                **(
+                    {"witness_sha256": protocol_receipts.claims_matrix_witnesses(self.root)}
+                    if self.name == "claims-tools"
+                    else {}
+                ),
+                **(
+                    {"observations": self.observations}
+                    if self.name not in protocol_receipts.CLAIMS_SELECTORS
+                    else {}
+                ),
+            },
+        )
 
 
 class ToolsCaseReport:
@@ -278,6 +334,11 @@ class TasksCaseReport:
         self.collected = sorted(item.nodeid for item in session.items)
         if len(self.collected) != len(set(self.collected)):
             raise ReceiptError("tasks_pytest_duplicate")
+        protocol_receipts.require(
+            protocol_receipts.projection_digest(self.collected)
+            == protocol_receipts.tasks_collection_pins(self.manifest)[self.name],
+            "tasks_pytest_collection",
+        )
         required = (
             tasks_matrix_nodes().intersection(self.collected)
             if self.name == "installed-tools-matrix" else self.collected

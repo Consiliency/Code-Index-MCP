@@ -31,7 +31,7 @@ if typing.TYPE_CHECKING:
 
 from ..._invocation_types import BamlOptions as _BamlOptions
 
-from baml_bridge import BamlPyHandle as _BamlPyHandle
+from baml_bridge import BamlOpaque as _BamlOpaque
 
 
 E = typing.TypeVar("E")
@@ -65,9 +65,8 @@ class Error(pydantic.BaseModel):
     span_end: typing.Optional[int] = None
 
 
-class Regex(pydantic.BaseModel):
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    def has_match(self, haystack: str, *, _baml: _BamlOptions | None = None) -> bool:
+class Regex(_BamlOpaque):
+    async def has_match(self, haystack: str, *, _baml: _BamlOptions | None = None) -> bool:
         """Returns `true` if the pattern matches anywhere in `haystack`.
 
         Cheaper than `match_once` when the match itself is not needed: no
@@ -78,7 +77,7 @@ class Regex(pydantic.BaseModel):
         baml.regex.new("\\\\d+").has_match("a1")   // true
         baml.regex.new("\\\\d+").has_match("abc")  // false
         ```"""
-    async def has_match_async(self, haystack: str, *, _baml: _BamlOptions | None = None) -> bool:
+    def has_match_sync(self, haystack: str, *, _baml: _BamlOptions | None = None) -> bool:
         """Returns `true` if the pattern matches anywhere in `haystack`.
 
         Cheaper than `match_once` when the match itself is not needed: no
@@ -89,7 +88,7 @@ class Regex(pydantic.BaseModel):
         baml.regex.new("\\\\d+").has_match("a1")   // true
         baml.regex.new("\\\\d+").has_match("abc")  // false
         ```"""
-    def match_once(self, haystack: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[Match]:
+    async def match_once(self, haystack: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[Match]:
         """Returns the leftmost match, or `null` if the pattern does not match.
 
         Among matches starting at the same position, the first alternative
@@ -100,7 +99,7 @@ class Regex(pydantic.BaseModel):
         baml.regex.new("(\\\\d+)").match_once("a 42 b")?.text  // "42"
         baml.regex.new("\\\\d+").match_once("abc")             // null
         ```"""
-    async def match_once_async(self, haystack: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[Match]:
+    def match_once_sync(self, haystack: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[Match]:
         """Returns the leftmost match, or `null` if the pattern does not match.
 
         Among matches starting at the same position, the first alternative
@@ -111,7 +110,7 @@ class Regex(pydantic.BaseModel):
         baml.regex.new("(\\\\d+)").match_once("a 42 b")?.text  // "42"
         baml.regex.new("\\\\d+").match_once("abc")             // null
         ```"""
-    def match_all(self, haystack: str, *, _baml: _BamlOptions | None = None) -> typing.List[Match]:
+    async def match_all(self, haystack: str, *, _baml: _BamlOptions | None = None) -> typing.List[Match]:
         """Returns every non-overlapping match, leftmost-first.
 
         The scan is always finite: after an empty match it advances one
@@ -123,7 +122,7 @@ class Regex(pydantic.BaseModel):
         baml.regex.new("\\\\d+").match_all("a1 b22").map((m) => m.text)  // ["1", "22"]
         baml.regex.new("x").match_all("abc")                           // []
         ```"""
-    async def match_all_async(self, haystack: str, *, _baml: _BamlOptions | None = None) -> typing.List[Match]:
+    def match_all_sync(self, haystack: str, *, _baml: _BamlOptions | None = None) -> typing.List[Match]:
         """Returns every non-overlapping match, leftmost-first.
 
         The scan is always finite: after an empty match it advances one
@@ -135,7 +134,7 @@ class Regex(pydantic.BaseModel):
         baml.regex.new("\\\\d+").match_all("a1 b22").map((m) => m.text)  // ["1", "22"]
         baml.regex.new("x").match_all("abc")                           // []
         ```"""
-    def match_full(self, haystack: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[Match]:
+    async def match_full(self, haystack: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[Match]:
         """Returns the match only if the pattern covers the entire haystack,
         `null` otherwise.
 
@@ -148,7 +147,7 @@ class Regex(pydantic.BaseModel):
         baml.regex.new("\\\\d+").match_full("42")     // matches
         baml.regex.new("\\\\d+").match_full("42 a")   // null
         ```"""
-    async def match_full_async(self, haystack: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[Match]:
+    def match_full_sync(self, haystack: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[Match]:
         """Returns the match only if the pattern covers the entire haystack,
         `null` otherwise.
 
@@ -161,7 +160,7 @@ class Regex(pydantic.BaseModel):
         baml.regex.new("\\\\d+").match_full("42")     // matches
         baml.regex.new("\\\\d+").match_full("42 a")   // null
         ```"""
-    def split(self, haystack: str, *, _baml: _BamlOptions | None = None) -> typing.List[str]:
+    async def split(self, haystack: str, *, _baml: _BamlOptions | None = None) -> typing.List[str]:
         """Splits `haystack` around each match and returns the segments between
         them.
 
@@ -181,7 +180,7 @@ class Regex(pydantic.BaseModel):
         baml.regex.new("(,)").split("a,b")       // ["a", ",", "b"]
         baml.regex.new(",").split("abc")         // ["abc"]
         ```"""
-    async def split_async(self, haystack: str, *, _baml: _BamlOptions | None = None) -> typing.List[str]:
+    def split_sync(self, haystack: str, *, _baml: _BamlOptions | None = None) -> typing.List[str]:
         """Splits `haystack` around each match and returns the segments between
         them.
 
@@ -201,21 +200,21 @@ class Regex(pydantic.BaseModel):
         baml.regex.new("(,)").split("a,b")       // ["a", ",", "b"]
         baml.regex.new(",").split("abc")         // ["abc"]
         ```"""
-    def _replace_template_(self, haystack: str, template: str, *, _baml: _BamlOptions | None = None) -> str:
+    async def _replace_template(self, haystack: str, template: str, *, _baml: _BamlOptions | None = None) -> str:
         """(internal) Replaces the first match with `template`, expanding `$0` / `$1` /
         `$name` / `${name}` / `$$`. Backs `string.replace`."""
-    async def _replace_template__async(self, haystack: str, template: str, *, _baml: _BamlOptions | None = None) -> str:
+    def _replace_template_sync(self, haystack: str, template: str, *, _baml: _BamlOptions | None = None) -> str:
         """(internal) Replaces the first match with `template`, expanding `$0` / `$1` /
         `$name` / `${name}` / `$$`. Backs `string.replace`."""
-    def _replace_all_template_(self, haystack: str, template: str, *, _baml: _BamlOptions | None = None) -> str:
+    async def _replace_all_template(self, haystack: str, template: str, *, _baml: _BamlOptions | None = None) -> str:
         """(internal) Replaces every match with `template`, expanding `$0` / `$1` / `$name` /
         `${name}` / `$$`. Backs `string.replace_all`."""
-    async def _replace_all_template__async(self, haystack: str, template: str, *, _baml: _BamlOptions | None = None) -> str:
+    def _replace_all_template_sync(self, haystack: str, template: str, *, _baml: _BamlOptions | None = None) -> str:
         """(internal) Replaces every match with `template`, expanding `$0` / `$1` / `$name` /
         `${name}` / `$$`. Backs `string.replace_all`."""
 
 
-def new(pattern: str, *, backtracking: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> Regex:
+async def new(pattern: str, *, backtracking: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> Regex:
     """Compiles `pattern` into a reusable regex.
 
     With the default `backtracking = false`, the pattern cannot use
@@ -249,7 +248,7 @@ def new(pattern: str, *, backtracking: typing.Union[bool, UNSET] = False, _baml:
 
     Raises:
         Error"""
-async def new_async(pattern: str, *, backtracking: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> Regex:
+def new_sync(pattern: str, *, backtracking: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> Regex:
     """Compiles `pattern` into a reusable regex.
 
     With the default `backtracking = false`, the pattern cannot use
@@ -285,19 +284,19 @@ async def new_async(pattern: str, *, backtracking: typing.Union[bool, UNSET] = F
         Error"""
 
 
-def _compile(pattern: str, backtracking: bool, *, _baml: _BamlOptions | None = None) -> Regex:
+async def _compile(pattern: str, backtracking: bool, *, _baml: _BamlOptions | None = None) -> Regex:
     """(internal) `new` with the default already resolved.
 
     Raises:
         Error"""
-async def _compile_async(pattern: str, backtracking: bool, *, _baml: _BamlOptions | None = None) -> Regex:
+def _compile_sync(pattern: str, backtracking: bool, *, _baml: _BamlOptions | None = None) -> Regex:
     """(internal) `new` with the default already resolved.
 
     Raises:
         Error"""
 
 
-def escape(literal: str, *, _baml: _BamlOptions | None = None) -> str:
+async def escape(literal: str, *, _baml: _BamlOptions | None = None) -> str:
     """Escapes every metacharacter in `literal` so the result matches `literal`
     itself when embedded in a pattern.
 
@@ -309,7 +308,7 @@ def escape(literal: str, *, _baml: _BamlOptions | None = None) -> str:
     baml.regex.escape("a.b")            // "a\\\\.b"
     baml.regex.new(`(?s)<${baml.regex.escape(tag)}>(.*?)</${baml.regex.escape(tag)}>`)
     ```"""
-async def escape_async(literal: str, *, _baml: _BamlOptions | None = None) -> str:
+def escape_sync(literal: str, *, _baml: _BamlOptions | None = None) -> str:
     """Escapes every metacharacter in `literal` so the result matches `literal`
     itself when embedded in a pattern.
 
@@ -323,31 +322,31 @@ async def escape_async(literal: str, *, _baml: _BamlOptions | None = None) -> st
     ```"""
 
 
-def _replace(haystack: str, search: typing.Union[str, Regex], replacement: str, all: bool, *, _baml: _BamlOptions | None = None) -> str:
+async def _replace(haystack: str, search: typing.Union[str, Regex], replacement: str, all: bool, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) Shared body of `string.replace` (`all = false`) and `string.replace_all`."""
-async def _replace_async(haystack: str, search: typing.Union[str, Regex], replacement: str, all: bool, *, _baml: _BamlOptions | None = None) -> str:
+def _replace_sync(haystack: str, search: typing.Union[str, Regex], replacement: str, all: bool, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) Shared body of `string.replace` (`all = false`) and `string.replace_all`."""
 
 
-def _replace_literal_with(haystack: str, search: str, f: typing.Callable[[Match], str], all: bool, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> str:
+async def _replace_literal_with(haystack: str, search: str, f: typing.Callable[[Match], typing.Union[str, typing.Coroutine[typing.Any, typing.Any, str]]], all: bool, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> str:
     """(internal) Literal `search`, replacement computed per occurrence by `f`."""
-async def _replace_literal_with_async(haystack: str, search: str, f: typing.Callable[[Match], str], all: bool, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> str:
+def _replace_literal_with_sync(haystack: str, search: str, f: typing.Callable[[Match], typing.Union[str, typing.Coroutine[typing.Any, typing.Any, str]]], all: bool, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> str:
     """(internal) Literal `search`, replacement computed per occurrence by `f`."""
 
 
-def _replace_pattern_with(haystack: str, search: Regex, f: typing.Callable[[Match], str], all: bool, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> str:
+async def _replace_pattern_with(haystack: str, search: Regex, f: typing.Callable[[Match], typing.Union[str, typing.Coroutine[typing.Any, typing.Any, str]]], all: bool, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> str:
     """(internal) Pattern `search`, replacement computed per match by `f`."""
-async def _replace_pattern_with_async(haystack: str, search: Regex, f: typing.Callable[[Match], str], all: bool, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> str:
+def _replace_pattern_with_sync(haystack: str, search: Regex, f: typing.Callable[[Match], typing.Union[str, typing.Coroutine[typing.Any, typing.Any, str]]], all: bool, *, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> str:
     """(internal) Pattern `search`, replacement computed per match by `f`."""
 
 
-def _literal_match(text: str, start: int, *, _baml: _BamlOptions | None = None) -> Match:
+async def _literal_match(text: str, start: int, *, _baml: _BamlOptions | None = None) -> Match:
     """(internal) Builds the `Match` that a literal (non-pattern) search reports.
 
     A literal search has no capture groups, so `groups` holds only the whole
     match and `named` is empty. Used by `string.replace` / `string.replace_all`
     when `search` is a `string` and `replacement` is a callback."""
-async def _literal_match_async(text: str, start: int, *, _baml: _BamlOptions | None = None) -> Match:
+def _literal_match_sync(text: str, start: int, *, _baml: _BamlOptions | None = None) -> Match:
     """(internal) Builds the `Match` that a literal (non-pattern) search reports.
 
     A literal search has no capture groups, so `groups` holds only the whole
@@ -355,11 +354,11 @@ async def _literal_match_async(text: str, start: int, *, _baml: _BamlOptions | N
     when `search` is a `string` and `replacement` is a callback."""
 
 
-def _index_of_from(haystack: str, search: str, start: int, *, _baml: _BamlOptions | None = None) -> typing.Optional[int]:
+async def _index_of_from(haystack: str, search: str, start: int, *, _baml: _BamlOptions | None = None) -> typing.Optional[int]:
     """(internal) Offset search for callback replacement; returns an absolute
     codepoint index without constructing the remaining suffix. An offset
     outside `[0, length]` returns null, including for an empty search."""
-async def _index_of_from_async(haystack: str, search: str, start: int, *, _baml: _BamlOptions | None = None) -> typing.Optional[int]:
+def _index_of_from_sync(haystack: str, search: str, start: int, *, _baml: _BamlOptions | None = None) -> typing.Optional[int]:
     """(internal) Offset search for callback replacement; returns an absolute
     codepoint index without constructing the remaining suffix. An offset
     outside `[0, length]` returns null, including for an empty search."""
@@ -372,7 +371,7 @@ __all__ = [
     "Error",
     "Regex",
     "new",
-    "new_async",
+    "new_sync",
     "escape",
-    "escape_async",
+    "escape_sync",
 ]

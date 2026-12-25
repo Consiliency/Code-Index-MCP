@@ -311,28 +311,7 @@ class HostContractViolation(pydantic.BaseModel):
     language: typing.Optional[str] = None
 
 
-class IntegerOverflow(pydantic.BaseModel):
-    """
-    Raised when an `int` arithmetic operation (`+`, `-`, `*`, `/`, unary `-`)
-    overflows the representable range. `int` is a 63-bit signed integer
-    (`[-2^62, 2^62 - 1]`); operations that would fall outside it throw this
-    rather than silently wrapping. Use `bigint` for unbounded integers.
-
-    # Examples
-
-    ```baml
-    let result = int.max_value() + 1; // panics
-    ```
-    """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    message: str
-
-
-Panic: typing.TypeAlias = typing.Union[DivisionByZero, IndexOutOfBounds, InvalidFieldAccess, MapKeyNotFound, StackOverflow, AssertionFailed, Unreachable, Cancelled, UserPanic, Exit, AllocFailure, HostUnavailable, NegativeBitShift, SdkPanic, HostContractViolation, IntegerOverflow]
+Panic: typing.TypeAlias = typing.Union[DivisionByZero, IndexOutOfBounds, InvalidFieldAccess, MapKeyNotFound, StackOverflow, AssertionFailed, Unreachable, Cancelled, UserPanic, Exit, AllocFailure, HostUnavailable, NegativeBitShift, SdkPanic, HostContractViolation]
 
 
 __all__ = [
@@ -351,6 +330,5 @@ __all__ = [
     "NegativeBitShift",
     "SdkPanic",
     "HostContractViolation",
-    "IntegerOverflow",
     "Panic",
 ]

@@ -103,15 +103,27 @@ def validate(note: str, expected: str) -> None:
     receipts.require(note[start:end] == expected, "measure_note_projection")
 
 
+def validate_snapshot(path: Path, root: Path, manifest: dict) -> None:
+    """The successor note is an isolated snapshot, with no unverified prose."""
+    expected = render(root, manifest)
+    if manifest["schema"] == "mcp_protocol_run.v2":
+        receipts.require(path == receipts.measure_note_path(root, manifest)
+                         and path.read_bytes() == (expected + "\n").encode(),
+                         "measure_note_projection")
+    else:
+        validate(path.read_text(), expected)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument("--doc", type=Path, required=True)
+    parser.add_argument("--doc", type=Path)
     args = parser.parse_args()
     try:
         manifest = receipts.preflight(args.manifest, args.root, "MEASURE")
-        validate(args.doc.read_text(), render(args.root, manifest))
+        validate_snapshot(args.doc or receipts.measure_note_path(args.root, manifest),
+                          args.root, manifest)
     except receipts.ReceiptError as exc:
         print(f"MEASURE note rejected ({exc})", file=sys.stderr)
         return 1

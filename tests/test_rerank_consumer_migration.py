@@ -429,10 +429,9 @@ async def test_hybrid_semantic_search_failure_redacts_secret(caplog):
 
     hs.semantic_indexer = _RaisingSemanticIndexer()
 
-    with caplog.at_level(logging.DEBUG):
-        out = await hs._search_semantic(QUERY_SENTINEL, None)
+    with caplog.at_level(logging.DEBUG), pytest.raises(RuntimeError):
+        await hs._search_semantic(QUERY_SENTINEL, None)
 
-    assert out == []
     # The failure disables semantic search and the instrumented log fired...
     assert hs._semantic_temporarily_disabled is True
     assert "Semantic search failed with error" in caplog.text

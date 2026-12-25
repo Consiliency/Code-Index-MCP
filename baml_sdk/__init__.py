@@ -42,10 +42,10 @@ _LAZY_CHILDREN = frozenset({
 })
 
 def __getattr__(name):
-    if name == "experimental" and __name__ == "baml_sdk":
+    if name == "experimental":
         import importlib
         return importlib.import_module(".experimental", __name__)
-    if name == "trace" and __name__ == "baml_sdk":
+    if name == "trace":
         import importlib
         return importlib.import_module(".vendor.trace", __name__)
     if name in _LAZY_CHILDREN:
@@ -59,8 +59,110 @@ import pydantic
 
 if typing.TYPE_CHECKING:
     from . import ai
+    from . import vendor
 
 from baml_bridge import define_function as _define_function
+
+
+RoleDecisionClient      = _define_function("user.RoleDecisionClient", "async", ["timeout_ms"], binding_name="RoleDecisionClient", binding_qualname="RoleDecisionClient", binding_module=__name__)
+RoleDecisionClient_sync = _define_function("user.RoleDecisionClient", "sync",  ["timeout_ms"], binding_name="RoleDecisionClient_sync", binding_qualname="RoleDecisionClient_sync", binding_module=__name__)
+
+
+class RoleSlot1(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    relevance: float
+
+
+class RoleSlot2(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    relevance: float
+
+
+class RoleSlot3(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    relevance: float
+
+
+class RoleSlot4(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    relevance: float
+
+
+class RoleDecisionOne(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    slot_1: RoleSlot1
+
+
+DecideRoleOne      = _define_function("user.DecideRoleOne", "async", ["state", "jev"], ["on_event"], binding_name="DecideRoleOne", binding_qualname="DecideRoleOne", binding_module=__name__)
+DecideRoleOne.__doc__ = """Raises:
+    CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideRoleOne_sync = _define_function("user.DecideRoleOne", "sync",  ["state", "jev"], ["on_event"], binding_name="DecideRoleOne_sync", binding_qualname="DecideRoleOne_sync", binding_module=__name__)
+DecideRoleOne_sync.__doc__ = """Raises:
+    CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideRoleOne_spec      = _define_function("user.DecideRoleOne@spec", "async", ["state", "jev"], binding_name="DecideRoleOne_spec", binding_qualname="DecideRoleOne_spec", binding_module=__name__)
+DecideRoleOne_spec.__doc__ = """Raises:
+    InvalidArgument, Io, ParseError, InvalidRequest"""
+DecideRoleOne_spec_sync = _define_function("user.DecideRoleOne@spec", "sync",  ["state", "jev"], binding_name="DecideRoleOne_spec_sync", binding_qualname="DecideRoleOne_spec_sync", binding_module=__name__)
+DecideRoleOne_spec_sync.__doc__ = """Raises:
+    InvalidArgument, Io, ParseError, InvalidRequest"""
+DecideRoleOne_stream      = _define_function("user.DecideRoleOne@stream", "async", ["state", "jev"], ["on_event"], binding_name="DecideRoleOne_stream", binding_qualname="DecideRoleOne_stream", binding_module=__name__)
+DecideRoleOne_stream.__doc__ = """Raises:
+    CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideRoleOne_stream_sync = _define_function("user.DecideRoleOne@stream", "sync",  ["state", "jev"], ["on_event"], binding_name="DecideRoleOne_stream_sync", binding_qualname="DecideRoleOne_stream_sync", binding_module=__name__)
+DecideRoleOne_stream_sync.__doc__ = """Raises:
+    CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+
+
+class RoleDecisionFour(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    slot_1: RoleSlot1
+    slot_2: RoleSlot2
+    slot_3: RoleSlot3
+    slot_4: RoleSlot4
+
+
+DecideRoleFour      = _define_function("user.DecideRoleFour", "async", ["state", "jev"], ["on_event"], binding_name="DecideRoleFour", binding_qualname="DecideRoleFour", binding_module=__name__)
+DecideRoleFour.__doc__ = """Raises:
+    CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideRoleFour_sync = _define_function("user.DecideRoleFour", "sync",  ["state", "jev"], ["on_event"], binding_name="DecideRoleFour_sync", binding_qualname="DecideRoleFour_sync", binding_module=__name__)
+DecideRoleFour_sync.__doc__ = """Raises:
+    CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideRoleFour_spec      = _define_function("user.DecideRoleFour@spec", "async", ["state", "jev"], binding_name="DecideRoleFour_spec", binding_qualname="DecideRoleFour_spec", binding_module=__name__)
+DecideRoleFour_spec.__doc__ = """Raises:
+    InvalidArgument, Io, ParseError, InvalidRequest"""
+DecideRoleFour_spec_sync = _define_function("user.DecideRoleFour@spec", "sync",  ["state", "jev"], binding_name="DecideRoleFour_spec_sync", binding_qualname="DecideRoleFour_spec_sync", binding_module=__name__)
+DecideRoleFour_spec_sync.__doc__ = """Raises:
+    InvalidArgument, Io, ParseError, InvalidRequest"""
+DecideRoleFour_stream      = _define_function("user.DecideRoleFour@stream", "async", ["state", "jev"], ["on_event"], binding_name="DecideRoleFour_stream", binding_qualname="DecideRoleFour_stream", binding_module=__name__)
+DecideRoleFour_stream.__doc__ = """Raises:
+    CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideRoleFour_stream_sync = _define_function("user.DecideRoleFour@stream", "sync",  ["state", "jev"], ["on_event"], binding_name="DecideRoleFour_stream_sync", binding_qualname="DecideRoleFour_stream_sync", binding_module=__name__)
+DecideRoleFour_stream_sync.__doc__ = """Raises:
+    CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
 
 
 class ChunkInput(pydantic.BaseModel):
@@ -96,62 +198,207 @@ class FileSummaryResult(pydantic.BaseModel):
     summaries: typing.List[ChunkSummary]
 
 
-SummarizeFileChunks       = _define_function("user.SummarizeFileChunks", "sync",  ["language", "file_path", "file_content", "chunks"], ["on_event"], binding_name="SummarizeFileChunks", binding_qualname="SummarizeFileChunks", binding_module=__name__)
+SummarizeFileChunks      = _define_function("user.SummarizeFileChunks", "async", ["language", "file_path", "file_content", "chunks"], ["on_event"], binding_name="SummarizeFileChunks", binding_qualname="SummarizeFileChunks", binding_module=__name__)
 SummarizeFileChunks.__doc__ = """Raises:
     CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
-SummarizeFileChunks_async = _define_function("user.SummarizeFileChunks", "async", ["language", "file_path", "file_content", "chunks"], ["on_event"], binding_name="SummarizeFileChunks_async", binding_qualname="SummarizeFileChunks_async", binding_module=__name__)
-SummarizeFileChunks_async.__doc__ = """Raises:
+SummarizeFileChunks_sync = _define_function("user.SummarizeFileChunks", "sync",  ["language", "file_path", "file_content", "chunks"], ["on_event"], binding_name="SummarizeFileChunks_sync", binding_qualname="SummarizeFileChunks_sync", binding_module=__name__)
+SummarizeFileChunks_sync.__doc__ = """Raises:
     CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
-SummarizeFileChunks_spec       = _define_function("user.SummarizeFileChunks@spec", "sync",  ["language", "file_path", "file_content", "chunks"], binding_name="SummarizeFileChunks_spec", binding_qualname="SummarizeFileChunks_spec", binding_module=__name__)
+SummarizeFileChunks_spec      = _define_function("user.SummarizeFileChunks@spec", "async", ["language", "file_path", "file_content", "chunks"], binding_name="SummarizeFileChunks_spec", binding_qualname="SummarizeFileChunks_spec", binding_module=__name__)
 SummarizeFileChunks_spec.__doc__ = """Raises:
     InvalidArgument, Io, ParseError, InvalidRequest"""
-SummarizeFileChunks_spec_async = _define_function("user.SummarizeFileChunks@spec", "async", ["language", "file_path", "file_content", "chunks"], binding_name="SummarizeFileChunks_spec_async", binding_qualname="SummarizeFileChunks_spec_async", binding_module=__name__)
-SummarizeFileChunks_spec_async.__doc__ = """Raises:
+SummarizeFileChunks_spec_sync = _define_function("user.SummarizeFileChunks@spec", "sync",  ["language", "file_path", "file_content", "chunks"], binding_name="SummarizeFileChunks_spec_sync", binding_qualname="SummarizeFileChunks_spec_sync", binding_module=__name__)
+SummarizeFileChunks_spec_sync.__doc__ = """Raises:
     InvalidArgument, Io, ParseError, InvalidRequest"""
-SummarizeFileChunks_stream       = _define_function("user.SummarizeFileChunks@stream", "sync",  ["language", "file_path", "file_content", "chunks"], ["on_event"], binding_name="SummarizeFileChunks_stream", binding_qualname="SummarizeFileChunks_stream", binding_module=__name__)
+SummarizeFileChunks_stream      = _define_function("user.SummarizeFileChunks@stream", "async", ["language", "file_path", "file_content", "chunks"], ["on_event"], binding_name="SummarizeFileChunks_stream", binding_qualname="SummarizeFileChunks_stream", binding_module=__name__)
 SummarizeFileChunks_stream.__doc__ = """Raises:
     CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
-SummarizeFileChunks_stream_async = _define_function("user.SummarizeFileChunks@stream", "async", ["language", "file_path", "file_content", "chunks"], ["on_event"], binding_name="SummarizeFileChunks_stream_async", binding_qualname="SummarizeFileChunks_stream_async", binding_module=__name__)
-SummarizeFileChunks_stream_async.__doc__ = """Raises:
+SummarizeFileChunks_stream_sync = _define_function("user.SummarizeFileChunks@stream", "sync",  ["language", "file_path", "file_content", "chunks"], ["on_event"], binding_name="SummarizeFileChunks_stream_sync", binding_qualname="SummarizeFileChunks_stream_sync", binding_module=__name__)
+SummarizeFileChunks_stream_sync.__doc__ = """Raises:
     CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
 
 
-SummarizeChunkAlone       = _define_function("user.SummarizeChunkAlone", "sync",  ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], ["on_event"], binding_name="SummarizeChunkAlone", binding_qualname="SummarizeChunkAlone", binding_module=__name__)
+SummarizeChunkAlone      = _define_function("user.SummarizeChunkAlone", "async", ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], ["on_event"], binding_name="SummarizeChunkAlone", binding_qualname="SummarizeChunkAlone", binding_module=__name__)
 SummarizeChunkAlone.__doc__ = """Raises:
     CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
-SummarizeChunkAlone_async = _define_function("user.SummarizeChunkAlone", "async", ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], ["on_event"], binding_name="SummarizeChunkAlone_async", binding_qualname="SummarizeChunkAlone_async", binding_module=__name__)
-SummarizeChunkAlone_async.__doc__ = """Raises:
+SummarizeChunkAlone_sync = _define_function("user.SummarizeChunkAlone", "sync",  ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], ["on_event"], binding_name="SummarizeChunkAlone_sync", binding_qualname="SummarizeChunkAlone_sync", binding_module=__name__)
+SummarizeChunkAlone_sync.__doc__ = """Raises:
     CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
-SummarizeChunkAlone_spec       = _define_function("user.SummarizeChunkAlone@spec", "sync",  ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], binding_name="SummarizeChunkAlone_spec", binding_qualname="SummarizeChunkAlone_spec", binding_module=__name__)
+SummarizeChunkAlone_spec      = _define_function("user.SummarizeChunkAlone@spec", "async", ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], binding_name="SummarizeChunkAlone_spec", binding_qualname="SummarizeChunkAlone_spec", binding_module=__name__)
 SummarizeChunkAlone_spec.__doc__ = """Raises:
     InvalidArgument, Io, ParseError, InvalidRequest"""
-SummarizeChunkAlone_spec_async = _define_function("user.SummarizeChunkAlone@spec", "async", ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], binding_name="SummarizeChunkAlone_spec_async", binding_qualname="SummarizeChunkAlone_spec_async", binding_module=__name__)
-SummarizeChunkAlone_spec_async.__doc__ = """Raises:
+SummarizeChunkAlone_spec_sync = _define_function("user.SummarizeChunkAlone@spec", "sync",  ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], binding_name="SummarizeChunkAlone_spec_sync", binding_qualname="SummarizeChunkAlone_spec_sync", binding_module=__name__)
+SummarizeChunkAlone_spec_sync.__doc__ = """Raises:
     InvalidArgument, Io, ParseError, InvalidRequest"""
-SummarizeChunkAlone_stream       = _define_function("user.SummarizeChunkAlone@stream", "sync",  ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], ["on_event"], binding_name="SummarizeChunkAlone_stream", binding_qualname="SummarizeChunkAlone_stream", binding_module=__name__)
+SummarizeChunkAlone_stream      = _define_function("user.SummarizeChunkAlone@stream", "async", ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], ["on_event"], binding_name="SummarizeChunkAlone_stream", binding_qualname="SummarizeChunkAlone_stream", binding_module=__name__)
 SummarizeChunkAlone_stream.__doc__ = """Raises:
     CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
-SummarizeChunkAlone_stream_async = _define_function("user.SummarizeChunkAlone@stream", "async", ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], ["on_event"], binding_name="SummarizeChunkAlone_stream_async", binding_qualname="SummarizeChunkAlone_stream_async", binding_module=__name__)
-SummarizeChunkAlone_stream_async.__doc__ = """Raises:
+SummarizeChunkAlone_stream_sync = _define_function("user.SummarizeChunkAlone@stream", "sync",  ["language", "symbol", "line_start", "line_end", "content", "parent_context", "file_context"], ["on_event"], binding_name="SummarizeChunkAlone_stream_sync", binding_qualname="SummarizeChunkAlone_stream_sync", binding_module=__name__)
+SummarizeChunkAlone_stream_sync.__doc__ = """Raises:
+    CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+
+
+SummaryDecisionClient      = _define_function("user.SummaryDecisionClient", "async", ["timeout_ms"], binding_name="SummaryDecisionClient", binding_qualname="SummaryDecisionClient", binding_module=__name__)
+SummaryDecisionClient_sync = _define_function("user.SummaryDecisionClient", "sync",  ["timeout_ms"], binding_name="SummaryDecisionClient_sync", binding_qualname="SummaryDecisionClient_sync", binding_module=__name__)
+
+
+class SummarySlot1(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    self_describing: float
+    cosmetic_diff: float
+
+
+class SummarySlot2(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    self_describing: float
+    cosmetic_diff: float
+
+
+class SummarySlot3(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    self_describing: float
+    cosmetic_diff: float
+
+
+class SummarySlot4(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    self_describing: float
+    cosmetic_diff: float
+
+
+class SummaryDecisionOne(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    slot_1: SummarySlot1
+
+
+DecideSummaryOne      = _define_function("user.DecideSummaryOne", "async", ["state", "jev"], ["on_event"], binding_name="DecideSummaryOne", binding_qualname="DecideSummaryOne", binding_module=__name__)
+DecideSummaryOne.__doc__ = """Raises:
+    CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideSummaryOne_sync = _define_function("user.DecideSummaryOne", "sync",  ["state", "jev"], ["on_event"], binding_name="DecideSummaryOne_sync", binding_qualname="DecideSummaryOne_sync", binding_module=__name__)
+DecideSummaryOne_sync.__doc__ = """Raises:
+    CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideSummaryOne_spec      = _define_function("user.DecideSummaryOne@spec", "async", ["state", "jev"], binding_name="DecideSummaryOne_spec", binding_qualname="DecideSummaryOne_spec", binding_module=__name__)
+DecideSummaryOne_spec.__doc__ = """Raises:
+    InvalidArgument, Io, ParseError, InvalidRequest"""
+DecideSummaryOne_spec_sync = _define_function("user.DecideSummaryOne@spec", "sync",  ["state", "jev"], binding_name="DecideSummaryOne_spec_sync", binding_qualname="DecideSummaryOne_spec_sync", binding_module=__name__)
+DecideSummaryOne_spec_sync.__doc__ = """Raises:
+    InvalidArgument, Io, ParseError, InvalidRequest"""
+DecideSummaryOne_stream      = _define_function("user.DecideSummaryOne@stream", "async", ["state", "jev"], ["on_event"], binding_name="DecideSummaryOne_stream", binding_qualname="DecideSummaryOne_stream", binding_module=__name__)
+DecideSummaryOne_stream.__doc__ = """Raises:
+    CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideSummaryOne_stream_sync = _define_function("user.DecideSummaryOne@stream", "sync",  ["state", "jev"], ["on_event"], binding_name="DecideSummaryOne_stream_sync", binding_qualname="DecideSummaryOne_stream_sync", binding_module=__name__)
+DecideSummaryOne_stream_sync.__doc__ = """Raises:
+    CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+
+
+class SummaryDecisionFour(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    slot_1: SummarySlot1
+    slot_2: SummarySlot2
+    slot_3: SummarySlot3
+    slot_4: SummarySlot4
+
+
+DecideSummaryFour      = _define_function("user.DecideSummaryFour", "async", ["state", "jev"], ["on_event"], binding_name="DecideSummaryFour", binding_qualname="DecideSummaryFour", binding_module=__name__)
+DecideSummaryFour.__doc__ = """Raises:
+    CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideSummaryFour_sync = _define_function("user.DecideSummaryFour", "sync",  ["state", "jev"], ["on_event"], binding_name="DecideSummaryFour_sync", binding_qualname="DecideSummaryFour_sync", binding_module=__name__)
+DecideSummaryFour_sync.__doc__ = """Raises:
+    CompilationError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideSummaryFour_spec      = _define_function("user.DecideSummaryFour@spec", "async", ["state", "jev"], binding_name="DecideSummaryFour_spec", binding_qualname="DecideSummaryFour_spec", binding_module=__name__)
+DecideSummaryFour_spec.__doc__ = """Raises:
+    InvalidArgument, Io, ParseError, InvalidRequest"""
+DecideSummaryFour_spec_sync = _define_function("user.DecideSummaryFour@spec", "sync",  ["state", "jev"], binding_name="DecideSummaryFour_spec_sync", binding_qualname="DecideSummaryFour_spec_sync", binding_module=__name__)
+DecideSummaryFour_spec_sync.__doc__ = """Raises:
+    InvalidArgument, Io, ParseError, InvalidRequest"""
+DecideSummaryFour_stream      = _define_function("user.DecideSummaryFour@stream", "async", ["state", "jev"], ["on_event"], binding_name="DecideSummaryFour_stream", binding_qualname="DecideSummaryFour_stream", binding_module=__name__)
+DecideSummaryFour_stream.__doc__ = """Raises:
+    CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
+DecideSummaryFour_stream_sync = _define_function("user.DecideSummaryFour@stream", "sync",  ["state", "jev"], ["on_event"], binding_name="DecideSummaryFour_stream_sync", binding_qualname="DecideSummaryFour_stream_sync", binding_module=__name__)
+DecideSummaryFour_stream_sync.__doc__ = """Raises:
     CompilationError, SpanError, InvalidArgument, Io, ParseError, Timeout, UnknownError"""
 
 
 __all__ = [
+    "RoleDecisionClient",
+    "RoleDecisionClient_sync",
+    "RoleSlot1",
+    "RoleSlot2",
+    "RoleSlot3",
+    "RoleSlot4",
+    "RoleDecisionOne",
+    "DecideRoleOne",
+    "DecideRoleOne_sync",
+    "DecideRoleOne_spec",
+    "DecideRoleOne_spec_sync",
+    "DecideRoleOne_stream",
+    "DecideRoleOne_stream_sync",
+    "RoleDecisionFour",
+    "DecideRoleFour",
+    "DecideRoleFour_sync",
+    "DecideRoleFour_spec",
+    "DecideRoleFour_spec_sync",
+    "DecideRoleFour_stream",
+    "DecideRoleFour_stream_sync",
     "ChunkInput",
     "ChunkSummary",
     "FileSummaryResult",
     "SummarizeFileChunks",
-    "SummarizeFileChunks_async",
+    "SummarizeFileChunks_sync",
     "SummarizeFileChunks_spec",
-    "SummarizeFileChunks_spec_async",
+    "SummarizeFileChunks_spec_sync",
     "SummarizeFileChunks_stream",
-    "SummarizeFileChunks_stream_async",
+    "SummarizeFileChunks_stream_sync",
     "SummarizeChunkAlone",
-    "SummarizeChunkAlone_async",
+    "SummarizeChunkAlone_sync",
     "SummarizeChunkAlone_spec",
-    "SummarizeChunkAlone_spec_async",
+    "SummarizeChunkAlone_spec_sync",
     "SummarizeChunkAlone_stream",
-    "SummarizeChunkAlone_stream_async",
+    "SummarizeChunkAlone_stream_sync",
+    "SummaryDecisionClient",
+    "SummaryDecisionClient_sync",
+    "SummarySlot1",
+    "SummarySlot2",
+    "SummarySlot3",
+    "SummarySlot4",
+    "SummaryDecisionOne",
+    "DecideSummaryOne",
+    "DecideSummaryOne_sync",
+    "DecideSummaryOne_spec",
+    "DecideSummaryOne_spec_sync",
+    "DecideSummaryOne_stream",
+    "DecideSummaryOne_stream_sync",
+    "SummaryDecisionFour",
+    "DecideSummaryFour",
+    "DecideSummaryFour_sync",
+    "DecideSummaryFour_spec",
+    "DecideSummaryFour_spec_sync",
+    "DecideSummaryFour_stream",
+    "DecideSummaryFour_stream_sync",
 ]
 
 # BEP-066 host reflection surface.

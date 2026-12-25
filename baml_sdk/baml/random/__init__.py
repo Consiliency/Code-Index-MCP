@@ -26,7 +26,7 @@ import typing_extensions
 import pydantic
 
 from baml_bridge import (
-    BamlPyHandle as _BamlPyHandle,
+    BamlOpaque as _BamlOpaque,
     define_function as _define_function,
 )
 
@@ -43,11 +43,11 @@ class SystemRandom(pydantic.BaseModel):
         extra="ignore",
         populate_by_name=True,
     )
-    get       = staticmethod(_define_function("baml.random.SystemRandom.get", "sync",  [], binding_name="get", binding_qualname="SystemRandom.get", binding_module=__name__))
-    get_async = staticmethod(_define_function("baml.random.SystemRandom.get", "async", [], binding_name="get_async", binding_qualname="SystemRandom.get_async", binding_module=__name__))
+    get      = staticmethod(_define_function("baml.random.SystemRandom.get", "async", [], binding_name="get", binding_qualname="SystemRandom.get", binding_module=__name__))
+    get_sync = staticmethod(_define_function("baml.random.SystemRandom.get", "sync",  [], binding_name="get_sync", binding_qualname="SystemRandom.get_sync", binding_module=__name__))
 
 
-class Xoshiro256PlusPlus(pydantic.BaseModel):
+class Xoshiro256PlusPlus(_BamlOpaque):
     """
     A fast, seedable, deterministic PRNG (xoshiro256++). Given the same seed it
     always reproduces the same stream, which makes it ideal for tests,
@@ -57,22 +57,17 @@ class Xoshiro256PlusPlus(pydantic.BaseModel):
     Never use it for keys, tokens, nonces, or any security-sensitive value — use
     `SystemRandom` or a well-seeded `ChaCha20` instead.
 
-    Attributes:
-        field_state: Opaque, mutex-guarded generator state owned by the Rust runtime.
+    `baml.deep_copy` forks the generator: the copy starts from the original's
+    current state, so both go on to draw the same values.
     """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_state: _BamlPyHandle = pydantic.Field(alias="_state")
-    new       = staticmethod(_define_function("baml.random.Xoshiro256PlusPlus.new", "sync",  [], ["seed"], binding_name="new", binding_qualname="Xoshiro256PlusPlus.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("baml.random.Xoshiro256PlusPlus.new", "async", [], ["seed"], binding_name="new_async", binding_qualname="Xoshiro256PlusPlus.new_async", binding_module=__name__))
-    _new_       = staticmethod(_define_function("baml.random.Xoshiro256PlusPlus._new", "sync",  ["seed"], binding_name="_new_", binding_qualname="Xoshiro256PlusPlus._new_", binding_module=__name__))
-    _new__async = staticmethod(_define_function("baml.random.Xoshiro256PlusPlus._new", "async", ["seed"], binding_name="_new__async", binding_qualname="Xoshiro256PlusPlus._new__async", binding_module=__name__))
+    __slots__ = ()
+    new      = staticmethod(_define_function("baml.random.Xoshiro256PlusPlus.new", "async", [], ["seed"], binding_name="new", binding_qualname="Xoshiro256PlusPlus.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("baml.random.Xoshiro256PlusPlus.new", "sync",  [], ["seed"], binding_name="new_sync", binding_qualname="Xoshiro256PlusPlus.new_sync", binding_module=__name__))
+    _new      = staticmethod(_define_function("baml.random.Xoshiro256PlusPlus._new", "async", ["seed"], binding_name="_new", binding_qualname="Xoshiro256PlusPlus._new", binding_module=__name__))
+    _new_sync = staticmethod(_define_function("baml.random.Xoshiro256PlusPlus._new", "sync",  ["seed"], binding_name="_new_sync", binding_qualname="Xoshiro256PlusPlus._new_sync", binding_module=__name__))
 
 
-class ChaCha20(pydantic.BaseModel):
+class ChaCha20(_BamlOpaque):
     """
     A seedable, deterministic CSPRNG (ChaCha20). Given the same seed it always
     reproduces the same stream. It is cryptographically secure *only* when seeded
@@ -80,19 +75,15 @@ class ChaCha20(pydantic.BaseModel):
     default when no seed is given). A low-entropy or attacker-known seed makes
     its output predictable.
 
-    Attributes:
-        field_state: Opaque, mutex-guarded generator state owned by the Rust runtime.
+    `baml.deep_copy` forks the generator: the copy starts from the original's
+    current state, so both go on to draw the same values. Anything drawn from
+    one is known to whoever holds the other; never draw secrets from both.
     """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_state: _BamlPyHandle = pydantic.Field(alias="_state")
-    new       = staticmethod(_define_function("baml.random.ChaCha20.new", "sync",  [], ["seed"], binding_name="new", binding_qualname="ChaCha20.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("baml.random.ChaCha20.new", "async", [], ["seed"], binding_name="new_async", binding_qualname="ChaCha20.new_async", binding_module=__name__))
-    _new_       = staticmethod(_define_function("baml.random.ChaCha20._new", "sync",  ["seed"], binding_name="_new_", binding_qualname="ChaCha20._new_", binding_module=__name__))
-    _new__async = staticmethod(_define_function("baml.random.ChaCha20._new", "async", ["seed"], binding_name="_new__async", binding_qualname="ChaCha20._new__async", binding_module=__name__))
+    __slots__ = ()
+    new      = staticmethod(_define_function("baml.random.ChaCha20.new", "async", [], ["seed"], binding_name="new", binding_qualname="ChaCha20.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("baml.random.ChaCha20.new", "sync",  [], ["seed"], binding_name="new_sync", binding_qualname="ChaCha20.new_sync", binding_module=__name__))
+    _new      = staticmethod(_define_function("baml.random.ChaCha20._new", "async", ["seed"], binding_name="_new", binding_qualname="ChaCha20._new", binding_module=__name__))
+    _new_sync = staticmethod(_define_function("baml.random.ChaCha20._new", "sync",  ["seed"], binding_name="_new_sync", binding_qualname="ChaCha20._new_sync", binding_module=__name__))
 
 
 __all__ = [
@@ -114,7 +105,4 @@ class Rng:
         return types.GenericAlias(cls, args)
 
 
-try:
-    __all__.extend(["Rng"])
-except NameError:
-    __all__ = ["Rng"]
+__all__ += ["Rng"]

@@ -22,8 +22,6 @@
 from __future__ import annotations
 
 import typing
-import typing_extensions
-import pydantic
 
 from baml_bridge import define_function as _define_function
 
@@ -32,24 +30,5 @@ E = typing.TypeVar("E")
 T = typing.TypeVar("T")
 
 
-call_host_value       = _define_function("baml.host.call_host_value", "sync",  ["handle", "args"], binding_name="call_host_value", binding_qualname="call_host_value", binding_module=__name__, type_params=["T", "E"])
-call_host_value_async = _define_function("baml.host.call_host_value", "async", ["handle", "args"], binding_name="call_host_value_async", binding_qualname="call_host_value_async", binding_module=__name__, type_params=["T", "E"])
-
-
-class Value(pydantic.BaseModel):
-    """
-    Opaque builtin class. Construction is reserved to the bridge
-    boundary; users cannot construct or destructure it.
-    """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-
-
-__all__ = [
-    "call_host_value",
-    "call_host_value_async",
-    "Value",
-]
+_call_host_value      = _define_function("baml.host._call_host_value", "async", ["handle", "args"], binding_name="_call_host_value", binding_qualname="_call_host_value", binding_module=__name__, type_params=["T", "E"])
+_call_host_value_sync = _define_function("baml.host._call_host_value", "sync",  ["handle", "args"], binding_name="_call_host_value_sync", binding_qualname="_call_host_value_sync", binding_module=__name__, type_params=["T", "E"])

@@ -11,6 +11,7 @@ import functools
 import json
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, Sequence
@@ -34,6 +35,7 @@ from mcp_server.cli.task_write_summaries import (
     summary_write_refusal,
 )
 from mcp_server.client import ClientValidationError, build_search_options, execute_search_service
+from mcp_server.client_types import SEARCH_ERROR_LABELS
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.core.repo_resolver import (
     RepoResolver,
@@ -42,18 +44,18 @@ from mcp_server.core.repo_resolver import (
     run_repository_mutation,
 )
 from mcp_server.dispatcher.dispatcher_enhanced import SemanticSearchFailure
-from mcp_server.dispatcher.protocol import DispatcherProtocol
+from mcp_server.dispatcher.protocol import DispatcherProtocol, RoleRequest
 from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadiness,
     RepositoryReadinessState,
-    fresh_readiness,
     readiness_queryable,
     readiness_serving_stale,
     readiness_snapshot,
     readiness_snapshot_context,
 )
 from mcp_server.indexing.source_metadata import normalize_friction_category
+from mcp_server.indexing.summary_decisions import SummaryWork
 
 if TYPE_CHECKING:
     from mcp_server.storage.git_index_manager import GitAwareIndexManager, IndexSyncResult
@@ -141,22 +143,16 @@ def _json_text_response(data: Any) -> list[types.TextContent]:
     return [types.TextContent(type="text", text=_ensure_response(data))]
 
 
-def _translate_path(path: str) -> str:
-    """Translate legacy Docker paths to current environment paths."""
+def _translate_path(path: str, workspace_root: Optional[str] = None) -> str:
+    """Resolve relative hits only against the checkout that produced them."""
     if not path:
         return ""
-    if path.startswith("PathUtils.get_workspace_root() / "):
-        translated = path.replace("PathUtils.get_workspace_root() / ", str(Path.cwd()) + "/", 1)
-        if Path(translated).exists():
-            return translated
-        return path.replace("PathUtils.get_workspace_root() / ", "", 1)
-    if path.startswith("/") and Path(path).exists():
-        return path
-    if not path.startswith("/"):
-        full_path = Path.cwd() / path
-        if full_path.exists():
-            return str(full_path)
-    return path
+    relative = path.removeprefix("PathUtils.get_workspace_root() / ")
+    if Path(relative).is_absolute():
+        return relative
+    root = Path(workspace_root) if workspace_root else Path.cwd()
+    full_path = root / relative
+    return str(full_path) if full_path.exists() else relative
 
 
 def _normalize_friction_categories_argument(value: Any) -> list[str]:
@@ -426,7 +422,7 @@ def _with_readiness_snapshot(handler):
     """Run a query handler inside one request readiness snapshot (#145).
 
     One git observation per checkout admits the query and builds its context;
-    only the post-query recheck (``_fresh_is_current``) observes git again.
+    only the post-query recheck observes git again.
     """
 
     @functools.wraps(handler)
@@ -435,12 +431,6 @@ def _with_readiness_snapshot(handler):
             return await handler(**kwargs)
 
     return wrapper
-
-
-def _fresh_is_current(repo_resolver: RepoResolver, ctx: Optional[RepoContext]) -> bool:
-    """Post-query recheck outside the request snapshot (#145)."""
-    with fresh_readiness():
-        return repo_resolver.is_current(ctx)
 
 
 @_with_readiness_snapshot
@@ -492,12 +482,18 @@ async def handle_symbol_lookup(
             # Fallback: call without ctx for pre-SL-1 compatibility
             result = dispatcher.lookup(symbol)  # type: ignore[call-arg]
     except Exception:
-        if isinstance(repo_resolver, RepoResolver) and not _fresh_is_current(repo_resolver, ctx):
+        if (
+            isinstance(repo_resolver, RepoResolver)
+            and ctx is not None
+            and repo_resolver.fresh_query_readiness(ctx, readiness) is None
+        ):
             return _resolution_transition_response("symbol_lookup")
         raise
 
-    if isinstance(repo_resolver, RepoResolver) and not _fresh_is_current(repo_resolver, ctx):
-        return _resolution_transition_response("symbol_lookup")
+    if isinstance(repo_resolver, RepoResolver) and ctx is not None:
+        readiness = repo_resolver.fresh_query_readiness(ctx, readiness)
+        if readiness is None:
+            return _resolution_transition_response("symbol_lookup")
 
     if result:
         defined_in = (
@@ -505,7 +501,7 @@ async def handle_symbol_lookup(
             if isinstance(result, dict)
             else getattr(result, "defined_in", "")
         )
-        translated_path = _translate_path(defined_in)
+        translated_path = _translate_path(defined_in, getattr(readiness, "registered_path", None))
         line = result.get("line") if isinstance(result, dict) else getattr(result, "line", None)
         response_data: dict = {
             "symbol": (
@@ -556,7 +552,10 @@ async def handle_symbol_lookup(
                 # The symbol may live in a language this generation left out
                 # because its grammar was unavailable (#117).
                 response_data["coverage"] = readiness.coverage
-                response_data["note"] = _coverage_note(readiness.coverage)
+                note = _coverage_note(readiness.coverage)
+                response_data["note"] = (
+                    f"{response_data['note']}; {note}" if response_data.get("note") else note
+                )
         if sqlite_store is not None:
             validation_result = validate_index(sqlite_store, Path.cwd())
             if not validation_result["valid"]:
@@ -604,6 +603,9 @@ async def handle_search_code(
         ]
 
     repository = (arguments or {}).get("repository")
+    # Reserve 250 ms for the fresh generation check and response serialization.
+    search_timeout = 10.0
+    role_deadline = time.monotonic() + search_timeout - 0.25
     # One git observation per checkout for admission and context creation,
     # carried into the executor thread; the service rechecks once, fresh,
     # after the query (#145).
@@ -630,7 +632,10 @@ async def handle_search_code(
             ]
 
     try:
+        if "role" in arguments and arguments["role"] is None:
+            raise ClientValidationError("Invalid query", "Invalid search role")
         options = build_search_options(
+            role=arguments.get("role"),
             query=query,
             repository=repository,
             semantic=(arguments or {}).get("semantic", False),
@@ -656,18 +661,30 @@ async def handle_search_code(
             }
         )
 
+    # Bind the optional queue to the same admitted store as the search.
+    # Its process-wide writer may have been created for a different repository.
+    from mcp_server.indexing.summarization import LazyChunkWriter
+
+    lazy_ctx = None
+    if isinstance(lazy_summarizer, LazyChunkWriter) and isinstance(repo_resolver, RepoResolver):
+        lazy_ctx = request_context.run(_resolve_ctx, repo_resolver, repository)
+        sqlite_store = lazy_ctx.sqlite_store if lazy_ctx else None
+
+    cancel = threading.Event()
+    role_request = RoleRequest(role_deadline, cancel.is_set)
     try:
         result = await asyncio.wait_for(
             asyncio.get_event_loop().run_in_executor(
                 None,
                 lambda: request_context.run(
                     execute_search_service,
+                    **({"role_request": role_request} if options.role is not None else {}),
                     dispatcher=dispatcher,
                     repo_resolver=repo_resolver,
                     options=options,
                 ),
             ),
-            timeout=10.0,
+            timeout=search_timeout,
         )
     except asyncio.TimeoutError:
         return [
@@ -695,6 +712,8 @@ async def handle_search_code(
                 ),
             )
         ]
+    finally:
+        cancel.set()
 
     logger.info(f"Search completed with {len(result.results)} results")
 
@@ -717,19 +736,16 @@ async def handle_search_code(
     if not (isinstance(coverage, dict) and coverage.get("state") == "degraded"):
         coverage = None
     semantic_readiness = result.semantic_readiness
-    semantic_profile_id = (
-        semantic_readiness.get("profile_id")
-        if isinstance(semantic_readiness, dict)
-        else getattr(semantic_readiness, "profile_id", None)
-    )
-    semantic_collection_name = (
-        semantic_readiness.get("collection_name")
-        if isinstance(semantic_readiness, dict)
-        else getattr(semantic_readiness, "collection_name", None)
-    )
+
+    def search_response_text(payload: Any) -> list[types.TextContent]:
+        # The legacy DEBUG path prints a response excerpt. Role evidence and
+        # the query must never enter diagnostics.
+        if options.role is not None:
+            return [types.TextContent(type="text", text=json.dumps(payload, indent=2))]
+        return _json_text_response(payload)
 
     if result.index_unavailable is not None:
-        return _json_text_response(
+        return search_response_text(
             {
                 "error": "Index unavailable",
                 "code": result.index_unavailable.code,
@@ -741,13 +757,23 @@ async def handle_search_code(
                 "query": query,
             }
         )
+    if result.code in SEARCH_ERROR_LABELS:
+        return search_response_text(
+            {
+                "error": SEARCH_ERROR_LABELS[result.code],
+                "code": result.code,
+                "message": result.message,
+            }
+        )
+    rerank = getattr(result, "rerank", None) if options.role is not None else None
     if result.code == "semantic_not_ready":
-        return _json_text_response(
+        return search_response_text(
             {
                 "results": [],
                 "code": "semantic_not_ready",
                 "query": query,
                 "semantic_requested": True,
+                **({"rerank": rerank} if rerank is not None else {}),
                 "semantic_source": "semantic",
                 "semantic_profile_id": result.semantic_profile_id,
                 "semantic_collection_name": result.semantic_collection_name,
@@ -760,12 +786,13 @@ async def handle_search_code(
             }
         )
     if result.code == "semantic_search_failed":
-        return _json_text_response(
+        return search_response_text(
             {
                 "results": [],
                 "code": "semantic_search_failed",
                 "query": query,
                 "semantic_requested": True,
+                **({"rerank": rerank} if rerank is not None else {}),
                 "semantic_source": "semantic",
                 "semantic_profile_id": result.semantic_profile_id,
                 "semantic_collection_name": result.semantic_collection_name,
@@ -778,7 +805,9 @@ async def handle_search_code(
     if result.results:
         results_data = []
         for item in result.results:
-            file_path = _translate_path(item.file)
+            file_path = _translate_path(
+                item.file, readiness.get("registered_path") if isinstance(readiness, dict) else None
+            )
             line = item.line
             result_item = {
                 "file": file_path,
@@ -791,6 +820,8 @@ async def handle_search_code(
             if item.source_metadata is not None:
                 result_item["source_metadata"] = item.source_metadata
             if semantic:
+                if item.language:
+                    result_item["language"] = item.language
                 result_item["semantic_source"] = item.semantic_source
                 result_item["semantic_profile_id"] = item.semantic_profile_id
                 result_item["semantic_collection_name"] = item.semantic_collection_name
@@ -804,7 +835,17 @@ async def handle_search_code(
         # Lazy summarization enqueue. Skipped while a staged rebuild runs: the
         # summaries would land in the generation it is about to replace (#145).
         rebuilding = isinstance(readiness, dict) and bool(readiness.get("rebuild"))
-        lazy_allowed, lazy_fence = _lazy_write_fence(repo_resolver, readiness)
+        if lazy_ctx is not None:
+            lazy_allowed = (
+                isinstance(readiness, dict)
+                and readiness.get("repository_id") == lazy_ctx.repo_id
+                and Path(lazy_ctx.sqlite_store.db_path).resolve()
+                == Path(lazy_summarizer.db_path).resolve()
+                and repo_resolver.accepts_writes(lazy_ctx)
+            )
+            lazy_fence = repo_resolver.write_fence(lazy_ctx)
+        else:
+            lazy_allowed, lazy_fence = _lazy_write_fence(repo_resolver, readiness)
         if (
             lazy_summarizer
             and lazy_summarizer.can_summarize()
@@ -826,12 +867,17 @@ async def handle_search_code(
             except Exception:
                 scheme_readable = False
             if scheme_readable:
+                enqueued = set()
                 for item in result.results[:5]:
                     raw_file = item.file
                     raw_line = item.line or 1
                     if raw_file and raw_line:
                         chunk_info = sqlite_store.find_chunk_at_line(raw_file, int(raw_line))
                         if chunk_info:
+                            identity = chunk_info.get("chunk_hash")
+                            if identity and identity in enqueued:
+                                continue
+                            enqueued.add(identity)
                             if lazy_fence is None:
                                 lazy_summarizer.enqueue(chunk_info)
                             else:
@@ -845,17 +891,19 @@ async def handle_search_code(
             or include_source_metadata
         )
         search_response: dict[str, Any] | list[dict[str, Any]]
-        if semantic or filtered_or_enriched:
+        if semantic or filtered_or_enriched or rerank is not None:
             search_response = {
                 "results": results_data,
                 "query": query,
             }
+            if rerank is not None:
+                search_response["rerank"] = rerank
             if semantic:
                 search_response["semantic_requested"] = True
-                search_response["semantic_source"] = "semantic"
-                search_response["semantic_profile_id"] = semantic_profile_id
-                search_response["semantic_collection_name"] = semantic_collection_name
-                search_response["semantic_fallback_status"] = "not_attempted"
+                search_response["semantic_source"] = result.semantic_source
+                search_response["semantic_profile_id"] = result.semantic_profile_id
+                search_response["semantic_collection_name"] = result.semantic_collection_name
+                search_response["semantic_fallback_status"] = result.semantic_fallback_status
             if source_type:
                 search_response["source_type"] = source_type
             if friction_categories:
@@ -896,7 +944,7 @@ async def handle_search_code(
             search_response["note"] = (
                 f"{search_response['note']}; {note}" if search_response.get("note") else note
             )
-        return [types.TextContent(type="text", text=_ensure_response(search_response))]
+        return search_response_text(search_response)
     else:
         response_data: dict = {
             "results": [],
@@ -907,12 +955,14 @@ async def handle_search_code(
                 else (result.message or "No results found in index")
             ),
         }
+        if rerank is not None:
+            response_data["rerank"] = rerank
         if semantic:
             response_data["semantic_requested"] = True
-            response_data["semantic_source"] = "semantic"
+            response_data["semantic_source"] = result.semantic_source
             response_data["semantic_profile_id"] = result.semantic_profile_id
             response_data["semantic_collection_name"] = result.semantic_collection_name
-            response_data["semantic_fallback_status"] = "not_attempted"
+            response_data["semantic_fallback_status"] = result.semantic_fallback_status
         if source_type:
             response_data["source_type"] = source_type
         if friction_categories:
@@ -937,7 +987,7 @@ async def handle_search_code(
             response_data["note"] = (
                 f"{response_data['note']}; {note}" if response_data.get("note") else note
             )
-        return [types.TextContent(type="text", text=_ensure_response(response_data))]
+        return search_response_text(response_data)
 
 
 def _build_repositories(repo_resolver: Any, dispatcher: Any = None) -> list:
@@ -1587,6 +1637,16 @@ async def handle_reindex(
         return _json_text_response(response_data)
 
 
+def _summary_unavailable(writer: Any) -> list[types.TextContent]:
+    """Preserve the refusal contract and identify which prerequisite is absent."""
+    details = (
+        "This runtime did not initialize a summary writer. Check the server's summary support."
+        if writer is None
+        else "The summary writer has no available client sampling or direct provider configuration."
+    )
+    return _json_text_response({"error": "Summarization not available", "details": details})
+
+
 async def handle_write_summaries(
     *,
     arguments: dict,
@@ -1600,7 +1660,7 @@ async def handle_write_summaries(
     task_registry: Any = None,
 ) -> Sequence[types.TextContent] | types.CreateTaskResult:
     from mcp_server.config.settings import Settings
-    from mcp_server.indexing.summarization import ComprehensiveChunkWriter
+    from mcp_server.indexing.summarization import ComprehensiveChunkWriter, merge_committed_model
 
     repository = (arguments or {}).get("repository")
     readiness = _classify_ctx(repo_resolver, repository)
@@ -1635,17 +1695,7 @@ async def handle_write_summaries(
     active_store = ctx.sqlite_store if ctx is not None else sqlite_store
 
     if lazy_summarizer is None or not lazy_summarizer.can_summarize():
-        return [
-            types.TextContent(
-                type="text",
-                text=_ensure_response(
-                    {
-                        "error": "Summarization not available",
-                        "details": "No API key configured. Set CEREBRAS_API_KEY, ANTHROPIC_API_KEY, or OPENAI_API_KEY.",
-                    }
-                ),
-            )
-        ]
+        return _summary_unavailable(lazy_summarizer)
 
     if active_store is None:
         return [
@@ -1661,7 +1711,8 @@ async def handle_write_summaries(
 
     db_path = active_store.db_path
     limit_arg = int((arguments or {}).get("limit", 500))
-    model_used = lazy_summarizer._get_model_name()
+    model_used = None
+    work = SummaryWork()
 
     # Recheck right before writing: a rebuild that started since admission
     # refuses now, and one that starts mid-run stops it at the next batch.
@@ -1722,6 +1773,8 @@ async def handle_write_summaries(
             max_batches=1,
             cancel_check=write_blocked,
         )
+        work.add(getattr(summary_result, "work", SummaryWork()))
+        model_used = merge_committed_model(model_used, committed, summary_result)
         written += summary_result.summaries_written
         committed += int(getattr(summary_result, "summaries_committed", 0) or 0)
         attempted += summary_result.chunks_attempted
@@ -1730,7 +1783,11 @@ async def handle_write_summaries(
         busy = bool(getattr(summary_result, "write_busy", False))
         if fenced or busy or getattr(summary_result, "cancelled", False):
             break
-        if summary_result.summaries_written == 0 or summary_result.remaining_chunks == 0:
+        if (
+            summary_result.missing_chunk_ids
+            or summary_result.summaries_written == 0
+            or summary_result.remaining_chunks == 0
+        ):
             break
     partial = dict(
         committed=committed,
@@ -1739,6 +1796,7 @@ async def handle_write_summaries(
         model_used=model_used,
         summary_chunks_attempted=attempted,
         summary_missing_chunks=missing,
+        summary_work=work.to_dict(),
     )
     if fenced or write_blocked():
         return _rebuild_in_progress_response(
@@ -1757,7 +1815,9 @@ async def handle_write_summaries(
                     "chunks_summarized": written,
                     "limit": limit_arg,
                     "model_used": model_used,
+                    # Legacy sync flag indicates the requested mode, including zero work.
                     "persisted": True,
+                    "summary_work": work.to_dict(),
                     "semantic_vectors_written": False,
                     "summary_chunks_attempted": attempted,
                     "summary_missing_chunks": missing,
@@ -1891,17 +1951,7 @@ async def handle_summarize_sample(
     active_store = ctx.sqlite_store if ctx is not None else sqlite_store
 
     if lazy_summarizer is None or not lazy_summarizer.can_summarize():
-        return [
-            types.TextContent(
-                type="text",
-                text=_ensure_response(
-                    {
-                        "error": "Summarization not available",
-                        "details": "No API key configured. Set CEREBRAS_API_KEY, ANTHROPIC_API_KEY, or OPENAI_API_KEY.",
-                    }
-                ),
-            )
-        ]
+        return _summary_unavailable(lazy_summarizer)
 
     if active_store is None:
         return [
@@ -1911,7 +1961,7 @@ async def handle_summarize_sample(
         ]
 
     db_path = active_store.db_path
-    model_used = lazy_summarizer._get_model_name()
+    origins: set[tuple[str | None, str | None]] = set()
 
     with _sqlite3.connect(db_path) as _conn:
         if paths_arg:
@@ -2006,7 +2056,14 @@ async def handle_summarize_sample(
             file_results.append({"file_path": file_path, "error": "Could not summarize file"})
             continue
 
+        file_work = getattr(summary_result, "work", SummaryWork())
+        descriptions = getattr(summary_result, "local_descriptions", ())
         summaries = summary_result.summaries
+        if descriptions:
+            origins.add(("local_syntax", "local_syntax"))
+        origins.update(
+            (getattr(s, "provider_name", None), getattr(s, "llm_model", None)) for s in summaries
+        )
         chunk_meta = {c["chunk_id"]: c for c in chunks}
         summary_list = []
         for s in summaries:
@@ -2020,7 +2077,7 @@ async def handle_summarize_sample(
                 }
             )
 
-        total_chunks += summary_result.summaries_written
+        total_chunks += len(summaries) if not persist_flag else summary_result.summaries_written
         committed = int(getattr(summary_result, "summaries_committed", 0) or 0)
         total_committed += committed
         file_results.append(
@@ -2028,13 +2085,18 @@ async def handle_summarize_sample(
                 "file_path": file_path,
                 "chunk_count": len(summaries),
                 "chunks_attempted": summary_result.chunks_attempted,
-                "summaries_written": summary_result.summaries_written,
+                # Legacy preview counts returned summaries. Only commits mutate SQLite.
+                "summaries_written": (
+                    summary_result.summaries_written if persist_flag else len(summaries)
+                ),
                 "authoritative_chunks": summary_result.authoritative_chunks,
                 "missing_chunk_ids": list(summary_result.missing_chunk_ids),
                 "remaining_chunks": summary_result.remaining_chunks,
                 "scope_drained": summary_result.scope_drained,
                 "blocked_call_reason": summary_result.blocked_call_reason,
                 "summaries": summary_list,
+                "local_descriptions": [vars(d) for d in descriptions],
+                "summary_work": {**file_work.to_dict(), "summaries_committed": committed},
             }
         )
         if persist_flag and (
@@ -2063,7 +2125,7 @@ async def handle_summarize_sample(
                 {
                     "files_processed": len(file_results),
                     "total_chunks": total_chunks,
-                    "model_used": model_used,
+                    "model_used": next(iter(origins))[1] if len(origins) == 1 else None,
                     "persisted": persist_flag,
                     "files": file_results,
                 }

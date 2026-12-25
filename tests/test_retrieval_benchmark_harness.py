@@ -509,6 +509,10 @@ def test_provenance_mixed_run_point_set_mismatch_is_not_run(tmp_path):
         lambda m: m.update({"provenance_version": "collection-provenance.v0"}),
         lambda m: m.pop("provenance_version"),
         lambda m: m.pop("point_set_id"),  # missing required key
+        lambda m: m.update(point_set_id=None),
+        lambda m: m.update(point_set_id=""),
+        lambda m: m.update(point_set_id="   "),
+        lambda m: m.update(point_set_id=42),
         lambda m: m.update({"profile_fingerprint": ""}),  # recorded field empty
     ],
 )
@@ -607,3 +611,30 @@ def test_provenance_unsupplied_expectations_do_not_over_tighten(tmp_path):
     manifest["provider_id"] = "a-totally-different-model"
     # No expected_provider_id passed -> recorded-non-empty check only -> verified.
     assert verify_collection_provenance(manifest, frozen).verified is True
+
+
+@pytest.mark.parametrize("ranking", [["d1", "d1"], ["other", "other", "d1"]])
+def test_file_metrics_refuse_repeated_ids(ranking):
+    for metric in (ndcg_at_k, recall_at_k, reciprocal_rank):
+        args = (ranking, RELEVANCE) if metric is reciprocal_rank else (ranking, RELEVANCE, 3)
+        with pytest.raises(ValueError, match="duplicate"):
+            metric(*args)
+
+
+@pytest.mark.parametrize(
+    "ranking",
+    [
+        ["docA", ("docA", 0.5)],
+        [{"doc_id": "docA", "score": float("nan")}],
+        [("docA", float("inf"))],
+        [""],
+        ["   "],
+        [None],
+        "docA",
+    ],
+)
+def test_gate_rejects_malformed_rankings_instead_of_scoring_them(tmp_path, ranking):
+    frozen = load_frozen_eval(_write_eval_dir(tmp_path))
+    harness = RetrievalBenchmarkHarness(frozen, {"dense": ArmSpec(lambda query: ranking)})
+    with pytest.raises(ValueError):
+        harness.run()

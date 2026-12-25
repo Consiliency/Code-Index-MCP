@@ -23,6 +23,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Gateway search maintenance targets one repository**
+  (Consiliency/Code-Index-MCP#165). `POST /search/optimize` and
+  `POST /search/rebuild` now select a repository as `/search` does and change
+  only its published index, in one transaction under the writer lock. They
+  return `409` instead of reporting success when a rebuild, another writer or a
+  replaced index file would lose the change. Once any repository is registered,
+  or when the registry cannot be read at startup, a call that selects no ready
+  repository returns `503`; it no longer changes the startup index.
+- **BAML 0.28.0.** The Python bridge, generator and checked-in SDK now use
+  0.28.0. Generated summarization functions are async by default. Run recording
+  remains off unless explicitly enabled through `MCP_BAML_TELEMETRY`.
 - **Per-language degradation when a tree-sitter grammar is unavailable**
   (Consiliency/Code-Index-MCP#117). Staged full and incremental builds leave a
   language whose grammar cannot load offline out of the generation whole and
@@ -58,6 +69,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never ported to the `mcp` 2.x SDK, were not shipped in the wheel, and the
   patched server imported a module that does not exist. The supported STDIO
   server is unchanged (`python -m mcp_server.cli stdio`).
+
+### Fixed
+
+- **Repeated SIGTERM during STDIO shutdown** (Consiliency/Code-Index-MCP#161).
+  A second SIGTERM could kill the standalone server with exit code -15 after
+  its cleanup had finished. The CLI now handles SIGTERM until the process
+  exits. An exit still running 15 seconds after a SIGTERM shutdown has cleaned
+  up, or 10 seconds into interpreter teardown, is ended by SIGALRM. As PID 1
+  in a container, where Linux discards that signal, it exits with status 1,
+  unless an exit hook in a native library hangs.
+- **`search_code` lists a complete output schema.** The branch that describes
+  search errors now states that it is an object, as every other branch does.
+  Accepted payloads are unchanged.
+- **Batch summaries need a Cerebras key.** The BAML batch path now refuses
+  before building a request when `CEREBRAS_API_KEY` is missing or blank, then
+  falls back to summarizing chunk by chunk. Previously a host with only another
+  provider configured sent file content to Cerebras with an empty credential.
+- **Tests never use inherited provider keys.** The suite removes them before
+  collection and fails any test whose own process attempts an external request,
+  including native BAML sends. Child processes lose the keys but are not
+  checked. Live provider tests need the `live_provider` marker and
+  `RUN_REAL_WORLD_TESTS=1`.
+- **The file watcher's queue is bounded** (Consiliency/Code-Index-MCP#160). Each
+  repository's watcher holds at most 4,096 pending changes, one per path, and
+  listens only for create, modify, delete and move events. Previously the queue
+  had no limit, and reading ignore files for each event raised further events,
+  so memory kept growing after file churn stopped. Changes that arrive during a
+  reconciliation now become one follow-up. When the limit is passed, the
+  watcher drops its backlog and the sweep thread compares that repository with
+  its index, at least 30 seconds after the last such comparison ended. Moving a
+  file into or out of an excluded folder is now reconciled. `watchdog` itself
+  still keeps a small record of every rename until the watcher stops. The
+  minimum `watchdog` version is 5.0.0.
 
 ## [1.6.0] - 2026-11-09
 

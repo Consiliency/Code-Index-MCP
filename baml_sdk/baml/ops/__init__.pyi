@@ -28,13 +28,59 @@ import typing_extensions
 from ..._invocation_types import BamlOptions as _BamlOptions
 
 
+async def __union_bit_and(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+    """(internal) Runtime double dispatch for `a & b` through `baml.ops.BitAnd`,
+    for operands whose static types do not pin one `implement` (a user type,
+    a union, an interface-existential or a type variable). See
+    `baml.ops.__union_add` for why these drivers exist and what the `unknown`
+    parameters and result mean."""
+def __union_bit_and_sync(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+    """(internal) Runtime double dispatch for `a & b` through `baml.ops.BitAnd`,
+    for operands whose static types do not pin one `implement` (a user type,
+    a union, an interface-existential or a type variable). See
+    `baml.ops.__union_add` for why these drivers exist and what the `unknown`
+    parameters and result mean."""
+
+
+async def __union_bit_or(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+    """(internal) Runtime double dispatch for `a | b` through `baml.ops.BitOr`.
+    See `baml.ops.__union_bit_and`."""
+def __union_bit_or_sync(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+    """(internal) Runtime double dispatch for `a | b` through `baml.ops.BitOr`.
+    See `baml.ops.__union_bit_and`."""
+
+
+async def __union_bit_xor(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+    """(internal) Runtime double dispatch for `a ^ b` through `baml.ops.BitXor`.
+    See `baml.ops.__union_bit_and`."""
+def __union_bit_xor_sync(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+    """(internal) Runtime double dispatch for `a ^ b` through `baml.ops.BitXor`.
+    See `baml.ops.__union_bit_and`."""
+
+
+async def __union_shl(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+    """(internal) Runtime double dispatch for `a << b` through
+    `baml.ops.ShiftLeft`. See `baml.ops.__union_bit_and`."""
+def __union_shl_sync(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+    """(internal) Runtime double dispatch for `a << b` through
+    `baml.ops.ShiftLeft`. See `baml.ops.__union_bit_and`."""
+
+
+async def __union_shr(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+    """(internal) Runtime double dispatch for `a >> b` through
+    `baml.ops.ShiftRight`. See `baml.ops.__union_bit_and`."""
+def __union_shr_sync(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+    """(internal) Runtime double dispatch for `a >> b` through
+    `baml.ops.ShiftRight`. See `baml.ops.__union_bit_and`."""
+
+
 class Ordering(str, enum.Enum):
     Less = "Less"
     Equal = "Equal"
     Greater = "Greater"
 
 
-def equals_equals(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> bool:
+async def equals_equals(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> bool:
     """The broad `==` / `!=` operator driver.
 
     Unlike the same-`Self` signature of `Equals.eq`, `==`
@@ -62,7 +108,7 @@ def equals_equals(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = 
     - It terminates on cyclic data. A pair of objects already being compared
       higher up the walk is taken as equal, so a self-referential value does not
       spin; every other reachable element is still compared."""
-async def equals_equals_async(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> bool:
+def equals_equals_sync(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> bool:
     """The broad `==` / `!=` operator driver.
 
     Unlike the same-`Self` signature of `Equals.eq`, `==`
@@ -92,7 +138,7 @@ async def equals_equals_async(a: typing.Any, b: typing.Any, *, _baml: _BamlOptio
       spin; every other reachable element is still compared."""
 
 
-def __union_add(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+async def __union_add(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
     """(internal) Runtime double dispatch for `a + b`: picks the `baml.ops.Add`
     impl from *both* operands' runtime types — `a`'s selects the implementing
     type, `b`'s the `Rhs` — and tail-calls its `add`.
@@ -117,9 +163,9 @@ def __union_add(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = No
 
     # Panics
 
-    - Whatever the resolved `add` raises — for an `int` pair, for instance,
-      `baml.panics.IntegerOverflow`."""
-async def __union_add_async(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+    - Whatever the resolved `add` raises — for a `bigint` pair, for instance,
+      `baml.panics.AllocFailure`."""
+def __union_add_sync(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
     """(internal) Runtime double dispatch for `a + b`: picks the `baml.ops.Add`
     impl from *both* operands' runtime types — `a`'s selects the implementing
     type, `b`'s the `Rhs` — and tail-calls its `add`.
@@ -144,51 +190,51 @@ async def __union_add_async(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions
 
     # Panics
 
-    - Whatever the resolved `add` raises — for an `int` pair, for instance,
-      `baml.panics.IntegerOverflow`."""
+    - Whatever the resolved `add` raises — for a `bigint` pair, for instance,
+      `baml.panics.AllocFailure`."""
 
 
-def __union_sub(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+async def __union_sub(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
     """(internal) Runtime double dispatch for `a - b` through `baml.ops.Subtract`.
     See `baml.ops.__union_add` for why these drivers exist and what the
     `unknown` parameters and result mean."""
-async def __union_sub_async(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+def __union_sub_sync(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
     """(internal) Runtime double dispatch for `a - b` through `baml.ops.Subtract`.
     See `baml.ops.__union_add` for why these drivers exist and what the
     `unknown` parameters and result mean."""
 
 
-def __union_mul(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+async def __union_mul(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
     """(internal) Runtime double dispatch for `a * b` through `baml.ops.Multiply`.
     See `baml.ops.__union_add`."""
-async def __union_mul_async(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+def __union_mul_sync(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
     """(internal) Runtime double dispatch for `a * b` through `baml.ops.Multiply`.
     See `baml.ops.__union_add`."""
 
 
-def __union_div(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+async def __union_div(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
     """(internal) Runtime double dispatch for `a / b` through `baml.ops.Divide`.
     See `baml.ops.__union_add`."""
-async def __union_div_async(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+def __union_div_sync(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
     """(internal) Runtime double dispatch for `a / b` through `baml.ops.Divide`.
     See `baml.ops.__union_add`."""
 
 
-def __union_rem(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+async def __union_rem(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
     """(internal) Runtime double dispatch for `a % b` through `baml.ops.Remainder`.
     See `baml.ops.__union_add`."""
-async def __union_rem_async(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+def __union_rem_sync(a: typing.Any, b: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
     """(internal) Runtime double dispatch for `a % b` through `baml.ops.Remainder`.
     See `baml.ops.__union_add`."""
 
 
-def __union_neg(a: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+async def __union_neg(a: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
     """(internal) Unary `-a`: single dispatch on `a`'s runtime type through
     `baml.ops.Negate`.
 
     `Negate` takes no `Rhs`, so unlike the binary drivers this resolves from one
     operand only. See `baml.ops.__union_add` for the rest of the contract."""
-async def __union_neg_async(a: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
+def __union_neg_sync(a: typing.Any, *, _baml: _BamlOptions | None = None) -> typing.Any:
     """(internal) Unary `-a`: single dispatch on `a`'s runtime type through
     `baml.ops.Negate`.
 
@@ -199,5 +245,5 @@ async def __union_neg_async(a: typing.Any, *, _baml: _BamlOptions | None = None)
 __all__ = [
     "Ordering",
     "equals_equals",
-    "equals_equals_async",
+    "equals_equals_sync",
 ]

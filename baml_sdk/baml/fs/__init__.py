@@ -26,12 +26,12 @@ import typing_extensions
 import pydantic
 
 from baml_bridge import (
-    BamlPyHandle as _BamlPyHandle,
+    BamlOpaque as _BamlOpaque,
     define_function as _define_function,
 )
 
 
-class File(pydantic.BaseModel):
+class File(_BamlOpaque):
     """
     A handle to an open file. Use `baml.fs.open` to obtain one.
 
@@ -39,25 +39,20 @@ class File(pydantic.BaseModel):
     additionally throws `ParseError` when the remaining bytes are not valid
     UTF-8.
     """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    text       = _define_function("baml.fs.File.text", "sync",  ["self"], binding_name="text", binding_qualname="File.text", binding_module=__name__)
-    text_async = _define_function("baml.fs.File.text", "async", ["self"], binding_name="text_async", binding_qualname="File.text_async", binding_module=__name__)
-    bytes       = _define_function("baml.fs.File.bytes", "sync",  ["self"], binding_name="bytes", binding_qualname="File.bytes", binding_module=__name__)
-    bytes_async = _define_function("baml.fs.File.bytes", "async", ["self"], binding_name="bytes_async", binding_qualname="File.bytes_async", binding_module=__name__)
-    close       = _define_function("baml.fs.File.close", "sync",  ["self"], binding_name="close", binding_qualname="File.close", binding_module=__name__)
-    close_async = _define_function("baml.fs.File.close", "async", ["self"], binding_name="close_async", binding_qualname="File.close_async", binding_module=__name__)
-    seek_from       = _define_function("baml.fs.File.seek_from", "sync",  ["self", "whence", "offset"], binding_name="seek_from", binding_qualname="File.seek_from", binding_module=__name__)
-    seek_from_async = _define_function("baml.fs.File.seek_from", "async", ["self", "whence", "offset"], binding_name="seek_from_async", binding_qualname="File.seek_from_async", binding_module=__name__)
-    write       = _define_function("baml.fs.File.write", "sync",  ["self", "data"], binding_name="write", binding_qualname="File.write", binding_module=__name__)
-    write_async = _define_function("baml.fs.File.write", "async", ["self", "data"], binding_name="write_async", binding_qualname="File.write_async", binding_module=__name__)
+    __slots__ = ()
+    text      = _define_function("baml.fs.File.text", "async", ["self"], binding_name="text", binding_qualname="File.text", binding_module=__name__)
+    text_sync = _define_function("baml.fs.File.text", "sync",  ["self"], binding_name="text_sync", binding_qualname="File.text_sync", binding_module=__name__)
+    bytes      = _define_function("baml.fs.File.bytes", "async", ["self"], binding_name="bytes", binding_qualname="File.bytes", binding_module=__name__)
+    bytes_sync = _define_function("baml.fs.File.bytes", "sync",  ["self"], binding_name="bytes_sync", binding_qualname="File.bytes_sync", binding_module=__name__)
+    close      = _define_function("baml.fs.File.close", "async", ["self"], binding_name="close", binding_qualname="File.close", binding_module=__name__)
+    close_sync = _define_function("baml.fs.File.close", "sync",  ["self"], binding_name="close_sync", binding_qualname="File.close_sync", binding_module=__name__)
+    seek_from      = _define_function("baml.fs.File.seek_from", "async", ["self", "whence", "offset"], binding_name="seek_from", binding_qualname="File.seek_from", binding_module=__name__)
+    seek_from_sync = _define_function("baml.fs.File.seek_from", "sync",  ["self", "whence", "offset"], binding_name="seek_from_sync", binding_qualname="File.seek_from_sync", binding_module=__name__)
+    write      = _define_function("baml.fs.File.write", "async", ["self", "data"], binding_name="write", binding_qualname="File.write", binding_module=__name__)
+    write_sync = _define_function("baml.fs.File.write", "sync",  ["self", "data"], binding_name="write_sync", binding_qualname="File.write_sync", binding_module=__name__)
 
 
-open       = _define_function("baml.fs.open", "sync",  ["path", "mode"], binding_name="open", binding_qualname="open", binding_module=__name__)
+open      = _define_function("baml.fs.open", "async", ["path", "mode"], binding_name="open", binding_qualname="open", binding_module=__name__)
 open.__doc__ = """Opens the file at `path` with the given `mode`.
 
 Mode values: `"r"` (read), `"r+"` (read/write), `"w"` (write/truncate),
@@ -65,8 +60,8 @@ Mode values: `"r"` (read), `"r+"` (read/write), `"w"` (write/truncate),
 
 Raises:
     Io, InvalidArgument"""
-open_async = _define_function("baml.fs.open", "async", ["path", "mode"], binding_name="open_async", binding_qualname="open_async", binding_module=__name__)
-open_async.__doc__ = """Opens the file at `path` with the given `mode`.
+open_sync = _define_function("baml.fs.open", "sync",  ["path", "mode"], binding_name="open_sync", binding_qualname="open_sync", binding_module=__name__)
+open_sync.__doc__ = """Opens the file at `path` with the given `mode`.
 
 Mode values: `"r"` (read), `"r+"` (read/write), `"w"` (write/truncate),
 `"w+"` (read/write/truncate), `"a"` (append), `"a+"` (read/append).
@@ -75,19 +70,19 @@ Raises:
     Io, InvalidArgument"""
 
 
-exists       = _define_function("baml.fs.exists", "sync",  ["path"], binding_name="exists", binding_qualname="exists", binding_module=__name__)
+exists      = _define_function("baml.fs.exists", "async", ["path"], binding_name="exists", binding_qualname="exists", binding_module=__name__)
 exists.__doc__ = """Returns `true` if a file or directory exists at `path`.
 
 Raises:
     Io"""
-exists_async = _define_function("baml.fs.exists", "async", ["path"], binding_name="exists_async", binding_qualname="exists_async", binding_module=__name__)
-exists_async.__doc__ = """Returns `true` if a file or directory exists at `path`.
+exists_sync = _define_function("baml.fs.exists", "sync",  ["path"], binding_name="exists_sync", binding_qualname="exists_sync", binding_module=__name__)
+exists_sync.__doc__ = """Returns `true` if a file or directory exists at `path`.
 
 Raises:
     Io"""
 
 
-remove       = _define_function("baml.fs.remove", "sync",  ["path"], binding_name="remove", binding_qualname="remove", binding_module=__name__)
+remove      = _define_function("baml.fs.remove", "async", ["path"], binding_name="remove", binding_qualname="remove", binding_module=__name__)
 remove.__doc__ = """Removes the file at `path`. Throws `Io` if the file does not exist or cannot be deleted.
 
 This handles regular files only. To delete a directory use `remove_dir`
@@ -95,8 +90,8 @@ This handles regular files only. To delete a directory use `remove_dir`
 
 Raises:
     Io"""
-remove_async = _define_function("baml.fs.remove", "async", ["path"], binding_name="remove_async", binding_qualname="remove_async", binding_module=__name__)
-remove_async.__doc__ = """Removes the file at `path`. Throws `Io` if the file does not exist or cannot be deleted.
+remove_sync = _define_function("baml.fs.remove", "sync",  ["path"], binding_name="remove_sync", binding_qualname="remove_sync", binding_module=__name__)
+remove_sync.__doc__ = """Removes the file at `path`. Throws `Io` if the file does not exist or cannot be deleted.
 
 This handles regular files only. To delete a directory use `remove_dir`
 (empty directories) or `remove_dir_all` (directory trees).
@@ -105,51 +100,51 @@ Raises:
     Io"""
 
 
-size       = _define_function("baml.fs.size", "sync",  ["path"], binding_name="size", binding_qualname="size", binding_module=__name__)
+size      = _define_function("baml.fs.size", "async", ["path"], binding_name="size", binding_qualname="size", binding_module=__name__)
 size.__doc__ = """Returns the size of the file at `path` in bytes.
 
 Raises:
     Io"""
-size_async = _define_function("baml.fs.size", "async", ["path"], binding_name="size_async", binding_qualname="size_async", binding_module=__name__)
-size_async.__doc__ = """Returns the size of the file at `path` in bytes.
+size_sync = _define_function("baml.fs.size", "sync",  ["path"], binding_name="size_sync", binding_qualname="size_sync", binding_module=__name__)
+size_sync.__doc__ = """Returns the size of the file at `path` in bytes.
 
 Raises:
     Io"""
 
 
-read       = _define_function("baml.fs.read", "sync",  ["path"], binding_name="read", binding_qualname="read", binding_module=__name__)
+read      = _define_function("baml.fs.read", "async", ["path"], binding_name="read", binding_qualname="read", binding_module=__name__)
 read.__doc__ = """Reads the entire contents of the file at `path` as a UTF-8 string.
 Throws `ParseError` if the file's bytes are not valid UTF-8.
 
 Raises:
     Io, ParseError"""
-read_async = _define_function("baml.fs.read", "async", ["path"], binding_name="read_async", binding_qualname="read_async", binding_module=__name__)
-read_async.__doc__ = """Reads the entire contents of the file at `path` as a UTF-8 string.
+read_sync = _define_function("baml.fs.read", "sync",  ["path"], binding_name="read_sync", binding_qualname="read_sync", binding_module=__name__)
+read_sync.__doc__ = """Reads the entire contents of the file at `path` as a UTF-8 string.
 Throws `ParseError` if the file's bytes are not valid UTF-8.
 
 Raises:
     Io, ParseError"""
 
 
-write       = _define_function("baml.fs.write", "sync",  ["path", "content"], binding_name="write", binding_qualname="write", binding_module=__name__)
+write      = _define_function("baml.fs.write", "async", ["path", "content"], binding_name="write", binding_qualname="write", binding_module=__name__)
 write.__doc__ = """Writes `content` to the file at `path`, creating or truncating it. Returns the number of bytes written.
 
 Raises:
     Io"""
-write_async = _define_function("baml.fs.write", "async", ["path", "content"], binding_name="write_async", binding_qualname="write_async", binding_module=__name__)
-write_async.__doc__ = """Writes `content` to the file at `path`, creating or truncating it. Returns the number of bytes written.
+write_sync = _define_function("baml.fs.write", "sync",  ["path", "content"], binding_name="write_sync", binding_qualname="write_sync", binding_module=__name__)
+write_sync.__doc__ = """Writes `content` to the file at `path`, creating or truncating it. Returns the number of bytes written.
 
 Raises:
     Io"""
 
 
-write_bytes       = _define_function("baml.fs.write_bytes", "sync",  ["path", "content"], binding_name="write_bytes", binding_qualname="write_bytes", binding_module=__name__)
+write_bytes      = _define_function("baml.fs.write_bytes", "async", ["path", "content"], binding_name="write_bytes", binding_qualname="write_bytes", binding_module=__name__)
 write_bytes.__doc__ = """Writes raw bytes `content` to the file at `path`, creating or truncating it. Returns the number of bytes written.
 
 Raises:
     Io"""
-write_bytes_async = _define_function("baml.fs.write_bytes", "async", ["path", "content"], binding_name="write_bytes_async", binding_qualname="write_bytes_async", binding_module=__name__)
-write_bytes_async.__doc__ = """Writes raw bytes `content` to the file at `path`, creating or truncating it. Returns the number of bytes written.
+write_bytes_sync = _define_function("baml.fs.write_bytes", "sync",  ["path", "content"], binding_name="write_bytes_sync", binding_qualname="write_bytes_sync", binding_module=__name__)
+write_bytes_sync.__doc__ = """Writes raw bytes `content` to the file at `path`, creating or truncating it. Returns the number of bytes written.
 
 Raises:
     Io"""
@@ -183,45 +178,45 @@ class MkdirOptions(pydantic.BaseModel):
     recursive: bool
 
 
-read_dir       = _define_function("baml.fs.read_dir", "sync",  ["path"], binding_name="read_dir", binding_qualname="read_dir", binding_module=__name__)
+read_dir      = _define_function("baml.fs.read_dir", "async", ["path"], binding_name="read_dir", binding_qualname="read_dir", binding_module=__name__)
 read_dir.__doc__ = """Returns an array of directory entries for the directory at `path`.
 
 Raises:
     Io"""
-read_dir_async = _define_function("baml.fs.read_dir", "async", ["path"], binding_name="read_dir_async", binding_qualname="read_dir_async", binding_module=__name__)
-read_dir_async.__doc__ = """Returns an array of directory entries for the directory at `path`.
+read_dir_sync = _define_function("baml.fs.read_dir", "sync",  ["path"], binding_name="read_dir_sync", binding_qualname="read_dir_sync", binding_module=__name__)
+read_dir_sync.__doc__ = """Returns an array of directory entries for the directory at `path`.
 
 Raises:
     Io"""
 
 
-mkdir       = _define_function("baml.fs.mkdir", "sync",  ["path", "options"], binding_name="mkdir", binding_qualname="mkdir", binding_module=__name__)
+mkdir      = _define_function("baml.fs.mkdir", "async", ["path", "options"], binding_name="mkdir", binding_qualname="mkdir", binding_module=__name__)
 mkdir.__doc__ = """Creates the directory at `path`. Pass `MkdirOptions { recursive: true }` to create parent directories.
 
 Raises:
     Io"""
-mkdir_async = _define_function("baml.fs.mkdir", "async", ["path", "options"], binding_name="mkdir_async", binding_qualname="mkdir_async", binding_module=__name__)
-mkdir_async.__doc__ = """Creates the directory at `path`. Pass `MkdirOptions { recursive: true }` to create parent directories.
+mkdir_sync = _define_function("baml.fs.mkdir", "sync",  ["path", "options"], binding_name="mkdir_sync", binding_qualname="mkdir_sync", binding_module=__name__)
+mkdir_sync.__doc__ = """Creates the directory at `path`. Pass `MkdirOptions { recursive: true }` to create parent directories.
 
 Raises:
     Io"""
 
 
-remove_dir       = _define_function("baml.fs.remove_dir", "sync",  ["path"], binding_name="remove_dir", binding_qualname="remove_dir", binding_module=__name__)
+remove_dir      = _define_function("baml.fs.remove_dir", "async", ["path"], binding_name="remove_dir", binding_qualname="remove_dir", binding_module=__name__)
 remove_dir.__doc__ = """Removes the empty directory at `path`. Throws `Io` if `path` is not a
 directory, is not empty, or does not exist. Mirrors Bun's `fs.promises.rmdir`.
 
 Raises:
     Io"""
-remove_dir_async = _define_function("baml.fs.remove_dir", "async", ["path"], binding_name="remove_dir_async", binding_qualname="remove_dir_async", binding_module=__name__)
-remove_dir_async.__doc__ = """Removes the empty directory at `path`. Throws `Io` if `path` is not a
+remove_dir_sync = _define_function("baml.fs.remove_dir", "sync",  ["path"], binding_name="remove_dir_sync", binding_qualname="remove_dir_sync", binding_module=__name__)
+remove_dir_sync.__doc__ = """Removes the empty directory at `path`. Throws `Io` if `path` is not a
 directory, is not empty, or does not exist. Mirrors Bun's `fs.promises.rmdir`.
 
 Raises:
     Io"""
 
 
-remove_dir_all       = _define_function("baml.fs.remove_dir_all", "sync",  ["path"], binding_name="remove_dir_all", binding_qualname="remove_dir_all", binding_module=__name__)
+remove_dir_all      = _define_function("baml.fs.remove_dir_all", "async", ["path"], binding_name="remove_dir_all", binding_qualname="remove_dir_all", binding_module=__name__)
 remove_dir_all.__doc__ = """Recursively removes the directory at `path` and all of its contents.
 Idempotent: returns successfully if `path` does not exist. Like Bun's
 `fs.promises.rm(path, { recursive: true, force: true })` for directory trees
@@ -230,8 +225,8 @@ throws `Io` if `path` is a regular file.
 
 Raises:
     Io"""
-remove_dir_all_async = _define_function("baml.fs.remove_dir_all", "async", ["path"], binding_name="remove_dir_all_async", binding_qualname="remove_dir_all_async", binding_module=__name__)
-remove_dir_all_async.__doc__ = """Recursively removes the directory at `path` and all of its contents.
+remove_dir_all_sync = _define_function("baml.fs.remove_dir_all", "sync",  ["path"], binding_name="remove_dir_all_sync", binding_qualname="remove_dir_all_sync", binding_module=__name__)
+remove_dir_all_sync.__doc__ = """Recursively removes the directory at `path` and all of its contents.
 Idempotent: returns successfully if `path` does not exist. Like Bun's
 `fs.promises.rm(path, { recursive: true, force: true })` for directory trees
 and missing paths — but, unlike `rm -rf`, it targets directories only and
@@ -241,7 +236,7 @@ Raises:
     Io"""
 
 
-chmod       = _define_function("baml.fs.chmod", "sync",  ["path", "mode"], binding_name="chmod", binding_qualname="chmod", binding_module=__name__)
+chmod      = _define_function("baml.fs.chmod", "async", ["path", "mode"], binding_name="chmod", binding_qualname="chmod", binding_module=__name__)
 chmod.__doc__ = """Changes the permissions of the file at `path` to `mode`.
 
 `mode` is the POSIX (unix) mode octal permissions value:
@@ -264,8 +259,8 @@ Windows even when the resulting attribute is unchanged.
 
 Raises:
     Io, InvalidArgument"""
-chmod_async = _define_function("baml.fs.chmod", "async", ["path", "mode"], binding_name="chmod_async", binding_qualname="chmod_async", binding_module=__name__)
-chmod_async.__doc__ = """Changes the permissions of the file at `path` to `mode`.
+chmod_sync = _define_function("baml.fs.chmod", "sync",  ["path", "mode"], binding_name="chmod_sync", binding_qualname="chmod_sync", binding_module=__name__)
+chmod_sync.__doc__ = """Changes the permissions of the file at `path` to `mode`.
 
 `mode` is the POSIX (unix) mode octal permissions value:
 a numeric bitmask typically using three octal digits `0oUGO` (permissions for user/group/other)
@@ -289,7 +284,7 @@ Raises:
     Io, InvalidArgument"""
 
 
-symlink       = _define_function("baml.fs.symlink", "sync",  ["target", "path"], binding_name="symlink", binding_qualname="symlink", binding_module=__name__)
+symlink      = _define_function("baml.fs.symlink", "async", ["target", "path"], binding_name="symlink", binding_qualname="symlink", binding_module=__name__)
 symlink.__doc__ = """Creates a symbolic link at `path` that points to `target`.
 
 `target` is stored verbatim and need not exist: a dangling link is created
@@ -306,8 +301,8 @@ always a file link), and creating one requires Developer Mode or
 
 Raises:
     Io"""
-symlink_async = _define_function("baml.fs.symlink", "async", ["target", "path"], binding_name="symlink_async", binding_qualname="symlink_async", binding_module=__name__)
-symlink_async.__doc__ = """Creates a symbolic link at `path` that points to `target`.
+symlink_sync = _define_function("baml.fs.symlink", "sync",  ["target", "path"], binding_name="symlink_sync", binding_qualname="symlink_sync", binding_module=__name__)
+symlink_sync.__doc__ = """Creates a symbolic link at `path` that points to `target`.
 
 `target` is stored verbatim and need not exist: a dangling link is created
 if it does not. A relative `target` is resolved by the operating system
@@ -325,34 +320,167 @@ Raises:
     Io"""
 
 
+class Metadata(pydantic.BaseModel):
+    """
+    Filesystem metadata, following symlinks.
+
+    Attributes:
+        is_file
+        is_dir
+        is_executable: Unix execute bits; on Windows true for regular files.
+        modified_ms
+    """
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+    is_file: bool
+    is_dir: bool
+    is_executable: bool
+    modified_ms: typing.Optional[int] = None
+
+
+metadata      = _define_function("baml.fs.metadata", "async", ["path"], binding_name="metadata", binding_qualname="metadata", binding_module=__name__)
+metadata.__doc__ = """Raises:
+    Io"""
+metadata_sync = _define_function("baml.fs.metadata", "sync",  ["path"], binding_name="metadata_sync", binding_qualname="metadata_sync", binding_module=__name__)
+metadata_sync.__doc__ = """Raises:
+    Io"""
+
+
+rename      = _define_function("baml.fs.rename", "async", ["source", "destination"], binding_name="rename", binding_qualname="rename", binding_module=__name__)
+rename.__doc__ = """Renames a file or directory using the OS operation. Replacement semantics are platform dependent.
+
+Raises:
+    Io"""
+rename_sync = _define_function("baml.fs.rename", "sync",  ["source", "destination"], binding_name="rename_sync", binding_qualname="rename_sync", binding_module=__name__)
+rename_sync.__doc__ = """Renames a file or directory using the OS operation. Replacement semantics are platform dependent.
+
+Raises:
+    Io"""
+
+
+canonicalize      = _define_function("baml.fs.canonicalize", "async", ["path"], binding_name="canonicalize", binding_qualname="canonicalize", binding_module=__name__)
+canonicalize.__doc__ = """Returns the physical absolute path, resolving symlinks. The path must exist.
+
+Raises:
+    Io"""
+canonicalize_sync = _define_function("baml.fs.canonicalize", "sync",  ["path"], binding_name="canonicalize_sync", binding_qualname="canonicalize_sync", binding_module=__name__)
+canonicalize_sync.__doc__ = """Returns the physical absolute path, resolving symlinks. The path must exist.
+
+Raises:
+    Io"""
+
+
+write_atomic      = _define_function("baml.fs.write_atomic", "async", ["path", "content"], binding_name="write_atomic", binding_qualname="write_atomic", binding_module=__name__)
+write_atomic.__doc__ = """Writes through a unique temporary file beside destination, then atomically replaces it.
+Readers observe either the old complete file or the new complete file.
+
+Raises:
+    Io"""
+write_atomic_sync = _define_function("baml.fs.write_atomic", "sync",  ["path", "content"], binding_name="write_atomic_sync", binding_qualname="write_atomic_sync", binding_module=__name__)
+write_atomic_sync.__doc__ = """Writes through a unique temporary file beside destination, then atomically replaces it.
+Readers observe either the old complete file or the new complete file.
+
+Raises:
+    Io"""
+
+
+make_temp_dir      = _define_function("baml.fs.make_temp_dir", "async", ["prefix"], binding_name="make_temp_dir", binding_qualname="make_temp_dir", binding_module=__name__)
+make_temp_dir.__doc__ = """Creates a new, empty directory in the system temporary directory and
+returns its absolute path. The name is `prefix` followed by random
+characters, and only the current user can access it. Like Go's
+`os.MkdirTemp` and Python's `tempfile.mkdtemp`, the directory is not
+removed automatically: remove it with `remove_dir_all` when done.
+
+# Throws
+
+- `InvalidArgument` if `prefix` contains a path separator.
+- `Io` if the directory cannot be created.
+
+Raises:
+    Io, InvalidArgument"""
+make_temp_dir_sync = _define_function("baml.fs.make_temp_dir", "sync",  ["prefix"], binding_name="make_temp_dir_sync", binding_qualname="make_temp_dir_sync", binding_module=__name__)
+make_temp_dir_sync.__doc__ = """Creates a new, empty directory in the system temporary directory and
+returns its absolute path. The name is `prefix` followed by random
+characters, and only the current user can access it. Like Go's
+`os.MkdirTemp` and Python's `tempfile.mkdtemp`, the directory is not
+removed automatically: remove it with `remove_dir_all` when done.
+
+# Throws
+
+- `InvalidArgument` if `prefix` contains a path separator.
+- `Io` if the directory cannot be created.
+
+Raises:
+    Io, InvalidArgument"""
+
+
+class Lock(_BamlOpaque):
+    """
+    An advisory cross-process lock. Keep the handle alive; close or process exit releases it.
+    The lock file remains on disk and must not be deleted while other processes may use it.
+    """
+    __slots__ = ()
+    close      = _define_function("baml.fs.Lock.close", "async", ["self"], binding_name="close", binding_qualname="Lock.close", binding_module=__name__)
+    close_sync = _define_function("baml.fs.Lock.close", "sync",  ["self"], binding_name="close_sync", binding_qualname="Lock.close_sync", binding_module=__name__)
+
+
+lock      = _define_function("baml.fs.lock", "async", ["path", "timeout_ms"], binding_name="lock", binding_qualname="lock", binding_module=__name__)
+lock.__doc__ = """Acquires an exclusive advisory lock, waiting up to timeout_ms. Creates missing parent directories.
+
+Raises:
+    Io"""
+lock_sync = _define_function("baml.fs.lock", "sync",  ["path", "timeout_ms"], binding_name="lock_sync", binding_qualname="lock_sync", binding_module=__name__)
+lock_sync.__doc__ = """Acquires an exclusive advisory lock, waiting up to timeout_ms. Creates missing parent directories.
+
+Raises:
+    Io"""
+
+
 __all__ = [
     "File",
     "open",
-    "open_async",
+    "open_sync",
     "exists",
-    "exists_async",
+    "exists_sync",
     "remove",
-    "remove_async",
+    "remove_sync",
     "size",
-    "size_async",
+    "size_sync",
     "read",
-    "read_async",
+    "read_sync",
     "write",
-    "write_async",
+    "write_sync",
     "write_bytes",
-    "write_bytes_async",
+    "write_bytes_sync",
     "DirEntry",
     "MkdirOptions",
     "read_dir",
-    "read_dir_async",
+    "read_dir_sync",
     "mkdir",
-    "mkdir_async",
+    "mkdir_sync",
     "remove_dir",
-    "remove_dir_async",
+    "remove_dir_sync",
     "remove_dir_all",
-    "remove_dir_all_async",
+    "remove_dir_all_sync",
     "chmod",
-    "chmod_async",
+    "chmod_sync",
     "symlink",
-    "symlink_async",
+    "symlink_sync",
+    "Metadata",
+    "metadata",
+    "metadata_sync",
+    "rename",
+    "rename_sync",
+    "canonicalize",
+    "canonicalize_sync",
+    "write_atomic",
+    "write_atomic_sync",
+    "make_temp_dir",
+    "make_temp_dir_sync",
+    "Lock",
+    "lock",
+    "lock_sync",
 ]

@@ -22,10 +22,25 @@ PluginSupports = Callable[[Path], bool]
 UNSUPPORTED_EXTENSION = "unsupported_extension"
 PLUGIN_REASON_PREFIX = "plugin_"
 
+BOUNDED_PATH_POLICY = ".mcp-index-bounded"
+
+
+def uses_project_bounded_paths(root: Path) -> bool:
+    """Opt into this project's historical reduced-shard list at the checkout root."""
+    policy = root / BOUNDED_PATH_POLICY
+    if policy.is_symlink() or not policy.is_file():
+        return False
+    with policy.open("rb") as source:
+        return source.read(64).strip() == b"code-index-mcp-v1" and not source.read(1)
+
+
 # Committed files that are indexed through exact, bounded shards instead of a
 # language plugin. They are stored even when their language has no enabled
 # plugin, so admission must accept them too.
 EXACT_BOUNDED_PYTHON_PATHS = {
+    "scripts/create_multi_repo_visual_report.py": "exact_multi_repo_visual_report",
+    "scripts/quick_mcp_vs_native_validation.py": "exact_quick_mcp_vs_native_validation",
+    "tests/test_artifact_publish_race.py": "exact_artifact_publish_race",
     "tests/root_tests/run_reranking_tests.py": "exact_run_reranking_tests_rebound",
     "tests/root_tests/test_swift_plugin.py": "exact_test_swift_plugin_rebound",
     "tests/root_tests/test_mcp_database_efficiency.py": (
@@ -105,10 +120,12 @@ def exact_bounded_reason(path: Path, root: Path) -> Optional[str]:
     suffix = path.suffix.lower()
     if suffix == ".py":
         relative = _relative_posix(path, root)
-        return EXACT_BOUNDED_PYTHON_PATHS.get(relative) if relative else None
+        reason = EXACT_BOUNDED_PYTHON_PATHS.get(relative) if relative else None
+        return reason if reason and uses_project_bounded_paths(root) else None
     if suffix in _SHELL_SUFFIXES:
         relative = _relative_posix(path, root)
-        return EXACT_BOUNDED_SHELL_PATHS.get(relative) if relative else None
+        reason = EXACT_BOUNDED_SHELL_PATHS.get(relative) if relative else None
+        return reason if reason and uses_project_bounded_paths(root) else None
     if suffix == ".json":
         return GenericTreeSitterPlugin.exact_bounded_json_reason(path, root)
     if suffix == ".jsonl":
@@ -130,21 +147,19 @@ def plugin_admission_reason(
     ``plugin_supports`` supplies that last check; callers without loaded
     plugins (the default sweep wiring) omit it.
     """
-    from ..plugins.language_registry import get_all_extensions, get_language_by_extension
+    from ..plugins.language_registry import get_language_by_extension
     from ..plugins.plugin_factory import PluginFactory
 
     if exact_bounded_reason(path, root) is not None:
         return None
-    if path.suffix not in get_all_extensions():
+    language = get_language_by_extension(path.suffix)
+    if language is None:
         if plugin_supports is not None and plugin_supports(path):
             return None
         return UNSUPPORTED_EXTENSION
-    language = get_language_by_extension(path.suffix.lower())
-    state = "unsupported"
-    if language is not None:
-        state = PluginFactory.get_plugin_availability(language)["state"]
-        if state == "enabled":
-            return None
+    state = PluginFactory.get_plugin_availability(language)["state"]
+    if state == "enabled":
+        return None
     if plugin_supports is not None and plugin_supports(path):
         return None
     return f"{PLUGIN_REASON_PREFIX}{state}"

@@ -29,25 +29,20 @@ if typing.TYPE_CHECKING:
     from ... import baml
 
 from baml_bridge import (
-    BamlPyHandle as _BamlPyHandle,
+    BamlOpaque as _BamlOpaque,
     define_function as _define_function,
 )
 
 
-class WebSocket(pydantic.BaseModel):
+class WebSocket(_BamlOpaque):
     """A WebSocket connection."""
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    send       = _define_function("baml.ws.WebSocket.send", "sync",  ["self", "data"], binding_name="send", binding_qualname="WebSocket.send", binding_module=__name__)
-    send_async = _define_function("baml.ws.WebSocket.send", "async", ["self", "data"], binding_name="send_async", binding_qualname="WebSocket.send_async", binding_module=__name__)
-    next       = _define_function("baml.ws.WebSocket.next", "sync",  ["self"], binding_name="next", binding_qualname="WebSocket.next", binding_module=__name__)
-    next_async = _define_function("baml.ws.WebSocket.next", "async", ["self"], binding_name="next_async", binding_qualname="WebSocket.next_async", binding_module=__name__)
-    close       = _define_function("baml.ws.WebSocket.close", "sync",  ["self", "code", "reason"], binding_name="close", binding_qualname="WebSocket.close", binding_module=__name__)
-    close_async = _define_function("baml.ws.WebSocket.close", "async", ["self", "code", "reason"], binding_name="close_async", binding_qualname="WebSocket.close_async", binding_module=__name__)
+    __slots__ = ()
+    send      = _define_function("baml.ws.WebSocket.send", "async", ["self", "data"], binding_name="send", binding_qualname="WebSocket.send", binding_module=__name__)
+    send_sync = _define_function("baml.ws.WebSocket.send", "sync",  ["self", "data"], binding_name="send_sync", binding_qualname="WebSocket.send_sync", binding_module=__name__)
+    next      = _define_function("baml.ws.WebSocket.next", "async", ["self"], binding_name="next", binding_qualname="WebSocket.next", binding_module=__name__)
+    next_sync = _define_function("baml.ws.WebSocket.next", "sync",  ["self"], binding_name="next_sync", binding_qualname="WebSocket.next_sync", binding_module=__name__)
+    close      = _define_function("baml.ws.WebSocket.close", "async", ["self", "code", "reason"], binding_name="close", binding_qualname="WebSocket.close", binding_module=__name__)
+    close_sync = _define_function("baml.ws.WebSocket.close", "sync",  ["self", "code", "reason"], binding_name="close_sync", binding_qualname="WebSocket.close_sync", binding_module=__name__)
 
 
 class CloseEvent(pydantic.BaseModel):
@@ -70,7 +65,7 @@ class CloseEvent(pydantic.BaseModel):
     reason: str
 
 
-connect       = _define_function("baml.ws.connect", "sync",  ["url", "headers"], ["timeout"], binding_name="connect", binding_qualname="connect", binding_module=__name__)
+connect      = _define_function("baml.ws.connect", "async", ["url", "headers"], ["timeout"], binding_name="connect", binding_qualname="connect", binding_module=__name__)
 connect.__doc__ = """Open a WebSocket connection with additional request headers.
 
 # Throws
@@ -80,8 +75,8 @@ connect.__doc__ = """Open a WebSocket connection with additional request headers
 
 Raises:
     Io, Timeout"""
-connect_async = _define_function("baml.ws.connect", "async", ["url", "headers"], ["timeout"], binding_name="connect_async", binding_qualname="connect_async", binding_module=__name__)
-connect_async.__doc__ = """Open a WebSocket connection with additional request headers.
+connect_sync = _define_function("baml.ws.connect", "sync",  ["url", "headers"], ["timeout"], binding_name="connect_sync", binding_qualname="connect_sync", binding_module=__name__)
+connect_sync.__doc__ = """Open a WebSocket connection with additional request headers.
 
 # Throws
 
@@ -92,11 +87,11 @@ Raises:
     Io, Timeout"""
 
 
-_connect       = _define_function("baml.ws._connect", "sync",  ["url", "headers", "timeout_nanos"], binding_name="_connect", binding_qualname="_connect", binding_module=__name__)
+_connect      = _define_function("baml.ws._connect", "async", ["url", "headers", "timeout_nanos"], binding_name="_connect", binding_qualname="_connect", binding_module=__name__)
 _connect.__doc__ = """Raises:
     Io, Timeout"""
-_connect_async = _define_function("baml.ws._connect", "async", ["url", "headers", "timeout_nanos"], binding_name="_connect_async", binding_qualname="_connect_async", binding_module=__name__)
-_connect_async.__doc__ = """Raises:
+_connect_sync = _define_function("baml.ws._connect", "sync",  ["url", "headers", "timeout_nanos"], binding_name="_connect_sync", binding_qualname="_connect_sync", binding_module=__name__)
+_connect_sync.__doc__ = """Raises:
     Io, Timeout"""
 
 
@@ -104,5 +99,5 @@ __all__ = [
     "WebSocket",
     "CloseEvent",
     "connect",
-    "connect_async",
+    "connect_sync",
 ]

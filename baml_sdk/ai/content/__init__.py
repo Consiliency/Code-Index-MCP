@@ -85,18 +85,18 @@ class Media(pydantic.BaseModel):
     media: ai.MediaPart
     provider_id: typing.Optional[str] = None
     revised_prompt: typing.Optional[str] = None
-    new       = staticmethod(_define_function("ai.content.Media.new", "sync",  ["value"], ["provider_id", "revised_prompt"], binding_name="new", binding_qualname="Media.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("ai.content.Media.new", "async", ["value"], ["provider_id", "revised_prompt"], binding_name="new_async", binding_qualname="Media.new_async", binding_module=__name__))
-    kind       = _define_function("ai.content.Media.kind", "sync",  ["self"], binding_name="kind", binding_qualname="Media.kind", binding_module=__name__)
-    kind_async = _define_function("ai.content.Media.kind", "async", ["self"], binding_name="kind_async", binding_qualname="Media.kind_async", binding_module=__name__)
+    new      = staticmethod(_define_function("ai.content.Media.new", "async", ["value"], ["provider_id", "revised_prompt"], binding_name="new", binding_qualname="Media.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("ai.content.Media.new", "sync",  ["value"], ["provider_id", "revised_prompt"], binding_name="new_sync", binding_qualname="Media.new_sync", binding_module=__name__))
+    kind      = _define_function("ai.content.Media.kind", "async", ["self"], binding_name="kind", binding_qualname="Media.kind", binding_module=__name__)
+    kind_sync = _define_function("ai.content.Media.kind", "sync",  ["self"], binding_name="kind_sync", binding_qualname="Media.kind_sync", binding_module=__name__)
 
 
-blocks       = _define_function("ai.content.blocks", "sync",  ["items"], binding_name="blocks", binding_qualname="blocks", binding_module=__name__)
-blocks_async = _define_function("ai.content.blocks", "async", ["items"], binding_name="blocks_async", binding_qualname="blocks_async", binding_module=__name__)
+blocks      = _define_function("ai.content.blocks", "async", ["items"], binding_name="blocks", binding_qualname="blocks", binding_module=__name__)
+blocks_sync = _define_function("ai.content.blocks", "sync",  ["items"], binding_name="blocks_sync", binding_qualname="blocks_sync", binding_module=__name__)
 
 
-text       = _define_function("ai.content.text", "sync",  ["content"], binding_name="text", binding_qualname="text", binding_module=__name__)
-text_async = _define_function("ai.content.text", "async", ["content"], binding_name="text_async", binding_qualname="text_async", binding_module=__name__)
+text      = _define_function("ai.content.text", "async", ["content"], binding_name="text", binding_qualname="text", binding_module=__name__)
+text_sync = _define_function("ai.content.text", "sync",  ["content"], binding_name="text_sync", binding_qualname="text_sync", binding_module=__name__)
 
 
 class StopReason(str, enum.Enum):
@@ -130,9 +130,9 @@ __all__ = [
     "ToolUse",
     "Media",
     "blocks",
-    "blocks_async",
+    "blocks_sync",
     "text",
-    "text_async",
+    "text_sync",
     "StopReason",
     "Block",
     "ModelBlock",

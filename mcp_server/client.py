@@ -2,19 +2,28 @@
 
 from __future__ import annotations
 
+import sqlite3
+import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Sequence
 
 from mcp_server.cli.bootstrap import initialize_stateless_services
+from mcp_server.config.env_vars import get_index_git_timeout_seconds
+from mcp_server.core.ignore_patterns import build_walker_filter
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.core.repo_resolver import RepoResolver, run_repository_mutation
-from mcp_server.dispatcher.protocol import DispatcherProtocol
+from mcp_server.dispatcher.protocol import DispatcherProtocol, RoleRequest
 from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
-    fresh_readiness,
+    RepositoryReadiness,
+    SemanticReadiness,
+    SemanticReadinessState,
     readiness_queryable,
     readiness_snapshot,
 )
+from mcp_server.indexing.decision_policy import ROLES, Role
+from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.storage.store_registry import StoreRegistry
 
 from .client_types import (
@@ -25,6 +34,8 @@ from .client_types import (
     ClientStatusResult,
     ClientSymbolResult,
     IndexUnavailable,
+    SearchRequestError,
+    validate_search_mode,
 )
 
 
@@ -56,10 +67,12 @@ def build_search_options(
     history_labels: Sequence[str] | str | None = None,
     history_repos: Sequence[str] | str | None = None,
     include_source_metadata: bool = False,
+    role: Role | None = None,
 ) -> ClientSearchOptions:
     try:
         return ClientSearchOptions(
             query=query,
+            role=role,
             repository=str(repository) if repository is not None else None,
             semantic=semantic,
             fuzzy=fuzzy,
@@ -71,6 +84,8 @@ def build_search_options(
             include_source_metadata=include_source_metadata,
         )
     except ValueError as exc:
+        if str(exc).startswith("role must"):
+            raise ClientValidationError("Invalid query", str(exc)) from exc
         if str(exc) == "'query' parameter is required":
             raise ClientValidationError(
                 "Invalid query",
@@ -100,26 +115,28 @@ def _index_unavailable(readiness: Any) -> IndexUnavailable:
     )
 
 
-def _generation_unavailable(repo_resolver, ctx) -> IndexUnavailable | None:
-    if isinstance(repo_resolver, RepoResolver) and (
-        ctx is None or not repo_resolver.is_current(ctx)
-    ):
-        return IndexUnavailable(
-            readiness={},
-            message="Repository generation changed during query admission or execution.",
-            remediation="Re-check readiness and retry against the current generation.",
-        )
-    return None
-
-
-def _fresh_generation_unavailable(repo_resolver, ctx) -> IndexUnavailable | None:
-    """The one post-query recheck: observe git again, outside the request snapshot.
-
-    Catches a HEAD that moved or a tracked tree that became dirty while the
-    query ran, as well as a publish swap, so the caller retries (#145).
-    """
-    with fresh_readiness():
-        return _generation_unavailable(repo_resolver, ctx)
+def _check_query_generation(
+    repo_resolver: RepoResolver | None,
+    ctx: RepoContext | None,
+    readiness: RepositoryReadiness | None,
+    *,
+    fresh: bool,
+) -> tuple[RepositoryReadiness | None, IndexUnavailable | None]:
+    """Keep admission in the snapshot and use the final observation for results."""
+    if not isinstance(repo_resolver, RepoResolver):
+        return readiness, None
+    if ctx is not None:
+        if fresh:
+            current = repo_resolver.fresh_query_readiness(ctx, readiness)
+            if current is not None:
+                return current, None
+        elif repo_resolver.is_current(ctx):
+            return readiness, None
+    return None, IndexUnavailable(
+        readiness={},
+        message="Repository generation changed during query admission or execution.",
+        remediation="Re-check readiness and retry against the current generation.",
+    )
 
 
 def _unavailable_search(
@@ -186,12 +203,18 @@ def _resolve_ctx(
         return None
 
 
-def _search_kwargs(options: ClientSearchOptions) -> dict[str, Any]:
+def _search_kwargs(
+    options: ClientSearchOptions, role_request: RoleRequest | None = None
+) -> dict[str, Any]:
     kwargs: dict[str, Any] = {
         "semantic": options.semantic,
         "fuzzy": options.fuzzy,
         "limit": options.limit,
     }
+    if options.role is not None:
+        kwargs["role"] = options.role
+        if role_request is not None:
+            kwargs["role_request"] = role_request
     if (
         options.source_type is not None
         or options.friction_categories
@@ -222,6 +245,8 @@ def _search_match_from_raw(raw: Any) -> ClientSearchMatch:
             semantic_source=raw.get("semantic_source"),
             semantic_profile_id=raw.get("semantic_profile_id"),
             semantic_collection_name=raw.get("semantic_collection_name"),
+            language=raw.get("language"),
+            _snippet_line=raw.get("_snippet_line"),
         )
     return ClientSearchMatch(
         file=str(getattr(raw, "file", "")),
@@ -234,6 +259,24 @@ def _search_match_from_raw(raw: Any) -> ClientSearchMatch:
         semantic_source=getattr(raw, "semantic_source", None),
         semantic_profile_id=getattr(raw, "semantic_profile_id", None),
         semantic_collection_name=getattr(raw, "semantic_collection_name", None),
+        language=getattr(raw, "language", None),
+    )
+
+
+def _search_error(
+    options: ClientSearchOptions, code: str, message: str, readiness: Any = None
+) -> ClientSearchResult:
+    return ClientSearchResult(
+        query=options.query,
+        message=message,
+        code=code,
+        readiness=readiness.to_dict() if readiness is not None else None,
+        semantic_requested=options.semantic,
+        source_type=options.source_type,
+        friction_categories=options.friction_categories,
+        history_labels=options.history_labels,
+        history_repos=options.history_repos,
+        include_source_metadata=options.include_source_metadata,
     )
 
 
@@ -244,7 +287,30 @@ def execute_search_service(
     options: ClientSearchOptions,
     workspace_root: Path | None = None,
     ctx: RepoContext | None = None,
+    role_request: RoleRequest | None = None,
 ) -> ClientSearchResult:
+    if options.role is not None:
+        if type(options.role) is not str or options.role not in ROLES:
+            raise ClientValidationError("Invalid query", "Invalid search role")
+        role_request = role_request or RoleRequest()
+        if options.semantic:
+            # Readiness can refuse a semantic request before dispatch.
+            role_request.skip("unsupported_role")
+    else:
+        role_request = None
+    try:
+        validate_search_mode(
+            semantic=options.semantic,
+            fuzzy=options.fuzzy,
+            filtered=bool(
+                options.source_type
+                or options.friction_categories
+                or options.history_labels
+                or options.history_repos
+            ),
+        )
+    except SearchRequestError as exc:
+        return _search_error(options, exc.code, str(exc))
     # One git observation per checkout admits the query and builds its
     # context; only the post-query recheck observes git again (#145).
     with readiness_snapshot():
@@ -254,6 +320,7 @@ def execute_search_service(
             options=options,
             workspace_root=workspace_root,
             ctx=ctx,
+            role_request=role_request,
         )
 
 
@@ -264,6 +331,7 @@ def _execute_search_service(
     options: ClientSearchOptions,
     workspace_root: Path | None,
     ctx: RepoContext | None,
+    role_request: RoleRequest | None,
 ) -> ClientSearchResult:
     readiness = (
         _resolve_readiness(repo_resolver, options.repository, workspace_root=workspace_root)
@@ -278,11 +346,60 @@ def _execute_search_service(
 
     if ctx is None and repo_resolver is not None:
         ctx = _resolve_ctx(repo_resolver, options.repository, workspace_root=workspace_root)
-    unavailable = _generation_unavailable(repo_resolver, ctx)
+    readiness, unavailable = _check_query_generation(repo_resolver, ctx, readiness, fresh=False)
     if unavailable is not None:
         return _unavailable_search(options, unavailable)
-    semantic_readiness = None
-    if options.semantic and ctx is not None:
+    if ctx is None:
+        raise RuntimeError("Repository context could not be resolved")
+
+    def dispatch() -> ClientSearchResult:
+        return _search_in_generation(
+            dispatcher, repo_resolver, options, ctx, readiness, role_request
+        )
+
+    if not options.semantic or not isinstance(ctx.sqlite_store, SQLiteStore):
+        return dispatch()
+
+    # In-place summary replacement can exchange points without changing the
+    # generation, collection, or any of the readiness counts. Guard misses too.
+    store = ctx.sqlite_store
+    try:
+        with store.observe_query_commits() as changed:
+            result = dispatch()
+            if result.code or result.index_unavailable or not changed():
+                return result
+    except sqlite3.Error:
+        return _search_error(
+            options, "semantic_search_failed", "Could not verify the semantic index.", readiness
+        )
+    current = ReadinessClassifier.classify_semantic_registered(ctx.registry_entry, store)
+    if current.ready:
+        current = replace(
+            current,
+            state=SemanticReadinessState.SEMANTIC_STALE,
+            remediation="Retry the query against the updated semantic index.",
+        )
+    return replace(
+        result,
+        results=(),
+        rerank={**result.rerank, "returned_count": 0} if result.rerank is not None else None,
+        code="semantic_not_ready",
+        semantic_readiness=current.to_dict(),
+        message="Index changed during semantic search. Retry the query.",
+        semantic_fallback_status="refused_not_ready",
+    )
+
+
+def _search_in_generation(
+    dispatcher: DispatcherProtocol,
+    repo_resolver: RepoResolver | None,
+    options: ClientSearchOptions,
+    ctx: RepoContext,
+    readiness: RepositoryReadiness | None,
+    role_request: RoleRequest | None,
+) -> ClientSearchResult:
+    semantic_readiness: SemanticReadiness | None = None
+    if options.semantic:
         semantic_readiness = ReadinessClassifier.classify_semantic_registered(
             ctx.registry_entry,
             ctx.sqlite_store,
@@ -293,6 +410,7 @@ def _execute_search_service(
                 message="Semantic search requested, but enriched semantic vectors are not ready.",
                 code="semantic_not_ready",
                 semantic_requested=True,
+                rerank=role_request.diagnostics if role_request else None,
                 semantic_source="semantic",
                 semantic_profile_id=semantic_readiness.profile_id,
                 semantic_collection_name=semantic_readiness.collection_name,
@@ -306,21 +424,31 @@ def _execute_search_service(
                 include_source_metadata=options.include_source_metadata,
             )
 
-    if ctx is None:
-        raise RuntimeError("Repository context could not be resolved")
-
     try:
-        raw_results = list(dispatcher.search(ctx, options.query, **_search_kwargs(options)))
-    except Exception:
-        unavailable = _fresh_generation_unavailable(repo_resolver, ctx)
+        hits = dispatcher.search(ctx, options.query, **_search_kwargs(options, role_request))
+        matches = tuple(_search_match_from_raw(item) for item in hits)
+        if semantic_readiness is not None:
+            for match in matches:
+                if (
+                    match.semantic_source != "semantic"
+                    or match.semantic_profile_id not in (None, semantic_readiness.profile_id)
+                    or match.semantic_collection_name
+                    not in (None, semantic_readiness.collection_name)
+                ):
+                    raise RuntimeError("Semantic result provenance differs from admitted index")
+    except Exception as exc:
+        readiness, unavailable = _check_query_generation(repo_resolver, ctx, readiness, fresh=True)
         if unavailable is not None:
             return _unavailable_search(options, unavailable)
+        if isinstance(exc, SearchRequestError):
+            return _search_error(options, exc.code, str(exc), readiness)
         if options.semantic:
             return ClientSearchResult(
                 query=options.query,
                 message="Semantic search failed at runtime; lexical fallback was not used.",
                 code="semantic_search_failed",
                 semantic_requested=True,
+                rerank=role_request.diagnostics if role_request else None,
                 semantic_source="semantic",
                 semantic_profile_id=getattr(semantic_readiness, "profile_id", None),
                 semantic_collection_name=getattr(semantic_readiness, "collection_name", None),
@@ -335,15 +463,23 @@ def _execute_search_service(
                 history_repos=options.history_repos,
                 include_source_metadata=options.include_source_metadata,
             )
-        raise
+        return _search_error(
+            options,
+            "search_failed",
+            "The search service could not complete the request.",
+            readiness,
+        )
 
-    unavailable = _fresh_generation_unavailable(repo_resolver, ctx)
+    readiness, unavailable = _check_query_generation(repo_resolver, ctx, readiness, fresh=True)
     if unavailable is not None:
         return _unavailable_search(options, unavailable)
+    rerank = role_request.diagnostics if role_request else None
+    if rerank is not None:
+        rerank = {**rerank, "returned_count": len(matches)}
     return ClientSearchResult(
         query=options.query,
-        results=tuple(_search_match_from_raw(item) for item in raw_results),
-        message=None if raw_results else "No results found in index",
+        results=matches,
+        message=None if matches else "No results found in index",
         readiness=readiness.to_dict() if readiness is not None else None,
         semantic_requested=options.semantic,
         semantic_source="semantic" if options.semantic else None,
@@ -359,6 +495,7 @@ def _execute_search_service(
         history_repos=options.history_repos,
         include_source_metadata=options.include_source_metadata,
         coverage=_degraded_coverage(readiness),
+        rerank=rerank,
     )
 
 
@@ -371,6 +508,9 @@ def _degraded_coverage(readiness: Any) -> dict[str, Any] | None:
 
 
 def search_result_for_gateway(result: ClientSearchResult) -> list[dict[str, Any]]:
+    if result.code:
+        # Never project an unhandled service refusal into an authoritative miss.
+        raise RuntimeError(result.code)
     return [
         {
             key: value
@@ -380,6 +520,7 @@ def search_result_for_gateway(result: ClientSearchResult) -> list[dict[str, Any]
                 "line_end": item.line_end,
                 "symbol": item.symbol,
                 "snippet": item.snippet,
+                "_snippet_line": item._snippet_line,
                 "last_indexed": item.last_indexed,
                 "source_metadata": item.source_metadata,
             }.items()
@@ -387,6 +528,47 @@ def search_result_for_gateway(result: ClientSearchResult) -> list[dict[str, Any]
         }
         for item in result.results
     ]
+
+
+def _committed_target(ctx: RepoContext, requested: Path) -> Path | None:
+    """Resolve a scoped Python request against the admitted repository and commit."""
+    try:
+        root = ctx.workspace_root.resolve(strict=True)
+        lexical = root / requested
+        target = lexical.resolve(strict=True)
+        # A scoped request names a committed path, not an alias to a different
+        # scope (possibly the whole repository).
+        if target != lexical:
+            return None
+        relative = target.relative_to(root)
+        if target == root:
+            return target
+        if not (target.is_file() or target.is_dir()):
+            return None
+        # The manager checks this same commit again under its writer lock.
+        # Exact literal paths keep wildcard characters in filenames inert.
+        entry = subprocess.run(
+            [
+                "git",
+                "--literal-pathspecs",
+                "ls-tree",
+                "-z",
+                ctx.registry_entry.last_indexed_commit,
+                "--",
+                relative.as_posix(),
+            ],
+            cwd=root,
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=get_index_git_timeout_seconds(),
+        ).stdout
+    except OSError, ValueError, RuntimeError, subprocess.SubprocessError:
+        return None
+    mode = entry.partition(b" ")[0]
+    if mode not in ({b"100644", b"100755"} if target.is_file() else {b"040000"}):
+        return None
+    return target
 
 
 class IndexItClient:
@@ -490,7 +672,9 @@ class IndexItClient:
             str(repository) if repository is not None else None,
             workspace_root=self.workspace_root,
         )
-        unavailable = _generation_unavailable(self.repo_resolver, ctx)
+        readiness, unavailable = _check_query_generation(
+            self.repo_resolver, ctx, readiness, fresh=False
+        )
         if unavailable is not None:
             return ClientSymbolResult(
                 symbol=symbol,
@@ -505,7 +689,7 @@ class IndexItClient:
         try:
             result = self.dispatcher.lookup(ctx, symbol)
         except Exception:
-            unavailable = _fresh_generation_unavailable(self.repo_resolver, ctx)
+            _, unavailable = _check_query_generation(self.repo_resolver, ctx, readiness, fresh=True)
             if unavailable is None:
                 raise
             return ClientSymbolResult(
@@ -514,7 +698,9 @@ class IndexItClient:
                 index_unavailable=unavailable,
                 message=unavailable.message,
             )
-        unavailable = _fresh_generation_unavailable(self.repo_resolver, ctx)
+        readiness, unavailable = _check_query_generation(
+            self.repo_resolver, ctx, readiness, fresh=True
+        )
         if unavailable is not None:
             return ClientSymbolResult(
                 symbol=symbol,
@@ -561,10 +747,14 @@ class IndexItClient:
         path: str | Path | None = None,
         repository: str | Path | None = None,
     ) -> ClientReindexResult:
-        scope = str(repository) if repository is not None else (str(path) if path else None)
-        readiness = _resolve_readiness(
-            self.repo_resolver, scope, workspace_root=self.workspace_root
-        )
+        requested = Path(path).expanduser() if path is not None else None
+        if repository is not None:
+            scope = str(repository)
+        elif requested is not None and requested.is_absolute():
+            scope = str(requested)
+        else:
+            scope = str(self.workspace_root or Path.cwd())
+        readiness = self.repo_resolver.classify(scope)
         if readiness is not None and not readiness.ready:
             return ClientReindexResult(
                 path=str(path) if path is not None else scope,
@@ -581,8 +771,28 @@ class IndexItClient:
                 mutation_performed=False,
                 message="Repository context could not be resolved",
             )
-        target_path = Path(path).expanduser() if path is not None else ctx.workspace_root
+        target_path = (
+            _committed_target(ctx, requested) if requested is not None else ctx.workspace_root
+        )
+        if target_path is None:
+            return ClientReindexResult(
+                path=str(path),
+                mode=None,
+                mutation_performed=False,
+                message="Choose an existing file or directory committed in the selected repository.",
+            )
         if target_path.is_file():
+            admission = getattr(self.dispatcher, "index_admission_reason", None)
+            if callable(admission):
+                root = ctx.workspace_root
+                reason = admission(ctx.repo_id, target_path, root, build_walker_filter(root))
+                if isinstance(reason, str) and reason:
+                    return ClientReindexResult(
+                        path=str(target_path),
+                        mode=None,
+                        mutation_performed=False,
+                        message="The selected file is excluded by repository policy or plugin support.",
+                    )
             result = run_repository_mutation(
                 self.repo_resolver,
                 ctx,

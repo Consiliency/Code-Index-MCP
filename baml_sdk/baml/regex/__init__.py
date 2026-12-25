@@ -27,7 +27,7 @@ import typing_extensions
 import pydantic
 
 from baml_bridge import (
-    BamlPyHandle as _BamlPyHandle,
+    BamlOpaque as _BamlOpaque,
     define_function as _define_function,
 )
 
@@ -137,7 +137,7 @@ class Error(pydantic.BaseModel):
     span_end: typing.Optional[int] = None
 
 
-class Regex(pydantic.BaseModel):
+class Regex(_BamlOpaque):
     """
     A compiled regular expression.
 
@@ -150,33 +150,25 @@ class Regex(pydantic.BaseModel):
     search budget on a hostile input, which raises `baml.panics.UserPanic`
     rather than quietly reporting "no match" — a missed match would be a wrong
     answer, and only a `backtracking = true` pattern can reach it.
-
-    Attributes:
-        field_handle: Opaque, runtime-owned compiled program.
     """
-    model_config = pydantic.ConfigDict(
-        arbitrary_types_allowed=True,
-        extra="ignore",
-        populate_by_name=True,
-    )
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    has_match       = _define_function("baml.regex.Regex.has_match", "sync",  ["self", "haystack"], binding_name="has_match", binding_qualname="Regex.has_match", binding_module=__name__)
-    has_match_async = _define_function("baml.regex.Regex.has_match", "async", ["self", "haystack"], binding_name="has_match_async", binding_qualname="Regex.has_match_async", binding_module=__name__)
-    match_once       = _define_function("baml.regex.Regex.match_once", "sync",  ["self", "haystack"], binding_name="match_once", binding_qualname="Regex.match_once", binding_module=__name__)
-    match_once_async = _define_function("baml.regex.Regex.match_once", "async", ["self", "haystack"], binding_name="match_once_async", binding_qualname="Regex.match_once_async", binding_module=__name__)
-    match_all       = _define_function("baml.regex.Regex.match_all", "sync",  ["self", "haystack"], binding_name="match_all", binding_qualname="Regex.match_all", binding_module=__name__)
-    match_all_async = _define_function("baml.regex.Regex.match_all", "async", ["self", "haystack"], binding_name="match_all_async", binding_qualname="Regex.match_all_async", binding_module=__name__)
-    match_full       = _define_function("baml.regex.Regex.match_full", "sync",  ["self", "haystack"], binding_name="match_full", binding_qualname="Regex.match_full", binding_module=__name__)
-    match_full_async = _define_function("baml.regex.Regex.match_full", "async", ["self", "haystack"], binding_name="match_full_async", binding_qualname="Regex.match_full_async", binding_module=__name__)
-    split       = _define_function("baml.regex.Regex.split", "sync",  ["self", "haystack"], binding_name="split", binding_qualname="Regex.split", binding_module=__name__)
-    split_async = _define_function("baml.regex.Regex.split", "async", ["self", "haystack"], binding_name="split_async", binding_qualname="Regex.split_async", binding_module=__name__)
-    _replace_template_       = _define_function("baml.regex.Regex._replace_template", "sync",  ["self", "haystack", "template"], binding_name="_replace_template_", binding_qualname="Regex._replace_template_", binding_module=__name__)
-    _replace_template__async = _define_function("baml.regex.Regex._replace_template", "async", ["self", "haystack", "template"], binding_name="_replace_template__async", binding_qualname="Regex._replace_template__async", binding_module=__name__)
-    _replace_all_template_       = _define_function("baml.regex.Regex._replace_all_template", "sync",  ["self", "haystack", "template"], binding_name="_replace_all_template_", binding_qualname="Regex._replace_all_template_", binding_module=__name__)
-    _replace_all_template__async = _define_function("baml.regex.Regex._replace_all_template", "async", ["self", "haystack", "template"], binding_name="_replace_all_template__async", binding_qualname="Regex._replace_all_template__async", binding_module=__name__)
+    __slots__ = ()
+    has_match      = _define_function("baml.regex.Regex.has_match", "async", ["self", "haystack"], binding_name="has_match", binding_qualname="Regex.has_match", binding_module=__name__)
+    has_match_sync = _define_function("baml.regex.Regex.has_match", "sync",  ["self", "haystack"], binding_name="has_match_sync", binding_qualname="Regex.has_match_sync", binding_module=__name__)
+    match_once      = _define_function("baml.regex.Regex.match_once", "async", ["self", "haystack"], binding_name="match_once", binding_qualname="Regex.match_once", binding_module=__name__)
+    match_once_sync = _define_function("baml.regex.Regex.match_once", "sync",  ["self", "haystack"], binding_name="match_once_sync", binding_qualname="Regex.match_once_sync", binding_module=__name__)
+    match_all      = _define_function("baml.regex.Regex.match_all", "async", ["self", "haystack"], binding_name="match_all", binding_qualname="Regex.match_all", binding_module=__name__)
+    match_all_sync = _define_function("baml.regex.Regex.match_all", "sync",  ["self", "haystack"], binding_name="match_all_sync", binding_qualname="Regex.match_all_sync", binding_module=__name__)
+    match_full      = _define_function("baml.regex.Regex.match_full", "async", ["self", "haystack"], binding_name="match_full", binding_qualname="Regex.match_full", binding_module=__name__)
+    match_full_sync = _define_function("baml.regex.Regex.match_full", "sync",  ["self", "haystack"], binding_name="match_full_sync", binding_qualname="Regex.match_full_sync", binding_module=__name__)
+    split      = _define_function("baml.regex.Regex.split", "async", ["self", "haystack"], binding_name="split", binding_qualname="Regex.split", binding_module=__name__)
+    split_sync = _define_function("baml.regex.Regex.split", "sync",  ["self", "haystack"], binding_name="split_sync", binding_qualname="Regex.split_sync", binding_module=__name__)
+    _replace_template      = _define_function("baml.regex.Regex._replace_template", "async", ["self", "haystack", "template"], binding_name="_replace_template", binding_qualname="Regex._replace_template", binding_module=__name__)
+    _replace_template_sync = _define_function("baml.regex.Regex._replace_template", "sync",  ["self", "haystack", "template"], binding_name="_replace_template_sync", binding_qualname="Regex._replace_template_sync", binding_module=__name__)
+    _replace_all_template      = _define_function("baml.regex.Regex._replace_all_template", "async", ["self", "haystack", "template"], binding_name="_replace_all_template", binding_qualname="Regex._replace_all_template", binding_module=__name__)
+    _replace_all_template_sync = _define_function("baml.regex.Regex._replace_all_template", "sync",  ["self", "haystack", "template"], binding_name="_replace_all_template_sync", binding_qualname="Regex._replace_all_template_sync", binding_module=__name__)
 
 
-new       = _define_function("baml.regex.new", "sync",  ["pattern"], ["backtracking"], binding_name="new", binding_qualname="new", binding_module=__name__)
+new      = _define_function("baml.regex.new", "async", ["pattern"], ["backtracking"], binding_name="new", binding_qualname="new", binding_module=__name__)
 new.__doc__ = """Compiles `pattern` into a reusable regex.
 
 With the default `backtracking = false`, the pattern cannot use
@@ -210,8 +202,8 @@ baml.regex.new("\\\\b(\\\\w+)\\\\s+\\\\1\\\\b", backtracking = true)
 
 Raises:
     Error"""
-new_async = _define_function("baml.regex.new", "async", ["pattern"], ["backtracking"], binding_name="new_async", binding_qualname="new_async", binding_module=__name__)
-new_async.__doc__ = """Compiles `pattern` into a reusable regex.
+new_sync = _define_function("baml.regex.new", "sync",  ["pattern"], ["backtracking"], binding_name="new_sync", binding_qualname="new_sync", binding_module=__name__)
+new_sync.__doc__ = """Compiles `pattern` into a reusable regex.
 
 With the default `backtracking = false`, the pattern cannot use
 lookahead, lookbehind, or backreferences and cannot catastrophically
@@ -246,40 +238,40 @@ Raises:
     Error"""
 
 
-_compile       = _define_function("baml.regex._compile", "sync",  ["pattern", "backtracking"], binding_name="_compile", binding_qualname="_compile", binding_module=__name__)
+_compile      = _define_function("baml.regex._compile", "async", ["pattern", "backtracking"], binding_name="_compile", binding_qualname="_compile", binding_module=__name__)
 _compile.__doc__ = """(internal) `new` with the default already resolved.
 
 Raises:
     Error"""
-_compile_async = _define_function("baml.regex._compile", "async", ["pattern", "backtracking"], binding_name="_compile_async", binding_qualname="_compile_async", binding_module=__name__)
-_compile_async.__doc__ = """(internal) `new` with the default already resolved.
+_compile_sync = _define_function("baml.regex._compile", "sync",  ["pattern", "backtracking"], binding_name="_compile_sync", binding_qualname="_compile_sync", binding_module=__name__)
+_compile_sync.__doc__ = """(internal) `new` with the default already resolved.
 
 Raises:
     Error"""
 
 
-escape       = _define_function("baml.regex.escape", "sync",  ["literal"], binding_name="escape", binding_qualname="escape", binding_module=__name__)
-escape_async = _define_function("baml.regex.escape", "async", ["literal"], binding_name="escape_async", binding_qualname="escape_async", binding_module=__name__)
+escape      = _define_function("baml.regex.escape", "async", ["literal"], binding_name="escape", binding_qualname="escape", binding_module=__name__)
+escape_sync = _define_function("baml.regex.escape", "sync",  ["literal"], binding_name="escape_sync", binding_qualname="escape_sync", binding_module=__name__)
 
 
-_replace       = _define_function("baml.regex._replace", "sync",  ["haystack", "search", "replacement", "all"], binding_name="_replace", binding_qualname="_replace", binding_module=__name__)
-_replace_async = _define_function("baml.regex._replace", "async", ["haystack", "search", "replacement", "all"], binding_name="_replace_async", binding_qualname="_replace_async", binding_module=__name__)
+_replace      = _define_function("baml.regex._replace", "async", ["haystack", "search", "replacement", "all"], binding_name="_replace", binding_qualname="_replace", binding_module=__name__)
+_replace_sync = _define_function("baml.regex._replace", "sync",  ["haystack", "search", "replacement", "all"], binding_name="_replace_sync", binding_qualname="_replace_sync", binding_module=__name__)
 
 
-_replace_literal_with       = _define_function("baml.regex._replace_literal_with", "sync",  ["haystack", "search", "f", "all"], binding_name="_replace_literal_with", binding_qualname="_replace_literal_with", binding_module=__name__, type_params=["E"])
-_replace_literal_with_async = _define_function("baml.regex._replace_literal_with", "async", ["haystack", "search", "f", "all"], binding_name="_replace_literal_with_async", binding_qualname="_replace_literal_with_async", binding_module=__name__, type_params=["E"])
+_replace_literal_with      = _define_function("baml.regex._replace_literal_with", "async", ["haystack", "search", "f", "all"], binding_name="_replace_literal_with", binding_qualname="_replace_literal_with", binding_module=__name__, type_params=["E"])
+_replace_literal_with_sync = _define_function("baml.regex._replace_literal_with", "sync",  ["haystack", "search", "f", "all"], binding_name="_replace_literal_with_sync", binding_qualname="_replace_literal_with_sync", binding_module=__name__, type_params=["E"])
 
 
-_replace_pattern_with       = _define_function("baml.regex._replace_pattern_with", "sync",  ["haystack", "search", "f", "all"], binding_name="_replace_pattern_with", binding_qualname="_replace_pattern_with", binding_module=__name__, type_params=["E"])
-_replace_pattern_with_async = _define_function("baml.regex._replace_pattern_with", "async", ["haystack", "search", "f", "all"], binding_name="_replace_pattern_with_async", binding_qualname="_replace_pattern_with_async", binding_module=__name__, type_params=["E"])
+_replace_pattern_with      = _define_function("baml.regex._replace_pattern_with", "async", ["haystack", "search", "f", "all"], binding_name="_replace_pattern_with", binding_qualname="_replace_pattern_with", binding_module=__name__, type_params=["E"])
+_replace_pattern_with_sync = _define_function("baml.regex._replace_pattern_with", "sync",  ["haystack", "search", "f", "all"], binding_name="_replace_pattern_with_sync", binding_qualname="_replace_pattern_with_sync", binding_module=__name__, type_params=["E"])
 
 
-_literal_match       = _define_function("baml.regex._literal_match", "sync",  ["text", "start"], binding_name="_literal_match", binding_qualname="_literal_match", binding_module=__name__)
-_literal_match_async = _define_function("baml.regex._literal_match", "async", ["text", "start"], binding_name="_literal_match_async", binding_qualname="_literal_match_async", binding_module=__name__)
+_literal_match      = _define_function("baml.regex._literal_match", "async", ["text", "start"], binding_name="_literal_match", binding_qualname="_literal_match", binding_module=__name__)
+_literal_match_sync = _define_function("baml.regex._literal_match", "sync",  ["text", "start"], binding_name="_literal_match_sync", binding_qualname="_literal_match_sync", binding_module=__name__)
 
 
-_index_of_from       = _define_function("baml.regex._index_of_from", "sync",  ["haystack", "search", "start"], binding_name="_index_of_from", binding_qualname="_index_of_from", binding_module=__name__)
-_index_of_from_async = _define_function("baml.regex._index_of_from", "async", ["haystack", "search", "start"], binding_name="_index_of_from_async", binding_qualname="_index_of_from_async", binding_module=__name__)
+_index_of_from      = _define_function("baml.regex._index_of_from", "async", ["haystack", "search", "start"], binding_name="_index_of_from", binding_qualname="_index_of_from", binding_module=__name__)
+_index_of_from_sync = _define_function("baml.regex._index_of_from", "sync",  ["haystack", "search", "start"], binding_name="_index_of_from_sync", binding_qualname="_index_of_from_sync", binding_module=__name__)
 
 
 __all__ = [
@@ -289,7 +281,7 @@ __all__ = [
     "Error",
     "Regex",
     "new",
-    "new_async",
+    "new_sync",
     "escape",
-    "escape_async",
+    "escape_sync",
 ]

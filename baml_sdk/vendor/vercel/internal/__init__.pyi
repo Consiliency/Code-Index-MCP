@@ -76,21 +76,21 @@ class GwImagesResponse(pydantic.BaseModel):
     usage: typing.Optional[GwImagesUsage] = None
 
 
-def _gw_images_drop_nulls(value: baml.json.json, *, _baml: _BamlOptions | None = None) -> baml.json.json:
+async def _gw_images_drop_nulls(value: baml.json.json, *, _baml: _BamlOptions | None = None) -> baml.json.json:
     """(internal) The client's canonical id, shared by `ai.Client.id` and the error paths.
     (internal) Drop every null-valued key, recursively: a typed request class serializes its
     unset options as explicit nulls, and the wire wants them absent."""
-async def _gw_images_drop_nulls_async(value: baml.json.json, *, _baml: _BamlOptions | None = None) -> baml.json.json:
+def _gw_images_drop_nulls_sync(value: baml.json.json, *, _baml: _BamlOptions | None = None) -> baml.json.json:
     """(internal) The client's canonical id, shared by `ai.Client.id` and the error paths.
     (internal) Drop every null-valued key, recursively: a typed request class serializes its
     unset options as explicit nulls, and the wire wants them absent."""
 
 
-def _gw_images_media_rejected(kind: str, *, _baml: _BamlOptions | None = None) -> ai.errors.InvalidRequest: ...
-async def _gw_images_media_rejected_async(kind: str, *, _baml: _BamlOptions | None = None) -> ai.errors.InvalidRequest: ...
+async def _gw_images_media_rejected(kind: str, *, _baml: _BamlOptions | None = None) -> ai.errors.InvalidRequest: ...
+def _gw_images_media_rejected_sync(kind: str, *, _baml: _BamlOptions | None = None) -> ai.errors.InvalidRequest: ...
 
 
-def _gw_images_file(media: ai.MediaPart, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> GwImagesFile:
+async def _gw_images_file(media: ai.MediaPart, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> GwImagesFile:
     """(internal) One image prompt part as a `files[]` element. Media is NOT fetched here: the
     protocol takes a `{type:"url"}` reference directly, so a remote image is
     handed to the gateway as a link and only local/base64/`data:` sources are
@@ -98,7 +98,7 @@ def _gw_images_file(media: ai.MediaPart, *, preview: typing.Union[bool, UNSET] =
 
     Raises:
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-async def _gw_images_file_async(media: ai.MediaPart, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> GwImagesFile:
+def _gw_images_file_sync(media: ai.MediaPart, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> GwImagesFile:
     """(internal) One image prompt part as a `files[]` element. Media is NOT fetched here: the
     protocol takes a `{type:"url"}` reference directly, so a remote image is
     handed to the gateway as a link and only local/base64/`data:` sources are
@@ -108,7 +108,7 @@ async def _gw_images_file_async(media: ai.MediaPart, *, preview: typing.Union[bo
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-def _gw_images_collect(blocks: typing.List[ai.content.Block], parts: typing.List[str], files: typing.List[GwImagesFile], *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> None:
+async def _gw_images_collect(blocks: typing.List[ai.content.Block], parts: typing.List[str], files: typing.List[GwImagesFile], *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> None:
     """(internal) Collect a turn into the endpoint's two inputs: text blocks trimmed into
     `parts` (blanks dropped), image blocks into `files` — how this endpoint
     does image editing / variations (image-model protocol v4) — at every
@@ -116,7 +116,7 @@ def _gw_images_collect(blocks: typing.List[ai.content.Block], parts: typing.List
 
     Raises:
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-async def _gw_images_collect_async(blocks: typing.List[ai.content.Block], parts: typing.List[str], files: typing.List[GwImagesFile], *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> None:
+def _gw_images_collect_sync(blocks: typing.List[ai.content.Block], parts: typing.List[str], files: typing.List[GwImagesFile], *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> None:
     """(internal) Collect a turn into the endpoint's two inputs: text blocks trimmed into
     `parts` (blanks dropped), image blocks into `files` — how this endpoint
     does image editing / variations (image-model protocol v4) — at every
@@ -126,7 +126,7 @@ async def _gw_images_collect_async(blocks: typing.List[ai.content.Block], parts:
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-def _gw_images_input(prompt: ai.Prompt, journal: ai.Journal, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> GwImagesInput:
+async def _gw_images_input(prompt: ai.Prompt, journal: ai.Journal, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> GwImagesInput:
     """(internal) The rendered prompt lowered to the endpoint's two inputs.
 
     Text: every text part, trimmed, blanks dropped, joined with a blank line —
@@ -135,7 +135,7 @@ def _gw_images_input(prompt: ai.Prompt, journal: ai.Journal, *, preview: typing.
 
     Raises:
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-async def _gw_images_input_async(prompt: ai.Prompt, journal: ai.Journal, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> GwImagesInput:
+def _gw_images_input_sync(prompt: ai.Prompt, journal: ai.Journal, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> GwImagesInput:
     """(internal) The rendered prompt lowered to the endpoint's two inputs.
 
     Text: every text part, trimmed, blanks dropped, joined with a blank line —
@@ -146,28 +146,28 @@ async def _gw_images_input_async(prompt: ai.Prompt, journal: ai.Journal, *, prev
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-def _gw_images_trim_slash(url: str, *, _baml: _BamlOptions | None = None) -> str: ...
-async def _gw_images_trim_slash_async(url: str, *, _baml: _BamlOptions | None = None) -> str: ...
+async def _gw_images_trim_slash(url: str, *, _baml: _BamlOptions | None = None) -> str: ...
+def _gw_images_trim_slash_sync(url: str, *, _baml: _BamlOptions | None = None) -> str: ...
 
 
-def _gw_images_escape_query(raw: str, *, _baml: _BamlOptions | None = None) -> str:
+async def _gw_images_escape_query(raw: str, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) Percent-escape the characters that would otherwise change a URL's structure."""
-async def _gw_images_escape_query_async(raw: str, *, _baml: _BamlOptions | None = None) -> str:
+def _gw_images_escape_query_sync(raw: str, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) Percent-escape the characters that would otherwise change a URL's structure."""
 
 
-def _gw_images_with_query(url: str, params: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> str: ...
-async def _gw_images_with_query_async(url: str, params: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> str: ...
+async def _gw_images_with_query(url: str, params: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> str: ...
+def _gw_images_with_query_sync(url: str, params: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> str: ...
 
 
-def _gw_images_headers(c: vendor.vercel.AiGatewayImageClient, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.Dict[str, str]:
+async def _gw_images_headers(c: vendor.vercel.AiGatewayImageClient, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.Dict[str, str]:
     """(internal) Gateway protocol headers, then the user's `headers` (lowercased), then auth —
     `authorization` + `ai-gateway-auth-method` are applied last so a passthrough
     header cannot silently unset the credential.
 
     Raises:
         Io, ParseError, InvalidRequest"""
-async def _gw_images_headers_async(c: vendor.vercel.AiGatewayImageClient, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.Dict[str, str]:
+def _gw_images_headers_sync(c: vendor.vercel.AiGatewayImageClient, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.Dict[str, str]:
     """(internal) Gateway protocol headers, then the user's `headers` (lowercased), then auth —
     `authorization` + `ai-gateway-auth-method` are applied last so a passthrough
     header cannot silently unset the credential.
@@ -176,35 +176,35 @@ async def _gw_images_headers_async(c: vendor.vercel.AiGatewayImageClient, *, pre
         Io, ParseError, InvalidRequest"""
 
 
-def gateway_images_render(c: vendor.vercel.AiGatewayImageClient, input: ai.ModelTurnInput, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> baml.http.Request:
+async def gateway_images_render(c: vendor.vercel.AiGatewayImageClient, input: ai.ModelTurnInput, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """ai.ModelTurnInput -> one gateway image-model request.
 
     Raises:
         InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-async def gateway_images_render_async(c: vendor.vercel.AiGatewayImageClient, input: ai.ModelTurnInput, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> baml.http.Request:
+def gateway_images_render_sync(c: vendor.vercel.AiGatewayImageClient, input: ai.ModelTurnInput, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """ai.ModelTurnInput -> one gateway image-model request.
 
     Raises:
         InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-def _gw_images_find_output_format(value: typing.Optional[baml.json.json], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+async def _gw_images_find_output_format(value: typing.Optional[baml.json.json], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """(internal) The first `outputFormat` anywhere in a JSON blob. Gateway providers nest it
     under their own name (`providerOptions.blackForestLabs.outputFormat`), and
     the response echoes provider settings back under `providerMetadata`, so the
     search is structural rather than path-based."""
-async def _gw_images_find_output_format_async(value: typing.Optional[baml.json.json], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+def _gw_images_find_output_format_sync(value: typing.Optional[baml.json.json], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """(internal) The first `outputFormat` anywhere in a JSON blob. Gateway providers nest it
     under their own name (`providerOptions.blackForestLabs.outputFormat`), and
     the response echoes provider settings back under `providerMetadata`, so the
     search is structural rather than path-based."""
 
 
-def _gw_images_mime(format: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> str: ...
-async def _gw_images_mime_async(format: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> str: ...
+async def _gw_images_mime(format: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> str: ...
+def _gw_images_mime_sync(format: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> str: ...
 
 
-def _gw_images_value(encoded: str, fallback_mime: str, *, _baml: _BamlOptions | None = None) -> baml.media.Image:
+async def _gw_images_value(encoded: str, fallback_mime: str, *, _baml: _BamlOptions | None = None) -> baml.media.Image:
     """(internal) One `images[]` element as an image value. Raw base64 is the documented shape;
     a `data:<mime>;base64,` payload carries its own MIME type and wins. A `data:`
     URL in any OTHER encoding (percent-escaped bytes) is a parse failure, not
@@ -213,7 +213,7 @@ def _gw_images_value(encoded: str, fallback_mime: str, *, _baml: _BamlOptions | 
 
     Raises:
         InvalidResponse"""
-async def _gw_images_value_async(encoded: str, fallback_mime: str, *, _baml: _BamlOptions | None = None) -> baml.media.Image:
+def _gw_images_value_sync(encoded: str, fallback_mime: str, *, _baml: _BamlOptions | None = None) -> baml.media.Image:
     """(internal) One `images[]` element as an image value. Raw base64 is the documented shape;
     a `data:<mime>;base64,` payload carries its own MIME type and wins. A `data:`
     URL in any OTHER encoding (percent-escaped bytes) is a parse failure, not
@@ -224,17 +224,17 @@ async def _gw_images_value_async(encoded: str, fallback_mime: str, *, _baml: _Ba
         InvalidResponse"""
 
 
-def gateway_images_warning_text(warning: GwImagesWarning, *, _baml: _BamlOptions | None = None) -> str:
+async def gateway_images_warning_text(warning: GwImagesWarning, *, _baml: _BamlOptions | None = None) -> str:
     """One `warnings[]` entry as a log line. Every variant of the protocol's warning
     union names either a `feature`/`setting` or a free-text `message`, so this
     renders whichever the provider sent."""
-async def gateway_images_warning_text_async(warning: GwImagesWarning, *, _baml: _BamlOptions | None = None) -> str:
+def gateway_images_warning_text_sync(warning: GwImagesWarning, *, _baml: _BamlOptions | None = None) -> str:
     """One `warnings[]` entry as a log line. Every variant of the protocol's warning
     union names either a `feature`/`setting` or a free-text `message`, so this
     renders whichever the provider sent."""
 
 
-def gateway_images_parse(c: vendor.vercel.AiGatewayImageClient, resp: GwImagesResponse, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+async def gateway_images_parse(c: vendor.vercel.AiGatewayImageClient, resp: GwImagesResponse, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """One decoded response -> one model turn of media blocks. The endpoint reports
     no finish reason, so the stop reason is always Complete (sys_llm's
     `FinishReason::Stop`); `usage` is carried through when the provider sent it
@@ -243,7 +243,7 @@ def gateway_images_parse(c: vendor.vercel.AiGatewayImageClient, resp: GwImagesRe
 
     Raises:
         SerializationError, InvalidResponse"""
-async def gateway_images_parse_async(c: vendor.vercel.AiGatewayImageClient, resp: GwImagesResponse, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+def gateway_images_parse_sync(c: vendor.vercel.AiGatewayImageClient, resp: GwImagesResponse, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """One decoded response -> one model turn of media blocks. The endpoint reports
     no finish reason, so the stop reason is always Complete (sys_llm's
     `FinishReason::Stop`); `usage` is carried through when the provider sent it
@@ -254,19 +254,19 @@ async def gateway_images_parse_async(c: vendor.vercel.AiGatewayImageClient, resp
         SerializationError, InvalidResponse"""
 
 
-def gateway_images_usage(resp: GwImagesResponse, *, _baml: _BamlOptions | None = None) -> typing.Optional[ai.events.Usage]:
+async def gateway_images_usage(resp: GwImagesResponse, *, _baml: _BamlOptions | None = None) -> typing.Optional[ai.events.Usage]:
     """One decoded response's usage, null when it reported none."""
-async def gateway_images_usage_async(resp: GwImagesResponse, *, _baml: _BamlOptions | None = None) -> typing.Optional[ai.events.Usage]:
+def gateway_images_usage_sync(resp: GwImagesResponse, *, _baml: _BamlOptions | None = None) -> typing.Optional[ai.events.Usage]:
     """One decoded response's usage, null when it reported none."""
 
 
-def gateway_images_invoke(c: vendor.vercel.AiGatewayImageClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+async def gateway_images_invoke(c: vendor.vercel.AiGatewayImageClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """The one internal entry point: render, send, normalize — one model turn. The
     endpoint does not stream, so there is no streaming counterpart.
 
     Raises:
         InvalidArgument, Io, ParseError, Timeout, SerializationError"""
-async def gateway_images_invoke_async(c: vendor.vercel.AiGatewayImageClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+def gateway_images_invoke_sync(c: vendor.vercel.AiGatewayImageClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """The one internal entry point: render, send, normalize — one model turn. The
     endpoint does not stream, so there is no streaming counterpart.
 
@@ -282,13 +282,13 @@ __all__ = [
     "GwImagesWarning",
     "GwImagesResponse",
     "gateway_images_render",
-    "gateway_images_render_async",
+    "gateway_images_render_sync",
     "gateway_images_warning_text",
-    "gateway_images_warning_text_async",
+    "gateway_images_warning_text_sync",
     "gateway_images_parse",
-    "gateway_images_parse_async",
+    "gateway_images_parse_sync",
     "gateway_images_usage",
-    "gateway_images_usage_async",
+    "gateway_images_usage_sync",
     "gateway_images_invoke",
-    "gateway_images_invoke_async",
+    "gateway_images_invoke_sync",
 ]

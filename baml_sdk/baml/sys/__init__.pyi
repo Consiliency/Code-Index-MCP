@@ -21,50 +21,52 @@
 
 from __future__ import annotations
 
-import enum
 import typing
 import typing_extensions
 import pydantic
 
 if typing.TYPE_CHECKING:
     from ... import baml
+    from ...baml import UNSET as UNSET
 
 from ..._invocation_types import BamlOptions as _BamlOptions
 
-from baml_bridge import BamlPyHandle as _BamlPyHandle
+from baml_bridge import BamlOpaque as _BamlOpaque
 
 
-class ProcessOptions(pydantic.BaseModel):
+ProcessInput: typing.TypeAlias = typing.Union[str, bytes]
+
+
+Stdio: typing.TypeAlias = typing.Union[typing.Literal["inherit"], typing.Literal["pipe"], typing.Literal["ignore"]]
+
+
+class _ProcessOptions(pydantic.BaseModel):
     cwd: typing.Optional[str] = None
-    env: typing.Optional[typing.Dict[str, str]] = None
-    timeout_ms: typing.Optional[int] = None
-    stdin: typing.Optional[str] = None
-    stderr: typing.Optional[StderrMode] = None
+    env: typing.Optional[typing.Dict[str, typing.Optional[str]]] = None
+    inherit_env: bool
+    timeout: typing.Optional[baml.time.Duration] = None
+    input: typing.Optional[ProcessInput] = None
+    stdin: Stdio
+    stdout: Stdio
+    stderr: Stdio
+    detached: bool
+    forward_signals: bool
 
 
-class StderrMode(str, enum.Enum):
-    Inherit = "Inherit"
-    Pipe = "Pipe"
-    Discard = "Discard"
-
-
-class ShellOutput(pydantic.BaseModel):
+class ProcessOutput(pydantic.BaseModel):
     stdout: bytes
     stderr: bytes
     exit_code: int
-    def ok(self, *, _baml: _BamlOptions | None = None) -> bool:
-        """Returns `true` if the process exited with code `0`."""
-    async def ok_async(self, *, _baml: _BamlOptions | None = None) -> bool:
-        """Returns `true` if the process exited with code `0`."""
+    signal: typing.Optional[int] = None
+    async def ok(self, *, _baml: _BamlOptions | None = None) -> bool: ...
+    def ok_sync(self, *, _baml: _BamlOptions | None = None) -> bool: ...
 
 
 class ProcessExit(pydantic.BaseModel):
     exit_code: int
-    signal: typing.Optional[str] = None
-    def ok(self, *, _baml: _BamlOptions | None = None) -> bool:
-        """Returns `true` if the process exited normally with code `0`."""
-    async def ok_async(self, *, _baml: _BamlOptions | None = None) -> bool:
-        """Returns `true` if the process exited normally with code `0`."""
+    signal: typing.Optional[int] = None
+    async def ok(self, *, _baml: _BamlOptions | None = None) -> bool: ...
+    def ok_sync(self, *, _baml: _BamlOptions | None = None) -> bool: ...
 
 
 class ReadPipeLines(pydantic.BaseModel):
@@ -72,156 +74,272 @@ class ReadPipeLines(pydantic.BaseModel):
     field_pending: bytes = pydantic.Field(alias="_pending")
 
 
-def _strip_carriage_return(line: bytes, *, _baml: _BamlOptions | None = None) -> bytes:
+async def _strip_carriage_return(line: bytes, *, _baml: _BamlOptions | None = None) -> bytes:
     """(internal) Drop one trailing carriage return so CRLF input produces clean lines."""
-async def _strip_carriage_return_async(line: bytes, *, _baml: _BamlOptions | None = None) -> bytes:
+def _strip_carriage_return_sync(line: bytes, *, _baml: _BamlOptions | None = None) -> bytes:
     """(internal) Drop one trailing carriage return so CRLF input produces clean lines."""
 
 
-class Process(pydantic.BaseModel):
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    stdin: WritePipe
-    stdout: ReadPipe
+class Subprocess(pydantic.BaseModel):
+    field_state: _SubprocessState = pydantic.Field(alias="_state")
+    field_pid: int = pydantic.Field(alias="_pid")
+    stdin: typing.Optional[WritePipe] = None
+    stdout: typing.Optional[ReadPipe] = None
     stderr: typing.Optional[ReadPipe] = None
-    def wait(self, *, _baml: _BamlOptions | None = None) -> ProcessExit:
-        """Wait for the child to exit.
+    async def pid(self, *, _baml: _BamlOptions | None = None) -> int:
+        """The child's OS process ID."""
+    def pid_sync(self, *, _baml: _BamlOptions | None = None) -> int:
+        """The child's OS process ID."""
+    async def wait(self, *, timeout: typing.Union[baml.time.Duration, None, UNSET] = None, _baml: _BamlOptions | None = None) -> ProcessExit:
+        """Wait for the child's exit status. The timeout applies to this call,
+        without killing the child. A later call can wait again; completed
+        processes return their status immediately, including repeated waits.
 
         Raises:
-            Io, Timeout"""
-    async def wait_async(self, *, _baml: _BamlOptions | None = None) -> ProcessExit:
-        """Wait for the child to exit.
+            Io, Timeout, InvalidArgument"""
+    def wait_sync(self, *, timeout: typing.Union[baml.time.Duration, None, UNSET] = None, _baml: _BamlOptions | None = None) -> ProcessExit:
+        """Wait for the child's exit status. The timeout applies to this call,
+        without killing the child. A later call can wait again; completed
+        processes return their status immediately, including repeated waits.
 
         Raises:
-            Io, Timeout"""
-    def kill(self, *, _baml: _BamlOptions | None = None) -> None:
-        """Request that the child terminate.
+            Io, Timeout, InvalidArgument"""
+    async def kill(self, *, _baml: _BamlOptions | None = None) -> None:
+        """Request termination. Safe to call repeatedly or after the child exits.
 
         Raises:
             Io"""
-    async def kill_async(self, *, _baml: _BamlOptions | None = None) -> None:
-        """Request that the child terminate.
+    def kill_sync(self, *, _baml: _BamlOptions | None = None) -> None:
+        """Request termination. Safe to call repeatedly or after the child exits.
 
         Raises:
             Io"""
-    def close(self, *, _baml: _BamlOptions | None = None) -> None:
-        """Terminate an un-waited child and close its stdin, stdout, and stderr pipes.
+    async def close(self, *, _baml: _BamlOptions | None = None) -> None:
+        """Release the process handle without terminating or waiting for the child.
+        Stream handles have independent lifetimes; close those explicitly if needed."""
+    def close_sync(self, *, _baml: _BamlOptions | None = None) -> None:
+        """Release the process handle without terminating or waiting for the child.
+        Stream handles have independent lifetimes; close those explicitly if needed."""
+    async def cleanup(self, *, _baml: _BamlOptions | None = None) -> None:
+        """Release the process handle; also invoked by GC. Termination stays explicit."""
+    def cleanup_sync(self, *, _baml: _BamlOptions | None = None) -> None:
+        """Release the process handle; also invoked by GC. Termination stays explicit."""
 
-        Safe to use with `defer { process.close() }`."""
-    async def close_async(self, *, _baml: _BamlOptions | None = None) -> None:
-        """Terminate an un-waited child and close its stdin, stdout, and stderr pipes.
 
-        Safe to use with `defer { process.close() }`."""
+class _SubprocessState(_BamlOpaque):
+    async def wait(self, timeout_nanos: typing.Optional[int], *, _baml: _BamlOptions | None = None) -> ProcessExit:
+        """`timeout_nanos` is `null` to wait without a limit.
+
+        Raises:
+            Io, Timeout, InvalidArgument"""
+    def wait_sync(self, timeout_nanos: typing.Optional[int], *, _baml: _BamlOptions | None = None) -> ProcessExit:
+        """`timeout_nanos` is `null` to wait without a limit.
+
+        Raises:
+            Io, Timeout, InvalidArgument"""
+    async def kill(self, *, _baml: _BamlOptions | None = None) -> None:
+        """Raises:
+            Io"""
+    def kill_sync(self, *, _baml: _BamlOptions | None = None) -> None:
+        """Raises:
+            Io"""
+    async def close(self, *, _baml: _BamlOptions | None = None) -> None: ...
+    def close_sync(self, *, _baml: _BamlOptions | None = None) -> None: ...
 
 
-class ReadPipe(pydantic.BaseModel):
-    field_pipe: _BamlPyHandle = pydantic.Field(alias="_pipe")
-    def close(self, *, _baml: _BamlOptions | None = None) -> None:
+class ReadPipe(_BamlOpaque):
+    async def close(self, *, _baml: _BamlOptions | None = None) -> None:
         """Close the read pipe, releasing any resources.
 
         Raises:
             Io"""
-    async def close_async(self, *, _baml: _BamlOptions | None = None) -> None:
+    def close_sync(self, *, _baml: _BamlOptions | None = None) -> None:
         """Close the read pipe, releasing any resources.
 
         Raises:
             Io"""
-    def lines(self, *, _baml: _BamlOptions | None = None) -> ReadPipeLines:
+    async def lines(self, *, _baml: _BamlOptions | None = None) -> ReadPipeLines:
         """Return a line-oriented view over this pipe."""
-    async def lines_async(self, *, _baml: _BamlOptions | None = None) -> ReadPipeLines:
+    def lines_sync(self, *, _baml: _BamlOptions | None = None) -> ReadPipeLines:
         """Return a line-oriented view over this pipe."""
 
 
-class WritePipe(pydantic.BaseModel):
-    field_pipe: _BamlPyHandle = pydantic.Field(alias="_pipe")
-    def close(self, *, _baml: _BamlOptions | None = None) -> None:
-        """Close the write pipe, flushing pending data and delivering EOF.
+class WritePipe(_BamlOpaque):
+    async def close(self, *, _baml: _BamlOptions | None = None) -> None:
+        """Close the write pipe, delivering EOF. Call flush() first if needed.
 
         Raises:
             Io"""
-    async def close_async(self, *, _baml: _BamlOptions | None = None) -> None:
-        """Close the write pipe, flushing pending data and delivering EOF.
+    def close_sync(self, *, _baml: _BamlOptions | None = None) -> None:
+        """Close the write pipe, delivering EOF. Call flush() first if needed.
 
         Raises:
             Io"""
 
 
-def exec(program: str, args: typing.Optional[typing.List[str]], options: typing.Optional[ProcessOptions], *, _baml: _BamlOptions | None = None) -> ShellOutput:
-    """Runs `program` with the given `args` and returns its output. Throws on I/O failure or timeout.
+async def run(program: str, *, args: typing.Union[typing.List[str], UNSET] = [], cwd: typing.Union[str, None, UNSET] = None, env: typing.Union[typing.Dict[str, typing.Optional[str]], None, UNSET] = None, inherit_env: typing.Union[bool, UNSET] = True, timeout: typing.Union[baml.time.Duration, None, UNSET] = None, input: typing.Union[ProcessInput, None, UNSET] = None, stdin: typing.Union[Stdio, UNSET] = "inherit", stdout: typing.Union[Stdio, UNSET] = "inherit", stderr: typing.Union[Stdio, UNSET] = "inherit", capture_output: typing.Union[bool, UNSET] = False, forward_signals: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ProcessOutput:
+    """Execute a program directly and wait for its result. Arguments are passed
+    literally. Standard streams inherit by default; `capture_output = true`
+    collects both stdout and stderr. Nonzero exit codes are returned normally.
+    A timeout terminates this command; cancelling the call releases the child
+    handle without killing the process. Explicit `input` is written to a pipe.
+    The parent environment is inherited by default. `env` overrides variables;
+    null values remove them. `inherit_env = false` starts with an empty environment.
+    With `forward_signals = true`, Unix SIGINT, SIGTERM and SIGHUP are forwarded
+    to this direct child until it exits. The CLI/pack host keeps waiting instead
+    of cancelling the root call. Terminal SIGINT already reaches children in
+    the same foreground process group and is not duplicated. A SIGINT sent
+    directly to the host is forwarded even when stdin is a terminal.
+    On Windows, console Ctrl-C/Break handling is left to the attached child.
+    Signal handling is process-wide: multiple opted-in children all receive it.
+    SIGKILL, abrupt host death and descendant termination are not covered.
+    Requires the `baml run`/pack host or an embedder with a signal dispatcher;
+    otherwise an `InvalidArgument` error is raised before spawning the child.
 
     Raises:
-        Io, Timeout"""
-async def exec_async(program: str, args: typing.Optional[typing.List[str]], options: typing.Optional[ProcessOptions], *, _baml: _BamlOptions | None = None) -> ShellOutput:
-    """Runs `program` with the given `args` and returns its output. Throws on I/O failure or timeout.
+        Io, Timeout, InvalidArgument"""
+def run_sync(program: str, *, args: typing.Union[typing.List[str], UNSET] = [], cwd: typing.Union[str, None, UNSET] = None, env: typing.Union[typing.Dict[str, typing.Optional[str]], None, UNSET] = None, inherit_env: typing.Union[bool, UNSET] = True, timeout: typing.Union[baml.time.Duration, None, UNSET] = None, input: typing.Union[ProcessInput, None, UNSET] = None, stdin: typing.Union[Stdio, UNSET] = "inherit", stdout: typing.Union[Stdio, UNSET] = "inherit", stderr: typing.Union[Stdio, UNSET] = "inherit", capture_output: typing.Union[bool, UNSET] = False, forward_signals: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ProcessOutput:
+    """Execute a program directly and wait for its result. Arguments are passed
+    literally. Standard streams inherit by default; `capture_output = true`
+    collects both stdout and stderr. Nonzero exit codes are returned normally.
+    A timeout terminates this command; cancelling the call releases the child
+    handle without killing the process. Explicit `input` is written to a pipe.
+    The parent environment is inherited by default. `env` overrides variables;
+    null values remove them. `inherit_env = false` starts with an empty environment.
+    With `forward_signals = true`, Unix SIGINT, SIGTERM and SIGHUP are forwarded
+    to this direct child until it exits. The CLI/pack host keeps waiting instead
+    of cancelling the root call. Terminal SIGINT already reaches children in
+    the same foreground process group and is not duplicated. A SIGINT sent
+    directly to the host is forwarded even when stdin is a terminal.
+    On Windows, console Ctrl-C/Break handling is left to the attached child.
+    Signal handling is process-wide: multiple opted-in children all receive it.
+    SIGKILL, abrupt host death and descendant termination are not covered.
+    Requires the `baml run`/pack host or an embedder with a signal dispatcher;
+    otherwise an `InvalidArgument` error is raised before spawning the child.
 
     Raises:
-        Io, Timeout"""
+        Io, Timeout, InvalidArgument"""
 
 
-def start_process(program: str, args: typing.Optional[typing.List[str]], options: typing.Optional[ProcessOptions], *, _baml: _BamlOptions | None = None) -> Process:
-    """Starts `program` and returns a live process with caller-owned pipes.
-
-    Unlike `exec`, output is not buffered until process exit. Reading
-    `process.stdout` suspends only the current BAML green thread. If
-    `ProcessOptions.stdin` is set, this call writes that input and waits for the
-    child to consume it, bounded by `ProcessOptions.timeout_ms`.
+async def _run(program: str, args: typing.List[str], options: _ProcessOptions, *, _baml: _BamlOptions | None = None) -> ProcessOutput:
+    """(internal) Direct command execution with resolved defaults.
 
     Raises:
-        Io"""
-async def start_process_async(program: str, args: typing.Optional[typing.List[str]], options: typing.Optional[ProcessOptions], *, _baml: _BamlOptions | None = None) -> Process:
-    """Starts `program` and returns a live process with caller-owned pipes.
-
-    Unlike `exec`, output is not buffered until process exit. Reading
-    `process.stdout` suspends only the current BAML green thread. If
-    `ProcessOptions.stdin` is set, this call writes that input and waits for the
-    child to consume it, bounded by `ProcessOptions.timeout_ms`.
+        Io, Timeout, InvalidArgument"""
+def _run_sync(program: str, args: typing.List[str], options: _ProcessOptions, *, _baml: _BamlOptions | None = None) -> ProcessOutput:
+    """(internal) Direct command execution with resolved defaults.
 
     Raises:
-        Io"""
+        Io, Timeout, InvalidArgument"""
 
 
-def shell(command: str, options: typing.Optional[ProcessOptions], *, _baml: _BamlOptions | None = None) -> ShellOutput:
-    """Runs a shell `command` string (passed to `/bin/sh -c`) and returns its output.
+async def shell(command: str, *, cwd: typing.Union[str, None, UNSET] = None, env: typing.Union[typing.Dict[str, typing.Optional[str]], None, UNSET] = None, inherit_env: typing.Union[bool, UNSET] = True, timeout: typing.Union[baml.time.Duration, None, UNSET] = None, input: typing.Union[ProcessInput, None, UNSET] = None, stdin: typing.Union[Stdio, UNSET] = "inherit", stdout: typing.Union[Stdio, UNSET] = "inherit", stderr: typing.Union[Stdio, UNSET] = "inherit", capture_output: typing.Union[bool, UNSET] = False, forward_signals: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ProcessOutput:
+    """Interpret a command string in the host's shell and wait for its result.
+    Supports pipes, redirection and other shell syntax. Output and timeout
+    behavior and environment options are the same as `run`; this function
+    always uses a shell. `forward_signals` has the same behavior as `run`;
+    signals target the shell, which is responsible for handling its children.
 
     Raises:
-        Io, Timeout"""
-async def shell_async(command: str, options: typing.Optional[ProcessOptions], *, _baml: _BamlOptions | None = None) -> ShellOutput:
-    """Runs a shell `command` string (passed to `/bin/sh -c`) and returns its output.
+        Io, Timeout, InvalidArgument"""
+def shell_sync(command: str, *, cwd: typing.Union[str, None, UNSET] = None, env: typing.Union[typing.Dict[str, typing.Optional[str]], None, UNSET] = None, inherit_env: typing.Union[bool, UNSET] = True, timeout: typing.Union[baml.time.Duration, None, UNSET] = None, input: typing.Union[ProcessInput, None, UNSET] = None, stdin: typing.Union[Stdio, UNSET] = "inherit", stdout: typing.Union[Stdio, UNSET] = "inherit", stderr: typing.Union[Stdio, UNSET] = "inherit", capture_output: typing.Union[bool, UNSET] = False, forward_signals: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ProcessOutput:
+    """Interpret a command string in the host's shell and wait for its result.
+    Supports pipes, redirection and other shell syntax. Output and timeout
+    behavior and environment options are the same as `run`; this function
+    always uses a shell. `forward_signals` has the same behavior as `run`;
+    signals target the shell, which is responsible for handling its children.
 
     Raises:
-        Io, Timeout"""
+        Io, Timeout, InvalidArgument"""
 
 
-def sleep(delay: baml.time.Duration, *, _baml: _BamlOptions | None = None) -> None:
+async def _shell(command: str, options: _ProcessOptions, *, _baml: _BamlOptions | None = None) -> ProcessOutput:
+    """(internal) Shell execution with resolved defaults.
+
+    Raises:
+        Io, Timeout, InvalidArgument"""
+def _shell_sync(command: str, options: _ProcessOptions, *, _baml: _BamlOptions | None = None) -> ProcessOutput:
+    """(internal) Shell execution with resolved defaults.
+
+    Raises:
+        Io, Timeout, InvalidArgument"""
+
+
+async def subprocess(program: str, *, args: typing.Union[typing.List[str], UNSET] = [], cwd: typing.Union[str, None, UNSET] = None, env: typing.Union[typing.Dict[str, typing.Optional[str]], None, UNSET] = None, inherit_env: typing.Union[bool, UNSET] = True, input: typing.Union[ProcessInput, None, UNSET] = None, stdin: typing.Union[Stdio, UNSET] = "inherit", stdout: typing.Union[Stdio, UNSET] = "inherit", stderr: typing.Union[Stdio, UNSET] = "inherit", detached: typing.Union[bool, UNSET] = False, forward_signals: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> Subprocess:
+    """Start a process and return its handle immediately. Only "pipe" streams
+    are exposed on the handle; callers must drain piped outputs concurrently.
+    Dropping, closing or collecting the handle never kills or waits for the
+    process. Use `child.wait(timeout = ...)` to limit a wait without terminating it.
+    `detached = true` creates a new session on Unix or detaches from the
+    Windows console. It does not change GC behavior or stream configuration.
+    Environment options are the same as `run`: inheritance is enabled by
+    default, then `env` overrides are applied.
+    `forward_signals` has the same behavior as `run` and remains active until
+    the child exits, including after closing or collecting its BAML handle.
+    On Windows it cannot be combined with `detached = true`.
+
+    Raises:
+        Io, InvalidArgument"""
+def subprocess_sync(program: str, *, args: typing.Union[typing.List[str], UNSET] = [], cwd: typing.Union[str, None, UNSET] = None, env: typing.Union[typing.Dict[str, typing.Optional[str]], None, UNSET] = None, inherit_env: typing.Union[bool, UNSET] = True, input: typing.Union[ProcessInput, None, UNSET] = None, stdin: typing.Union[Stdio, UNSET] = "inherit", stdout: typing.Union[Stdio, UNSET] = "inherit", stderr: typing.Union[Stdio, UNSET] = "inherit", detached: typing.Union[bool, UNSET] = False, forward_signals: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> Subprocess:
+    """Start a process and return its handle immediately. Only "pipe" streams
+    are exposed on the handle; callers must drain piped outputs concurrently.
+    Dropping, closing or collecting the handle never kills or waits for the
+    process. Use `child.wait(timeout = ...)` to limit a wait without terminating it.
+    `detached = true` creates a new session on Unix or detaches from the
+    Windows console. It does not change GC behavior or stream configuration.
+    Environment options are the same as `run`: inheritance is enabled by
+    default, then `env` overrides are applied.
+    `forward_signals` has the same behavior as `run` and remains active until
+    the child exits, including after closing or collecting its BAML handle.
+    On Windows it cannot be combined with `detached = true`.
+
+    Raises:
+        Io, InvalidArgument"""
+
+
+async def _subprocess(program: str, args: typing.List[str], options: _ProcessOptions, *, _baml: _BamlOptions | None = None) -> Subprocess:
+    """(internal) Subprocess creation with resolved defaults.
+
+    Raises:
+        Io, InvalidArgument"""
+def _subprocess_sync(program: str, args: typing.List[str], options: _ProcessOptions, *, _baml: _BamlOptions | None = None) -> Subprocess:
+    """(internal) Subprocess creation with resolved defaults.
+
+    Raises:
+        Io, InvalidArgument"""
+
+
+async def sleep(delay: baml.time.Duration, *, _baml: _BamlOptions | None = None) -> None:
     """Suspends the current thread for `delay`. A zero or negative `delay` does
     not wait."""
-async def sleep_async(delay: baml.time.Duration, *, _baml: _BamlOptions | None = None) -> None:
+def sleep_sync(delay: baml.time.Duration, *, _baml: _BamlOptions | None = None) -> None:
     """Suspends the current thread for `delay`. A zero or negative `delay` does
     not wait."""
 
 
-def _sleep(delay_nanos: int, *, _baml: _BamlOptions | None = None) -> None:
+async def _sleep(delay_nanos: int, *, _baml: _BamlOptions | None = None) -> None:
     """(internal)"""
-async def _sleep_async(delay_nanos: int, *, _baml: _BamlOptions | None = None) -> None:
+def _sleep_sync(delay_nanos: int, *, _baml: _BamlOptions | None = None) -> None:
     """(internal)"""
 
 
-def collect_garbage(*, _baml: _BamlOptions | None = None) -> None:
+async def collect_garbage(*, _baml: _BamlOptions | None = None) -> None:
     """Forces a full garbage collection and runs queued `cleanup()` finalizers before returning.
     Intended for deterministic tests and runtime diagnostics; production code should normally
     let the runtime schedule collections automatically."""
-async def collect_garbage_async(*, _baml: _BamlOptions | None = None) -> None:
+def collect_garbage_sync(*, _baml: _BamlOptions | None = None) -> None:
     """Forces a full garbage collection and runs queued `cleanup()` finalizers before returning.
     Intended for deterministic tests and runtime diagnostics; production code should normally
     let the runtime schedule collections automatically."""
 
 
-def panic(message: str, *, _baml: _BamlOptions | None = None) -> None:
+async def panic(message: str, *, _baml: _BamlOptions | None = None) -> None:
     """Panics with `message`.
 
     # Panics
 
     - Always panics with `baml.panics.UserPanic`."""
-async def panic_async(message: str, *, _baml: _BamlOptions | None = None) -> None:
+def panic_sync(message: str, *, _baml: _BamlOptions | None = None) -> None:
     """Panics with `message`.
 
     # Panics
@@ -229,13 +347,13 @@ async def panic_async(message: str, *, _baml: _BamlOptions | None = None) -> Non
     - Always panics with `baml.panics.UserPanic`."""
 
 
-def exit(code: int, *, _baml: _BamlOptions | None = None) -> None:
+async def exit(code: int, *, _baml: _BamlOptions | None = None) -> None:
     """Terminates the process with the given exit `code`.
 
     # Panics
 
     - Always panics with `baml.panics.Exit` which, if unhandled, exits the process."""
-async def exit_async(code: int, *, _baml: _BamlOptions | None = None) -> None:
+def exit_sync(code: int, *, _baml: _BamlOptions | None = None) -> None:
     """Terminates the process with the given exit `code`.
 
     # Panics
@@ -243,51 +361,133 @@ async def exit_async(code: int, *, _baml: _BamlOptions | None = None) -> None:
     - Always panics with `baml.panics.Exit` which, if unhandled, exits the process."""
 
 
-def argv(*, _baml: _BamlOptions | None = None) -> typing.List[str]:
+async def argv(*, _baml: _BamlOptions | None = None) -> typing.List[str]:
     """Returns the command-line arguments passed to the BAML program, as an array of strings."""
-async def argv_async(*, _baml: _BamlOptions | None = None) -> typing.List[str]:
+def argv_sync(*, _baml: _BamlOptions | None = None) -> typing.List[str]:
     """Returns the command-line arguments passed to the BAML program, as an array of strings."""
 
 
-def pid(*, _baml: _BamlOptions | None = None) -> int:
+async def pid(*, _baml: _BamlOptions | None = None) -> int:
     """Returns the process ID of the current process.
 
     # Panics
 
     - `baml.panics.HostUnavailable` if the environment does not support process IDs (e.g. in a browser)."""
-async def pid_async(*, _baml: _BamlOptions | None = None) -> int:
+def pid_sync(*, _baml: _BamlOptions | None = None) -> int:
     """Returns the process ID of the current process.
 
     # Panics
 
     - `baml.panics.HostUnavailable` if the environment does not support process IDs (e.g. in a browser)."""
+
+
+async def current_dir(*, _baml: _BamlOptions | None = None) -> str:
+    """The program's working directory (the project directory for an embedded host).
+
+    Raises:
+        Io"""
+def current_dir_sync(*, _baml: _BamlOptions | None = None) -> str:
+    """The program's working directory (the project directory for an embedded host).
+
+    Raises:
+        Io"""
+
+
+async def current_exe(*, _baml: _BamlOptions | None = None) -> str:
+    """The running host executable's absolute path.
+
+    Raises:
+        Io"""
+def current_exe_sync(*, _baml: _BamlOptions | None = None) -> str:
+    """The running host executable's absolute path.
+
+    Raises:
+        Io"""
+
+
+async def home_dir(*, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+    """The current user's home directory, when available.
+
+    Raises:
+        Io"""
+def home_dir_sync(*, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+    """The current user's home directory, when available.
+
+    Raises:
+        Io"""
+
+
+async def platform(*, _baml: _BamlOptions | None = None) -> str:
+    """Host operating system: linux, macos, windows, or the platform's Rust OS name."""
+def platform_sync(*, _baml: _BamlOptions | None = None) -> str:
+    """Host operating system: linux, macos, windows, or the platform's Rust OS name."""
+
+
+async def host_target(*, _baml: _BamlOptions | None = None) -> str:
+    """Target triple for this native host, including its libc.
+
+    Raises:
+        Io"""
+def host_target_sync(*, _baml: _BamlOptions | None = None) -> str:
+    """Target triple for this native host, including its libc.
+
+    Raises:
+        Io"""
+
+
+class HostInfo(pydantic.BaseModel):
+    platform: str
+    architecture: str
+    cpu_count: int
+    stderr_is_terminal: bool
+
+
+async def host_info(*, _baml: _BamlOptions | None = None) -> HostInfo:
+    """Raises:
+        Io"""
+def host_info_sync(*, _baml: _BamlOptions | None = None) -> HostInfo:
+    """Raises:
+        Io"""
 
 
 __all__ = [
-    "ProcessOptions",
-    "StderrMode",
-    "ShellOutput",
+    "ProcessInput",
+    "Stdio",
+    "ProcessOutput",
     "ProcessExit",
     "ReadPipeLines",
-    "Process",
+    "Subprocess",
     "ReadPipe",
     "WritePipe",
-    "exec",
-    "exec_async",
-    "start_process",
-    "start_process_async",
+    "run",
+    "run_sync",
     "shell",
-    "shell_async",
+    "shell_sync",
+    "subprocess",
+    "subprocess_sync",
     "sleep",
-    "sleep_async",
+    "sleep_sync",
     "collect_garbage",
-    "collect_garbage_async",
+    "collect_garbage_sync",
     "panic",
-    "panic_async",
+    "panic_sync",
     "exit",
-    "exit_async",
+    "exit_sync",
     "argv",
-    "argv_async",
+    "argv_sync",
     "pid",
-    "pid_async",
+    "pid_sync",
+    "current_dir",
+    "current_dir_sync",
+    "current_exe",
+    "current_exe_sync",
+    "home_dir",
+    "home_dir_sync",
+    "platform",
+    "platform_sync",
+    "host_target",
+    "host_target_sync",
+    "HostInfo",
+    "host_info",
+    "host_info_sync",
 ]

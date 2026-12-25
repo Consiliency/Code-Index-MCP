@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, ContextManager, Iterator, Optional, TypeVar
 
@@ -12,6 +13,7 @@ from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadiness,
     RepositoryReadinessState,
+    fresh_readiness,
 )
 from mcp_server.indexing.lock_registry import WriteGate, live_rebuild_owner, lock_registry
 from mcp_server.storage.repository_registry import RepositoryRegistry
@@ -43,6 +45,29 @@ class RepositoryMutationOwnerChanged(RuntimeError):
     def __init__(self, sync: IndexSyncResult):
         super().__init__("The repository registration or generation changed during reindex.")
         self.sync = sync
+
+
+@dataclass(frozen=True)
+class WriteTarget:
+    """A published generation chosen for a write, captured before its store is opened.
+
+    ``binding`` holds the file identity seen at capture. ``StoreRegistry.binding``
+    stats the file when called, so comparing two registry entries later cannot
+    notice that the file was replaced at the same path in between.
+    """
+
+    repo_id: str
+    registry_entry: Any
+    binding: tuple
+
+
+class RepositoryWriteRefused(RuntimeError):
+    """A write to a published generation was not admitted, or lost its target."""
+
+    def __init__(self, gate: WriteGate, *, committed: bool = False):
+        super().__init__(f"Repository write refused: {gate.value}")
+        self.gate = gate
+        self.committed = committed
 
 
 def run_repository_mutation(resolver, ctx, operation: Callable):
@@ -107,21 +132,44 @@ class RepoResolver:
         return ctx if ctx is not None and self.is_current(ctx) else None
 
     def is_current(self, ctx: RepoContext) -> bool:
-        """Fail closed when a query crosses a registration or generation transition."""
+        """Return whether the bound generation is queryable, including served stale."""
+        return self._current_readiness(ctx) is not None
+
+    def fresh_query_readiness(
+        self, ctx: RepoContext, admitted: Optional[RepositoryReadiness] = None
+    ) -> Optional[RepositoryReadiness]:
+        """Recheck the borrowed generation outside the admission snapshot.
+
+        A live rebuild can leave the binding intact while changing the answer
+        from ready to served stale. Return that observation for hits and misses,
+        preserving the selector's diagnostic path (absent for names and IDs).
+        """
+        with fresh_readiness():
+            current = self._current_readiness(ctx)
+        if current is not None and admitted is not None and admitted.requested_path:
+            return replace(current, requested_path=admitted.requested_path)
+        return current
+
+    def _current_readiness(self, ctx: RepoContext) -> Optional[RepositoryReadiness]:
         try:
             info = self._registry.get(ctx.repo_id)
-            if info is None or not self._store_registry.is_current(ctx.repo_id, ctx.sqlite_store):
-                return False
             if (
-                info.last_indexed_commit != ctx.registry_entry.last_indexed_commit
+                info is None
+                or info.last_indexed_commit != ctx.registry_entry.last_indexed_commit
                 or info.last_indexed_branch != ctx.registry_entry.last_indexed_branch
                 or self._store_registry.binding(info)
                 != self._store_registry.binding(ctx.registry_entry)
             ):
-                return False
-            return ReadinessClassifier.classify_registered(info).queryable
+                return None
+            readiness = ReadinessClassifier.classify_registered(info)
+            # Check the store last so a swap during the Git observation also refuses the read.
+            if readiness.queryable and self._store_registry.is_current(
+                ctx.repo_id, ctx.sqlite_store
+            ):
+                return readiness
+            return None
         except Exception:
-            return False
+            return None
 
     def accepts_writes(self, ctx: Optional[RepoContext]) -> bool:
         """True while ``ctx`` may persist into its published generation (#145).
@@ -201,6 +249,67 @@ class RepoResolver:
             # The build holds the lock and recorded itself before fencing.
             return WriteGate.FENCED
         return WriteGate.BUSY
+
+    def has_registrations(self) -> bool:
+        """Return whether any repository is registered."""
+        return bool(self._registry.list_all())
+
+    def capture_write_target(self, repo_id: str) -> Optional[WriteTarget]:
+        """Capture the published generation of ``repo_id`` without opening its store."""
+        info = self._registry.get(repo_id)
+        if info is None:
+            return None
+        return WriteTarget(repo_id, info, self._store_registry.binding(info))
+
+    def _still_targets(self, target: WriteTarget) -> bool:
+        info = self._registry.get(target.repo_id)
+        return (
+            info is not None
+            and not info.staleness_reason
+            and self._store_registry.binding(info) == target.binding
+        )
+
+    @contextmanager
+    def published_write(self, target: WriteTarget) -> Iterator[RepoContext]:
+        """Change ``target`` in place, in one transaction under its writer lock (#165).
+
+        The lock is taken without waiting and before the store is opened, since
+        opening can issue DDL, and is held through the commit. A staged rebuild
+        therefore snapshots either before admission, which this refuses, or
+        after the commit. The registration, generation and file are checked on
+        admission, before the commit (rolling back) and after it.
+
+        Raises ``RepositoryWriteRefused``. Must be entered and left on one thread.
+        """
+        entry = target.registry_entry
+        fence = self.generation_write_fence(target.repo_id, entry, Path(entry.path))
+        with fence() as gate:
+            if not gate:
+                raise RepositoryWriteRefused(WriteGate.of(gate))
+            ctx = None
+            if self._still_targets(target):
+                try:
+                    with fresh_readiness():
+                        ctx = self.resolve_ready(target.repo_id)
+                except KeyError, RuntimeError:
+                    # The generation or its file changed while the store was opened.
+                    logger.warning("Write target %s changed before admission", target.repo_id)
+            if ctx is None or ctx.sqlite_store.registry_binding != target.binding:
+                raise RepositoryWriteRefused(WriteGate.FENCED)
+            ctx.sqlite_store._require_writable()
+            with ctx.sqlite_store._get_connection() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                yield ctx
+                if not self._still_targets(target):
+                    raise RepositoryWriteRefused(WriteGate.FENCED)
+            try:
+                current = self._still_targets(target)
+            except Exception:
+                # The change is committed, so a plain error would hide it.
+                logger.warning("Could not recheck %s after its commit", target.repo_id)
+                current = False
+            if not current:
+                raise RepositoryWriteRefused(WriteGate.FENCED, committed=True)
 
     def mutate(
         self, ctx: RepoContext, operation: Callable[[RepoContext], _MutationResult]

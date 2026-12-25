@@ -28,7 +28,7 @@ import pydantic
 from ..._invocation_types import BamlOptions as _BamlOptions
 
 
-def get(key: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+async def get(key: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """Returns the value of the environment variable `key`, or `null` if not set.
 
     # Throws
@@ -38,7 +38,7 @@ def get(key: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
 
     Raises:
         Io, ParseError"""
-async def get_async(key: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+def get_sync(key: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """Returns the value of the environment variable `key`, or `null` if not set.
 
     # Throws
@@ -50,12 +50,12 @@ async def get_async(key: str, *, _baml: _BamlOptions | None = None) -> typing.Op
         Io, ParseError"""
 
 
-def get_or_panic(key: str, *, _baml: _BamlOptions | None = None) -> str:
+async def get_or_panic(key: str, *, _baml: _BamlOptions | None = None) -> str:
     """Returns the value of the environment variable `key`. Panics if not set.
 
     Raises:
         Io, ParseError"""
-async def get_or_panic_async(key: str, *, _baml: _BamlOptions | None = None) -> str:
+def get_or_panic_sync(key: str, *, _baml: _BamlOptions | None = None) -> str:
     """Returns the value of the environment variable `key`. Panics if not set.
 
     Raises:
@@ -64,51 +64,51 @@ async def get_or_panic_async(key: str, *, _baml: _BamlOptions | None = None) -> 
 
 class Ref(pydantic.BaseModel):
     name: str
-    def get(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+    async def get(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
         """Read the variable now, or `null` when it is not set.
 
         Raises:
             Io, ParseError"""
-    async def get_async(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+    def get_sync(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
         """Read the variable now, or `null` when it is not set.
 
         Raises:
             Io, ParseError"""
-    def get_or_panic(self, *, _baml: _BamlOptions | None = None) -> str:
+    async def get_or_panic(self, *, _baml: _BamlOptions | None = None) -> str:
         """Read the variable now. Panics, naming the variable, when it is not set.
 
         Raises:
             Io, ParseError"""
-    async def get_or_panic_async(self, *, _baml: _BamlOptions | None = None) -> str:
+    def get_or_panic_sync(self, *, _baml: _BamlOptions | None = None) -> str:
         """Read the variable now. Panics, naming the variable, when it is not set.
 
         Raises:
             Io, ParseError"""
-    def or_(self, fallback: str, *, _baml: _BamlOptions | None = None) -> str:
+    async def or_(self, fallback: str, *, _baml: _BamlOptions | None = None) -> str:
         """Read the variable now, falling back to `fallback` when it is not set.
 
         Raises:
             Io, ParseError"""
-    async def or__async(self, fallback: str, *, _baml: _BamlOptions | None = None) -> str:
+    def or__sync(self, fallback: str, *, _baml: _BamlOptions | None = None) -> str:
         """Read the variable now, falling back to `fallback` when it is not set.
 
         Raises:
             Io, ParseError"""
 
 
-def ref(name: str, *, _baml: _BamlOptions | None = None) -> Ref:
+async def ref(name: str, *, _baml: _BamlOptions | None = None) -> Ref:
     """Construct a late-bound reference to the environment variable `name`.
 
     This is what `env.NAME` sugar desugars to. It performs no io: the variable
     is read when the returned `Ref` is used, not here."""
-async def ref_async(name: str, *, _baml: _BamlOptions | None = None) -> Ref:
+def ref_sync(name: str, *, _baml: _BamlOptions | None = None) -> Ref:
     """Construct a late-bound reference to the environment variable `name`.
 
     This is what `env.NAME` sugar desugars to. It performs no io: the variable
     is read when the returned `Ref` is used, not here."""
 
 
-def get_or_panic_lenient(key: str, lenient: bool, *, _baml: _BamlOptions | None = None) -> str:
+async def get_or_panic_lenient(key: str, lenient: bool, *, _baml: _BamlOptions | None = None) -> str:
     """Like `get_or_panic`, but tolerant of a missing variable when `lenient` is
     true: a missing variable yields the empty string instead of panicking.
 
@@ -119,7 +119,7 @@ def get_or_panic_lenient(key: str, lenient: bool, *, _baml: _BamlOptions | None 
 
     Raises:
         Io, ParseError"""
-async def get_or_panic_lenient_async(key: str, lenient: bool, *, _baml: _BamlOptions | None = None) -> str:
+def get_or_panic_lenient_sync(key: str, lenient: bool, *, _baml: _BamlOptions | None = None) -> str:
     """Like `get_or_panic`, but tolerant of a missing variable when `lenient` is
     true: a missing variable yields the empty string instead of panicking.
 
@@ -134,12 +134,12 @@ async def get_or_panic_lenient_async(key: str, lenient: bool, *, _baml: _BamlOpt
 
 __all__ = [
     "get",
-    "get_async",
+    "get_sync",
     "get_or_panic",
-    "get_or_panic_async",
+    "get_or_panic_sync",
     "Ref",
     "ref",
-    "ref_async",
+    "ref_sync",
     "get_or_panic_lenient",
-    "get_or_panic_lenient_async",
+    "get_or_panic_lenient_sync",
 ]

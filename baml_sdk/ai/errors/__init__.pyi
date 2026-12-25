@@ -41,7 +41,7 @@ class RetrySafety(str, enum.Enum):
     Unsafe = "Unsafe"
 
 
-def normalize(error: RaisedInClient, *, _baml: _BamlOptions | None = None) -> InvokeError:
+async def normalize(error: RaisedInClient, *, _baml: _BamlOptions | None = None) -> InvokeError:
     """The classifying gate at every client boundary. Nothing is wrapped in
     UnknownError here: each raw infrastructure type maps to a typed Failure,
     and UnknownError only passes through when a host boundary already
@@ -53,7 +53,7 @@ def normalize(error: RaisedInClient, *, _baml: _BamlOptions | None = None) -> In
       baml.json.ParseError / baml.json.DecodeError -> InvalidResponse
         (malformed provider wire payload)
       Timeout / CompilationError / Failure / UnknownError -> as-is"""
-async def normalize_async(error: RaisedInClient, *, _baml: _BamlOptions | None = None) -> InvokeError:
+def normalize_sync(error: RaisedInClient, *, _baml: _BamlOptions | None = None) -> InvokeError:
     """The classifying gate at every client boundary. Nothing is wrapped in
     UnknownError here: each raw infrastructure type maps to a typed Failure,
     and UnknownError only passes through when a host boundary already
@@ -67,9 +67,9 @@ async def normalize_async(error: RaisedInClient, *, _baml: _BamlOptions | None =
       Timeout / CompilationError / Failure / UnknownError -> as-is"""
 
 
-def normalize_invoke(error: RaisedInClient, *, _baml: _BamlOptions | None = None) -> InvokeError:
+async def normalize_invoke(error: RaisedInClient, *, _baml: _BamlOptions | None = None) -> InvokeError:
     """Kept as a named boundary for the invoke-path call sites; identical gate."""
-async def normalize_invoke_async(error: RaisedInClient, *, _baml: _BamlOptions | None = None) -> InvokeError:
+def normalize_invoke_sync(error: RaisedInClient, *, _baml: _BamlOptions | None = None) -> InvokeError:
     """Kept as a named boundary for the invoke-path call sites; identical gate."""
 
 
@@ -153,7 +153,7 @@ class StreamingUnsupported(pydantic.BaseModel):
     requested_model: str
 
 
-def classify_http(provider: str, status_code: int, body: str, *, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, _baml: _BamlOptions | None = None) -> typing.Any:
+async def classify_http(provider: str, status_code: int, body: str, *, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, _baml: _BamlOptions | None = None) -> typing.Any:
     """HTTP status -> classified failure. The classifier attaches the body it
     received as raw_body, so a failure always carries what the provider said.
 
@@ -161,7 +161,7 @@ def classify_http(provider: str, status_code: int, body: str, *, headers: typing
     passes `resp.headers`); it is what fills RateLimited.retry_after_ms. It
     defaults to null so a caller that only has a status and a body still compiles
     — such a call just cannot report a retry delay."""
-async def classify_http_async(provider: str, status_code: int, body: str, *, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, _baml: _BamlOptions | None = None) -> typing.Any:
+def classify_http_sync(provider: str, status_code: int, body: str, *, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, _baml: _BamlOptions | None = None) -> typing.Any:
     """HTTP status -> classified failure. The classifier attaches the body it
     received as raw_body, so a failure always carries what the provider said.
 
@@ -180,9 +180,9 @@ RaisedInClient: typing.TypeAlias = typing.Union[InvokeError, baml.errors.Invalid
 __all__ = [
     "RetrySafety",
     "normalize",
-    "normalize_async",
+    "normalize_sync",
     "normalize_invoke",
-    "normalize_invoke_async",
+    "normalize_invoke_sync",
     "RateLimited",
     "NetworkFailure",
     "InvalidRequest",
@@ -197,7 +197,7 @@ __all__ = [
     "ToolFailedError",
     "StreamingUnsupported",
     "classify_http",
-    "classify_http_async",
+    "classify_http_sync",
     "InvokeError",
     "RaisedInClient",
 ]
@@ -211,7 +211,4 @@ class Failure:
     def __class_getitem__(cls, args: typing.Any) -> typing.Any: ...
 
 
-try:
-    __all__.extend(["Failure"])
-except NameError:
-    __all__ = ["Failure"]
+__all__ += ["Failure"]

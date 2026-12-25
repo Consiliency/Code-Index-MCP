@@ -54,7 +54,7 @@ Comprehensive tracking includes:
 - Total chunks processed
 - Cache hit rates
 - Token usage (input/output)
-- Cost estimation (Claude 3.5 Sonnet pricing)
+- Cost estimation uses [Claude Haiku 4.5 base rates](https://platform.claude.com/docs/en/about-claude/pricing) even when a custom model is selected.
 - Processing time
 - Error tracking
 
@@ -190,7 +190,7 @@ demos/
 
 ### Service Parameters
 
-- `model`: Claude model to use (default: claude-3-5-sonnet-20241022)
+- `model`: Claude model to use (default: claude-haiku-4-5-20251001)
 - `max_concurrent_requests`: Rate limiting (default: 5)
 - `enable_prompt_caching`: Use Anthropic's caching (default: True)
 - `cache_dir`: Local cache location

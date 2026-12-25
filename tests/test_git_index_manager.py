@@ -234,7 +234,7 @@ def _seed_index(index_path: Path, repo_path: Path, relative_path: str) -> None:
 
 class DurableFullIndexDispatcher(CtxSignatureDispatcher):
     def index_directory(self, ctx, path, recursive=True):
-        row_id = ctx.sqlite_store.ensure_repository_row(path, name="test-repo")
+        row_id = ctx.sqlite_store.ensure_repository_row(ctx.registry_entry.path, name="test-repo")
         ctx.sqlite_store.store_file(
             row_id,
             path=Path(path) / "hello.py",
@@ -401,8 +401,11 @@ def test_force_full_removes_tracked_files_excluded_from_index(tmp_path):
 
     assert result.action == "full_index", result.error
     with sqlite3.connect(repo_info.index_path) as connection:
-        paths = {row[0] for row in connection.execute("SELECT relative_path FROM files")}
-    assert paths == {"hello.py"}
+        rows = connection.execute(
+            "SELECT f.relative_path, r.path FROM files f "
+            "LEFT JOIN repositories r ON r.id = f.repository_id"
+        ).fetchall()
+    assert rows == [("hello.py", str(repo.resolve()))]
 
     published = SQLiteStore(str(repo_info.index_path))
     drift_calls = []
@@ -963,7 +966,7 @@ def test_rebuild_repository_index_serializes_same_repo(tmp_path):
     max_concurrent = 0
     counter_lock = threading.Lock()
 
-    def rebuild(_repo_id):
+    def rebuild(_repo_id, *, full_reason):
         nonlocal concurrent, max_concurrent
         with counter_lock:
             concurrent += 1
@@ -1357,14 +1360,6 @@ def test_clean_full_rebuild_advances_commit_only_with_durable_index(tmp_path):
     registry.get_repository.return_value = repo_info
     registry.update_git_state.return_value = {"commit": old_commit, "branch": "main"}
     registry.update_indexed_commit.return_value = True
-
-    class DurableFullIndexDispatcher(CtxSignatureDispatcher):
-        def index_directory(self, ctx, path, recursive=True):
-            row_id = ctx.sqlite_store.ensure_repository_row(path, name="test-repo")
-            ctx.sqlite_store.store_file(
-                row_id, path=Path(path) / "hello.py", relative_path="hello.py"
-            )
-            return super().index_directory(ctx, path, recursive=recursive)
 
     manager = GitAwareIndexManager(registry, DurableFullIndexDispatcher())
 

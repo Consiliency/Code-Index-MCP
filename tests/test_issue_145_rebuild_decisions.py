@@ -458,3 +458,14 @@ def test_memory_release_is_best_effort(monkeypatch):
     assert isinstance(release_rebuild_memory("repo"), dict)
     monkeypatch.setenv("MCP_INDEX_MALLOC_TRIM", "false")
     assert release_rebuild_memory("repo")["trimmed"] is False
+
+
+def test_explicit_reindex_of_an_indexed_commit_logs_its_reason(runtime, caplog):  # noqa: F811
+    _repo, _registry, repo_id, _store, manager = runtime
+    assert manager.rebuild_repository_index(repo_id).action == "full_index"
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="mcp_server.storage.git_index_manager"):
+        assert manager.rebuild_repository_index(repo_id).action == "full_index"
+    reasons = [r.getMessage() for r in caplog.records if "Full rebuild of" in r.getMessage()]
+    assert len(reasons) == 1
+    assert reasons[0].endswith(": explicit reindex request")

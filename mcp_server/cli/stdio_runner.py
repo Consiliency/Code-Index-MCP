@@ -8,6 +8,9 @@ scripts/cli/mcp_server_cli.py.
 from __future__ import annotations
 
 import asyncio
+import atexit
+import contextlib
+import faulthandler
 import json
 import logging
 import os
@@ -43,9 +46,11 @@ from mcp_server.cli.task_runtime import (
     TaskRuntime,
     tasks_capability,
 )
+from mcp_server.client_types import SEARCH_ERROR_LABELS
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
 from mcp_server.dispatcher.simple_dispatcher import SimpleDispatcher
 from mcp_server.health.repository_readiness import ReadinessClassifier, RepositoryReadinessState
+from mcp_server.indexing.decision_policy import ROLES
 from mcp_server.metrics.prometheus_exporter import (
     PrometheusExporter,
     get_prometheus_exporter,
@@ -74,6 +79,11 @@ _PUBLIC_TOOL_NAMES = (
     "handshake",
 )
 _SHUTDOWN_GRACE_SECONDS = 3.0
+# Whole seconds, for a process whose owned resources are already released. A worker
+# thread may still be waiting out a request (by default, model probes time out after
+# 10 seconds).
+_EXIT_GRACE_SECONDS = 15
+_FINALIZE_GRACE_SECONDS = 10
 _SERVER_INSTRUCTIONS = (
     "This server provides a pre-built code index (BM25 + semantic vector search). "
     "Indexed search is authoritative when repository readiness is ready. "
@@ -201,6 +211,7 @@ _SEMANTIC_REFUSAL_SCHEMA: dict[str, Any] = {
         "code": {"enum": ["semantic_not_ready", "semantic_search_failed"]},
         "query": {"type": "string"},
         "semantic_requested": {"const": True},
+        "rerank": {"type": "object"},
         "semantic_source": {"const": "semantic"},
         "semantic_profile_id": {"type": ["string", "null"]},
         "semantic_collection_name": {"type": ["string", "null"]},
@@ -256,6 +267,30 @@ _SUMMARIZATION_UNAVAILABLE_SCHEMA: dict[str, Any] = {
     "required": ["error", "details"],
     "additionalProperties": True,
 }
+_SUMMARY_COUNTERS = (
+    "decision_attempts",
+    "decision_targets",
+    "generation_calls",
+    "generation_targets",
+    "generated_targets",
+    "reused_targets",
+    "local_targets",
+)
+_SUMMARY_WORK_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        **{
+            key: {"type": "integer", "minimum": 0}
+            for key in (*_SUMMARY_COUNTERS, "summaries_committed")
+        },
+        "fallback_reasons": {
+            "type": "object",
+            "additionalProperties": {"type": "integer", "minimum": 0},
+        },
+    },
+    "required": [*_SUMMARY_COUNTERS, "fallback_reasons"],
+    "additionalProperties": False,
+}
 #: Persistent summary writers refuse while a staged rebuild runs, or report a
 #: rebuild that began mid-run (Consiliency/Code-Index-MCP#145).
 _REBUILD_IN_PROGRESS_SCHEMA: dict[str, Any] = {
@@ -270,6 +305,7 @@ _REBUILD_IN_PROGRESS_SCHEMA: dict[str, Any] = {
         "remediation": {"type": ["string", "array", "object", "null"]},
         "retryable": {"type": "boolean"},
         "summaries_committed": {"type": "integer"},
+        "summary_work": _SUMMARY_WORK_SCHEMA,
         "chunks_summarized": {"type": "integer"},
         "files": {"type": "array"},
         "total_chunks": {"type": "integer"},
@@ -413,13 +449,72 @@ def _sample_file_schema() -> dict[str, Any]:
     }
     return {
         "oneOf": [
-            _object_schema(completed, required=tuple(completed)),
+            _object_schema(
+                {
+                    **completed,
+                    "summary_work": _SUMMARY_WORK_SCHEMA,
+                    "local_descriptions": {
+                        "type": "array",
+                        "items": _object_schema(
+                            {
+                                "chunk_id": {"type": "string"},
+                                "description": {"type": "string"},
+                                "origin": {"const": "local_syntax"},
+                                "template_revision": {"type": "string"},
+                            },
+                            required=("chunk_id", "description", "origin", "template_revision"),
+                        ),
+                    },
+                },
+                required=tuple(completed),
+            ),
             _object_schema(
                 {
                     "file_path": {"type": "string"},
                     "error": {"enum": ["Could not read file", "Could not summarize file"]},
                 },
                 required=("file_path", "error"),
+            ),
+        ]
+    }
+
+
+def _search_error_schema() -> dict[str, Any]:
+    """Keep all search-specific errors at the established TOOLS branch 5."""
+    return {
+        "type": "object",
+        "oneOf": [
+            _object_schema(
+                {
+                    "error": {
+                        "enum": [
+                            "Search timeout",
+                            "Search failed",
+                            "Invalid query",
+                            "Invalid friction categories",
+                            "Invalid search source filters",
+                            "Invalid source type",
+                        ]
+                    },
+                    "details": {"type": "string"},
+                    "allowed_categories": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                    "suggestion": {"type": "string"},
+                },
+                required=("error", "details"),
+            ),
+            *(
+                _object_schema(
+                    {
+                        "code": {"const": code},
+                        "error": {"const": label},
+                        "message": {"type": "string"},
+                    },
+                    required=("error", "code", "message"),
+                )
+                for code, label in SEARCH_ERROR_LABELS.items()
             ),
         ]
     }
@@ -591,18 +686,28 @@ def _build_tool_list() -> list[types.Tool]:
             name="search_code",
             title="Search Code",
             description=(
-                "Search indexed code by pattern, keyword, or natural language (semantic=true) "
+                "Search indexed code by literal terms or natural language (semantic=true) "
                 "when repository readiness is ready. If the tool returns index_unavailable "
                 "with safe_fallback=native_search, use native search and follow the readiness "
                 "remediation, such as reindex. Ready misses return results=[] with readiness "
                 "metadata. The optional repository selector accepts a registered name or a path "
                 "inside MCP_ALLOWED_ROOTS. Semantic search can send the query to a configured "
                 "embedding provider. With an active summary writer and store, search hits can "
-                "queue up to five chunks for summarization and persistence."
+                "queue up to five chunks. Search warmup drains these entries without provider "
+                "calls or writes. Optional role ranking in commercial shadow mode can send "
+                "the query, relative paths and selected code snippets to TypeSafe AI. "
+                "Choose semantic or fuzzy per call. Setting both returns semantic_mode_conflict. "
+                "Fuzzy search does not support source filters. SimpleDispatcher supports "
+                "only unfiltered lexical search."
             ),
             input_schema=_object_schema(
                 {
                     "query": {"type": "string", "description": "The search query"},
+                    "role": {
+                        "type": "string",
+                        "enum": list(ROLES),
+                        "description": "Prefer definitions, calls, tests or configuration in lexical search.",
+                    },
                     "repository": {
                         "type": "string",
                         "description": _REPOSITORY_DESCRIPTION,
@@ -668,27 +773,7 @@ def _build_tool_list() -> list[types.Tool]:
                     _PATH_OUTSIDE_ALLOWED_ROOTS_SCHEMA,
                     _INDEX_UNAVAILABLE_SCHEMA,
                     _SEMANTIC_REFUSAL_SCHEMA,
-                    _object_schema(
-                        {
-                            "error": {
-                                "enum": [
-                                    "Search timeout",
-                                    "Search failed",
-                                    "Invalid query",
-                                    "Invalid friction categories",
-                                    "Invalid search source filters",
-                                    "Invalid source type",
-                                ]
-                            },
-                            "details": {"type": "string"},
-                            "allowed_categories": {
-                                "type": "array",
-                                "items": {"type": "string"},
-                            },
-                            "suggestion": {"type": "string"},
-                        },
-                        required=("error", "details"),
-                    ),
+                    _search_error_schema(),
                     _object_schema(
                         {
                             "results": {
@@ -699,6 +784,7 @@ def _build_tool_list() -> list[types.Tool]:
                                         "line": {"type": ["integer", "null"]},
                                         "line_end": {"type": ["integer", "null"]},
                                         "symbol": {"type": ["string", "null"]},
+                                        "language": {"type": ["string", "null"]},
                                         "snippet": {"type": ["string", "null"]},
                                         "last_indexed": {"type": ["string", "null"]},
                                         "semantic_source": {"type": ["string", "null"]},
@@ -714,11 +800,18 @@ def _build_tool_list() -> list[types.Tool]:
                             "query": {"type": "string"},
                             "code": {
                                 "type": "string",
-                                "not": {"enum": ["semantic_not_ready", "semantic_search_failed"]},
+                                "not": {
+                                    "enum": [
+                                        "semantic_not_ready",
+                                        "semantic_search_failed",
+                                        *SEARCH_ERROR_LABELS,
+                                    ]
+                                },
                             },
                             "message": {"type": "string"},
                             "readiness": {"type": "object"},
                             "coverage": {"type": "object"},
+                            "rerank": {"type": "object"},
                             "indexing_in_progress": {"type": "boolean"},
                             "note": {"type": "string"},
                             "semantic_requested": {"type": "boolean"},
@@ -1115,7 +1208,8 @@ def _build_tool_list() -> list[types.Tool]:
                 "structured readiness refusal without persistence. Sends indexed chunks to "
                 "the configured summarization provider and persists results, replacing stale "
                 "summaries and invalidating their semantic mappings. Use "
-                "summarize_sample first to validate quality."
+                "summarize_sample first to validate quality. Opt-in summary decisions may send "
+                "file source and previous chunks to Typesafe AI, including in shadow mode."
             ),
             input_schema=_object_schema(
                 {
@@ -1155,6 +1249,7 @@ def _build_tool_list() -> list[types.Tool]:
                             "cancelled": {"const": True},
                             "semantic_vectors_written": {"type": "boolean"},
                             "summary_chunks_attempted": {"type": "integer"},
+                            "summary_work": _SUMMARY_WORK_SCHEMA,
                             "summary_missing_chunks": {"type": "integer"},
                         },
                         required=(
@@ -1178,8 +1273,8 @@ def _build_tool_list() -> list[types.Tool]:
                 "for quality evaluation only when repository readiness is ready; non-ready "
                 "repositories return a structured readiness refusal without persistence. "
                 "Sends sample content to the configured summarization provider. "
-                "Set persist=true to request batch persistence. The per-chunk recovery path can "
-                "replace stale summaries and invalidate their semantic mappings even when persist is false. "
+                "Opt-in decisions may also send source and prior code to Typesafe AI in shadow or "
+                "enforce mode. Local descriptions are preview-only. Set persist=true to store summaries. "
                 "Each entry in paths is checked against the sandbox; mismatches return path_outside_allowed_roots."
             ),
             input_schema=_object_schema(
@@ -1196,7 +1291,7 @@ def _build_tool_list() -> list[types.Tool]:
                     },
                     "persist": {
                         "type": "boolean",
-                        "description": "Save batch summaries to the index. Per-chunk recovery can write regardless.",
+                        "description": "Save generated summaries to the index, including per-chunk recovery.",
                         "default": False,
                     },
                     "repository": {
@@ -1368,6 +1463,83 @@ def _force_shutdown() -> None:
         os._exit(1)
 
 
+def _start_shutdown_watchdog() -> threading.Timer:
+    watchdog = threading.Timer(_SHUTDOWN_GRACE_SECONDS, _force_shutdown)
+    watchdog.daemon = True
+    watchdog.start()
+    return watchdog
+
+
+_sigterm_received = False
+
+
+def _runs_as_init() -> bool:
+    return os.getpid() == 1
+
+
+def _limit_exit(seconds: int) -> None:
+    """Let the kernel end a stuck exit with SIGALRM.
+
+    Threads stop during finalization, and native exit hooks run after it. An alarm
+    covers both.
+
+    Linux discards that alarm for PID 1, which the server is in a container without
+    an init process. There a native timer ends the process with status 1 instead,
+    unless the exit is stuck in a native exit hook. It writes nothing to stderr,
+    because a client that stopped reading would block it.
+    """
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.alarm(seconds)
+    if _runs_as_init():
+        # Without a spare descriptor or thread, a healthy exit must still succeed.
+        with contextlib.suppress(OSError, RuntimeError):
+            discard = os.open(os.devnull, os.O_WRONLY)
+            faulthandler.dump_traceback_later(seconds, exit=True, file=discard)
+
+
+def _sigterm_while_exiting(*_args: Any) -> None:
+    """After cleanup, let the exit finish, but bound it: it may be stuck.
+
+    Nothing after this needs a Python handler. One may never run again: a signal
+    that lands just before the interpreter blocks joining a thread is only noted.
+    """
+    _limit_exit(_EXIT_GRACE_SECONDS)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
+
+def _ignore_sigterm_while_finalizing() -> None:
+    """Cover the last window, where Python handlers no longer exist (atexit hook).
+
+    Finalization resets every Python-level handler to SIG_DFL but keeps SIG_IGN.
+    """
+    _limit_exit(_FINALIZE_GRACE_SECONDS)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
+
+def _hold_sigterm(loop: asyncio.AbstractEventLoop, callback: Callable[[], None]) -> None:
+    """Route SIGTERM to ``callback`` without giving the loop ownership of it.
+
+    ``loop.add_signal_handler`` cannot be used: removing the handler, or closing
+    the loop, restores the default action while the process is still alive.
+    """
+
+    global _sigterm_received
+    _sigterm_received = False
+
+    def _on_sigterm(_signum: int, _frame: Any) -> None:
+        global _sigterm_received
+        _sigterm_received = True
+        try:
+            loop.call_soon_threadsafe(callback)
+        except RuntimeError:  # The loop closed before cleanup could take over.
+            _sigterm_while_exiting()
+
+    signal.signal(signal.SIGTERM, _on_sigterm)
+    # Restart interrupted system calls, as add_signal_handler does.
+    signal.siginterrupt(signal.SIGTERM, False)
+    atexit.register(_ignore_sigterm_while_finalizing)
+
+
 #: Verdict for a malformed line that is a response: drop it, never answer it.
 _DROP_LINE: Any = object()
 
@@ -1502,8 +1674,10 @@ async def initialize_services() -> None:
     _log_grammar_availability()
 
     try:
+        from mcp_server.config.settings import resolve_inference_policy
         from mcp_server.core.ignore_patterns import build_walker_filter
 
+        policy = resolve_inference_policy()
         current_dir = Path.cwd()
         enable_multi_path = os.getenv("MCP_ENABLE_MULTI_PATH", "true").lower() == "true"
 
@@ -1601,11 +1775,9 @@ async def initialize_services() -> None:
             logger.info(f"Loaded {len(plugin_instances)} active plugins from plugin manager")
 
             logger.info("Creating enhanced dispatcher with timeout protection...")
-            _explicit = os.getenv("RERANKER_TYPE", "").strip().lower()
-            reranker_type = _explicit if _explicit else "none"
             semantic_registry = None
             try:
-                if _repo_resolver is not None and getattr(_repo_resolver, "_registry", None):
+                if policy.semantic_search_enabled and getattr(_repo_resolver, "_registry", None):
                     from mcp_server.utils.semantic_indexer_registry import SemanticIndexerRegistry
 
                     semantic_registry = SemanticIndexerRegistry(_repo_resolver._registry)
@@ -1616,10 +1788,10 @@ async def initialize_services() -> None:
                 enable_advanced_features=True,
                 use_plugin_factory=True,
                 lazy_load=True,
-                semantic_search_enabled=True,
+                semantic_search_enabled=policy.semantic_search_enabled,
                 memory_aware=True,
                 multi_repo_enabled=None,
-                reranker_type=reranker_type,
+                reranker_type=policy.reranker_type or "none",
                 semantic_indexer_registry=semantic_registry,
             )
 
@@ -1676,9 +1848,13 @@ async def initialize_services() -> None:
                     f"Could not build local RepoContext (non-fatal): {type(_ctx_err).__name__}"
                 )
 
-        if isinstance(dispatcher, EnhancedDispatcher) and not (
-            getattr(dispatcher, "_semantic_registry", None)
-            or getattr(dispatcher, "_semantic_indexer_fallback", None)
+        if (
+            policy.semantic_search_enabled
+            and isinstance(dispatcher, EnhancedDispatcher)
+            and not (
+                getattr(dispatcher, "_semantic_registry", None)
+                or getattr(dispatcher, "_semantic_indexer_fallback", None)
+            )
         ):
             logger.warning(
                 "Semantic search not available — running in BM25-only mode. "
@@ -1917,8 +2093,9 @@ async def call_tool(
             ]
         )
 
-    if _lazy_summarizer is None and sqlite_store is not None:
-        from mcp_server.config.settings import Settings
+    from mcp_server.config.settings import Settings, learned_models_allowed
+
+    if _lazy_summarizer is None and sqlite_store is not None and learned_models_allowed():
         from mcp_server.indexing.summarization import LazyChunkWriter
 
         _settings = Settings.from_environment()
@@ -2184,8 +2361,12 @@ def _startup_witness() -> dict[str, Any]:
     }
 
 
-async def _serve(registry_path=None) -> None:
-    """Set up and run the MCP stdio server."""
+async def _serve(registry_path=None, *, owns_process: bool = False) -> None:
+    """Set up and run the MCP stdio server.
+
+    ``owns_process`` is for the standalone CLI only: SIGTERM then stays handled
+    until the process exits. For embedded callers it returns to the default action.
+    """
     from mcp_server.core.logging import configure_private_diagnostics
 
     configure_private_diagnostics()
@@ -2281,9 +2462,7 @@ async def _serve(registry_path=None) -> None:
         nonlocal watchdog
         if watchdog is None:
             logger.info("Transport stopping; shutting down owned resources")
-            watchdog = threading.Timer(_SHUTDOWN_GRACE_SECONDS, _force_shutdown)
-            watchdog.daemon = True
-            watchdog.start()
+            watchdog = _start_shutdown_watchdog()
             # An in-flight reindex runs in a worker thread that the serve scope
             # cannot cancel (abandon_on_cancel=False): without this it kept
             # building, published, and left cleanup too little of the grace
@@ -2294,8 +2473,12 @@ async def _serve(registry_path=None) -> None:
                 request_shutdown()
         serve_scope.cancel()
 
+    hold_sigterm = owns_process and os.name == "posix"
     try:
-        _loop.add_signal_handler(signal.SIGTERM, _handle_signal)
+        if hold_sigterm:
+            _hold_sigterm(_loop, _handle_signal)
+        else:
+            _loop.add_signal_handler(signal.SIGTERM, _handle_signal)
         _loop.add_signal_handler(signal.SIGINT, _handle_signal)
     except NotImplementedError:
         pass
@@ -2363,16 +2546,23 @@ async def _serve(registry_path=None) -> None:
             await _loop.shutdown_default_executor()
             if cleanup_succeeded and watchdog is not None:
                 watchdog.cancel()
-            for sig in (signal.SIGTERM, signal.SIGINT):
+            if hold_sigterm:
+                signal.signal(signal.SIGTERM, _sigterm_while_exiting)
+                if _sigterm_received:
+                    _sigterm_while_exiting()
+            for sig in (signal.SIGINT,) if hold_sigterm else (signal.SIGTERM, signal.SIGINT):
                 try:
                     _loop.remove_signal_handler(sig)
                 except NotImplementedError:
                     pass
 
 
-def run() -> None:
-    """Boot the MCP stdio server."""
-    asyncio.run(_serve())
+def run(*, owns_process: bool = False) -> None:
+    """Boot the MCP stdio server.
+
+    Pass ``owns_process=True`` only when the process exits after this returns.
+    """
+    asyncio.run(_serve(owns_process=owns_process))
 
 
 async def main() -> None:
@@ -2381,4 +2571,4 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    run()
+    run(owns_process=True)

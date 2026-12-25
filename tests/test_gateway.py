@@ -508,9 +508,8 @@ class TestSearchEndpoint:
         assert options.friction_categories == ("todo",)
         assert options.include_source_metadata is True
 
-    @pytest.mark.parametrize("mode", ["semantic", "hybrid"])
-    def test_semantic_cache_key_is_stable_and_profile_sensitive(
-        self, test_client_with_dispatcher, monkeypatch, mode
+    def test_hybrid_cache_key_is_stable_and_profile_sensitive(
+        self, test_client_with_dispatcher, monkeypatch
     ):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock
@@ -530,9 +529,9 @@ class TestSearchEndpoint:
         monkeypatch.setattr(gateway, "query_cache", cache)
         monkeypatch.setattr(gateway, "_search_backends_for_repo", lambda ctx: (None, None, None))
         for _ in range(2):
-            assert test_client_with_dispatcher.get(f"/search?q=test&mode={mode}").status_code == 200
+            assert test_client_with_dispatcher.get("/search?q=test&mode=hybrid").status_code == 200
         profiles["fixture"]["model_name"] = "second"
-        assert test_client_with_dispatcher.get(f"/search?q=test&mode={mode}").status_code == 200
+        assert test_client_with_dispatcher.get("/search?q=test&mode=hybrid").status_code == 200
         keys = [call.kwargs["profile"] for call in cache.get_cached_result.call_args_list]
         assert keys[0] == keys[1]
         assert keys[1] != keys[2]
@@ -674,7 +673,10 @@ class TestSearchEndpoint:
         response = test_client_with_dispatcher.get("/search?q=test")
 
         assert response.status_code == 500
-        assert "Internal error during search" in response.json()["detail"]
+        assert response.json()["detail"] == {
+            "error": "Internal error during search",
+            "code": "search_failed",
+        }
 
     def test_search_backend_transition_returns_unavailable(
         self, test_client_with_dispatcher, monkeypatch
@@ -1359,11 +1361,10 @@ class TestSearchSemanticFlagFollowsMode:
         "query",
         ["q=x&mode=semantic", "q=x&semantic=true&mode=semantic", "q=x&semantic=true&mode=classic"],
     )
-    def test_semantic_mode_sends_semantic_to_dispatcher_and_cache(
+    def test_semantic_mode_dispatches_without_cache(
         self, test_client_with_dispatcher, monkeypatch, query
     ):
         import mcp_server.gateway as gateway
-        from mcp_server.cache import QueryType
 
         cache = _RecordingQueryCache()
         monkeypatch.setattr(gateway, "query_cache", cache)
@@ -1374,13 +1375,7 @@ class TestSearchSemanticFlagFollowsMode:
 
         assert response.status_code == 200, response.text
         assert mock_execute.call_args.kwargs["options"].semantic is True
-        [(lookup_type, lookup_params)] = cache.lookups
-        [(stored_type, stored_params)] = cache.stored
-        assert lookup_type is stored_type is QueryType.SEMANTIC_SEARCH
-        assert lookup_params["mode"] == stored_params["mode"] == "semantic"
-        assert lookup_params["semantic"] is stored_params["semantic"] is True
-        # Pre-#142 entries stored lexical results under the semantic key.
-        assert lookup_params["cache_route"] == stored_params["cache_route"] == 2
+        assert cache.lookups == cache.stored == []
 
     def test_classic_mode_stays_lexical(self, test_client_with_dispatcher, monkeypatch):
         import mcp_server.gateway as gateway

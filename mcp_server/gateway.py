@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import anyio
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -28,6 +28,7 @@ from .client import (
     execute_search_service,
     search_result_for_gateway,
 )
+from .client_types import ClientSearchResult, SearchRequestError
 from .config.environment import is_production as _is_production
 from .config.settings import get_settings
 from .config.validation import (
@@ -37,11 +38,20 @@ from .config.validation import (
 )
 from .core import RepoContext, RepoResolver
 from .core.logging import setup_logging
-from .core.repo_resolver import run_repository_mutation
+from .core.repo_resolver import (
+    RepositoryWriteRefused,
+    WriteTarget,
+    run_repository_mutation,
+)
 from .dispatcher.dispatcher_enhanced import EnhancedDispatcher
-from .health.repository_readiness import RepositoryReadiness, RepositoryReadinessState
+from .health.repository_readiness import (
+    ReadinessClassifier,
+    RepositoryReadiness,
+    RepositoryReadinessState,
+)
 from .indexer.bm25_indexer import BM25Indexer
 from .indexer.hybrid_search import HybridSearch, HybridSearchConfig
+from .indexing.lock_registry import WriteGate
 from .indexing.source_metadata import normalize_friction_category
 from .metrics import get_health_checker, get_metrics_collector
 from .metrics.middleware import get_business_metrics, setup_metrics_middleware
@@ -70,6 +80,7 @@ from .security.security_middleware import SecretRedactionResponseMiddleware
 from .security.token_validator import TokenValidator
 from .setup.qdrant_autostart import ensure_qdrant_running
 from .setup.semantic_preflight import run_semantic_preflight
+from .storage.search_readers import GenerationBM25, GenerationFuzzy
 from .storage.sqlite_store import SQLiteStore
 from .storage.store_registry import StoreRegistry
 from .utils.fuzzy_indexer import FuzzyIndexer
@@ -242,7 +253,9 @@ def _get_path_guard() -> Optional[PathTraversalGuard]:
     return PathTraversalGuard(roots)
 
 
-def _normalize_search_result(raw_result: Any) -> Optional[dict[str, Any]]:
+def _normalize_search_result(
+    raw_result: Any, *, from_cache: bool = False, workspace_root: Path | None = None
+) -> Optional[dict[str, Any]]:
     """Normalize internal search payloads to the public SearchResult schema.
 
     Returns None if the result's file path fails the path traversal guard.
@@ -251,9 +264,12 @@ def _normalize_search_result(raw_result: Any) -> Optional[dict[str, Any]]:
     def _prefer_path(candidate: Any, fallback: Any) -> str:
         candidate_str = str(candidate or "")
         fallback_str = str(fallback or "")
-        if candidate_str and not candidate_str.isdigit():
-            return candidate_str
-        return fallback_str or candidate_str
+        path = candidate_str
+        if not path or path.isdigit():
+            path = fallback_str or candidate_str
+        if workspace_root is not None and path and not Path(path).is_absolute():
+            path = str(workspace_root / path)
+        return path
 
     if isinstance(raw_result, dict):
         file_value = _prefer_path(
@@ -304,11 +320,17 @@ def _normalize_search_result(raw_result: Any) -> Optional[dict[str, Any]]:
             or ""
         )
 
-        # Prepend line numbers to snippet if start_line is known
-        snippet_lines = str(snippet_value).split("\n")
-        numbered_snippet = "\n".join(
-            f"{start_line + i}: {line}" for i, line in enumerate(snippet_lines)
-        )
+        # Cached public rows already carry line numbers. Still check their paths.
+        numbered_snippet = str(snippet_value)
+        if not from_cache:
+            snippet_line = raw_result.get("_snippet_line")
+            hybrid_metadata = raw_result.get("metadata")
+            if snippet_line is None and isinstance(hybrid_metadata, dict):
+                snippet_line = hybrid_metadata.get("_snippet_line")
+            first_line = snippet_line if isinstance(snippet_line, int) else start_line
+            numbered_snippet = "\n".join(
+                f"{first_line + i}: {line}" for i, line in enumerate(numbered_snippet.split("\n"))
+            )
 
         normalized: dict[str, Any] = {
             "file": str(file_value),
@@ -383,7 +405,9 @@ def _normalize_csv_filters(value: Optional[str]) -> list[str]:
 language_detection_status: Dict[str, Any] | None = None
 
 _FALLBACK_REPO_ID = "default"
-_repo_search_backends: dict[str, tuple[SQLiteStore, BM25Indexer, FuzzyIndexer, HybridSearch]] = {}
+_repo_search_backends: dict[
+    str, tuple[SQLiteStore, GenerationBM25, GenerationFuzzy, HybridSearch]
+] = {}
 _repo_search_backends_lock = threading.Lock()
 _RECOVERABLE_REINDEX_STATES = frozenset(
     {
@@ -417,40 +441,34 @@ def _repository_unavailable_detail(selector: str) -> dict[str, Any]:
 
 def _search_backends_for_repo(
     ctx: RepoContext,
-) -> tuple[Optional[BM25Indexer], Optional[FuzzyIndexer], Optional[HybridSearch]]:
+) -> tuple[
+    Optional[BM25Indexer | GenerationBM25],
+    Optional[FuzzyIndexer | GenerationFuzzy],
+    Optional[HybridSearch],
+]:
     if ctx.repo_id == _FALLBACK_REPO_ID:
         return bm25_indexer, fuzzy_indexer, hybrid_search
 
     with _repo_search_backends_lock:
+        # Keep in-flight requests bound to their admitted policy. An admin
+        # update replaces the engine on its next use, including its local cache.
+        config = dataclasses.replace(
+            hybrid_search.config if hybrid_search is not None else HybridSearchConfig(),
+            semantic_weight=0.0,
+            enable_semantic=False,
+        )
         cached = _repo_search_backends.get(ctx.repo_id)
-        if cached is not None and cached[0] is ctx.sqlite_store:
+        if cached is not None and cached[0] is ctx.sqlite_store and cached[3].config == config:
             return cached[1], cached[2], cached[3]
 
-        repo_bm25 = BM25Indexer(ctx.sqlite_store)
-        repo_fuzzy = FuzzyIndexer(ctx.sqlite_store)
-        source_config = hybrid_search.config if hybrid_search is not None else HybridSearchConfig()
+        repo_bm25 = GenerationBM25(ctx.sqlite_store)
+        repo_fuzzy = GenerationFuzzy(ctx.sqlite_store)
         repo_hybrid = HybridSearch(
             storage=ctx.sqlite_store,
             bm25_indexer=repo_bm25,
             semantic_indexer=None,
             fuzzy_indexer=repo_fuzzy,
-            config=HybridSearchConfig(
-                bm25_weight=source_config.bm25_weight,
-                semantic_weight=0.0,
-                fuzzy_weight=source_config.fuzzy_weight,
-                rrf_k=source_config.rrf_k,
-                enable_bm25=source_config.enable_bm25,
-                enable_semantic=False,
-                enable_fuzzy=source_config.enable_fuzzy,
-                individual_limit=source_config.individual_limit,
-                final_limit=source_config.final_limit,
-                parallel_execution=source_config.parallel_execution,
-                parallel_timeout_seconds=source_config.parallel_timeout_seconds,
-                cache_results=source_config.cache_results,
-                min_bm25_score=source_config.min_bm25_score,
-                min_semantic_score=source_config.min_semantic_score,
-                min_fuzzy_score=source_config.min_fuzzy_score,
-            ),
+            config=config,
         )
         _repo_search_backends[ctx.repo_id] = (
             ctx.sqlite_store,
@@ -1505,7 +1523,10 @@ def get_metrics_json(
 
 def _require_current_generation(ctx: RepoContext) -> None:
     if isinstance(repo_resolver, RepoResolver) and ctx.repo_id != _FALLBACK_REPO_ID:
-        if not repo_resolver.is_current(ctx):
+        # HTTP has no stale-result envelope, even if the old generation
+        # remains queryable through Python or STDIO during a rebuild.
+        current = repo_resolver.fresh_query_readiness(ctx)
+        if current is None or not current.ready:
             raise HTTPException(
                 503,
                 detail={
@@ -1593,6 +1614,21 @@ async def symbol(
         raise HTTPException(500, "Internal error during symbol lookup")
 
 
+def _gateway_search_rows(result: ClientSearchResult) -> list[dict[str, Any]]:
+    """Keep a rejected request or backend failure distinct from an empty search."""
+    if result.code:
+        if result.code in {
+            "unsupported_search_mode",
+            "unsupported_search_filters",
+            "unsupported_query",
+        }:
+            raise HTTPException(400, detail={"code": result.code})
+        raise HTTPException(
+            500, detail={"code": "search_failed", "error": "Internal error during search"}
+        )
+    return search_result_for_gateway(result)
+
+
 @app.get("/search", response_model=list[dict[str, Any]])
 async def search(
     request: Request,
@@ -1621,6 +1657,10 @@ async def search(
         file_filter: Filter by file path pattern
         current_user: Authenticated user
     """
+    if mode not in _LEXICAL_SEARCH_MODES | {"auto", "classic", "semantic"}:
+        raise HTTPException(400, detail={"code": "unsupported_search_mode"})
+    if {"file_path", "symbol_type", "offset"} & request.query_params.keys():
+        raise HTTPException(400, detail={"code": "unsupported_search_filters"})
     if semantic and mode in _LEXICAL_SEARCH_MODES:
         raise HTTPException(
             400,
@@ -1634,8 +1674,7 @@ async def search(
             },
         )
     if semantic and mode == "classic":
-        # Legacy callers pair semantic=true with the dispatcher mode; route it
-        # as semantic so the dispatcher flag and the cache key agree.
+        # Legacy callers pair semantic=true with the dispatcher mode.
         mode = "semantic"
 
     if dispatcher is None and mode == "classic":
@@ -1665,8 +1704,8 @@ async def search(
         ) from exc
 
     ctx = get_repo_ctx(request)
-    repo_bm25: Optional[BM25Indexer] = None
-    repo_fuzzy: Optional[FuzzyIndexer] = None
+    repo_bm25: Optional[BM25Indexer | GenerationBM25] = None
+    repo_fuzzy: Optional[FuzzyIndexer | GenerationFuzzy] = None
     repo_hybrid: Optional[HybridSearch] = None
     explicit_repository = request.query_params.get("repository")
     service_repo_resolver = repo_resolver
@@ -1674,33 +1713,35 @@ async def search(
         service_repo_resolver = None
     start_time = time.time()
     try:
-        if mode in {"hybrid", "bm25", "fuzzy"} or ctx.repo_id == _FALLBACK_REPO_ID:
-            repo_bm25, repo_fuzzy, repo_hybrid = _search_backends_for_repo(ctx)
-        # Determine effective search mode
-        effective_mode = mode
-        filtered_search_requested = bool(
+        source_filters = bool(
             options.source_type
             or options.friction_categories
             or options.history_labels
             or options.history_repos
             or options.include_source_metadata
         )
+        # Only the BM25 reader can apply these constraints *before* its limit.
+        path_filters = bool(language or file_filter)
+        effective_mode = mode
         if mode == "auto":
-            if filtered_search_requested and dispatcher and hasattr(dispatcher, "search"):
-                effective_mode = "semantic" if semantic else "classic"
-            elif semantic and dispatcher and hasattr(dispatcher, "search"):
+            if semantic:
                 effective_mode = "semantic"
-            elif ctx.repo_id != _FALLBACK_REPO_ID:
+            elif path_filters:
+                effective_mode = "bm25"
+            elif source_filters or ctx.repo_id != _FALLBACK_REPO_ID:
                 effective_mode = "classic"
-            # Non-semantic requests use hybrid if available, otherwise fall back.
-            elif repo_hybrid is not None:
-                effective_mode = "hybrid"
-            else:
-                effective_mode = "bm25" if repo_bm25 else "classic"
 
-        # The dispatcher's semantic flag follows the resolved mode, never the raw
-        # ``semantic`` query parameter, so mode=semantic reaches the
-        # generation-scoped semantic path and the cache key matches what ran.
+        if (path_filters and effective_mode != "bm25") or (
+            source_filters and effective_mode in _LEXICAL_SEARCH_MODES
+        ):
+            raise HTTPException(400, detail={"code": "unsupported_search_filters"})
+
+        if effective_mode in _LEXICAL_SEARCH_MODES or effective_mode == "auto":
+            repo_bm25, repo_fuzzy, repo_hybrid = _search_backends_for_repo(ctx)
+            if effective_mode == "auto":
+                effective_mode = "hybrid" if repo_hybrid else "bm25" if repo_bm25 else "classic"
+
+        # The resolved mode controls dispatch and semantic cache bypass.
         effective_semantic = effective_mode == "semantic"
         if options.semantic != effective_semantic:
             options = dataclasses.replace(options, semantic=effective_semantic)
@@ -1717,10 +1758,8 @@ async def search(
             filters["file_filter"] = file_filter
 
         cache_params = {
-            # Bump when routing changes what a key's results mean. v2: the
-            # semantic flag follows the resolved mode (#142); earlier
-            # mode=semantic entries could hold lexical results.
-            "cache_route": 2,
+            # v5 numbers excerpts from their position within the matching chunk.
+            "cache_route": 5,
             "repo_id": ctx.repo_id,
             "generation": ctx.generation_key,
             "mode": effective_mode,
@@ -1735,7 +1774,9 @@ async def search(
             "history_repos": options.history_repos,
             "include_source_metadata": options.include_source_metadata,
         }
-        if effective_mode in {"semantic", "hybrid"}:
+        if effective_mode == "hybrid":
+            if isinstance(repo_hybrid, HybridSearch):
+                cache_params["hybrid_config"] = dataclasses.asdict(repo_hybrid.config)
             settings = get_settings()
             cache_params["profile"] = hashlib.sha256(
                 json.dumps(
@@ -1748,17 +1789,23 @@ async def search(
                 ).encode()
             ).hexdigest()
 
+        # Semantic mappings and profile readiness can change in place without
+        # rotating the lexical generation. Every semantic query needs admission.
+        cache = None if effective_semantic else query_cache
+        workspace_root = ctx.workspace_root if ctx.repo_id != _FALLBACK_REPO_ID else None
         cached_results = None
-        if query_cache and query_cache.config.enabled:
-            query_type = (
-                QueryType.SEMANTIC_SEARCH if effective_mode == "semantic" else QueryType.SEARCH
-            )
-            cached_results = await query_cache.get_cached_result(query_type, **cache_params)
+        if cache and cache.config.enabled:
+            cached_results = await cache.get_cached_result(QueryType.SEARCH, **cache_params)
 
         if cached_results is not None:
             _require_current_generation(ctx)
             cached_results = [
-                r for r in (_normalize_search_result(x) for x in cached_results) if r is not None
+                r
+                for r in (
+                    _normalize_search_result(x, from_cache=True, workspace_root=workspace_root)
+                    for x in cached_results
+                )
+                if r is not None
             ]
             logger.debug("Found cached search results (count=%d)", len(cached_results))
             duration = time.time() - start_time
@@ -1771,27 +1818,28 @@ async def search(
             return cached_results
 
         # Perform search based on mode
+        admitted_semantic_readiness = None
         results = []
 
         if effective_mode == "hybrid" and repo_hybrid:
             # Use hybrid search
             with metrics_collector.time_function("search", labels={"mode": "hybrid"}):
                 hybrid_results = await repo_hybrid.search(query=q, filters=filters, limit=limit)
-                results = [
-                    r
-                    for r in (_normalize_search_result(x) for x in hybrid_results)
-                    if r is not None
-                ]
+                results = hybrid_results
 
         elif effective_mode == "bm25" and repo_bm25:
             # Direct BM25 search
             with metrics_collector.time_function("search", labels={"mode": "bm25"}):
                 bm25_results = repo_bm25.search(q, limit=limit, **filters)
-                if not bm25_results:
-                    bm25_results = ctx.sqlite_store.search_bm25(q, table="fts_code", limit=limit)
-                results = [
-                    r for r in (_normalize_search_result(x) for x in bm25_results) if r is not None
-                ]
+                if not bm25_results and not isinstance(repo_bm25, GenerationBM25):
+                    bm25_results = ctx.sqlite_store.search_bm25(
+                        q,
+                        table="fts_code",
+                        limit=limit,
+                        languages=[language] if language else None,
+                        file_like=f"%{file_filter}%" if file_filter else None,
+                    )
+                results = bm25_results
 
         elif effective_mode == "fuzzy" and repo_fuzzy:
             # Direct fuzzy search
@@ -1800,9 +1848,10 @@ async def search(
                     fuzzy_results = repo_fuzzy.search_fuzzy(q, max_results=limit)
                 else:
                     fuzzy_results = repo_fuzzy.search(q, limit=limit)
-                results = [
-                    r for r in (_normalize_search_result(x) for x in fuzzy_results) if r is not None
-                ]
+                results = fuzzy_results
+
+        elif effective_mode in _LEXICAL_SEARCH_MODES:
+            raise HTTPException(503, detail={"code": "search_backend_unavailable"})
 
         elif effective_mode == "semantic":
             # Use classic dispatcher with semantic=True
@@ -1847,7 +1896,8 @@ async def search(
                                 "message": result.message,
                             },
                         )
-                    results = search_result_for_gateway(result)
+                    results = _gateway_search_rows(result)
+                    admitted_semantic_readiness = result.semantic_readiness
             else:
                 raise HTTPException(
                     503,
@@ -1915,22 +1965,33 @@ async def search(
                                 "remediation": result.index_unavailable.remediation,
                             },
                         )
-                    results = search_result_for_gateway(result)
+                    results = _gateway_search_rows(result)
             else:
                 raise HTTPException(503, "Classic search not available")
 
-        # Cache the results if available
-        results = [r for r in (_normalize_search_result(x) for x in results) if r is not None]
+        results = [
+            r
+            for r in (_normalize_search_result(x, workspace_root=workspace_root) for x in results)
+            if r is not None
+        ]
         _require_current_generation(ctx)
-        if query_cache and query_cache.config.enabled and results:
-            query_type = (
-                QueryType.SEMANTIC_SEARCH if effective_mode == "semantic" else QueryType.SEARCH
+        if cache and cache.config.enabled and results:
+            await cache.cache_result(QueryType.SEARCH, results, **cache_params)
+
+        if admitted_semantic_readiness is not None:
+            current = ReadinessClassifier.classify_semantic_registered(
+                ctx.registry_entry, ctx.sqlite_store
             )
-            await query_cache.cache_result(
-                query_type,
-                results,
-                **cache_params,
-            )
+            if not current.ready or current.to_dict() != admitted_semantic_readiness:
+                raise HTTPException(
+                    503,
+                    detail={
+                        "error": "Semantic search not ready",
+                        "code": "semantic_not_ready",
+                        "semantic_readiness": current.to_dict(),
+                        "message": "Semantic readiness changed during search. Retry the query.",
+                    },
+                )
 
         # Record business metrics
         duration = time.time() - start_time
@@ -1944,6 +2005,8 @@ async def search(
         logger.debug(f"Search returned {len(results)} results using {effective_mode} mode")
         _require_current_generation(ctx)
         return results
+    except SearchRequestError as exc:
+        raise HTTPException(400, detail={"code": exc.code}) from exc
     except HTTPException:
         raise
     except Exception as e:
@@ -1953,7 +2016,9 @@ async def search(
             query=q, semantic=semantic, results_count=0, duration=duration
         )
         logger.error("Search failed (%s)", type(e).__name__)
-        raise HTTPException(500, "Internal error during search")
+        raise HTTPException(
+            500, detail={"code": "search_failed", "error": "Internal error during search"}
+        ) from e
 
 
 @app.get("/search/capabilities")
@@ -2812,31 +2877,129 @@ async def get_search_statistics(
     return stats
 
 
-@app.post("/search/optimize")
-async def optimize_search_indexes(
-    current_user: User = Depends(require_role(UserRole.ADMIN)),
-) -> Dict[str, Any]:
-    """Optimize search indexes for better performance (admin only)."""
-    results = {}
+def _maintenance_target(request: Request) -> Optional[WriteTarget]:
+    """Select the generation to maintain exactly as /search selects one to read.
+
+    Nothing is opened here: a store is initialized only under its writer lock.
+    None means single-store mode, where the startup-global store is the only
+    index: no selector was given and the registry is readable and empty.
+    """
+    selector = request.headers.get("X-Repo-Id") or request.query_params.get("repository")
+    selected = selector if selector is not None else str(Path.cwd())
+    if repo_resolver is None:
+        # The registry could not be loaded, so the startup store may belong to a
+        # registered repository.
+        raise HTTPException(503, detail=_repository_unavailable_detail(selected))
+    if selector is None and not repo_resolver.has_registrations():
+        return None
+    try:
+        readiness = repo_resolver.classify(selected)
+        target: Optional[WriteTarget] = (
+            repo_resolver.capture_write_target(readiness.repository_id)
+            if readiness.ready and readiness.repository_id is not None
+            else None
+        )
+    except Exception as exc:
+        raise HTTPException(503, detail=_repository_unavailable_detail(selected)) from exc
+    if target is None:
+        raise HTTPException(503, detail=_repository_unavailable_detail(selected))
+    return target
+
+
+def _maintenance_refusal(target: WriteTarget, refusal: RepositoryWriteRefused) -> HTTPException:
+    """Explain a refused maintenance write, and whether a retry can be admitted."""
+    try:
+        readiness = repo_resolver.classify(target.repo_id) if repo_resolver is not None else None
+    except Exception:
+        readiness = None
+    retryable = True
+    if refusal.gate is WriteGate.BUSY:
+        code = "writer_busy"
+        message = "Another index writer holds the repository writer lock. Retry when it finishes."
+    elif readiness is not None and readiness.rebuild:
+        code = "rebuild_in_progress"
+        message = "A staged rebuild would discard this change. Retry after it publishes."
+    else:
+        code = "generation_changed"
+        retryable = readiness is not None and readiness.ready
+        message = "The selected index generation changed. Check readiness and retry."
+    return HTTPException(
+        409,
+        detail={
+            "error": "Search index maintenance refused",
+            "code": code,
+            "repository": target.repo_id,
+            "readiness": readiness.to_dict() if readiness is not None else None,
+            "mutation_performed": refusal.committed,
+            "retryable": retryable,
+            "message": message,
+        },
+    )
+
+
+async def _maintain_generation(
+    target: WriteTarget, *operations: Callable[[SQLiteStore], None]
+) -> SQLiteStore:
+    """Apply every operation to the target in one fenced transaction, or refuse."""
+
+    def run() -> Any:
+        # The writer lock is owned by a thread, so admission, the change and the
+        # commit all stay on this worker, off the event loop.
+        assert repo_resolver is not None
+        with repo_resolver.published_write(target) as ctx:
+            for operation in operations:
+                operation(ctx.sqlite_store)
+            return ctx.sqlite_store
 
     try:
-        # Optimize BM25 indexes
-        if bm25_indexer:
-            bm25_indexer.optimize()
-            results["bm25"] = "optimized"
-            logger.info("BM25 indexes optimized")
+        store: SQLiteStore = await anyio.to_thread.run_sync(run, abandon_on_cancel=False)
+    except RepositoryWriteRefused as refusal:
+        raise _maintenance_refusal(target, refusal) from refusal
+    return store
 
-        # Optimize FTS5 tables in SQLite
-        if sqlite_store:
-            sqlite_store.optimize_fts_tables()
-            results["fts5"] = "optimized"
-            logger.info("FTS5 tables optimized")
 
-        # Clear hybrid search cache
-        if hybrid_search:
-            hybrid_search.clear_cache()
-            results["hybrid_cache"] = "cleared"
-            logger.info("Hybrid search cache cleared")
+def _clear_generation_search_cache(repo_id: str, store: SQLiteStore) -> None:
+    """Drop only this store's cached hybrid results; never build an engine for it."""
+    with _repo_search_backends_lock:
+        cached = _repo_search_backends.get(repo_id)
+    if cached is not None and cached[0] is store:
+        cached[3].clear_cache()
+
+
+@app.post("/search/optimize")
+async def optimize_search_indexes(
+    request: Request,
+    current_user: User = Depends(require_role(UserRole.ADMIN)),
+    repository: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Optimize the selected repository's search indexes (admin only)."""
+    results: Dict[str, Any] = {}
+
+    try:
+        target = _maintenance_target(request)
+        if target is not None:
+            # A generation's BM25 search reads its own FTS5 tables.
+            store = await _maintain_generation(target, lambda s: s.optimize_fts_tables(strict=True))
+            _clear_generation_search_cache(target.repo_id, store)
+            results.update(bm25="optimized", fts5="optimized", hybrid_cache="cleared")
+        else:
+            # Optimize BM25 indexes
+            if bm25_indexer:
+                bm25_indexer.optimize()
+                results["bm25"] = "optimized"
+                logger.info("BM25 indexes optimized")
+
+            # Optimize FTS5 tables in SQLite
+            if sqlite_store:
+                sqlite_store.optimize_fts_tables()
+                results["fts5"] = "optimized"
+                logger.info("FTS5 tables optimized")
+
+            # Clear hybrid search cache
+            if hybrid_search:
+                hybrid_search.clear_cache()
+                results["hybrid_cache"] = "cleared"
+                logger.info("Hybrid search cache cleared")
 
         logger.info(f"Search indexes optimized by {current_user.username}")
 
@@ -2845,6 +3008,8 @@ async def optimize_search_indexes(
             "message": "Search indexes optimized successfully",
             "results": results,
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to optimize search indexes: {type(e).__name__}")
         raise HTTPException(500, "Failed to optimize indexes")
@@ -2874,10 +3039,12 @@ async def get_term_statistics(
 
 @app.post("/search/rebuild")
 async def rebuild_search_indexes(
+    request: Request = None,  # type: ignore[assignment]  # FastAPI always injects it
     index_type: str = "all",  # "all", "bm25", "fuzzy", "semantic"
     current_user: User = Depends(require_role(UserRole.ADMIN)),
+    repository: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Rebuild search indexes (admin only)."""
+    """Rebuild the selected repository's search indexes (admin only)."""
     if index_type not in ["all", "bm25", "fuzzy", "semantic"]:
         raise HTTPException(
             400, "Invalid index_type. Must be 'all', 'bm25', 'fuzzy', or 'semantic'"
@@ -2886,27 +3053,40 @@ async def rebuild_search_indexes(
     results = {}
 
     try:
-        if index_type in ["all", "bm25"] and bm25_indexer:
-            bm25_indexer.rebuild()
-            results["bm25"] = "rebuilt"
-            logger.info("BM25 index rebuilt")
+        # Semantic-only requests change no store, so they need no target.
+        target = _maintenance_target(request) if index_type != "semantic" else None
+        if target is not None:
+            operations: list[Callable[[SQLiteStore], None]] = []
+            if index_type in ["all", "bm25"]:
+                operations.append(lambda s: s.rebuild_fts_tables(strict=True))
+                results["bm25"] = "rebuilt"
+            if index_type in ["all", "fuzzy"]:
+                operations.append(lambda s: s.rebuild_symbol_trigrams())
+                results["fuzzy"] = "rebuilt"
+            store = await _maintain_generation(target, *operations)
+            _clear_generation_search_cache(target.repo_id, store)
+        elif index_type != "semantic":
+            if index_type in ["all", "bm25"] and bm25_indexer:
+                bm25_indexer.rebuild()
+                results["bm25"] = "rebuilt"
+                logger.info("BM25 index rebuilt")
 
-        if index_type in ["all", "fuzzy"] and fuzzy_indexer:
-            fuzzy_indexer.clear()
-            # Re-index all files
-            if sqlite_store:
-                files = sqlite_store.get_all_files()
-                for file_info in files:
-                    try:
-                        with open(file_info["path"], "r", encoding="utf-8") as f:
-                            content = f.read()
-                        fuzzy_indexer.add_file(file_info["path"], content)
-                    except Exception as e:
-                        logger.warning(
-                            f"Failed to re-index {file_info['path']}: {type(e).__name__}"
-                        )
-            results["fuzzy"] = "rebuilt"
-            logger.info("Fuzzy index rebuilt")
+            if index_type in ["all", "fuzzy"] and fuzzy_indexer:
+                fuzzy_indexer.clear()
+                # Re-index all files
+                if sqlite_store:
+                    files = sqlite_store.get_all_files()
+                    for file_info in files:
+                        try:
+                            with open(file_info["path"], "r", encoding="utf-8") as f:
+                                content = f.read()
+                            fuzzy_indexer.add_file(file_info["path"], content)
+                        except Exception as e:
+                            logger.warning(
+                                f"Failed to re-index {file_info['path']}: {type(e).__name__}"
+                            )
+                results["fuzzy"] = "rebuilt"
+                logger.info("Fuzzy index rebuilt")
 
         if index_type in ["all", "semantic"]:
             # Semantic vectors are generation-scoped and built with the SQLite
@@ -2922,6 +3102,8 @@ async def rebuild_search_indexes(
             "index_type": index_type,
             "results": results,
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to rebuild search indexes: {type(e).__name__}")
         raise HTTPException(500, "Failed to rebuild indexes")

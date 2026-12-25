@@ -2,6 +2,14 @@
 
 This file logs every schema bump and other breaking changes to Code-Index-MCP.
 
+## Unreleased — BAML 0.28.0 Python bindings
+
+Direct imports from `baml_sdk` now require `baml-bridge==0.28.0`. Replace
+`await SummarizeFileChunks_async(...)` with `await SummarizeFileChunks(...)`
+and make the same change for `SummarizeChunkAlone`. Synchronous callers must
+use the `_sync` suffix on functions and spec methods, for example
+`SummarizeChunkAlone_spec_sync(...).build_request_sync()`.
+
 ## 1.5.0 (2026-11-08): chunk ids move to `treesitter_chunk_id_v6`
 
 treesitter-chunker 6 (Code-Index-MCP#115) changes chunk identity. Indexes built

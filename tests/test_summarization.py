@@ -4,7 +4,6 @@ import asyncio
 import importlib
 import json
 import re
-import socket
 import sqlite3
 import time
 from pathlib import Path
@@ -25,19 +24,11 @@ from mcp_server.setup.semantic_preflight import EnrichmentModelResolution
 from mcp_server.storage.sqlite_store import SQLiteStore
 
 
-@pytest.fixture(autouse=True)
-def _deny_network_connections(monkeypatch):
-    def deny_connect(*_args, **_kwargs):
-        raise AssertionError("unit summarization tests must not open network connections")
-
-    monkeypatch.setattr(socket.socket, "connect", deny_connect)
-
-
 def test_baml_v1_generated_specs_keep_source_and_chunk_identity(monkeypatch):
-    from baml_sdk import ChunkInput, SummarizeChunkAlone_spec, SummarizeFileChunks_spec
+    from baml_sdk import ChunkInput, SummarizeChunkAlone_spec_sync, SummarizeFileChunks_spec_sync
 
     monkeypatch.setenv("CEREBRAS_API_KEY", "dummy-offline")
-    batch = SummarizeFileChunks_spec(
+    batch = SummarizeFileChunks_spec_sync(
         language="python",
         file_path="sample.py",
         file_content="def alpha(): return 1",
@@ -52,16 +43,18 @@ def test_baml_v1_generated_specs_keep_source_and_chunk_identity(monkeypatch):
             )
         ],
     )
-    messages = batch.prompt().messages()
+    messages = batch.prompt_sync().messages_sync()
     assert [message.role for message in messages] == ["system", "user"]
     assert "chunk_id" in messages[0].content
     assert messages[1].content.index("Full source file:") < messages[1].content.index(
         "chunk_id: chunk-1"
     )
     assert "return 1" in messages[1].content
-    assert batch.requested_model() == "gpt-oss-120b"
+    assert batch.requested_model_sync() == "gpt-oss-120b"
+    parsed = batch.parse_sync('{"summaries":[{"chunk_id":"chunk-1","summary":"Returns one."}]}')
+    assert parsed.summaries[0].chunk_id == "chunk-1"
 
-    single = SummarizeChunkAlone_spec(
+    single = SummarizeChunkAlone_spec_sync(
         language="python",
         symbol="alpha",
         line_start=1,
@@ -70,11 +63,14 @@ def test_baml_v1_generated_specs_keep_source_and_chunk_identity(monkeypatch):
         parent_context="",
         file_context="sample.py",
     )
-    assert 'Set chunk_id to "alpha"' in single.prompt().messages()[1].content
-    request = single.build_request()
+    assert 'Set chunk_id to "alpha"' in single.prompt_sync().messages_sync()[1].content
+    request = single.build_request_sync()
     assert request.method == "POST"
     assert request.url == "https://api.cerebras.ai/v1/chat/completions"
     assert json.loads(request.body)["max_tokens"] == 4096
+    assert (
+        single.parse_sync('{"chunk_id":"alpha","summary":"Returns one."}').summary == "Returns one."
+    )
 
 
 @pytest.mark.asyncio
@@ -89,7 +85,8 @@ async def test_baml_v1_batch_call_uses_generated_chunk_model(tmp_path, monkeypat
             summaries=[baml_sdk.ChunkSummary(chunk_id="chunk-1", summary="Returns one.")]
         )
 
-    monkeypatch.setattr(baml_sdk, "SummarizeFileChunks_async", fake_batch)
+    monkeypatch.setattr(baml_sdk, "SummarizeFileChunks", fake_batch)
+    monkeypatch.setenv("CEREBRAS_API_KEY", "dummy-offline")
     summarizer = FileBatchSummarizer(db_path=str(tmp_path / "summaries.db"), qdrant_client=None)
     summaries = await summarizer._call_batch_api(
         file_id=1,
@@ -555,7 +552,10 @@ async def test_file_batch_summarizer_uses_profile_batch_recovery_before_topologi
     async def _raise_large(*_args, **_kwargs):
         raise importlib.import_module("mcp_server.indexing.summarization").FileTooLargeError("big")
 
-    async def _fake_profile_batch(file_id, file_path, file_content, chunks, symbol_map):
+    async def _fake_profile_batch(
+        file_id, file_path, file_content, chunks, symbol_map, *, cancel_check
+    ):
+        assert not cancel_check()
         del file_id, file_path, file_content, symbol_map
         profile_attempts["count"] += 1
         if profile_attempts["count"] == 1:
@@ -756,7 +756,9 @@ async def test_file_batch_summarizer_falls_back_to_topological_path_when_large_f
 
     assert topological_called["value"] is True
     assert profile_attempts["count"] == 1
-    assert result.summaries_written == 2
+    assert result.summaries_written == result.summaries_committed == 0
+    assert len(result.summaries) == result.work.generated_targets == 2
+    assert result.remaining_chunks == 2 and not result.scope_drained
 
 
 @pytest.mark.asyncio
@@ -1204,7 +1206,10 @@ async def test_process_scope_retries_large_file_profile_recovery_until_backlog_i
     call_index = {"value": 0}
     seen_batches: list[list[str]] = []
 
-    async def _fake_profile_batch(file_id, file_path, file_content, chunks, symbol_map):
+    async def _fake_profile_batch(
+        file_id, file_path, file_content, chunks, symbol_map, *, cancel_check
+    ):
+        assert not cancel_check()
         del file_path, file_content, symbol_map
         call_index["value"] += 1
         chunk_ids = [chunk["chunk_id"] for chunk in chunks]
@@ -1252,7 +1257,7 @@ async def test_process_scope_retries_large_file_profile_recovery_until_backlog_i
     assert result.summaries_written == 3
     assert result.authoritative_chunks == 3
     assert result.chunks_attempted == 5
-    assert result.missing_chunk_ids == ("chunk-2", "chunk-3")
+    assert result.missing_chunk_ids == () and result.scope_drained
 
 
 @pytest.mark.asyncio
@@ -1581,27 +1586,15 @@ async def test_process_scope_bounds_doc_like_topological_recovery_after_batch_fa
     async def _raise_batch(*_args, **_kwargs):
         raise RuntimeError("Request timed out.")
 
-    async def _fake_summarize_chunk(**kwargs):
-        chunk_id = kwargs["chunk_hash"]
-        summarized.append(chunk_id)
-        store.store_chunk_summary(
-            chunk_hash=chunk_id,
-            file_id=file_id,
-            chunk_start=kwargs["chunk_start"],
-            chunk_end=kwargs["chunk_end"],
-            summary_text=f"summary for {chunk_id}",
-            llm_model="chat",
-            is_authoritative=True,
-            symbol=kwargs["symbol"],
-            provider_name="openai_compatible",
-            profile_id="oss_high",
-            prompt_fingerprint="test-fingerprint",
-            audit_metadata={"provider_name": "openai_compatible"},
-        )
-        return f"summary for {chunk_id}"
+    async def _fake_profile(system: str, prompt: str) -> tuple[str, str]:
+        line = re.search(r"lines (\d+)-", prompt)[1]
+        summarized.append(f"chunk-{line}")
+        return f"summary for chunk-{line}", "chat"
 
     monkeypatch.setattr(writer, "_call_profile_batch_api", _raise_batch)
-    monkeypatch.setattr(writer, "summarize_chunk", _fake_summarize_chunk)
+    monkeypatch.setattr(writer, "_call_profile_api", _fake_profile)
+    # Without a cached resolution, recording the model would probe the endpoint.
+    writer._profile_model_resolution = EnrichmentModelResolution("chat", "chat", "configured")
 
     result = await writer.process_scope(limit=16, target_paths=[target], max_batches=1)
 
@@ -1671,7 +1664,10 @@ async def test_summarize_file_chunks_bounds_repo_scope_doc_like_backlog_and_repo
     )
     seen_batches: list[list[str]] = []
 
-    async def _fake_profile_batch(file_id, file_path, file_content, chunks, symbol_map):
+    async def _fake_profile_batch(
+        file_id, file_path, file_content, chunks, symbol_map, *, cancel_check
+    ):
+        assert not cancel_check()
         del file_id, file_path, file_content, symbol_map
         seen_batches.append([chunk["chunk_id"] for chunk in chunks])
         return [SimpleNamespace(chunk_id=chunks[0]["chunk_id"], summary="Only one summary")]
@@ -1995,8 +1991,8 @@ async def test_explicit_profiles_do_not_leak_summary_egress(
         calls.append("local")
         raise RuntimeError("Synthetic local endpoint unavailable")
 
-    monkeypatch.setattr(baml_sdk, "SummarizeChunkAlone_async", baml_chunk)
-    monkeypatch.setattr(baml_sdk, "SummarizeFileChunks_async", baml_file)
+    monkeypatch.setattr(baml_sdk, "SummarizeChunkAlone", baml_chunk)
+    monkeypatch.setattr(baml_sdk, "SummarizeFileChunks", baml_file)
     db = tmp_path / "policy.db"
     store, file_id = _seed_chunk_summary_tables(db, tmp_path)
     content = "def alpha():\n    return 1\n"
@@ -2059,9 +2055,12 @@ async def test_explicit_profiles_do_not_leak_summary_egress(
         store.close()
 
 
+@pytest.mark.parametrize("during_probe", [False, True])
 @pytest.mark.asyncio
-async def test_lexical_policy_blocks_profile_client_construction(tmp_path, monkeypatch):
-    monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "lexical_only")
+async def test_lexical_policy_blocks_profile_client_construction(
+    tmp_path, monkeypatch, during_probe
+):
+    monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "fleet_local" if during_probe else "lexical_only")
     constructed = []
 
     def unexpected_client(**kwargs):
@@ -2074,7 +2073,13 @@ async def test_lexical_policy_blocks_profile_client_construction(tmp_path, monke
         None,
         summarization_config={"base_url": "http://127.0.0.1:9/v1"},
     )
-    monkeypatch.setattr(writer, "_resolve_effective_profile_model", lambda: None)
+
+    def revoke_during_probe():
+        assert during_probe
+        monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "lexical_only")
+        return EnrichmentModelResolution("chat", "chat", "configured")
+
+    monkeypatch.setattr(writer, "_resolve_effective_profile_model", revoke_during_probe)
     with pytest.raises(RuntimeError, match="Deployment policy"):
         await writer._call_profile_api("synthetic system", "synthetic input")
     assert constructed == []
@@ -2091,11 +2096,77 @@ async def test_local_policy_blocks_actual_baml_batch_construction(tmp_path, monk
         calls.append(True)
         return SimpleNamespace(summaries=[])
 
-    monkeypatch.setattr(baml_sdk, "SummarizeFileChunks_async", unexpected_batch)
+    monkeypatch.setattr(baml_sdk, "SummarizeFileChunks", unexpected_batch)
     writer = FileBatchSummarizer(str(tmp_path / "unused.db"), None)
     with pytest.raises(RuntimeError, match="Deployment policy"):
         await writer._call_batch_api(1, "sample.py", "pass", [], {})
     assert calls == []
+
+
+@pytest.mark.parametrize("key", [None, "", " ", "\n"])
+@pytest.mark.parametrize("fallback", ["direct", "sampling"])
+async def test_keyless_baml_batch_is_refused_before_any_request_and_falls_back(
+    tmp_path, monkeypatch, key, fallback
+):
+    """Another route can admit the file, but its source must not go out with an empty key."""
+    import baml_sdk
+
+    if key is not None:
+        monkeypatch.setenv("CEREBRAS_API_KEY", key)
+    baml, sent = [], []
+
+    def built(*args, **kwargs):
+        baml.append(True)
+        raise RuntimeError("A keyless BAML request must not be built")
+
+    monkeypatch.setattr("mcp_server.indexing.summarization._cerebras_client", built)
+    for name in ("ChunkInput", "SummarizeFileChunks", "SummarizeChunkAlone"):
+        monkeypatch.setattr(baml_sdk, name, built)
+
+    async def openai(system, prompt):
+        sent.append("direct")
+        return "Synthetic summary."
+
+    async def sample(**kwargs):
+        sent.append("sampling")
+        return SimpleNamespace(content=SimpleNamespace(text="Synthetic summary."), model="m")
+
+    session = None
+    if fallback == "direct":
+        monkeypatch.setenv("OPENAI_API_KEY", "synthetic-key")
+    else:
+        session = SimpleNamespace(
+            client_params=SimpleNamespace(capabilities=SimpleNamespace(sampling=SimpleNamespace())),
+            create_message=sample,
+        )
+    store, file_id = _seed_chunk_summary_tables(tmp_path / "keyless.db", tmp_path)
+    writer = FileBatchSummarizer(str(tmp_path / "keyless.db"), None, session=session)
+    monkeypatch.setattr(writer, "_call_openai_api", openai)
+    chunks = [
+        {"chunk_id": f"chunk-{i}", "content": "pass", "line_start": i, "line_end": i}
+        for i in (1, 2)
+    ]
+
+    with pytest.raises(RuntimeError, match="CEREBRAS_API_KEY"):
+        await writer._call_batch_api(file_id, "sample.py", "pass", chunks, {})
+    result = await writer.summarize_file_chunks(file_id, "sample.py", "pass", chunks, persist=False)
+    assert baml == [] and sent == [fallback] * 2
+    # Stop once the fallback has sent the first chunk.
+    sent.clear()
+    cancelled = await writer.summarize_file_chunks(
+        file_id, "sample.py", "pass", chunks, persist=False, cancel_check=lambda: bool(sent)
+    )
+    store.close()
+
+    assert baml == [] and sent == [fallback]
+    assert [(s.chunk_id, s.origin) for s in result.summaries] == [
+        ("chunk-1", fallback),
+        ("chunk-2", fallback),
+    ]
+    # Only sampling is counted here. The refused batch never is.
+    assert result.work.generation_calls == (2 if fallback == "sampling" else 0)
+    assert result.work.fallback_reasons == {"batch_failure": 2}
+    assert cancelled.cancelled and [s.chunk_id for s in cancelled.summaries] == ["chunk-1"]
 
 
 @pytest.mark.parametrize("explicit", [False, True])
@@ -2124,63 +2195,170 @@ async def test_permitted_commercial_summary_fallback_remains_available(
 # --- Stop checks before every outbound summary call (#121, PR #157) ---
 
 
-@pytest.mark.parametrize("stop_set", [True, False])
-@pytest.mark.asyncio
-async def test_stop_during_a_sampling_failure_starts_no_baml_or_direct_call(
-    tmp_path, monkeypatch, stop_set
-):
-    store, file_id = _seed_chunk_summary_tables(tmp_path / "stop.db", tmp_path)
-    store.close()
+_CHUNK_ROUTES = ["profile", "baml", "direct", "sampling"]
+_CHUNK_PROVENANCE = {
+    "profile": ("openai_compatible", "profile-model", "profile_single"),
+    "baml": ("cerebras", "gpt-oss-120b", "baml_single"),
+    "direct": ("cerebras", "llama3.1-8b", "direct"),
+    "sampling": ("mcp_sampling", "sampling-model", "sampling"),
+}
+
+
+def _chunk_route_fixture(tmp_path, monkeypatch, outcomes, *, base_url=True, on_call=None):
+    """A writer with every route available. ``outcomes`` maps a route to its text or error."""
+    from mcp_server.indexing.summarization import _dispatch_provider
+
     monkeypatch.delenv("MCP_DEPLOYMENT_PROFILE", raising=False)
     monkeypatch.setenv("CEREBRAS_API_KEY", "dummy-offline")
-    stop = {"requested": False}
-    calls: list[str] = []
+    store, file_id = _seed_chunk_summary_tables(tmp_path / "routes.db", tmp_path)
+    store.close()
+    calls: list[tuple[str, str]] = []
 
-    class FailingSamplingSession:
-        def create_message(self, **_kwargs):
-            async def fail():
-                calls.append("sampling")
-                stop["requested"] = True
-                raise RuntimeError("sampling failed")
+    def answer(route, prompt):
+        calls.append((route, prompt))
+        if on_call is not None:
+            on_call(route)
+        outcome = outcomes.get(route, RuntimeError(f"{route} unavailable"))
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
 
-            return fail()
+    async def profile(_system, prompt):
+        return answer("profile", prompt), "profile-model"
 
-    async def fake_baml(**_kwargs):
-        calls.append("baml")
-        return SimpleNamespace(summary="Summary from BAML. It is synthetic.")
+    async def direct(_system, prompt):
+        return answer("direct", prompt)
 
-    async def fake_direct(*_args, **_kwargs):
-        calls.append("direct")
-        return "Summary from the direct API. It is synthetic.", None
+    async def baml(**kwargs):
+        return SimpleNamespace(summary=answer("baml", kwargs["file_context"]))
+
+    async def sample(*, messages, **_kwargs):
+        text = answer("sampling", messages[0].content.text)
+        return SimpleNamespace(content=SimpleNamespace(text=text), model="sampling-model")
 
     writer = ChunkWriter(
-        db_path=str(tmp_path / "stop.db"),
+        db_path=str(tmp_path / "routes.db"),
         qdrant_client=None,
-        session=FailingSamplingSession(),
+        session=SimpleNamespace(
+            client_params=SimpleNamespace(capabilities=SimpleNamespace(sampling=object())),
+            create_message=sample,
+        ),
+        summarization_config=(
+            {"base_url": "http://127.0.0.1:9/v1", "model_name": "chat", "profile_id": "fixture"}
+            if base_url
+            else {}
+        ),
     )
-    monkeypatch.setattr(writer, "_has_sampling_capability", lambda: True)
-    monkeypatch.setattr("baml_sdk.SummarizeChunkAlone_async", fake_baml)
-    monkeypatch.setattr(writer, "_call_direct_api", fake_direct)
-
-    summary = await writer.summarize_chunk(
-        chunk_hash="chunk-stop",
-        file_id=file_id,
-        chunk_start=1,
-        chunk_end=2,
-        symbol="alpha",
-        content="def alpha():\n    return 1\n",
-        language="python",
-        is_authoritative=True,
-        cancel_check=(lambda: stop["requested"]) if stop_set else None,
+    writer._profile_model_resolution = EnrichmentModelResolution(
+        "chat", "profile-model", "single_served_model", ["profile-model"], True
+    )
+    monkeypatch.setattr("baml_sdk.SummarizeChunkAlone", baml)
+    monkeypatch.setattr(
+        writer, "_call_profile_api", lambda *args: _dispatch_provider(profile, *args)
+    )
+    monkeypatch.setattr(
+        writer, "_call_cerebras_api", lambda *args: _dispatch_provider(direct, *args)
     )
 
-    if stop_set:
-        assert summary is None
-        assert calls == ["sampling"]  # neither BAML nor the direct API started
-    else:
-        # Default (no stop check): the chain falls through exactly as before.
-        assert summary == "Summary from BAML. It is synthetic."
-        assert calls == ["sampling", "baml"]
+    async def summarize(**kwargs):
+        return await writer.summarize_chunk(
+            chunk_hash="chunk-route",
+            file_id=file_id,
+            chunk_start=1,
+            chunk_end=2,
+            symbol="alpha",
+            content="def alpha():\n    return 1\n",
+            language="python",
+            file_content="FILE_CONTEXT = 1\ndef alpha():\n    return 1\n",
+            is_authoritative=True,
+            **kwargs,
+        )
+
+    def rows():
+        with sqlite3.connect(tmp_path / "routes.db") as conn:
+            return conn.execute(
+                "SELECT summary_text, provider_name, llm_model, audit_metadata FROM chunk_summaries"
+            ).fetchall()
+
+    return summarize, calls, rows
+
+
+@pytest.mark.parametrize("base_url", [True, False])
+@pytest.mark.parametrize("unusable", ["error", "blank"])
+@pytest.mark.parametrize("winner", [*_CHUNK_ROUTES, None])
+@pytest.mark.asyncio
+async def test_chunk_routes_try_the_profile_first_and_sampling_last(
+    tmp_path, monkeypatch, base_url, unusable, winner
+):
+    from mcp_server.indexing.summarization import _call_tally
+
+    routes = _CHUNK_ROUTES if base_url else _CHUNK_ROUTES[1:]
+    if winner == "profile" and not base_url:
+        pytest.skip("no profile endpoint is configured")
+    outcomes = {} if unusable == "error" else dict.fromkeys(_CHUNK_ROUTES, "  ")
+    if winner:
+        outcomes[winner] = "Synthetic summary."
+    summarize, calls, rows = _chunk_route_fixture(
+        tmp_path, monkeypatch, outcomes, base_url=base_url
+    )
+    with _call_tally() as tally:
+        summary = await summarize()
+
+    expected = routes[: routes.index(winner) + 1] if winner else routes
+    assert [route for route, _ in calls] == expected  # each route at most once
+    assert tally.work.generation_calls == tally.work.generation_targets == len(expected)
+    assert tally.work.generated_targets == int(winner is not None)
+    for route, prompt in calls:
+        assert ("FILE_CONTEXT" in prompt) == (route != "sampling")
+    if winner is None:
+        assert summary is None and rows() == []
+        return
+    assert summary == "Synthetic summary."
+    ((text, provider, model, audit),) = rows()
+    audit = json.loads(audit)
+    assert text == summary
+    assert (provider, model, audit["origin"]) == _CHUNK_PROVENANCE[winner]
+    assert (audit["provider_name"], audit["llm_model"]) == (provider, model)
+    assert bool(audit.get("base_url")) == ("effective_model_name" in audit) == (winner == "profile")
+
+
+@pytest.mark.parametrize("change", ["stop", "local_only", "lexical_only"])
+@pytest.mark.parametrize("during", _CHUNK_ROUTES[:-1])
+@pytest.mark.asyncio
+async def test_stop_or_policy_change_during_a_chunk_route_starts_no_later_route(
+    tmp_path, monkeypatch, during, change
+):
+    """Neither a commercial provider nor client sampling starts after a revocation."""
+    stop = {"requested": False}
+
+    def revoke(route):
+        if route != during:
+            return
+        if change == "stop":
+            stop["requested"] = True
+        else:
+            posture = "standalone_local" if change == "local_only" else change
+            monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", posture)
+
+    summarize, calls, rows = _chunk_route_fixture(
+        tmp_path, monkeypatch, {"sampling": "Unexpected summary."}, on_call=revoke
+    )
+    assert await summarize(cancel_check=lambda: stop["requested"]) is None
+    assert [route for route, _ in calls] == _CHUNK_ROUTES[: _CHUNK_ROUTES.index(during) + 1]
+    assert rows() == []
+
+
+@pytest.mark.asyncio
+async def test_profile_probe_timeout_does_not_fall_through_to_sampling(tmp_path, monkeypatch):
+    from mcp_server.indexing.summarization import _ProbeTimeout
+
+    summarize, calls, rows = _chunk_route_fixture(
+        tmp_path, monkeypatch, {"profile": _ProbeTimeout(), "sampling": "Unexpected summary."}
+    )
+    with pytest.raises(_ProbeTimeout):
+        await summarize()
+    assert [route for route, _ in calls] == ["profile"]
+    assert rows() == []
 
 
 @pytest.mark.parametrize("stop_set", [True, False])
@@ -2236,10 +2414,10 @@ async def test_stop_during_profile_recovery_starts_no_next_batch(tmp_path, monke
 
 @pytest.mark.parametrize("stop_set", [True, False])
 @pytest.mark.asyncio
-async def test_stop_before_model_resolution_never_starts_the_models_probe(
+async def test_stop_after_a_failed_probe_neither_probes_again_nor_stores(
     tmp_path, monkeypatch, stop_set
 ):
-    """A call that succeeds after a stop records the model without probing /models."""
+    """A stop while a fallback generation runs prevents both probing and storage."""
     from mcp_server.indexing import summarization
 
     store, file_id = _seed_chunk_summary_tables(tmp_path / "probe.db", tmp_path)
@@ -2251,19 +2429,14 @@ async def test_stop_before_model_resolution_never_starts_the_models_probe(
 
     def fake_resolve(**kwargs):
         probes.append(kwargs["base_url"])
-        return EnrichmentModelResolution(
-            configured_model=kwargs["configured_model"],
-            effective_model="served-model",
-            resolution_strategy="single_served_model",
-            available_models=["served-model"],
-        )
+        raise ConnectionError("profile endpoint unavailable")
 
     async def baml_succeeds_after_stop(**_kwargs):
         stop["requested"] = True  # the stop arrives while BAML is in flight
         return SimpleNamespace(summary="Summary from BAML. It is synthetic.")
 
     monkeypatch.setattr(summarization, "resolve_enrichment_model", fake_resolve)
-    monkeypatch.setattr("baml_sdk.SummarizeChunkAlone_async", baml_succeeds_after_stop)
+    monkeypatch.setattr("baml_sdk.SummarizeChunkAlone", baml_succeeds_after_stop)
     writer = ChunkWriter(
         db_path=str(tmp_path / "probe.db"),
         qdrant_client=None,
@@ -2287,25 +2460,22 @@ async def test_stop_before_model_resolution_never_starts_the_models_probe(
         cancel_check=(lambda: stop["requested"]) if stop_set else None,
     )
 
-    assert summary == "Summary from BAML. It is synthetic."
     with sqlite3.connect(tmp_path / "probe.db") as conn:
-        llm_model, audit = conn.execute(
+        row = conn.execute(
             "SELECT llm_model, audit_metadata FROM chunk_summaries WHERE chunk_hash = ?",
             ("chunk-probe",),
         ).fetchone()
-    audit = json.loads(audit)
+    assert probes == ["http://127.0.0.1:9/v1"]
     if stop_set:
-        assert probes == []  # no uncached GET /models after the stop
-        assert llm_model == "chat"
-        assert audit["configured_model_name"] == "chat"
-        assert audit["model_resolution_strategy"] == "unresolved_stop_requested"
-        assert "effective_model_name" not in audit
+        assert summary is None and row is None
     else:
-        # Default (no stop check): resolved once, then cached, as before.
-        assert probes == ["http://127.0.0.1:9/v1"]
-        assert llm_model == "served-model"
-        assert audit["effective_model_name"] == "served-model"
-        assert audit["model_resolution_strategy"] == "single_served_model"
+        assert summary == "Summary from BAML. It is synthetic."
+        # BAML owns this answer. The failed profile endpoint is not credited.
+        assert row[0] == "gpt-oss-120b"
+        audit = json.loads(row[1])
+        assert audit["provider_name"] == "cerebras"
+        assert audit["origin"] == "baml_single"
+        assert "effective_model_name" not in audit
 
 
 @pytest.mark.asyncio

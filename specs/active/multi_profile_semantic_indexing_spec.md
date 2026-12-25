@@ -1,100 +1,54 @@
-# Multi-Profile Semantic Indexing Specification for Code-Index-MCP
+# Multi-profile semantic indexing
 
-## What exists today vs what must change
+## 1) Scope and release boundary
 
-### Existing capabilities to preserve
-- **Lexical index core is already stable and rich**: `SQLiteStore` maintains `files`, `symbols`, FTS tables, `code_chunks`, and migration support; this should remain the single lexical source of truth.  
-- **Semantic retrieval stack exists and is integrated**: semantic search uses `SemanticIndexer` + Qdrant and is fused in `HybridSearch` with optional reranking.  
-- **Incremental lexical lifecycle exists**: `ChangeDetector`, `IncrementalIndexer`, git-aware workflows, and filesystem watcher-triggered updates already drive incremental reindexing behavior.  
-- **Artifact lifecycle exists**: local scripts and GitHub workflows already package, validate, and distribute index artifacts with metadata and compatibility checks.  
-- **Backend abstraction exists**: artifact provider protocol/factory already models interchangeable backends (GitHub Actions, local FS, S3 placeholder).
+This design separates one shared lexical generation from optional semantic
+profiles. Sections 2 and 3 describe the December 12 integration snapshot.
+The remaining sections specify the target unless explicitly marked implemented.
+The examples are design inputs and confer no provider or platform support.
 
-### Existing assumptions to generalize
-- **Single semantic model assumption** is hard-coded (e.g., `voyage-code-3`, fixed 1024-dim cosine hash, single `.index_metadata.json` compatibility check).  
-- **Single semantic collection assumption** is inconsistent but singular (e.g., `SemanticIndexer` default `code-index`, settings default `code-embeddings`, plugin base appends language suffix).  
-- **Artifact metadata assumes one semantic configuration** (`compatibility.embedding_model`, `embedding_dimension`, `distance_metric`), not profile sets.  
-- **CLI surface assumes global semantic state** (check/rebuild semantic compatibility globally, not profile-scoped operations).
+## 2) Current implementation
 
-### Missing capabilities to add
-- **Semantic profile registry** with durable, explicit profile IDs and metadata-driven compatibility.
-- **Profile-scoped semantic namespaces/collections** per repo/commit/profile, with deterministic naming and routing.
-- **Profile-aware incremental indexing** (lexical once, semantic per selected profile with isolated stale-vector cleanup).
-- **Profile-aware artifacts** allowing lexical-only and selective semantic profile publishing.
-- **Policy-driven backend routing** (GitHub Artifacts vs S3) with storage-independent artifact identity.
-- **Chunk schema/version contract** that binds semantic compatibility to chunk boundaries and chunk IDs.
+- Git synchronization builds a staged SQLite generation. Lexical search uses
+  FTS5. Registry leases keep older readers valid until retirement. The
+  `lexical_only` profile bypasses embedding and reranking initialization.
+- `SemanticProfileRegistry` reads configured profiles. The registered
+  `SemanticIndexerRegistry` constructs a `SemanticIndexer` for the configured
+  default, with one workspace and one active profile per binding. Direct
+  construction can supply another profile. Configuring two profiles does
+  not populate two vector stores.
+- `generation_root` places metadata and local vectors under the database
+  stem, generation and namespace. The namespace depends on registration,
+  generation, index profile and a digest of the default, **all** profile
+  definitions and Qdrant server settings. The collection resolver includes
+  the normalized repository hash, sanitized profile ID and lineage.
+- SQLite maps source chunks and derived evidence to profile, collection
+  and point. Readers check point identity and current ownership. A matching
+  dimension alone cannot establish compatibility. The new input recipe
+  `source-evidence-v2` changes the fingerprint. Rebuild old vectors before
+  qualifying them for this recipe. A lexical-only deployment needs no vectors.
+- The code has profile-aware manifests and routing policy. S3 operations
+  still raise `NotImplementedError`. A routing decision or manifest by
+  itself does not establish publication, transfer or successful recovery.
 
----
+## 3) Remaining design problem
 
-## 1) Executive summary
+Adding an unused profile B currently changes the namespace for active A.
+Removing B restores the original path if all other inputs stay fixed.
+`test_namespace_binds_whole_profile_configuration` records this behavior.
+Do not silently change the binding key and orphan installed generations.
 
-This spec evolves Code-Index-MCP from a single semantic embedding configuration into a **multi-profile semantic architecture** while preserving the existing single lexical index lifecycle.
-
-Core architecture outcome:
-- Keep **one lexical index** per repo lineage (SQLite).
-- Introduce **many semantic profiles** via a registry.
-- Store **one semantic namespace/collection per profile**.
-- Package artifacts as **lexical unit + optional semantic profile units**.
-- Route artifact transport through **backend-agnostic policy** (GitHub Artifacts or S3).
-
-The design intentionally avoids model-specific top-level abstractions. “Commercial vs OSS” is expressed as profile definitions (`commercial-high`, `oss-high`) in a registry, not hardcoded branching.
-
----
-
-## 2) Current implementation audit
-
-### 2.1 Lexical index format and lifecycle (actual code)
-- Lexical persistence is centered on `SQLiteStore`, with schema/migration management and FTS.  
-- `code_chunks` already stores rich chunk identity metadata (`chunk_id`, `node_id`, `treesitter_file_id`, `symbol_hash`, `definition_id`), token metadata, and parent/depth relationships.  
-- Incremental lexical flow exists via:
-  - git diff-based `ChangeDetector` (`added|modified|deleted|renamed`)  
-  - `IncrementalIndexer` for remove/move/reindex operations  
-  - watcher-triggered dispatcher indexing/removal/move in `watcher.py`.
-
-### 2.2 Semantic index format and lifecycle (actual code)
-- `SemanticIndexer`:
-  - defaults to a single collection (`collection="code-index"`)  
-  - hardcodes one model (`voyage-code-3`) and compatibility hash over fixed tuple (`model:1024:cosine`)  
-  - writes one metadata file `.index_metadata.json`.
-- Qdrant connection supports server URL, explicit URL, memory mode, or local path fallback.
-- Semantic writes are upsert-based; file-level deletion helpers exist (soft-delete payload and filtered search logic).
-
-### 2.3 Provider integration and reranking
-- Embedding provider integration is directly tied to `voyageai.Client` in `SemanticIndexer`; there is no provider plugin abstraction for embeddings.
-- Hybrid retrieval merges BM25 + semantic + fuzzy and supports reranking via `RerankerFactory` (`tfidf`, `cohere`, `cross_encoder`, hybrid fallback patterns).
-
-### 2.4 Artifact distribution and storage assumptions
-- Artifact CLI and scripts currently center on GitHub artifacts (`scripts/index-artifact-upload.py`, `scripts/index-artifact-download.py`, `mcp_server/cli/artifact_commands.py`).
-- Compatibility checks currently compare single semantic model + schema.
-- Provider abstraction exists (`ArtifactProvider`, factory), but S3 provider is currently a placeholder (`NotImplementedError`), so practical runtime distribution is still GitHub-centric.
-- Commit artifact helper names artifacts as one bundle per repo/commit (`{repo}-{shortsha}-index.tar.gz`) without semantic profile partitioning.
-
-### 2.5 README/docs vs code mismatches (explicit)
-1. **Python requirement mismatch**: user brief/docs claims Python 3.8+, but `pyproject.toml` requires `>=3.12`. Prefer code.
-2. **Semantic collection mismatch**:
-   - settings default `semantic_collection_name="code-embeddings"`  
-   - `SemanticIndexer` default collection is `code-index`  
-   - plugin base builds `f"{collection_name}-{lang}"`.  
-   This creates inconsistent collection identity semantics.
-3. **S3 readiness mismatch**: docs and config imply S3 support, but `S3ArtifactProvider` is unimplemented.
-4. **mcp-index-kit maturity mismatch**: README describes complete portable workflow, but `mcp-index-kit/scripts/cli.py` contains explicit “not implemented” paths (e.g., indexer download/upload behavior placeholders).
-
----
-
-## 3) Problem statement
-
-Current semantic indexing is effectively singleton-configured. This causes:
-- conflict risk between embeddings from different models,
-- inability to coexist commercial and OSS semantic quality tiers per repo/commit,
-- brittle compatibility checks (single hash, single metadata file),
-- inability to publish/distribute profile-specific semantic payloads,
-- no clean path for adding a new profile later without touching existing semantic assets.
-
----
+Before independent multi-profile operation, version the locator, carry
+forward only compatible verified A data, and prove that adding, rebuilding,
+failing or removing B leaves A readable. Exercise a cold restart, legacy
+migration, rollback, concurrent readers and selective artifact restoration.
+Keep the lexical generation consistent in every case. Require separate
+qualification for a production object-store backend.
 
 ## 4) Goals
 
 1. Preserve **single lexical index** behavior and compatibility.
-2. Add **semantic profile registry** (N profiles, not fixed 2).
+2. Preserve the named profile registry and test independent profile selection.
 3. Guarantee **profile isolation** in vector storage and artifacts.
 4. Enable **incremental per-profile semantic updates** over shared lexical delta detection.
 5. Support **selective publication**: lexical-only, lexical+one profile, lexical+many profiles.
@@ -120,14 +74,15 @@ Current semantic indexing is effectively singleton-configured. This causes:
   - zero or more semantic profile units
   - manifest linking compatibility and storage references.
 
-### 6.2 New key components
-1. `SemanticProfileRegistry` (new module): load/validate profile definitions.
-2. `SemanticNamespaceResolver` (new module): deterministic collection naming.
-3. `ProfileAwareSemanticIndexer` (refactor of `SemanticIndexer`): provider/model from profile, metadata per profile.
-4. `ArtifactManifestV2` (new schema): multi-unit manifest with profile descriptors.
-5. `ArtifactRoutingPolicy` (new module): choose GitHub vs S3 backend independent of artifact identity.
+### 6.2 Component responsibilities
 
----
+| Component | Implemented boundary | Remaining integration |
+|---|---|---|
+| `SemanticProfileRegistry` | Definition validation and compatibility fingerprints | Profile-local changes without invalidating neighbors |
+| `SemanticNamespaceResolver` | Repository, profile and lineage naming | Migrate installed locators safely |
+| `SemanticIndexerRegistry` and `SemanticIndexer` | Lease, embed, query and retire a configured generation | Select and update multiple profiles independently |
+| `ArtifactManifestV2` | Lexical and semantic unit descriptors | Prove selective restore and rollback |
+| `ArtifactRoutingPolicy` | Choose and explain a backend | Qualify each backend with real transfers |
 
 ## 7) Semantic profile registry design
 
@@ -193,14 +148,14 @@ Add a registry block to `.mcp-index.json` (and env override support):
 `ci__{repo_hash}__{profile_id}__{lineage_id}`
 - `repo_hash`: stable id already used in index management logic
 - `profile_id`: registry ID
-- `lineage_id`: branch or commit lineage scope (configurable)
+- `lineage_id`: generation namespace on the registered path, with branch and commit derivation available to direct callers
 
 ### 8.3 Chunk ID mapping
 - Keep chunk IDs **profile-independent** and lexical-derived.
-- Vector point IDs become deterministic from `(chunk_id, profile_id)` to avoid collisions while preserving shared chunk identity references.
+- Validate each point against its own mapping. Keep the source association even when one derived point represents multiple chunks.
 
 ### 8.4 Query routing
-- Runtime selects one profile (explicit parameter or default profile).
+- Registered queries use the configured default. A per-request override is proposed.
 - Never perform raw vector fusion across profiles.
 - Multi-profile querying (if enabled later) returns profile-separated result sets and optional lexical rerank merge only at score-normalized layer.
 
@@ -255,10 +210,10 @@ Migration impact:
    - embed/upsert new chunk payloads.
 
 ### 11.2 Stale vector deletion
-- Maintain mapping table (new) `semantic_points(profile_id, chunk_id, point_id, collection, updated_at)`.
+- Use existing SQLite point mappings and retain cleanup obligations with the owning generation until verified retirement.
 - On file delete/rename/change: derive impacted `chunk_id`s from lexical tables and delete by `point_id`.
 
-### 11.3 Add profile later without disturbing existing one
+### 11.3 Target for adding a profile independently
 - Building a newly introduced profile runs semantic pass over existing lexical chunks only.
 - Existing profile collections remain untouched.
 
@@ -346,9 +301,9 @@ Proposed commands (new or extended):
 - `/status` expose available profiles and compatibility state.
 - `/reindex` support `profile_scope=one|all|none` and explicit profile IDs.
 
-### 14.3 Config additions
-- `semantic_profiles` registry block.
-- `semantic_default_profile`.
+### 14.3 Configuration contract
+- Existing inputs are `semantic_profiles` and `semantic_default_profile`.
+- Proposed cross-component settings follow.
 - `artifact_routing_policy` block.
 - `artifact_publish_policy` (lexical/semantic coupling choices).
 - `semantic_build_profiles` defaults for CI/hook automation.
@@ -358,12 +313,12 @@ Proposed commands (new or extended):
 ## 15) Migration plan
 
 ### Phase M1: metadata and registry introduction
-- Introduce profile registry + manifest v2 while keeping existing single-model flow as implicit `legacy-default` profile.
+- Use the existing profile registry and manifest v2. Inventory legacy fingerprints and storage locations before migration.
 - Continue writing legacy `.index_metadata.json` for backward compatibility.
 
 ### Phase M2: dual-write / profile-aware semantic
 - New builds write profile-scoped metadata + collection names.
-- Read path accepts legacy artifact/model metadata and maps to `legacy-default`.
+- Require a verified compatibility mapping for legacy metadata. Otherwise request a rebuild.
 
 ### Phase M3: artifact split and routing
 - Emit lexical + profile units and manifest.
@@ -374,7 +329,7 @@ Proposed commands (new or extended):
 - enforce profile fingerprint compatibility.
 
 Failure handling:
-- incompatible semantic profile never blocks lexical availability.
+- independently configured lexical-only installations stay available. A deployment requiring semantics must surface incompatibility.
 - model upgrade/chunker/schema change marks affected profile “rebuild required.”
 
 ---
@@ -438,15 +393,15 @@ Open design choices:
 ## 19) Recommended rollout phases
 
 ### R1 (Foundation)
-- Implement profile registry, compatibility fingerprinting, and namespace resolver.
-- Keep one active profile default (`commercial-high`) to avoid disruptive behavior.
+- Exercise the registry, fingerprints and namespace resolver in installed artifacts.
+- Preserve the configured default without implicitly enabling a provider.
 
 ### R2 (Dual profile enablement)
 - Enable `commercial-high` + `oss-high` side-by-side.
 - Add CLI for explicit profile build/search/publish.
 
 ### R3 (Artifact and routing)
-- Introduce manifest v2 and selective unit publishing.
+- Exercise selective unit publishing and restore with the existing manifest v2.
 - Implement S3 provider + routing policy explainability.
 
 ### R4 (Incremental hardening)
@@ -459,12 +414,10 @@ Open design choices:
 
 ---
 
-## Retrieval behavior policy (explicit)
+## Retrieval behavior policy
 
-- Runtime semantic retrieval always executes against **one profile at a time**.
-- Default profile is resolved from registry/config.
-- If default profile unavailable:
-  - optional fallback to lexical-only (recommended default),
-  - optional fallback to configured secondary profile (explicit opt-in only).
-- Hybrid fusion (BM25 + semantic) is profile-specific.
-- Combining multiple semantic profiles in one score space is disallowed by default.
+Explicit semantic requests must either use the selected profile or report why
+they cannot. An operator may retry with lexical search as a separate request.
+Never silently relabel a lexical result or switch embedding spaces. Treat any
+new fallback policy, cross-profile fusion or provider change as a separate
+contract with evidence of cost, quality and scope.

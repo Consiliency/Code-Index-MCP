@@ -1,38 +1,66 @@
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
 import os
 import re
 import sqlite3
+import threading
 import time
 import warnings
-from contextlib import contextmanager
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from functools import wraps
 from pathlib import Path
 from types import SimpleNamespace
 from typing import (
     Any,
+    AsyncIterator,
     Callable,
     ContextManager,
+    Coroutine,
     Dict,
     Iterator,
     List,
+    Literal,
     Optional,
     Sequence,
     Tuple,
     cast,
 )
+from urllib.parse import urlsplit
 
 import mcp.types as types
 from mcp.shared.exceptions import MCPDeprecationWarning
 from mcp.types.version import HANDSHAKE_PROTOCOL_VERSIONS
 
-from ..config.settings import commercial_egress_allowed, learned_models_allowed
+from ..config import settings
+from ..config.settings import (
+    commercial_egress_allowed,
+    endpoint_egress_allowed,
+    learned_models_allowed,
+)
 from ..indexing.lock_registry import WriteGate
-from ..setup.semantic_preflight import EnrichmentModelResolution, resolve_enrichment_model
+from ..setup.semantic_preflight import (
+    EnrichmentModelResolution,
+    chat_token_limit,
+    resolve_enrichment_model,
+)
 from ..storage.sqlite_store import SQLiteStore, assert_chunk_scheme_readable
+from .decision_policy import SummaryFixture
+from .summary_decisions import (
+    Evidence,
+    LocalDescription,
+    Predecessor,
+    Prior,
+    SummaryWork,
+    partition,
+    verified_evidence,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -61,12 +89,34 @@ _REPO_SCOPE_DOC_PROCESS_SCOPE_CHUNK_LIMIT = 4
 _REPO_SCOPE_DOC_FILE_CHUNK_WINDOW = 1
 _REPO_SCOPE_FILE_LIMIT = 1
 _DOC_TOPOLOGICAL_RECOVERY_CHUNK_LIMIT = 4
-_SUMMARY_CALL_CANCEL_SETTLE_SECONDS = 1.0
+# Keep stopped, provider-only children alive until their cancellation handlers finish.
+_STOPPED_GENERATIONS: set[asyncio.Task] = set()
+
+# Transports of the direct providers. BAML also uses the Cerebras endpoint and key,
+# with this model (baml_src/summarization.baml).
+_CEREBRAS_URL = "https://api.cerebras.ai/v1"
+_ANTHROPIC_URL = "https://api.anthropic.com/v1"
+_OPENAI_URL = "https://api.openai.com/v1"
+_BAML_MODEL = "gpt-oss-120b"
 
 # Files larger than this (in characters) skip the single-batch API call and fall back
 # to the topological per-chunk path.
 _BATCH_FILE_SIZE_THRESHOLD = 400_000
 _PROFILE_BATCH_CHUNK_COUNT = 64
+
+# A blocking /models request can outlive the operation even with a socket
+# timeout. Reserve before submitting so there is no backlog of stale probes.
+_PROBE_WORKERS = 2
+_PROBE_POOL = ThreadPoolExecutor(max_workers=_PROBE_WORKERS, thread_name_prefix="summary-probe")
+_PROBE_SLOTS = threading.BoundedSemaphore(_PROBE_WORKERS)
+
+
+class _ProbeTimeout(TimeoutError):
+    """Resolution did not complete in time to authorize a profile send."""
+
+
+class _ProbeBusy(_ProbeTimeout):
+    """All resolver slots are still occupied."""
 
 
 class FileTooLargeError(Exception):
@@ -88,6 +138,9 @@ class GeneratedSummary:
 
     chunk_id: str
     summary: str
+    provider_name: str | None = None
+    llm_model: str | None = None
+    origin: str | None = None
 
 
 def _normalize_generated_summaries(items: Sequence[Any]) -> Tuple[GeneratedSummary, ...]:
@@ -102,6 +155,20 @@ def _normalize_generated_summaries(items: Sequence[Any]) -> Tuple[GeneratedSumma
             raise TypeError("Generated summaries require string chunk_id and summary fields")
         normalized.append(GeneratedSummary(chunk_id=chunk_id, summary=summary))
     return tuple(normalized)
+
+
+def _accepted_summaries(
+    items: Sequence[Any], chunks: Sequence[dict]
+) -> tuple[GeneratedSummary, ...]:
+    """Accept only unique nonempty answers to this request, in selection order."""
+    counts = Counter(item.chunk_id for item in items)
+    unique = {
+        item.chunk_id: item for item in items if counts[item.chunk_id] == 1 and item.summary.strip()
+    }
+    ordered = tuple(unique[c["chunk_id"]] for c in chunks if c["chunk_id"] in unique)
+    if len(ordered) < len(items) and (tally := _CALL_TALLY.get()):
+        tally.work.fallback("invalid_generation", len(items) - len(ordered))
+    return _normalize_generated_summaries(ordered)
 
 
 def _symbol_name(
@@ -141,10 +208,13 @@ class SummaryGenerationResult:
     #: generation was unchanged; those summaries were not stored and the call
     #: is retryable (#145).
     write_busy: bool = False
-    #: Summaries this call itself stored. ``summaries_written`` counts what it
-    #: generated or found complete; another writer may have stored the same
-    #: rows during the provider call (#145).
+    #: Only this call’s committed rows. Concurrent completions affect coverage only.
     summaries_committed: int = 0
+    work: SummaryWork = field(default_factory=SummaryWork)
+    local_descriptions: tuple[LocalDescription, ...] = ()
+    # Internal provenance only. A null model with positive commits means
+    # mixed or unknown attribution, and must stay null across later passes.
+    committed_model: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "missing_chunk_ids", tuple(self.missing_chunk_ids))
@@ -170,10 +240,22 @@ class SummaryGenerationResult:
             "write_fenced": self.write_fenced,
             "write_busy": self.write_busy,
             "summaries_committed": self.summaries_committed,
+            "work": self.work.to_dict(),
+            "local_descriptions": [vars(item).copy() for item in self.local_descriptions],
             "summaries": [
                 {"chunk_id": item.chunk_id, "summary": item.summary} for item in self.summaries
             ],
         }
+
+
+def merge_committed_model(
+    previous: str | None, committed: int, result: SummaryGenerationResult
+) -> str | None:
+    """Combine attribution for disjoint commits, ignoring zero-write passes."""
+    if not getattr(result, "summaries_committed", 0):
+        return previous
+    model = getattr(result, "committed_model", None)
+    return model if not committed or previous == model else None
 
 
 def _topological_order(chunks: List[Dict]) -> List[str]:
@@ -215,8 +297,25 @@ class _WriteTally:
     """Writes made by one summarization call (Consiliency/Code-Index-MCP#145)."""
 
     committed: int = 0
+    committed_model: str | None = None
     fenced: int = 0
     busy: int = 0
+    work: SummaryWork = field(default_factory=SummaryWork)
+    concurrent: set[str] = field(default_factory=set)
+    deadline: float | None = None
+    revoked: bool = False
+    pending: GeneratedSummary | None = None
+    decision_done: bool = False
+    #: Failed transports as (endpoint, credential identity, model). No identity
+    #: or model means the whole endpoint is out. Never holds a credential value.
+    outages: set[tuple[str, str | None, str | None]] = field(default_factory=set)
+    batch_send_check: Callable[[], bool] | None = None
+    #: Makes credential identities meaningless outside this operation.
+    credential_salt: bytes = field(default_factory=lambda: os.urandom(32), repr=False)
+
+    def credential_identity(self, credential: str) -> str:
+        """Compare one sent key with another without keeping either."""
+        return hmac.new(self.credential_salt, os.fsencode(credential), "sha256").hexdigest()
 
 
 #: The innermost active call's tally. Each call opens its own, and asyncio
@@ -235,16 +334,239 @@ def _call_tally() -> Iterator[_WriteTally]:
         _CALL_TALLY.reset(token)
 
 
+def _one_operation[**P, R](
+    call: Callable[P, Coroutine[Any, Any, R]],
+) -> Callable[P, Coroutine[Any, Any, R]]:
+    """Give a standalone call its own tally. A call inside an operation shares the caller's."""
+
+    @wraps(call)
+    async def scoped(*args: P.args, **kwargs: P.kwargs) -> R:
+        if _CALL_TALLY.get() is not None:
+            return await call(*args, **kwargs)
+        with _call_tally():
+            return await call(*args, **kwargs)
+
+    return scoped
+
+
+def _endpoint(url: str) -> str:
+    """Name one endpoint the same way for every route which can reach it."""
+    try:
+        parts = urlsplit(url.strip())
+        port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+    except ValueError:
+        return url
+    host = (parts.hostname or "").rstrip(".")
+    return f"{parts.scheme}://{host}:{port}{parts.path.rstrip('/')}"
+
+
+def _record_outage(
+    url: str, credential: str, model: str, exc: Exception, *, batch: bool = False
+) -> None:
+    """Remember a transport failure for the rest of this operation.
+
+    Each provider call can already include retries. Repeating an outage per
+    chunk can exhaust the file deadline and lose successful fallbacks. A batch
+    timeout or server error still permits a smaller request.
+
+    ``credential`` is the value this request sent. Its variable may have
+    changed since, and another variable may hold the same value.
+    """
+    tally = _CALL_TALLY.get()
+    if tally is None:
+        return
+    import httpx
+    from openai import APIConnectionError, APITimeoutError
+
+    unreachable = isinstance(exc, (APIConnectionError, httpx.TransportError))
+    timed_out = isinstance(exc, (APITimeoutError, httpx.TimeoutException))
+    failure = getattr(exc, "value", None)
+    if failure is not None:  # A BamlError wraps the generated, typed failure.
+        from baml_sdk.ai.errors import NetworkFailure
+        from baml_sdk.baml.errors import Timeout
+
+        unreachable = isinstance(failure, NetworkFailure)
+        timed_out = isinstance(failure, Timeout)
+    source = failure or getattr(exc, "response", None) or exc
+    status = getattr(source, "status_code", None)
+    if status == 429:
+        tally.outages.add((_endpoint(url), tally.credential_identity(credential), model))
+    elif timed_out or (status is not None and status >= 500):
+        if not batch:
+            tally.outages.add((_endpoint(url), None, None))
+    elif unreachable and status is None:
+        tally.outages.add((_endpoint(url), None, None))
+
+
+def _transport_failed(url: str, credential: str, model: str) -> bool:
+    """Whether this operation already saw the same transport fail, on any route."""
+    tally = _CALL_TALLY.get()
+    if tally is None or not tally.outages:
+        return False
+    endpoint = _endpoint(url)
+    limited = (endpoint, tally.credential_identity(credential), model)
+    return (endpoint, None, None) in tally.outages or limited in tally.outages
+
+
+def _provider_key(name: str) -> str | None:
+    """Return a configured key. A blank one is missing: BAML would send without it."""
+    key = os.environ.get(name)
+    return key if key and key.strip() else None
+
+
+def _commercial_allowed() -> bool:
+    return commercial_egress_allowed() and learned_models_allowed()
+
+
+def _generation_call(targets: int = 1) -> None:
+    tally = _CALL_TALLY.get()
+    if tally is not None:
+        tally.work.generation_calls += 1
+        tally.work.generation_targets += targets
+
+
+# Only the transport knows when client and request preparation has completed.
+# Keep admission and target count local to this invocation, including nested calls.
+_PROVIDER_REQUEST: ContextVar[tuple[Callable[[], bool] | None, int | None]] = ContextVar(
+    "summary_provider_request", default=(None, None)
+)
+
+
+@contextmanager
+def _provider_request(
+    check: Callable[[], bool] | None, batch_size: int | None = None
+) -> Iterator[None]:
+    token = _PROVIDER_REQUEST.set((check, batch_size))
+    try:
+        yield
+    finally:
+        _PROVIDER_REQUEST.reset(token)
+
+
+async def _dispatch_provider(
+    send: Callable[..., Any],
+    /,
+    *args: Any,
+    transport: tuple[str, str, str] | None = None,
+    **kwargs: Any,
+) -> Any:
+    """Recheck admission and count only a send that actually starts.
+
+    ``transport`` is the endpoint, the credential value held by the prepared
+    request and the model. Its failure is remembered, and never repeated.
+    """
+    check, batch_size = _PROVIDER_REQUEST.get()
+    if _stop_requested(check):
+        raise _SendStopped
+    if transport and _transport_failed(*transport):
+        raise _TransportSkipped
+    _generation_call(batch_size if batch_size is not None else 1)
+    try:
+        return await send(*args, **kwargs)
+    except Exception as exc:
+        if transport:
+            _record_outage(*transport, exc, batch=batch_size is not None)
+        raise
+
+
+class _SendStopped(Exception):
+    """A prepared provider request lost admission before dispatch."""
+
+
+class _TransportSkipped(Exception):
+    """This operation already saw the same prepared request fail."""
+
+
+@asynccontextmanager
+async def _cerebras_client(api_key: str) -> AsyncIterator[Any]:
+    """Hold one key for a BAML call, with the client settings of baml_src/summarization.baml.
+
+    BAML reads a key's variable when it sends, so a rotation after the call
+    starts would pair its failure with a key which was never sent. Give the call
+    its own variable. A literal key would reach an opt-in BAML recording.
+    """
+    from baml_sdk.baml import env
+    from baml_sdk.vendor.openai import GenericClient
+
+    name = f"MCP_BAML_KEY_{os.urandom(8).hex()}"
+    os.environ[name] = api_key
+    try:
+        yield await GenericClient.new(
+            _BAML_MODEL, base_url=_CEREBRAS_URL, api_key=await env.ref(name), max_tokens=4096
+        )
+    finally:
+        os.environ.pop(name, None)
+
+
+def _database_identity(path: str) -> tuple[int, int] | None:
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return stat.st_dev, stat.st_ino
+
+
+class _SummaryGuard:
+    """Bind sends and a later transaction to one admission, without holding a lock over I/O."""
+
+    def __init__(
+        self,
+        writer: "ChunkWriter",
+        fence: Callable[[], ContextManager[Any]] | None,
+        cancel_check: Callable[[], bool] | None,
+        identity: tuple[int, int] | None = None,
+    ) -> None:
+        self.writer = writer
+        self.fence = fence
+        self.cancel_check = cancel_check
+        self.identity = identity or _database_identity(writer.db_path)
+        self.refusal: str | None = None
+
+    def stale(self) -> bool:
+        """Check identity even inside BEGIN IMMEDIATE. Never re-enter the writer lock."""
+        if self.refusal:
+            return True
+        if (
+            self.identity is None
+            or self.identity != _database_identity(self.writer.db_path)
+            or (self.writer.generation_current and not self.writer.generation_current())
+        ):
+            self.writer._record_refusal(WriteGate.FENCED)
+            self.refusal = "write_fenced"
+        return self.refusal is not None
+
+    def stop_reason(self) -> str:
+        return self.refusal or "cancelled"
+
+    def stop(self) -> bool:
+        """A busy or fenced preflight stops this attempt, independently of cancellation."""
+        if _stop_requested(self.cancel_check) or self.stale():
+            return True
+        if self.fence is None:
+            return False
+        with self.writer._fenced_write(self.fence) as gate:
+            if not gate:
+                self.refusal = "writer_busy" if gate is WriteGate.BUSY else "write_fenced"
+        return self.stale()
+
+
 class ChunkWriter:
     """Base interface for semantic chunk summarization.
 
-    Summarization is attempted via three paths in order:
-    1. MCP ``sampling/createMessage`` — if the connected client declares
-       sampling capability (e.g. Cursor).
+    Each chunk tries the permitted paths in order until one returns text:
+    1. The configured profile endpoint — if the profile sets ``base_url``.
     2. BAML ``SummarizeChunkAlone`` — if ``CEREBRAS_API_KEY`` is set.
-    3. Direct LLM API — if ``ANTHROPIC_API_KEY`` or ``OPENAI_API_KEY`` is
-       set in the environment (works in Claude Code which lacks sampling).
+    3. Direct LLM API — if ``CEREBRAS_API_KEY``, ``ANTHROPIC_API_KEY`` or
+       ``OPENAI_API_KEY`` is set in the environment.
+    4. MCP ``sampling/createMessage`` — if the connected client declares
+       sampling capability (e.g. Cursor).
+
+    A busy or timed-out model probe stops the attempt. A batch timeout or
+    server error still permits a smaller single-chunk request.
     """
+
+    finish_in_flight = False
+    finish_started_transaction = False
 
     def __init__(
         self,
@@ -254,8 +576,13 @@ class ChunkWriter:
         client_name: Optional[str] = None,
         summarization_config: Optional[Dict[str, Any]] = None,
         write_fence: Optional[Callable[[], ContextManager[bool]]] = None,
+        decision_fixture: SummaryFixture | None = None,
     ):
+        self.decision_fixture = decision_fixture
+        self.predecessor: Predecessor | None = None
+        self.generation_current: Callable[[], bool] | None = None
         self.db_path = db_path
+        self._admitted_identity = _database_identity(db_path)
         self.qdrant_client = qdrant_client
         self.session = session
         self.client_name = client_name
@@ -284,16 +611,20 @@ class ChunkWriter:
             return
         with fence() as decision:
             gate = WriteGate.of(decision)
-            tally = _CALL_TALLY.get()
-            if gate is WriteGate.FENCED:
-                self.fenced_writes += 1
-                if tally is not None:
-                    tally.fenced += 1
-            elif gate is WriteGate.BUSY:
-                self.busy_writes += 1
-                if tally is not None:
-                    tally.busy += 1
+            if not gate:
+                self._record_refusal(gate)
             yield gate
+
+    def _record_refusal(self, gate: WriteGate) -> None:
+        tally = _CALL_TALLY.get()
+        if gate is WriteGate.FENCED:
+            self.fenced_writes += 1
+            if tally is not None:
+                tally.fenced += 1
+        elif gate is WriteGate.BUSY:
+            self.busy_writes += 1
+            if tally is not None:
+                tally.busy += 1
 
     def _get_sqlite_store(self) -> SQLiteStore:
         if self._sqlite_store is None:
@@ -312,64 +643,88 @@ class ChunkWriter:
         )
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
-    def _resolve_effective_profile_model(
-        self, *, cancel_check: Optional[Callable[[], bool]] = None
-    ) -> Optional[EnrichmentModelResolution]:
-        """Resolve (once) which served model the profile endpoint runs.
+    def _profile_allowed(self) -> bool:
+        """Whether policy permits learned models and any configured endpoint right now."""
+        base_url = self.summarization_config.get("base_url")
+        return learned_models_allowed() and (not base_url or endpoint_egress_allowed(str(base_url)))
 
-        The first resolution probes ``GET /models``. Once ``cancel_check``
-        reports a stop, no uncached probe starts: ``None`` is returned (and not
-        cached), so callers fall back to the configured model name.
-        """
-        if not self.summarization_config.get("base_url"):
+    def _profile_model(self) -> str:
+        if self._profile_model_resolution is not None:
+            return self._profile_model_resolution.effective_model
+        return str(self.summarization_config.get("model_name", "gpt-4o-mini"))
+
+    def _resolve_effective_profile_model(
+        self, *, deadline: float | None = None
+    ) -> EnrichmentModelResolution:
+        """Probe only. The background worker never publishes a cache entry."""
+        cfg = self.summarization_config
+        timeout = float(cfg.get("timeout_s", 10.0))
+        if deadline is not None:
+            timeout = min(timeout, deadline - time.monotonic())
+            if timeout <= 0:
+                raise _ProbeTimeout
+        return resolve_enrichment_model(
+            base_url=str(cfg["base_url"]),
+            configured_model=str(cfg.get("model_name", "gpt-4o-mini")),
+            api_key_env=str(cfg.get("api_key_env", "OPENAI_API_KEY")),
+            timeout_s=timeout,
+        )
+
+    async def _profile_resolution(
+        self, cancel_check: Callable[[], bool] | None = None
+    ) -> EnrichmentModelResolution | None:
+        """Only the active owner can accept a result, after checking admission again."""
+        if not self.summarization_config.get("base_url") or not self._profile_allowed():
             return None
-        if self._profile_model_resolution is None:
-            if _stop_requested(cancel_check):
-                return None
-            cfg = self.summarization_config
-            self._profile_model_resolution = resolve_enrichment_model(
-                base_url=str(cfg["base_url"]),
-                configured_model=str(cfg.get("model_name", "gpt-4o-mini")),
-                api_key_env=str(cfg.get("api_key_env", "OPENAI_API_KEY")),
-                timeout_s=float(cfg.get("timeout_s", 10.0)),
-            )
-        return self._profile_model_resolution
+        if self._profile_model_resolution is not None or _stop_requested(cancel_check):
+            return self._profile_model_resolution
+
+        tally = _CALL_TALLY.get()
+        deadline = tally.deadline if tally else None
+        if deadline is not None and time.monotonic() >= deadline:
+            raise _ProbeTimeout
+        if not _PROBE_SLOTS.acquire(blocking=False):
+            raise _ProbeBusy
+        try:
+            kwargs = {} if deadline is None else {"deadline": deadline}
+            probe = _PROBE_POOL.submit(self._resolve_effective_profile_model, **kwargs)
+        except BaseException:
+            _PROBE_SLOTS.release()
+            raise
+        probe.add_done_callback(lambda _: _PROBE_SLOTS.release())
+        try:
+            remaining = None if deadline is None else deadline - time.monotonic()
+            async with asyncio.timeout(remaining):
+                resolution = await asyncio.wrap_future(probe)
+        except TimeoutError as exc:
+            raise _ProbeTimeout from exc
+        if _stop_requested(cancel_check) or not self._profile_allowed():
+            return None
+        if deadline is not None and time.monotonic() >= deadline:
+            raise _ProbeTimeout
+        self._profile_model_resolution = resolution
+        return resolution
 
     def _build_summary_audit_metadata(
-        self, *, model_name: str, cancel_check: Optional[Callable[[], bool]] = None
+        self, *, model_name: str, provider_name: str, origin: str | None
     ) -> Dict[str, Any]:
-        base_url = self.summarization_config.get("base_url")
-        if base_url:
-            provider_name = "openai_compatible"
-        elif os.environ.get("CEREBRAS_API_KEY"):
-            provider_name = "cerebras"
-        elif os.environ.get("ANTHROPIC_API_KEY"):
-            provider_name = "anthropic"
-        elif os.environ.get("OPENAI_API_KEY"):
-            provider_name = "openai"
-        else:
-            provider_name = "mcp_sampling"
-
+        # Attribution must never start a probe, especially under a writer fence.
+        profile = provider_name == "openai_compatible"
+        base_url = self.summarization_config.get("base_url") if profile else None
         audit_metadata = {
             "provider_name": provider_name,
+            "origin": origin,
             "llm_model": model_name,
             "profile_id": self.summarization_config.get("profile_id"),
             "base_url": base_url,
             "prompt_fingerprint": self._prompt_fingerprint(),
         }
-        resolution = self._resolve_effective_profile_model(**_stop_kwargs(cancel_check))
-        if resolution is not None:
+        resolution = self._profile_model_resolution
+        if profile and resolution and resolution.effective_model == model_name:
             audit_metadata["configured_model_name"] = resolution.configured_model
             audit_metadata["effective_model_name"] = resolution.effective_model
             audit_metadata["model_resolution_strategy"] = resolution.resolution_strategy
             audit_metadata["considered_model_ids"] = list(resolution.available_models)
-        elif base_url:
-            # A stop arrived before the endpoint's model was ever resolved; the
-            # /models probe is not started, so record the model as unresolved.
-            audit_metadata["configured_model_name"] = str(
-                self.summarization_config.get("model_name", "gpt-4o-mini")
-            )
-            audit_metadata["model_resolution_strategy"] = "unresolved_stop_requested"
         return audit_metadata
 
     def _persist_summary(
@@ -383,11 +738,8 @@ class ChunkWriter:
         summary_text: str,
         model_name: str,
         is_authoritative: bool,
-        cancel_check: Optional[Callable[[], bool]] = None,
+        audit_metadata: dict[str, Any],
     ) -> bool:
-        audit_metadata = self._build_summary_audit_metadata(
-            model_name=model_name, **_stop_kwargs(cancel_check)
-        )
         stored = bool(
             self._get_sqlite_store().store_chunk_summary(
                 chunk_hash=chunk_hash,
@@ -406,16 +758,11 @@ class ChunkWriter:
                 audit_metadata=audit_metadata,
             )
         )
-        if stored:
-            self.committed_writes += 1
-            tally = _CALL_TALLY.get()
-            if tally is not None:
-                tally.committed += 1
         return stored
 
     def _has_sampling_capability(self) -> bool:
         """Return True if the connected MCP client supports sampling/createMessage."""
-        if self.session is None or not commercial_egress_allowed():
+        if self.session is None or not commercial_egress_allowed() or not learned_models_allowed():
             return False
         # Protocol 2026-07-28 has no server-to-client requests: create_message
         # raises NoBackChannelError there even when the client advertises
@@ -442,14 +789,14 @@ class ChunkWriter:
 
     def _has_direct_api(self) -> bool:
         """Return True if any direct LLM API key or profile endpoint is configured."""
-        if not learned_models_allowed():
+        if not self._profile_allowed():
             return False
         if self.summarization_config.get("base_url"):
             return True
         return commercial_egress_allowed() and bool(
-            os.environ.get("CEREBRAS_API_KEY")
-            or os.environ.get("ANTHROPIC_API_KEY")
-            or os.environ.get("OPENAI_API_KEY")
+            _provider_key("CEREBRAS_API_KEY")
+            or _provider_key("ANTHROPIC_API_KEY")
+            or _provider_key("OPENAI_API_KEY")
         )
 
     def can_summarize(self) -> bool:
@@ -461,44 +808,53 @@ class ChunkWriter:
         from openai import AsyncOpenAI
 
         model = self.summarization_config.get("cerebras_model", "llama3.1-8b")
-        client = AsyncOpenAI(
-            api_key=os.environ["CEREBRAS_API_KEY"],
-            base_url="https://api.cerebras.ai/v1",
-        )
-        response = await client.chat.completions.create(
-            model=model,
-            max_tokens=150,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": prompt},
-            ],
-        )
-        return str(response.choices[0].message.content or "")
+        api_key = os.environ["CEREBRAS_API_KEY"]
+        client = AsyncOpenAI(api_key=api_key, base_url=_CEREBRAS_URL)
+        try:
+            response = await _dispatch_provider(
+                client.chat.completions.create,
+                transport=(_CEREBRAS_URL, api_key, model),
+                model=model,
+                max_tokens=150,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": prompt},
+                ],
+            )
+            return str(response.choices[0].message.content or "")
+        finally:
+            await client.close()
 
     async def _call_anthropic_api(self, system: str, prompt: str) -> str:
         """Call Anthropic API directly via httpx (no SDK required)."""
         import httpx
 
         api_key = os.environ["ANTHROPIC_API_KEY"]
+        model = self.summarization_config.get("anthropic_model", "claude-haiku-4-5-20251001")
         async with httpx.AsyncClient() as client:
-            resp = await client.post(
-                "https://api.anthropic.com/v1/messages",
+
+            async def post(*args: Any, **kwargs: Any) -> httpx.Response:
+                response = await client.post(*args, **kwargs)
+                response.raise_for_status()
+                return response
+
+            resp = await _dispatch_provider(
+                post,
+                f"{_ANTHROPIC_URL}/messages",
+                transport=(_ANTHROPIC_URL, api_key, model),
                 headers={
                     "x-api-key": api_key,
                     "anthropic-version": "2023-06-01",
                     "content-type": "application/json",
                 },
                 json={
-                    "model": self.summarization_config.get(
-                        "anthropic_model", "claude-haiku-4-5-20251001"
-                    ),
+                    "model": model,
                     "max_tokens": 150,
                     "system": system,
                     "messages": [{"role": "user", "content": prompt}],
                 },
                 timeout=30.0,
             )
-            resp.raise_for_status()
             data = resp.json()
             return str(data["content"][0]["text"])
 
@@ -506,18 +862,28 @@ class ChunkWriter:
         """Call OpenAI API via the openai SDK."""
         from openai import AsyncOpenAI
 
-        client = AsyncOpenAI(api_key=os.environ["OPENAI_API_KEY"])
-        response = await client.chat.completions.create(
-            model=self.summarization_config.get("openai_model", "gpt-5.4-nano"),
-            max_tokens=150,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": prompt},
-            ],
-        )
-        return str(response.choices[0].message.content or "")
+        api_key = os.environ["OPENAI_API_KEY"]
+        url = os.getenv("OPENAI_BASE_URL", _OPENAI_URL)
+        model = self.summarization_config.get("openai_model", "gpt-5.4-nano")
+        client = AsyncOpenAI(api_key=api_key)
+        try:
+            response = await _dispatch_provider(
+                client.chat.completions.create,
+                transport=(url, api_key, model),
+                model=model,
+                **chat_token_limit(url, 150),
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": prompt},
+                ],
+            )
+            return str(response.choices[0].message.content or "")
+        finally:
+            await client.close()
 
-    def _profile_stop_after_resolution(self, cancel_check: Optional[Callable[[], bool]]) -> bool:
+    async def _profile_stop_after_resolution(
+        self, cancel_check: Optional[Callable[[], bool]]
+    ) -> bool:
         """Resolve the profile model first, then report whether a stop is set.
 
         ``_call_profile_api`` resolves the model before its completion call. Doing
@@ -529,94 +895,141 @@ class ChunkWriter:
             return False
         if _stop_requested(cancel_check):
             return True
-        self._resolve_effective_profile_model(cancel_check=cancel_check)
-        return _stop_requested(cancel_check)
+        await self._profile_resolution(cancel_check)
+        return _stop_requested(cancel_check) or not self._profile_allowed()
+
+    def _profile_credential(self) -> str:
+        """Return the key a profile request would send right now."""
+        api_key_env = self.summarization_config.get("api_key_env", "OPENAI_API_KEY")
+        return os.environ.get(api_key_env) or "vllm-local"
 
     async def _call_profile_api(
         self, system: str, prompt: str, *, max_tokens: int = 150
     ) -> tuple[str, str]:
         """Call the profile-configured OpenAI-compatible endpoint."""
-        if not learned_models_allowed():
-            raise RuntimeError("Deployment policy forbids learned summarization")
+        if not self._profile_allowed():
+            raise RuntimeError("Deployment policy forbids this summarization endpoint")
         from openai import AsyncOpenAI
 
         cfg = self.summarization_config
         base_url = cfg["base_url"]
-        resolution = self._resolve_effective_profile_model()
-        model = (
-            resolution.effective_model
-            if resolution is not None
-            else str(cfg.get("model_name", "gpt-4o-mini"))
-        )
-        api_key_env = cfg.get("api_key_env", "OPENAI_API_KEY")
-        api_key = os.environ.get(api_key_env) or "vllm-local"
+        check, batch_size = _PROVIDER_REQUEST.get()
+        if _stop_requested(check):
+            raise _SendStopped
+        await self._profile_resolution(check)
+        if _stop_requested(check):
+            raise _SendStopped
+        if not self._profile_allowed():
+            raise RuntimeError("Deployment policy forbids this summarization endpoint")
+        model = self._profile_model()
+        api_key = self._profile_credential()
         request_timeout = max(10.0, float(cfg.get("timeout_s", 10.0)) * 3)
+
+        def stopped() -> bool:
+            # Client construction can outlive the permission it started with.
+            return _stop_requested(check) or not self._profile_allowed()
+
         client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=request_timeout)
         try:
-            response = await client.chat.completions.create(
-                model=model,
-                max_tokens=max_tokens,
-                messages=[
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": prompt},
-                ],
-            )
+            with _provider_request(stopped, batch_size):
+                response = await _dispatch_provider(
+                    client.chat.completions.create,
+                    transport=(base_url, api_key, model),
+                    model=model,
+                    **chat_token_limit(base_url, max_tokens),
+                    messages=[
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": prompt},
+                    ],
+                )
             return str(response.choices[0].message.content or ""), model
         finally:
             await client.close()
 
+    @_one_operation
     async def _call_direct_api(
         self,
         system: str,
         prompt: str,
         *,
         cancel_check: Optional[Callable[[], bool]] = None,
+        route: Literal["all", "profile", "commercial"] = "all",
     ) -> tuple[Optional[str], Optional[str]]:
-        """Try profile endpoint first, then Cerebras, Anthropic, OpenAI.
+        """Try the profile endpoint, then one direct provider.
+
+        Only the first of Cerebras, Anthropic and OpenAI with a key is ever used.
+        A transport which already failed in this operation is not tried again.
+
+        ``route`` limits the call to one half of that chain, so a caller that
+        places another path between them never sends to the profile twice.
 
         With ``cancel_check``, no provider call starts once it returns true. A
         call already started runs to completion, including the SDK's own
         short retries.
         """
-        if not learned_models_allowed():
+        if not self._profile_allowed():
             return None, None
-        if self.summarization_config.get("base_url"):
+        base_url = self.summarization_config.get("base_url")
+        if (
+            route != "commercial"
+            and base_url
+            and not _transport_failed(base_url, self._profile_credential(), self._profile_model())
+        ):
             if _stop_requested(cancel_check):
                 return None, None
             try:
                 # Resolve inside the try: a failed probe is handled like a failed
                 # call, as it was when only _call_profile_api resolved the model.
-                if self._profile_stop_after_resolution(cancel_check):
+                if await self._profile_stop_after_resolution(cancel_check):
                     return None, None
-                return await self._call_profile_api(system, prompt)
+                with _provider_request(cancel_check):
+                    return await self._call_profile_api(system, prompt)
+            except _SendStopped:
+                return None, None
+            except _TransportSkipped:
+                pass
+            except _ProbeTimeout:
+                raise
             except Exception as exc:
                 logger.warning(
                     "Profile summarization endpoint failed (%s)",
                     type(exc).__name__,
                 )
-        if not commercial_egress_allowed() or _stop_requested(cancel_check):
+
+        def stopped() -> bool:
+            return _stop_requested(cancel_check) or not _commercial_allowed()
+
+        if route == "profile" or stopped():
             return None, None
-        if os.environ.get("CEREBRAS_API_KEY"):
-            return await self._call_cerebras_api(system, prompt), None
-        elif os.environ.get("ANTHROPIC_API_KEY"):
-            return await self._call_anthropic_api(system, prompt), None
-        elif os.environ.get("OPENAI_API_KEY"):
-            return await self._call_openai_api(system, prompt), None
-        return None, None
+        provider, _ = self._commercial_model()
+        send = {
+            "cerebras": self._call_cerebras_api,
+            "anthropic": self._call_anthropic_api,
+            "openai": self._call_openai_api,
+        }[provider]
+        if not os.environ.get(f"{provider.upper()}_API_KEY"):
+            return None, None
+        try:
+            with _provider_request(stopped):
+                return await send(system, prompt), None
+        except _SendStopped, _TransportSkipped:
+            return None, None
 
     def _get_model_name(self, *, cancel_check: Optional[Callable[[], bool]] = None) -> str:
         if self.summarization_config.get("model_name"):
-            resolution = self._resolve_effective_profile_model(**_stop_kwargs(cancel_check))
+            resolution = self._profile_model_resolution
             if resolution is not None:
                 return str(resolution.effective_model)
             return str(self.summarization_config["model_name"])
-        if os.environ.get("CEREBRAS_API_KEY"):
-            return str(self.summarization_config.get("cerebras_model", "llama3.1-8b"))
-        if os.environ.get("ANTHROPIC_API_KEY"):
-            return str(
-                self.summarization_config.get("anthropic_model", "claude-haiku-4-5-20251001")
-            )
-        return str(self.summarization_config.get("openai_model", "gpt-5.4-nano"))
+        return self._commercial_model()[1]
+
+    def _commercial_model(self) -> tuple[str, str]:
+        cfg = self.summarization_config
+        if _provider_key("CEREBRAS_API_KEY"):
+            return "cerebras", str(cfg.get("cerebras_model", "llama3.1-8b"))
+        if _provider_key("ANTHROPIC_API_KEY"):
+            return "anthropic", str(cfg.get("anthropic_model", "claude-haiku-4-5-20251001"))
+        return "openai", str(cfg.get("openai_model", "gpt-5.4-nano"))
 
     def _build_api_file_context(
         self, *, language: str, file_content: str, chunk_content: str
@@ -638,6 +1051,20 @@ class ChunkWriter:
             f"Now summarize only the following chunk from that file:\n\n"
         )
 
+    def _authoritative_text(self, chunk_hash: str) -> str | None:
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT summary_text FROM chunk_summaries WHERE chunk_hash=? AND is_authoritative=1 "
+                "AND profile_id IS ? AND prompt_fingerprint=?",
+                (
+                    chunk_hash,
+                    self.summarization_config.get("profile_id"),
+                    self._prompt_fingerprint(),
+                ),
+            ).fetchone()
+        return str(row[0]) if row else None
+
+    @_one_operation
     async def summarize_chunk(
         self,
         chunk_hash: str,
@@ -652,11 +1079,18 @@ class ChunkWriter:
         is_authoritative: bool = False,
         cancel_check: Optional[Callable[[], bool]] = None,
         write_fence: Optional[Callable[[], ContextManager[bool]]] = None,
+        persist: bool = True,
+        pending: GeneratedSummary | None = None,
+        decision_only: bool = False,
+        decision_done: bool = False,
+        admitted_identity: tuple[int, int] | None = None,
     ) -> Optional[str]:
         """Generate a summary for a code chunk and persist it to SQLite.
 
-        Tries MCP sampling first; then BAML ``SummarizeChunkAlone`` (Cerebras);
-        then falls back to a direct LLM API call (Cerebras → Anthropic → OpenAI).
+        Tries the configured profile endpoint first; then BAML
+        ``SummarizeChunkAlone`` (Cerebras); then a direct LLM API call to the
+        first of Cerebras, Anthropic and OpenAI with a key; then MCP sampling as
+        the last fallback.
 
         *parent_context*: pre-computed summary of the enclosing scope, from
         the topological traversal — improves accuracy for nested symbols.
@@ -664,10 +1098,11 @@ class ChunkWriter:
         *file_content*: the full source file text.  When provided, this is
         injected into the prompt so the model understands the chunk in its
         broader file context — especially valuable for cross-reference and
-        import analysis.
+        import analysis. When omitted, an enforced local check that leaves the
+        chunk to generation supplies the source it verified against the index.
 
         *cancel_check*: when set, it is consulted before every provider call
-        in the sampling → BAML → direct-API chain; once it returns true no
+        in the profile → BAML → direct-API → sampling chain; once it returns true no
         further call starts and ``None`` is returned.
 
         Returns the summary text on success, ``None`` otherwise.
@@ -678,22 +1113,122 @@ class ChunkWriter:
             )
             return None
 
-        # Skip if an authoritative summary already exists.
-        with sqlite3.connect(self.db_path) as conn:
-            cursor = conn.execute(
-                "SELECT is_authoritative, summary_text, profile_id, prompt_fingerprint "
-                "FROM chunk_summaries WHERE chunk_hash = ?",
-                (chunk_hash,),
+        guard = None
+        mode = settings.summary_decision_mode()
+        if admitted_identity or (not is_authoritative and settings.summary_decisions_enabled(mode)):
+            guard = _SummaryGuard(
+                self, write_fence or self.write_fence, cancel_check, admitted_identity
             )
-            row = cursor.fetchone()
-            if (
-                row
-                and row[0]
-                and row[2] == self.summarization_config.get("profile_id")
-                and row[3] == self._prompt_fingerprint()
-            ):
-                return str(row[1])
+            if guard.stale():
+                return None
+        send_check = guard.stop if guard else cancel_check
 
+        if (existing := self._authoritative_text(chunk_hash)) is not None:
+            return existing
+
+        if _stop_requested(cancel_check):
+            return None
+        if pending:
+            return self._store_single(
+                chunk_hash,
+                file_id,
+                chunk_start,
+                chunk_end,
+                symbol,
+                pending,
+                False,
+                write_fence,
+                cancel_check,
+                guard,
+            )
+        enforced = mode is settings.DecisionMode.ENFORCE
+        # A retry skips the finished decision, but generation still needs its context.
+        if (
+            guard
+            and settings.summary_decisions_enabled(mode)
+            and (not decision_done or (enforced and not decision_only))
+        ):
+            target = dict(
+                chunk_id=chunk_hash,
+                line_start=chunk_start,
+                line_end=chunk_end,
+                content=content,
+                language=language,
+            )
+            snapshot, evidence = self._lazy_evidence(file_id, target)
+            if evidence and enforced and not file_content:
+                # Shadow stays observational, so only enforce may change the prompt.
+                file_content = snapshot
+            if evidence and not decision_done:
+                tally = _CALL_TALLY.get()
+                local, _ = await partition(
+                    mode=mode,
+                    chunks=[target],
+                    source=snapshot,
+                    evidence=evidence,
+                    work=tally.work if tally else SummaryWork(),
+                    deadline=time.monotonic() + 2,
+                    cancel_check=send_check,
+                    stop_reason=guard.stop_reason,
+                    fixture=self.decision_fixture,
+                )
+                # A busy or fenced preflight leaves the local check unfinished.
+                if tally and (tally.work.decision_attempts or (enforced and not guard.refusal)):
+                    tally.decision_done = True
+                if local or _stop_requested(send_check):
+                    return None
+
+        if decision_only:
+            return None
+
+        answer = await self._generate_chunk(
+            chunk_hash,
+            chunk_start,
+            chunk_end,
+            symbol,
+            content,
+            language,
+            parent_context,
+            file_content,
+            send_check,
+        )
+        if (
+            answer is None
+            or (guard and guard.stale())
+            or (not self.finish_in_flight and _stop_requested(cancel_check))
+        ):
+            return None
+        if not persist:
+            return answer.summary
+
+        if tally := _CALL_TALLY.get():
+            tally.work.generated_targets += 1
+        return self._store_single(
+            chunk_hash,
+            file_id,
+            chunk_start,
+            chunk_end,
+            symbol,
+            answer,
+            is_authoritative,
+            write_fence,
+            cancel_check,
+            guard,
+        )
+
+    async def _generate_chunk(
+        self,
+        chunk_hash: str,
+        chunk_start: int,
+        chunk_end: int,
+        symbol: str,
+        content: str,
+        language: str,
+        parent_context: str,
+        file_content: str,
+        send_check: Callable[[], bool] | None,
+    ) -> GeneratedSummary | None:
+        """Generate without reading or writing a summary, retaining the actual route."""
         # Prompt without file context — used by MCP sampling (tight token budget).
         sampling_prompt = _USER_PROMPT_TEMPLATE.format(
             language=language,
@@ -723,99 +1258,201 @@ class ChunkWriter:
             content=content,
         )
 
-        summary_text: Optional[str] = None
-        model_name: Optional[str] = None
+        def answered(
+            text: str | None, provider: str, model: str | None, origin: str
+        ) -> GeneratedSummary | None:
+            # Blank text is no summary, so the next permitted path may still answer.
+            if not text or not text.strip():
+                return None
+            return GeneratedSummary(chunk_hash, text, provider, model, origin)
 
-        # Path 1: MCP sampling (client performs the inference, no file context)
-        if self._has_sampling_capability() and not _stop_requested(cancel_check):
+        async def direct(route: Literal["profile", "commercial"]) -> GeneratedSummary | None:
             try:
-                # mcp 2.x marks sampling deprecated (SEP-2577) but it still works
-                # on handshake-era connections; the warning is emitted when the
-                # coroutine is created, so silence it only for that call.
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore", MCPDeprecationWarning)
-                    pending = self.session.create_message(
-                        messages=[
-                            types.SamplingMessage(
-                                role="user",
-                                content=types.TextContent(type="text", text=sampling_prompt),
-                            )
-                        ],
-                        system_prompt=_SYSTEM_PROMPT,
-                        max_tokens=150,
-                    )
-                result = await pending
-                content_block = result.content
-                if hasattr(content_block, "text"):
-                    summary_text = content_block.text
-                elif isinstance(content_block, list) and content_block:
-                    first = content_block[0]
-                    summary_text = getattr(first, "text", str(first))
-                else:
-                    summary_text = str(content_block)
-                model_name = result.model or "mcp-sampling"
+                text, profile_model = await self._call_direct_api(
+                    _SYSTEM_PROMPT, api_prompt, route=route, **_stop_kwargs(send_check)
+                )
+            except _ProbeTimeout:
+                raise
             except Exception as exc:
-                logger.warning("MCP sampling failed (%s)", type(exc).__name__)
+                logger.warning("Direct API summarization failed (%s)", type(exc).__name__)
+                return None
+            if profile_model:
+                return answered(text, "openai_compatible", profile_model, "profile_single")
+            provider, model = self._commercial_model()
+            return answered(text, provider, model, "direct")
+
+        # Path 1: the configured profile endpoint, with file context
+        if (
+            self.summarization_config.get("base_url")
+            and self._has_direct_api()
+            and not _stop_requested(send_check)
+            and (answer := await direct("profile"))
+        ):
+            return answer
 
         # Path 2: BAML SummarizeChunkAlone (Cerebras, cache-friendly prompt structure)
+        api_key = _provider_key("CEREBRAS_API_KEY")
         if (
-            summary_text is None
-            and commercial_egress_allowed()
-            and os.environ.get("CEREBRAS_API_KEY")
-            and not _stop_requested(cancel_check)
+            _commercial_allowed()
+            and api_key
+            and not _transport_failed(_CEREBRAS_URL, api_key, _BAML_MODEL)
+            and not _stop_requested(send_check)
         ):
             try:
-                from baml_sdk import SummarizeChunkAlone_async
+                from baml_sdk import SummarizeChunkAlone
 
-                result = await SummarizeChunkAlone_async(
-                    language=language,
-                    symbol=symbol or "unknown",
-                    line_start=chunk_start,
-                    line_end=chunk_end,
-                    content=content or "",
-                    parent_context=parent_context or "",
-                    file_context=api_file_context,
-                )
-                summary_text = result.summary
-                model_name = self._get_model_name(**_stop_kwargs(cancel_check))
+                def stopped() -> bool:
+                    return _stop_requested(send_check) or not _commercial_allowed()
+
+                async with _cerebras_client(api_key) as client:
+                    with _provider_request(stopped):
+                        result = await _dispatch_provider(
+                            SummarizeChunkAlone,
+                            transport=(_CEREBRAS_URL, api_key, _BAML_MODEL),
+                            client=client,
+                            language=language,
+                            symbol=symbol or "unknown",
+                            line_start=chunk_start,
+                            line_end=chunk_end,
+                            content=content or "",
+                            parent_context=parent_context or "",
+                            file_context=api_file_context,
+                        )
+                if answer := answered(result.summary, "cerebras", _BAML_MODEL, "baml_single"):
+                    return answer
+            except _SendStopped:
+                return None
             except Exception as exc:
                 logger.warning(
                     "BAML SummarizeChunkAlone failed (%s), falling back to direct API",
                     type(exc).__name__,
                 )
 
-        # Path 3: Direct API fallback (Anthropic / OpenAI raw call, or Cerebras raw)
-        if summary_text is None and self._has_direct_api() and not _stop_requested(cancel_check):
+        # Path 3: Direct commercial API (Cerebras raw, Anthropic or OpenAI)
+        if (
+            self._has_direct_api()
+            and not _stop_requested(send_check)
+            and (answer := await direct("commercial"))
+        ):
+            return answer
+
+        # Path 4: MCP sampling (client performs the inference, no file context)
+        if self._has_sampling_capability() and not _stop_requested(send_check):
             try:
-                summary_text, resolved_model_name = await self._call_direct_api(
-                    _SYSTEM_PROMPT, api_prompt, **_stop_kwargs(cancel_check)
-                )
-                model_name = resolved_model_name or self._get_model_name(
-                    **_stop_kwargs(cancel_check)
-                )
+                # mcp 2.x marks sampling deprecated (SEP-2577) but it still works
+                # on handshake-era connections; the warning is emitted when the
+                # coroutine is created, so silence it only for that call.
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", MCPDeprecationWarning)
+                    messages = [
+                        types.SamplingMessage(
+                            role="user",
+                            content=types.TextContent(type="text", text=sampling_prompt),
+                        )
+                    ]
+                    create_message = self.session.create_message
+                    if _stop_requested(send_check):
+                        return None
+                    _generation_call()
+                    sampling_call = create_message(
+                        messages=messages, system_prompt=_SYSTEM_PROMPT, max_tokens=150
+                    )
+                result = await sampling_call
+                content_block = result.content
+                if hasattr(content_block, "text"):
+                    text = content_block.text
+                elif isinstance(content_block, list) and content_block:
+                    first = content_block[0]
+                    text = getattr(first, "text", str(first))
+                else:
+                    text = str(content_block)
+                return answered(text, "mcp_sampling", result.model or None, "sampling")
             except Exception as exc:
-                logger.warning("Direct API summarization failed (%s)", type(exc).__name__)
+                logger.warning("MCP sampling failed (%s)", type(exc).__name__)
+        return None
 
-        if summary_text is None:
+    def _lazy_evidence(
+        self, file_id: int, chunk: dict[str, Any]
+    ) -> tuple[str, dict[str, Evidence]]:
+        # Never read a search hit's path. Resolve the indexed ID in this queue
+        # entry's own repository and require a full content hash match.
+        try:
+            with sqlite3.connect(self.db_path) as conn:
+                row = conn.execute(
+                    "SELECT r.path, f.relative_path, f.path, c.parent_chunk_id FROM files f "
+                    "JOIN repositories r ON f.repository_id=r.id JOIN code_chunks c ON c.file_id=f.id "
+                    "WHERE f.id=? AND c.chunk_id=? AND c.language='python' AND f.size<=65536",
+                    (file_id, chunk["chunk_id"]),
+                ).fetchone()
+                if row:
+                    root = Path(row[0]).resolve()
+                    path = (root / row[1]).resolve()
+                    if path.is_relative_to(root) and str(path) == row[2] and path.is_file():
+                        with path.open("rb") as stream:
+                            source = stream.read(65537).decode("utf-8")
+                        chunk["parent_chunk_id"] = row[3]
+                        return source, verified_evidence(conn, file_id, str(path), source, [chunk])
+        except OSError, ValueError, sqlite3.Error:
+            pass
+        return "", {}
+
+    def _store_single(
+        self,
+        chunk_hash: str,
+        file_id: int,
+        chunk_start: int,
+        chunk_end: int,
+        symbol: str,
+        answer: GeneratedSummary,
+        is_authoritative: bool,
+        write_fence: Callable[[], ContextManager[bool]] | None,
+        cancel_check: Callable[[], bool] | None,
+        guard: _SummaryGuard | None,
+    ) -> str | None:
+        summary_text, model_name = answer.summary, answer.llm_model or "unknown"
+        audit = self._build_summary_audit_metadata(
+            model_name=model_name,
+            provider_name=answer.provider_name or "unknown",
+            origin=answer.origin,
+        )
+        if _stop_requested(cancel_check) or (guard and guard.stale()):
+            if (tally := _CALL_TALLY.get()) and tally.busy:
+                tally.pending = answer
             return None
-
         # The provider call may have taken long enough for a staged rebuild to
         # begin; check at the write itself (#145).
         with self._fenced_write(write_fence) as allowed:
             if not allowed:
+                if allowed is WriteGate.BUSY and (tally := _CALL_TALLY.get()):
+                    tally.pending = answer
                 logger.info("Chunk summary not stored: index write %s", allowed.value)
                 return None
-            self._persist_summary(
-                chunk_hash=chunk_hash,
-                file_id=file_id,
-                chunk_start=chunk_start,
-                chunk_end=chunk_end,
-                symbol=symbol,
-                summary_text=summary_text,
-                model_name=model_name or "unknown",
-                is_authoritative=is_authoritative,
-                **_stop_kwargs(cancel_check),
-            )
+            if guard and guard.stale():
+                return None
+            transaction = self._get_sqlite_store()._get_connection() if guard else nullcontext()
+            with transaction as conn:
+                if conn is not None:
+                    conn.execute("BEGIN IMMEDIATE")
+                if guard and (_stop_requested(cancel_check) or guard.stale()):
+                    return None
+                stored = self._persist_summary(
+                    chunk_hash=chunk_hash,
+                    file_id=file_id,
+                    chunk_start=chunk_start,
+                    chunk_end=chunk_end,
+                    symbol=symbol,
+                    summary_text=summary_text,
+                    model_name=model_name or "unknown",
+                    is_authoritative=is_authoritative,
+                    audit_metadata=audit,
+                )
+                if guard and (_stop_requested(cancel_check) or guard.stale()):
+                    assert conn is not None
+                    conn.rollback()
+                    return None
+        if not stored:
+            return None
+        self.committed_writes += 1
         logger.info("Stored chunk summary via %s", model_name)
         return summary_text
 
@@ -873,22 +1510,26 @@ class FileBatchSummarizer(ChunkWriter):
     ) -> Sequence[Any]:
         """Bound the summary call and stop waiting once cancellation has been requested."""
         task = asyncio.create_task(summary_call)
-        done, _pending = await asyncio.wait({task}, timeout=timeout_seconds)
-        if done:
-            return cast(Sequence[Any], await task)
 
-        task.cancel()
+        def consume_late_result(finished: asyncio.Task) -> None:
+            _STOPPED_GENERATIONS.discard(finished)
+            if not finished.cancelled():
+                finished.exception()
+
         try:
-            await asyncio.wait_for(
-                asyncio.gather(task, return_exceptions=True),
-                timeout=_SUMMARY_CALL_CANCEL_SETTLE_SECONDS,
-            )
-        except TimeoutError:
-            logger.warning(
-                "Timed-out summary call did not settle within %.1fs after cancellation",
-                _SUMMARY_CALL_CANCEL_SETTLE_SECONDS,
-            )
-        raise TimeoutError
+            done, _ = await asyncio.wait({task}, timeout=timeout_seconds)
+            if not done:
+                raise TimeoutError
+            return cast(Sequence[Any], task.result())
+        finally:
+            if not task.done():
+                # No generation child owns persistence. Revoke follow-up sends
+                # before cancellation, even on external cancellation before expiry.
+                if tally := _CALL_TALLY.get():
+                    tally.revoked = True
+                _STOPPED_GENERATIONS.add(task)
+                task.add_done_callback(consume_late_result)
+                task.cancel()
 
     async def _recover_with_profile_or_topological(
         self,
@@ -904,13 +1545,17 @@ class FileBatchSummarizer(ChunkWriter):
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> Tuple[GeneratedSummary, ...]:
         logger.warning(
-            "%s for %s (%s), falling back to per-chunk path",
+            "%s (%s), attempting recovery",
             warning_prefix,
-            file_path,
             type(error).__name__,
         )
         if cancel_check is not None and cancel_check():
             return ()
+        if tally := _CALL_TALLY.get():
+            tally.work.fallback(
+                "large_file" if isinstance(error, FileTooLargeError) else "batch_failure",
+                len(chunks),
+            )
         if retry_profile_batch and self.summarization_config.get("base_url"):
             try:
                 return _normalize_generated_summaries(
@@ -923,10 +1568,11 @@ class FileBatchSummarizer(ChunkWriter):
                         **_stop_kwargs(cancel_check),
                     )
                 )
+            except TimeoutError:
+                raise
             except Exception as profile_exc:
                 logger.warning(
-                    "Profile batch fallback failed for %s (%s), falling back to per-chunk path",
-                    file_path,
+                    "Profile batch fallback failed (%s), falling back to per-chunk path",
                     type(profile_exc).__name__,
                 )
         return await self._summarize_topological(
@@ -1001,12 +1647,13 @@ class FileBatchSummarizer(ChunkWriter):
         With ``cancel_check``, no batch starts once it returns true, and the
         summaries of batches that already completed are returned.
         """
-        del file_id, file_content
         language = (chunks[0].get("language") or "unknown") if chunks else "unknown"
-        summaries: List[SimpleNamespace] = []
+        summaries: list[GeneratedSummary] = []
 
         for offset in range(0, len(chunks), _PROFILE_BATCH_CHUNK_COUNT):
-            if self._profile_stop_after_resolution(cancel_check):
+            if not self._profile_allowed() or await self._profile_stop_after_resolution(
+                cancel_check
+            ):
                 break
             batch = chunks[offset : offset + _PROFILE_BATCH_CHUNK_COUNT]
             chunk_blocks = []
@@ -1035,12 +1682,50 @@ class FileBatchSummarizer(ChunkWriter):
                 f"Summarize each chunk below and include every chunk_id exactly once.\n\n"
                 + "\n\n".join(chunk_blocks)
             )
-            response_text, _model_name = await self._call_profile_api(
-                system,
-                prompt,
-                max_tokens=min(8000, max(600, len(batch) * 80)),
+            if _stop_requested(cancel_check):
+                break
+            try:
+                with _provider_request(cancel_check, len(batch)):
+                    response_text, _model_name = await self._call_profile_api(
+                        system, prompt, max_tokens=min(8000, max(600, len(batch) * 80))
+                    )
+                if (tally := _CALL_TALLY.get()) and tally.revoked:
+                    return []
+                parsed = self._parse_profile_batch_response(response_text)
+                accepted = _accepted_summaries(parsed, batch)
+                if not accepted:
+                    raise ValueError("Profile batch response had no usable summaries")
+            except _SendStopped:
+                break
+            except TimeoutError:
+                raise
+            except Exception:
+                if (tally := _CALL_TALLY.get()) and tally.revoked:
+                    return []
+                if not offset:
+                    raise
+                if tally := _CALL_TALLY.get():
+                    tally.work.fallback("profile_recovery", len(chunks) - offset)
+                # Earlier windows already succeeded. Never send those again.
+                tail = await self._summarize_topological(
+                    file_id,
+                    file_path,
+                    file_content,
+                    chunks[offset:],
+                    symbol_map,
+                    max_chunks=self._topological_recovery_chunk_limit(language),
+                    cancel_check=cancel_check,
+                )
+                return [*summaries, *tail]
+            summaries.extend(
+                replace(
+                    item,
+                    provider_name="openai_compatible",
+                    llm_model=_model_name,
+                    origin="profile_batch",
+                )
+                for item in accepted
             )
-            summaries.extend(self._parse_profile_batch_response(response_text))
 
         return summaries
 
@@ -1054,18 +1739,22 @@ class FileBatchSummarizer(ChunkWriter):
     ) -> Sequence[Any]:
         """Call BAML SummarizeFileChunks for all chunks in a single request.
 
-        Raises ``FileTooLargeError`` when *file_content* exceeds the threshold
-        so callers can switch to the per-chunk fallback.
+        Raises ``FileTooLargeError`` when *file_content* exceeds the threshold,
+        and ``RuntimeError`` when policy or a missing key makes the route
+        unavailable, so callers can switch to the per-chunk fallback.
         """
-        if not commercial_egress_allowed():
+        if not _commercial_allowed():
             raise RuntimeError("Deployment policy forbids commercial summarization")
         if len(file_content) > _BATCH_FILE_SIZE_THRESHOLD:
             raise FileTooLargeError(
                 f"{file_path} ({len(file_content):,} chars) exceeds batch threshold "
                 f"({_BATCH_FILE_SIZE_THRESHOLD:,} chars)"
             )
+        api_key = _provider_key("CEREBRAS_API_KEY")
+        if not api_key:
+            raise RuntimeError("BAML batch summarization requires CEREBRAS_API_KEY")
 
-        from baml_sdk import ChunkInput, SummarizeFileChunks_async
+        from baml_sdk import ChunkInput, SummarizeFileChunks
 
         language = (chunks[0].get("language") or "unknown") if chunks else "unknown"
         chunk_inputs = [
@@ -1080,13 +1769,32 @@ class FileBatchSummarizer(ChunkWriter):
             for c in chunks
         ]
 
-        result = await SummarizeFileChunks_async(
-            language=language,
-            file_path=file_path,
-            file_content=file_content,
-            chunks=chunk_inputs,
+        tally = _CALL_TALLY.get()
+
+        def stopped() -> bool:
+            # Imports and request construction can outlive the admitted generation.
+            return (
+                tally is not None and _stop_requested(tally.batch_send_check)
+            ) or not _commercial_allowed()
+
+        try:
+            async with _cerebras_client(api_key) as client:
+                with _provider_request(stopped, len(chunks)):
+                    result = await _dispatch_provider(
+                        SummarizeFileChunks,
+                        transport=(_CEREBRAS_URL, api_key, _BAML_MODEL),
+                        client=client,
+                        language=language,
+                        file_path=file_path,
+                        file_content=file_content,
+                        chunks=chunk_inputs,
+                    )
+        except _SendStopped:
+            return ()
+        return tuple(
+            replace(item, provider_name="cerebras", llm_model=_BAML_MODEL, origin="baml_batch")
+            for item in _normalize_generated_summaries(result.summaries)
         )
-        return cast(Sequence[Any], result.summaries)
 
     async def _summarize_topological(
         self,
@@ -1102,7 +1810,7 @@ class FileBatchSummarizer(ChunkWriter):
 
         ``cancel_check`` is consulted before each per-chunk provider call; once
         it returns true no further call starts, and the summaries of calls that
-        already completed (each stored by ``summarize_chunk``) are returned.
+        already completed are returned for the outer batch to persist once.
         """
         order = _topological_order(chunks)
         if max_chunks is not None:
@@ -1129,22 +1837,27 @@ class FileBatchSummarizer(ChunkWriter):
                 )
 
             try:
-                summary_text = await self.summarize_chunk(
-                    chunk_hash=chunk_id,
-                    file_id=file_id,
-                    chunk_start=c.get("line_start") or 1,
-                    chunk_end=c.get("line_end") or 1,
-                    symbol=symbol,
-                    content=c.get("content") or "",
-                    language=c.get("language") or "unknown",
-                    parent_context=parent_context,
-                    file_content=file_content,
-                    is_authoritative=True,
-                    **_stop_kwargs(cancel_check),
+                if (existing := self._authoritative_text(chunk_id)) is not None:
+                    stored_summaries[chunk_id] = existing
+                    if tally := _CALL_TALLY.get():
+                        tally.concurrent.add(chunk_id)
+                    continue
+                answer = await self._generate_chunk(
+                    chunk_id,
+                    c.get("line_start") or 1,
+                    c.get("line_end") or 1,
+                    symbol,
+                    c.get("content") or "",
+                    c.get("language") or "unknown",
+                    parent_context,
+                    file_content,
+                    cancel_check,
                 )
-                if summary_text:
-                    stored_summaries[chunk_id] = summary_text
-                    results.append(GeneratedSummary(chunk_id=chunk_id, summary=summary_text))
+                if answer:
+                    stored_summaries[chunk_id] = answer.summary
+                    results.append(answer)
+            except _ProbeTimeout:
+                raise
             except Exception as exc:
                 logger.error("Failed to summarize chunk (%s)", type(exc).__name__)
 
@@ -1161,6 +1874,7 @@ class FileBatchSummarizer(ChunkWriter):
         max_chunks: Optional[int] = None,
         call_timeout_seconds: Optional[float] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
+        deadline: float | None = None,
     ) -> SummaryGenerationResult:
         """Summarize all chunks of a file; see ``_summarize_file_chunks``.
 
@@ -1177,6 +1891,7 @@ class FileBatchSummarizer(ChunkWriter):
                 persist=persist,
                 max_chunks=max_chunks,
                 call_timeout_seconds=call_timeout_seconds,
+                deadline=deadline,
                 cancel_check=cancel_check,
             )
         return replace(
@@ -1184,6 +1899,8 @@ class FileBatchSummarizer(ChunkWriter):
             write_fenced=tally.fenced > 0,
             write_busy=tally.busy > 0,
             summaries_committed=tally.committed,
+            committed_model=tally.committed_model,
+            work=tally.work,
         )
 
     async def _summarize_file_chunks(
@@ -1197,6 +1914,7 @@ class FileBatchSummarizer(ChunkWriter):
         max_chunks: Optional[int] = None,
         call_timeout_seconds: Optional[float] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
+        deadline: float | None = None,
     ) -> SummaryGenerationResult:
         """Summarize all chunks of a file, preferring the batch API path.
 
@@ -1208,8 +1926,31 @@ class FileBatchSummarizer(ChunkWriter):
 
         Returns one ``SummaryGenerationResult`` for every outcome.
         """
+        started = time.monotonic()
+        call_timeout_seconds = (
+            call_timeout_seconds
+            if call_timeout_seconds is not None
+            else self._repo_scope_call_timeout_seconds()
+        )
+
+        if deadline is not None:
+            call_timeout_seconds = min(call_timeout_seconds, max(0.0, deadline - started))
+        deadline = started + call_timeout_seconds
+
         if symbol_map is None:
             symbol_map = {}
+
+        mode = settings.summary_decision_mode()
+        guard = _SummaryGuard(self, self.write_fence, cancel_check, self._admitted_identity)
+        if guard.stale():
+            return self._blocked_call_result(
+                reason="write_fenced",
+                file_path=file_path,
+                selected_chunks=chunks,
+                remaining_chunks=chunks,
+                existing_authoritative=0,
+            )
+        send_check = guard.stop
 
         # Filter already-authoritative chunks.
         with sqlite3.connect(self.db_path) as conn:
@@ -1217,11 +1958,20 @@ class FileBatchSummarizer(ChunkWriter):
                 row[0]
                 for row in conn.execute(
                     "SELECT chunk_hash FROM chunk_summaries WHERE is_authoritative=1 "
-                    "AND profile_id=? AND prompt_fingerprint=?",
+                    "AND profile_id IS ? AND prompt_fingerprint=?",
                     (self.summarization_config.get("profile_id"), self._prompt_fingerprint()),
                 ).fetchall()
             }
 
+        chunks = [dict(c) for c in chunks]
+        if len({c["chunk_id"] for c in chunks}) != len(chunks):
+            return self._blocked_call_result(
+                reason="duplicate_target",
+                file_path=file_path,
+                selected_chunks=chunks,
+                remaining_chunks=chunks,
+                existing_authoritative=0,
+            )
         to_summarize = [c for c in chunks if c["chunk_id"] not in auth_hashes]
         if not to_summarize:
             return SummaryGenerationResult(
@@ -1235,7 +1985,7 @@ class FileBatchSummarizer(ChunkWriter):
         active_chunks = to_summarize[:max_chunks] if max_chunks is not None else to_summarize
         existing_authoritative = len(chunks) - len(to_summarize)
 
-        if not learned_models_allowed() or (
+        if not self._profile_allowed() or (
             not self.summarization_config.get("base_url") and not commercial_egress_allowed()
         ):
             return self._blocked_call_result(
@@ -1256,9 +2006,314 @@ class FileBatchSummarizer(ChunkWriter):
                 files_summarized=0,
                 remaining_chunks=len(to_summarize),
                 scope_drained=False,
+                cancelled=True,
             )
 
+        def blocked(error: TimeoutError | None = None) -> SummaryGenerationResult:
+            busy = isinstance(error, _ProbeBusy)
+            return self._blocked_call_result(
+                reason="probe_busy" if busy else "timeout",
+                file_path=file_path,
+                selected_chunks=active_chunks,
+                remaining_chunks=to_summarize,
+                existing_authoritative=existing_authoritative,
+                timeout_seconds=None if busy else call_timeout_seconds,
+            )
+
+        def expired() -> bool:
+            return time.monotonic() >= deadline
+
+        tally = _CALL_TALLY.get()
+        assert tally is not None
+        tally.deadline = deadline
+
+        def stop_generation() -> bool:
+            return tally.revoked or expired() or send_check() or expired()
+
+        tally.batch_send_check = stop_generation
+        local: tuple[LocalDescription, ...] = ()
+        reused: dict[str, Prior] = {}
+        evidence: dict[str, Evidence] = {}
+        enabled = mode is not settings.DecisionMode.OFF and self.can_summarize()
+        if enabled and not settings.summary_decisions_enabled(mode):
+            tally.work.fallback("denied", len(active_chunks))
+            enabled = False
+        if active_chunks and (persist and self.summarization_config.get("base_url") or enabled):
+            with sqlite3.connect(self.db_path) as conn:
+                evidence = verified_evidence(conn, file_id, file_path, file_content, active_chunks)
+        prior_rows, self.predecessor = self.predecessor, None
+        candidates: dict[str, Prior] = {}
+        if (
+            enabled
+            and persist
+            and prior_rows
+            and prior_rows.path == file_path
+            and evidence
+            and settings.summary_decisions_enabled(mode)
+            and not stop_generation()
+        ):
+            try:
+                resolution = await self._profile_resolution(stop_generation)
+            except _ProbeTimeout as exc:
+                return blocked(exc)
+            if (
+                resolution
+                and resolution.models_probe_verified
+                and resolution.effective_model in resolution.available_models
+            ):
+                candidates = prior_rows.eligible(
+                    evidence,
+                    self.summarization_config.get("profile_id"),
+                    self._prompt_fingerprint(),
+                    resolution.effective_model,
+                )
+        if enabled and persist and prior_rows and not candidates:
+            tally.work.fallback("unverified_prior", len(active_chunks))
+        if enabled and (not persist or candidates):
+            local, reused = await partition(
+                mode=mode,
+                chunks=active_chunks,
+                source=file_content,
+                evidence=evidence,
+                work=tally.work,
+                deadline=deadline,
+                cancel_check=stop_generation,
+                stop_reason=guard.stop_reason,
+                fixture=self.decision_fixture,
+                priors=candidates if persist else None,
+            )
+        resolved = {d.chunk_id for d in local} | reused.keys()
+        unresolved = [c for c in active_chunks if c["chunk_id"] not in resolved]
+        summaries = ()
+        if unresolved and not stop_generation():
+            try:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                call = self._generate(
+                    file_id,
+                    file_path,
+                    file_content,
+                    unresolved,
+                    symbol_map,
+                    stop_generation,
+                )
+                response = await self._await_summary_call_with_timeout(
+                    call, timeout_seconds=remaining
+                )
+                summaries = _accepted_summaries(response, unresolved)
+                tally.work.generated_targets += len(summaries)
+            except TimeoutError as exc:
+                return blocked(exc)
+
+        if expired():
+            return blocked()
+        if guard.stale():
+            return self._blocked_call_result(
+                reason=guard.stop_reason(),
+                file_path=file_path,
+                selected_chunks=active_chunks,
+                remaining_chunks=to_summarize,
+                existing_authoritative=existing_authoritative,
+            )
+        merged = {s.chunk_id: s for s in summaries}
+        merged.update(
+            {
+                cid: GeneratedSummary(
+                    cid, row.summary, row.audit["provider_name"], row.audit["llm_model"], "reuse"
+                )
+                for cid, row in reused.items()
+            }
+        )
+        summaries = tuple(merged[c["chunk_id"]] for c in active_chunks if c["chunk_id"] in merged)
+        summarized_chunk_ids: set[str] = set()
+        if persist and summaries:
+            try:
+                summarized_chunk_ids = self._store_batch(
+                    file_id,
+                    file_path,
+                    file_content,
+                    active_chunks,
+                    symbol_map,
+                    summaries,
+                    reused,
+                    evidence,
+                    tally,
+                    cancel_check,
+                    guard,
+                    expired,
+                )
+            except TimeoutError:
+                return blocked()
+            except sqlite3.Error:
+                tally.work.fallback("storage_error", len(summaries))
+                return self._blocked_call_result(
+                    reason="storage_error",
+                    file_path=file_path,
+                    selected_chunks=active_chunks,
+                    remaining_chunks=to_summarize,
+                    existing_authoritative=existing_authoritative,
+                )
+        # A concurrent winner can disappear while other targets are being recovered.
+        summarized_chunk_ids.update(
+            cid for cid in tally.concurrent if self._authoritative_text(cid) is not None
+        )
+        missing_chunk_ids = [
+            c["chunk_id"] for c in to_summarize if c["chunk_id"] not in summarized_chunk_ids
+        ]
+        return SummaryGenerationResult(
+            chunks_attempted=len(active_chunks),
+            summaries_written=tally.committed,
+            authoritative_chunks=existing_authoritative + len(summarized_chunk_ids),
+            missing_chunk_ids=tuple(missing_chunk_ids),
+            files_attempted=1,
+            files_summarized=int(bool(tally.committed)),
+            remaining_chunks=len(missing_chunk_ids),
+            scope_drained=len(missing_chunk_ids) == 0,
+            summaries=() if tally.fenced or tally.busy else summaries,
+            cancelled=_stop_requested(cancel_check),
+            local_descriptions=local,
+        )
+
+    def _store_batch(
+        self,
+        file_id: int,
+        file_path: str,
+        file_content: str,
+        chunks: list[dict],
+        symbol_map: dict[int, str],
+        summaries: tuple[GeneratedSummary, ...],
+        reused: dict[str, Prior],
+        evidence: dict[str, Evidence],
+        tally: _WriteTally,
+        cancel_check: Callable[[], bool] | None,
+        guard: _SummaryGuard,
+        expired: Callable[[], bool],
+    ) -> set[str]:
+        resolution = self._profile_model_resolution
+        audits = {}
+        for item in summaries:
+            if item.chunk_id in reused:
+                continue
+            provider = item.provider_name or (
+                "openai_compatible" if self.summarization_config.get("base_url") else "unknown"
+            )
+            model = item.llm_model
+            if provider == "openai_compatible" and not model:
+                model = (
+                    resolution.effective_model
+                    if resolution
+                    else self.summarization_config.get("model_name")
+                )
+            audits[item.chunk_id] = self._build_summary_audit_metadata(
+                model_name=model or "unknown", provider_name=provider, origin=item.origin
+            )
+        lookup = {c["chunk_id"]: c for c in chunks}
+        completed: set[str] = set()
+        stored: set[str] = set()
+        models: set[str] = set()
+
+        def stopped() -> bool:
+            # Soft prefill interrupts may finish the current send. A deadline
+            # or lost generation always revokes the transaction.
+            draining = self.finish_in_flight or (self.finish_started_transaction and bool(stored))
+            if guard.stale() or (not draining and _stop_requested(cancel_check)):
+                return True
+            if expired():
+                raise TimeoutError
+            return False
+
+        with self._fenced_write() as allowed:
+            if not allowed or stopped():
+                return completed
+            with self._get_sqlite_store()._get_connection() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                if stopped():
+                    return set()
+                if (
+                    evidence
+                    and verified_evidence(conn, file_id, file_path, file_content, chunks)
+                    != evidence
+                ):
+                    tally.work.fallback("stale_snapshot", len(summaries))
+                    return completed
+                for summary in summaries:
+                    cid = summary.chunk_id
+                    c = lookup[cid]
+                    if conn.execute(
+                        "SELECT 1 FROM chunk_summaries WHERE chunk_hash=? AND is_authoritative=1 "
+                        "AND profile_id IS ? AND prompt_fingerprint=?",
+                        (
+                            cid,
+                            self.summarization_config.get("profile_id"),
+                            self._prompt_fingerprint(),
+                        ),
+                    ).fetchone():
+                        completed.add(cid)
+                        continue
+                    if cid in reused:
+                        prior = reused[cid]
+                        metadata = prior.audit.copy()
+                        metadata["reuse"] = {
+                            "revision": "cosmetic-v1",
+                            "predecessor_digest": prior.digest,
+                        }
+                    else:
+                        metadata = audits[cid]
+                    if cid in evidence and (
+                        cid in reused
+                        or (
+                            summary.origin == "profile_batch"
+                            and resolution
+                            and resolution.models_probe_verified
+                            and summary.llm_model == resolution.effective_model
+                            and summary.llm_model in resolution.available_models
+                        )
+                    ):
+                        metadata["summary_evidence"] = evidence[cid].audit(
+                            summary.summary, metadata
+                        )
+                    if stopped():
+                        conn.rollback()
+                        return set()
+                    if self._persist_summary(
+                        chunk_hash=cid,
+                        file_id=file_id,
+                        chunk_start=c.get("line_start") or 1,
+                        chunk_end=c.get("line_end") or 1,
+                        symbol=_symbol_name(symbol_map, c),
+                        summary_text=summary.summary,
+                        model_name=metadata["llm_model"],
+                        is_authoritative=True,
+                        audit_metadata=metadata,
+                    ):
+                        stored.add(cid)
+                        models.add(metadata["llm_model"])
+                if stopped():
+                    conn.rollback()
+                    return set()
+        # A rolled back transaction contributes nothing to either tally.
+        if len(models) == 1:
+            model = next(iter(models))
+            if isinstance(model, str) and model.strip() and model != "unknown":
+                tally.committed_model = model
+        tally.committed += len(stored)
+        self.committed_writes += len(stored)
+        tally.work.reused_targets += len(stored & reused.keys())
+        return completed | stored
+
+    async def _generate(
+        self,
+        file_id: int,
+        file_path: str,
+        file_content: str,
+        active_chunks: List[Dict],
+        symbol_map: Dict[int, str],
+        cancel_check: Optional[Callable[[], bool]],
+    ) -> Tuple[GeneratedSummary, ...]:
         try:
+            if _stop_requested(cancel_check):
+                return ()
             summary_call: Any
             if self.summarization_config.get("base_url"):
                 summary_call = self._call_profile_batch_api(
@@ -1273,123 +2328,22 @@ class FileBatchSummarizer(ChunkWriter):
                 summary_call = self._call_batch_api(
                     file_id, file_path, file_content, active_chunks, symbol_map
                 )
-            if call_timeout_seconds is not None:
-                provider_summaries = await self._await_summary_call_with_timeout(
-                    summary_call,
-                    timeout_seconds=call_timeout_seconds,
-                )
-            else:
-                provider_summaries = await summary_call
-            summaries = _normalize_generated_summaries(provider_summaries)
+            return _normalize_generated_summaries(await summary_call)
         except TimeoutError:
-            return self._blocked_call_result(
-                reason="timeout",
-                file_path=file_path,
-                selected_chunks=active_chunks,
-                remaining_chunks=to_summarize,
-                existing_authoritative=existing_authoritative,
-                timeout_seconds=call_timeout_seconds,
-            )
-        except FileTooLargeError as exc:
-            recovery = await self._recover_with_profile_or_topological(
-                file_id=file_id,
-                file_path=file_path,
-                file_content=file_content,
-                chunks=active_chunks,
-                symbol_map=symbol_map,
-                warning_prefix="Large-file fallback",
-                error=exc,
-                retry_profile_batch=True,
-                cancel_check=cancel_check,
-            )
-            summaries = recovery
+            raise
         except Exception as exc:
-            recovery = await self._recover_with_profile_or_topological(
+            large = isinstance(exc, FileTooLargeError)
+            return await self._recover_with_profile_or_topological(
                 file_id=file_id,
                 file_path=file_path,
                 file_content=file_content,
                 chunks=active_chunks,
                 symbol_map=symbol_map,
-                warning_prefix="Batch API failed",
+                warning_prefix="Large-file fallback" if large else "Batch API failed",
                 error=exc,
-                retry_profile_batch=not self.summarization_config.get("base_url"),
+                retry_profile_batch=large or not self.summarization_config.get("base_url"),
                 cancel_check=cancel_check,
             )
-            summaries = recovery
-
-        batch_fenced = False
-        if persist and summaries:
-            chunk_lookup = {c["chunk_id"]: c for c in active_chunks}
-            # Resolve the model before the write transaction opens: the first
-            # resolution may probe the profile endpoint.
-            model_name = (
-                self._get_model_name(**_stop_kwargs(cancel_check))
-                if any(summary.chunk_id in chunk_lookup for summary in summaries)
-                else None
-            )
-            persisted_count = 0
-            # One transaction per provider batch: a failure or interrupt while
-            # storing leaves none of the batch rather than part of it. The write
-            # fence wraps the whole transaction, so a staged rebuild cannot
-            # begin between its check and the commit; if the generation is
-            # already fenced, none of the batch is written (#145).
-            with self._fenced_write() as allowed:
-                if not allowed:
-                    batch_fenced = True
-                else:
-                    with self._get_sqlite_store()._get_connection() as conn:
-                        conn.execute("BEGIN IMMEDIATE")
-                        persisted_hashes = {
-                            row[0]
-                            for row in conn.execute(
-                                "SELECT chunk_hash FROM chunk_summaries WHERE is_authoritative=1 "
-                                "AND profile_id=? AND prompt_fingerprint=?",
-                                (
-                                    self.summarization_config.get("profile_id"),
-                                    self._prompt_fingerprint(),
-                                ),
-                            ).fetchall()
-                        }
-                        for s in summaries:
-                            c = chunk_lookup.get(s.chunk_id)
-                            if c is None or s.chunk_id in persisted_hashes:
-                                continue
-                            sym = _symbol_name(symbol_map, c)
-                            self._persist_summary(
-                                chunk_hash=s.chunk_id,
-                                file_id=file_id,
-                                chunk_start=c.get("line_start") or 1,
-                                chunk_end=c.get("line_end") or 1,
-                                symbol=sym,
-                                summary_text=s.summary,
-                                model_name=model_name or "unknown",
-                                is_authoritative=True,
-                                **_stop_kwargs(cancel_check),
-                            )
-                            persisted_hashes.add(s.chunk_id)
-                            persisted_count += 1
-            logger.info(
-                "FileBatchSummarizer: persisted %d summaries for %s",
-                persisted_count,
-                file_path,
-            )
-
-        written = () if batch_fenced else summaries
-        summarized_chunk_ids = {s.chunk_id for s in written}
-        missing_chunk_ids = [
-            c["chunk_id"] for c in to_summarize if c["chunk_id"] not in summarized_chunk_ids
-        ]
-        return SummaryGenerationResult(
-            chunks_attempted=len(active_chunks),
-            summaries_written=len(written),
-            authoritative_chunks=existing_authoritative + len(written),
-            missing_chunk_ids=tuple(missing_chunk_ids),
-            files_attempted=1,
-            files_summarized=1 if written else 0,
-            remaining_chunks=len(missing_chunk_ids),
-            scope_drained=len(missing_chunk_ids) == 0,
-            summaries=summaries,
-        )
 
 
 class ComprehensiveChunkWriter(FileBatchSummarizer):
@@ -1414,7 +2368,7 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
         with sqlite3.connect(self.db_path) as conn:
             # Fail closed on scheme-dependent reads (CHUNKERSAFE Lane A).
             assert_chunk_scheme_readable(conn)
-            where_clauses = ["cs.chunk_hash IS NULL"]
+            where_clauses = ["(cs.chunk_hash IS NULL OR cs.is_authoritative IS NOT 1)"]
             params: list[Any] = []
             if profile_id := self.summarization_config.get("profile_id"):
                 where_clauses = [
@@ -1451,7 +2405,7 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
         with sqlite3.connect(self.db_path) as conn:
             # Fail closed on scheme-dependent reads (CHUNKERSAFE Lane A).
             assert_chunk_scheme_readable(conn)
-            where_clauses = ["cs.chunk_hash IS NULL"]
+            where_clauses = ["(cs.chunk_hash IS NULL OR cs.is_authoritative IS NOT 1)"]
             params: list[Any] = []
             if profile_id := self.summarization_config.get("profile_id"):
                 where_clauses = [
@@ -1511,6 +2465,7 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
         target_paths: Optional[Sequence[Path]] = None,
         max_batches: Optional[int] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
+        deadline: float | None = None,
     ) -> SummaryGenerationResult:
         """Generate summaries for unsummarized chunks within an optional file scope."""
         if not self.can_summarize():
@@ -1518,9 +2473,16 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
                 "Cannot run summarization: no MCP sampling and no API key set "
                 "(set CEREBRAS_API_KEY, ANTHROPIC_API_KEY, or OPENAI_API_KEY)"
             )
-            return SummaryGenerationResult()
+            remaining = self._count_unsummarized_rows(target_paths=target_paths)
+            return SummaryGenerationResult(
+                remaining_chunks=remaining,
+                scope_drained=not remaining,
+                blocked_call_reason="unavailable" if remaining else None,
+            )
 
+        work = SummaryWork()
         total_committed = 0
+        committed_model = None
         total_attempted = 0
         total_summaries_written = 0
         total_authoritative_chunks = 0
@@ -1529,6 +2491,7 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
         missing_chunk_ids: List[str] = []
         remaining_chunks = 0
 
+        incomplete_attempt = False
         batches_processed = 0
         repo_scope = len(target_paths or []) > 1
         call_timeout_seconds = self._repo_scope_call_timeout_seconds() if repo_scope else None
@@ -1539,6 +2502,8 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
                     chunks_attempted=total_attempted,
                     summaries_written=total_summaries_written,
                     summaries_committed=total_committed,
+                    committed_model=committed_model,
+                    work=work,
                     authoritative_chunks=total_authoritative_chunks,
                     missing_chunk_ids=tuple(missing_chunk_ids),
                     files_attempted=total_files_attempted,
@@ -1610,8 +2575,6 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
                 remaining_chunks = self._count_unsummarized_rows(target_paths=target_paths)
                 break
 
-            total_attempted += selected_chunk_count
-            total_files_attempted += len(file_meta)
             pass_summaries_written = 0
 
             for file_id, (file_path, _) in file_meta.items():
@@ -1621,6 +2584,8 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
                         chunks_attempted=total_attempted,
                         summaries_written=total_summaries_written,
                         summaries_committed=total_committed,
+                        committed_model=committed_model,
+                        work=work,
                         authoritative_chunks=total_authoritative_chunks,
                         missing_chunk_ids=tuple(missing_chunk_ids),
                         files_attempted=total_files_attempted,
@@ -1638,6 +2603,8 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
                     repo_scope=repo_scope,
                 )
                 file_content = self._read_scope_file_content(file_path)
+                total_attempted += len(file_chunks[file_id])
+                total_files_attempted += 1
 
                 try:
                     file_result = await self.summarize_file_chunks(
@@ -1649,14 +2616,29 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
                         persist=True,
                         max_chunks=file_chunk_window,
                         call_timeout_seconds=call_timeout_seconds,
+                        deadline=deadline,
                         cancel_check=cancel_check,
                     )
+                    work.add(getattr(file_result, "work", SummaryWork()))
                     pass_summaries_written += file_result.summaries_written
                     total_summaries_written += file_result.summaries_written
+                    committed_model = merge_committed_model(
+                        committed_model, total_committed, file_result
+                    )
                     total_committed += file_result.summaries_committed
                     total_authoritative_chunks += file_result.authoritative_chunks
                     total_files_summarized += file_result.files_summarized
+                    # In drain mode a partially successful file may resume only
+                    # the unresolved tail. Forget missing IDs completed this pass.
+                    selected = {c["chunk_id"] for c in file_chunks[file_id]}
+                    missing_chunk_ids = [cid for cid in missing_chunk_ids if cid not in selected]
                     missing_chunk_ids.extend(file_result.missing_chunk_ids)
+                    if max_batches is not None or not file_result.summaries_written:
+                        # Unattempted document windows are still eligible.
+                        attempted = file_chunks[file_id][:file_chunk_window]
+                        incomplete_attempt |= any(
+                            c["chunk_id"] in file_result.missing_chunk_ids for c in attempted
+                        )
                     if file_result.write_fenced or file_result.write_busy:
                         # A staged rebuild fenced the target generation, or
                         # another writer holds the lock: stop rather than spend
@@ -1666,6 +2648,8 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
                             chunks_attempted=total_attempted,
                             summaries_written=total_summaries_written,
                             summaries_committed=total_committed,
+                            committed_model=committed_model,
+                            work=work,
                             authoritative_chunks=total_authoritative_chunks,
                             missing_chunk_ids=tuple(missing_chunk_ids),
                             files_attempted=total_files_attempted,
@@ -1682,6 +2666,8 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
                             chunks_attempted=total_attempted,
                             summaries_written=total_summaries_written,
                             summaries_committed=total_committed,
+                            committed_model=committed_model,
+                            work=work,
                             authoritative_chunks=total_authoritative_chunks,
                             missing_chunk_ids=tuple(missing_chunk_ids),
                             files_attempted=total_files_attempted,
@@ -1695,11 +2681,15 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
                             blocked_call_timeout_seconds=file_result.blocked_call_timeout_seconds,
                         )
                 except Exception as exc:
-                    logger.error("Failed to summarize file %s: %s", file_path, type(exc).__name__)
+                    incomplete_attempt = True
+                    logger.error("Failed to summarize file (%s)", type(exc).__name__)
                     missing_chunk_ids.extend(
                         [chunk["chunk_id"] for chunk in file_chunks.get(file_id, [])]
                     )
 
+            if _stop_requested(cancel_check):
+                remaining_chunks = self._count_unsummarized_rows(target_paths=target_paths)
+                break
             if pass_summaries_written == 0:
                 remaining_chunks = self._count_unsummarized_rows(target_paths=target_paths)
                 logger.info(
@@ -1709,7 +2699,7 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
                 break
             batches_processed += 1
             remaining_chunks = self._count_unsummarized_rows(target_paths=target_paths)
-            if max_batches is not None and batches_processed >= max_batches:
+            if incomplete_attempt or (max_batches is not None and batches_processed >= max_batches):
                 break
 
         logger.info(
@@ -1721,6 +2711,8 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
             chunks_attempted=total_attempted,
             summaries_written=total_summaries_written,
             summaries_committed=total_committed,
+            committed_model=committed_model,
+            work=work,
             authoritative_chunks=total_authoritative_chunks,
             missing_chunk_ids=tuple(missing_chunk_ids),
             files_attempted=total_files_attempted,
@@ -1728,12 +2720,28 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
             batches_processed=batches_processed,
             remaining_chunks=remaining_chunks,
             scope_drained=remaining_chunks == 0,
+            cancelled=_stop_requested(cancel_check),
+            blocked_call_reason="incomplete_attempt" if incomplete_attempt else None,
         )
 
     async def process_all(self, limit: int = 500) -> int:
         """Generate summaries for every unsummarized chunk, grouped by file."""
         result = await self.process_scope(limit=limit)
         return result.summaries_written
+
+
+# Reserve before launch. Every active lazy generation could outlive its worker,
+# including across restarts and writers running on different event loops.
+_MAX_LAZY_GENERATIONS = 2
+_LAZY_GENERATIONS: set[asyncio.Task[GeneratedSummary | None]] = set()
+_LAZY_GENERATIONS_LOCK = threading.Lock()
+
+
+def _retire_lazy_generation(task: asyncio.Task[GeneratedSummary | None]) -> None:
+    with _LAZY_GENERATIONS_LOCK:
+        _LAZY_GENERATIONS.discard(task)
+    if not task.cancelled():
+        task.exception()  # Observe failures even if cancellation raced completion.
 
 
 class LazyChunkWriter(ChunkWriter):
@@ -1754,16 +2762,28 @@ class LazyChunkWriter(ChunkWriter):
         session: Any = None,
         client_name: Optional[str] = None,
         summarization_config: Optional[Dict[str, Any]] = None,
+        decision_fixture: SummaryFixture | None = None,
     ):
-        super().__init__(db_path, qdrant_client, session, client_name, summarization_config)
+        super().__init__(
+            db_path,
+            qdrant_client,
+            session,
+            client_name,
+            summarization_config,
+            decision_fixture=decision_fixture,
+        )
+        self.work = SummaryWork()
         self.queue: asyncio.Queue = asyncio.Queue()
         self._task: Optional[asyncio.Task] = None
         self._in_flight: Any = None
+        self._stopped = False
 
     def start(self) -> None:
         """Start the background worker task (idempotent)."""
         if self._task is None:
-            self._task = asyncio.create_task(self._worker())
+            self._stopped = False
+            # Publish the worker identity before it can launch a provider.
+            self._task = asyncio.create_task(self._worker(), eager_start=False)
 
     async def stop(self) -> None:
         """Cancel and await the owned background task before closing its storage.
@@ -1771,11 +2791,25 @@ class LazyChunkWriter(ChunkWriter):
         Queued and in-flight (including backing-off) entries are dropped; one
         line records how many, so a shutdown that loses lazy work is visible.
         """
-        if self._task is not None:
-            task, self._task = self._task, None
-            task.cancel()
+        task = self._task
+        dropped = self.queue.qsize() + int(self._in_flight is not None)
+        if not self._stopped:
+            # Revoke authority before cancellation. A provider may catch it
+            # and return a perfectly valid answer. Keep start() idempotent
+            # until the old worker has relinquished the queue and store.
+            self._stopped = True
+            if task is not None:
+                task.cancel()
+        if task is not None:
+            # Only provider children can outlive shutdown. Always join the
+            # worker through storage cleanup and its one task_done() per item.
             await asyncio.gather(task, return_exceptions=True)
-        dropped = self.queue.qsize() + (1 if self._in_flight is not None else 0)
+            if self._task is not task:
+                return  # A concurrent stop already settled this worker.
+            self._task = None
+        while not self.queue.empty():
+            self.queue.get_nowait()
+            self.queue.task_done()
         self._in_flight = None
         logger.info("Lazy summary writer stopped; %d pending entries dropped", dropped)
         if self._sqlite_store is not None:
@@ -1791,7 +2825,7 @@ class LazyChunkWriter(ChunkWriter):
         self.session = session
 
     async def _worker(self) -> None:
-        while True:
+        while not self._stopped:
             item = await self.queue.get()
             self._in_flight = item
             try:
@@ -1799,13 +2833,38 @@ class LazyChunkWriter(ChunkWriter):
                     delay = item.not_before - time.monotonic()
                     if delay > 0:
                         await asyncio.sleep(delay)
-                await self._summarize_queued(item)
+                if not self._stopped:
+                    await self._summarize_queued(item)
             except Exception as exc:
                 logger.error("Error summarizing chunk (%s)", type(exc).__name__)
             finally:
                 self.queue.task_done()
-            # Not reached on cancellation, so stop() still counts the entry.
-            self._in_flight = None
+                self._in_flight = None
+
+    async def _generate_chunk(self, *args: Any, **kwargs: Any) -> GeneratedSummary | None:
+        """Isolate only provider work. The worker still owns all storage and retries."""
+        if asyncio.current_task() is not self._task:
+            return await super()._generate_chunk(*args, **kwargs)
+
+        tally = _CALL_TALLY.get()
+        assert tally is not None  # _summarize_queued owns one tally per entry.
+        with _LAZY_GENERATIONS_LOCK:
+            if len(_LAZY_GENERATIONS) >= _MAX_LAZY_GENERATIONS:
+                tally.work.fallback("lazy_generation_busy", 1)
+                return None
+            task = asyncio.create_task(super()._generate_chunk(*args, **kwargs), eager_start=False)
+            _LAZY_GENERATIONS.add(task)
+            task.add_done_callback(_retire_lazy_generation)
+
+        try:
+            # Cancelling a direct await would join the provider's cancellation
+            # handler. wait() lets the worker settle this entry independently.
+            await asyncio.wait({task})
+            return task.result()
+        finally:
+            if not task.done():
+                tally.revoked = True
+                task.cancel()
 
     async def _summarize_queued(self, item: Any) -> Optional[str]:
         """Summarize one queued entry against the generation it was found in (#145).
@@ -1815,6 +2874,8 @@ class LazyChunkWriter(ChunkWriter):
         provider call, or at the write). When another writer only holds the
         lock, it is requeued with backoff, up to ``MAX_BUSY_RETRIES`` times.
         """
+        if self._stopped:
+            return None
         if isinstance(item, _QueuedSummary):
             entry = item
         elif isinstance(item, tuple):
@@ -1825,6 +2886,9 @@ class LazyChunkWriter(ChunkWriter):
         # inherited an active context (or a nested call) never records this
         # entry's BUSY/FENCED outcome into an unrelated caller's tally.
         with _call_tally() as tally:
+            if entry.identity and entry.identity != _database_identity(self.db_path):
+                self._record_refusal(WriteGate.FENCED)
+                return None
             if entry.fence is not None:
                 with self._fenced_write(entry.fence) as gate:
                     pass
@@ -1834,9 +2898,61 @@ class LazyChunkWriter(ChunkWriter):
                 if gate is WriteGate.BUSY:
                     self._requeue_busy(entry)
                     return None
-            summary = await self.summarize_chunk(**entry.chunk, write_fence=entry.fence)
-        if summary is None and tally.busy:
-            self._requeue_busy(entry)
+            # Search has never been a live writer. Draining its store-shaped
+            # entries must not activate a new provider or persistence path.
+            search_hit = "metadata" in entry.chunk
+            if search_hit and self.decision_fixture is None:
+                self.work.fallback("search_warmup_disabled", 1)
+                return None
+            if not search_hit and entry.pending is None:
+                # Avoid a decision when generation is already saturated. Recheck
+                # at launch since another writer can take the slot meanwhile.
+                with _LAZY_GENERATIONS_LOCK:
+                    if len(_LAZY_GENERATIONS) >= _MAX_LAZY_GENERATIONS:
+                        self.work.fallback("lazy_generation_busy", 1)
+                        return None
+            chunk = entry.chunk
+            try:
+                with sqlite3.connect(self.db_path) as conn:
+                    assert_chunk_scheme_readable(conn)
+                    row = conn.execute(
+                        "SELECT language, content, line_start, line_end FROM code_chunks "
+                        "WHERE file_id=? AND chunk_id=?",
+                        (chunk["file_id"], chunk["chunk_hash"]),
+                    ).fetchone()
+                if not row or row[1:] != (
+                    chunk["content"],
+                    chunk["chunk_start"],
+                    chunk["chunk_end"],
+                ):
+                    return None
+                summary = await self.summarize_chunk(
+                    chunk_hash=chunk["chunk_hash"],
+                    file_id=chunk["file_id"],
+                    chunk_start=chunk["chunk_start"],
+                    chunk_end=chunk["chunk_end"],
+                    symbol=chunk["symbol"],
+                    content=chunk["content"],
+                    language=row[0] or "unknown",
+                    write_fence=entry.fence,
+                    # start() clears _stopped. Revocation belongs to this entry
+                    # so late provider failures can never resume fallback.
+                    cancel_check=lambda: tally.revoked or self._stopped,
+                    pending=entry.pending,
+                    decision_only=search_hit,
+                    decision_done=entry.decision_done,
+                    admitted_identity=entry.identity,
+                )
+            finally:
+                self.work.add(tally.work)
+        if summary is None and tally.busy and not self._stopped:
+            self._requeue_busy(
+                replace(
+                    entry,
+                    pending=tally.pending or entry.pending,
+                    decision_done=entry.decision_done or tally.decision_done,
+                )
+            )
         return summary
 
     #: Requeues of one lazy entry while another writer holds the lock.
@@ -1846,6 +2962,8 @@ class LazyChunkWriter(ChunkWriter):
     BUSY_RETRY_MAX_SECONDS = 60.0
 
     def _requeue_busy(self, entry: "_QueuedSummary") -> None:
+        if self._stopped:
+            return
         if entry.attempts >= self.MAX_BUSY_RETRIES:
             logger.warning(
                 "Queued chunk summary dropped after %d retries: the index writer stayed busy",
@@ -1854,9 +2972,8 @@ class LazyChunkWriter(ChunkWriter):
             return
         delay = min(self.BUSY_RETRY_MAX_SECONDS, self.BUSY_RETRY_BASE_SECONDS * (2**entry.attempts))
         self.queue.put_nowait(
-            _QueuedSummary(
-                chunk=entry.chunk,
-                fence=entry.fence,
+            replace(
+                entry,
                 attempts=entry.attempts + 1,
                 not_before=time.monotonic() + delay,
             )
@@ -1873,7 +2990,20 @@ class LazyChunkWriter(ChunkWriter):
         staged rebuild that begins before it is stored drops it, and a busy
         writer delays it (#145).
         """
-        self.queue.put_nowait(_QueuedSummary(chunk=chunk_data, fence=write_fence))
+
+        if self._stopped:
+            return
+        identity = None
+        if "metadata" not in chunk_data or self.decision_fixture is not None:
+            identity = _database_identity(self.db_path)
+            if identity is None and settings.summary_decisions_enabled(
+                settings.summary_decision_mode()
+            ):
+                self.fenced_writes += 1
+                return
+        self.queue.put_nowait(
+            _QueuedSummary(chunk=dict(chunk_data), fence=write_fence, identity=identity)
+        )
 
 
 @dataclass(frozen=True)
@@ -1884,3 +3014,6 @@ class _QueuedSummary:
     fence: Optional[Callable[[], ContextManager[Any]]]
     attempts: int = 0
     not_before: float = 0.0
+    pending: GeneratedSummary | None = None
+    decision_done: bool = False
+    identity: tuple[int, int] | None = None

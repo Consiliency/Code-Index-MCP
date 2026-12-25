@@ -249,11 +249,11 @@ Search for code patterns, symbols, or text across indexed files.
 
 **Query Parameters:**
 - `q` (string, required): Search query
-- `language` (string, optional): Filter by programming language
-- `file_path` (string, optional): Filter by file path pattern
-- `symbol_type` (string, optional): Filter by symbol type (function, class, variable, etc.)
-- `limit` (integer, optional): Maximum results (default: 20, max: 100)
-- `offset` (integer, optional): Result offset for pagination (default: 0)
+- `mode` selects `auto` (default), `classic`, `bm25`, `semantic`, `fuzzy` or `hybrid`.
+- `language` matches the indexed language exactly.
+- `file_filter` matches a substring of the indexed path using SQLite LIKE
+  semantics. The wildcards `%` and `_` apply.
+- `limit` is the maximum number of results and defaults to 20.
 - `source_type` (string, optional): `friction` for stored friction markers or
   `history` for metadata-only issue history documents
 - `friction_categories` (string, optional): comma-separated subset of
@@ -263,6 +263,13 @@ Search for code patterns, symbols, or text across indexed files.
   history issue documents
 - `include_source_metadata` (boolean, optional): include
   `search_source_metadata.v1` on returned results
+
+Use `auto` or `bm25` for language and path filters. The server applies them
+before limiting results. Source filters and source metadata require `classic`,
+`semantic` or automatic routing. Combining both filter families, choosing an
+incompatible mode or using `file_path`, `symbol_type` or `offset` returns HTTP
+400 with `unsupported_search_filters`. The server returns a list of matches.
+An empty list means the search completed without a match.
 
 Unfiltered lexical searches keep the legacy result shape. Unknown friction
 categories return a metadata-only validation error rather than an empty result.
@@ -308,74 +315,25 @@ curl -H "Authorization: Bearer <token>" \
   "https://api.yourdomain.com/search?q=user+authentication&language=python&limit=10"
 ```
 
-**Response (200 OK):**
+**Example response (200 OK)**
+
 ```json
-{
-  "query": "user authentication",
-  "results": [
-    {
-      "file_path": "/src/auth.py",
-      "line_number": 25,
-      "content": "def authenticate_user(username: str, password: str) -> bool:",
-      "symbol": {
-        "name": "authenticate_user",
-        "kind": "function",
-        "signature": "def authenticate_user(username: str, password: str) -> bool"
-      },
-      "context": {
-        "before": "# User authentication module",
-        "after": "    \"\"\"Authenticate user with username and password.\"\"\""
-      },
-      "score": 0.95
-    }
-  ],
-  "total_results": 1,
-  "search_time_ms": 45,
-  "limit": 10,
-  "offset": 0
-}
+[
+  {
+    "file": "/src/auth.py",
+    "start_line": 1,
+    "end_line": 1,
+    "snippet": "1: # <mark>user</mark> <mark>authentication</mark>"
+  }
+]
 ```
 
-#### GET /search/semantic
+#### Semantic search
 
-Semantic code search using AI embeddings (if enabled).
-
-**Headers:** `Authorization: Bearer <access_token>`
-
-**Query Parameters:**
-- `q` (string, required): Natural language search query
-- `language` (string, optional): Filter by programming language
-- `limit` (integer, optional): Maximum results (default: 10, max: 50)
-
-**Example:**
-```bash
-curl -H "Authorization: Bearer <token>" \
-  "https://api.yourdomain.com/search/semantic?q=find functions that validate email addresses"
-```
-
-**Response (200 OK):**
-```json
-{
-  "query": "find functions that validate email addresses",
-  "results": [
-    {
-      "file_path": "/src/validators.py",
-      "symbol": {
-        "name": "validate_email",
-        "kind": "function",
-        "signature": "def validate_email(email: str) -> bool",
-        "documentation": "Validates email address format using regex"
-      },
-      "similarity_score": 0.92,
-      "context": {
-        "snippet": "def validate_email(email: str) -> bool:\n    pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$'\n    return re.match(pattern, email) is not None"
-      }
-    }
-  ],
-  "total_results": 1,
-  "search_time_ms": 150
-}
-```
+Use `GET /search?mode=semantic&q=find+functions+that+validate+email+addresses`.
+This requires an available semantic index for the selected repository.
+A semantic readiness failure returns HTTP 503. A failed semantic query
+returns HTTP 500.
 
 ### Plugin Management
 

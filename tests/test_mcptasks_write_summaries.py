@@ -29,6 +29,7 @@ from mcp_server.indexing.summarization import (
     FileBatchSummarizer,
     SummaryGenerationResult,
 )
+from mcp_server.indexing.summary_decisions import SummaryWork
 from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
 from tests.test_issue_145_serve_during_rebuild import _seed_chunk
@@ -413,6 +414,7 @@ async def test_run_write_summaries_task_returns_sync_shaped_payload() -> None:
             return_value=SummaryGenerationResult(
                 chunks_attempted=3,
                 summaries_written=3,
+                summaries_committed=3,
                 remaining_chunks=0,
             )
         )
@@ -639,14 +641,19 @@ async def test_ordinary_and_task_attempted_missing_count_matches(
 
     ordinary_payload = comparable(ordinary_result, persisted=True)
     retrieved_payload = comparable(retrieved_result, persisted=False)
-    assert ordinary_payload == retrieved_payload == {
-        "chunks_summarized": 0,
-        "limit": 1,
-        "model_used": "fixture-model",
-        "semantic_vectors_written": False,
-        "summary_chunks_attempted": 1,
-        "summary_missing_chunks": 1,
-    }
+    assert (
+        ordinary_payload
+        == retrieved_payload
+        == {
+            "chunks_summarized": 0,
+            "limit": 1,
+            "model_used": None,
+            "summary_work": SummaryWork().to_dict(),
+            "semantic_vectors_written": False,
+            "summary_chunks_attempted": 1,
+            "summary_missing_chunks": 1,
+        }
+    )
     record_property("tasks_observation", {
         "request_ids": [frame["id"] for frame in (ordinary, admission, result, status)],
         "observation_ids": {
@@ -665,14 +672,15 @@ async def test_ordinary_and_task_attempted_missing_count_matches(
 
 @pytest.mark.asyncio
 @pytest.mark.timeout(35)
-@pytest.mark.parametrize("order", [("ordinary", "task"), ("task", "ordinary")],
-                         ids=["ordinary-first", "task-first"])
+@pytest.mark.parametrize(
+    "order", [("ordinary", "task"), ("task", "ordinary")], ids=["ordinary-first", "task-first"]
+)
 @pytest.mark.parametrize(
     ("limit", "mixed", "expected_attempts", "expected_keys"),
     [
         (1, False, ["first"], ["first"]),
         (2, False, ["first", "second"], ["first", "second"]),
-        (2, True, ["first", "second", "second"], ["first"]),
+        (2, True, ["first", "second"], ["first"]),
     ],
     ids=["binding", "nonbinding", "mixed"],
 )
@@ -683,14 +691,16 @@ async def test_ordinary_and_task_summary_budget_match(
 ) -> None:
     attempts: list[str] = []
 
-    async def provider(self, file_id, file_path, file_content, chunks, symbol_map, **kwargs):
-        attempts.extend(chunk["chunk_id"] for chunk in chunks)
+    async def provider(*, file_path, chunks, **kwargs):
+        attempts.extend(chunk.chunk_id for chunk in chunks)
         if mixed and Path(file_path).name == "b.py":
             raise OSError("disposable provider failure")
-        return [
-            SimpleNamespace(chunk_id=chunk["chunk_id"], summary="fixture:" + chunk["chunk_id"])
-            for chunk in chunks
-        ]
+        return SimpleNamespace(
+            summaries=[
+                SimpleNamespace(chunk_id=chunk.chunk_id, summary="fixture:" + chunk.chunk_id)
+                for chunk in chunks
+            ]
+        )
 
     async def no_fallback(self, **kwargs):
         return ()
@@ -702,8 +712,19 @@ async def test_ordinary_and_task_summary_budget_match(
     )
     monkeypatch.setattr(FileBatchSummarizer, "_recover_with_profile_or_topological", no_fallback)
     monkeypatch.setattr(ComprehensiveChunkWriter, "can_summarize", lambda self: True)
-    monkeypatch.setattr(FileBatchSummarizer, "_call_batch_api", provider)
-    monkeypatch.setattr(FileBatchSummarizer, "_get_model_name", lambda self, **kwargs: "fixture-model")
+    monkeypatch.delenv("MCP_DEPLOYMENT_PROFILE", raising=False)
+    monkeypatch.setattr("baml_sdk.SummarizeFileChunks", provider)
+    monkeypatch.setenv("CEREBRAS_API_KEY", "dummy-offline")
+
+    # The offline BAML endpoint represents fixture-model. Bind its attribution
+    # to the generated rows before the real transaction and wire reporting.
+    batch = FileBatchSummarizer._call_batch_api
+
+    async def fixture_batch(self, *args, **kwargs):
+        generated = await batch(self, *args, **kwargs)
+        return tuple(replace(item, llm_model="fixture-model") for item in generated)
+
+    monkeypatch.setattr(FileBatchSummarizer, "_call_batch_api", fixture_batch)
     lazy = SimpleNamespace(
         can_summarize=lambda: True, _get_model_name=lambda: "fixture-model",
         update_session=lambda _: None,
@@ -763,9 +784,18 @@ async def test_ordinary_and_task_summary_budget_match(
 
             after = read_rows()
             assert after == {key: f"fixture:{key}" for key in expected_keys}
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as reader:
+                assert dict(reader.execute(
+                    "SELECT chunk_hash, llm_model FROM chunk_summaries"
+                )) == {key: "fixture-model" for key in expected_keys}
             assert attempts == expected_attempts
             assert payload == {
                 "chunks_summarized": len(after),
+                "summary_work": SummaryWork(
+                    generation_calls=len(expected_attempts),
+                    generation_targets=len(expected_attempts),
+                    generated_targets=len(after),
+                ).to_dict(),
                 "limit": limit,
                 "model_used": "fixture-model",
                 "persisted": True,

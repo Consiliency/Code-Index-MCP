@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional, Tuple
 
+from mcp_server.config.settings import resolve_inference_policy
 from mcp_server.core.repo_resolver import RepoResolver
 from mcp_server.dispatcher.protocol import DispatcherProtocol
 from mcp_server.storage.git_index_manager import GitAwareIndexManager
@@ -34,9 +35,8 @@ def initialize_stateless_services(
     The dispatcher holds no per-repo state; every public method takes ``ctx: RepoContext``.
     ``registry_path`` overrides the default registry location (mainly for tests).
     """
+    policy = resolve_inference_policy()
     reset_process_singletons()
-
-    import os
 
     from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
     from mcp_server.dispatcher.simple_dispatcher import SimpleDispatcher
@@ -53,18 +53,17 @@ def initialize_stateless_services(
     if use_simple:
         dispatcher: DispatcherProtocol = SimpleDispatcher()
     else:
-        _explicit = os.getenv("RERANKER_TYPE", "").strip().lower()
-        reranker_type = _explicit if _explicit else "none"
-        semantic_enabled = os.getenv("SEMANTIC_SEARCH_ENABLED", "true").lower() == "true"
-        semantic_registry = SemanticIndexerRegistry(repo_registry) if semantic_enabled else None
+        semantic_registry = (
+            SemanticIndexerRegistry(repo_registry) if policy.semantic_search_enabled else None
+        )
         dispatcher = EnhancedDispatcher(
             enable_advanced_features=True,
             use_plugin_factory=True,
             lazy_load=True,
-            semantic_search_enabled=semantic_enabled,
+            semantic_search_enabled=policy.semantic_search_enabled,
             memory_aware=True,
             multi_repo_enabled=None,
-            reranker_type=reranker_type,
+            reranker_type=policy.reranker_type or "none",
             semantic_indexer_registry=semantic_registry,
             registry_path=resolved_registry_path,
         )

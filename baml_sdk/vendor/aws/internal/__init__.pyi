@@ -43,7 +43,7 @@ class SignOptions(pydantic.BaseModel):
     service: str
 
 
-def sign_request(req: baml.http.Request, opts: SignOptions, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
+async def sign_request(req: baml.http.Request, opts: SignOptions, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """SigV4-signs `req` and returns it with the signature headers applied
     (`authorization`, `x-amz-date`, and `x-amz-security-token` for session
     credentials). Raises if no credentials or no region can be resolved.
@@ -53,14 +53,15 @@ def sign_request(req: baml.http.Request, opts: SignOptions, *, _baml: _BamlOptio
     afterwards invalidates it and the call is rejected with a 403.
 
     Credentials come from `opts.access_key_id` + `opts.secret_access_key` (+
-    optional `opts.session_token`) when both halves are present, else from the
+    optional `opts.session_token`), else, when none of them is set, from the
     AWS provider chain: environment, the shared config/credentials files (static
     keys, `credential_process`, SSO cache), the container endpoint, then EC2
-    IMDS.
+    IMDS. A key pair missing a half, or a session token without one, raises
+    rather than signing as the chain's identity.
 
     Raises:
         AccessError, Io"""
-async def sign_request_async(req: baml.http.Request, opts: SignOptions, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
+def sign_request_sync(req: baml.http.Request, opts: SignOptions, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """SigV4-signs `req` and returns it with the signature headers applied
     (`authorization`, `x-amz-date`, and `x-amz-security-token` for session
     credentials). Raises if no credentials or no region can be resolved.
@@ -70,34 +71,35 @@ async def sign_request_async(req: baml.http.Request, opts: SignOptions, *, _baml
     afterwards invalidates it and the call is rejected with a 403.
 
     Credentials come from `opts.access_key_id` + `opts.secret_access_key` (+
-    optional `opts.session_token`) when both halves are present, else from the
+    optional `opts.session_token`), else, when none of them is set, from the
     AWS provider chain: environment, the shared config/credentials files (static
     keys, `credential_process`, SSO cache), the container endpoint, then EC2
-    IMDS.
+    IMDS. A key pair missing a half, or a session token without one, raises
+    rather than signing as the chain's identity.
 
     Raises:
         AccessError, Io"""
 
 
-def resolve_region(region: typing.Optional[str], profile: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+async def resolve_region(region: typing.Optional[str], profile: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """Resolves the AWS region: `region` when set, else `AWS_REGION`,
     `AWS_DEFAULT_REGION`, or the active profile's `region` key. `null` means
     "not discoverable" — the caller decides how to report it (endpoint
     construction usually needs it before signing does)."""
-async def resolve_region_async(region: typing.Optional[str], profile: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+def resolve_region_sync(region: typing.Optional[str], profile: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
     """Resolves the AWS region: `region` when set, else `AWS_REGION`,
     `AWS_DEFAULT_REGION`, or the active profile's `region` key. `null` means
     "not discoverable" — the caller decides how to report it (endpoint
     construction usually needs it before signing does)."""
 
 
-def _is_unreserved_byte(byte: int, *, _baml: _BamlOptions | None = None) -> bool:
+async def _is_unreserved_byte(byte: int, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) True for the RFC 3986 unreserved characters, which never need escaping."""
-async def _is_unreserved_byte_async(byte: int, *, _baml: _BamlOptions | None = None) -> bool:
+def _is_unreserved_byte_sync(byte: int, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) True for the RFC 3986 unreserved characters, which never need escaping."""
 
 
-def encode_path_label(value: str, *, _baml: _BamlOptions | None = None) -> str:
+async def encode_path_label(value: str, *, _baml: _BamlOptions | None = None) -> str:
     """Percent-encode `value` as a single URI path label: `/` becomes `%2F` and
     `:` becomes `%3A`, so a Bedrock ARN or inference-profile id survives as one
     path segment. Also used for query-parameter keys and values, whose SigV4
@@ -105,7 +107,7 @@ def encode_path_label(value: str, *, _baml: _BamlOptions | None = None) -> str:
 
     Raises:
         InvalidArgument"""
-async def encode_path_label_async(value: str, *, _baml: _BamlOptions | None = None) -> str:
+def encode_path_label_sync(value: str, *, _baml: _BamlOptions | None = None) -> str:
     """Percent-encode `value` as a single URI path label: `/` becomes `%2F` and
     `:` becomes `%3A`, so a Bedrock ARN or inference-profile id survives as one
     path segment. Also used for query-parameter keys and values, whose SigV4
@@ -115,13 +117,13 @@ async def encode_path_label_async(value: str, *, _baml: _BamlOptions | None = No
         InvalidArgument"""
 
 
-def converse_model_path(model_id: str, *, stream: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
+async def converse_model_path(model_id: str, *, stream: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
     """The Converse request path for a model id, inference-profile id, or ARN;
     with `stream`, the ConverseStream path.
 
     Raises:
         InvalidArgument"""
-async def converse_model_path_async(model_id: str, *, stream: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
+def converse_model_path_sync(model_id: str, *, stream: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
     """The Converse request path for a model id, inference-profile id, or ARN;
     with `stream`, the ConverseStream path.
 
@@ -164,10 +166,10 @@ class CachePointBlock(pydantic.BaseModel):
     type: str
 
 
-def _default_cache_point(*, _baml: _BamlOptions | None = None) -> baml.json.json:
+async def _default_cache_point(*, _baml: _BamlOptions | None = None) -> baml.json.json:
     """(internal) The checkpoint the client's own `cache_system_prompt` option
     places, as the JSON a content block's `cachePoint` member carries."""
-async def _default_cache_point_async(*, _baml: _BamlOptions | None = None) -> baml.json.json:
+def _default_cache_point_sync(*, _baml: _BamlOptions | None = None) -> baml.json.json:
     """(internal) The checkpoint the client's own `cache_system_prompt` option
     places, as the JSON a content block's `cachePoint` member carries."""
 
@@ -194,61 +196,61 @@ class ContentBlock(pydantic.BaseModel):
     toolResult: typing.Optional[ToolResultBlock] = None
     cachePoint: typing.Optional[baml.json.json] = None
     @staticmethod
-    def of_text(text: str, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
+    async def of_text(text: str, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
     @staticmethod
-    async def of_text_async(text: str, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
+    def of_text_sync(text: str, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
     @staticmethod
-    def of_image(image: ImageBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
+    async def of_image(image: ImageBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
     @staticmethod
-    async def of_image_async(image: ImageBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
+    def of_image_sync(image: ImageBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
     @staticmethod
-    def of_video(video: VideoBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
+    async def of_video(video: VideoBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
     @staticmethod
-    async def of_video_async(video: VideoBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
+    def of_video_sync(video: VideoBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
     @staticmethod
-    def of_document(document: DocumentBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
+    async def of_document(document: DocumentBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
     @staticmethod
-    async def of_document_async(document: DocumentBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
+    def of_document_sync(document: DocumentBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
     @staticmethod
-    def of_audio(audio: AudioBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
+    async def of_audio(audio: AudioBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
     @staticmethod
-    async def of_audio_async(audio: AudioBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
+    def of_audio_sync(audio: AudioBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
     @staticmethod
-    def of_tool_use(tool_use: ToolUseBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
+    async def of_tool_use(tool_use: ToolUseBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
     @staticmethod
-    async def of_tool_use_async(tool_use: ToolUseBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
+    def of_tool_use_sync(tool_use: ToolUseBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
     @staticmethod
-    def of_tool_result(tool_result: ToolResultBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
+    async def of_tool_result(tool_result: ToolResultBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
     @staticmethod
-    async def of_tool_result_async(tool_result: ToolResultBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
+    def of_tool_result_sync(tool_result: ToolResultBlock, *, _baml: _BamlOptions | None = None) -> ContentBlock: ...
     @staticmethod
-    def of_cache_delimiter(args: baml.json.json, *, _baml: _BamlOptions | None = None) -> ContentBlock:
+    async def of_cache_delimiter(args: baml.json.json, *, _baml: _BamlOptions | None = None) -> ContentBlock:
         """A `cachePoint` block carrying `args` exactly as the prompt wrote it."""
     @staticmethod
-    async def of_cache_delimiter_async(args: baml.json.json, *, _baml: _BamlOptions | None = None) -> ContentBlock:
+    def of_cache_delimiter_sync(args: baml.json.json, *, _baml: _BamlOptions | None = None) -> ContentBlock:
         """A `cachePoint` block carrying `args` exactly as the prompt wrote it."""
 
 
-def _empty_content_block(*, _baml: _BamlOptions | None = None) -> ContentBlock: ...
-async def _empty_content_block_async(*, _baml: _BamlOptions | None = None) -> ContentBlock: ...
+async def _empty_content_block(*, _baml: _BamlOptions | None = None) -> ContentBlock: ...
+def _empty_content_block_sync(*, _baml: _BamlOptions | None = None) -> ContentBlock: ...
 
 
 class SystemContentBlock(pydantic.BaseModel):
     text: typing.Optional[str] = None
     cachePoint: typing.Optional[baml.json.json] = None
     @staticmethod
-    def of_text(text: str, *, _baml: _BamlOptions | None = None) -> SystemContentBlock: ...
+    async def of_text(text: str, *, _baml: _BamlOptions | None = None) -> SystemContentBlock: ...
     @staticmethod
-    async def of_text_async(text: str, *, _baml: _BamlOptions | None = None) -> SystemContentBlock: ...
+    def of_text_sync(text: str, *, _baml: _BamlOptions | None = None) -> SystemContentBlock: ...
     @staticmethod
-    def of_cache_point(*, _baml: _BamlOptions | None = None) -> SystemContentBlock: ...
+    async def of_cache_point(*, _baml: _BamlOptions | None = None) -> SystemContentBlock: ...
     @staticmethod
-    async def of_cache_point_async(*, _baml: _BamlOptions | None = None) -> SystemContentBlock: ...
+    def of_cache_point_sync(*, _baml: _BamlOptions | None = None) -> SystemContentBlock: ...
     @staticmethod
-    def of_cache_delimiter(args: baml.json.json, *, _baml: _BamlOptions | None = None) -> SystemContentBlock:
+    async def of_cache_delimiter(args: baml.json.json, *, _baml: _BamlOptions | None = None) -> SystemContentBlock:
         """A `cachePoint` block carrying `args` exactly as the prompt wrote it."""
     @staticmethod
-    async def of_cache_delimiter_async(args: baml.json.json, *, _baml: _BamlOptions | None = None) -> SystemContentBlock:
+    def of_cache_delimiter_sync(args: baml.json.json, *, _baml: _BamlOptions | None = None) -> SystemContentBlock:
         """A `cachePoint` block carrying `args` exactly as the prompt wrote it."""
 
 
@@ -278,13 +280,13 @@ class ToolEntry(pydantic.BaseModel):
     toolSpec: typing.Optional[ToolSpec] = None
     cachePoint: typing.Optional[CachePointBlock] = None
     @staticmethod
-    def of_spec(spec: ToolSpec, *, _baml: _BamlOptions | None = None) -> ToolEntry: ...
+    async def of_spec(spec: ToolSpec, *, _baml: _BamlOptions | None = None) -> ToolEntry: ...
     @staticmethod
-    async def of_spec_async(spec: ToolSpec, *, _baml: _BamlOptions | None = None) -> ToolEntry: ...
+    def of_spec_sync(spec: ToolSpec, *, _baml: _BamlOptions | None = None) -> ToolEntry: ...
     @staticmethod
-    def of_cache_point(*, _baml: _BamlOptions | None = None) -> ToolEntry: ...
+    async def of_cache_point(*, _baml: _BamlOptions | None = None) -> ToolEntry: ...
     @staticmethod
-    async def of_cache_point_async(*, _baml: _BamlOptions | None = None) -> ToolEntry: ...
+    def of_cache_point_sync(*, _baml: _BamlOptions | None = None) -> ToolEntry: ...
 
 
 class SpecificToolChoice(pydantic.BaseModel):
@@ -310,15 +312,15 @@ class ConverseRequest(pydantic.BaseModel):
     additionalModelRequestFields: typing.Optional[baml.json.json] = None
 
 
-def _is_opaque_key(key: str, *, _baml: _BamlOptions | None = None) -> bool: ...
-async def _is_opaque_key_async(key: str, *, _baml: _BamlOptions | None = None) -> bool: ...
+async def _is_opaque_key(key: str, *, _baml: _BamlOptions | None = None) -> bool: ...
+def _is_opaque_key_sync(key: str, *, _baml: _BamlOptions | None = None) -> bool: ...
 
 
-def _prune_nulls(value: baml.json.json, *, _baml: _BamlOptions | None = None) -> baml.json.json: ...
-async def _prune_nulls_async(value: baml.json.json, *, _baml: _BamlOptions | None = None) -> baml.json.json: ...
+async def _prune_nulls(value: baml.json.json, *, _baml: _BamlOptions | None = None) -> baml.json.json: ...
+def _prune_nulls_sync(value: baml.json.json, *, _baml: _BamlOptions | None = None) -> baml.json.json: ...
 
 
-def _reject(detail: str, *, _baml: _BamlOptions | None = None) -> ai.errors.InvalidRequest:
+async def _reject(detail: str, *, _baml: _BamlOptions | None = None) -> ai.errors.InvalidRequest:
     """(internal) Every LOCAL, pre-send rejection in this file throws ONE error identity:
     `ai.errors.InvalidRequest` with a null status code — the same class
     `converse_url` and `sign` already throw for an unresolvable region or
@@ -326,7 +328,7 @@ def _reject(detail: str, *, _baml: _BamlOptions | None = None) -> ai.errors.Inva
     `baml.errors.InvalidArgument` it survives `BedrockClient.invoke`'s
     `ai.errors.normalize` with its identity (and its `RetrySafety`) intact
     instead of being flattened into an untyped `baml.errors.UnknownError`."""
-async def _reject_async(detail: str, *, _baml: _BamlOptions | None = None) -> ai.errors.InvalidRequest:
+def _reject_sync(detail: str, *, _baml: _BamlOptions | None = None) -> ai.errors.InvalidRequest:
     """(internal) Every LOCAL, pre-send rejection in this file throws ONE error identity:
     `ai.errors.InvalidRequest` with a null status code — the same class
     `converse_url` and `sign` already throw for an unresolvable region or
@@ -336,26 +338,26 @@ async def _reject_async(detail: str, *, _baml: _BamlOptions | None = None) -> ai
     instead of being flattened into an untyped `baml.errors.UnknownError`."""
 
 
-def _is_s3_url(url: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> bool: ...
-async def _is_s3_url_async(url: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> bool: ...
+async def _is_s3_url(url: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> bool: ...
+def _is_s3_url_sync(url: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> bool: ...
 
 
-def _image_format(mime: str, *, _baml: _BamlOptions | None = None) -> str:
+async def _image_format(mime: str, *, _baml: _BamlOptions | None = None) -> str:
     """Raises:
         InvalidRequest"""
-async def _image_format_async(mime: str, *, _baml: _BamlOptions | None = None) -> str:
+def _image_format_sync(mime: str, *, _baml: _BamlOptions | None = None) -> str:
     """Raises:
         InvalidRequest"""
 
 
-def _video_format(mime: str, *, _baml: _BamlOptions | None = None) -> str:
+async def _video_format(mime: str, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) `VideoBlock.format`: mkv | mov | mp4 | webm | flv | mpeg | mpg | wmv |
     three_gp. sys_llm's map (`build_request/bedrock.rs:280-292`) predates `mpg`
     and `wmv`; both are carried here.
 
     Raises:
         InvalidRequest"""
-async def _video_format_async(mime: str, *, _baml: _BamlOptions | None = None) -> str:
+def _video_format_sync(mime: str, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) `VideoBlock.format`: mkv | mov | mp4 | webm | flv | mpeg | mpg | wmv |
     three_gp. sys_llm's map (`build_request/bedrock.rs:280-292`) predates `mpg`
     and `wmv`; both are carried here.
@@ -364,7 +366,7 @@ async def _video_format_async(mime: str, *, _baml: _BamlOptions | None = None) -
         InvalidRequest"""
 
 
-def _audio_format(mime: str, *, _baml: _BamlOptions | None = None) -> str:
+async def _audio_format(mime: str, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) `AudioBlock.format`: mp3 | opus | wav | aac | flac | mp4 | ogg | mkv | mka |
     x-aac | m4a | mpeg | mpga | pcm | webm. sys_llm carried five of them
     (`build_request/bedrock.rs:267-278`); the enum has widened since, so the
@@ -372,7 +374,7 @@ def _audio_format(mime: str, *, _baml: _BamlOptions | None = None) -> str:
 
     Raises:
         InvalidRequest"""
-async def _audio_format_async(mime: str, *, _baml: _BamlOptions | None = None) -> str:
+def _audio_format_sync(mime: str, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) `AudioBlock.format`: mp3 | opus | wav | aac | flac | mp4 | ogg | mkv | mka |
     x-aac | m4a | mpeg | mpga | pcm | webm. sys_llm carried five of them
     (`build_request/bedrock.rs:267-278`); the enum has widened since, so the
@@ -382,13 +384,13 @@ async def _audio_format_async(mime: str, *, _baml: _BamlOptions | None = None) -
         InvalidRequest"""
 
 
-def _media_source(resolved: ai.wire.ResolvedMedia, kind: str, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> MediaSource:
+async def _media_source(resolved: ai.wire.ResolvedMedia, kind: str, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> MediaSource:
     """(internal) base64 bytes, else an s3:// location. Any other URL is a hard error: Bedrock
     reads media from the request body or from S3, never from an arbitrary host.
 
     Raises:
         InvalidRequest, PreviewUnsupported"""
-async def _media_source_async(resolved: ai.wire.ResolvedMedia, kind: str, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> MediaSource:
+def _media_source_sync(resolved: ai.wire.ResolvedMedia, kind: str, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> MediaSource:
     """(internal) base64 bytes, else an s3:// location. Any other URL is a hard error: Bedrock
     reads media from the request body or from S3, never from an arbitrary host.
 
@@ -396,34 +398,34 @@ async def _media_source_async(resolved: ai.wire.ResolvedMedia, kind: str, *, pre
         InvalidRequest, PreviewUnsupported"""
 
 
-def _image_block(image: baml.media.Image, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ContentBlock:
+async def _image_block(image: typing.Any, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ContentBlock:
     """Raises:
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-async def _image_block_async(image: baml.media.Image, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ContentBlock:
-    """Raises:
-        InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-
-
-def _video_block(video: baml.media.Video, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ContentBlock:
-    """Raises:
-        InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-async def _video_block_async(video: baml.media.Video, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ContentBlock:
+def _image_block_sync(image: typing.Any, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ContentBlock:
     """Raises:
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-def _document_block(pdf: baml.media.Pdf, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ContentBlock:
+async def _video_block(video: typing.Any, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ContentBlock:
     """Raises:
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-async def _document_block_async(pdf: baml.media.Pdf, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ContentBlock:
+def _video_block_sync(video: typing.Any, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ContentBlock:
     """Raises:
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-def _audio_block(audio: baml.media.Audio, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ContentBlock:
+async def _document_block(pdf: typing.Any, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ContentBlock:
     """Raises:
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-async def _audio_block_async(audio: baml.media.Audio, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ContentBlock:
+def _document_block_sync(pdf: typing.Any, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ContentBlock:
+    """Raises:
+        InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
+
+
+async def _audio_block(audio: typing.Any, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ContentBlock:
+    """Raises:
+        InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
+def _audio_block_sync(audio: typing.Any, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ContentBlock:
     """Raises:
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
@@ -433,7 +435,7 @@ class BedrockPrompt(pydantic.BaseModel):
     messages: typing.List[Message]
 
 
-def _lower_block(block: ai.content.Block, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.Optional[ContentBlock]:
+async def _lower_block(block: ai.content.Block, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.Optional[ContentBlock]:
     """(internal) One content block -> its Converse `ContentBlock`, or null when it lowers to
     nothing. Converse takes every media kind in a conversation message; a tool
     result carries `text`, `image`, `document` and `video` but has no audio
@@ -448,7 +450,7 @@ def _lower_block(block: ai.content.Block, *, preview: typing.Union[bool, UNSET] 
 
     Raises:
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-async def _lower_block_async(block: ai.content.Block, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.Optional[ContentBlock]:
+def _lower_block_sync(block: ai.content.Block, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.Optional[ContentBlock]:
     """(internal) One content block -> its Converse `ContentBlock`, or null when it lowers to
     nothing. Converse takes every media kind in a conversation message; a tool
     result carries `text`, `image`, `document` and `video` but has no audio
@@ -465,21 +467,21 @@ async def _lower_block_async(block: ai.content.Block, *, preview: typing.Union[b
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-def _lower_blocks(blocks: typing.List[ai.content.Block], *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.List[ContentBlock]:
+async def _lower_blocks(blocks: typing.List[ai.content.Block], *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.List[ContentBlock]:
     """Raises:
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-async def _lower_blocks_async(blocks: typing.List[ai.content.Block], *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.List[ContentBlock]:
+def _lower_blocks_sync(blocks: typing.List[ai.content.Block], *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.List[ContentBlock]:
     """Raises:
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-def _prompt_system(message: ai.PromptMessage, default_cache_args: baml.json.json, *, _baml: _BamlOptions | None = None) -> typing.List[SystemContentBlock]:
+async def _prompt_system(message: ai.PromptMessage, default_cache_args: baml.json.json, *, _baml: _BamlOptions | None = None) -> typing.List[SystemContentBlock]:
     """(internal) System content is text-only; a media part in a system message is rejected
     rather than silently dropped (`build_request/bedrock.rs:174-176`).
 
     Raises:
         InvalidRequest"""
-async def _prompt_system_async(message: ai.PromptMessage, default_cache_args: baml.json.json, *, _baml: _BamlOptions | None = None) -> typing.List[SystemContentBlock]:
+def _prompt_system_sync(message: ai.PromptMessage, default_cache_args: baml.json.json, *, _baml: _BamlOptions | None = None) -> typing.List[SystemContentBlock]:
     """(internal) System content is text-only; a media part in a system message is rejected
     rather than silently dropped (`build_request/bedrock.rs:174-176`).
 
@@ -487,7 +489,7 @@ async def _prompt_system_async(message: ai.PromptMessage, default_cache_args: ba
         InvalidRequest"""
 
 
-def _takes_cache_point(previous: typing.Optional[baml.json.json], lowered: int, delimiter: ai.CacheDelimiter, *, _baml: _BamlOptions | None = None) -> bool:
+async def _takes_cache_point(previous: typing.Optional[baml.json.json], lowered: int, delimiter: ai.CacheDelimiter, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) Whether a `${cache(args)}` becomes a `cachePoint` block at this
     position. `lowered` is how many blocks its message has produced so far and
     `previous` is the `cachePoint` member of the last of them.
@@ -500,7 +502,7 @@ def _takes_cache_point(previous: typing.Optional[baml.json.json], lowered: int, 
         from the body, which would leave an empty block behind.
         (`ai.wire.prompt_parts` has already given a `${cache()}` the client's
         default, or removed it when there is none; this is the backstop.)"""
-async def _takes_cache_point_async(previous: typing.Optional[baml.json.json], lowered: int, delimiter: ai.CacheDelimiter, *, _baml: _BamlOptions | None = None) -> bool:
+def _takes_cache_point_sync(previous: typing.Optional[baml.json.json], lowered: int, delimiter: ai.CacheDelimiter, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) Whether a `${cache(args)}` becomes a `cachePoint` block at this
     position. `lowered` is how many blocks its message has produced so far and
     `previous` is the `cachePoint` member of the last of them.
@@ -515,7 +517,7 @@ async def _takes_cache_point_async(previous: typing.Optional[baml.json.json], lo
         default, or removed it when there is none; this is the backstop.)"""
 
 
-def _prompt_content(message: ai.PromptMessage, default_cache_args: baml.json.json, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.List[ContentBlock]:
+async def _prompt_content(message: ai.PromptMessage, default_cache_args: baml.json.json, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.List[ContentBlock]:
     """(internal) One non-system prompt message as Converse content blocks. Text
     and media lower exactly as they do for a journal turn; a `${cache(args)}`
     becomes a `cachePoint` block at the position it was written, with `args`
@@ -524,7 +526,7 @@ def _prompt_content(message: ai.PromptMessage, default_cache_args: baml.json.jso
 
     Raises:
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-async def _prompt_content_async(message: ai.PromptMessage, default_cache_args: baml.json.json, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.List[ContentBlock]:
+def _prompt_content_sync(message: ai.PromptMessage, default_cache_args: baml.json.json, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.List[ContentBlock]:
     """(internal) One non-system prompt message as Converse content blocks. Text
     and media lower exactly as they do for a journal turn; a `${cache(args)}`
     becomes a `cachePoint` block at the position it was written, with `args`
@@ -535,14 +537,14 @@ async def _prompt_content_async(message: ai.PromptMessage, default_cache_args: b
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-def _conversation_role(role: str, *, _baml: _BamlOptions | None = None) -> str:
+async def _conversation_role(role: str, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) The Converse conversation roles are `user` and `assistant` only. `system`
     is hoisted out above; every other authored role (including the role-less
     default and `tool`) becomes `user`, matching the native Anthropic client and
     PLAN §5's role-less default. sys_llm hard-errored on unknown roles instead
     (`build_request/bedrock.rs:143-151`); collapsing keeps the four native
     clients consistent with one another."""
-async def _conversation_role_async(role: str, *, _baml: _BamlOptions | None = None) -> str:
+def _conversation_role_sync(role: str, *, _baml: _BamlOptions | None = None) -> str:
     """(internal) The Converse conversation roles are `user` and `assistant` only. `system`
     is hoisted out above; every other authored role (including the role-less
     default and `tool`) becomes `user`, matching the native Anthropic client and
@@ -551,7 +553,7 @@ async def _conversation_role_async(role: str, *, _baml: _BamlOptions | None = No
     clients consistent with one another."""
 
 
-def _lower_prompt(prompt: ai.Prompt, default_cache_args: baml.json.json, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> BedrockPrompt:
+async def _lower_prompt(prompt: ai.Prompt, default_cache_args: baml.json.json, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> BedrockPrompt:
     """(internal) MULTI-SYSTEM: every `system` message merges into the one top-level `system`
     array, deliberately diverging from PLAN §5's "others: demote 2nd+ to user"
     row. That row exists for providers whose wire format has room for exactly
@@ -563,7 +565,7 @@ def _lower_prompt(prompt: ai.Prompt, default_cache_args: baml.json.json, *, prev
 
     Raises:
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-async def _lower_prompt_async(prompt: ai.Prompt, default_cache_args: baml.json.json, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> BedrockPrompt:
+def _lower_prompt_sync(prompt: ai.Prompt, default_cache_args: baml.json.json, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> BedrockPrompt:
     """(internal) MULTI-SYSTEM: every `system` message merges into the one top-level `system`
     array, deliberately diverging from PLAN §5's "others: demote 2nd+ to user"
     row. That row exists for providers whose wire format has room for exactly
@@ -577,12 +579,7 @@ async def _lower_prompt_async(prompt: ai.Prompt, default_cache_args: baml.json.j
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-class PendingMessage(pydantic.BaseModel):
-    message: Message
-    tool_results: bool
-
-
-def _supports_tool_result_status(model: str, *, _baml: _BamlOptions | None = None) -> bool:
+async def _supports_tool_result_status(model: str, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) `ToolResultBlock.status` "is only supported by Amazon Nova and Anthropic
     Claude 3 and 4 models" (API_runtime_ToolResultBlock). Sending it to any
     other family ships a member that model does not accept, so it is gated on a
@@ -593,7 +590,7 @@ def _supports_tool_result_status(model: str, *, _baml: _BamlOptions | None = Non
     custom-model ARN, a provisioned-throughput ARN, Mistral/Llama/DeepSeek)
     omits the field; the result's text still carries the error message, so only
     the flag is lost."""
-async def _supports_tool_result_status_async(model: str, *, _baml: _BamlOptions | None = None) -> bool:
+def _supports_tool_result_status_sync(model: str, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) `ToolResultBlock.status` "is only supported by Amazon Nova and Anthropic
     Claude 3 and 4 models" (API_runtime_ToolResultBlock). Sending it to any
     other family ships a member that model does not accept, so it is gated on a
@@ -606,7 +603,7 @@ async def _supports_tool_result_status_async(model: str, *, _baml: _BamlOptions 
     the flag is lost."""
 
 
-def _supports_cache_point(model: str, *, _baml: _BamlOptions | None = None) -> bool:
+async def _supports_cache_point(model: str, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) Whether a `${cache()}` sends a `cachePoint` to this model. Converse
     accepts a checkpoint for Anthropic Claude and Amazon Nova, and answers 403
     ("You invoked an unsupported model or your request did not allow prompt
@@ -616,7 +613,7 @@ def _supports_cache_point(model: str, *, _baml: _BamlOptions | None = None) -> b
     unrecognized id (an application inference profile ARN, a custom model)
     gets none; its author writes `${cache({ "type": "default" })}`, which is
     always sent."""
-async def _supports_cache_point_async(model: str, *, _baml: _BamlOptions | None = None) -> bool:
+def _supports_cache_point_sync(model: str, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) Whether a `${cache()}` sends a `cachePoint` to this model. Converse
     accepts a checkpoint for Anthropic Claude and Amazon Nova, and answers 403
     ("You invoked an unsupported model or your request did not allow prompt
@@ -628,19 +625,19 @@ async def _supports_cache_point_async(model: str, *, _baml: _BamlOptions | None 
     always sent."""
 
 
-def _push_tool_result(pending: typing.List[PendingMessage], id: str, content: typing.List[ContentBlock], is_error: bool, with_status: bool, *, _baml: _BamlOptions | None = None) -> None:
+async def _push_tool_result(pending: typing.List[PendingMessage], id: str, content: typing.List[ContentBlock], is_error: bool, with_status: bool, *, _baml: _BamlOptions | None = None) -> None:
     """(internal) Append one toolResult block, extending the trailing group when it is open."""
-async def _push_tool_result_async(pending: typing.List[PendingMessage], id: str, content: typing.List[ContentBlock], is_error: bool, with_status: bool, *, _baml: _BamlOptions | None = None) -> None:
+def _push_tool_result_sync(pending: typing.List[PendingMessage], id: str, content: typing.List[ContentBlock], is_error: bool, with_status: bool, *, _baml: _BamlOptions | None = None) -> None:
     """(internal) Append one toolResult block, extending the trailing group when it is open."""
 
 
-def _lower_journal(journal: ai.Journal, with_status: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.List[Message]:
+async def _lower_journal(journal: ai.Journal, with_status: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.List[Message]:
     """(internal) `ai.RunStarted` / `ai.ToolRequested` / `ai.Usage` / `ai.FinalProduced` are
     journal-only and skip; skipping never closes an open tool-result group.
 
     Raises:
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
-async def _lower_journal_async(journal: ai.Journal, with_status: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.List[Message]:
+def _lower_journal_sync(journal: ai.Journal, with_status: bool, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> typing.List[Message]:
     """(internal) `ai.RunStarted` / `ai.ToolRequested` / `ai.Usage` / `ai.FinalProduced` are
     journal-only and skip; skipping never closes an open tool-result group.
 
@@ -648,43 +645,43 @@ async def _lower_journal_async(journal: ai.Journal, with_status: bool, *, previe
         InvalidArgument, Timeout, InvalidRequest, NetworkFailure, PreviewUnsupported"""
 
 
-def _tool_choice(choice: str, *, _baml: _BamlOptions | None = None) -> ToolChoice:
+async def _tool_choice(choice: str, *, _baml: _BamlOptions | None = None) -> ToolChoice:
     """(internal) `tool_choice` option -> the Converse union. "auto" and "any" are the two
     documented modes; anything else names a specific tool."""
-async def _tool_choice_async(choice: str, *, _baml: _BamlOptions | None = None) -> ToolChoice:
+def _tool_choice_sync(choice: str, *, _baml: _BamlOptions | None = None) -> ToolChoice:
     """(internal) `tool_choice` option -> the Converse union. "auto" and "any" are the two
     documented modes; anything else names a specific tool."""
 
 
-def _tool_config(toolbox: ai.tools.Toolbox, tool_choice: typing.Optional[str], cache_tools: bool, *, _baml: _BamlOptions | None = None) -> typing.Optional[ToolConfig]:
+async def _tool_config(toolbox: ai.tools.Toolbox, tool_choice: typing.Optional[str], cache_tools: bool, *, _baml: _BamlOptions | None = None) -> typing.Optional[ToolConfig]:
     """Raises:
         SerializationError"""
-async def _tool_config_async(toolbox: ai.tools.Toolbox, tool_choice: typing.Optional[str], cache_tools: bool, *, _baml: _BamlOptions | None = None) -> typing.Optional[ToolConfig]:
+def _tool_config_sync(toolbox: ai.tools.Toolbox, tool_choice: typing.Optional[str], cache_tools: bool, *, _baml: _BamlOptions | None = None) -> typing.Optional[ToolConfig]:
     """Raises:
         SerializationError"""
 
 
-def _inference_config(client: vendor.aws.BedrockClient, *, _baml: _BamlOptions | None = None) -> typing.Optional[InferenceConfig]:
+async def _inference_config(client: vendor.aws.BedrockClient, *, _baml: _BamlOptions | None = None) -> typing.Optional[InferenceConfig]:
     """Raises:
         InvalidRequest"""
-async def _inference_config_async(client: vendor.aws.BedrockClient, *, _baml: _BamlOptions | None = None) -> typing.Optional[InferenceConfig]:
+def _inference_config_sync(client: vendor.aws.BedrockClient, *, _baml: _BamlOptions | None = None) -> typing.Optional[InferenceConfig]:
     """Raises:
         InvalidRequest"""
 
 
-def _system_as_user(system: typing.List[SystemContentBlock], *, _baml: _BamlOptions | None = None) -> Message:
+async def _system_as_user(system: typing.List[SystemContentBlock], *, _baml: _BamlOptions | None = None) -> Message:
     """(internal) A system-only or assistant-first prompt has no leading user message, which
     Converse rejects ("A conversation must start with a user message"). Fold the
     system blocks into a leading user message in that case — the same fallback
     the Anthropic client uses (`anthropic/ns_internal/messages.baml:270-289`)."""
-async def _system_as_user_async(system: typing.List[SystemContentBlock], *, _baml: _BamlOptions | None = None) -> Message:
+def _system_as_user_sync(system: typing.List[SystemContentBlock], *, _baml: _BamlOptions | None = None) -> Message:
     """(internal) A system-only or assistant-first prompt has no leading user message, which
     Converse rejects ("A conversation must start with a user message"). Fold the
     system blocks into a leading user message in that case — the same fallback
     the Anthropic client uses (`anthropic/ns_internal/messages.baml:270-289`)."""
 
 
-def _merge_adjacent_roles(messages: typing.List[Message], *, _baml: _BamlOptions | None = None) -> typing.List[Message]:
+async def _merge_adjacent_roles(messages: typing.List[Message], *, _baml: _BamlOptions | None = None) -> typing.List[Message]:
     """(internal) Converse requires strict user/assistant alternation, and several paths here
     can put two same-role messages side by side: a dropped assistant turn (a
     reasoning-only reply lowers to no content) leaves the user turns that
@@ -697,7 +694,7 @@ def _merge_adjacent_roles(messages: typing.List[Message], *, _baml: _BamlOptions
     preserved and messages are joined in order, so a `cachePoint` still sits
     after exactly the blocks it was marking. `_push_tool_result`'s grouping
     becomes a special case of this."""
-async def _merge_adjacent_roles_async(messages: typing.List[Message], *, _baml: _BamlOptions | None = None) -> typing.List[Message]:
+def _merge_adjacent_roles_sync(messages: typing.List[Message], *, _baml: _BamlOptions | None = None) -> typing.List[Message]:
     """(internal) Converse requires strict user/assistant alternation, and several paths here
     can put two same-role messages side by side: a dropped assistant turn (a
     reasoning-only reply lowers to no content) leaves the user turns that
@@ -712,26 +709,26 @@ async def _merge_adjacent_roles_async(messages: typing.List[Message], *, _baml: 
     becomes a special case of this."""
 
 
-def converse_request(client: vendor.aws.BedrockClient, input: ai.ModelTurnInput, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ConverseRequest:
+async def converse_request(client: vendor.aws.BedrockClient, input: ai.ModelTurnInput, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ConverseRequest:
     """The typed Converse body for one model turn, before serialization.
 
     Raises:
         InvalidArgument, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-async def converse_request_async(client: vendor.aws.BedrockClient, input: ai.ModelTurnInput, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ConverseRequest:
+def converse_request_sync(client: vendor.aws.BedrockClient, input: ai.ModelTurnInput, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ConverseRequest:
     """The typed Converse body for one model turn, before serialization.
 
     Raises:
         InvalidArgument, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-def converse_url(client: vendor.aws.BedrockClient, *, preview: typing.Union[bool, UNSET] = False, stream: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
+async def converse_url(client: vendor.aws.BedrockClient, *, preview: typing.Union[bool, UNSET] = False, stream: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
     """The Converse endpoint for this client: the `endpoint_url` override when set
     (which bypasses region resolution entirely), else
     `https://bedrock-runtime.<region>.amazonaws.com`.
 
     Raises:
         InvalidArgument, Io, ParseError, InvalidRequest"""
-async def converse_url_async(client: vendor.aws.BedrockClient, *, preview: typing.Union[bool, UNSET] = False, stream: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
+def converse_url_sync(client: vendor.aws.BedrockClient, *, preview: typing.Union[bool, UNSET] = False, stream: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> str:
     """The Converse endpoint for this client: the `endpoint_url` override when set
     (which bypasses region resolution entirely), else
     `https://bedrock-runtime.<region>.amazonaws.com`.
@@ -740,23 +737,23 @@ async def converse_url_async(client: vendor.aws.BedrockClient, *, preview: typin
         InvalidArgument, Io, ParseError, InvalidRequest"""
 
 
-def _merge_headers(base: typing.Dict[str, str], extra: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> typing.Dict[str, str]:
+async def _merge_headers(base: typing.Dict[str, str], extra: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> typing.Dict[str, str]:
     """(internal) `base` with `extra` applied over it, header names lowercased so a user
     override replaces the client's own header instead of duplicating it (SigV4
     canonicalizes on the lowercased name)."""
-async def _merge_headers_async(base: typing.Dict[str, str], extra: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> typing.Dict[str, str]:
+def _merge_headers_sync(base: typing.Dict[str, str], extra: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> typing.Dict[str, str]:
     """(internal) `base` with `extra` applied over it, header names lowercased so a user
     override replaces the client's own header instead of duplicating it (SigV4
     canonicalizes on the lowercased name)."""
 
 
-def _apply_query(url: str, params: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> str:
+async def _apply_query(url: str, params: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> str:
     """(internal) Query parameters are percent-encoded with the same unreserved set SigV4's
     canonical query uses, so signing them round-trips.
 
     Raises:
         InvalidArgument"""
-async def _apply_query_async(url: str, params: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> str:
+def _apply_query_sync(url: str, params: typing.Optional[typing.Dict[str, str]], *, _baml: _BamlOptions | None = None) -> str:
     """(internal) Query parameters are percent-encoded with the same unreserved set SigV4's
     canonical query uses, so signing them round-trips.
 
@@ -764,7 +761,7 @@ async def _apply_query_async(url: str, params: typing.Optional[typing.Dict[str, 
         InvalidArgument"""
 
 
-def build_request(client: vendor.aws.BedrockClient, input: ai.ModelTurnInput, *, preview: typing.Union[bool, UNSET] = False, stream: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> baml.http.Request:
+async def build_request(client: vendor.aws.BedrockClient, input: ai.ModelTurnInput, *, preview: typing.Union[bool, UNSET] = False, stream: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """The complete, UNSIGNED Converse request: typed body -> JSON -> null-pruned
     -> `request_body` passthrough merged in, plus the user's headers and query
     parameters. Signing must come after this and nothing may touch the request
@@ -775,7 +772,7 @@ def build_request(client: vendor.aws.BedrockClient, input: ai.ModelTurnInput, *,
 
     Raises:
         InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
-async def build_request_async(client: vendor.aws.BedrockClient, input: ai.ModelTurnInput, *, preview: typing.Union[bool, UNSET] = False, stream: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> baml.http.Request:
+def build_request_sync(client: vendor.aws.BedrockClient, input: ai.ModelTurnInput, *, preview: typing.Union[bool, UNSET] = False, stream: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """The complete, UNSIGNED Converse request: typed body -> JSON -> null-pruned
     -> `request_body` passthrough merged in, plus the user's headers and query
     parameters. Signing must come after this and nothing may touch the request
@@ -788,18 +785,76 @@ async def build_request_async(client: vendor.aws.BedrockClient, input: ai.ModelT
         InvalidArgument, Io, ParseError, Timeout, SerializationError, InvalidRequest, NetworkFailure, PreviewUnsupported, PromptRenderError"""
 
 
-def sign(client: vendor.aws.BedrockClient, request: baml.http.Request, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
+async def _unset_location_note(client: vendor.aws.BedrockClient, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) A note naming a `region` or `profile` configured as `env.NAME`
+    that read nothing, so resolution moved on to the environment's own.
+
+    Raises:
+        Io, ParseError"""
+def _unset_location_note_sync(client: vendor.aws.BedrockClient, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) A note naming a `region` or `profile` configured as `env.NAME`
+    that read nothing, so resolution moved on to the environment's own.
+
+    Raises:
+        Io, ParseError"""
+
+
+class StaticKeys(pydantic.BaseModel):
+    access_key_id: typing.Optional[str] = None
+    secret_access_key: typing.Optional[str] = None
+    session_token: typing.Optional[str] = None
+
+
+async def _static_keys(client: vendor.aws.BedrockClient, *, _baml: _BamlOptions | None = None) -> StaticKeys:
+    """(internal) The static credentials to sign with.
+
+    They are one identity, so they are all-or-nothing: when any of
+    `access_key_id`, `secret_access_key` and `session_token` reads a value, the
+    key pair must both read one. Otherwise the request fails naming what is
+    missing; it never falls through to the provider chain, which would sign as
+    whatever identity the environment holds. When none reads a value (an unset
+    `env.NAME`, or blank, counts as none), all are null and the provider chain
+    runs, so `env.AWS_ACCESS_KEY_ID`-style options also work where the chain
+    supplies credentials.
+
+    Raises:
+        Io, ParseError, InvalidRequest"""
+def _static_keys_sync(client: vendor.aws.BedrockClient, *, _baml: _BamlOptions | None = None) -> StaticKeys:
+    """(internal) The static credentials to sign with.
+
+    They are one identity, so they are all-or-nothing: when any of
+    `access_key_id`, `secret_access_key` and `session_token` reads a value, the
+    key pair must both read one. Otherwise the request fails naming what is
+    missing; it never falls through to the provider chain, which would sign as
+    whatever identity the environment holds. When none reads a value (an unset
+    `env.NAME`, or blank, counts as none), all are null and the provider chain
+    runs, so `env.AWS_ACCESS_KEY_ID`-style options also work where the chain
+    supplies credentials.
+
+    Raises:
+        Io, ParseError, InvalidRequest"""
+
+
+async def _missing_option(name: str, option: typing.Optional[ai.Credential], *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) How a static credential option that read nothing is named in the
+    error: its variable when it is `env.NAME`, never a value."""
+def _missing_option_sync(name: str, option: typing.Optional[ai.Credential], *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) How a static credential option that read nothing is named in the
+    error: its variable when it is `env.NAME`, never a value."""
+
+
+async def sign(client: vendor.aws.BedrockClient, request: baml.http.Request, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """SigV4-sign the request. This is the LAST mutation: the signature covers the
     method, URL, headers and body exactly as built above.
 
     Raises:
-        InvalidRequest"""
-async def sign_async(client: vendor.aws.BedrockClient, request: baml.http.Request, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
+        Io, ParseError, InvalidRequest"""
+def sign_sync(client: vendor.aws.BedrockClient, request: baml.http.Request, *, _baml: _BamlOptions | None = None) -> baml.http.Request:
     """SigV4-sign the request. This is the LAST mutation: the signature covers the
     method, URL, headers and body exactly as built above.
 
     Raises:
-        InvalidRequest"""
+        Io, ParseError, InvalidRequest"""
 
 
 class ReasoningText(pydantic.BaseModel):
@@ -853,7 +908,7 @@ class ConverseResponse(pydantic.BaseModel):
     additionalModelResponseFields: typing.Optional[baml.json.json] = None
 
 
-def _is_malformed_stop(raw: str, *, _baml: _BamlOptions | None = None) -> bool:
+async def _is_malformed_stop(raw: str, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) True for the two `stopReason` values that say the turn's own content is
     unusable: `malformed_model_output` (the model emitted something the service
     could not assemble into a message) and `malformed_tool_use` (it emitted a
@@ -861,7 +916,7 @@ def _is_malformed_stop(raw: str, *, _baml: _BamlOptions | None = None) -> bool:
 
     Neither is a successful stop reason: the provider explicitly reported
     unusable generation. The response is delivered as ai.errors.ProviderError."""
-async def _is_malformed_stop_async(raw: str, *, _baml: _BamlOptions | None = None) -> bool:
+def _is_malformed_stop_sync(raw: str, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) True for the two `stopReason` values that say the turn's own content is
     unusable: `malformed_model_output` (the model emitted something the service
     could not assemble into a message) and `malformed_tool_use` (it emitted a
@@ -871,17 +926,17 @@ async def _is_malformed_stop_async(raw: str, *, _baml: _BamlOptions | None = Non
     unusable generation. The response is delivered as ai.errors.ProviderError."""
 
 
-def stop_reason(raw: str, *, _baml: _BamlOptions | None = None) -> ai.content.StopReason:
+async def stop_reason(raw: str, *, _baml: _BamlOptions | None = None) -> ai.content.StopReason:
     """One wire `stopReason` -> the canonical stop reason
     (`parse_response/bedrock.rs:110-116`, extended with the guardrail and
     failure reasons the Converse API documents)."""
-async def stop_reason_async(raw: str, *, _baml: _BamlOptions | None = None) -> ai.content.StopReason:
+def stop_reason_sync(raw: str, *, _baml: _BamlOptions | None = None) -> ai.content.StopReason:
     """One wire `stopReason` -> the canonical stop reason
     (`parse_response/bedrock.rs:110-116`, extended with the guardrail and
     failure reasons the Converse API documents)."""
 
 
-def parse_response(response: ConverseResponse, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+async def parse_response(response: ConverseResponse, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """Decode one Converse response into canonical content blocks.
 
     Unlike sys_llm (`parse_response/bedrock.rs:74-104`) this does NOT error on
@@ -892,7 +947,7 @@ def parse_response(response: ConverseResponse, *, _baml: _BamlOptions | None = N
 
     Raises:
         SerializationError, InvalidResponse, ProviderError"""
-async def parse_response_async(response: ConverseResponse, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+def parse_response_sync(response: ConverseResponse, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """Decode one Converse response into canonical content blocks.
 
     Unlike sys_llm (`parse_response/bedrock.rs:74-104`) this does NOT error on
@@ -905,16 +960,16 @@ async def parse_response_async(response: ConverseResponse, *, _baml: _BamlOption
         SerializationError, InvalidResponse, ProviderError"""
 
 
-def converse_usage(usage: typing.Optional[ConverseUsage], *, _baml: _BamlOptions | None = None) -> typing.Optional[ai.events.Usage]:
+async def converse_usage(usage: typing.Optional[ConverseUsage], *, _baml: _BamlOptions | None = None) -> typing.Optional[ai.events.Usage]:
     """A response's or stream metadata event's usage, null when it reported none."""
-async def converse_usage_async(usage: typing.Optional[ConverseUsage], *, _baml: _BamlOptions | None = None) -> typing.Optional[ai.events.Usage]:
+def converse_usage_sync(usage: typing.Optional[ConverseUsage], *, _baml: _BamlOptions | None = None) -> typing.Optional[ai.events.Usage]:
     """A response's or stream metadata event's usage, null when it reported none."""
 
 
-def invoke(client: vendor.aws.BedrockClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+async def invoke(client: vendor.aws.BedrockClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """Raises:
         InvalidArgument, Io, ParseError, Timeout, SerializationError"""
-async def invoke_async(client: vendor.aws.BedrockClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
+def invoke_sync(client: vendor.aws.BedrockClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.ModelTurn:
     """Raises:
         InvalidArgument, Io, ParseError, Timeout, SerializationError"""
 
@@ -1017,13 +1072,13 @@ class ConverseStreamMetadataEvent(pydantic.BaseModel):
     performanceConfig: typing.Optional[PerformanceConfiguration] = None
 
 
-def decode_stream_event(event_type: str, data: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[ConverseStreamEvent]:
+async def decode_stream_event(event_type: str, data: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[ConverseStreamEvent]:
     """Decode one event payload by its `:event-type`; `null` for an event type
     this model does not know.
 
     Raises:
         DecodeError, ParseError"""
-async def decode_stream_event_async(event_type: str, data: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[ConverseStreamEvent]:
+def decode_stream_event_sync(event_type: str, data: str, *, _baml: _BamlOptions | None = None) -> typing.Optional[ConverseStreamEvent]:
     """Decode one event payload by its `:event-type`; `null` for an event type
     this model does not know.
 
@@ -1053,18 +1108,18 @@ class ServiceUnavailableException(pydantic.BaseModel):
     message: typing.Optional[str] = None
 
 
-def _stream_provider_error(kind: str, data: str, *, _baml: _BamlOptions | None = None) -> typing.Any: ...
-async def _stream_provider_error_async(kind: str, data: str, *, _baml: _BamlOptions | None = None) -> typing.Any: ...
+async def _stream_provider_error(kind: str, data: str, *, _baml: _BamlOptions | None = None) -> typing.Any: ...
+def _stream_provider_error_sync(kind: str, data: str, *, _baml: _BamlOptions | None = None) -> typing.Any: ...
 
 
-def decode_stream_batch(batch: str, *, _baml: _BamlOptions | None = None) -> typing.List[ai.stream.Event]:
+async def decode_stream_batch(batch: str, *, _baml: _BamlOptions | None = None) -> typing.List[ai.stream.Event]:
     """One `SseStream.next()` batch -> the stream events it contains. Tool-use and
     reasoning deltas are skipped: streaming runs no tool loop, and the
     non-streaming path does not surface reasoning as text either.
 
     Raises:
         DecodeError, ParseError"""
-async def decode_stream_batch_async(batch: str, *, _baml: _BamlOptions | None = None) -> typing.List[ai.stream.Event]:
+def decode_stream_batch_sync(batch: str, *, _baml: _BamlOptions | None = None) -> typing.List[ai.stream.Event]:
     """One `SseStream.next()` batch -> the stream events it contains. Tool-use and
     reasoning deltas are skipped: streaming runs no tool loop, and the
     non-streaming path does not surface reasoning as text either.
@@ -1073,14 +1128,14 @@ async def decode_stream_batch_async(batch: str, *, _baml: _BamlOptions | None = 
         DecodeError, ParseError"""
 
 
-def _stream_open_failure(error: typing.Union[baml.errors.Io, baml.errors.Timeout], *, _baml: _BamlOptions | None = None) -> None:
+async def _stream_open_failure(error: typing.Union[baml.errors.Io, baml.errors.Timeout], *, _baml: _BamlOptions | None = None) -> None:
     """(internal) `send_sse` fails a non-2xx status itself ("SSE request failed
     with status 403: …"). Route the status through the classifier the
     non-streaming path uses, so a 4xx is never a retry-safe NetworkFailure.
 
     Raises:
         Timeout"""
-async def _stream_open_failure_async(error: typing.Union[baml.errors.Io, baml.errors.Timeout], *, _baml: _BamlOptions | None = None) -> None:
+def _stream_open_failure_sync(error: typing.Union[baml.errors.Io, baml.errors.Timeout], *, _baml: _BamlOptions | None = None) -> None:
     """(internal) `send_sse` fails a non-2xx status itself ("SSE request failed
     with status 403: …"). Route the status through the classifier the
     non-streaming path uses, so a 4xx is never a retry-safe NetworkFailure.
@@ -1089,18 +1144,21 @@ async def _stream_open_failure_async(error: typing.Union[baml.errors.Io, baml.er
         Timeout"""
 
 
-def invoke_stream(client: vendor.aws.BedrockClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.stream.TurnStream:
+async def invoke_stream(client: vendor.aws.BedrockClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.stream.TurnStream:
     """The streaming entry point: the signed ConverseStream request, wrapped in a
     TurnStream over the decoded event stream.
 
     Raises:
         InvalidArgument, Io, ParseError, Timeout, SerializationError"""
-async def invoke_stream_async(client: vendor.aws.BedrockClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.stream.TurnStream:
+def invoke_stream_sync(client: vendor.aws.BedrockClient, input: ai.ModelTurnInput, *, _baml: _BamlOptions | None = None) -> ai.stream.TurnStream:
     """The streaming entry point: the signed ConverseStream request, wrapped in a
     TurnStream over the decoded event stream.
 
     Raises:
         InvalidArgument, Io, ParseError, Timeout, SerializationError"""
+
+
+PendingMessage: typing.TypeAlias = typing.Tuple[Message, bool]
 
 
 ConverseStreamEvent: typing.TypeAlias = typing.Union[MessageStartEvent, ContentBlockStartEvent, ContentBlockDeltaEvent, ContentBlockStopEvent, MessageStopEvent, ConverseStreamMetadataEvent]
@@ -1109,13 +1167,13 @@ ConverseStreamEvent: typing.TypeAlias = typing.Union[MessageStartEvent, ContentB
 __all__ = [
     "SignOptions",
     "sign_request",
-    "sign_request_async",
+    "sign_request_sync",
     "resolve_region",
-    "resolve_region_async",
+    "resolve_region_sync",
     "encode_path_label",
-    "encode_path_label_async",
+    "encode_path_label_sync",
     "converse_model_path",
-    "converse_model_path_async",
+    "converse_model_path_sync",
     "S3Location",
     "MediaSource",
     "ImageBlock",
@@ -1137,15 +1195,15 @@ __all__ = [
     "ToolConfig",
     "ConverseRequest",
     "BedrockPrompt",
-    "PendingMessage",
     "converse_request",
-    "converse_request_async",
+    "converse_request_sync",
     "converse_url",
-    "converse_url_async",
+    "converse_url_sync",
     "build_request",
-    "build_request_async",
+    "build_request_sync",
+    "StaticKeys",
     "sign",
-    "sign_async",
+    "sign_sync",
     "ReasoningText",
     "ReasoningContent",
     "ResponseToolUse",
@@ -1156,13 +1214,13 @@ __all__ = [
     "ConverseMetrics",
     "ConverseResponse",
     "stop_reason",
-    "stop_reason_async",
+    "stop_reason_sync",
     "parse_response",
-    "parse_response_async",
+    "parse_response_sync",
     "converse_usage",
-    "converse_usage_async",
+    "converse_usage_sync",
     "invoke",
-    "invoke_async",
+    "invoke_sync",
     "MessageStartEvent",
     "ToolUseBlockStart",
     "ContentBlockStart",
@@ -1183,15 +1241,16 @@ __all__ = [
     "PerformanceConfiguration",
     "ConverseStreamMetadataEvent",
     "decode_stream_event",
-    "decode_stream_event_async",
+    "decode_stream_event_sync",
     "InternalServerException",
     "ModelStreamErrorException",
     "ValidationException",
     "ThrottlingException",
     "ServiceUnavailableException",
     "decode_stream_batch",
-    "decode_stream_batch_async",
+    "decode_stream_batch_sync",
     "invoke_stream",
-    "invoke_stream_async",
+    "invoke_stream_sync",
+    "PendingMessage",
     "ConverseStreamEvent",
 ]

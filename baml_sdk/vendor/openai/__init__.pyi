@@ -55,30 +55,30 @@ class AzureClient(pydantic.BaseModel):
     capture_wire: bool
     timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None] = None
     @staticmethod
-    def new(model: str, *, resource_name: typing.Union[str, None, UNSET] = None, deployment_id: typing.Union[str, None, UNSET] = None, api_version: typing.Union[str, None, UNSET] = "2024-10-21", base_url: typing.Union[ai.Credential, None, UNSET] = None, api_key: typing.Union[ai.Credential, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, max_tokens: typing.Union[int, None, UNSET] = None, max_completion_tokens: typing.Union[int, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, stop: typing.Union[typing.List[str], None, UNSET] = None, seed: typing.Union[int, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, _baml: _BamlOptions | None = None) -> AzureClient:
+    async def new(model: str, *, resource_name: typing.Union[str, None, UNSET] = None, deployment_id: typing.Union[str, None, UNSET] = None, api_version: typing.Union[str, None, UNSET] = "2024-10-21", base_url: typing.Union[ai.Credential, None, UNSET] = None, api_key: typing.Union[ai.Credential, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, max_tokens: typing.Union[int, None, UNSET] = None, max_completion_tokens: typing.Union[int, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, stop: typing.Union[typing.List[str], None, UNSET] = None, seed: typing.Union[int, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, _baml: _BamlOptions | None = None) -> AzureClient:
         """Creates a client. Construction reads no environment variable, so
         declaring one is always safe; credentials and endpoints resolve when a
         request is built."""
     @staticmethod
-    async def new_async(model: str, *, resource_name: typing.Union[str, None, UNSET] = None, deployment_id: typing.Union[str, None, UNSET] = None, api_version: typing.Union[str, None, UNSET] = "2024-10-21", base_url: typing.Union[ai.Credential, None, UNSET] = None, api_key: typing.Union[ai.Credential, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, max_tokens: typing.Union[int, None, UNSET] = None, max_completion_tokens: typing.Union[int, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, stop: typing.Union[typing.List[str], None, UNSET] = None, seed: typing.Union[int, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, _baml: _BamlOptions | None = None) -> AzureClient:
+    def new_sync(model: str, *, resource_name: typing.Union[str, None, UNSET] = None, deployment_id: typing.Union[str, None, UNSET] = None, api_version: typing.Union[str, None, UNSET] = "2024-10-21", base_url: typing.Union[ai.Credential, None, UNSET] = None, api_key: typing.Union[ai.Credential, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, max_tokens: typing.Union[int, None, UNSET] = None, max_completion_tokens: typing.Union[int, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, stop: typing.Union[typing.List[str], None, UNSET] = None, seed: typing.Union[int, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, _baml: _BamlOptions | None = None) -> AzureClient:
         """Creates a client. Construction reads no environment variable, so
         declaring one is always safe; credentials and endpoints resolve when a
         request is built."""
-    def resolved_api_key(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+    async def resolved_api_key(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
         """The request-time credential: the explicit value, else
         `AZURE_OPENAI_API_KEY`. Azure sends it in an `api-key` header rather
         than as a bearer token.
 
         Raises:
             Io, ParseError"""
-    async def resolved_api_key_async(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+    def resolved_api_key_sync(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
         """The request-time credential: the explicit value, else
         `AZURE_OPENAI_API_KEY`. Azure sends it in an `api-key` header rather
         than as a bearer token.
 
         Raises:
             Io, ParseError"""
-    def resolved_base_url(self, *, _baml: _BamlOptions | None = None) -> str:
+    async def resolved_base_url(self, *, _baml: _BamlOptions | None = None) -> str:
         """The deployment base this client posts to, resolved in the order Azure
         users actually configure things:
 
@@ -97,7 +97,7 @@ class AzureClient(pydantic.BaseModel):
 
         Raises:
             Io, ParseError, InvalidRequest"""
-    async def resolved_base_url_async(self, *, _baml: _BamlOptions | None = None) -> str:
+    def resolved_base_url_sync(self, *, _baml: _BamlOptions | None = None) -> str:
         """The deployment base this client posts to, resolved in the order Azure
         users actually configure things:
 
@@ -116,19 +116,19 @@ class AzureClient(pydantic.BaseModel):
 
         Raises:
             Io, ParseError, InvalidRequest"""
-    def compat(self, *, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatCompat:
+    async def compat(self, *, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatCompat:
         """The provider record: everything the shared chat core needs to know
         about this endpoint.
 
         Raises:
             Io, ParseError, InvalidRequest"""
-    async def compat_async(self, *, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatCompat:
+    def compat_sync(self, *, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatCompat:
         """The provider record: everything the shared chat core needs to know
         about this endpoint.
 
         Raises:
             Io, ParseError, InvalidRequest"""
-    def params(self, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatParams:
+    async def params(self, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatParams:
         """The per-request parameters handed to the shared chat core.
 
         # Parameters
@@ -138,7 +138,7 @@ class AzureClient(pydantic.BaseModel):
 
         Raises:
             Io, ParseError"""
-    async def params_async(self, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatParams:
+    def params_sync(self, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatParams:
         """The per-request parameters handed to the shared chat core.
 
         # Parameters
@@ -166,8 +166,9 @@ class ChatClient(pydantic.BaseModel):
     seed: typing.Optional[int] = None
     capture_wire: bool
     structured_output: bool
+    inline_pdf_urls: bool
     @staticmethod
-    def new(*, model: typing.Union[str, UNSET] = "gpt-4o-mini", api_key: typing.Union[ai.Credential, None, UNSET] = None, base_url: typing.Union[ai.Credential, None, UNSET] = None, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, max_tokens: typing.Union[int, None, UNSET] = None, max_completion_tokens: typing.Union[int, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, stop: typing.Union[typing.List[str], None, UNSET] = None, seed: typing.Union[int, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, structured_output: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ChatClient:
+    async def new(*, model: typing.Union[str, UNSET] = "gpt-4o-mini", api_key: typing.Union[ai.Credential, None, UNSET] = None, base_url: typing.Union[ai.Credential, None, UNSET] = None, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, max_tokens: typing.Union[int, None, UNSET] = None, max_completion_tokens: typing.Union[int, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, stop: typing.Union[typing.List[str], None, UNSET] = None, seed: typing.Union[int, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, structured_output: typing.Union[bool, UNSET] = False, inline_pdf_urls: typing.Union[bool, UNSET] = True, _baml: _BamlOptions | None = None) -> ChatClient:
         """Creates a client. Construction reads no environment variable, so
         declaring one is always safe; credentials and endpoints resolve when a
         request is built.
@@ -177,9 +178,11 @@ class ChatClient(pydantic.BaseModel):
         - `structured_output`: send OpenAI Structured Outputs and read the
           answer strictly (see the field of the same name). The model sees
           the output type's schema, documentation included, so a prompt need
-          not include `${ctx.output_format()}`."""
+          not include `${ctx.output_format()}`.
+        - `inline_pdf_urls`: fetch a PDF URL and send it inline (true), or
+          send the URL itself (false; see the field of the same name)."""
     @staticmethod
-    async def new_async(*, model: typing.Union[str, UNSET] = "gpt-4o-mini", api_key: typing.Union[ai.Credential, None, UNSET] = None, base_url: typing.Union[ai.Credential, None, UNSET] = None, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, max_tokens: typing.Union[int, None, UNSET] = None, max_completion_tokens: typing.Union[int, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, stop: typing.Union[typing.List[str], None, UNSET] = None, seed: typing.Union[int, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, structured_output: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ChatClient:
+    def new_sync(*, model: typing.Union[str, UNSET] = "gpt-4o-mini", api_key: typing.Union[ai.Credential, None, UNSET] = None, base_url: typing.Union[ai.Credential, None, UNSET] = None, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, max_tokens: typing.Union[int, None, UNSET] = None, max_completion_tokens: typing.Union[int, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, stop: typing.Union[typing.List[str], None, UNSET] = None, seed: typing.Union[int, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, structured_output: typing.Union[bool, UNSET] = False, inline_pdf_urls: typing.Union[bool, UNSET] = True, _baml: _BamlOptions | None = None) -> ChatClient:
         """Creates a client. Construction reads no environment variable, so
         declaring one is always safe; credentials and endpoints resolve when a
         request is built.
@@ -189,8 +192,10 @@ class ChatClient(pydantic.BaseModel):
         - `structured_output`: send OpenAI Structured Outputs and read the
           answer strictly (see the field of the same name). The model sees
           the output type's schema, documentation included, so a prompt need
-          not include `${ctx.output_format()}`."""
-    def resolved_api_key(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+          not include `${ctx.output_format()}`.
+        - `inline_pdf_urls`: fetch a PDF URL and send it inline (true), or
+          send the URL itself (false; see the field of the same name)."""
+    async def resolved_api_key(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
         """The request-time credential: the explicit value (a literal, or the value
         of the variable an `env.NAME` ref points at), else the provider's
         canonical variable. Null is reported as a configuration error when the
@@ -198,7 +203,7 @@ class ChatClient(pydantic.BaseModel):
 
         Raises:
             Io, ParseError"""
-    async def resolved_api_key_async(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+    def resolved_api_key_sync(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
         """The request-time credential: the explicit value (a literal, or the value
         of the variable an `env.NAME` ref points at), else the provider's
         canonical variable. Null is reported as a configuration error when the
@@ -206,17 +211,17 @@ class ChatClient(pydantic.BaseModel):
 
         Raises:
             Io, ParseError"""
-    def resolved_base_url(self, *, _baml: _BamlOptions | None = None) -> str:
+    async def resolved_base_url(self, *, _baml: _BamlOptions | None = None) -> str:
         """The request-time base URL, or the provider default.
 
         Raises:
             Io, ParseError"""
-    async def resolved_base_url_async(self, *, _baml: _BamlOptions | None = None) -> str:
+    def resolved_base_url_sync(self, *, _baml: _BamlOptions | None = None) -> str:
         """The request-time base URL, or the provider default.
 
         Raises:
             Io, ParseError"""
-    def compat(self, *, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatCompat:
+    async def compat(self, *, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatCompat:
         """The provider record: everything the shared core needs to know about this
         endpoint. Only `stream_options` distinguishes first-party OpenAI from a
         bare compatible server.
@@ -225,7 +230,7 @@ class ChatClient(pydantic.BaseModel):
 
         Raises:
             Io, ParseError"""
-    async def compat_async(self, *, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatCompat:
+    def compat_sync(self, *, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatCompat:
         """The provider record: everything the shared core needs to know about this
         endpoint. Only `stream_options` distinguishes first-party OpenAI from a
         bare compatible server.
@@ -234,7 +239,7 @@ class ChatClient(pydantic.BaseModel):
 
         Raises:
             Io, ParseError"""
-    def params(self, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatParams:
+    async def params(self, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatParams:
         """The per-request parameters handed to the shared chat core.
 
         # Parameters
@@ -244,7 +249,7 @@ class ChatClient(pydantic.BaseModel):
 
         Raises:
             Io, ParseError"""
-    async def params_async(self, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatParams:
+    def params_sync(self, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatParams:
         """The per-request parameters handed to the shared chat core.
 
         # Parameters
@@ -263,11 +268,11 @@ class DecisionsClient(pydantic.BaseModel):
     timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None] = None
     capture_wire: bool
     @staticmethod
-    def new(*, model: typing.Union[str, UNSET] = "gpt-6-luna", api_key: typing.Union[ai.Credential, None, UNSET] = UNSET, base_url: typing.Union[ai.Credential, None, UNSET] = "https://api.openai.com/v1", timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, _baml: _BamlOptions | None = None) -> DecisionsClient:
+    async def new(*, model: typing.Union[str, UNSET] = "gpt-6-luna", api_key: typing.Union[ai.Credential, None, UNSET] = UNSET, base_url: typing.Union[ai.Credential, None, UNSET] = "https://api.openai.com/v1", timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, _baml: _BamlOptions | None = None) -> DecisionsClient:
         """Construction is pure. Credentials resolve when invoking, using
         OPENAI_API_KEY unless an explicit credential is provided."""
     @staticmethod
-    async def new_async(*, model: typing.Union[str, UNSET] = "gpt-6-luna", api_key: typing.Union[ai.Credential, None, UNSET] = UNSET, base_url: typing.Union[ai.Credential, None, UNSET] = "https://api.openai.com/v1", timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, _baml: _BamlOptions | None = None) -> DecisionsClient:
+    def new_sync(*, model: typing.Union[str, UNSET] = "gpt-6-luna", api_key: typing.Union[ai.Credential, None, UNSET] = UNSET, base_url: typing.Union[ai.Credential, None, UNSET] = "https://api.openai.com/v1", timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, _baml: _BamlOptions | None = None) -> DecisionsClient:
         """Construction is pure. Credentials resolve when invoking, using
         OPENAI_API_KEY unless an explicit credential is provided."""
 
@@ -286,29 +291,40 @@ class GenericClient(pydantic.BaseModel):
     stop: typing.Optional[typing.List[str]] = None
     seed: typing.Optional[int] = None
     capture_wire: bool
+    inline_pdf_urls: bool
     @staticmethod
-    def new(model: str, *, base_url: typing.Union[ai.Credential, None, UNSET] = None, api_key: typing.Union[ai.Credential, None, UNSET] = None, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, max_tokens: typing.Union[int, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, stop: typing.Union[typing.List[str], None, UNSET] = None, seed: typing.Union[int, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, _baml: _BamlOptions | None = None) -> GenericClient:
+    async def new(model: str, *, base_url: typing.Union[ai.Credential, None, UNSET] = None, api_key: typing.Union[ai.Credential, None, UNSET] = None, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, max_tokens: typing.Union[int, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, stop: typing.Union[typing.List[str], None, UNSET] = None, seed: typing.Union[int, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, inline_pdf_urls: typing.Union[bool, UNSET] = True, _baml: _BamlOptions | None = None) -> GenericClient:
         """Creates a client. Construction reads no environment variable, so
         declaring one is always safe; credentials and endpoints resolve when a
-        request is built."""
+        request is built.
+
+        # Parameters
+
+        - `inline_pdf_urls`: fetch a PDF URL and send it inline (true), or
+          send the URL itself (false; see the field of the same name)."""
     @staticmethod
-    async def new_async(model: str, *, base_url: typing.Union[ai.Credential, None, UNSET] = None, api_key: typing.Union[ai.Credential, None, UNSET] = None, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, max_tokens: typing.Union[int, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, stop: typing.Union[typing.List[str], None, UNSET] = None, seed: typing.Union[int, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, _baml: _BamlOptions | None = None) -> GenericClient:
+    def new_sync(model: str, *, base_url: typing.Union[ai.Credential, None, UNSET] = None, api_key: typing.Union[ai.Credential, None, UNSET] = None, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, max_tokens: typing.Union[int, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, stop: typing.Union[typing.List[str], None, UNSET] = None, seed: typing.Union[int, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, inline_pdf_urls: typing.Union[bool, UNSET] = True, _baml: _BamlOptions | None = None) -> GenericClient:
         """Creates a client. Construction reads no environment variable, so
         declaring one is always safe; credentials and endpoints resolve when a
-        request is built."""
-    def resolved_api_key(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+        request is built.
+
+        # Parameters
+
+        - `inline_pdf_urls`: fetch a PDF URL and send it inline (true), or
+          send the URL itself (false; see the field of the same name)."""
+    async def resolved_api_key(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
         """No canonical variable: an unauthenticated request is the normal case for
         a self-hosted server, so a missing key is not an error here.
 
         Raises:
             Io, ParseError"""
-    async def resolved_api_key_async(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+    def resolved_api_key_sync(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
         """No canonical variable: an unauthenticated request is the normal case for
         a self-hosted server, so a missing key is not an error here.
 
         Raises:
             Io, ParseError"""
-    def resolved_base_url(self, *, _baml: _BamlOptions | None = None) -> str:
+    async def resolved_base_url(self, *, _baml: _BamlOptions | None = None) -> str:
         """Throws `ai.errors.InvalidRequest` when no base_url resolves. A
         `base_url = env.NAME` naming an UNSET variable resolves to null and lands
         here too, so it reports the same clear configuration error rather than a
@@ -316,7 +332,7 @@ class GenericClient(pydantic.BaseModel):
 
         Raises:
             Io, ParseError, InvalidRequest"""
-    async def resolved_base_url_async(self, *, _baml: _BamlOptions | None = None) -> str:
+    def resolved_base_url_sync(self, *, _baml: _BamlOptions | None = None) -> str:
         """Throws `ai.errors.InvalidRequest` when no base_url resolves. A
         `base_url = env.NAME` naming an UNSET variable resolves to null and lands
         here too, so it reports the same clear configuration error rather than a
@@ -324,19 +340,19 @@ class GenericClient(pydantic.BaseModel):
 
         Raises:
             Io, ParseError, InvalidRequest"""
-    def compat(self, *, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatCompat:
+    async def compat(self, *, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatCompat:
         """The provider record: everything the shared chat core needs to know
         about this endpoint.
 
         Raises:
             Io, ParseError, InvalidRequest"""
-    async def compat_async(self, *, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatCompat:
+    def compat_sync(self, *, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatCompat:
         """The provider record: everything the shared chat core needs to know
         about this endpoint.
 
         Raises:
             Io, ParseError, InvalidRequest"""
-    def params(self, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatParams:
+    async def params(self, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatParams:
         """The per-request parameters handed to the shared chat core.
 
         # Parameters
@@ -346,7 +362,7 @@ class GenericClient(pydantic.BaseModel):
 
         Raises:
             Io, ParseError"""
-    async def params_async(self, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatParams:
+    def params_sync(self, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatParams:
         """The per-request parameters handed to the shared chat core.
 
         # Parameters
@@ -378,16 +394,16 @@ class ImageClient(pydantic.BaseModel):
     capture_wire: bool
     timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None] = None
     @staticmethod
-    def new(*, model: typing.Union[str, UNSET] = "gpt-image-1", api_key: typing.Union[ai.Credential, None, UNSET] = None, base_url: typing.Union[ai.Credential, None, UNSET] = None, n: typing.Union[int, None, UNSET] = None, size: typing.Union[str, None, UNSET] = None, quality: typing.Union[str, None, UNSET] = None, background: typing.Union[str, None, UNSET] = None, output_format: typing.Union[str, None, UNSET] = None, output_compression: typing.Union[int, None, UNSET] = None, moderation: typing.Union[str, None, UNSET] = None, style: typing.Union[str, None, UNSET] = None, user: typing.Union[str, None, UNSET] = None, response_format: typing.Union[str, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, _baml: _BamlOptions | None = None) -> ImageClient:
+    async def new(*, model: typing.Union[str, UNSET] = "gpt-image-2.6-sunburst", api_key: typing.Union[ai.Credential, None, UNSET] = None, base_url: typing.Union[ai.Credential, None, UNSET] = None, n: typing.Union[int, None, UNSET] = None, size: typing.Union[str, None, UNSET] = None, quality: typing.Union[str, None, UNSET] = None, background: typing.Union[str, None, UNSET] = None, output_format: typing.Union[str, None, UNSET] = None, output_compression: typing.Union[int, None, UNSET] = None, moderation: typing.Union[str, None, UNSET] = None, style: typing.Union[str, None, UNSET] = None, user: typing.Union[str, None, UNSET] = None, response_format: typing.Union[str, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, _baml: _BamlOptions | None = None) -> ImageClient:
         """Creates a client. Construction reads no environment variable, so
         declaring one is always safe; credentials and endpoints resolve when a
         request is built."""
     @staticmethod
-    async def new_async(*, model: typing.Union[str, UNSET] = "gpt-image-1", api_key: typing.Union[ai.Credential, None, UNSET] = None, base_url: typing.Union[ai.Credential, None, UNSET] = None, n: typing.Union[int, None, UNSET] = None, size: typing.Union[str, None, UNSET] = None, quality: typing.Union[str, None, UNSET] = None, background: typing.Union[str, None, UNSET] = None, output_format: typing.Union[str, None, UNSET] = None, output_compression: typing.Union[int, None, UNSET] = None, moderation: typing.Union[str, None, UNSET] = None, style: typing.Union[str, None, UNSET] = None, user: typing.Union[str, None, UNSET] = None, response_format: typing.Union[str, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, _baml: _BamlOptions | None = None) -> ImageClient:
+    def new_sync(*, model: typing.Union[str, UNSET] = "gpt-image-2.6-sunburst", api_key: typing.Union[ai.Credential, None, UNSET] = None, base_url: typing.Union[ai.Credential, None, UNSET] = None, n: typing.Union[int, None, UNSET] = None, size: typing.Union[str, None, UNSET] = None, quality: typing.Union[str, None, UNSET] = None, background: typing.Union[str, None, UNSET] = None, output_format: typing.Union[str, None, UNSET] = None, output_compression: typing.Union[int, None, UNSET] = None, moderation: typing.Union[str, None, UNSET] = None, style: typing.Union[str, None, UNSET] = None, user: typing.Union[str, None, UNSET] = None, response_format: typing.Union[str, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, _baml: _BamlOptions | None = None) -> ImageClient:
         """Creates a client. Construction reads no environment variable, so
         declaring one is always safe; credentials and endpoints resolve when a
         request is built."""
-    def resolved_api_key(self, *, _baml: _BamlOptions | None = None) -> str:
+    async def resolved_api_key(self, *, _baml: _BamlOptions | None = None) -> str:
         """The request-time credential: an explicit value, else the provider's
         canonical one. A missing credential is a catchable
         ai.errors.InvalidRequest rather than a panic, so the caller's
@@ -395,7 +411,7 @@ class ImageClient(pydantic.BaseModel):
 
         Raises:
             Io, ParseError, InvalidRequest"""
-    async def resolved_api_key_async(self, *, _baml: _BamlOptions | None = None) -> str:
+    def resolved_api_key_sync(self, *, _baml: _BamlOptions | None = None) -> str:
         """The request-time credential: an explicit value, else the provider's
         canonical one. A missing credential is a catchable
         ai.errors.InvalidRequest rather than a panic, so the caller's
@@ -403,12 +419,12 @@ class ImageClient(pydantic.BaseModel):
 
         Raises:
             Io, ParseError, InvalidRequest"""
-    def resolved_base_url(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+    async def resolved_base_url(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
         """The request-time base URL, or null for the provider default.
 
         Raises:
             Io, ParseError"""
-    async def resolved_base_url_async(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+    def resolved_base_url_sync(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
         """The request-time base URL, or null for the provider default.
 
         Raises:
@@ -430,52 +446,52 @@ class OllamaClient(pydantic.BaseModel):
     capture_wire: bool
     timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None] = None
     @staticmethod
-    def new(model: str, *, base_url: typing.Union[ai.Credential, None, UNSET] = None, api_key: typing.Union[ai.Credential, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, max_tokens: typing.Union[int, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, stop: typing.Union[typing.List[str], None, UNSET] = None, seed: typing.Union[int, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, _baml: _BamlOptions | None = None) -> OllamaClient:
+    async def new(model: str, *, base_url: typing.Union[ai.Credential, None, UNSET] = None, api_key: typing.Union[ai.Credential, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, max_tokens: typing.Union[int, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, stop: typing.Union[typing.List[str], None, UNSET] = None, seed: typing.Union[int, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, _baml: _BamlOptions | None = None) -> OllamaClient:
         """Creates a client. Construction reads no environment variable, so
         declaring one is always safe; credentials and endpoints resolve when a
         request is built."""
     @staticmethod
-    async def new_async(model: str, *, base_url: typing.Union[ai.Credential, None, UNSET] = None, api_key: typing.Union[ai.Credential, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, max_tokens: typing.Union[int, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, stop: typing.Union[typing.List[str], None, UNSET] = None, seed: typing.Union[int, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, _baml: _BamlOptions | None = None) -> OllamaClient:
+    def new_sync(model: str, *, base_url: typing.Union[ai.Credential, None, UNSET] = None, api_key: typing.Union[ai.Credential, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, max_tokens: typing.Union[int, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, stop: typing.Union[typing.List[str], None, UNSET] = None, seed: typing.Union[int, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, _baml: _BamlOptions | None = None) -> OllamaClient:
         """Creates a client. Construction reads no environment variable, so
         declaring one is always safe; credentials and endpoints resolve when a
         request is built."""
-    def resolved_api_key(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+    async def resolved_api_key(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
         """The request-time credential, if one is configured. Ollama requires
         none, so `null` is the ordinary case and no auth header is sent.
 
         Raises:
             Io, ParseError"""
-    async def resolved_api_key_async(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+    def resolved_api_key_sync(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
         """The request-time credential, if one is configured. Ollama requires
         none, so `null` is the ordinary case and no auth header is sent.
 
         Raises:
             Io, ParseError"""
-    def resolved_base_url(self, *, _baml: _BamlOptions | None = None) -> str:
+    async def resolved_base_url(self, *, _baml: _BamlOptions | None = None) -> str:
         """The request-time base URL, or `http://localhost:11434/v1`. The `/v1`
         is load-bearing: Ollama serves the OpenAI-compatible API only there.
 
         Raises:
             Io, ParseError"""
-    async def resolved_base_url_async(self, *, _baml: _BamlOptions | None = None) -> str:
+    def resolved_base_url_sync(self, *, _baml: _BamlOptions | None = None) -> str:
         """The request-time base URL, or `http://localhost:11434/v1`. The `/v1`
         is load-bearing: Ollama serves the OpenAI-compatible API only there.
 
         Raises:
             Io, ParseError"""
-    def compat(self, *, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatCompat:
+    async def compat(self, *, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatCompat:
         """The provider record: everything the shared chat core needs to know
         about this endpoint.
 
         Raises:
             Io, ParseError"""
-    async def compat_async(self, *, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatCompat:
+    def compat_sync(self, *, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatCompat:
         """The provider record: everything the shared chat core needs to know
         about this endpoint.
 
         Raises:
             Io, ParseError"""
-    def params(self, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatParams:
+    async def params(self, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatParams:
         """The per-request parameters handed to the shared chat core.
 
         # Parameters
@@ -485,7 +501,7 @@ class OllamaClient(pydantic.BaseModel):
 
         Raises:
             Io, ParseError"""
-    async def params_async(self, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatParams:
+    def params_sync(self, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatParams:
         """The per-request parameters handed to the shared chat core.
 
         # Parameters
@@ -512,52 +528,52 @@ class OpenRouterClient(pydantic.BaseModel):
     capture_wire: bool
     timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None] = None
     @staticmethod
-    def new(model: str, *, api_key: typing.Union[ai.Credential, None, UNSET] = None, base_url: typing.Union[ai.Credential, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, max_tokens: typing.Union[int, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, stop: typing.Union[typing.List[str], None, UNSET] = None, seed: typing.Union[int, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, _baml: _BamlOptions | None = None) -> OpenRouterClient:
+    async def new(model: str, *, api_key: typing.Union[ai.Credential, None, UNSET] = None, base_url: typing.Union[ai.Credential, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, max_tokens: typing.Union[int, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, stop: typing.Union[typing.List[str], None, UNSET] = None, seed: typing.Union[int, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, _baml: _BamlOptions | None = None) -> OpenRouterClient:
         """Creates a client. Construction reads no environment variable, so
         declaring one is always safe; credentials and endpoints resolve when a
         request is built."""
     @staticmethod
-    async def new_async(model: str, *, api_key: typing.Union[ai.Credential, None, UNSET] = None, base_url: typing.Union[ai.Credential, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, max_tokens: typing.Union[int, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, stop: typing.Union[typing.List[str], None, UNSET] = None, seed: typing.Union[int, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, _baml: _BamlOptions | None = None) -> OpenRouterClient:
+    def new_sync(model: str, *, api_key: typing.Union[ai.Credential, None, UNSET] = None, base_url: typing.Union[ai.Credential, None, UNSET] = None, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, max_tokens: typing.Union[int, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, stop: typing.Union[typing.List[str], None, UNSET] = None, seed: typing.Union[int, None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, _baml: _BamlOptions | None = None) -> OpenRouterClient:
         """Creates a client. Construction reads no environment variable, so
         declaring one is always safe; credentials and endpoints resolve when a
         request is built."""
-    def resolved_api_key(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+    async def resolved_api_key(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
         """The request-time credential: the explicit value, else
         `OPENROUTER_API_KEY`. Null is reported as a configuration error when
         the request is built.
 
         Raises:
             Io, ParseError"""
-    async def resolved_api_key_async(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+    def resolved_api_key_sync(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
         """The request-time credential: the explicit value, else
         `OPENROUTER_API_KEY`. Null is reported as a configuration error when
         the request is built.
 
         Raises:
             Io, ParseError"""
-    def resolved_base_url(self, *, _baml: _BamlOptions | None = None) -> str:
+    async def resolved_base_url(self, *, _baml: _BamlOptions | None = None) -> str:
         """The request-time base URL, or `https://openrouter.ai/api/v1`.
 
         Raises:
             Io, ParseError"""
-    async def resolved_base_url_async(self, *, _baml: _BamlOptions | None = None) -> str:
+    def resolved_base_url_sync(self, *, _baml: _BamlOptions | None = None) -> str:
         """The request-time base URL, or `https://openrouter.ai/api/v1`.
 
         Raises:
             Io, ParseError"""
-    def compat(self, *, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatCompat:
+    async def compat(self, *, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatCompat:
         """The provider record: everything the shared chat core needs to know
         about this endpoint.
 
         Raises:
             Io, ParseError"""
-    async def compat_async(self, *, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatCompat:
+    def compat_sync(self, *, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatCompat:
         """The provider record: everything the shared chat core needs to know
         about this endpoint.
 
         Raises:
             Io, ParseError"""
-    def params(self, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatParams:
+    async def params(self, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatParams:
         """The per-request parameters handed to the shared chat core.
 
         # Parameters
@@ -567,7 +583,7 @@ class OpenRouterClient(pydantic.BaseModel):
 
         Raises:
             Io, ParseError"""
-    async def params_async(self, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatParams:
+    def params_sync(self, *, preview: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> vendor.openai.internal.ChatParams:
         """The per-request parameters handed to the shared chat core.
 
         # Parameters
@@ -598,7 +614,7 @@ class ResponsesClient(pydantic.BaseModel):
     capture_wire: bool
     structured_output: bool
     @staticmethod
-    def new(*, model: typing.Union[str, UNSET] = "gpt-4o-mini", api_key: typing.Union[ai.Credential, None, UNSET] = None, base_url: typing.Union[ai.Credential, None, UNSET] = None, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, max_output_tokens: typing.Union[int, None, UNSET] = None, reasoning_effort: typing.Union[str, None, UNSET] = None, reasoning_summary: typing.Union[str, None, UNSET] = None, verbosity: typing.Union[str, None, UNSET] = None, parallel_tool_calls: typing.Union[bool, None, UNSET] = None, store: typing.Union[bool, UNSET] = False, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, structured_output: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ResponsesClient:
+    async def new(*, model: typing.Union[str, UNSET] = "gpt-4o-mini", api_key: typing.Union[ai.Credential, None, UNSET] = None, base_url: typing.Union[ai.Credential, None, UNSET] = None, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, max_output_tokens: typing.Union[int, None, UNSET] = None, reasoning_effort: typing.Union[str, None, UNSET] = None, reasoning_summary: typing.Union[str, None, UNSET] = None, verbosity: typing.Union[str, None, UNSET] = None, parallel_tool_calls: typing.Union[bool, None, UNSET] = None, store: typing.Union[bool, UNSET] = False, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, structured_output: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ResponsesClient:
         """Creates a client. Construction reads no environment variable, so
         declaring one is always safe; credentials and endpoints resolve when a
         request is built.
@@ -610,7 +626,7 @@ class ResponsesClient(pydantic.BaseModel):
           the output type's schema, documentation included, so a prompt need
           not include `${ctx.output_format()}`."""
     @staticmethod
-    async def new_async(*, model: typing.Union[str, UNSET] = "gpt-4o-mini", api_key: typing.Union[ai.Credential, None, UNSET] = None, base_url: typing.Union[ai.Credential, None, UNSET] = None, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, max_output_tokens: typing.Union[int, None, UNSET] = None, reasoning_effort: typing.Union[str, None, UNSET] = None, reasoning_summary: typing.Union[str, None, UNSET] = None, verbosity: typing.Union[str, None, UNSET] = None, parallel_tool_calls: typing.Union[bool, None, UNSET] = None, store: typing.Union[bool, UNSET] = False, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, structured_output: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ResponsesClient:
+    def new_sync(*, model: typing.Union[str, UNSET] = "gpt-4o-mini", api_key: typing.Union[ai.Credential, None, UNSET] = None, base_url: typing.Union[ai.Credential, None, UNSET] = None, timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None, UNSET] = None, temperature: typing.Union[float, None, UNSET] = None, top_p: typing.Union[float, None, UNSET] = None, max_output_tokens: typing.Union[int, None, UNSET] = None, reasoning_effort: typing.Union[str, None, UNSET] = None, reasoning_summary: typing.Union[str, None, UNSET] = None, verbosity: typing.Union[str, None, UNSET] = None, parallel_tool_calls: typing.Union[bool, None, UNSET] = None, store: typing.Union[bool, UNSET] = False, request_body: typing.Union[baml.json.json, None, UNSET] = None, headers: typing.Union[typing.Dict[str, str], None, UNSET] = None, query_params: typing.Union[typing.Dict[str, str], None, UNSET] = None, capture_wire: typing.Union[bool, UNSET] = True, structured_output: typing.Union[bool, UNSET] = False, _baml: _BamlOptions | None = None) -> ResponsesClient:
         """Creates a client. Construction reads no environment variable, so
         declaring one is always safe; credentials and endpoints resolve when a
         request is built.
@@ -621,7 +637,7 @@ class ResponsesClient(pydantic.BaseModel):
           answer strictly (see the field of the same name). The model sees
           the output type's schema, documentation included, so a prompt need
           not include `${ctx.output_format()}`."""
-    def resolved_api_key(self, *, _baml: _BamlOptions | None = None) -> str:
+    async def resolved_api_key(self, *, _baml: _BamlOptions | None = None) -> str:
         """The request-time credential: an explicit value (a literal, or the value
         of the variable an `env.NAME` ref points at), else the provider's
         canonical one. Nothing here runs before the request.
@@ -633,7 +649,7 @@ class ResponsesClient(pydantic.BaseModel):
 
         Raises:
             Io, ParseError, InvalidRequest"""
-    async def resolved_api_key_async(self, *, _baml: _BamlOptions | None = None) -> str:
+    def resolved_api_key_sync(self, *, _baml: _BamlOptions | None = None) -> str:
         """The request-time credential: an explicit value (a literal, or the value
         of the variable an `env.NAME` ref points at), else the provider's
         canonical one. Nothing here runs before the request.
@@ -645,12 +661,12 @@ class ResponsesClient(pydantic.BaseModel):
 
         Raises:
             Io, ParseError, InvalidRequest"""
-    def resolved_base_url(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+    async def resolved_base_url(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
         """The request-time base URL, or null for the provider default.
 
         Raises:
             Io, ParseError"""
-    async def resolved_base_url_async(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
+    def resolved_base_url_sync(self, *, _baml: _BamlOptions | None = None) -> typing.Optional[str]:
         """The request-time base URL, or null for the provider default.
 
         Raises:

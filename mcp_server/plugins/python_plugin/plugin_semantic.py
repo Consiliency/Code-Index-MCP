@@ -28,6 +28,7 @@ from ...plugin_base_enhanced import PluginWithSemanticSearch
 from ...storage.sqlite_store import SQLiteStore
 from ...utils.fuzzy_indexer import FuzzyIndexer
 from ...utils.treesitter_wrapper import TreeSitterWrapper
+from ..language_registry import get_language_by_extension
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +65,9 @@ class PythonPluginSemantic(PluginWithSemanticSearch):
 
     def _preindex(self) -> None:
         """Pre-index Python files in the current directory."""
-        for path in Path(".").rglob("*.py"):
+        for path in Path(".").rglob("*.py*"):
+            if not self.supports(path):
+                continue
             try:
                 text = path.read_text()
                 self._indexer.add_file(str(path), text)
@@ -73,7 +76,7 @@ class PythonPluginSemantic(PluginWithSemanticSearch):
 
     def supports(self, path: str | Path) -> bool:
         """Return True if file extension matches plugin."""
-        return Path(path).suffix == ".py"
+        return get_language_by_extension(Path(path).suffix) == "python"
 
     def indexFile(self, path: str | Path, content: str) -> IndexShard:
         """Index a Python file with optional semantic embeddings."""
@@ -178,6 +181,10 @@ class PythonPluginSemantic(PluginWithSemanticSearch):
                         method_end = method_node.end_point[0] + 1
                         method_sig = self._extract_function_signature(method_node, content)
                         method_doc = self._extract_docstring(method_node, content)
+                        method_metadata = {
+                            "parent_class": name,
+                            "qualified_name": f"{name}.{method_name}",
+                        }
                         if self._sqlite_store and file_id:
                             method_id = self._sqlite_store.store_symbol(
                                 file_id,
@@ -186,7 +193,7 @@ class PythonPluginSemantic(PluginWithSemanticSearch):
                                 method_start,
                                 method_end,
                                 signature=method_sig,
-                                metadata={"parent_class": name},
+                                metadata=method_metadata,
                             )
                             self._indexer.add_symbol(
                                 method_name,
@@ -198,6 +205,7 @@ class PythonPluginSemantic(PluginWithSemanticSearch):
                             {
                                 "symbol": method_name,
                                 "kind": "method",
+                                "metadata": method_metadata,
                                 "signature": method_sig,
                                 "line": method_start,
                                 "end_line": method_end,
@@ -290,7 +298,9 @@ class PythonPluginSemantic(PluginWithSemanticSearch):
 
     def getDefinition(self, symbol: str) -> SymbolDef | None:
         """Get symbol definition using Jedi."""
-        for path in Path(".").rglob("*.py"):
+        for path in Path(".").rglob("*.py*"):
+            if not self.supports(path):
+                continue
             try:
                 source = path.read_text()
                 script = jedi.Script(code=source, path=str(path))
@@ -322,7 +332,9 @@ class PythonPluginSemantic(PluginWithSemanticSearch):
         """Find all references to a symbol."""
         refs: list[Reference] = []
         seen: set[tuple[str, int]] = set()
-        for path in Path(".").rglob("*.py"):
+        for path in Path(".").rglob("*.py*"):
+            if not self.supports(path):
+                continue
             try:
                 source = path.read_text()
                 script = jedi.Script(code=source, path=str(path))

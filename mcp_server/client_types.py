@@ -6,7 +6,38 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from mcp_server.indexing.decision_policy import ROLES, Role
 from mcp_server.indexing.source_metadata import normalize_friction_category
+
+SEARCH_ERROR_LABELS = {
+    "semantic_mode_conflict": "Conflicting search mode",
+    "unsupported_search_mode": "Unsupported search mode",
+    "unsupported_search_filters": "Unsupported search filters",
+    "unsupported_query": "Unsupported query",
+    "search_failed": "Search failed",
+}
+
+
+class SearchRequestError(ValueError):
+    """A search option refusal with a public code and safe remediation."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def validate_search_mode(*, semantic: bool, fuzzy: bool, filtered: bool) -> None:
+    """Reject combinations that would silently change the requested engine."""
+    if semantic and fuzzy:
+        raise SearchRequestError(
+            "semantic_mode_conflict",
+            "Choose semantic=true or fuzzy=true, or issue two separate searches.",
+        )
+    if fuzzy and filtered:
+        raise SearchRequestError(
+            "unsupported_search_filters",
+            "Fuzzy search cannot apply source filters. Use lexical or semantic search.",
+        )
 
 
 class SourceType(str, Enum):
@@ -29,6 +60,12 @@ def _normalize_list(values: tuple[str, ...]) -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class ClientSearchOptions:
+    """Use literal code terms by default or select one of semantic and fuzzy.
+
+    Setting both returns a result with code ``semantic_mode_conflict``.
+    Issue separate searches to retrieve both sets of matches.
+    """
+
     query: str
     repository: str | None = None
     semantic: bool = False
@@ -39,8 +76,11 @@ class ClientSearchOptions:
     history_labels: tuple[str, ...] = field(default_factory=tuple)
     history_repos: tuple[str, ...] = field(default_factory=tuple)
     include_source_metadata: bool = False
+    role: Role | None = None
 
     def __post_init__(self) -> None:
+        if self.role is not None and (type(self.role) is not str or self.role not in ROLES):
+            raise ValueError("role must be defines, calls, tests or config")
         if not self.query.strip():
             raise ValueError("'query' parameter is required")
         if self.limit < 1:
@@ -77,6 +117,8 @@ class ClientSearchMatch:
     semantic_source: str | None = None
     semantic_profile_id: str | None = None
     semantic_collection_name: str | None = None
+    language: str | None = None
+    _snippet_line: int | None = None
 
 
 @dataclass(frozen=True)
@@ -103,6 +145,7 @@ class ClientSearchResult:
     #: Readiness ``coverage`` when the published generation left languages
     #: out (Consiliency/Code-Index-MCP#117); None while coverage is complete.
     coverage: dict[str, Any] | None = None
+    rerank: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)

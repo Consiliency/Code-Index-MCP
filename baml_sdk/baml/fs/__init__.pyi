@@ -27,12 +27,11 @@ import pydantic
 
 from ..._invocation_types import BamlOptions as _BamlOptions
 
-from baml_bridge import BamlPyHandle as _BamlPyHandle
+from baml_bridge import BamlOpaque as _BamlOpaque
 
 
-class File(pydantic.BaseModel):
-    field_handle: _BamlPyHandle = pydantic.Field(alias="_handle")
-    def text(self, *, _baml: _BamlOptions | None = None) -> str:
+class File(_BamlOpaque):
+    async def text(self, *, _baml: _BamlOptions | None = None) -> str:
         """Reads the entire remaining file contents as a UTF-8 string.
 
         # Throws
@@ -42,7 +41,7 @@ class File(pydantic.BaseModel):
 
         Raises:
             Io, ParseError"""
-    async def text_async(self, *, _baml: _BamlOptions | None = None) -> str:
+    def text_sync(self, *, _baml: _BamlOptions | None = None) -> str:
         """Reads the entire remaining file contents as a UTF-8 string.
 
         # Throws
@@ -52,7 +51,7 @@ class File(pydantic.BaseModel):
 
         Raises:
             Io, ParseError"""
-    def bytes(self, *, _baml: _BamlOptions | None = None) -> bytes:
+    async def bytes(self, *, _baml: _BamlOptions | None = None) -> bytes:
         """Reads the entire remaining file contents as raw bytes.
 
         # Throws
@@ -61,7 +60,7 @@ class File(pydantic.BaseModel):
 
         Raises:
             Io"""
-    async def bytes_async(self, *, _baml: _BamlOptions | None = None) -> bytes:
+    def bytes_sync(self, *, _baml: _BamlOptions | None = None) -> bytes:
         """Reads the entire remaining file contents as raw bytes.
 
         # Throws
@@ -70,7 +69,7 @@ class File(pydantic.BaseModel):
 
         Raises:
             Io"""
-    def close(self, *, _baml: _BamlOptions | None = None) -> None:
+    async def close(self, *, _baml: _BamlOptions | None = None) -> None:
         """Closes the file handle, flushing any pending writes.
         Closing is an idempotent operation: calling `close()` multiple times is safe.
 
@@ -80,7 +79,7 @@ class File(pydantic.BaseModel):
 
         Raises:
             Io"""
-    async def close_async(self, *, _baml: _BamlOptions | None = None) -> None:
+    def close_sync(self, *, _baml: _BamlOptions | None = None) -> None:
         """Closes the file handle, flushing any pending writes.
         Closing is an idempotent operation: calling `close()` multiple times is safe.
 
@@ -90,7 +89,7 @@ class File(pydantic.BaseModel):
 
         Raises:
             Io"""
-    def seek_from(self, whence: typing.Union[typing.Literal["start"], typing.Literal["current"], typing.Literal["end"]], offset: int, *, _baml: _BamlOptions | None = None) -> int:
+    async def seek_from(self, whence: typing.Union[typing.Literal["start"], typing.Literal["current"], typing.Literal["end"]], offset: int, *, _baml: _BamlOptions | None = None) -> int:
         """Moves the file cursor. `whence` is `"start"`, `"current"`, or `"end"`. Returns the new cursor position in bytes.
 
         Throws `InvalidArgument` if `offset` is negative when paired with
@@ -98,7 +97,7 @@ class File(pydantic.BaseModel):
 
         Raises:
             Io, InvalidArgument"""
-    async def seek_from_async(self, whence: typing.Union[typing.Literal["start"], typing.Literal["current"], typing.Literal["end"]], offset: int, *, _baml: _BamlOptions | None = None) -> int:
+    def seek_from_sync(self, whence: typing.Union[typing.Literal["start"], typing.Literal["current"], typing.Literal["end"]], offset: int, *, _baml: _BamlOptions | None = None) -> int:
         """Moves the file cursor. `whence` is `"start"`, `"current"`, or `"end"`. Returns the new cursor position in bytes.
 
         Throws `InvalidArgument` if `offset` is negative when paired with
@@ -106,7 +105,7 @@ class File(pydantic.BaseModel):
 
         Raises:
             Io, InvalidArgument"""
-    def write(self, data: typing.Union[str, bytes], *, _baml: _BamlOptions | None = None) -> int:
+    async def write(self, data: typing.Union[str, bytes], *, _baml: _BamlOptions | None = None) -> int:
         """Writes all of `data` to the file at the current cursor position.
         Returns the encoded byte count.
 
@@ -117,7 +116,7 @@ class File(pydantic.BaseModel):
 
         Raises:
             Io"""
-    async def write_async(self, data: typing.Union[str, bytes], *, _baml: _BamlOptions | None = None) -> int:
+    def write_sync(self, data: typing.Union[str, bytes], *, _baml: _BamlOptions | None = None) -> int:
         """Writes all of `data` to the file at the current cursor position.
         Returns the encoded byte count.
 
@@ -130,7 +129,7 @@ class File(pydantic.BaseModel):
             Io"""
 
 
-def open(path: str, mode: typing.Union[typing.Literal["r"], typing.Literal["r+"], typing.Literal["w"], typing.Literal["w+"], typing.Literal["a"], typing.Literal["a+"]], *, _baml: _BamlOptions | None = None) -> File:
+async def open(path: str, mode: typing.Union[typing.Literal["r"], typing.Literal["r+"], typing.Literal["w"], typing.Literal["w+"], typing.Literal["a"], typing.Literal["a+"]], *, _baml: _BamlOptions | None = None) -> File:
     """Opens the file at `path` with the given `mode`.
 
     Mode values: `"r"` (read), `"r+"` (read/write), `"w"` (write/truncate),
@@ -138,7 +137,7 @@ def open(path: str, mode: typing.Union[typing.Literal["r"], typing.Literal["r+"]
 
     Raises:
         Io, InvalidArgument"""
-async def open_async(path: str, mode: typing.Union[typing.Literal["r"], typing.Literal["r+"], typing.Literal["w"], typing.Literal["w+"], typing.Literal["a"], typing.Literal["a+"]], *, _baml: _BamlOptions | None = None) -> File:
+def open_sync(path: str, mode: typing.Union[typing.Literal["r"], typing.Literal["r+"], typing.Literal["w"], typing.Literal["w+"], typing.Literal["a"], typing.Literal["a+"]], *, _baml: _BamlOptions | None = None) -> File:
     """Opens the file at `path` with the given `mode`.
 
     Mode values: `"r"` (read), `"r+"` (read/write), `"w"` (write/truncate),
@@ -148,19 +147,19 @@ async def open_async(path: str, mode: typing.Union[typing.Literal["r"], typing.L
         Io, InvalidArgument"""
 
 
-def exists(path: str, *, _baml: _BamlOptions | None = None) -> bool:
+async def exists(path: str, *, _baml: _BamlOptions | None = None) -> bool:
     """Returns `true` if a file or directory exists at `path`.
 
     Raises:
         Io"""
-async def exists_async(path: str, *, _baml: _BamlOptions | None = None) -> bool:
+def exists_sync(path: str, *, _baml: _BamlOptions | None = None) -> bool:
     """Returns `true` if a file or directory exists at `path`.
 
     Raises:
         Io"""
 
 
-def remove(path: str, *, _baml: _BamlOptions | None = None) -> None:
+async def remove(path: str, *, _baml: _BamlOptions | None = None) -> None:
     """Removes the file at `path`. Throws `Io` if the file does not exist or cannot be deleted.
 
     This handles regular files only. To delete a directory use `remove_dir`
@@ -168,7 +167,7 @@ def remove(path: str, *, _baml: _BamlOptions | None = None) -> None:
 
     Raises:
         Io"""
-async def remove_async(path: str, *, _baml: _BamlOptions | None = None) -> None:
+def remove_sync(path: str, *, _baml: _BamlOptions | None = None) -> None:
     """Removes the file at `path`. Throws `Io` if the file does not exist or cannot be deleted.
 
     This handles regular files only. To delete a directory use `remove_dir`
@@ -178,25 +177,25 @@ async def remove_async(path: str, *, _baml: _BamlOptions | None = None) -> None:
         Io"""
 
 
-def size(path: str, *, _baml: _BamlOptions | None = None) -> int:
+async def size(path: str, *, _baml: _BamlOptions | None = None) -> int:
     """Returns the size of the file at `path` in bytes.
 
     Raises:
         Io"""
-async def size_async(path: str, *, _baml: _BamlOptions | None = None) -> int:
+def size_sync(path: str, *, _baml: _BamlOptions | None = None) -> int:
     """Returns the size of the file at `path` in bytes.
 
     Raises:
         Io"""
 
 
-def read(path: str, *, _baml: _BamlOptions | None = None) -> str:
+async def read(path: str, *, _baml: _BamlOptions | None = None) -> str:
     """Reads the entire contents of the file at `path` as a UTF-8 string.
     Throws `ParseError` if the file's bytes are not valid UTF-8.
 
     Raises:
         Io, ParseError"""
-async def read_async(path: str, *, _baml: _BamlOptions | None = None) -> str:
+def read_sync(path: str, *, _baml: _BamlOptions | None = None) -> str:
     """Reads the entire contents of the file at `path` as a UTF-8 string.
     Throws `ParseError` if the file's bytes are not valid UTF-8.
 
@@ -204,24 +203,24 @@ async def read_async(path: str, *, _baml: _BamlOptions | None = None) -> str:
         Io, ParseError"""
 
 
-def write(path: str, content: str, *, _baml: _BamlOptions | None = None) -> int:
+async def write(path: str, content: str, *, _baml: _BamlOptions | None = None) -> int:
     """Writes `content` to the file at `path`, creating or truncating it. Returns the number of bytes written.
 
     Raises:
         Io"""
-async def write_async(path: str, content: str, *, _baml: _BamlOptions | None = None) -> int:
+def write_sync(path: str, content: str, *, _baml: _BamlOptions | None = None) -> int:
     """Writes `content` to the file at `path`, creating or truncating it. Returns the number of bytes written.
 
     Raises:
         Io"""
 
 
-def write_bytes(path: str, content: bytes, *, _baml: _BamlOptions | None = None) -> int:
+async def write_bytes(path: str, content: bytes, *, _baml: _BamlOptions | None = None) -> int:
     """Writes raw bytes `content` to the file at `path`, creating or truncating it. Returns the number of bytes written.
 
     Raises:
         Io"""
-async def write_bytes_async(path: str, content: bytes, *, _baml: _BamlOptions | None = None) -> int:
+def write_bytes_sync(path: str, content: bytes, *, _baml: _BamlOptions | None = None) -> int:
     """Writes raw bytes `content` to the file at `path`, creating or truncating it. Returns the number of bytes written.
 
     Raises:
@@ -239,37 +238,37 @@ class MkdirOptions(pydantic.BaseModel):
     recursive: bool
 
 
-def read_dir(path: str, *, _baml: _BamlOptions | None = None) -> typing.List[DirEntry]:
+async def read_dir(path: str, *, _baml: _BamlOptions | None = None) -> typing.List[DirEntry]:
     """Returns an array of directory entries for the directory at `path`.
 
     Raises:
         Io"""
-async def read_dir_async(path: str, *, _baml: _BamlOptions | None = None) -> typing.List[DirEntry]:
+def read_dir_sync(path: str, *, _baml: _BamlOptions | None = None) -> typing.List[DirEntry]:
     """Returns an array of directory entries for the directory at `path`.
 
     Raises:
         Io"""
 
 
-def mkdir(path: str, options: MkdirOptions, *, _baml: _BamlOptions | None = None) -> None:
+async def mkdir(path: str, options: MkdirOptions, *, _baml: _BamlOptions | None = None) -> None:
     """Creates the directory at `path`. Pass `MkdirOptions { recursive: true }` to create parent directories.
 
     Raises:
         Io"""
-async def mkdir_async(path: str, options: MkdirOptions, *, _baml: _BamlOptions | None = None) -> None:
+def mkdir_sync(path: str, options: MkdirOptions, *, _baml: _BamlOptions | None = None) -> None:
     """Creates the directory at `path`. Pass `MkdirOptions { recursive: true }` to create parent directories.
 
     Raises:
         Io"""
 
 
-def remove_dir(path: str, *, _baml: _BamlOptions | None = None) -> None:
+async def remove_dir(path: str, *, _baml: _BamlOptions | None = None) -> None:
     """Removes the empty directory at `path`. Throws `Io` if `path` is not a
     directory, is not empty, or does not exist. Mirrors Bun's `fs.promises.rmdir`.
 
     Raises:
         Io"""
-async def remove_dir_async(path: str, *, _baml: _BamlOptions | None = None) -> None:
+def remove_dir_sync(path: str, *, _baml: _BamlOptions | None = None) -> None:
     """Removes the empty directory at `path`. Throws `Io` if `path` is not a
     directory, is not empty, or does not exist. Mirrors Bun's `fs.promises.rmdir`.
 
@@ -277,7 +276,7 @@ async def remove_dir_async(path: str, *, _baml: _BamlOptions | None = None) -> N
         Io"""
 
 
-def remove_dir_all(path: str, *, _baml: _BamlOptions | None = None) -> None:
+async def remove_dir_all(path: str, *, _baml: _BamlOptions | None = None) -> None:
     """Recursively removes the directory at `path` and all of its contents.
     Idempotent: returns successfully if `path` does not exist. Like Bun's
     `fs.promises.rm(path, { recursive: true, force: true })` for directory trees
@@ -286,7 +285,7 @@ def remove_dir_all(path: str, *, _baml: _BamlOptions | None = None) -> None:
 
     Raises:
         Io"""
-async def remove_dir_all_async(path: str, *, _baml: _BamlOptions | None = None) -> None:
+def remove_dir_all_sync(path: str, *, _baml: _BamlOptions | None = None) -> None:
     """Recursively removes the directory at `path` and all of its contents.
     Idempotent: returns successfully if `path` does not exist. Like Bun's
     `fs.promises.rm(path, { recursive: true, force: true })` for directory trees
@@ -297,7 +296,7 @@ async def remove_dir_all_async(path: str, *, _baml: _BamlOptions | None = None) 
         Io"""
 
 
-def chmod(path: str, mode: int, *, _baml: _BamlOptions | None = None) -> None:
+async def chmod(path: str, mode: int, *, _baml: _BamlOptions | None = None) -> None:
     """Changes the permissions of the file at `path` to `mode`.
 
     `mode` is the POSIX (unix) mode octal permissions value:
@@ -320,7 +319,7 @@ def chmod(path: str, mode: int, *, _baml: _BamlOptions | None = None) -> None:
 
     Raises:
         Io, InvalidArgument"""
-async def chmod_async(path: str, mode: int, *, _baml: _BamlOptions | None = None) -> None:
+def chmod_sync(path: str, mode: int, *, _baml: _BamlOptions | None = None) -> None:
     """Changes the permissions of the file at `path` to `mode`.
 
     `mode` is the POSIX (unix) mode octal permissions value:
@@ -345,7 +344,7 @@ async def chmod_async(path: str, mode: int, *, _baml: _BamlOptions | None = None
         Io, InvalidArgument"""
 
 
-def symlink(target: str, path: str, *, _baml: _BamlOptions | None = None) -> None:
+async def symlink(target: str, path: str, *, _baml: _BamlOptions | None = None) -> None:
     """Creates a symbolic link at `path` that points to `target`.
 
     `target` is stored verbatim and need not exist: a dangling link is created
@@ -362,7 +361,7 @@ def symlink(target: str, path: str, *, _baml: _BamlOptions | None = None) -> Non
 
     Raises:
         Io"""
-async def symlink_async(target: str, path: str, *, _baml: _BamlOptions | None = None) -> None:
+def symlink_sync(target: str, path: str, *, _baml: _BamlOptions | None = None) -> None:
     """Creates a symbolic link at `path` that points to `target`.
 
     `target` is stored verbatim and need not exist: a dangling link is created
@@ -376,6 +375,106 @@ async def symlink_async(target: str, path: str, *, _baml: _BamlOptions | None = 
     always a file link), and creating one requires Developer Mode or
     `SeCreateSymbolicLinkPrivilege`; without it the OS refuses and this throws
     `Io`.
+
+    Raises:
+        Io"""
+
+
+class Metadata(pydantic.BaseModel):
+    is_file: bool
+    is_dir: bool
+    is_executable: bool
+    modified_ms: typing.Optional[int] = None
+
+
+async def metadata(path: str, *, _baml: _BamlOptions | None = None) -> Metadata:
+    """Raises:
+        Io"""
+def metadata_sync(path: str, *, _baml: _BamlOptions | None = None) -> Metadata:
+    """Raises:
+        Io"""
+
+
+async def rename(source: str, destination: str, *, _baml: _BamlOptions | None = None) -> None:
+    """Renames a file or directory using the OS operation. Replacement semantics are platform dependent.
+
+    Raises:
+        Io"""
+def rename_sync(source: str, destination: str, *, _baml: _BamlOptions | None = None) -> None:
+    """Renames a file or directory using the OS operation. Replacement semantics are platform dependent.
+
+    Raises:
+        Io"""
+
+
+async def canonicalize(path: str, *, _baml: _BamlOptions | None = None) -> str:
+    """Returns the physical absolute path, resolving symlinks. The path must exist.
+
+    Raises:
+        Io"""
+def canonicalize_sync(path: str, *, _baml: _BamlOptions | None = None) -> str:
+    """Returns the physical absolute path, resolving symlinks. The path must exist.
+
+    Raises:
+        Io"""
+
+
+async def write_atomic(path: str, content: bytes, *, _baml: _BamlOptions | None = None) -> None:
+    """Writes through a unique temporary file beside destination, then atomically replaces it.
+    Readers observe either the old complete file or the new complete file.
+
+    Raises:
+        Io"""
+def write_atomic_sync(path: str, content: bytes, *, _baml: _BamlOptions | None = None) -> None:
+    """Writes through a unique temporary file beside destination, then atomically replaces it.
+    Readers observe either the old complete file or the new complete file.
+
+    Raises:
+        Io"""
+
+
+async def make_temp_dir(prefix: str, *, _baml: _BamlOptions | None = None) -> str:
+    """Creates a new, empty directory in the system temporary directory and
+    returns its absolute path. The name is `prefix` followed by random
+    characters, and only the current user can access it. Like Go's
+    `os.MkdirTemp` and Python's `tempfile.mkdtemp`, the directory is not
+    removed automatically: remove it with `remove_dir_all` when done.
+
+    # Throws
+
+    - `InvalidArgument` if `prefix` contains a path separator.
+    - `Io` if the directory cannot be created.
+
+    Raises:
+        Io, InvalidArgument"""
+def make_temp_dir_sync(prefix: str, *, _baml: _BamlOptions | None = None) -> str:
+    """Creates a new, empty directory in the system temporary directory and
+    returns its absolute path. The name is `prefix` followed by random
+    characters, and only the current user can access it. Like Go's
+    `os.MkdirTemp` and Python's `tempfile.mkdtemp`, the directory is not
+    removed automatically: remove it with `remove_dir_all` when done.
+
+    # Throws
+
+    - `InvalidArgument` if `prefix` contains a path separator.
+    - `Io` if the directory cannot be created.
+
+    Raises:
+        Io, InvalidArgument"""
+
+
+class Lock(_BamlOpaque):
+    async def close(self, *, _baml: _BamlOptions | None = None) -> None: ...
+    def close_sync(self, *, _baml: _BamlOptions | None = None) -> None: ...
+
+
+async def lock(path: str, timeout_ms: int, *, _baml: _BamlOptions | None = None) -> Lock:
+    """Acquires an exclusive advisory lock, waiting up to timeout_ms. Creates missing parent directories.
+
+    Raises:
+        Io"""
+def lock_sync(path: str, timeout_ms: int, *, _baml: _BamlOptions | None = None) -> Lock:
+    """Acquires an exclusive advisory lock, waiting up to timeout_ms. Creates missing parent directories.
 
     Raises:
         Io"""
@@ -384,31 +483,45 @@ async def symlink_async(target: str, path: str, *, _baml: _BamlOptions | None = 
 __all__ = [
     "File",
     "open",
-    "open_async",
+    "open_sync",
     "exists",
-    "exists_async",
+    "exists_sync",
     "remove",
-    "remove_async",
+    "remove_sync",
     "size",
-    "size_async",
+    "size_sync",
     "read",
-    "read_async",
+    "read_sync",
     "write",
-    "write_async",
+    "write_sync",
     "write_bytes",
-    "write_bytes_async",
+    "write_bytes_sync",
     "DirEntry",
     "MkdirOptions",
     "read_dir",
-    "read_dir_async",
+    "read_dir_sync",
     "mkdir",
-    "mkdir_async",
+    "mkdir_sync",
     "remove_dir",
-    "remove_dir_async",
+    "remove_dir_sync",
     "remove_dir_all",
-    "remove_dir_all_async",
+    "remove_dir_all_sync",
     "chmod",
-    "chmod_async",
+    "chmod_sync",
     "symlink",
-    "symlink_async",
+    "symlink_sync",
+    "Metadata",
+    "metadata",
+    "metadata_sync",
+    "rename",
+    "rename_sync",
+    "canonicalize",
+    "canonicalize_sync",
+    "write_atomic",
+    "write_atomic_sync",
+    "make_temp_dir",
+    "make_temp_dir_sync",
+    "Lock",
+    "lock",
+    "lock_sync",
 ]

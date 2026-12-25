@@ -3,4 +3,4 @@
 from mcp_server.cli.stdio_runner import main, run  # noqa: F401
 
 if __name__ == "__main__":
-    run()
+    run(owns_process=True)

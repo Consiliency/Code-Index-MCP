@@ -87,7 +87,13 @@ def test_decorated_declaration_sites(plugin_class, persist, tmp_path, monkeypatc
     shard = plugin.indexFile(tmp_path / "example.py", code)
     assert [(s["symbol"], s["kind"], *s["span"]) for s in shard["symbols"]] == expected
     assert all("@" not in s["signature"] for s in shard["symbols"])
+    for method in (s for s in shard["symbols"] if s["kind"] == "method"):
+        assert method["metadata"]["parent_class"] == "Example"
+        assert method["metadata"]["qualified_name"] == f"Example.{method['symbol']}"
     if store:
+        assert store.get_symbol("Example.async_method")[0]["line_start"] == 13
+        if plugin_class is PythonPlugin:
+            assert plugin.getDefinition("Example.async_method")["line"] == 13
         with sqlite3.connect(store.db_path) as conn:
             rows = conn.execute(
                 "SELECT name, kind, line_start, line_end, metadata FROM symbols ORDER BY line_start"
@@ -136,6 +142,7 @@ class TestPluginInitialization:
             encoding="utf-8",
         )
 
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         store.path_resolver = PathResolver(repo)
         plugin = PythonPlugin(sqlite_store=store, preindex=False)
@@ -194,6 +201,7 @@ class TestPluginInitialization:
             encoding="utf-8",
         )
 
+        (repo / ".mcp-index-bounded").write_text("code-index-mcp-v1\n")
         store = SQLiteStore(str(tmp_path / "index.db"))
         store.path_resolver = PathResolver(repo)
         plugin = PythonPlugin(sqlite_store=store, preindex=False)

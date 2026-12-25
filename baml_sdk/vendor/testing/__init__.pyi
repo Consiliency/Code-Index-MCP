@@ -25,25 +25,31 @@ import typing
 import typing_extensions
 import pydantic
 
+if typing.TYPE_CHECKING:
+    from ... import reflect
+    from ...baml import UNSET as UNSET
+
 from ..._invocation_types import BamlOptions as _BamlOptions
 
 
-Outcome: typing.TypeAlias = typing.Union[typing.Literal["pass"], typing.Literal["fail"], typing.Literal["error"]]
+Outcome: typing.TypeAlias = typing.Union[typing.Literal["pass"], typing.Literal["fail"], typing.Literal["error"], typing.Literal["skip"]]
 
 
-TestBody: typing.TypeAlias = typing.Callable[[], None]
+TestBody: typing.TypeAlias = typing.Callable[[], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]]
 
 
 class TestRegistration(pydantic.BaseModel):
     name: str
     body: TestBody
     runner: typing.Optional[TestRunner] = None
+    site: typing.Optional[str] = None
 
 
 class TestSetRegistration(pydantic.BaseModel):
     name: str
     collector: TestSetBody
     runner: typing.Optional[TestSetRunner] = None
+    site: typing.Optional[str] = None
 
 
 class InvalidTestName(pydantic.BaseModel):
@@ -52,52 +58,123 @@ class InvalidTestName(pydantic.BaseModel):
 
 class TestCollector(pydantic.BaseModel):
     prefix: str
+    source_site: typing.Optional[str] = None
     tests: typing.List[TestRegistration]
     testsets: typing.List[TestSetRegistration]
+    test_counts: typing.Dict[str, int]
+    testset_counts: typing.Dict[str, int]
     @staticmethod
-    def new(prefix: str, *, _baml: _BamlOptions | None = None) -> TestCollector: ...
+    async def new(prefix: str, *, _baml: _BamlOptions | None = None) -> TestCollector: ...
     @staticmethod
-    async def new_async(prefix: str, *, _baml: _BamlOptions | None = None) -> TestCollector: ...
-    def register_test(self, name: str, body: TestBody, runner: typing.Optional[TestRunner], *, _baml: _BamlOptions | None = None) -> None:
+    def new_sync(prefix: str, *, _baml: _BamlOptions | None = None) -> TestCollector: ...
+    async def register_test(self, name: str, body: TestBody, runner: typing.Optional[TestRunner], *, _baml: _BamlOptions | None = None) -> None:
         """Raises:
             InvalidTestName"""
-    async def register_test_async(self, name: str, body: TestBody, runner: typing.Optional[TestRunner], *, _baml: _BamlOptions | None = None) -> None:
+    def register_test_sync(self, name: str, body: TestBody, runner: typing.Optional[TestRunner], *, _baml: _BamlOptions | None = None) -> None:
         """Raises:
             InvalidTestName"""
-    def register_test_set(self, name: str, collector: TestSetBody, runner: typing.Optional[TestSetRunner], *, _baml: _BamlOptions | None = None) -> None:
+    async def _register_test_(self, name: str, body: TestBody, runner: typing.Optional[TestRunner], declaration_offset: typing.Optional[int], *, _baml: _BamlOptions | None = None) -> None:
         """Raises:
             InvalidTestName"""
-    async def register_test_set_async(self, name: str, collector: TestSetBody, runner: typing.Optional[TestSetRunner], *, _baml: _BamlOptions | None = None) -> None:
+    def _register_test__sync(self, name: str, body: TestBody, runner: typing.Optional[TestRunner], declaration_offset: typing.Optional[int], *, _baml: _BamlOptions | None = None) -> None:
         """Raises:
             InvalidTestName"""
-    def register_test_at(self, owner: str, name: str, body: TestBody, runner: typing.Optional[TestRunner], *, _baml: _BamlOptions | None = None) -> None:
+    async def register_test_set(self, name: str, collector: TestSetBody, runner: typing.Optional[TestSetRunner], *, _baml: _BamlOptions | None = None) -> None:
+        """Raises:
+            InvalidTestName"""
+    def register_test_set_sync(self, name: str, collector: TestSetBody, runner: typing.Optional[TestSetRunner], *, _baml: _BamlOptions | None = None) -> None:
+        """Raises:
+            InvalidTestName"""
+    async def _register_test_set_(self, name: str, collector: TestSetBody, runner: typing.Optional[TestSetRunner], declaration_offset: typing.Optional[int], *, _baml: _BamlOptions | None = None) -> None:
+        """Raises:
+            InvalidTestName"""
+    def _register_test_set__sync(self, name: str, collector: TestSetBody, runner: typing.Optional[TestSetRunner], declaration_offset: typing.Optional[int], *, _baml: _BamlOptions | None = None) -> None:
+        """Raises:
+            InvalidTestName"""
+    async def _nested_site_(self, declaration_offset: typing.Optional[int], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]: ...
+    def _nested_site__sync(self, declaration_offset: typing.Optional[int], *, _baml: _BamlOptions | None = None) -> typing.Optional[str]: ...
+    async def register_test_at(self, owner: str, name: str, body: TestBody, runner: typing.Optional[TestRunner], site: str, *, _baml: _BamlOptions | None = None) -> None:
         """Compiler-only top-level registration entry points. The owner is derived
         from the declaring file (`root` plus its BAML namespaces); nested items use
-        the ordinary methods above and inherit this canonical prefix.
+        the compiler's nested methods above and inherit this canonical prefix. `site`
+        names the declaration statically (`<file key>#<index>`), so a caller can
+        keep a subset of declarations without knowing their runtime names (see
+        `TestRegistry.retain_sites`).
 
         Raises:
             InvalidTestName"""
-    async def register_test_at_async(self, owner: str, name: str, body: TestBody, runner: typing.Optional[TestRunner], *, _baml: _BamlOptions | None = None) -> None:
+    def register_test_at_sync(self, owner: str, name: str, body: TestBody, runner: typing.Optional[TestRunner], site: str, *, _baml: _BamlOptions | None = None) -> None:
         """Compiler-only top-level registration entry points. The owner is derived
         from the declaring file (`root` plus its BAML namespaces); nested items use
-        the ordinary methods above and inherit this canonical prefix.
+        the compiler's nested methods above and inherit this canonical prefix. `site`
+        names the declaration statically (`<file key>#<index>`), so a caller can
+        keep a subset of declarations without knowing their runtime names (see
+        `TestRegistry.retain_sites`).
 
         Raises:
             InvalidTestName"""
-    def register_test_set_at(self, owner: str, name: str, collector: TestSetBody, runner: typing.Optional[TestSetRunner], *, _baml: _BamlOptions | None = None) -> None:
+    async def register_test_set_at(self, owner: str, name: str, collector: TestSetBody, runner: typing.Optional[TestSetRunner], site: str, *, _baml: _BamlOptions | None = None) -> None:
         """Raises:
             InvalidTestName"""
-    async def register_test_set_at_async(self, owner: str, name: str, collector: TestSetBody, runner: typing.Optional[TestSetRunner], *, _baml: _BamlOptions | None = None) -> None:
+    def register_test_set_at_sync(self, owner: str, name: str, collector: TestSetBody, runner: typing.Optional[TestSetRunner], site: str, *, _baml: _BamlOptions | None = None) -> None:
         """Raises:
             InvalidTestName"""
-    def _find_testset_(self, name: str, *, _baml: _BamlOptions | None = None) -> TestSetRegistration: ...
-    async def _find_testset__async(self, name: str, *, _baml: _BamlOptions | None = None) -> TestSetRegistration: ...
-    def _find_test_(self, name: str, *, _baml: _BamlOptions | None = None) -> TestRegistration: ...
-    async def _find_test__async(self, name: str, *, _baml: _BamlOptions | None = None) -> TestRegistration: ...
 
 
-def _invoke_collector(collector: TestSetBody, c: TestCollector, *, _baml: _BamlOptions | None = None) -> None: ...
-async def _invoke_collector_async(collector: TestSetBody, c: TestCollector, *, _baml: _BamlOptions | None = None) -> None: ...
+async def _qualified_test_name(kind: str, prefix: str, name: str, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) `name` under `prefix`, the canonical id before any duplicate
+    suffix. `kind` is "test" or "testset", for the error.
+
+    Raises:
+        InvalidTestName"""
+def _qualified_test_name_sync(kind: str, prefix: str, name: str, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) `name` under `prefix`, the canonical id before any duplicate
+    suffix. `kind` is "test" or "testset", for the error.
+
+    Raises:
+        InvalidTestName"""
+
+
+async def _numbered_test_name(full_name: str, count: int, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) The id a registration takes when `count` earlier ones already
+    count as duplicates of `full_name`: `name`, then `name#2`, `name#3`, ..."""
+def _numbered_test_name_sync(full_name: str, count: int, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) The id a registration takes when `count` earlier ones already
+    count as duplicates of `full_name`: `name`, then `name#2`, `name#3`, ..."""
+
+
+async def _claim_test_name(counts: typing.Dict[str, int], full_name: str, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) Number `full_name` against `counts`, and count the id it takes.
+    An id counts toward itself and toward its prefix before every `#`, so an
+    explicit `name#x` is a duplicate of `name`."""
+def _claim_test_name_sync(counts: typing.Dict[str, int], full_name: str, *, _baml: _BamlOptions | None = None) -> str:
+    """(internal) Number `full_name` against `counts`, and count the id it takes.
+    An id counts toward itself and toward its prefix before every `#`, so an
+    explicit `name#x` is a duplicate of `name`."""
+
+
+class TestFile(pydantic.BaseModel):
+    register: TestSetBody
+    @staticmethod
+    async def new(register: TestSetBody, *, _baml: _BamlOptions | None = None) -> TestFile: ...
+    @staticmethod
+    def new_sync(register: TestSetBody, *, _baml: _BamlOptions | None = None) -> TestFile: ...
+
+
+async def registry(*, package: typing.Union[reflect.Package, UNSET] = UNSET, _baml: _BamlOptions | None = None) -> TestRegistry:
+    """The tests `package` declares, unexpanded. The compiler lists a package's
+    `TestFile`s in one global named `$tests`, in file order, declared in the
+    namespace of the package's first test file; each listed registrar is run
+    against one collector. A package with no tests has no list. Defaults
+    to the program's root package, which is what a host that runs tests asks
+    for."""
+def registry_sync(*, package: typing.Union[reflect.Package, UNSET] = UNSET, _baml: _BamlOptions | None = None) -> TestRegistry:
+    """The tests `package` declares, unexpanded. The compiler lists a package's
+    `TestFile`s in one global named `$tests`, in file order, declared in the
+    namespace of the package's first test file; each listed registrar is run
+    against one collector. A package with no tests has no list. Defaults
+    to the program's root package, which is what a host that runs tests asks
+    for."""
 
 
 class SerializedTest(pydantic.BaseModel):
@@ -116,237 +193,367 @@ class TestRegistry(pydantic.BaseModel):
     expansions: typing.Dict[str, TestRegistry]
     loading_time_ms: int
     @staticmethod
-    def new(collector: TestCollector, *, _baml: _BamlOptions | None = None) -> TestRegistry: ...
+    async def new(collector: TestCollector, *, _baml: _BamlOptions | None = None) -> TestRegistry: ...
     @staticmethod
-    async def new_async(collector: TestCollector, *, _baml: _BamlOptions | None = None) -> TestRegistry: ...
-    def serialize(self, *, _baml: _BamlOptions | None = None) -> typing.List[SerializedTestDef]:
+    def new_sync(collector: TestCollector, *, _baml: _BamlOptions | None = None) -> TestRegistry: ...
+    async def serialize(self, *, _baml: _BamlOptions | None = None) -> typing.List[SerializedTestDef]:
         """Serialize registry to pure-data list for the UI.
         Checks expansions map to determine lazy vs expanded for each testset.
 
         Tests are serialized before testsets by design — tests are leaf items,
         testsets are containers."""
-    async def serialize_async(self, *, _baml: _BamlOptions | None = None) -> typing.List[SerializedTestDef]:
+    def serialize_sync(self, *, _baml: _BamlOptions | None = None) -> typing.List[SerializedTestDef]:
         """Serialize registry to pure-data list for the UI.
         Checks expansions map to determine lazy vs expanded for each testset.
 
         Tests are serialized before testsets by design — tests are leaf items,
         testsets are containers."""
-    def run_test(self, name: str, *, _baml: _BamlOptions | None = None) -> TestReport:
+    async def run_test(self, name: str, *, _baml: _BamlOptions | None = None) -> TestReport:
         """Find test by name in root collector, then recurse into expanded sub-registries."""
-    async def run_test_async(self, name: str, *, _baml: _BamlOptions | None = None) -> TestReport:
+    def run_test_sync(self, name: str, *, _baml: _BamlOptions | None = None) -> TestReport:
         """Find test by name in root collector, then recurse into expanded sub-registries."""
-    def run_testset(self, name: str, *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
-    async def run_testset_async(self, name: str, *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
-    def run_all(self, *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
-    async def run_all_async(self, *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
-    def _run_all_pooled_(self, pool: _TestPool, *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
-    async def _run_all_pooled__async(self, pool: _TestPool, *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
-    def _run_selected_(self, names: typing.List[str], *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
-    async def _run_selected__async(self, names: typing.List[str], *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
-    def _run_selected_pooled_(self, names: typing.List[str], pool: _TestPool, *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
-    async def _run_selected_pooled__async(self, names: typing.List[str], pool: _TestPool, *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
-    def run_filtered(self, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], max_concurrency: int, timeout_ms: int, *, _baml: _BamlOptions | None = None) -> FlatTestReport:
+    async def run_testset(self, name: str, *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
+    def run_testset_sync(self, name: str, *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
+    async def run_all(self, *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
+    def run_all_sync(self, *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
+    async def run_filtered(self, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], max_concurrency: int, timeout_ms: int, priority_names: typing.List[str], priority_values: typing.List[float], fail_fast: str, cutoff_ratio: float, *, _baml: _BamlOptions | None = None) -> FlatTestReport:
         """CLI entry point: glob-filter in BAML, run (honoring testset runners), and
         flatten into a tolerated-aware flat report the Rust driver prints directly.
           * no filters -> run_all (whole tree)
-          * any filter -> glob the leaf names, then run_selected (parent runners
+          * any filter -> glob the leaf names, then run the selection (parent runners
                           still apply to the selected subset)
 
         Raises:
             InvalidTestName"""
-    async def run_filtered_async(self, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], max_concurrency: int, timeout_ms: int, *, _baml: _BamlOptions | None = None) -> FlatTestReport:
+    def run_filtered_sync(self, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], max_concurrency: int, timeout_ms: int, priority_names: typing.List[str], priority_values: typing.List[float], fail_fast: str, cutoff_ratio: float, *, _baml: _BamlOptions | None = None) -> FlatTestReport:
         """CLI entry point: glob-filter in BAML, run (honoring testset runners), and
         flatten into a tolerated-aware flat report the Rust driver prints directly.
           * no filters -> run_all (whole tree)
-          * any filter -> glob the leaf names, then run_selected (parent runners
+          * any filter -> glob the leaf names, then run the selection (parent runners
                           still apply to the selected subset)
 
         Raises:
             InvalidTestName"""
-    def list_filtered(self, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.List[str]:
+    async def retain_sites(self, sites: typing.List[str], known: typing.Optional[typing.List[str]], *, _baml: _BamlOptions | None = None) -> None:
+        """Keep only the top-level registrations declared at one of `sites`, before
+        any testset is expanded. Incremental test selection (`baml test
+        --since REV --incremental`) uses this: it knows which declarations a change can
+        affect, but not the names they register at run time. Registration has
+        already run for every declaration, so names (including `#N` duplicate
+        suffixes) are the same as in an unpruned run.
+
+        `known` is every site the selection analyzed. A registration without a
+        site, or with a site not in `known`, is one the selection could not see,
+        so it is kept. `known` is null only when nothing changed, and then only
+        `sites` (empty) is kept."""
+    def retain_sites_sync(self, sites: typing.List[str], known: typing.Optional[typing.List[str]], *, _baml: _BamlOptions | None = None) -> None:
+        """Keep only the top-level registrations declared at one of `sites`, before
+        any testset is expanded. Incremental test selection (`baml test
+        --since REV --incremental`) uses this: it knows which declarations a change can
+        affect, but not the names they register at run time. Registration has
+        already run for every declaration, so names (including `#N` duplicate
+        suffixes) are the same as in an unpruned run.
+
+        `known` is every site the selection analyzed. A registration without a
+        site, or with a site not in `known`, is one the selection could not see,
+        so it is kept. `known` is null only when nothing changed, and then only
+        `sites` (empty) is kept."""
+    async def list_filtered(self, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.List[str]:
         """CLI `--list` support: the selected leaf names, without running anything.
 
         Raises:
             InvalidTestName"""
-    async def list_filtered_async(self, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.List[str]:
+    def list_filtered_sync(self, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.List[str]:
         """CLI `--list` support: the selected leaf names, without running anything.
 
         Raises:
             InvalidTestName"""
-    def expand_set(self, name: str, *, _baml: _BamlOptions | None = None) -> typing.List[SerializedTestDef]:
+    async def list_filtered_ranked(self, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], priority_names: typing.List[str], priority_values: typing.List[float], *, _baml: _BamlOptions | None = None) -> typing.Tuple[typing.List[str], typing.Dict[str, float]]:
+        """List selected leaves with their scheduling priorities.
+
+        Raises:
+            InvalidTestName"""
+    def list_filtered_ranked_sync(self, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], priority_names: typing.List[str], priority_values: typing.List[float], *, _baml: _BamlOptions | None = None) -> typing.Tuple[typing.List[str], typing.Dict[str, float]]:
+        """List selected leaves with their scheduling priorities.
+
+        Raises:
+            InvalidTestName"""
+    async def expand_set(self, name: str, *, _baml: _BamlOptions | None = None) -> typing.List[SerializedTestDef]:
         """Expand a lazy testset by name. Searches recursively through expanded
         sub-registries so nested testsets can be expanded too."""
-    async def expand_set_async(self, name: str, *, _baml: _BamlOptions | None = None) -> typing.List[SerializedTestDef]:
+    def expand_set_sync(self, name: str, *, _baml: _BamlOptions | None = None) -> typing.List[SerializedTestDef]:
         """Expand a lazy testset by name. Searches recursively through expanded
         sub-registries so nested testsets can be expanded too."""
-    def _expand_testset_registry_(self, ts: TestSetRegistration, *, _baml: _BamlOptions | None = None) -> TestRegistry: ...
-    async def _expand_testset_registry__async(self, ts: TestSetRegistration, *, _baml: _BamlOptions | None = None) -> TestRegistry: ...
+    async def _expand_testset_registry_(self, ts: TestSetRegistration, *, _baml: _BamlOptions | None = None) -> TestRegistry: ...
+    def _expand_testset_registry__sync(self, ts: TestSetRegistration, *, _baml: _BamlOptions | None = None) -> TestRegistry: ...
 
 
-def _testset_children(registry: TestRegistry, pool: _TestPool, *, _baml: _BamlOptions | None = None) -> typing.List[TestSetChild]: ...
-async def _testset_children_async(registry: TestRegistry, pool: _TestPool, *, _baml: _BamlOptions | None = None) -> typing.List[TestSetChild]: ...
+async def _testset_children(registry: TestRegistry, run: _TestRun, under_runner: bool, *, _baml: _BamlOptions | None = None) -> typing.List[TestSetChild]: ...
+def _testset_children_sync(registry: TestRegistry, run: _TestRun, under_runner: bool, *, _baml: _BamlOptions | None = None) -> typing.List[TestSetChild]: ...
 
 
-def _testset_children_selected(registry: TestRegistry, names: typing.List[str], pool: _TestPool, *, _baml: _BamlOptions | None = None) -> typing.List[TestSetChild]: ...
-async def _testset_children_selected_async(registry: TestRegistry, names: typing.List[str], pool: _TestPool, *, _baml: _BamlOptions | None = None) -> typing.List[TestSetChild]: ...
+async def _testset_children_selected(registry: TestRegistry, names: typing.List[str], run: _TestRun, under_runner: bool, *, _baml: _BamlOptions | None = None) -> typing.List[TestSetChild]: ...
+def _testset_children_selected_sync(registry: TestRegistry, names: typing.List[str], run: _TestRun, under_runner: bool, *, _baml: _BamlOptions | None = None) -> typing.List[TestSetChild]: ...
 
 
-def _test_child(name: str, body: TestBody, runner: typing.Optional[TestRunner], timeout_ms: int, *, _baml: _BamlOptions | None = None) -> TestSetChild: ...
-async def _test_child_async(name: str, body: TestBody, runner: typing.Optional[TestRunner], timeout_ms: int, *, _baml: _BamlOptions | None = None) -> TestSetChild: ...
+async def _test_child(registration: TestRegistration, parent: str, run: _TestRun, under_runner: bool, *, _baml: _BamlOptions | None = None) -> TestSetChild:
+    """(internal) A test as a schedulable child. `under_runner`: some enclosing
+    testset has a runner, which judges this test's failure as part of its own
+    verdict, so the failure alone does not trigger `--fail-fast`."""
+def _test_child_sync(registration: TestRegistration, parent: str, run: _TestRun, under_runner: bool, *, _baml: _BamlOptions | None = None) -> TestSetChild:
+    """(internal) A test as a schedulable child. `under_runner`: some enclosing
+    testset has a runner, which judges this test's failure as part of its own
+    verdict, so the failure alone does not trigger `--fail-fast`."""
 
 
-def _testset_child(registry: TestRegistry, ts: TestSetRegistration, pool: _TestPool, *, _baml: _BamlOptions | None = None) -> TestSetChild: ...
-async def _testset_child_async(registry: TestRegistry, ts: TestSetRegistration, pool: _TestPool, *, _baml: _BamlOptions | None = None) -> TestSetChild: ...
+async def _testset_child(registry: TestRegistry, ts: TestSetRegistration, run: _TestRun, under_runner: bool, *, _baml: _BamlOptions | None = None) -> TestSetChild: ...
+def _testset_child_sync(registry: TestRegistry, ts: TestSetRegistration, run: _TestRun, under_runner: bool, *, _baml: _BamlOptions | None = None) -> TestSetChild: ...
 
 
-def _testset_child_selected(registry: TestRegistry, ts: TestSetRegistration, names: typing.List[str], pool: _TestPool, *, _baml: _BamlOptions | None = None) -> TestSetChild: ...
-async def _testset_child_selected_async(registry: TestRegistry, ts: TestSetRegistration, names: typing.List[str], pool: _TestPool, *, _baml: _BamlOptions | None = None) -> TestSetChild: ...
+async def _testset_child_selected(registry: TestRegistry, ts: TestSetRegistration, names: typing.List[str], run: _TestRun, under_runner: bool, *, _baml: _BamlOptions | None = None) -> TestSetChild: ...
+def _testset_child_selected_sync(registry: TestRegistry, ts: TestSetRegistration, names: typing.List[str], run: _TestRun, under_runner: bool, *, _baml: _BamlOptions | None = None) -> TestSetChild: ...
 
 
-def _aggregate_reports(named_results: typing.List[_NamedChildReport], *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
-async def _aggregate_reports_async(named_results: typing.List[_NamedChildReport], *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
+async def _signal_testset(schedule: _Schedule, priority: float, signals: bool, report: TestSetReport, *, _baml: _BamlOptions | None = None) -> ChildReport:
+    """(internal) A testset with a runner is judged by its aggregate verdict: when
+    that fails, and no enclosing runner judges it in turn (`signals`), the
+    failure triggers `--fail-fast` at the testset's priority."""
+def _signal_testset_sync(schedule: _Schedule, priority: float, signals: bool, report: TestSetReport, *, _baml: _BamlOptions | None = None) -> ChildReport:
+    """(internal) A testset with a runner is judged by its aggregate verdict: when
+    that fails, and no enclosing runner judges it in turn (`signals`), the
+    failure triggers `--fail-fast` at the testset's priority."""
 
 
-class _TestPool(pydantic.BaseModel):
-    tokens: typing.List[int]
+async def _aggregate_reports(named_results: typing.List[_NamedChildReport], *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
+def _aggregate_reports_sync(named_results: typing.List[_NamedChildReport], *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
+
+
+class _TestRun(pydantic.BaseModel):
+    free: int
     timeout_ms: int
-    def acquire(self, *, _baml: _BamlOptions | None = None) -> None: ...
-    async def acquire_async(self, *, _baml: _BamlOptions | None = None) -> None: ...
-    def release(self, *, _baml: _BamlOptions | None = None) -> None: ...
-    async def release_async(self, *, _baml: _BamlOptions | None = None) -> None: ...
+    waiters: typing.List[_Waiter]
+    reserved: typing.Dict[str, float]
+    schedule: _Schedule
+    leaf_parents: typing.Dict[str, str]
+    async def acquire(self, name: str, priority: float, *, _baml: _BamlOptions | None = None) -> None:
+        """Wait for a slot for the leaf `name` at `priority`."""
+    def acquire_sync(self, name: str, priority: float, *, _baml: _BamlOptions | None = None) -> None:
+        """Wait for a slot for the leaf `name` at `priority`."""
+    async def release(self, *, _baml: _BamlOptions | None = None) -> None: ...
+    def release_sync(self, *, _baml: _BamlOptions | None = None) -> None: ...
+    async def reserve(self, name: str, priority: float, *, _baml: _BamlOptions | None = None) -> None:
+        """Hold free slots for the testset `name`, just spawned at `priority`."""
+    def reserve_sync(self, name: str, priority: float, *, _baml: _BamlOptions | None = None) -> None:
+        """Hold free slots for the testset `name`, just spawned at `priority`."""
+    async def clear(self, name: str, *, _baml: _BamlOptions | None = None) -> None:
+        """Something beneath `name`'s ancestors is dispatching (`name` itself):
+        drop their reservations, which it satisfies."""
+    def clear_sync(self, name: str, *, _baml: _BamlOptions | None = None) -> None:
+        """Something beneath `name`'s ancestors is dispatching (`name` itself):
+        drop their reservations, which it satisfies."""
+    async def unreserve(self, name: str, *, _baml: _BamlOptions | None = None) -> None:
+        """The testset `name` finished, or never started: drop its own
+        reservation."""
+    def unreserve_sync(self, name: str, *, _baml: _BamlOptions | None = None) -> None:
+        """The testset `name` finished, or never started: drop its own
+        reservation."""
+    async def _clear_ancestors_(self, name: str, *, _baml: _BamlOptions | None = None) -> None: ...
+    def _clear_ancestors__sync(self, name: str, *, _baml: _BamlOptions | None = None) -> None: ...
+    async def _grant_(self, *, _baml: _BamlOptions | None = None) -> None: ...
+    def _grant__sync(self, *, _baml: _BamlOptions | None = None) -> None: ...
 
 
-def _default_test_timeout_ms(*, _baml: _BamlOptions | None = None) -> int:
+class _Waiter(pydantic.BaseModel):
+    priority: float
+    granted: bool
+
+
+class _Schedule(pydantic.BaseModel):
+    priorities: typing.Dict[str, float]
+    fail_fast: str
+    ratio: float
+    cutoff: float
+    async def priority_of(self, name: str, site: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> float:
+        """A leaf's priority by its full name. 0 for a name the change analysis
+        never saw (one only known at run time), so it starts last and is cut
+        first."""
+    def priority_of_sync(self, name: str, site: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> float:
+        """A leaf's priority by its full name. 0 for a name the change analysis
+        never saw (one only known at run time), so it starts last and is cut
+        first."""
+    async def testset_priority_of(self, name: str, site: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> float:
+        """A testset's priority: its strongest leaf's, counting leaves filed
+        under a computed (`*`) segment. Never the exact entry for `name`,
+        which is a test's when a test shares the testset's name."""
+    def testset_priority_of_sync(self, name: str, site: typing.Optional[str], *, _baml: _BamlOptions | None = None) -> float:
+        """A testset's priority: its strongest leaf's, counting leaves filed
+        under a computed (`*`) segment. Never the exact entry for `name`,
+        which is a test's when a test shares the testset's name."""
+    async def admits(self, priority: float, *, _baml: _BamlOptions | None = None) -> bool:
+        """Whether a child at `priority` may still start."""
+    def admits_sync(self, priority: float, *, _baml: _BamlOptions | None = None) -> bool:
+        """Whether a child at `priority` may still start."""
+    async def signal(self, priority: float, *, _baml: _BamlOptions | None = None) -> None:
+        """A failure at `priority`: raise the cutoff. With no priorities, `tiered`
+        has nothing to rank by and stops like `immediate`."""
+    def signal_sync(self, priority: float, *, _baml: _BamlOptions | None = None) -> None:
+        """A failure at `priority`: raise the cutoff. With no priorities, `tiered`
+        has nothing to rank by and stops like `immediate`."""
+
+
+async def _pattern_matches(pattern: str, name: str, beneath: bool, *, _baml: _BamlOptions | None = None) -> bool:
+    """(internal) Whether the change analysis's id `pattern` names the runtime id
+    `name`: segment by segment (`::`), where `*` stands for any one computed
+    name and `x` also matches a repeat `x#<n>`. With `beneath`, `pattern` need
+    only extend `name` (a leaf beneath the testset `name`)."""
+def _pattern_matches_sync(pattern: str, name: str, beneath: bool, *, _baml: _BamlOptions | None = None) -> bool:
+    """(internal) Whether the change analysis's id `pattern` names the runtime id
+    `name`: segment by segment (`::`), where `*` stands for any one computed
+    name and `x` also matches a repeat `x#<n>`. With `beneath`, `pattern` need
+    only extend `name` (a leaf beneath the testset `name`)."""
+
+
+async def _schedule(names: typing.List[str], values: typing.List[float], fail_fast: str, ratio: float, *, _baml: _BamlOptions | None = None) -> _Schedule:
+    """(internal) A schedule from the CLI's parallel priority arrays."""
+def _schedule_sync(names: typing.List[str], values: typing.List[float], fail_fast: str, ratio: float, *, _baml: _BamlOptions | None = None) -> _Schedule:
+    """(internal) A schedule from the CLI's parallel priority arrays."""
+
+
+async def _default_test_timeout_ms(*, _baml: _BamlOptions | None = None) -> int:
     """(internal) The per-test deadline when the caller does not choose one: 5 minutes."""
-async def _default_test_timeout_ms_async(*, _baml: _BamlOptions | None = None) -> int:
+def _default_test_timeout_ms_sync(*, _baml: _BamlOptions | None = None) -> int:
     """(internal) The per-test deadline when the caller does not choose one: 5 minutes."""
 
 
-def _test_pool(max_concurrency: int, timeout_ms: int, *, _baml: _BamlOptions | None = None) -> _TestPool:
-    """(internal) A pool admitting `max_concurrency` leaves at once, each with a
-    `timeout_ms` deadline. A zero or negative `max_concurrency` means
-    "no explicit budget": fall back to a bound that keeps a pathological
-    fan-out from creating thousands of live VM threads while staying above any
-    real machine's core count (the CLI always passes an explicit budget)."""
-async def _test_pool_async(max_concurrency: int, timeout_ms: int, *, _baml: _BamlOptions | None = None) -> _TestPool:
-    """(internal) A pool admitting `max_concurrency` leaves at once, each with a
-    `timeout_ms` deadline. A zero or negative `max_concurrency` means
-    "no explicit budget": fall back to a bound that keeps a pathological
-    fan-out from creating thousands of live VM threads while staying above any
-    real machine's core count (the CLI always passes an explicit budget)."""
+async def _test_run(max_concurrency: int, timeout_ms: int, *, _baml: _BamlOptions | None = None) -> _TestRun:
+    """(internal) A run admitting `max_concurrency` leaves at once, each with a
+    `timeout_ms` deadline. A zero or negative `max_concurrency` means "no
+    explicit budget": fall back to a bound that keeps a pathological fan-out
+    from creating thousands of live VM threads while staying above any real
+    machine's core count (the CLI always passes an explicit budget)."""
+def _test_run_sync(max_concurrency: int, timeout_ms: int, *, _baml: _BamlOptions | None = None) -> _TestRun:
+    """(internal) A run admitting `max_concurrency` leaves at once, each with a
+    `timeout_ms` deadline. A zero or negative `max_concurrency` means "no
+    explicit budget": fall back to a bound that keeps a pathological fan-out
+    from creating thousands of live VM threads while staying above any real
+    machine's core count (the CLI always passes an explicit budget)."""
 
 
-def _run_children_parallel(children: typing.List[TestSetChild], pool: _TestPool, *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
-async def _run_children_parallel_async(children: typing.List[TestSetChild], pool: _TestPool, *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
+async def _run_children_parallel(children: typing.List[TestSetChild], *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
+def _run_children_parallel_sync(children: typing.List[TestSetChild], *, _baml: _BamlOptions | None = None) -> TestSetReport: ...
 
 
-def _run_test(body: TestBody, runner: typing.Optional[TestRunner], timeout_ms: int, *, _baml: _BamlOptions | None = None) -> TestReport:
+async def _run_body(body: TestBody, *, _baml: _BamlOptions | None = None) -> RunReport:
+    """(internal) Run a test body once, turning every way it can end into a report."""
+def _run_body_sync(body: TestBody, *, _baml: _BamlOptions | None = None) -> RunReport:
+    """(internal) Run a test body once, turning every way it can end into a report."""
+
+
+async def _run_test(body: TestBody, runner: typing.Optional[TestRunner], timeout_ms: int, *, _baml: _BamlOptions | None = None) -> TestReport:
     """(internal) Run a single test with error handling and optional runner middleware.
-    Every test races against a `timeout_ms` deadline (a non-positive value
-    means no deadline, so no timer is spawned; the CLI defaults it to 5
-    minutes and `--test-timeout` overrides): a hung test — a stalled network read, a
-    deadlocked await — becomes a FAIL with a "timed out" message instead of
-    hanging the whole run. `baml.future.race` cancels the losers when one
-    side settles (BEP-034), so a timed-out body is actively cancelled and a
-    finished test's leftover timer doesn't linger."""
-async def _run_test_async(body: TestBody, runner: typing.Optional[TestRunner], timeout_ms: int, *, _baml: _BamlOptions | None = None) -> TestReport:
+    With a positive `timeout_ms` the body runs in a task of its own, raced
+    against that deadline (the CLI defaults it to 5 minutes and
+    `--test-timeout` overrides): a hung test (a stalled network read, a
+    deadlocked await) becomes a FAIL with a "timed out" message instead of
+    hanging the whole run. A non-positive value means no deadline: the body is
+    called directly, in this task, with no spawn, timer, race or cancellation."""
+def _run_test_sync(body: TestBody, runner: typing.Optional[TestRunner], timeout_ms: int, *, _baml: _BamlOptions | None = None) -> TestReport:
     """(internal) Run a single test with error handling and optional runner middleware.
-    Every test races against a `timeout_ms` deadline (a non-positive value
-    means no deadline, so no timer is spawned; the CLI defaults it to 5
-    minutes and `--test-timeout` overrides): a hung test — a stalled network read, a
-    deadlocked await — becomes a FAIL with a "timed out" message instead of
-    hanging the whole run. `baml.future.race` cancels the losers when one
-    side settles (BEP-034), so a timed-out body is actively cancelled and a
-    finished test's leftover timer doesn't linger."""
+    With a positive `timeout_ms` the body runs in a task of its own, raced
+    against that deadline (the CLI defaults it to 5 minutes and
+    `--test-timeout` overrides): a hung test (a stalled network read, a
+    deadlocked await) becomes a FAIL with a "timed out" message instead of
+    hanging the whole run. A non-positive value means no deadline: the body is
+    called directly, in this task, with no spawn, timer, race or cancellation."""
 
 
-def _run_testset(children: typing.List[TestSetChild], runner: typing.Optional[TestSetRunner], pool: _TestPool, *, _baml: _BamlOptions | None = None) -> TestSetReport:
+async def _run_testset(children: typing.List[TestSetChild], runner: typing.Optional[TestSetRunner], *, _baml: _BamlOptions | None = None) -> TestSetReport:
     """(internal) Run all children of a testset with optional runner middleware.
 
     A custom `TestSetRunner` receives the children as a plain closure and runs
-    them however it likes, outside the pool's budget — the built-in runners are
-    sequential (inherently capped) or take a local fallback pool (`PassRate`)."""
-async def _run_testset_async(children: typing.List[TestSetChild], runner: typing.Optional[TestSetRunner], pool: _TestPool, *, _baml: _BamlOptions | None = None) -> TestSetReport:
+    them however it likes. The built-in runners are sequential (inherently
+    capped) or share the run's slots (`PassRate`)."""
+def _run_testset_sync(children: typing.List[TestSetChild], runner: typing.Optional[TestSetRunner], *, _baml: _BamlOptions | None = None) -> TestSetReport:
     """(internal) Run all children of a testset with optional runner middleware.
 
     A custom `TestSetRunner` receives the children as a plain closure and runs
-    them however it likes, outside the pool's budget — the built-in runners are
-    sequential (inherently capped) or take a local fallback pool (`PassRate`)."""
+    them however it likes. The built-in runners are sequential (inherently
+    capped) or share the run's slots (`PassRate`)."""
 
 
-def _expansion_error_report(name: str, *, _baml: _BamlOptions | None = None) -> TestSetReport:
+async def _expansion_error_report(name: str, *, _baml: _BamlOptions | None = None) -> TestSetReport:
     """(internal) The report for a testset that errored (e.g. its generator threw or panicked
     during expansion): one error with no per-leaf detail."""
-async def _expansion_error_report_async(name: str, *, _baml: _BamlOptions | None = None) -> TestSetReport:
+def _expansion_error_report_sync(name: str, *, _baml: _BamlOptions | None = None) -> TestSetReport:
     """(internal) The report for a testset that errored (e.g. its generator threw or panicked
     during expansion): one error with no per-leaf detail."""
 
 
-def _glob_match(subject: str, pattern: str, *, _baml: _BamlOptions | None = None) -> bool:
+async def _glob_match(subject: str, pattern: str, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) Match a CLI selector against a canonical test id. Plain selectors are
     case-sensitive substrings. A selector containing '*' is an anchored glob
     where '*' matches any run of characters (including '::')."""
-async def _glob_match_async(subject: str, pattern: str, *, _baml: _BamlOptions | None = None) -> bool:
+def _glob_match_sync(subject: str, pattern: str, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) Match a CLI selector against a canonical test id. Plain selectors are
     case-sensitive substrings. A selector containing '*' is an anchored glob
     where '*' matches any run of characters (including '::')."""
 
 
-def _any_pattern_matches(pats: typing.List[str], canonical_id: str, *, _baml: _BamlOptions | None = None) -> bool: ...
-async def _any_pattern_matches_async(pats: typing.List[str], canonical_id: str, *, _baml: _BamlOptions | None = None) -> bool: ...
+async def _any_pattern_matches(pats: typing.List[str], canonical_id: str, *, _baml: _BamlOptions | None = None) -> bool: ...
+def _any_pattern_matches_sync(pats: typing.List[str], canonical_id: str, *, _baml: _BamlOptions | None = None) -> bool: ...
 
 
-def _leaf_selected(name: str, include: typing.List[str], exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool:
+async def _leaf_selected(name: str, include: typing.List[str], exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) Replicates TestFilter::includes: exclude wins; with includes present only
     included leaves are selected; with no includes everything not excluded is."""
-async def _leaf_selected_async(name: str, include: typing.List[str], exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool:
+def _leaf_selected_sync(name: str, include: typing.List[str], exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) Replicates TestFilter::includes: exclude wins; with includes present only
     included leaves are selected; with no includes everything not excluded is."""
 
 
-def _leaf_selected_layered(name: str, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool:
+async def _leaf_selected_layered(name: str, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) Apply a profile and an explicit CLI layer independently. This is deliberately
     not equivalent to concatenating their include arrays: profile AND CLI is the
     contract, while includes within either layer remain OR."""
-async def _leaf_selected_layered_async(name: str, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool:
+def _leaf_selected_layered_sync(name: str, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) Apply a profile and an explicit CLI layer independently. This is deliberately
     not equivalent to concatenating their include arrays: profile AND CLI is the
     contract, while includes within either layer remain OR."""
 
 
-def _subtree_excluded(prefix: str, excludes: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool:
+async def _subtree_excluded(prefix: str, excludes: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) A trailing-star exclusion that matches the canonical descendant prefix proves
     that every leaf below a lazy testset is excluded. This intentionally handles
     only the provable/common case and otherwise expands conservatively."""
-async def _subtree_excluded_async(prefix: str, excludes: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool:
+def _subtree_excluded_sync(prefix: str, excludes: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) A trailing-star exclusion that matches the canonical descendant prefix proves
     that every leaf below a lazy testset is excluded. This intentionally handles
     only the provable/common case and otherwise expands conservatively."""
 
 
-def _pattern_may_match_descendant(pattern: str, prefix: str, *, _baml: _BamlOptions | None = None) -> bool:
+async def _pattern_may_match_descendant(pattern: str, prefix: str, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) Whether an include selector could match at least one leaf below `prefix`.
     A plain substring can always occur in a future leaf name, so it expands
     conservatively. For an explicit glob, the literal portion before the first
     `*` must be compatible with the canonical descendant prefix."""
-async def _pattern_may_match_descendant_async(pattern: str, prefix: str, *, _baml: _BamlOptions | None = None) -> bool:
+def _pattern_may_match_descendant_sync(pattern: str, prefix: str, *, _baml: _BamlOptions | None = None) -> bool:
     """(internal) Whether an include selector could match at least one leaf below `prefix`.
     A plain substring can always occur in a future leaf name, so it expands
     conservatively. For an explicit glob, the literal portion before the first
     `*` must be compatible with the canonical descendant prefix."""
 
 
-def _subtree_may_be_selected(prefix: str, include: typing.List[str], exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool: ...
-async def _subtree_may_be_selected_async(prefix: str, include: typing.List[str], exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool: ...
+async def _subtree_may_be_selected(prefix: str, include: typing.List[str], exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool: ...
+def _subtree_may_be_selected_sync(prefix: str, include: typing.List[str], exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool: ...
 
 
-def _select_names_layered(registry: TestRegistry, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.List[str]:
+async def _select_names_layered(registry: TestRegistry, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.List[str]:
     """(internal) Glob-filter the registry while traversing it. Profile-excluded lazy subtrees
     are pruned before their executable testset collectors are invoked.
 
     Raises:
         InvalidTestName"""
-async def _select_names_layered_async(registry: TestRegistry, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.List[str]:
+def _select_names_layered_sync(registry: TestRegistry, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.List[str]:
     """(internal) Glob-filter the registry while traversing it. Profile-excluded lazy subtrees
     are pruned before their executable testset collectors are invoked.
 
@@ -354,54 +561,14 @@ async def _select_names_layered_async(registry: TestRegistry, profile_include: t
         InvalidTestName"""
 
 
-def _select_names(registry: TestRegistry, include: typing.List[str], exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.List[str]:
-    """(internal) Compatibility helper for internal callers: one ordinary filter layer.
-
-    Raises:
-        InvalidTestName"""
-async def _select_names_async(registry: TestRegistry, include: typing.List[str], exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.List[str]:
-    """(internal) Compatibility helper for internal callers: one ordinary filter layer.
-
-    Raises:
-        InvalidTestName"""
+async def _collect_priorities(registry: TestRegistry, schedule: _Schedule, priorities: typing.Dict[str, float], *, _baml: _BamlOptions | None = None) -> None: ...
+def _collect_priorities_sync(registry: TestRegistry, schedule: _Schedule, priorities: typing.Dict[str, float], *, _baml: _BamlOptions | None = None) -> None: ...
 
 
-def _collect_leaf_names(registry: TestRegistry, *, _baml: _BamlOptions | None = None) -> typing.List[str]:
-    """(internal) Fully expand the registry and collect every leaf test's canonical id.
-
-    Raises:
-        InvalidTestName"""
-async def _collect_leaf_names_async(registry: TestRegistry, *, _baml: _BamlOptions | None = None) -> typing.List[str]:
-    """(internal) Fully expand the registry and collect every leaf test's canonical id.
-
-    Raises:
-        InvalidTestName"""
-
-
-def _collect_subtree_names(registry: TestRegistry, ts: TestSetRegistration, *, _baml: _BamlOptions | None = None) -> typing.List[str]:
-    """(internal) Expand one testset to its leaf names, containing failures: a testset whose
-    generator throws or panics during expansion is represented by a sentinel leaf
-    *under* its own path ("root::suite::(failed to expand)") so canonical-id
-    filters select it like a real
-    leaf, then `run_selected` runs it and surfaces the error.
-
-    Raises:
-        InvalidTestName"""
-async def _collect_subtree_names_async(registry: TestRegistry, ts: TestSetRegistration, *, _baml: _BamlOptions | None = None) -> typing.List[str]:
-    """(internal) Expand one testset to its leaf names, containing failures: a testset whose
-    generator throws or panics during expansion is represented by a sentinel leaf
-    *under* its own path ("root::suite::(failed to expand)") so canonical-id
-    filters select it like a real
-    leaf, then `run_selected` runs it and surfaces the error.
-
-    Raises:
-        InvalidTestName"""
-
-
-def _collect_subtree_names_layered(registry: TestRegistry, ts: TestSetRegistration, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.List[str]:
+async def _collect_subtree_names_layered(registry: TestRegistry, ts: TestSetRegistration, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.List[str]:
     """Raises:
         InvalidTestName"""
-async def _collect_subtree_names_layered_async(registry: TestRegistry, ts: TestSetRegistration, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.List[str]:
+def _collect_subtree_names_layered_sync(registry: TestRegistry, ts: TestSetRegistration, profile_include: typing.List[str], profile_exclude: typing.List[str], cli_include: typing.List[str], cli_exclude: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.List[str]:
     """Raises:
         InvalidTestName"""
 
@@ -422,75 +589,79 @@ class _LeafIdentities(pydantic.BaseModel):
     tolerated_ms: typing.List[int]
 
 
-def _count_leaves(results: typing.List[ChildReport], tolerated_by_parent: bool, *, _baml: _BamlOptions | None = None) -> _LeafCounts:
+async def _count_leaves(results: typing.List[ChildReport], tolerated_by_parent: bool, *, _baml: _BamlOptions | None = None) -> _LeafCounts:
     """(internal) Classify each leaf in a child-report list as passed / hard-failed /
     tolerated. A failing leaf is tolerated iff some enclosing testset's runner
     passed (tolerated_by_parent flows down). Replaces the Rust extract_leaf_summary."""
-async def _count_leaves_async(results: typing.List[ChildReport], tolerated_by_parent: bool, *, _baml: _BamlOptions | None = None) -> _LeafCounts:
+def _count_leaves_sync(results: typing.List[ChildReport], tolerated_by_parent: bool, *, _baml: _BamlOptions | None = None) -> _LeafCounts:
     """(internal) Classify each leaf in a child-report list as passed / hard-failed /
     tolerated. A failing leaf is tolerated iff some enclosing testset's runner
     passed (tolerated_by_parent flows down). Replaces the Rust extract_leaf_summary."""
 
 
-def _flatten_with_tolerated(report: TestSetReport, selected_names: typing.List[str], *, _baml: _BamlOptions | None = None) -> FlatTestReport:
-    """(internal) Flatten a run_all()/run_selected() TestSetReport into the CLI flat report.
+async def _flatten_with_tolerated(report: TestSetReport, selected_names: typing.List[str], *, _baml: _BamlOptions | None = None) -> FlatTestReport:
+    """(internal) Flatten a whole-tree or selected-run TestSetReport into the CLI flat report.
     Aggregate outcome is preserved (honoring testset runners); counts split hard
     vs tolerated failures; failed_names are the report's (hard) failed names; and
     failure messages are gathered from every failing run."""
-async def _flatten_with_tolerated_async(report: TestSetReport, selected_names: typing.List[str], *, _baml: _BamlOptions | None = None) -> FlatTestReport:
-    """(internal) Flatten a run_all()/run_selected() TestSetReport into the CLI flat report.
+def _flatten_with_tolerated_sync(report: TestSetReport, selected_names: typing.List[str], *, _baml: _BamlOptions | None = None) -> FlatTestReport:
+    """(internal) Flatten a whole-tree or selected-run TestSetReport into the CLI flat report.
     Aggregate outcome is preserved (honoring testset runners); counts split hard
     vs tolerated failures; failed_names are the report's (hard) failed names; and
     failure messages are gathered from every failing run."""
 
 
-def _classify_selected_names(selected_names: typing.List[str], hard_failed_names: typing.List[str], all_failed_names: typing.List[str], *, _baml: _BamlOptions | None = None) -> _LeafIdentities: ...
-async def _classify_selected_names_async(selected_names: typing.List[str], hard_failed_names: typing.List[str], all_failed_names: typing.List[str], *, _baml: _BamlOptions | None = None) -> _LeafIdentities: ...
+async def _skipped_names(flat: FlatTestReport, selected_names: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[typing.List[str]]:
+    """(internal) The selected leaves that appear nowhere in `flat`: never run.
+    Null when `flat`'s identities do not account for every counted leaf (an
+    older custom runner), since then a missing name proves nothing."""
+def _skipped_names_sync(flat: FlatTestReport, selected_names: typing.List[str], *, _baml: _BamlOptions | None = None) -> typing.Optional[typing.List[str]]:
+    """(internal) The selected leaves that appear nowhere in `flat`: never run.
+    Null when `flat`'s identities do not account for every counted leaf (an
+    older custom runner), since then a missing name proves nothing."""
 
 
-def _name_in(name: str, names: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool: ...
-async def _name_in_async(name: str, names: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool: ...
+async def _classify_selected_names(selected_names: typing.List[str], hard_failed_names: typing.List[str], all_failed_names: typing.List[str], *, _baml: _BamlOptions | None = None) -> _LeafIdentities: ...
+def _classify_selected_names_sync(selected_names: typing.List[str], hard_failed_names: typing.List[str], all_failed_names: typing.List[str], *, _baml: _BamlOptions | None = None) -> _LeafIdentities: ...
 
 
-def _failure_matches_selected(selected: str, failed_names: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool: ...
-async def _failure_matches_selected_async(selected: str, failed_names: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool: ...
+async def _name_in(name: str, names: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool: ...
+def _name_in_sync(name: str, names: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool: ...
 
 
-def _collect_leaf_identities(report: TestSetReport, tolerated_by_parent: bool, selected_names: typing.List[str], out: _LeafIdentities, *, _baml: _BamlOptions | None = None) -> None: ...
-async def _collect_leaf_identities_async(report: TestSetReport, tolerated_by_parent: bool, selected_names: typing.List[str], out: _LeafIdentities, *, _baml: _BamlOptions | None = None) -> None: ...
+async def _failure_matches_selected(selected: str, failed_names: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool: ...
+def _failure_matches_selected_sync(selected: str, failed_names: typing.List[str], *, _baml: _BamlOptions | None = None) -> bool: ...
 
 
-def _collect_all_failed_names(report: TestSetReport, out: typing.List[str], *, _baml: _BamlOptions | None = None) -> None:
+async def _collect_leaf_identities(report: TestSetReport, tolerated_by_parent: bool, selected_names: typing.List[str], out: _LeafIdentities, *, _baml: _BamlOptions | None = None) -> None: ...
+def _collect_leaf_identities_sync(report: TestSetReport, tolerated_by_parent: bool, selected_names: typing.List[str], out: _LeafIdentities, *, _baml: _BamlOptions | None = None) -> None: ...
+
+
+async def _collect_all_failed_names(report: TestSetReport, out: typing.List[str], *, _baml: _BamlOptions | None = None) -> None:
     """(internal) Collect failures from every nested report, including failures hidden from a
     parent aggregate because a testset runner tolerated them."""
-async def _collect_all_failed_names_async(report: TestSetReport, out: typing.List[str], *, _baml: _BamlOptions | None = None) -> None:
+def _collect_all_failed_names_sync(report: TestSetReport, out: typing.List[str], *, _baml: _BamlOptions | None = None) -> None:
     """(internal) Collect failures from every nested report, including failures hidden from a
     parent aggregate because a testset runner tolerated them."""
 
 
-def _collect_leaf_messages(results: typing.List[ChildReport], out: typing.List[str], *, _baml: _BamlOptions | None = None) -> None:
+async def _collect_leaf_messages(results: typing.List[ChildReport], out: typing.List[str], *, _baml: _BamlOptions | None = None) -> None:
     """(internal) Gather failure messages from every failing run of every leaf, recursing into
     nested testsets."""
-async def _collect_leaf_messages_async(results: typing.List[ChildReport], out: typing.List[str], *, _baml: _BamlOptions | None = None) -> None:
+def _collect_leaf_messages_sync(results: typing.List[ChildReport], out: typing.List[str], *, _baml: _BamlOptions | None = None) -> None:
     """(internal) Gather failure messages from every failing run of every leaf, recursing into
     nested testsets."""
 
 
-def _test_name_count(entries: typing.List[TestRegistration], full_name: str, *, _baml: _BamlOptions | None = None) -> int:
-    """(internal) Count the current names that the registration suffix rule treats
-    as duplicates. Registration records and their arrays are publicly mutable,
-    so these scans deliberately read the current data instead of caching names."""
-async def _test_name_count_async(entries: typing.List[TestRegistration], full_name: str, *, _baml: _BamlOptions | None = None) -> int:
-    """(internal) Count the current names that the registration suffix rule treats
-    as duplicates. Registration records and their arrays are publicly mutable,
-    so these scans deliberately read the current data instead of caching names."""
+async def _site_retained(site: typing.Optional[str], wanted: typing.Dict[str, bool], analyzed: typing.Dict[str, bool], everything_analyzed: bool, *, _baml: _BamlOptions | None = None) -> bool:
+    """(internal) Whether `retain_sites` keeps a registration declared at `site`:
+    it was selected, or the selection did not analyze it."""
+def _site_retained_sync(site: typing.Optional[str], wanted: typing.Dict[str, bool], analyzed: typing.Dict[str, bool], everything_analyzed: bool, *, _baml: _BamlOptions | None = None) -> bool:
+    """(internal) Whether `retain_sites` keeps a registration declared at `site`:
+    it was selected, or the selection did not analyze it."""
 
 
-def _testset_name_count(entries: typing.List[TestSetRegistration], full_name: str, *, _baml: _BamlOptions | None = None) -> int: ...
-async def _testset_name_count_async(entries: typing.List[TestSetRegistration], full_name: str, *, _baml: _BamlOptions | None = None) -> int: ...
-
-
-def Quorum(n: int, m: int, *, _baml: _BamlOptions | None = None) -> TestRunner:
+async def Quorum(n: int, m: int, *, _baml: _BamlOptions | None = None) -> TestRunner:
     """Creates a test runner that runs the body `n` times and passes when at
     least `m` of those runs passed.
 
@@ -504,7 +675,7 @@ def Quorum(n: int, m: int, *, _baml: _BamlOptions | None = None) -> TestRunner:
     # Panics
 
     - `baml.panics.UserPanic` if `n <= 0`, or `m` is outside `[0, n]`."""
-async def Quorum_async(n: int, m: int, *, _baml: _BamlOptions | None = None) -> TestRunner:
+def Quorum_sync(n: int, m: int, *, _baml: _BamlOptions | None = None) -> TestRunner:
     """Creates a test runner that runs the body `n` times and passes when at
     least `m` of those runs passed.
 
@@ -520,43 +691,43 @@ async def Quorum_async(n: int, m: int, *, _baml: _BamlOptions | None = None) -> 
     - `baml.panics.UserPanic` if `n <= 0`, or `m` is outside `[0, n]`."""
 
 
-def Retry(max_attempts: int, *, _baml: _BamlOptions | None = None) -> TestRunner:
+async def Retry(max_attempts: int, *, _baml: _BamlOptions | None = None) -> TestRunner:
     """Creates a test runner that retries a test up to `max_attempts` times.
     Tests fail if there are no passes after `max_attempts` attempts."""
-async def Retry_async(max_attempts: int, *, _baml: _BamlOptions | None = None) -> TestRunner:
+def Retry_sync(max_attempts: int, *, _baml: _BamlOptions | None = None) -> TestRunner:
     """Creates a test runner that retries a test up to `max_attempts` times.
     Tests fail if there are no passes after `max_attempts` attempts."""
 
 
-def PassRate(threshold: float, *, _baml: _BamlOptions | None = None) -> TestSetRunner:
+async def PassRate(threshold: float, *, _baml: _BamlOptions | None = None) -> TestSetRunner:
     """Creates a test runner that requires a pass rate of at least `threshold` to pass."""
-async def PassRate_async(threshold: float, *, _baml: _BamlOptions | None = None) -> TestSetRunner:
+def PassRate_sync(threshold: float, *, _baml: _BamlOptions | None = None) -> TestSetRunner:
     """Creates a test runner that requires a pass rate of at least `threshold` to pass."""
 
 
-def Sequential(*, _baml: _BamlOptions | None = None) -> TestSetRunner:
+async def Sequential(*, _baml: _BamlOptions | None = None) -> TestSetRunner:
     """Creates a testset runner that runs children one at a time, in
     registration order, instead of in parallel."""
-async def Sequential_async(*, _baml: _BamlOptions | None = None) -> TestSetRunner:
+def Sequential_sync(*, _baml: _BamlOptions | None = None) -> TestSetRunner:
     """Creates a testset runner that runs children one at a time, in
     registration order, instead of in parallel."""
 
 
-def FailFast(*, _baml: _BamlOptions | None = None) -> TestSetRunner:
+async def FailFast(*, _baml: _BamlOptions | None = None) -> TestSetRunner:
     """Creates a testset runner that runs children in registration order and
     abandons the testset at the first child that does not pass.
 
     The children after it are never run, so they appear in no report."""
-async def FailFast_async(*, _baml: _BamlOptions | None = None) -> TestSetRunner:
+def FailFast_sync(*, _baml: _BamlOptions | None = None) -> TestSetRunner:
     """Creates a testset runner that runs children in registration order and
     abandons the testset at the first child that does not pass.
 
     The children after it are never run, so they appear in no report."""
 
 
-def _run_children_sequential(children: typing.List[TestSetChild], fail_fast: bool, *, _baml: _BamlOptions | None = None) -> TestSetReport:
+async def _run_children_sequential(children: typing.List[TestSetChild], fail_fast: bool, *, _baml: _BamlOptions | None = None) -> TestSetReport:
     """(internal)"""
-async def _run_children_sequential_async(children: typing.List[TestSetChild], fail_fast: bool, *, _baml: _BamlOptions | None = None) -> TestSetReport:
+def _run_children_sequential_sync(children: typing.List[TestSetChild], fail_fast: bool, *, _baml: _BamlOptions | None = None) -> TestSetReport:
     """(internal)"""
 
 
@@ -581,15 +752,13 @@ class TestSetReport(pydantic.BaseModel):
     result_names: typing.Optional[typing.List[str]] = None
 
 
-class _NamedChildReport(pydantic.BaseModel):
-    name: str
-    report: ChildReport
-
-
 class TestSetChild(pydantic.BaseModel):
     name: str
     run: ChildReportThunk
+    test_run: _TestRun
     is_container: bool
+    priority: float
+    admit: typing.Callable[[], typing.Union[bool, typing.Coroutine[typing.Any, typing.Any, bool]]]
 
 
 class FlatTestReport(pydantic.BaseModel):
@@ -605,6 +774,9 @@ class FlatTestReport(pydantic.BaseModel):
     failed_ms: typing.List[int]
     tolerated_ms: typing.List[int]
     messages: typing.List[str]
+    skipped_names: typing.List[str]
+    skipped_names_known: bool
+    priorities: typing.Dict[str, float]
 
 
 SerializedTestDef: typing.TypeAlias = typing.Union[SerializedTest, SerializedTestSet]
@@ -613,22 +785,25 @@ SerializedTestDef: typing.TypeAlias = typing.Union[SerializedTest, SerializedTes
 ChildReport: typing.TypeAlias = typing.Union[TestReport, TestSetReport]
 
 
-TestSetBody: typing.TypeAlias = typing.Callable[[TestCollector], None]
+_NamedChildReport: typing.TypeAlias = typing.Tuple[str, ChildReport]
 
 
-TestReportThunk: typing.TypeAlias = typing.Callable[[], TestReport]
+TestSetBody: typing.TypeAlias = typing.Callable[[TestCollector], typing.Union[None, typing.Coroutine[typing.Any, typing.Any, None]]]
 
 
-TestSetReportThunk: typing.TypeAlias = typing.Callable[[], TestSetReport]
+TestReportThunk: typing.TypeAlias = typing.Callable[[], typing.Union[TestReport, typing.Coroutine[typing.Any, typing.Any, TestReport]]]
 
 
-ChildReportThunk: typing.TypeAlias = typing.Callable[[], ChildReport]
+TestSetReportThunk: typing.TypeAlias = typing.Callable[[], typing.Union[TestSetReport, typing.Coroutine[typing.Any, typing.Any, TestSetReport]]]
 
 
-TestRunner: typing.TypeAlias = typing.Callable[[TestReportThunk], TestReportThunk]
+ChildReportThunk: typing.TypeAlias = typing.Callable[[], typing.Union[ChildReport, typing.Coroutine[typing.Any, typing.Any, ChildReport]]]
 
 
-TestSetRunner: typing.TypeAlias = typing.Callable[[typing.List[TestSetChild]], TestSetReport]
+TestRunner: typing.TypeAlias = typing.Callable[[TestReportThunk], typing.Union[TestReportThunk, typing.Coroutine[typing.Any, typing.Any, TestReportThunk]]]
+
+
+TestSetRunner: typing.TypeAlias = typing.Callable[[typing.List[TestSetChild]], typing.Union[TestSetReport, typing.Coroutine[typing.Any, typing.Any, TestSetReport]]]
 
 
 __all__ = [
@@ -638,19 +813,22 @@ __all__ = [
     "TestSetRegistration",
     "InvalidTestName",
     "TestCollector",
+    "TestFile",
+    "registry",
+    "registry_sync",
     "SerializedTest",
     "SerializedTestSet",
     "TestRegistry",
     "Quorum",
-    "Quorum_async",
+    "Quorum_sync",
     "Retry",
-    "Retry_async",
+    "Retry_sync",
     "PassRate",
-    "PassRate_async",
+    "PassRate_sync",
     "Sequential",
-    "Sequential_async",
+    "Sequential_sync",
     "FailFast",
-    "FailFast_async",
+    "FailFast_sync",
     "RunReport",
     "TestReport",
     "TestSetReport",

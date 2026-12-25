@@ -26,12 +26,6 @@ _LAZY_CHILDREN = frozenset({
 })
 
 def __getattr__(name):
-    if name == "experimental" and __name__ == "baml_sdk":
-        import importlib
-        return importlib.import_module(".experimental", __name__)
-    if name == "trace" and __name__ == "baml_sdk":
-        import importlib
-        return importlib.import_module(".vendor.trace", __name__)
     if name in _LAZY_CHILDREN:
         import importlib
         return importlib.import_module(f".{name}", __name__)
@@ -92,16 +86,16 @@ class AzureClient(pydantic.BaseModel):
     seed: typing.Optional[int] = None
     capture_wire: bool
     timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None] = None
-    new       = staticmethod(_define_function("openai.AzureClient.new", "sync",  ["model"], ["resource_name", "deployment_id", "api_version", "base_url", "api_key", "request_body", "headers", "query_params", "temperature", "max_tokens", "max_completion_tokens", "top_p", "stop", "seed", "capture_wire", "timeout"], binding_name="new", binding_qualname="AzureClient.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("openai.AzureClient.new", "async", ["model"], ["resource_name", "deployment_id", "api_version", "base_url", "api_key", "request_body", "headers", "query_params", "temperature", "max_tokens", "max_completion_tokens", "top_p", "stop", "seed", "capture_wire", "timeout"], binding_name="new_async", binding_qualname="AzureClient.new_async", binding_module=__name__))
-    resolved_api_key       = _define_function("openai.AzureClient.resolved_api_key", "sync",  ["self"], binding_name="resolved_api_key", binding_qualname="AzureClient.resolved_api_key", binding_module=__name__)
-    resolved_api_key_async = _define_function("openai.AzureClient.resolved_api_key", "async", ["self"], binding_name="resolved_api_key_async", binding_qualname="AzureClient.resolved_api_key_async", binding_module=__name__)
-    resolved_base_url       = _define_function("openai.AzureClient.resolved_base_url", "sync",  ["self"], binding_name="resolved_base_url", binding_qualname="AzureClient.resolved_base_url", binding_module=__name__)
-    resolved_base_url_async = _define_function("openai.AzureClient.resolved_base_url", "async", ["self"], binding_name="resolved_base_url_async", binding_qualname="AzureClient.resolved_base_url_async", binding_module=__name__)
-    compat       = _define_function("openai.AzureClient.compat", "sync",  ["self"], binding_name="compat", binding_qualname="AzureClient.compat", binding_module=__name__)
-    compat_async = _define_function("openai.AzureClient.compat", "async", ["self"], binding_name="compat_async", binding_qualname="AzureClient.compat_async", binding_module=__name__)
-    params       = _define_function("openai.AzureClient.params", "sync",  ["self"], ["preview"], binding_name="params", binding_qualname="AzureClient.params", binding_module=__name__)
-    params_async = _define_function("openai.AzureClient.params", "async", ["self"], ["preview"], binding_name="params_async", binding_qualname="AzureClient.params_async", binding_module=__name__)
+    new      = staticmethod(_define_function("openai.AzureClient.new", "async", ["model"], ["resource_name", "deployment_id", "api_version", "base_url", "api_key", "request_body", "headers", "query_params", "temperature", "max_tokens", "max_completion_tokens", "top_p", "stop", "seed", "capture_wire", "timeout"], binding_name="new", binding_qualname="AzureClient.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("openai.AzureClient.new", "sync",  ["model"], ["resource_name", "deployment_id", "api_version", "base_url", "api_key", "request_body", "headers", "query_params", "temperature", "max_tokens", "max_completion_tokens", "top_p", "stop", "seed", "capture_wire", "timeout"], binding_name="new_sync", binding_qualname="AzureClient.new_sync", binding_module=__name__))
+    resolved_api_key      = _define_function("openai.AzureClient.resolved_api_key", "async", ["self"], binding_name="resolved_api_key", binding_qualname="AzureClient.resolved_api_key", binding_module=__name__)
+    resolved_api_key_sync = _define_function("openai.AzureClient.resolved_api_key", "sync",  ["self"], binding_name="resolved_api_key_sync", binding_qualname="AzureClient.resolved_api_key_sync", binding_module=__name__)
+    resolved_base_url      = _define_function("openai.AzureClient.resolved_base_url", "async", ["self"], binding_name="resolved_base_url", binding_qualname="AzureClient.resolved_base_url", binding_module=__name__)
+    resolved_base_url_sync = _define_function("openai.AzureClient.resolved_base_url", "sync",  ["self"], binding_name="resolved_base_url_sync", binding_qualname="AzureClient.resolved_base_url_sync", binding_module=__name__)
+    compat      = _define_function("openai.AzureClient.compat", "async", ["self"], binding_name="compat", binding_qualname="AzureClient.compat", binding_module=__name__)
+    compat_sync = _define_function("openai.AzureClient.compat", "sync",  ["self"], binding_name="compat_sync", binding_qualname="AzureClient.compat_sync", binding_module=__name__)
+    params      = _define_function("openai.AzureClient.params", "async", ["self"], ["preview"], binding_name="params", binding_qualname="AzureClient.params", binding_module=__name__)
+    params_sync = _define_function("openai.AzureClient.params", "sync",  ["self"], ["preview"], binding_name="params_sync", binding_qualname="AzureClient.params_sync", binding_module=__name__)
 
 
 class ChatClient(pydantic.BaseModel):
@@ -143,6 +137,18 @@ class ChatClient(pydantic.BaseModel):
             An output type strict mode cannot describe (a map, media, a type with
             no JSON form) is rejected before the request is sent, and so is a call
             that streams: streaming does not support it yet.
+        inline_pdf_urls: Fetch a PDF given by URL and send its bytes inline as `file_data`
+            (true, the default), or send the URL itself (false) as
+            `{"type": "file", "file": {"type": "input_file", "file_url": <url>, "filename": <name>}}`,
+            so the endpoint downloads it rather than this client. A PDF that is
+            already inline (base64, read from a file, a `data:` URL) is sent as
+            `file_data` either way.
+
+            First-party OpenAI Chat Completions does not accept the URL part, so
+            leave this true there. Set it false only for an OpenAI-compatible
+            server that documents PDF URLs: a server that ignores the part drops
+            the document without an error. This is the counterpart of the legacy
+            `media_url_handler { pdf "send_url" }` client option.
     """
     model_config = pydantic.ConfigDict(
         arbitrary_types_allowed=True,
@@ -164,16 +170,17 @@ class ChatClient(pydantic.BaseModel):
     seed: typing.Optional[int] = None
     capture_wire: bool
     structured_output: bool
-    new       = staticmethod(_define_function("openai.ChatClient.new", "sync",  [], ["model", "api_key", "base_url", "timeout", "request_body", "headers", "query_params", "temperature", "max_tokens", "max_completion_tokens", "top_p", "stop", "seed", "capture_wire", "structured_output"], binding_name="new", binding_qualname="ChatClient.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("openai.ChatClient.new", "async", [], ["model", "api_key", "base_url", "timeout", "request_body", "headers", "query_params", "temperature", "max_tokens", "max_completion_tokens", "top_p", "stop", "seed", "capture_wire", "structured_output"], binding_name="new_async", binding_qualname="ChatClient.new_async", binding_module=__name__))
-    resolved_api_key       = _define_function("openai.ChatClient.resolved_api_key", "sync",  ["self"], binding_name="resolved_api_key", binding_qualname="ChatClient.resolved_api_key", binding_module=__name__)
-    resolved_api_key_async = _define_function("openai.ChatClient.resolved_api_key", "async", ["self"], binding_name="resolved_api_key_async", binding_qualname="ChatClient.resolved_api_key_async", binding_module=__name__)
-    resolved_base_url       = _define_function("openai.ChatClient.resolved_base_url", "sync",  ["self"], binding_name="resolved_base_url", binding_qualname="ChatClient.resolved_base_url", binding_module=__name__)
-    resolved_base_url_async = _define_function("openai.ChatClient.resolved_base_url", "async", ["self"], binding_name="resolved_base_url_async", binding_qualname="ChatClient.resolved_base_url_async", binding_module=__name__)
-    compat       = _define_function("openai.ChatClient.compat", "sync",  ["self"], binding_name="compat", binding_qualname="ChatClient.compat", binding_module=__name__)
-    compat_async = _define_function("openai.ChatClient.compat", "async", ["self"], binding_name="compat_async", binding_qualname="ChatClient.compat_async", binding_module=__name__)
-    params       = _define_function("openai.ChatClient.params", "sync",  ["self"], ["preview"], binding_name="params", binding_qualname="ChatClient.params", binding_module=__name__)
-    params_async = _define_function("openai.ChatClient.params", "async", ["self"], ["preview"], binding_name="params_async", binding_qualname="ChatClient.params_async", binding_module=__name__)
+    inline_pdf_urls: bool
+    new      = staticmethod(_define_function("openai.ChatClient.new", "async", [], ["model", "api_key", "base_url", "timeout", "request_body", "headers", "query_params", "temperature", "max_tokens", "max_completion_tokens", "top_p", "stop", "seed", "capture_wire", "structured_output", "inline_pdf_urls"], binding_name="new", binding_qualname="ChatClient.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("openai.ChatClient.new", "sync",  [], ["model", "api_key", "base_url", "timeout", "request_body", "headers", "query_params", "temperature", "max_tokens", "max_completion_tokens", "top_p", "stop", "seed", "capture_wire", "structured_output", "inline_pdf_urls"], binding_name="new_sync", binding_qualname="ChatClient.new_sync", binding_module=__name__))
+    resolved_api_key      = _define_function("openai.ChatClient.resolved_api_key", "async", ["self"], binding_name="resolved_api_key", binding_qualname="ChatClient.resolved_api_key", binding_module=__name__)
+    resolved_api_key_sync = _define_function("openai.ChatClient.resolved_api_key", "sync",  ["self"], binding_name="resolved_api_key_sync", binding_qualname="ChatClient.resolved_api_key_sync", binding_module=__name__)
+    resolved_base_url      = _define_function("openai.ChatClient.resolved_base_url", "async", ["self"], binding_name="resolved_base_url", binding_qualname="ChatClient.resolved_base_url", binding_module=__name__)
+    resolved_base_url_sync = _define_function("openai.ChatClient.resolved_base_url", "sync",  ["self"], binding_name="resolved_base_url_sync", binding_qualname="ChatClient.resolved_base_url_sync", binding_module=__name__)
+    compat      = _define_function("openai.ChatClient.compat", "async", ["self"], binding_name="compat", binding_qualname="ChatClient.compat", binding_module=__name__)
+    compat_sync = _define_function("openai.ChatClient.compat", "sync",  ["self"], binding_name="compat_sync", binding_qualname="ChatClient.compat_sync", binding_module=__name__)
+    params      = _define_function("openai.ChatClient.params", "async", ["self"], ["preview"], binding_name="params", binding_qualname="ChatClient.params", binding_module=__name__)
+    params_sync = _define_function("openai.ChatClient.params", "sync",  ["self"], ["preview"], binding_name="params_sync", binding_qualname="ChatClient.params_sync", binding_module=__name__)
 
 
 class DecisionsClient(pydantic.BaseModel):
@@ -195,8 +202,8 @@ class DecisionsClient(pydantic.BaseModel):
     base_url: typing.Optional[ai.Credential] = None
     timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None] = None
     capture_wire: bool
-    new       = staticmethod(_define_function("openai.DecisionsClient.new", "sync",  [], ["model", "api_key", "base_url", "timeout", "capture_wire"], binding_name="new", binding_qualname="DecisionsClient.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("openai.DecisionsClient.new", "async", [], ["model", "api_key", "base_url", "timeout", "capture_wire"], binding_name="new_async", binding_qualname="DecisionsClient.new_async", binding_module=__name__))
+    new      = staticmethod(_define_function("openai.DecisionsClient.new", "async", [], ["model", "api_key", "base_url", "timeout", "capture_wire"], binding_name="new", binding_qualname="DecisionsClient.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("openai.DecisionsClient.new", "sync",  [], ["model", "api_key", "base_url", "timeout", "capture_wire"], binding_name="new_sync", binding_qualname="DecisionsClient.new_sync", binding_module=__name__))
 
 
 class GenericClient(pydantic.BaseModel):
@@ -213,6 +220,33 @@ class GenericClient(pydantic.BaseModel):
         form outright; media-bearing messages still use parts.
     It also sends no `stream_options` (undocumented outside first-party OpenAI)
     and requires no credential — a local server usually has none.
+
+    Attributes:
+        model
+        base_url
+        api_key
+        timeout
+        request_body
+        headers
+        query_params
+        temperature
+        max_tokens
+        top_p
+        stop
+        seed
+        capture_wire
+        inline_pdf_urls: Fetch a PDF given by URL and send its bytes inline as `file_data`
+            (true, the default), or send the URL itself (false) as
+            `{"type": "file", "file": {"type": "input_file", "file_url": <url>, "filename": <name>}}`,
+            so the endpoint downloads it rather than this client. A PDF that is
+            already inline (base64, read from a file, a `data:` URL) is sent as
+            `file_data` either way.
+
+            First-party OpenAI Chat Completions does not accept the URL part, so
+            leave this true there. Set it false only for an OpenAI-compatible
+            server that documents PDF URLs: a server that ignores the part drops
+            the document without an error. This is the counterpart of the legacy
+            `media_url_handler { pdf "send_url" }` client option.
     """
     model_config = pydantic.ConfigDict(
         arbitrary_types_allowed=True,
@@ -232,29 +266,30 @@ class GenericClient(pydantic.BaseModel):
     stop: typing.Optional[typing.List[str]] = None
     seed: typing.Optional[int] = None
     capture_wire: bool
-    new       = staticmethod(_define_function("openai.GenericClient.new", "sync",  ["model"], ["base_url", "api_key", "timeout", "request_body", "headers", "query_params", "temperature", "max_tokens", "top_p", "stop", "seed", "capture_wire"], binding_name="new", binding_qualname="GenericClient.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("openai.GenericClient.new", "async", ["model"], ["base_url", "api_key", "timeout", "request_body", "headers", "query_params", "temperature", "max_tokens", "top_p", "stop", "seed", "capture_wire"], binding_name="new_async", binding_qualname="GenericClient.new_async", binding_module=__name__))
-    resolved_api_key       = _define_function("openai.GenericClient.resolved_api_key", "sync",  ["self"], binding_name="resolved_api_key", binding_qualname="GenericClient.resolved_api_key", binding_module=__name__)
-    resolved_api_key_async = _define_function("openai.GenericClient.resolved_api_key", "async", ["self"], binding_name="resolved_api_key_async", binding_qualname="GenericClient.resolved_api_key_async", binding_module=__name__)
-    resolved_base_url       = _define_function("openai.GenericClient.resolved_base_url", "sync",  ["self"], binding_name="resolved_base_url", binding_qualname="GenericClient.resolved_base_url", binding_module=__name__)
-    resolved_base_url_async = _define_function("openai.GenericClient.resolved_base_url", "async", ["self"], binding_name="resolved_base_url_async", binding_qualname="GenericClient.resolved_base_url_async", binding_module=__name__)
-    compat       = _define_function("openai.GenericClient.compat", "sync",  ["self"], binding_name="compat", binding_qualname="GenericClient.compat", binding_module=__name__)
-    compat_async = _define_function("openai.GenericClient.compat", "async", ["self"], binding_name="compat_async", binding_qualname="GenericClient.compat_async", binding_module=__name__)
-    params       = _define_function("openai.GenericClient.params", "sync",  ["self"], ["preview"], binding_name="params", binding_qualname="GenericClient.params", binding_module=__name__)
-    params_async = _define_function("openai.GenericClient.params", "async", ["self"], ["preview"], binding_name="params_async", binding_qualname="GenericClient.params_async", binding_module=__name__)
+    inline_pdf_urls: bool
+    new      = staticmethod(_define_function("openai.GenericClient.new", "async", ["model"], ["base_url", "api_key", "timeout", "request_body", "headers", "query_params", "temperature", "max_tokens", "top_p", "stop", "seed", "capture_wire", "inline_pdf_urls"], binding_name="new", binding_qualname="GenericClient.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("openai.GenericClient.new", "sync",  ["model"], ["base_url", "api_key", "timeout", "request_body", "headers", "query_params", "temperature", "max_tokens", "top_p", "stop", "seed", "capture_wire", "inline_pdf_urls"], binding_name="new_sync", binding_qualname="GenericClient.new_sync", binding_module=__name__))
+    resolved_api_key      = _define_function("openai.GenericClient.resolved_api_key", "async", ["self"], binding_name="resolved_api_key", binding_qualname="GenericClient.resolved_api_key", binding_module=__name__)
+    resolved_api_key_sync = _define_function("openai.GenericClient.resolved_api_key", "sync",  ["self"], binding_name="resolved_api_key_sync", binding_qualname="GenericClient.resolved_api_key_sync", binding_module=__name__)
+    resolved_base_url      = _define_function("openai.GenericClient.resolved_base_url", "async", ["self"], binding_name="resolved_base_url", binding_qualname="GenericClient.resolved_base_url", binding_module=__name__)
+    resolved_base_url_sync = _define_function("openai.GenericClient.resolved_base_url", "sync",  ["self"], binding_name="resolved_base_url_sync", binding_qualname="GenericClient.resolved_base_url_sync", binding_module=__name__)
+    compat      = _define_function("openai.GenericClient.compat", "async", ["self"], binding_name="compat", binding_qualname="GenericClient.compat", binding_module=__name__)
+    compat_sync = _define_function("openai.GenericClient.compat", "sync",  ["self"], binding_name="compat_sync", binding_qualname="GenericClient.compat_sync", binding_module=__name__)
+    params      = _define_function("openai.GenericClient.params", "async", ["self"], ["preview"], binding_name="params", binding_qualname="GenericClient.params", binding_module=__name__)
+    params_sync = _define_function("openai.GenericClient.params", "sync",  ["self"], ["preview"], binding_name="params_sync", binding_qualname="GenericClient.params_sync", binding_module=__name__)
 
 
 class ImageClient(pydantic.BaseModel):
     """
     The OpenAI image-generation client: POST {base_url}/images/generations.
 
-    `client "openai-images/gpt-image-1"` in an LLM function constructs this
-    class. Its output type is media — `-> image`, `-> image[]`, `-> image?`,
-    `-> string | image` — which the runner builds from the turn's media blocks
-    (ai/runner.baml) instead of parsing text.
+    `client "openai-images/gpt-image-2.6-sunburst"` in an LLM function
+    constructs this class. Its output type is media — `-> image`, `-> image[]`,
+    `-> image?`, `-> string | image` — which the runner builds from the turn's
+    media blocks (ai/runner.baml) instead of parsing text.
 
         function DrawLamp(subject: string) -> image {
-            client "openai-images/gpt-image-1"
+            client "openai-images/gpt-image-2.6-sunburst"
             prompt `A studio photograph of ${subject}.`
         }
 
@@ -284,12 +319,12 @@ class ImageClient(pydantic.BaseModel):
     query_params: typing.Optional[typing.Dict[str, str]] = None
     capture_wire: bool
     timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None] = None
-    new       = staticmethod(_define_function("openai.ImageClient.new", "sync",  [], ["model", "api_key", "base_url", "n", "size", "quality", "background", "output_format", "output_compression", "moderation", "style", "user", "response_format", "request_body", "headers", "query_params", "capture_wire", "timeout"], binding_name="new", binding_qualname="ImageClient.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("openai.ImageClient.new", "async", [], ["model", "api_key", "base_url", "n", "size", "quality", "background", "output_format", "output_compression", "moderation", "style", "user", "response_format", "request_body", "headers", "query_params", "capture_wire", "timeout"], binding_name="new_async", binding_qualname="ImageClient.new_async", binding_module=__name__))
-    resolved_api_key       = _define_function("openai.ImageClient.resolved_api_key", "sync",  ["self"], binding_name="resolved_api_key", binding_qualname="ImageClient.resolved_api_key", binding_module=__name__)
-    resolved_api_key_async = _define_function("openai.ImageClient.resolved_api_key", "async", ["self"], binding_name="resolved_api_key_async", binding_qualname="ImageClient.resolved_api_key_async", binding_module=__name__)
-    resolved_base_url       = _define_function("openai.ImageClient.resolved_base_url", "sync",  ["self"], binding_name="resolved_base_url", binding_qualname="ImageClient.resolved_base_url", binding_module=__name__)
-    resolved_base_url_async = _define_function("openai.ImageClient.resolved_base_url", "async", ["self"], binding_name="resolved_base_url_async", binding_qualname="ImageClient.resolved_base_url_async", binding_module=__name__)
+    new      = staticmethod(_define_function("openai.ImageClient.new", "async", [], ["model", "api_key", "base_url", "n", "size", "quality", "background", "output_format", "output_compression", "moderation", "style", "user", "response_format", "request_body", "headers", "query_params", "capture_wire", "timeout"], binding_name="new", binding_qualname="ImageClient.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("openai.ImageClient.new", "sync",  [], ["model", "api_key", "base_url", "n", "size", "quality", "background", "output_format", "output_compression", "moderation", "style", "user", "response_format", "request_body", "headers", "query_params", "capture_wire", "timeout"], binding_name="new_sync", binding_qualname="ImageClient.new_sync", binding_module=__name__))
+    resolved_api_key      = _define_function("openai.ImageClient.resolved_api_key", "async", ["self"], binding_name="resolved_api_key", binding_qualname="ImageClient.resolved_api_key", binding_module=__name__)
+    resolved_api_key_sync = _define_function("openai.ImageClient.resolved_api_key", "sync",  ["self"], binding_name="resolved_api_key_sync", binding_qualname="ImageClient.resolved_api_key_sync", binding_module=__name__)
+    resolved_base_url      = _define_function("openai.ImageClient.resolved_base_url", "async", ["self"], binding_name="resolved_base_url", binding_qualname="ImageClient.resolved_base_url", binding_module=__name__)
+    resolved_base_url_sync = _define_function("openai.ImageClient.resolved_base_url", "sync",  ["self"], binding_name="resolved_base_url_sync", binding_qualname="ImageClient.resolved_base_url_sync", binding_module=__name__)
 
 
 class OllamaClient(pydantic.BaseModel):
@@ -327,16 +362,16 @@ class OllamaClient(pydantic.BaseModel):
     seed: typing.Optional[int] = None
     capture_wire: bool
     timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None] = None
-    new       = staticmethod(_define_function("openai.OllamaClient.new", "sync",  ["model"], ["base_url", "api_key", "request_body", "headers", "query_params", "temperature", "max_tokens", "top_p", "stop", "seed", "capture_wire", "timeout"], binding_name="new", binding_qualname="OllamaClient.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("openai.OllamaClient.new", "async", ["model"], ["base_url", "api_key", "request_body", "headers", "query_params", "temperature", "max_tokens", "top_p", "stop", "seed", "capture_wire", "timeout"], binding_name="new_async", binding_qualname="OllamaClient.new_async", binding_module=__name__))
-    resolved_api_key       = _define_function("openai.OllamaClient.resolved_api_key", "sync",  ["self"], binding_name="resolved_api_key", binding_qualname="OllamaClient.resolved_api_key", binding_module=__name__)
-    resolved_api_key_async = _define_function("openai.OllamaClient.resolved_api_key", "async", ["self"], binding_name="resolved_api_key_async", binding_qualname="OllamaClient.resolved_api_key_async", binding_module=__name__)
-    resolved_base_url       = _define_function("openai.OllamaClient.resolved_base_url", "sync",  ["self"], binding_name="resolved_base_url", binding_qualname="OllamaClient.resolved_base_url", binding_module=__name__)
-    resolved_base_url_async = _define_function("openai.OllamaClient.resolved_base_url", "async", ["self"], binding_name="resolved_base_url_async", binding_qualname="OllamaClient.resolved_base_url_async", binding_module=__name__)
-    compat       = _define_function("openai.OllamaClient.compat", "sync",  ["self"], binding_name="compat", binding_qualname="OllamaClient.compat", binding_module=__name__)
-    compat_async = _define_function("openai.OllamaClient.compat", "async", ["self"], binding_name="compat_async", binding_qualname="OllamaClient.compat_async", binding_module=__name__)
-    params       = _define_function("openai.OllamaClient.params", "sync",  ["self"], ["preview"], binding_name="params", binding_qualname="OllamaClient.params", binding_module=__name__)
-    params_async = _define_function("openai.OllamaClient.params", "async", ["self"], ["preview"], binding_name="params_async", binding_qualname="OllamaClient.params_async", binding_module=__name__)
+    new      = staticmethod(_define_function("openai.OllamaClient.new", "async", ["model"], ["base_url", "api_key", "request_body", "headers", "query_params", "temperature", "max_tokens", "top_p", "stop", "seed", "capture_wire", "timeout"], binding_name="new", binding_qualname="OllamaClient.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("openai.OllamaClient.new", "sync",  ["model"], ["base_url", "api_key", "request_body", "headers", "query_params", "temperature", "max_tokens", "top_p", "stop", "seed", "capture_wire", "timeout"], binding_name="new_sync", binding_qualname="OllamaClient.new_sync", binding_module=__name__))
+    resolved_api_key      = _define_function("openai.OllamaClient.resolved_api_key", "async", ["self"], binding_name="resolved_api_key", binding_qualname="OllamaClient.resolved_api_key", binding_module=__name__)
+    resolved_api_key_sync = _define_function("openai.OllamaClient.resolved_api_key", "sync",  ["self"], binding_name="resolved_api_key_sync", binding_qualname="OllamaClient.resolved_api_key_sync", binding_module=__name__)
+    resolved_base_url      = _define_function("openai.OllamaClient.resolved_base_url", "async", ["self"], binding_name="resolved_base_url", binding_qualname="OllamaClient.resolved_base_url", binding_module=__name__)
+    resolved_base_url_sync = _define_function("openai.OllamaClient.resolved_base_url", "sync",  ["self"], binding_name="resolved_base_url_sync", binding_qualname="OllamaClient.resolved_base_url_sync", binding_module=__name__)
+    compat      = _define_function("openai.OllamaClient.compat", "async", ["self"], binding_name="compat", binding_qualname="OllamaClient.compat", binding_module=__name__)
+    compat_sync = _define_function("openai.OllamaClient.compat", "sync",  ["self"], binding_name="compat_sync", binding_qualname="OllamaClient.compat_sync", binding_module=__name__)
+    params      = _define_function("openai.OllamaClient.params", "async", ["self"], ["preview"], binding_name="params", binding_qualname="OllamaClient.params", binding_module=__name__)
+    params_sync = _define_function("openai.OllamaClient.params", "sync",  ["self"], ["preview"], binding_name="params_sync", binding_qualname="OllamaClient.params_sync", binding_module=__name__)
 
 
 class OpenRouterClient(pydantic.BaseModel):
@@ -372,16 +407,16 @@ class OpenRouterClient(pydantic.BaseModel):
     seed: typing.Optional[int] = None
     capture_wire: bool
     timeout: typing.Union[baml.time.Duration, ai.LlmTimeoutOptions, None] = None
-    new       = staticmethod(_define_function("openai.OpenRouterClient.new", "sync",  ["model"], ["api_key", "base_url", "request_body", "headers", "query_params", "temperature", "max_tokens", "top_p", "stop", "seed", "capture_wire", "timeout"], binding_name="new", binding_qualname="OpenRouterClient.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("openai.OpenRouterClient.new", "async", ["model"], ["api_key", "base_url", "request_body", "headers", "query_params", "temperature", "max_tokens", "top_p", "stop", "seed", "capture_wire", "timeout"], binding_name="new_async", binding_qualname="OpenRouterClient.new_async", binding_module=__name__))
-    resolved_api_key       = _define_function("openai.OpenRouterClient.resolved_api_key", "sync",  ["self"], binding_name="resolved_api_key", binding_qualname="OpenRouterClient.resolved_api_key", binding_module=__name__)
-    resolved_api_key_async = _define_function("openai.OpenRouterClient.resolved_api_key", "async", ["self"], binding_name="resolved_api_key_async", binding_qualname="OpenRouterClient.resolved_api_key_async", binding_module=__name__)
-    resolved_base_url       = _define_function("openai.OpenRouterClient.resolved_base_url", "sync",  ["self"], binding_name="resolved_base_url", binding_qualname="OpenRouterClient.resolved_base_url", binding_module=__name__)
-    resolved_base_url_async = _define_function("openai.OpenRouterClient.resolved_base_url", "async", ["self"], binding_name="resolved_base_url_async", binding_qualname="OpenRouterClient.resolved_base_url_async", binding_module=__name__)
-    compat       = _define_function("openai.OpenRouterClient.compat", "sync",  ["self"], binding_name="compat", binding_qualname="OpenRouterClient.compat", binding_module=__name__)
-    compat_async = _define_function("openai.OpenRouterClient.compat", "async", ["self"], binding_name="compat_async", binding_qualname="OpenRouterClient.compat_async", binding_module=__name__)
-    params       = _define_function("openai.OpenRouterClient.params", "sync",  ["self"], ["preview"], binding_name="params", binding_qualname="OpenRouterClient.params", binding_module=__name__)
-    params_async = _define_function("openai.OpenRouterClient.params", "async", ["self"], ["preview"], binding_name="params_async", binding_qualname="OpenRouterClient.params_async", binding_module=__name__)
+    new      = staticmethod(_define_function("openai.OpenRouterClient.new", "async", ["model"], ["api_key", "base_url", "request_body", "headers", "query_params", "temperature", "max_tokens", "top_p", "stop", "seed", "capture_wire", "timeout"], binding_name="new", binding_qualname="OpenRouterClient.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("openai.OpenRouterClient.new", "sync",  ["model"], ["api_key", "base_url", "request_body", "headers", "query_params", "temperature", "max_tokens", "top_p", "stop", "seed", "capture_wire", "timeout"], binding_name="new_sync", binding_qualname="OpenRouterClient.new_sync", binding_module=__name__))
+    resolved_api_key      = _define_function("openai.OpenRouterClient.resolved_api_key", "async", ["self"], binding_name="resolved_api_key", binding_qualname="OpenRouterClient.resolved_api_key", binding_module=__name__)
+    resolved_api_key_sync = _define_function("openai.OpenRouterClient.resolved_api_key", "sync",  ["self"], binding_name="resolved_api_key_sync", binding_qualname="OpenRouterClient.resolved_api_key_sync", binding_module=__name__)
+    resolved_base_url      = _define_function("openai.OpenRouterClient.resolved_base_url", "async", ["self"], binding_name="resolved_base_url", binding_qualname="OpenRouterClient.resolved_base_url", binding_module=__name__)
+    resolved_base_url_sync = _define_function("openai.OpenRouterClient.resolved_base_url", "sync",  ["self"], binding_name="resolved_base_url_sync", binding_qualname="OpenRouterClient.resolved_base_url_sync", binding_module=__name__)
+    compat      = _define_function("openai.OpenRouterClient.compat", "async", ["self"], binding_name="compat", binding_qualname="OpenRouterClient.compat", binding_module=__name__)
+    compat_sync = _define_function("openai.OpenRouterClient.compat", "sync",  ["self"], binding_name="compat_sync", binding_qualname="OpenRouterClient.compat_sync", binding_module=__name__)
+    params      = _define_function("openai.OpenRouterClient.params", "async", ["self"], ["preview"], binding_name="params", binding_qualname="OpenRouterClient.params", binding_module=__name__)
+    params_sync = _define_function("openai.OpenRouterClient.params", "sync",  ["self"], ["preview"], binding_name="params_sync", binding_qualname="OpenRouterClient.params_sync", binding_module=__name__)
 
 
 class ResponsesClient(pydantic.BaseModel):
@@ -465,12 +500,12 @@ class ResponsesClient(pydantic.BaseModel):
     query_params: typing.Optional[typing.Dict[str, str]] = None
     capture_wire: bool
     structured_output: bool
-    new       = staticmethod(_define_function("openai.ResponsesClient.new", "sync",  [], ["model", "api_key", "base_url", "timeout", "temperature", "top_p", "max_output_tokens", "reasoning_effort", "reasoning_summary", "verbosity", "parallel_tool_calls", "store", "request_body", "headers", "query_params", "capture_wire", "structured_output"], binding_name="new", binding_qualname="ResponsesClient.new", binding_module=__name__))
-    new_async = staticmethod(_define_function("openai.ResponsesClient.new", "async", [], ["model", "api_key", "base_url", "timeout", "temperature", "top_p", "max_output_tokens", "reasoning_effort", "reasoning_summary", "verbosity", "parallel_tool_calls", "store", "request_body", "headers", "query_params", "capture_wire", "structured_output"], binding_name="new_async", binding_qualname="ResponsesClient.new_async", binding_module=__name__))
-    resolved_api_key       = _define_function("openai.ResponsesClient.resolved_api_key", "sync",  ["self"], binding_name="resolved_api_key", binding_qualname="ResponsesClient.resolved_api_key", binding_module=__name__)
-    resolved_api_key_async = _define_function("openai.ResponsesClient.resolved_api_key", "async", ["self"], binding_name="resolved_api_key_async", binding_qualname="ResponsesClient.resolved_api_key_async", binding_module=__name__)
-    resolved_base_url       = _define_function("openai.ResponsesClient.resolved_base_url", "sync",  ["self"], binding_name="resolved_base_url", binding_qualname="ResponsesClient.resolved_base_url", binding_module=__name__)
-    resolved_base_url_async = _define_function("openai.ResponsesClient.resolved_base_url", "async", ["self"], binding_name="resolved_base_url_async", binding_qualname="ResponsesClient.resolved_base_url_async", binding_module=__name__)
+    new      = staticmethod(_define_function("openai.ResponsesClient.new", "async", [], ["model", "api_key", "base_url", "timeout", "temperature", "top_p", "max_output_tokens", "reasoning_effort", "reasoning_summary", "verbosity", "parallel_tool_calls", "store", "request_body", "headers", "query_params", "capture_wire", "structured_output"], binding_name="new", binding_qualname="ResponsesClient.new", binding_module=__name__))
+    new_sync = staticmethod(_define_function("openai.ResponsesClient.new", "sync",  [], ["model", "api_key", "base_url", "timeout", "temperature", "top_p", "max_output_tokens", "reasoning_effort", "reasoning_summary", "verbosity", "parallel_tool_calls", "store", "request_body", "headers", "query_params", "capture_wire", "structured_output"], binding_name="new_sync", binding_qualname="ResponsesClient.new_sync", binding_module=__name__))
+    resolved_api_key      = _define_function("openai.ResponsesClient.resolved_api_key", "async", ["self"], binding_name="resolved_api_key", binding_qualname="ResponsesClient.resolved_api_key", binding_module=__name__)
+    resolved_api_key_sync = _define_function("openai.ResponsesClient.resolved_api_key", "sync",  ["self"], binding_name="resolved_api_key_sync", binding_qualname="ResponsesClient.resolved_api_key_sync", binding_module=__name__)
+    resolved_base_url      = _define_function("openai.ResponsesClient.resolved_base_url", "async", ["self"], binding_name="resolved_base_url", binding_qualname="ResponsesClient.resolved_base_url", binding_module=__name__)
+    resolved_base_url_sync = _define_function("openai.ResponsesClient.resolved_base_url", "sync",  ["self"], binding_name="resolved_base_url_sync", binding_qualname="ResponsesClient.resolved_base_url_sync", binding_module=__name__)
 
 
 __all__ = [
