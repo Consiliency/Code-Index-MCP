@@ -327,23 +327,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   repository (not `--all`), continues with the missing semantic work. A running
   server or `repository watch` also retries it without a new commit, up to five
   times per commit for each running server: after 5 and 15 minutes, then after
-  1, 4 and 12 hours. A restart starts the count again. These retries use the
-  configured models. A first index without a model provider now gives working
-  text search. `repository sync` and `artifact sync` exit 0 with a warning in
-  this case; they failed before. With `SEMANTIC_STRICT_MODE=true` they still
-  exit 1, although the text is published. A whole-repository `reindex` succeeds
-  too and reports the gap. If semantic work fails in an update of a single file
-  or folder, the previous index stays in service. A shutdown that stops a build
-  keeps the previous index too, but after a new commit searches are refused
-  until that commit is indexed. Files that have vectors are normally not
-  embedded again. The whole repository is embedded again if some stored vectors
-  are lost, if the update could not reach the embedding provider or the vector
-  store at its start, or if its process was killed. That also happens if the
-  whole vector collection is gone, or if the embedding model or its settings
-  changed and a new commit was indexed since. Without a new commit, run
-  `mcp-index repository sync --force-full` after such a change. An index with
-  missing vectors cannot be uploaded as an artifact while semantic search is
-  enabled; with semantic search off, it is shared as text only.
+  1, 4 and 12 hours. A restart starts the count again. They do not run if the
+  summary budget (`SEMANTIC_SUMMARY_PASS_BUDGET`) was used up. These retries use
+  the configured models. A first index without a model provider now gives
+  working text search. `repository sync` and `artifact sync` exit 0 with a
+  warning in this case; they failed before. With `SEMANTIC_STRICT_MODE=true`
+  they still exit 1, although the text is published. A whole-repository
+  `reindex` succeeds too and reports the gap. If semantic work fails in an
+  update of a single file or folder, the previous index stays in service. A
+  shutdown that stops a build keeps the previous index too, but after a new
+  commit searches are refused until that commit is indexed. Files that have
+  vectors are normally not embedded again. The whole repository is embedded
+  again if some stored vectors are lost, if the update could not reach the
+  embedding provider or the vector store at its start, or if its process was
+  killed. That also happens if the whole vector collection is gone, or if the
+  embedding model or its settings changed and a new commit was indexed since.
+  Without a new commit, run `mcp-index repository sync --force-full` after such
+  a change. An index with missing vectors cannot be uploaded as an artifact
+  while semantic search is enabled; with semantic search off, it is shared as
+  text only.
 - **`mcp-index index` commands no longer destroy a working index.** `index
   rebuild` used to delete `code_index.db` and then always fail. It now changes
   nothing, exits 1 and points to `mcp-index repository sync --force-full`, as
@@ -463,15 +465,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`FileWatcher` follows the ignore rules for ordinary events** when it is used
   without a managed index.
 - **A killed build no longer marks a ready index as failed**, also with semantic
-  search turned off. The next build indexes only what changed. After a
-  force-push, a server no longer repeats semantic work that ended its previous
-  process: it publishes the text first.
+  search turned off. The next build indexes only what changed. After semantic
+  work ended a server's process, the next automatic build publishes the text
+  first, also for a first index, and also if a build in between fails or is
+  stopped.
 - **Semantic problems say what to do.** If the semantic settings cannot be read,
   the text index is still published and the result names the setting to check. A
   changed embedding model, a missing vector collection and a missing
   `QDRANT_API_KEY` have their own messages in `repository sync`, `POST /reindex`
-  and the `reindex` tool. Files that the embedding provider rejects no longer
-  hold up the others, up to a fixed number of failures.
+  and the `reindex` tool. When the embedding server does not fit the semantic
+  profile, every command gives the same advice. Files that the embedding
+  provider rejects no longer hold up the others, up to a fixed number of
+  failures.
 - **`mcp-index history ingest` works while the vector store is down** if the
   index has no vectors. Otherwise it says why nothing was imported.
 - **Restoring an archive tries the next one.** When an archive of the requested
@@ -491,7 +496,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A failed build no longer marks a ready index as unproven.** When a sync,
   update or automatic rebuild fails, for example because a parser cannot handle
   one file, search keeps working if the previous index matches the current
-  commit. Status still shows the failed build and its error.
+  commit. The failure stays visible until a build succeeds. An index file that
+  was replaced from outside before or during such a build is refused.
 
 ## [1.6.0] - 2026-11-09
 
