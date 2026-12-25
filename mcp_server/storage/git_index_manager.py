@@ -1565,11 +1565,19 @@ class GitAwareIndexManager:
             from ..config.settings import get_settings
 
             settings = get_settings()
-            profile = (
-                settings.get_semantic_default_profile()
-                if getattr(self.dispatcher, "_semantic_enabled", False) is True
-                else settings.semantic_default_profile
-            )
+            # Resolve as `repository summarize` does, or this build drops its summaries.
+            try:
+                profile = settings.get_semantic_default_profile()
+            except Exception as exc:  # YAML errors and wrongly shaped files, too
+                if getattr(self.dispatcher, "_semantic_enabled", False) is True:
+                    raise
+                logger.warning(
+                    "Semantic profile settings are unusable (%s); check %s. "
+                    "Continuing with text only.",
+                    type(exc).__name__,
+                    os.environ.get("MCP_PROFILES_PATH") or "code-index-mcp.profiles.yaml",
+                )
+                profile = settings.semantic_default_profile
             stage_info = replace(
                 repo_info,
                 index_path=generation_path,

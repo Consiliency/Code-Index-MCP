@@ -51,6 +51,34 @@ def _find_profiles_yaml() -> Optional[str]:
     return None
 
 
+def summary_call_limit_hint(settings: Any, profile_id: Optional[str]) -> str:
+    """Name the setting that raises the summary call limit for *profile_id*."""
+    section = f"profiles.{profile_id}.summarization"
+    if getattr(settings, "semantic_profiles_json", None):
+        # The profile file is not read while this variable is set.
+        return (
+            "define the profile in a profile file instead of SEMANTIC_PROFILES_JSON, "
+            f"which cannot set this limit, and set `timeout_s` under {section} there"
+        )
+    if _find_profiles_yaml() is None:  # An installed package does not include one.
+        return (
+            "copy code-index-mcp.profiles.yaml from the Code-Index-MCP repository, set "
+            "MCP_PROFILES_PATH to the copy and raise `timeout_s` there (no profile file is "
+            'in use; read "Large First Semantic Build" first)'
+        )
+    config = settings.get_profile_summarization_config(profile_id)
+    if config.get("call_timeout_s") is not None:
+        # The HTTP client keeps its own limit, which comes from timeout_s.
+        return (
+            f"raise both `call_timeout_s` and `timeout_s` under {section} in the profile file "
+            "(the limits are 3 x call_timeout_s in total and 3 x timeout_s per request)"
+        )
+    return (
+        f"raise `timeout_s` under {section} in the profile file "
+        "(the limit is 3 x timeout_s, at least 15 seconds)"
+    )
+
+
 def _expand_env_vars(value: str) -> str:
     """Expand ${VAR} and ${VAR:default} patterns in *value* using os.environ."""
 
