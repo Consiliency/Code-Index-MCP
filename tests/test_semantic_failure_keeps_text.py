@@ -895,6 +895,43 @@ def test_process_killed_while_embedding_leaves_text_usable(index):
     assert _semantic(index).ready
 
 
+@pytest.mark.parametrize("after_semantic_kill", [False, True])
+def test_killed_text_only_build_leaves_the_index_usable(index, monkeypatch, after_semantic_kill):
+    """Its published index used to need a full rebuild, with the dangerous semantic work."""
+    if after_semantic_kill:
+        _die_during_build(index, monkeypatch, semantic=True)
+    else:
+        monkeypatch.setattr(index.manager.dispatcher, "_semantic_enabled", False)
+        monkeypatch.setattr(owner_records, "_pid_alive", lambda _pid: False)
+    before = index.registry.get(index.repo_id)
+    _add(index, "zebra")
+
+    class Killed(BaseException):
+        """Stands in for SIGKILL: neither the fence nor the record is cleaned up."""
+
+    def die(stage):
+        if stage == "before_replacement":
+            raise Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(index.manager, "_rebuild_checkpoint", die)
+        patch.setattr("mcp_server.storage.git_index_manager.clear_rebuild_owner", lambda *_: None)
+        with pytest.raises(Killed):
+            index.manager.sync_repository_index(index.repo_id)
+
+    info = index.registry.get(index.repo_id)
+    assert info.index_generation == before.index_generation
+    assert info.staleness_reason == "index_publication_pending"
+    assert _state(index) == RepositoryReadinessState.STALE_COMMIT
+    index.written.clear()
+    result = index.manager.sync_repository_index(index.repo_id)
+    assert result.action == "incremental_update", result.error
+    assert _finds(index, "zebra")
+    assert index.written == []
+    if after_semantic_kill:
+        assert result.semantic_incomplete["stage"] == "interrupted"
+
+
 def test_hard_exit_of_any_other_build_still_requires_a_rebuild(index, monkeypatch):
     _die_during_build(index, monkeypatch, semantic=False)
     assert _state(index) == RepositoryReadinessState.MISSING_PROVENANCE

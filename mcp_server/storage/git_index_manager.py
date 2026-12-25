@@ -65,7 +65,7 @@ from ..indexing.admission import BOUNDED_PATH_POLICY
 from ..indexing.change_detector import ChangeDetector, nul_fields, read_git_inventory
 from ..indexing.lock_registry import (
     clear_rebuild_owner,
-    interrupted_semantic_build,
+    interrupted_build,
     lock_registry,
     record_rebuild_owner,
 )
@@ -1196,17 +1196,21 @@ class GitAwareIndexManager:
                 ),
             )
 
-        # A build that died during semantic work left the published generation
-        # intact. Unless the operator forces a full build, publish text first:
-        # repeating the same semantic work could end the process again.
-        interrupted = (
-            repo_info.staleness_reason == "index_publication_pending"
-            and interrupted_semantic_build(
+        # A build that died left the published generation intact, so only the
+        # changes since then are indexed. If semantic work may have ended it,
+        # publish text first unless the operator forces a full build: repeating
+        # the same semantic work could end the process again.
+        dead_build = (
+            interrupted_build(
                 repo_path,
                 registration_id=repo_info.registration_id,
                 published_generation=repo_info.index_generation,
             )
+            if repo_info.staleness_reason == "index_publication_pending"
+            else None
         )
+        interrupted = dead_build is not None
+        skip_semantics = dead_build is not None and dead_build.get("semantic") is True
         semantic_incomplete = (
             self._published_semantic_incomplete(repo_info)
             if getattr(self.dispatcher, "_semantic_enabled", False) is True
@@ -1340,7 +1344,7 @@ class GitAwareIndexManager:
             full_reason=full_reason,
             # Only an operator's force-full skips this. The automatic one, after
             # a force-push, would repeat the same semantic work on every restart.
-            text_only=interrupted and (require_auto_sync or not force_full),
+            text_only=skip_semantics and (require_auto_sync or not force_full),
         )
 
     def rebuild_repository_index(self, repo_id: str) -> IndexSyncResult:
@@ -1742,20 +1746,18 @@ class GitAwareIndexManager:
             # Recorded before the fence goes up, so readers keep serving the
             # published generation for the whole build while this owner is
             # alive; cleared in ``finally`` (#145). If it cannot be written,
-            # readers stay fail-closed exactly as before.
+            # readers stay fail-closed exactly as before. If this process is
+            # killed, the record says what the next build can rely on.
+            survives = published_intact and not replace_derived
             build_owner = record_rebuild_owner(
                 repo_path,
                 registration_id=repo_info.registration_id,
                 published_generation=repo_info.index_generation,
                 target_commit=current_commit,
-                **(
-                    {"semantic": True}
-                    if semantic_enabled
-                    and published_intact
-                    and not replace_derived
-                    and not text_only
-                    else {}
-                ),
+                # A text-only build that replaces a killed semantic one passes
+                # the warning on: that work has not been shown to finish.
+                semantic=semantic_enabled and survives,
+                published_intact=survives,
             )
             if semantic_retry and build_owner is None:
                 # Without the record readers could not use the index meanwhile.
@@ -2581,14 +2583,15 @@ class GitAwareIndexManager:
         if repo_info.staleness_reason:
             return False  # Its sync could be a full rebuild.
         problem = self._published_semantic_incomplete(repo_info)
+        dead_build = interrupted_build(
+            Path(repo_info.path),
+            registration_id=repo_info.registration_id,
+            published_generation=repo_info.index_generation,
+        )
         return (
             problem is not None
             and problem.get("stage") != "interrupted"
-            and not interrupted_semantic_build(
-                Path(repo_info.path),
-                registration_id=repo_info.registration_id,
-                published_generation=repo_info.index_generation,
-            )
+            and (dead_build or {}).get("semantic") is not True
         )
 
     @staticmethod

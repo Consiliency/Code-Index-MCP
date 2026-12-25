@@ -16,7 +16,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
 
-from mcp_server.indexing.lock_registry import interrupted_semantic_build, live_rebuild_owner
+from mcp_server.indexing.lock_registry import interrupted_build, live_rebuild_owner
 from mcp_server.storage.repo_identity import compute_repo_id
 from mcp_server.storage.sqlite_store import (
     evaluate_chunk_scheme,
@@ -476,7 +476,7 @@ class ReadinessClassifier:
                     "target_commit": owner.get("target_commit"),
                     "started_at": owner.get("started_at"),
                 }
-            elif owner is None and interrupted_semantic_build(
+            elif owner is None and interrupted_build(
                 registered_path,
                 registration_id=getattr(repo_info, "registration_id", None),
                 published_generation=getattr(repo_info, "index_generation", None),

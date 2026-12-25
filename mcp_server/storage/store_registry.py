@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Dict
 
 from mcp_server.core.path_resolver import PathResolver
-from mcp_server.indexing.lock_registry import interrupted_semantic_build, live_rebuild_owner
+from mcp_server.indexing.lock_registry import interrupted_build, live_rebuild_owner
 from mcp_server.storage.connection_pool import ConnectionPool
 from mcp_server.storage.repository_registry import RepositoryRegistry
 from mcp_server.storage.sqlite_store import SQLiteStore
@@ -84,8 +84,7 @@ class StoreRegistry:
     def _serving_during_rebuild(info) -> bool:
         """The published generation stays current while a live owner rebuilds it (#145).
 
-        So does one whose rebuild died during semantic work, which never
-        touches the published files.
+        So does one whose rebuild died without touching the published files.
         """
         if info.staleness_reason != "index_publication_pending":
             return False
@@ -93,9 +92,10 @@ class StoreRegistry:
             "registration_id": getattr(info, "registration_id", None),
             "published_generation": getattr(info, "index_generation", None),
         }
-        return live_rebuild_owner(
-            Path(info.path), **owner
-        ) is not None or interrupted_semantic_build(Path(info.path), **owner)
+        return (
+            live_rebuild_owner(Path(info.path), **owner) is not None
+            or interrupted_build(Path(info.path), **owner) is not None
+        )
 
     def get(self, repo_id: str) -> SQLiteStore:
         """Return a store bound to the current registration and physical generation."""
