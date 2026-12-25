@@ -47,6 +47,21 @@ def test_missing_table_or_retention_policy_is_rejected():
     assert any("retention" in error for error in errors)
 
 
+def test_only_in_memory_scratch_tables_need_no_policy(tmp_path):
+    source = tmp_path / "mcp_server/storage/sqlite_store.py"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        'with closing(sqlite3.connect(":memory:")) as scratch:\n'
+        '    scratch.execute("CREATE VIRTUAL TABLE ranking USING fts5(content)")\n'
+        '    conn.execute("CREATE TABLE written_meanwhile (id)")\n'
+        "with closing(sqlite3.connect(path)) as conn:\n"
+        '    conn.execute("CREATE TABLE stored (id)")\n'
+        '    conn.execute("CREATE TEMP TABLE session_only (id)")\n'
+    )
+    tables = runpy.run_path(str(SCRIPT))["application_tables"](tmp_path)
+    assert tables == {"written_meanwhile", "stored"}
+
+
 @pytest.mark.parametrize("field", ["source", "probe"])
 def test_missing_source_or_probe_is_rejected(field):
     contract = load_contract()

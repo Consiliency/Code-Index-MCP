@@ -268,6 +268,7 @@ def native(base: Path, candidate: dict, adopt: bool) -> tuple[dict, dict]:
         "nonce": "2" * 32,
         "verifier_revision": MEASURED,
         "source_revision": MEASURED,
+        "lock_sha256": original_digest("uv.lock"),
         "config_sha256": original_digest("scripts/check_mcp_protocol_phase.sh"),
         "fixture_sha256": original_digest("tests/test_mcp_sync_cancellation.py"),
         "scenarios": {"measure_storage": [PACKAGED]},

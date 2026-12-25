@@ -1,5 +1,13 @@
+import os
 import re
+import subprocess
+import tomllib
 from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).parent.parent
 
 
 def test_changelog_has_rc1_section():
@@ -29,29 +37,67 @@ def test_changelog_has_rc5_public_alpha_recut_section():
         assert expected in content
 
 
-def test_changelog_unreleased_empty():
-    """Assert [Unreleased] section exists and is empty (no subsections)."""
-    changelog_path = Path(__file__).parent.parent / "CHANGELOG.md"
-    content = changelog_path.read_text()
+def test_changelog_unreleased_collects_entries_above_the_packaged_version():
+    """Entries wait in [Unreleased], above the section of the version in pyproject.toml."""
+    content = (ROOT / "CHANGELOG.md").read_text()
+    versions = re.findall(r"^## \[([^\]]+)\]", content, re.MULTILINE)
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    assert versions[:2] == ["Unreleased", project["version"]]
+    assert versions.count("Unreleased") == 1
 
-    # Find the [Unreleased] header
-    unreleased_match = re.search(r"^## \[Unreleased\]$", content, re.MULTILINE)
-    assert unreleased_match, "CHANGELOG missing [Unreleased] section"
+    unreleased = content.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
+    headings = re.findall(r"^### (.+)$", unreleased, re.MULTILINE)
+    kinds = {"Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"}
+    assert set(headings) <= kinds and len(headings) == len(set(headings))
+    assert all(re.search(r"^- ", body, re.M) for body in unreleased.split("\n### ")[1:])
 
-    # Get position after [Unreleased] header
-    start_pos = unreleased_match.end()
 
-    # Find the next ## heading
-    next_heading = re.search(r"^## \[", content[start_pos:], re.MULTILINE)
-    if next_heading:
-        section_content = content[start_pos : start_pos + next_heading.start()]
+_RELEASE = "## [9.8.7] - 2026-01-02\n\n### Fixed\n\n- Shipped.\n"
+
+
+@pytest.mark.parametrize(
+    "unreleased,released,refusal",
+    [
+        ("", _RELEASE, None),
+        ("[Unreleased]: # placeholder\n", _RELEASE, None),
+        ("### Fixed\n\n- Left behind.\n", _RELEASE, "line=5::[Unreleased] is not empty"),
+        ("- Left behind.\n", _RELEASE, "[Unreleased] is not empty"),
+        ("+ Left behind.\n", _RELEASE, "[Unreleased] is not empty"),
+        ("1. Left behind.\n", _RELEASE, "[Unreleased] is not empty"),
+        ("#### Left behind\n", _RELEASE, "[Unreleased] is not empty"),
+        ("**Left behind**\n", _RELEASE, "[Unreleased] is not empty"),
+        ("Left behind in a paragraph.\n", _RELEASE, "[Unreleased] is not empty"),
+        ("## Left behind\n", _RELEASE, "[Unreleased] is not empty"),
+        ("", _RELEASE.replace("9.8.7", "9.8.6"), "No section for release 9.8.7"),
+        ("", _RELEASE.replace("9.8.7", "9x8.7"), "No section for release 9.8.7"),
+    ],
+)
+def test_release_preparation_requires_an_emptied_unreleased_section(
+    tmp_path, unreleased, released, refusal
+):
+    """The release cut, not every commit, must leave [Unreleased] empty."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/release-automation.yml").read_text())
+    (script,) = [
+        step["run"]
+        for step in workflow["jobs"]["prepare-release-pr"]["steps"]
+        if step.get("name") == "Validate release notes"
+    ]
+    (tmp_path / "CHANGELOG.md").write_text(
+        f"# Changelog\n\n## [Unreleased]\n\n{unreleased}\n{released}"
+    )
+    result = subprocess.run(
+        ["bash", "-e", "-c", script],
+        cwd=tmp_path,
+        env={**os.environ, "RELEASE_VERSION": "v9.8.7"},
+        capture_output=True,
+        text=True,
+    )
+    if refusal is None:
+        assert (result.returncode, result.stdout) == (0, "")
     else:
-        section_content = content[start_pos:]
-
-    # Assert no subsection markers (### Added/Changed/Fixed)
-    assert not re.search(
-        r"^###\s", section_content, re.MULTILINE
-    ), "[Unreleased] section should be empty (no subsections)"
+        assert result.returncode == 1 and result.stdout.startswith("::error file=CHANGELOG.md")
+        assert refusal in result.stdout
+    assert not result.stderr
 
 
 def test_sandbox_has_p18_upgrade_link():

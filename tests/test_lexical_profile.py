@@ -134,6 +134,7 @@ async def test_local_stdio_skips_semantic_registry_and_lazy_writer(
         "USE_SIMPLE_DISPATCHER": False,
         "_repo_resolver": Mock(_registry=RepositoryRegistry()),
         "_file_watcher": Mock(),
+        "_local_ctx": None,
         "_gate": None,
         "_lazy_summarizer": None,
         "plugin_manager": None,

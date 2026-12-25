@@ -30,7 +30,12 @@ def distinct_owners(tmp_path):
 )
 def test_fts_keeps_integer_and_legacy_text_distinct(distinct_owners, tmp_path, reader, column):
     store, _ = distinct_owners
-    for token, expected in (("alpha", str(tmp_path / "a.py")), ("beta", "1"), ("gamma", "01")):
+    # The renamed file reports its stored absolute path; an ownerless key reports itself.
+    for token, expected in (
+        ("alpha", str(tmp_path / "a.py")),
+        ("beta", str(tmp_path / "1")),
+        ("gamma", "01"),
+    ):
         rows = getattr(store, reader)(token)
         assert [row[column] for row in rows] == [expected]
     assert store.search_bm25("alpha", languages=["javascript"]) == []

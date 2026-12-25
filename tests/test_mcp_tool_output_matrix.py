@@ -244,7 +244,9 @@ async def test_tool_scope_and_sqlite_refusals(tmp_path, monkeypatch, era):
         can_summarize=lambda: True, update_session=lambda session: None,
     ))
     with boot_test_server(tmp_path, [repo, other]) as backend:
-        monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(roots))
+        # boot_test_server restores this on exit. monkeypatch would undo later and
+        # put back the server's own value, leaking it into the next tests.
+        os.environ["MCP_ALLOWED_ROOTS"] = str(roots)
         monkeypatch.setattr(stdio_runner, "dispatcher", backend.dispatcher)
         monkeypatch.setattr(stdio_runner, "_repo_resolver", backend.repo_resolver)
         async with _connected(None if discovery else era, raw_stdio=True) as (wire, init):

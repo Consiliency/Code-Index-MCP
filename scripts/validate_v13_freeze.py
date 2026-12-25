@@ -54,13 +54,41 @@ TABLE_DDL = re.compile(
 )
 
 
+def _in_memory_literals(tree: ast.AST) -> set[ast.AST]:
+    """Find what runs on a ``with ... connect(":memory:") as name`` connection."""
+    found = set()
+    for block in ast.walk(tree):
+        if not isinstance(block, ast.With):
+            continue
+        names = {
+            item.optional_vars.id
+            for item in block.items
+            if isinstance(item.optional_vars, ast.Name)
+            and ":memory:" in {getattr(n, "value", None) for n in ast.walk(item.context_expr)}
+        }
+        for call in ast.walk(block):
+            if (
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Attribute)
+                and isinstance(call.func.value, ast.Name)
+                and call.func.value.id in names
+            ):
+                found.update(node for arg in call.args for node in ast.walk(arg))
+    return found
+
+
 def application_tables(root: Path) -> set[str]:
-    """Inventory literal DDL, excluding SQLite's generated FTS shadow tables."""
+    """Inventory stored tables from literal DDL.
+
+    SQLite's generated FTS shadow tables and in-memory scratch tables are excluded.
+    """
     source = root / "mcp_server/storage/sqlite_store.py"
+    tree = ast.parse(source.read_text())
+    scratch = _in_memory_literals(tree)
     literals = [
         node.value
-        for node in ast.walk(ast.parse(source.read_text()))
-        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node not in scratch
     ]
     literals.extend(
         path.read_text() for path in (root / "mcp_server/storage/migrations").glob("*.sql")
