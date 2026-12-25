@@ -437,7 +437,9 @@ class RepoResolver:
                 if outcome and isinstance(outcome[0], dict) and outcome[0].get("cancelled"):
                     raise RepositoryMutationCancelled(outcome[0], sync=sync)
                 if sync.failure_recorded:
-                    raise RepositoryMutationNeedsRebuild("Scoped index update requires a full rebuild")
+                    raise RepositoryMutationNeedsRebuild(
+                        "Scoped index update requires a full rebuild"
+                    )
                 if (
                     getattr(sync, "previous_generation_serving", False) is True
                     or sync.failed_database_retained

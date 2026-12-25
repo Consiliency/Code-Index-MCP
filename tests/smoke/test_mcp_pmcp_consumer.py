@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from datetime import datetime, timezone
-import json
 import inspect
+import json
 import os
-from pathlib import Path
 import secrets
 import shlex
 import shutil
@@ -18,6 +16,8 @@ import tempfile
 import threading
 import time
 import traceback
+from datetime import datetime, timezone
+from pathlib import Path
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -26,7 +26,14 @@ import pytest
 
 from scripts.installed_runtime_smoke import SOURCE, environment, prepare
 from scripts.protocol_receipts import (
-    CATALOG, audit_fixture_tree, digest, load, pmcp_dependency_digest, private, projection_digest, publish,
+    CATALOG,
+    audit_fixture_tree,
+    digest,
+    load,
+    pmcp_dependency_digest,
+    private,
+    projection_digest,
+    publish,
 )
 
 SERVER = "tools-fixture"
@@ -154,7 +161,9 @@ def task_shape(message: dict) -> dict:
     status = task.get("status")
     serialized = json.dumps(message).lower()
     return {
-        "task_status": status if status in {"working", "completed", "failed", "cancelled"} else None,
+        "task_status": (
+            status if status in {"working", "completed", "failed", "cancelled"} else None
+        ),
         "capacity": "too many tasks (" in serialized,
         "retry": "retry after one finishes" in serialized,
         "summary_unavailable": "summarization not available" in serialized,
@@ -172,7 +181,8 @@ def task_id_digest(value: object) -> str | None:
 
 def is_reindex_failure(result: object) -> bool:
     return (
-        isinstance(result, dict) and result.get("isError") is True
+        isinstance(result, dict)
+        and result.get("isError") is True
         and isinstance(result.get("structuredContent"), dict)
         and result["structuredContent"].get("code") == "reindex_failed"
         and result["structuredContent"].get("mutation_performed") is False
@@ -190,9 +200,11 @@ def tasks_reply_identity(message: dict) -> dict:
         "task_sha256": task_id_digest(task.get("taskId")),
         "related_task_sha256": task_id_digest(related.get("taskId")),
         "text_only_result": (
-            isinstance(content, list) and bool(content)
+            isinstance(content, list)
+            and bool(content)
             and all(set(item) == {"type", "text"} and item["type"] == "text" for item in content)
-            and "structuredContent" not in result and "task" not in result
+            and "structuredContent" not in result
+            and "task" not in result
         ),
     }
 
@@ -258,13 +270,22 @@ def relay(entrypoint: str, trace: Path, cwd: Path) -> None:
                             if barrier:
                                 race_task = task_id
                                 (cwd / "race-armed").unlink()
-                            record({
-                                "event": "ingress", "request": sequence, "method": method,
-                                "tool": operation, "task_mode": "task" in params,
-                                "task_origin": task_aliases.get(task_id),
-                                "barrier": barrier,
-                                **({"task_sha256": task_id_digest(task_id)} if tasks_phase else {}),
-                            })
+                            record(
+                                {
+                                    "event": "ingress",
+                                    "request": sequence,
+                                    "method": method,
+                                    "tool": operation,
+                                    "task_mode": "task" in params,
+                                    "task_origin": task_aliases.get(task_id),
+                                    "barrier": barrier,
+                                    **(
+                                        {"task_sha256": task_id_digest(task_id)}
+                                        if tasks_phase
+                                        else {}
+                                    ),
+                                }
+                            )
                     if barrier and not release_cancel.wait(20):
                         child.terminate()
                         return
@@ -274,6 +295,7 @@ def relay(entrypoint: str, trace: Path, cwd: Path) -> None:
                 child.stdin.close()
 
         if capture:
+
             def witness_stderr() -> None:
                 for line in child.stderr:
                     if line.startswith(b"MCP_PROTOCOL_STARTUP "):
@@ -284,13 +306,15 @@ def relay(entrypoint: str, trace: Path, cwd: Path) -> None:
                         with guard:
                             startup = {"event": "installed_startup_verified"}
                             if os.environ.get("MCP_TASKS_RELAY") == "1":
-                                startup.update({
-                                    "workers": witness["workers"],
-                                    "memory_bytes": witness["memory_bytes"],
-                                    "python": witness["python"],
-                                    "mcp": witness["versions"]["mcp"],
-                                    "mcp_types": witness["versions"]["mcp-types"],
-                                })
+                                startup.update(
+                                    {
+                                        "workers": witness["workers"],
+                                        "memory_bytes": witness["memory_bytes"],
+                                        "python": witness["python"],
+                                        "mcp": witness["versions"]["mcp"],
+                                        "mcp_types": witness["versions"]["mcp-types"],
+                                    }
+                                )
                             record(startup)
 
             threading.Thread(target=witness_stderr, daemon=True).start()
@@ -313,14 +337,21 @@ def relay(entrypoint: str, trace: Path, cwd: Path) -> None:
                     task = message.get("result", {}).get("task", {})
                     if task_id := task.get("taskId"):
                         task_aliases.setdefault(task_id, request[2])
-                    record({
-                        "event": "egress", "request": request[2],
-                        **reply_shape(message), **task_shape(message),
-                        **(tasks_reply_identity(message) if tasks_phase else {}),
-                        **({"safe_fault_sha256": projection_digest(message["error"])}
-                           if tasks_phase and message.get("error", {}).get("message")
-                           == SAFE_FAULT["message"] else {}),
-                    })
+                    record(
+                        {
+                            "event": "egress",
+                            "request": request[2],
+                            **reply_shape(message),
+                            **task_shape(message),
+                            **(tasks_reply_identity(message) if tasks_phase else {}),
+                            **(
+                                {"safe_fault_sha256": projection_digest(message["error"])}
+                                if tasks_phase
+                                and message.get("error", {}).get("message") == SAFE_FAULT["message"]
+                                else {}
+                            ),
+                        }
+                    )
                     stream.write(
                         json.dumps(
                             {
@@ -489,9 +520,9 @@ async def inspect_gateway(
             f"  touch {shlex.quote(str(parked))}\n"
             "  n=0\n"
             f"  until [ -f {shlex.quote(str(released))} ]; do\n"
-            "    n=$((n + 1)); [ \"$n\" -lt 300 ] || exit 124; sleep .05\n"
+            '    n=$((n + 1)); [ "$n" -lt 300 ] || exit 124; sleep .05\n'
             "  done\nfi\n"
-            f"exec {shlex.quote(git)} \"$@\"\n"
+            f'exec {shlex.quote(git)} "$@"\n'
         )
         (shim / "git").chmod(0o700)
         backend_env["PATH"] = str(shim) + os.pathsep + backend_env["PATH"]
@@ -572,12 +603,15 @@ async def inspect_gateway(
                 reply = await wire.call("tools/call", {"name": wrapper, "arguments": args})
             except TimeoutError:
                 if after_tasks and case == "readmitted_start":
-                    publish(root.parent.parent / f"tasks-readmission-{root.name}-timeout.json", {
-                        "checkpoint": "after-tasks",
-                        "gateway_request": wire.sequence,
-                        "events": events()[audit_offset:],
-                        "reply_deadline_elapsed": True,
-                    })
+                    publish(
+                        root.parent.parent / f"tasks-readmission-{root.name}-timeout.json",
+                        {
+                            "checkpoint": "after-tasks",
+                            "gateway_request": wire.sequence,
+                            "events": events()[audit_offset:],
+                            "reply_deadline_elapsed": True,
+                        },
+                    )
                 raise
             payload = tool_text(reply["result"]) if "result" in reply else {}
             after = frames()[offset:]
@@ -589,7 +623,8 @@ async def inspect_gateway(
             }
             if capture:
                 call_events = [
-                    row for row in events()[audit_offset:]
+                    row
+                    for row in events()[audit_offset:]
                     if row["event"] != "installed_startup_verified"
                 ]
                 ingress = [row for row in call_events if row["event"] == "ingress"]
@@ -602,12 +637,16 @@ async def inspect_gateway(
                     "gateway": task_shape({"result": payload}),
                     "usable_result": bool(payload.get("result")),
                     "events": call_events,
-                    **({
-                        "client_task_sha256": task_id_digest(
-                            (payload.get("task") or {}).get("task_id")
-                        ),
-                        "client_reindex_failed": is_reindex_failure(payload.get("result")),
-                    } if after_tasks else {}),
+                    **(
+                        {
+                            "client_task_sha256": task_id_digest(
+                                (payload.get("task") or {}).get("task_id")
+                            ),
+                            "client_reindex_failed": is_reindex_failure(payload.get("result")),
+                        }
+                        if after_tasks
+                        else {}
+                    ),
                 }
             return payload
 
@@ -639,7 +678,8 @@ async def inspect_gateway(
             if supplement or after_tasks:
                 for operation in ("get", "result", "cancel"):
                     await observe(
-                        f"locked_unknown_{operation}", f"gateway.tasks_{operation}",
+                        f"locked_unknown_{operation}",
+                        f"gateway.tasks_{operation}",
                         {"server_name": SERVER, "task_id": "missing-task"},
                     )
             await observe("authorized", "gateway.invoke", args("handshake", {"secret": secret}))
@@ -658,12 +698,17 @@ async def inspect_gateway(
         )
         if after_tasks:
             for name, arguments in (
-                ("get_status", {}), ("search_code", {"query": "fixture"}),
-                ("symbol_lookup", {"symbol": "fixture"}), ("summarize_sample", {}),
+                ("get_status", {}),
+                ("search_code", {"query": "fixture"}),
+                ("symbol_lookup", {"symbol": "fixture"}),
+                ("summarize_sample", {}),
                 ("handshake", {"secret": secret or "fixture"}),
             ):
-                await observe(f"forbidden_{name}", "gateway.invoke",
-                              args(name, arguments, task={"ttl": 60000}))
+                await observe(
+                    f"forbidden_{name}",
+                    "gateway.invoke",
+                    args(name, arguments, task={"ttl": 60000}),
+                )
         await observe(
             "invalid_cursor",
             "gateway.tasks_list",
@@ -694,10 +739,14 @@ async def inspect_gateway(
                 )
                 if not created.get("ok") or created.get("task") is None:
                     if supplement:
-                        publish(root.parent.parent / "pmcp-admission-diagnostic.json", {
-                            "case": label, "observation": observations[f"{label}_start"],
-                            "correlation": correlated[f"{label}_start"],
-                        })
+                        publish(
+                            root.parent.parent / "pmcp-admission-diagnostic.json",
+                            {
+                                "case": label,
+                                "observation": observations[f"{label}_start"],
+                                "correlation": correlated[f"{label}_start"],
+                            },
+                        )
                     if after_tasks and label == "readmitted":
                         from mcp_server.health.repository_readiness import ReadinessClassifier
                         from mcp_server.storage.repository_registry import RepositoryRegistry
@@ -705,12 +754,15 @@ async def inspect_gateway(
                         state = ReadinessClassifier.classify_path(
                             RepositoryRegistry(root / "registry.json"), source.parent
                         )
-                        publish(root.parent.parent / f"tasks-readmission-{root.name}-refused.json", {
-                            "checkpoint": "after-tasks",
-                            "readiness": state.state.value,
-                            "observation": observations[f"{label}_start"],
-                            "correlation": correlated[f"{label}_start"],
-                        })
+                        publish(
+                            root.parent.parent / f"tasks-readmission-{root.name}-refused.json",
+                            {
+                                "checkpoint": "after-tasks",
+                                "readiness": state.state.value,
+                                "observation": observations[f"{label}_start"],
+                                "correlation": correlated[f"{label}_start"],
+                            },
+                        )
                     raise AssertionError("expected a new reindex task")
                 assert created["task"]["status"] == "working"
                 return {"server_name": SERVER, "task_id": created["task"]["task_id"]}
@@ -762,16 +814,23 @@ async def inspect_gateway(
                     tasks = [await submit(f"fill_{i:03}", source) for i in range(TASK_LIMIT)]
                     assert len({task["task_id"] for task in tasks}) == TASK_LIMIT
                     refusal = await observe(
-                        "capacity", "gateway.invoke",
+                        "capacity",
+                        "gateway.invoke",
                         args("reindex", {"path": str(source)}, task={"ttl": 120000}),
                     )
                     for label, task in (("first", tasks[0]), ("last", tasks[-1])):
-                        observed = await observe(f"capacity_{label}_working", "gateway.tasks_get", task)
+                        observed = await observe(
+                            f"capacity_{label}_working", "gateway.tasks_get", task
+                        )
                         assert observed["task"]["status"] == "working"
                     await observe(
-                        "summary_at_capacity", "gateway.invoke",
-                        args("write_summaries", {"repository": str(source.parent)},
-                             task={"ttl": 120000}),
+                        "summary_at_capacity",
+                        "gateway.invoke",
+                        args(
+                            "write_summaries",
+                            {"repository": str(source.parent)},
+                            task={"ttl": 120000},
+                        ),
                     )
                     assert time.monotonic() - held_at < 30
                 [request, response] = correlated["capacity"]["events"]
@@ -814,8 +873,9 @@ async def inspect_gateway(
                 correlated["race_cancel"]["worker_checkpoint_witnessed"] = True
                 await finish("race", raced, "completed")
 
-                summary_args = args("write_summaries", {"repository": str(source.parent)},
-                                    task={"ttl": 120000})
+                summary_args = args(
+                    "write_summaries", {"repository": str(source.parent)}, task={"ttl": 120000}
+                )
                 await observe("summary_task_refusal", "gateway.invoke", summary_args)
                 [summary_request, summary] = correlated["summary_task_refusal"]["events"]
                 assert summary_request["tool"] == "write_summaries" and summary_request["task_mode"]
@@ -880,12 +940,16 @@ async def inspect_gateway(
                     safe_task = await submit("safe_fault", followup)
                     async with asyncio.timeout(8):
                         while True:
-                            settled = await observe("safe_fault_settled", "gateway.tasks_get", safe_task)
+                            settled = await observe(
+                                "safe_fault_settled", "gateway.tasks_get", safe_task
+                            )
                             if settled["task"]["status"] == "failed":
                                 break
                             await asyncio.sleep(0.02)
                     assert not marker.exists()
-                    safe_reply = await observe("safe_fault_result", "gateway.tasks_result", safe_task)
+                    safe_reply = await observe(
+                        "safe_fault_result", "gateway.tasks_result", safe_task
+                    )
                     assert safe_reply["ok"] is False and not safe_reply.get("result")
                     assert any(SAFE_FAULT["message"] in error for error in safe_reply["errors"])
                     safe_events = correlated["safe_fault_result"]["events"]
@@ -945,35 +1009,58 @@ async def inspect_gateway(
                     params = {} if method == "list" else {"taskId": "fixture-missing"}
                     response = await direct.call(f"tasks/{method}", params)
                     assert response["error"] == {
-                        "code": -32600, "message": "Handshake required",
+                        "code": -32600,
+                        "message": "Handshake required",
                         "data": {"code": "handshake_required"},
                     }
                     direct_task_controls[f"locked_{method}"] = reply_shape(response)
-                response = await direct.call("tools/call", {
-                    "name": "handshake", "arguments": {"secret": secret}, "task": {},
-                })
+                response = await direct.call(
+                    "tools/call",
+                    {
+                        "name": "handshake",
+                        "arguments": {"secret": secret},
+                        "task": {},
+                    },
+                )
                 assert response["error"]["code"] == -32601
                 direct_task_controls["forbidden_handshake"] = reply_shape(response)
             await direct.call("tools/call", {"name": "handshake", "arguments": {"secret": secret}})
         if after_tasks:
             for tool, arguments in (
-                ("symbol_lookup", {"symbol": "fixture"}), ("search_code", {"query": "fixture"}),
-                ("get_status", {}), ("list_plugins", {}), ("summarize_sample", {}),
+                ("symbol_lookup", {"symbol": "fixture"}),
+                ("search_code", {"query": "fixture"}),
+                ("get_status", {}),
+                ("list_plugins", {}),
+                ("summarize_sample", {}),
             ):
-                response = await direct.call("tools/call", {
-                    "name": tool, "arguments": arguments, "task": {},
-                })
+                response = await direct.call(
+                    "tools/call",
+                    {
+                        "name": tool,
+                        "arguments": arguments,
+                        "task": {},
+                    },
+                )
                 assert response["error"]["code"] == -32601
                 direct_task_controls[f"forbidden_{tool}"] = reply_shape(response)
             for method in ("get", "result", "list", "cancel"):
-                params = {"cursor": "fixture-missing"} if method == "list" else {"taskId": "fixture-missing"}
+                params = (
+                    {"cursor": "fixture-missing"}
+                    if method == "list"
+                    else {"taskId": "fixture-missing"}
+                )
                 response = await direct.call(f"tasks/{method}", params)
                 assert response["error"]["code"] == -32602
                 direct_task_controls[f"invalid_{method}"] = reply_shape(response)
             if secret is not None and not capacity_only:
-                admitted = await direct.call("tools/call", {
-                    "name": "reindex", "arguments": {"path": str(source)}, "task": {},
-                })
+                admitted = await direct.call(
+                    "tools/call",
+                    {
+                        "name": "reindex",
+                        "arguments": {"path": str(source)},
+                        "task": {},
+                    },
+                )
                 params = {"taskId": admitted["result"]["task"]["taskId"]}
                 settled = await direct.call("tasks/result", params)
                 assert settled["result"]["isError"] is False
@@ -999,8 +1086,9 @@ async def inspect_gateway(
                 assert error["code"] == "reindex_failed" and error["mutation_performed"] is False
                 assert terminal["result"]["status"] == "failed"
                 paired_file_failure = {
-                    "requests": [reply["id"] for reply in
-                                 (ordinary, admission, retrieval, terminal)],
+                    "requests": [
+                        reply["id"] for reply in (ordinary, admission, retrieval, terminal)
+                    ],
                     "error_code": error["code"],
                     "mutation_performed": error["mutation_performed"],
                     "related_task": related["taskId"] == terminal["result"]["taskId"],
@@ -1016,7 +1104,9 @@ async def inspect_gateway(
             assert unknown_tool["error"]["data"] == {"available_tools": list(CATALOG)}
         assert direct_method["rpc_code"] == -32601
     if after_tasks and secret is not None:
-        async with open_wire([str(entrypoint), "stdio"], root, backend_env, install=install) as july:
+        async with open_wire(
+            [str(entrypoint), "stdio"], root, backend_env, install=install
+        ) as july:
             discovery = await july.call("server/discover", MODERN_META)
             assert discovery["result"]["supportedVersions"] == ["2026-07-28"]
             assert "tasks" not in discovery["result"]["capabilities"]
@@ -1047,7 +1137,9 @@ async def inspect_gateway(
                 "error_sha256": projection_digest(SAFE_FAULT),
             }
             response["paired_file_failure"] = paired_file_failure
-        [startup_observation] = [row for row in events() if row["event"] == "installed_startup_verified"]
+        [startup_observation] = [
+            row for row in events() if row["event"] == "installed_startup_verified"
+        ]
         response["startup"] = startup_observation
     if supplement:
         controls = CONTROL_OUTCOMES
@@ -1059,7 +1151,9 @@ async def inspect_gateway(
             observed = observations[case]
             assert observed["ok"] is ok, case
             assert observed["envelope"] == {
-                "rpc_code": None, "tool_error": False, "protocol": None,
+                "rpc_code": None,
+                "tool_error": False,
+                "protocol": None,
             }, case
             assert [
                 tuple(frame[field] for field in ("method", "tool", "rpc_code", "tool_error"))
@@ -1068,7 +1162,9 @@ async def inspect_gateway(
         if not capacity_only:
             direct_eras = {}
             for era in ERAS:
-                async with open_wire([str(entrypoint), "stdio"], root, backend_env, install=install) as direct:
+                async with open_wire(
+                    [str(entrypoint), "stdio"], root, backend_env, install=install
+                ) as direct:
                     modern = era == ERAS[-1]
                     meta = MODERN_META if modern else {}
                     if modern:
@@ -1081,10 +1177,14 @@ async def inspect_gateway(
                     unauthenticated = await direct.call("tools/call", invalid_params)
                     tasks_before_auth = await direct.call("tasks/list", meta)
                     if secret is not None:
-                        await direct.call("tools/call", {
-                            **meta,
-                            "name": "handshake", "arguments": {"secret": secret},
-                        })
+                        await direct.call(
+                            "tools/call",
+                            {
+                                **meta,
+                                "name": "handshake",
+                                "arguments": {"secret": secret},
+                            },
+                        )
                     invalid = await direct.call("tools/call", invalid_params)
                     assert reply_shape(invalid)["tool_error"] is True
                     assert task_shape(invalid)["invalid_query_required"]
@@ -1093,7 +1193,8 @@ async def inspect_gateway(
                     )
                     direct_eras[era] = {
                         "invalid_args_before_handshake": {
-                            **reply_shape(unauthenticated), **task_shape(unauthenticated),
+                            **reply_shape(unauthenticated),
+                            **task_shape(unauthenticated),
                         },
                         "invalid_args": {**reply_shape(invalid), **task_shape(invalid)},
                         "tasks_list_before_handshake": reply_shape(tasks_before_auth),
@@ -1136,19 +1237,32 @@ async def test_pmcp_after_tasks_checkpoint() -> None:
                 )
             except Exception as exc:
                 trace = session_root / "correlation.jsonl"
-                events = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
-                publish(root / f"tasks-pmcp-{label}-failure.json", {
-                    "checkpoint": "after-tasks",
-                    "exception": type(exc).__name__,
-                    "fixture_lines": [
-                        frame.lineno for frame in traceback.extract_tb(exc.__traceback__)
-                        if Path(frame.filename) == Path(__file__).resolve()
-                    ],
-                    "events": events,
-                })
+                events = (
+                    [json.loads(line) for line in trace.read_text().splitlines()]
+                    if trace.exists()
+                    else []
+                )
+                publish(
+                    root / f"tasks-pmcp-{label}-failure.json",
+                    {
+                        "checkpoint": "after-tasks",
+                        "exception": type(exc).__name__,
+                        "fixture_lines": [
+                            frame.lineno
+                            for frame in traceback.extract_tb(exc.__traceback__)
+                            if Path(frame.filename) == Path(__file__).resolve()
+                        ],
+                        "events": events,
+                    },
+                )
                 raise
             finally:
-                for file in ("task-git-fixture/git", "writer-armed", "writer-parked", "writer-release"):
+                for file in (
+                    "task-git-fixture/git",
+                    "writer-armed",
+                    "writer-parked",
+                    "writer-release",
+                ):
                     (session_root / file).unlink(missing_ok=True)
     payload = {
         "schema": "mcp_protocol_pmcp_after_tasks.v2",
@@ -1212,8 +1326,12 @@ async def collect_pmcp_capacity_and_race_supplement() -> None:
     pmcp_wheel = Path(os.environ["MCP_TOOLS_GATEWAY_WHEEL"])
     assert digest(pmcp_wheel) == os.environ["MCP_TOOLS_PMCP_WHEEL_SHA256"]
     version = subprocess.run(
-        [str(launcher), "--version"], cwd=root, env=environment(root),
-        check=True, timeout=15, capture_output=True,
+        [str(launcher), "--version"],
+        cwd=root,
+        env=environment(root),
+        check=True,
+        timeout=15,
+        capture_output=True,
     )
     assert version.stdout.strip() == b"pmcp 3.0.3"
     started = time.monotonic_ns()
@@ -1223,14 +1341,22 @@ async def collect_pmcp_capacity_and_race_supplement() -> None:
         for label, secret in (("open", None), ("gated", secrets.token_urlsafe(36))):
             for scenario in ("lifecycle", "capacity"):
                 sessions[f"{label}_{scenario}"] = await inspect_gateway(
-                    launcher, Path(sys.executable), Path(install["entrypoint"]),
-                    scratch / f"{label}-{scenario}", secret, task_fixture=True,
-                    supplement=True, capacity_only=scenario == "capacity", install=install,
+                    launcher,
+                    Path(sys.executable),
+                    Path(install["entrypoint"]),
+                    scratch / f"{label}-{scenario}",
+                    secret,
+                    task_fixture=True,
+                    supplement=True,
+                    capacity_only=scenario == "capacity",
+                    install=install,
                 )
     payload = {
         "schema": "mcp_protocol_pmcp_supplement.v1",
         "checkpoint": checkpoint,
-        "kind": "retrospective_baseline_wheel_replay" if checkpoint == "before" else "candidate_replay",
+        "kind": (
+            "retrospective_baseline_wheel_replay" if checkpoint == "before" else "candidate_replay"
+        ),
         "nonce": secrets.token_hex(16),
         "owner": os.getuid(),
         "observed_at": datetime.now(timezone.utc).isoformat(),
@@ -1240,16 +1366,27 @@ async def collect_pmcp_capacity_and_race_supplement() -> None:
         "gateway_wheel_sha256": digest(pmcp_wheel),
         "gateway_entrypoint_sha256": digest(launcher),
         "gateway_dependencies_sha256": os.environ["MCP_TOOLS_PMCP_DEPENDENCIES_SHA256"],
-        "gateway_config_sha256": projection_digest({
-            "backend": SERVER, "allowlist": [SERVER, f"{SERVER}::*"],
-            "transport": "stdio", "spawn_concurrency": 1,
-            "session_policies": ["open", "gated"], "plugin_workers": 2,
-            "plugin_memory_mb": 512,
-        }),
-        "fixture_sha256": projection_digest({
-            "backend": SERVER, "task_limit": TASK_LIMIT, "eras": ERAS,
-            "task_ttl_ms": 120000, "writer_barrier": "flock", "source": SOURCE,
-        }),
+        "gateway_config_sha256": projection_digest(
+            {
+                "backend": SERVER,
+                "allowlist": [SERVER, f"{SERVER}::*"],
+                "transport": "stdio",
+                "spawn_concurrency": 1,
+                "session_policies": ["open", "gated"],
+                "plugin_workers": 2,
+                "plugin_memory_mb": 512,
+            }
+        ),
+        "fixture_sha256": projection_digest(
+            {
+                "backend": SERVER,
+                "task_limit": TASK_LIMIT,
+                "eras": ERAS,
+                "task_ttl_ms": 120000,
+                "writer_barrier": "flock",
+                "source": SOURCE,
+            }
+        ),
         "original_before_sha256": os.environ["MCP_TOOLS_ORIGINAL_BEFORE_SHA256"],
         "collector_revision": os.environ["MCP_TOOLS_COLLECTOR_REVISION"],
         "elapsed_ns": time.monotonic_ns() - started,
@@ -1326,7 +1463,8 @@ async def test_pmcp_checkpoint() -> None:
     }
     if correlated:
         payload["gateway_dependencies_sha256"] = pmcp_dependency_digest(
-            launcher, Path(os.environ["MCP_TOOLS_GATEWAY_WHEEL"]),
+            launcher,
+            Path(os.environ["MCP_TOOLS_GATEWAY_WHEEL"]),
         )
     payload["projection_sha256"] = projection_digest(payload)
     publish(root / f"pmcp-{checkpoint}.json", payload)

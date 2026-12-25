@@ -7,7 +7,14 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
-from scripts.protocol_receipts import CAPS, CATALOG, projection_digest, verify_mixed_sample_payload, verify_tools_output_schema, wheel_version
+from scripts.protocol_receipts import (
+    CAPS,
+    CATALOG,
+    projection_digest,
+    verify_mixed_sample_payload,
+    verify_tools_output_schema,
+    wheel_version,
+)
 from tests.smoke.test_mcp_pmcp_consumer import Wire
 
 
@@ -38,7 +45,9 @@ def project_payload(schema: dict, payload: dict) -> dict:
 
     def sanitize(value, field=None):
         if isinstance(value, str):
-            return value if value in literals or value in public_values.get(field, ()) else "fixture"
+            return (
+                value if value in literals or value in public_values.get(field, ()) else "fixture"
+            )
         if isinstance(value, list):
             return [sanitize(item) for item in value]
         if isinstance(value, dict):
@@ -72,8 +81,14 @@ def frame_link(session: str, request_id: int, reply: dict) -> dict:
     return {**projection, "frame_sha256": projection_digest(projection)}
 
 
-def tool_frame(session: str, request_id: int, reply: dict, schema: dict, *,
-               mixed_sample_arguments: dict | None = None) -> dict:
+def tool_frame(
+    session: str,
+    request_id: int,
+    reply: dict,
+    schema: dict,
+    *,
+    mixed_sample_arguments: dict | None = None,
+) -> dict:
     record = frame_link(session, request_id, reply)
     assert "error" not in reply
     result = reply["result"]
@@ -89,9 +104,9 @@ def tool_frame(session: str, request_id: int, reply: dict, schema: dict, *,
         "code": data.get("code"),
         "text_matches": True,
     }
-    observation["frame_sha256"] = projection_digest({
-        key: value for key, value in observation.items() if key != "frame_sha256"
-    })
+    observation["frame_sha256"] = projection_digest(
+        {key: value for key, value in observation.items() if key != "frame_sha256"}
+    )
     return observation
 
 
@@ -123,8 +138,14 @@ class EffectWire(Wire):
 @asynccontextmanager
 async def open_effect_wire(install: dict, cwd: Path, env: dict):
     child = await asyncio.create_subprocess_exec(
-        install["entrypoint"], "stdio", cwd=cwd, env=env, stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, limit=1024 * 1024,
+        install["entrypoint"],
+        "stdio",
+        cwd=cwd,
+        env=env,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        limit=1024 * 1024,
     )
     drain = None
     try:
@@ -144,7 +165,9 @@ async def open_effect_wire(install: dict, cwd: Path, env: dict):
         executable = Path(install["python"])
         prefix = executable.parent.parent
         assert witness["pid"] == child.pid
-        assert witness["prefix"] == str(prefix) and witness["executable"] == str(executable.resolve())
+        assert witness["prefix"] == str(prefix) and witness["executable"] == str(
+            executable.resolve()
+        )
         assert witness["python"][:2] >= [3, 14]
         for module, package in (("project", "mcp_server"), ("sdk", "mcp"), ("types", "mcp_types")):
             path = Path(witness["modules"][module])
@@ -157,9 +180,19 @@ async def open_effect_wire(install: dict, cwd: Path, env: dict):
         }
         assert all(witness[key] == value for key, value in CAPS.items())
         identity = {"origin": "retained_venv"}
-        identity.update({key: witness[key] for key in (
-            "pid", "python", "versions", "workers", "memory_bytes", "rss_bytes",
-        )})
+        identity.update(
+            {
+                key: witness[key]
+                for key in (
+                    "pid",
+                    "python",
+                    "versions",
+                    "workers",
+                    "memory_bytes",
+                    "rss_bytes",
+                )
+            }
+        )
         session = {
             "identity": identity,
             "entrypoint_sha256": install["entrypoint_sha256"],

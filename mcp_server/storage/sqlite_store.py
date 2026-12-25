@@ -4152,11 +4152,14 @@ class SQLiteStore:
         """Select the retained or active source when a file has two FTS renderings."""
         if matched_content is None:
             return None
-        if conn.execute(
-            "SELECT 1 FROM code_chunks WHERE file_id=? "
-            "AND (chunk_type=? OR chunk_id LIKE 'history:%') LIMIT 1",
-            (file_id, PRESERVED_CHUNK_TYPE),
-        ).fetchone() is None:
+        if (
+            conn.execute(
+                "SELECT 1 FROM code_chunks WHERE file_id=? "
+                "AND (chunk_type=? OR chunk_id LIKE 'history:%') LIMIT 1",
+                (file_id, PRESERVED_CHUNK_TYPE),
+            ).fetchone()
+            is None
+        ):
             return None
         if matched_content == self._chunk_text(conn, file_id, retained_only=True):
             # Reserve the first identical rendering for the retained document.
@@ -4166,10 +4169,13 @@ class SQLiteStore:
                 lookup = "SELECT 1 FROM fts_code_content WHERE c1=? AND c0=?"
             else:
                 lookup = "SELECT 1 FROM fts_code WHERE file_id=? AND content=?"
-            return conn.execute(
-                lookup + " AND rowid < ? LIMIT 1",
-                (fts_owner, matched_content, matched_rowid),
-            ).fetchone() is None
+            return (
+                conn.execute(
+                    lookup + " AND rowid < ? LIMIT 1",
+                    (fts_owner, matched_content, matched_rowid),
+                ).fetchone()
+                is None
+            )
         # A legacy combined rendering can legitimately use both.
         if matched_content != self._chunk_text(conn, file_id, retained_only=False):
             return False

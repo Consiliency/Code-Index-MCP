@@ -11,8 +11,8 @@ import anyio
 import jsonschema
 import mcp.types as types
 import pytest
-from mcp.shared.jsonrpc_dispatcher import JSONRPCDispatcher
 from mcp.shared.exceptions import MCPError
+from mcp.shared.jsonrpc_dispatcher import JSONRPCDispatcher
 from pydantic import TypeAdapter
 
 from mcp_server.cli import stdio_runner
@@ -145,6 +145,7 @@ async def test_task_result_matches_revision_specific_ordinary_projection(monkeyp
             is_error=arguments["path"] == "refusal",
         )
         if task_request.is_task:
+
             async def work(task):
                 return result
 
@@ -156,7 +157,8 @@ async def test_task_result_matches_revision_specific_ordinary_projection(monkeyp
         assert init["protocolVersion"] == version and "tasks" in init["capabilities"]
         tools = (await wire.result("tools/list", {}))["tools"]
         assert {
-            tool["name"] for tool in tools
+            tool["name"]
+            for tool in tools
             if tool.get("execution", {}).get("taskSupport") == "optional"
         } == {"reindex", "write_summaries"}
         expected = {}
@@ -167,9 +169,10 @@ async def test_task_result_matches_revision_specific_ordinary_projection(monkeyp
             ordinary["_meta"][RELATED_TASK_METADATA_KEY] = {"taskId": task_id}
             expected[task_id] = ordinary
         for task_id in reversed(expected):
-            result = await wire.result("tasks/result", {
-                "taskId": task_id, "_meta": {RELATED_TASK_METADATA_KEY: {"taskId": "wrong"}}
-            })
+            result = await wire.result(
+                "tasks/result",
+                {"taskId": task_id, "_meta": {RELATED_TASK_METADATA_KEY: {"taskId": "wrong"}}},
+            )
             assert result == expected[task_id]
 
 
@@ -206,11 +209,18 @@ async def test_task_rpc_gate_precedes_registry_and_forbidden_mode_precedes_setup
         for method in ("get", "result", "cancel")
         for task_id in ("known", "missing")
     ] + [("tasks/list", params) for params in ({}, {"cursor": "known"}, {"cursor": "missing"})]
-    denied = {"code": -32600, "message": "Handshake required", "data": {"code": "handshake_required"}}
+    denied = {
+        "code": -32600,
+        "message": "Handshake required",
+        "data": {"code": "handshake_required"},
+    }
     augmented_handshake = {"name": "handshake", "arguments": {"secret": SECRET}, "task": {}}
     forbidden = {
-        "get_status": {}, "search_code": {"query": "x"}, "symbol_lookup": {"symbol": "x"},
-        "list_plugins": {}, "summarize_sample": {},
+        "get_status": {},
+        "search_code": {"query": "x"},
+        "symbol_lookup": {"symbol": "x"},
+        "list_plugins": {},
+        "summarize_sample": {},
     }
     async with _connected(registry=registry, raw_stdio=True) as (wire, _):
         assert "tools" in await wire.result("tools/list", {})
@@ -224,7 +234,9 @@ async def test_task_rpc_gate_precedes_registry_and_forbidden_mode_precedes_setup
                 req = await wire.send(method, params)
                 assert_rpc_error(await wire.receive(req), req, denied)
             if attempt == 0:
-                await wire.result("tools/call", {"name": "handshake", "arguments": {"secret": "wrong"}})
+                await wire.result(
+                    "tools/call", {"name": "handshake", "arguments": {"secret": "wrong"}}
+                )
         assert touched == [] and verified == [False]
         await authenticate(wire)
         for tool, args in forbidden.items():
@@ -302,7 +314,9 @@ async def test_cancel_notification_stays_unchanged_until_and_after_worker_exit(m
     monkeypatch.setattr(registry, "wait_for_update", observe_wait)
     monkeypatch.setattr(stdio_runner, "call_tool", dispatch)
     async with _connected(registry=registry, raw_stdio=True) as (wire, _):
-        task_id = (await wire.result("tools/call", {"name": "reindex", "task": {}}))["task"]["taskId"]
+        task_id = (await wire.result("tools/call", {"name": "reindex", "task": {}}))["task"][
+            "taskId"
+        ]
         await entered.wait()
         request_id = await wire.send("tasks/result", {"taskId": task_id})
         await parked.wait()
@@ -316,11 +330,14 @@ async def test_cancel_notification_stays_unchanged_until_and_after_worker_exit(m
         assert (await wire.receive(request_id))["result"]["content"][0]["text"] == "fixture"
         assert await wire.result("tasks/get", {"taskId": task_id}) == cancelled
         statuses = [
-            frame["params"] for frame in wire.notifications
+            frame["params"]
+            for frame in wire.notifications
             if frame["method"] == "notifications/tasks/status"
         ]
         assert [row["statusMessage"] for row in statuses] == [
-            "first fixture operation", "second fixture operation", cancelled["statusMessage"],
+            "first fixture operation",
+            "second fixture operation",
+            cancelled["statusMessage"],
         ]
         assert statuses[-1] == cancelled
 
@@ -352,21 +369,32 @@ async def test_same_tool_safe_errors_retrieve_in_reverse_order(monkeypatch):
     async with _connected(raw_stdio=True) as (wire, _):
         tasks = {}
         for case in errors:
-            admitted = await wire.result("tools/call", {
-                "name": "reindex", "arguments": {"path": case}, "task": {},
-            })
+            admitted = await wire.result(
+                "tools/call",
+                {
+                    "name": "reindex",
+                    "arguments": {"path": case},
+                    "task": {},
+                },
+            )
             tasks[case] = admitted["task"]["taskId"]
             with anyio.fail_after(3):
                 await entered[case].wait()
         assert tasks["first"] != tasks["second"]
-        assert (await wire.result("tasks/cancel", {"taskId": tasks["second"]}))["status"] == "cancelled"
+        assert (await wire.result("tasks/cancel", {"taskId": tasks["second"]}))[
+            "status"
+        ] == "cancelled"
         for case, conflicting, expected_status in (
-            ("second", "first", "cancelled"), ("first", "second", "failed"),
+            ("second", "first", "cancelled"),
+            ("first", "second", "failed"),
         ):
-            request = await wire.send("tasks/result", {
-                "taskId": tasks[case],
-                "_meta": {RELATED_TASK_METADATA_KEY: {"taskId": tasks[conflicting]}},
-            })
+            request = await wire.send(
+                "tasks/result",
+                {
+                    "taskId": tasks[case],
+                    "_meta": {RELATED_TASK_METADATA_KEY: {"taskId": tasks[conflicting]}},
+                },
+            )
             release[case].set()
             assert_rpc_error(await wire.receive(request), request, errors[case])
             terminal = await wire.result("tasks/get", {"taskId": tasks[case]})
