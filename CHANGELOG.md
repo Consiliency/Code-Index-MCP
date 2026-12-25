@@ -501,7 +501,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   update or automatic rebuild fails, for example because a parser cannot handle
   one file, search keeps working if the previous index matches the current
   commit. The failure stays visible until a build succeeds. An index file that
-  was replaced from outside before or during such a build is refused.
+  was replaced from outside before or during such a build is refused, also while
+  the build runs.
 
 ## [1.6.0] - 2026-11-09
 

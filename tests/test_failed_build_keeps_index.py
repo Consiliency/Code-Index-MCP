@@ -317,6 +317,48 @@ def test_replacement_that_a_search_noticed_is_not_forgotten(live, monkeypatch):
     assert live.state() == MISSING
 
 
+@pytest.mark.parametrize("noticed", [False, True])
+def test_index_replaced_before_a_build_is_refused_while_it_runs(live, monkeypatch, noticed):
+    database, copy = _build_twice(live)
+    if not noticed:
+        live.server.store_registry.close(live.repo_id)
+    copy.replace(database)
+    if noticed:
+        live.search("newest_marker")
+        _assert_refused(live)
+    seen = []  # A failed assertion inside the build would only fail the build.
+
+    def look():
+        answer = live.search("newest_marker")
+        seen.append((live.state(), answer["code"] if isinstance(answer, dict) else "answered"))
+
+    def look_and_fail():
+        look()
+        raise ValueError("synthetic parser fault")
+
+    assert _rebuild(live, monkeypatch, look_and_fail).action == "failed"
+    _assert_refused(live)
+    # A build that succeeds settles it.
+    assert _rebuild(live, monkeypatch, look).action == "full_index"
+    assert seen == [(MISSING, "index_unavailable")] * 2
+    assert live.search("newest_marker") == {"newest.py"}
+
+
+def test_a_running_build_changes_nothing_for_a_healthy_or_a_missing_index(live, monkeypatch):
+    seen = []
+
+    def look():
+        readiness = ReadinessClassifier.classify_registered(live.info())
+        seen.append((readiness.state, bool(readiness.rebuild)))
+        if readiness.ready:
+            seen.append(live.search("stable_3"))
+
+    assert _rebuild(live, monkeypatch, look).action == "full_index"
+    assert _rebuild(live, monkeypatch, look).action == "full_index"
+    first = (RepositoryReadinessState.MISSING_INDEX, True)
+    assert seen == [first, (READY, True), {"stable3.py"}]
+
+
 def test_index_file_has_to_name_its_generation(live):
     info = _build(live)
     database = Path(info.index_path)
