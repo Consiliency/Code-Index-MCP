@@ -73,32 +73,20 @@ class SentenceSplitter:
         if not text:
             return []
 
-        # Preserve URLs and emails by replacing them temporarily
-        preserved_items = []
+        # Replace these temporarily: their dots do not end a sentence.
+        preserved_items: List[str] = []
+        for name, pattern in (
+            ("URL", self.url_pattern),
+            ("EMAIL", self.email_pattern),
+            ("DECIMAL", self.decimal_pattern),
+            ("ELLIPSIS", self.ellipsis_pattern),
+        ):
 
-        # Preserve URLs
-        for match in self.url_pattern.finditer(text):
-            placeholder = f"<<URL_{len(preserved_items)}>>"
-            preserved_items.append(match.group())
-            text = text[: match.start()] + placeholder + text[match.end() :]
+            def preserve(match: "re.Match[str]", name: str = name) -> str:
+                preserved_items.append(match.group())
+                return f"<<{name}_{len(preserved_items) - 1}>>"
 
-        # Preserve emails
-        for match in self.email_pattern.finditer(text):
-            placeholder = f"<<EMAIL_{len(preserved_items)}>>"
-            preserved_items.append(match.group())
-            text = text[: match.start()] + placeholder + text[match.end() :]
-
-        # Preserve decimal numbers
-        for match in self.decimal_pattern.finditer(text):
-            placeholder = f"<<DECIMAL_{len(preserved_items)}>>"
-            preserved_items.append(match.group())
-            text = text[: match.start()] + placeholder + text[match.end() :]
-
-        # Preserve ellipsis
-        for match in self.ellipsis_pattern.finditer(text):
-            placeholder = f"<<ELLIPSIS_{len(preserved_items)}>>"
-            preserved_items.append(match.group())
-            text = text[: match.start()] + placeholder + text[match.end() :]
+            text = pattern.sub(preserve, text)
 
         sentences = []
         current_sentence = []
