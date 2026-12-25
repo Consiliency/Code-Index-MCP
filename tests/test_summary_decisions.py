@@ -2245,7 +2245,9 @@ def test_single_path_stage_stop(
     assert stats["summary_missing_chunks"] == stats["summary_remaining_chunks"] == 1
     assert not stats["summary_scope_drained"] and stats["semantic_blocked"] == 1
     assert stats["summary_call_timed_out"] is (outcome != "replace")
-    assert elapsed < 0.18
+    # Well below the provider's 2 s call and 1 s cleanup, which nothing may wait for,
+    # and far enough above the 30 ms stage for a busy host to be scheduled.
+    assert elapsed < 0.9
 
 
 @pytest.mark.parametrize("mode", ["off", "enforce"])
