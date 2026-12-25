@@ -540,14 +540,19 @@ def _hidden(value: Any) -> str:
 
 def _is_credential(name: str, value: Any) -> bool:
     """Whether all of *value* is a credential, and not a switch or a count."""
+    # A name and its value are no header line, even if the name is "Authorization:".
     if isinstance(value, str):
         # Also under a neutral name: a redaction inside the name must not hide the answer. Quotes
         # inside the value are escaped, so the pattern finds the one that opens it.
-        shown = (redact_secrets(f"{label}={json.dumps(value)}") or "" for label in (name, "x"))
+        shown = (
+            redact_secrets(f"{label}={json.dumps(value)}", headers=False) or ""
+            for label in (name, "x")
+        )
         return any(re.search(r'(?<!\\)"\[REDACTED\]"?\Z', text) for text in shown)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
-    return (redact_secrets(f'"{name}": {json.dumps(value)}') or "").endswith(": [REDACTED]")
+    number = redact_secrets(f'"{name}": {json.dumps(value)}', headers=False) or ""
+    return number.endswith(": [REDACTED]")
 
 
 class SecretRedactionResponseMiddleware(BaseHTTPMiddleware):
