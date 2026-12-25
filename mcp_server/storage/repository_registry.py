@@ -723,6 +723,7 @@ class RepositoryRegistry:
         error: str,
         expected_registration_id: Optional[str],
         expected_generation: Optional[str],
+        after_failure: bool = False,
     ) -> bool:
         """Drop the fence of an abandoned build that left the published index intact.
 
@@ -730,6 +731,8 @@ class RepositoryRegistry:
         back into service. Its own commit still decides whether it is stale.
         Any reason other than the build's own fence was recorded by someone
         else, for example because the index file was replaced, and stays.
+        ``after_failure`` puts the failure of an earlier build back on record,
+        with its own error: only a build that succeeds settles it.
         """
         with self._transaction(write=True):
             repo = self._registry.get(repository_id)
@@ -739,7 +742,10 @@ class RepositoryRegistry:
                 or repo.get("staleness_reason") != "index_publication_pending"
             ):
                 return False
-            repo.update(staleness_reason=None, last_sync_error=error)
+            if after_failure:
+                repo["staleness_reason"] = "partial_index_failure"
+            else:
+                repo.update(staleness_reason=None, last_sync_error=error)
             return True
 
     def publish_generation(

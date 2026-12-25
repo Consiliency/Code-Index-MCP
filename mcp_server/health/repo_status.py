@@ -10,6 +10,7 @@ from mcp_server.health.repository_readiness import (
     SemanticReadiness,
     SemanticReadinessState,
 )
+from mcp_server.indexing.lock_registry import kept_index
 from mcp_server.storage.multi_repo_manager import RepositoryInfo
 
 
@@ -20,7 +21,12 @@ def _normalize_staleness_reason(
     index_path_exists: bool,
     git_dir_exists: bool,
 ) -> str | None:
-    if getattr(repo_info, "staleness_reason", None) == "partial_index_failure":
+    recorded = getattr(repo_info, "staleness_reason", None)
+    if recorded == "partial_index_failure" or (
+        # The build after the failed one was killed: the failure still stands.
+        recorded == "index_publication_pending"
+        and (kept_index(repo_info) or {}).get("after_failure") is True
+    ):
         return "partial_index_failure"
     if not git_dir_exists:
         return "missing_git_dir"

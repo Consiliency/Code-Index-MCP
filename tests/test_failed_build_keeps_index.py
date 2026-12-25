@@ -1,6 +1,10 @@
 """A build that fails on one file leaves the previous index in service."""
 
+import importlib
 import json
+import os
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,10 +12,15 @@ import pytest
 
 from mcp_server.health.repository_readiness import ReadinessClassifier, RepositoryReadinessState
 from mcp_server.plugins.python_plugin.plugin import Plugin as PythonPlugin
-from mcp_server.storage.git_index_manager import GitAwareIndexManager
+from mcp_server.storage.git_index_manager import (
+    GitAwareIndexManager,
+    RebuildShutdownRequested,
+)
 from mcp_server.storage.repository_registry import RepositoryRegistry
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo, git
 
+# The package exports a lock object under the module's own name.
+owner_records = importlib.import_module("mcp_server.indexing.lock_registry")
 READY = RepositoryReadinessState.READY
 STALE = RepositoryReadinessState.STALE_COMMIT
 MISSING = RepositoryReadinessState.MISSING_PROVENANCE
@@ -60,6 +69,56 @@ def _build(live):
     assert (built.action, built.error) == ("full_index", None)
     assert live.search("stable_3") == {"stable3.py"}
     return live.info()
+
+
+def _build_twice(live):
+    """Index two commits; return the live file and a copy of the older index."""
+    old = _build(live)
+    copy = Path(old.index_path).with_name("older-copy.db")
+    with closing(sqlite3.connect(old.index_path)) as source, closing(sqlite3.connect(copy)) as to:
+        source.backup(to)
+    live.commit("newest.py", "newest_marker = 1\n")
+    assert live.manager.sync_repository_index(live.repo_id).action == "incremental_update"
+    assert live.search("newest_marker") == {"newest.py"}
+    return Path(live.info().index_path), copy
+
+
+class Killed(BaseException):
+    """Stands in for SIGKILL: neither the fence nor the record is cleaned up."""
+
+
+def _rebuild(live, patch, step):
+    """Run ``step`` once a forced rebuild has indexed every file."""
+
+    def checkpoint(stage):
+        if stage == "before_replacement":
+            step()
+
+    with patch.context() as once:
+        once.setattr(live.manager, "_rebuild_checkpoint", checkpoint)
+        return live.manager.sync_repository_index(live.repo_id, force_full=True)
+
+
+def _raising(error):
+    def step():
+        raise error
+
+    return step
+
+
+def _kill_a_build(live, patch):
+    with patch.context() as once:
+        once.setattr("mcp_server.storage.git_index_manager.clear_rebuild_owner", lambda *_: None)
+        with pytest.raises(Killed):
+            _rebuild(live, patch, _raising(Killed()))
+    patch.setattr(owner_records, "_pid_alive", lambda _pid: False)
+    assert live.info().staleness_reason == "index_publication_pending"
+
+
+def _assert_refused(live):
+    assert live.state() == MISSING
+    # The older copy does not have the symbol, and must not get to say so.
+    assert live.search("newest_marker")["code"] == "index_unavailable"
 
 
 def _assert_names_the_file(live, result):
@@ -169,7 +228,7 @@ def test_index_replaced_after_a_failed_build_is_refused(live, monkeypatch):
 @pytest.mark.parametrize("damage", ["missing", "torn", "other generation"])
 def test_failed_build_without_a_matching_record_is_refused(live, monkeypatch, damage):
     _fail_a_rebuild(live, monkeypatch)
-    record = live.repo / ".mcp-index" / "failed-build.json"
+    record = live.repo / ".mcp-index" / "rebuild-owner.json"
     if damage == "missing":
         record.unlink()
     elif damage == "torn":
@@ -194,3 +253,120 @@ def test_interrupted_text_build_keeps_the_index(live, monkeypatch):
             live.manager.sync_repository_index(live.repo_id, force_full=True)
     assert live.state() == READY
     assert live.search("stable_3") == {"stable3.py"}
+
+
+@pytest.mark.parametrize("when", ["before", "during", "during, and noticed", "same inode"])
+def test_index_replaced_around_a_failed_build_is_refused(live, monkeypatch, when):
+    """An older copy put in place of the index is not the index the build left alone."""
+    database, copy = _build_twice(live)
+
+    def replace():
+        if when == "same inode":  # File systems reuse the number of a deleted file.
+            database.write_bytes(copy.read_bytes())
+        else:
+            copy.replace(database)
+
+    def broken():
+        if when != "before":
+            assert live.state() == READY  # A live build serves the index it admitted,
+            replace()
+            assert live.state() == MISSING  # and no other file.
+        if when == "during, and noticed":
+            live.search("newest_marker")
+            assert live.info().staleness_reason == "partial_index_failure"
+        raise ValueError("synthetic parser fault")
+
+    if when == "before":
+        live.server.store_registry.close(live.repo_id)
+        replace()
+    result = _rebuild(live, monkeypatch, broken)
+    assert result.action == "failed" and not result.previous_generation_serving
+    _assert_refused(live)
+
+    # Only a build brings the repository back.
+    assert live.manager.sync_repository_index(live.repo_id).action == "full_index"
+    assert live.search("newest_marker") == {"newest.py"}
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_index_replaced_after_a_killed_build_is_refused(live, monkeypatch, replaced):
+    database, copy = _build_twice(live)
+    _kill_a_build(live, monkeypatch)
+    assert live.state() == READY
+    if replaced:
+        live.server.store_registry.close(live.repo_id)
+        copy.replace(database)
+        _assert_refused(live)
+    else:
+        assert live.search("newest_marker") == {"newest.py"}
+
+
+def test_replacement_that_a_search_noticed_is_not_forgotten(live, monkeypatch):
+    _fail_a_rebuild(live, monkeypatch)
+    database = Path(live.info().index_path)
+    aside = database.with_name("aside.db")
+    assert live.search("stable_3") == {"stable3.py"}
+    copy = database.with_name("copy.db")
+    copy.write_bytes(database.read_bytes())
+    os.rename(database, aside)
+    copy.replace(database)
+    with pytest.raises(RuntimeError, match="replaced outside"):
+        live.server.store_registry.get(live.repo_id)
+
+    aside.replace(database)  # The admitted file again, but nobody knows what happened.
+    assert live.state() == MISSING
+
+
+def test_index_file_has_to_name_its_generation(live):
+    info = _build(live)
+    database = Path(info.index_path)
+    inode = database.stat().st_ino
+    assert owner_records.index_identity(database, info.index_generation) == inode
+    assert owner_records.index_identity(database, "another") is None
+    # An export leaves the generation out. So does an index from before staged
+    # builds, but that one is not stored under a generation's name.
+    export = database.with_name("export.db")
+    with closing(sqlite3.connect(database)) as source, closing(sqlite3.connect(export)) as to:
+        source.backup(to)
+        to.execute("DELETE FROM index_config WHERE config_key = 'index_generation'")
+        to.commit()
+    assert owner_records.index_identity(export, "legacy") == export.stat().st_ino
+    live.server.store_registry.close(live.repo_id)
+    export.replace(database)
+    assert owner_records.index_identity(database, info.index_generation) is None
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_record_of_an_earlier_version_vouches_only_for_its_generation(live, monkeypatch, replaced):
+    database, copy = _build_twice(live)
+    _kill_a_build(live, monkeypatch)
+    path = live.repo / ".mcp-index" / "rebuild-owner.json"
+    record = json.loads(path.read_text())
+    for key in ("semantic_work", "published_intact", "index_file", "after_failure"):
+        del record[key]
+    path.write_text(json.dumps({**record, "semantic": True}))
+    assert live.state() == READY
+    if replaced:
+        copy.replace(database)
+        assert live.state() == MISSING
+
+
+@pytest.mark.parametrize("end", ["killed", "stopped", "interrupted"])
+def test_failure_stays_on_record_when_the_next_build_does_not_finish(live, monkeypatch, end):
+    _fail_a_rebuild(live, monkeypatch)
+    if end == "killed":
+        _kill_a_build(live, monkeypatch)
+    elif end == "stopped":
+        _rebuild(live, monkeypatch, _raising(RebuildShutdownRequested("synthetic")))
+    else:
+        with pytest.raises(KeyboardInterrupt):
+            _rebuild(live, monkeypatch, _raising(KeyboardInterrupt()))
+    assert live.search("stable_3") == {"stable3.py"}
+    rows = live.server.call_tool("get_status", {})["repositories"]
+    row = next(row for row in rows if row["repo_id"] == live.repo_id)
+    assert (row["ready"], row["staleness_reason"]) == (True, "partial_index_failure")
+    assert "stable3.py" in live.info().last_sync_error
+
+    assert live.manager.sync_repository_index(live.repo_id).action == "full_index"
+    assert live.info().staleness_reason is None
+    assert not (live.repo / ".mcp-index" / "rebuild-owner.json").exists()

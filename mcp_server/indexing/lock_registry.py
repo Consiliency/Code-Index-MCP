@@ -4,14 +4,15 @@ import fcntl
 import json
 import os
 import socket
+import sqlite3
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 #: How often a blocked writer retries, and so how soon it notices a shutdown.
 _WAIT_POLL_SECONDS = 0.05
@@ -140,9 +141,14 @@ lock_registry: IndexingLockRegistry = IndexingLockRegistry()
 # owner record lives next to the writer lock; the lock itself is the liveness
 # signal (the kernel drops a flock when its process dies), and the recorded
 # pid, process start time and host rule out a different process holding it.
+#
+# Publishing removes the record. A build that ended without publishing leaves it
+# behind if the next one has to know something: that the published index was
+# left as it was admitted, that semantic work once ended a process, or that a
+# failure is still on record. It is bound to registration and generation, so it
+# says nothing about any other index.
 
 _OWNER_FILE = "rebuild-owner.json"
-_FAILURE_FILE = "failed-build.json"
 
 
 class WriteGate(str, Enum):
@@ -239,34 +245,40 @@ def writer_lock_held(repo_path: Path) -> bool:
         os.close(fd)
 
 
-def record_rebuild_owner(
-    repo_path: Path,
-    *,
-    registration_id: Optional[str],
-    published_generation: Optional[str],
-    target_commit: str,
-    semantic: bool = False,
-    published_intact: bool = False,
-) -> Optional[dict]:
-    """Record this process as the owner of a staged build; None if unwritable.
+def index_identity(index_path: Any, generation: Optional[str]) -> Optional[int]:
+    """The inode of the index file, or None unless the file is ``generation``.
 
-    ``published_intact`` says the build, or the restore of an archive, never
-    modifies the published generation, which was healthy; ``semantic`` says
-    that, and that it does semantic work or follows a build that died doing it.
-    See :func:`interrupted_build`.
+    The inode tells a replaced file from the admitted one. The generation that
+    the file itself names catches an older copy, whether it was put there before
+    anyone looked or got the old file's inode number. Size and time do not help,
+    since summaries are written into a published index, and a device number can
+    change with a reboot. Only an index from before staged builds, which is not
+    stored under its generation's name, may leave the generation out.
     """
-    owner = {
-        "token": os.urandom(16).hex(),
-        "pid": os.getpid(),
-        "process_start": _process_start_time(os.getpid()),
-        "host": socket.gethostname(),
-        "registration_id": registration_id,
-        "published_generation": published_generation,
-        "target_commit": target_commit,
-        "started_at": datetime.now(timezone.utc).isoformat(),
-        "semantic": semantic,
-        "published_intact": published_intact or semantic,
-    }
+    if not generation:
+        return None
+    try:
+        path = Path(index_path).resolve()
+        inode = path.stat().st_ino
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as connection:
+            row = connection.execute(
+                "SELECT config_value FROM index_config WHERE config_key = 'index_generation'"
+            ).fetchone()
+    except OSError, TypeError, ValueError, sqlite3.Error:
+        return None
+    named = row[0] if row is not None else None
+    return inode if named == generation or (named is None and path.stem != generation) else None
+
+
+def _read_owner(repo_path: Path) -> Optional[dict]:
+    try:
+        owner = json.loads((_index_lock_dir(repo_path) / _OWNER_FILE).read_text())
+    except OSError, ValueError:
+        return None
+    return owner if isinstance(owner, dict) else None
+
+
+def _write_owner(repo_path: Path, owner: dict) -> bool:
     directory = _index_lock_dir(repo_path)
     temporary = None
     try:
@@ -277,62 +289,185 @@ def record_rebuild_owner(
             json.dump(owner, target)
         os.replace(temporary, directory / _OWNER_FILE)
         temporary = None
+        return True
     except OSError:
-        return None
+        return False
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
-    return owner
+
+
+def record_rebuild_owner(
+    repo_path: Path,
+    *,
+    registration_id: Optional[str],
+    published_generation: Optional[str],
+    target_commit: str,
+    semantic: bool = False,
+    index_file: Optional[int] = None,
+    after_failure: bool = False,
+) -> Optional[dict]:
+    """Record this process as the owner of a staged build; None if unwritable.
+
+    ``index_file`` is the :func:`index_identity` of a published index that was
+    healthy when the build, or the restore of an archive, was admitted; neither
+    ever modifies it. ``semantic`` says that this build does semantic work, or
+    follows one that died doing it. ``after_failure`` says that the failure of
+    an earlier build is still on record. See :func:`unpublished_build`.
+    """
+    intact = index_file is not None
+    owner = {
+        "token": os.urandom(16).hex(),
+        "pid": os.getpid(),
+        "process_start": _process_start_time(os.getpid()),
+        "host": socket.gethostname(),
+        "registration_id": registration_id,
+        "published_generation": published_generation,
+        "target_commit": target_commit,
+        "started_at": datetime.now(timezone.utc).isoformat(),
+        # Earlier versions also serve the index if this is true.
+        "semantic": semantic and intact,
+        "semantic_work": semantic,
+        "published_intact": intact,
+        "index_file": index_file,
+        "after_failure": after_failure,
+    }
+    return owner if _write_owner(repo_path, owner) else None
 
 
 def clear_rebuild_owner(repo_path: Path, token: str) -> None:
     """Remove the owner record if it is still ours. Never raises."""
-    path = _index_lock_dir(repo_path) / _OWNER_FILE
     try:
-        current = json.loads(path.read_text())
-        if isinstance(current, dict) and current.get("token") == token:
-            path.unlink(missing_ok=True)
-    except OSError, ValueError:
+        if (_read_owner(repo_path) or {}).get("token") == token:
+            (_index_lock_dir(repo_path) / _OWNER_FILE).unlink(missing_ok=True)
+    except OSError:
         pass
 
 
-def interrupted_build(
+def end_rebuild_owner(
+    repo_path: Path, token: str, *, index_kept: bool, semantic: bool, after_failure: bool = False
+) -> bool:
+    """End our record without a publish; return whether it vouches for the index.
+
+    Call it before the registry names the outcome. ``semantic`` passes on the
+    warning of an earlier build: this one ended in an orderly way, so its own
+    semantic work did no harm.
+    """
+    owner = _read_owner(repo_path)
+    if owner is None or owner.get("token") != token:
+        return False
+    # Someone may have found the index replaced meanwhile.
+    index_kept = index_kept and owner.get("published_intact") is True
+    if index_kept or semantic:
+        owner.update(
+            ended=True,
+            semantic=False,
+            semantic_work=semantic,
+            published_intact=index_kept,
+            after_failure=after_failure,
+        )
+        if _write_owner(repo_path, owner):
+            return index_kept
+    clear_rebuild_owner(repo_path, token)
+    return False
+
+
+def distrust_index(
+    repo_path: Path, *, registration_id: Optional[str], published_generation: Optional[str]
+) -> None:
+    """Take back what a record says about an index file that was replaced."""
+    owner = _read_owner(repo_path)
+    if (
+        owner is not None
+        and owner.get("registration_id") == registration_id
+        and owner.get("published_generation") == published_generation
+        and (owner.get("published_intact") is True or owner.get("semantic") is True)
+    ):
+        owner.update(
+            semantic=False, semantic_work=semantic_work_is_risky(owner), published_intact=False
+        )
+        _write_owner(repo_path, owner)
+
+
+def unpublished_build(
     repo_path: Path,
     *,
     registration_id: Optional[str],
     published_generation: Optional[str],
 ) -> Optional[dict]:
-    """The record of a staged build or restore that died unpublished, else None.
+    """The record of the last build of this generation that did not publish, else None.
 
-    A killed process can neither publish nor report, and an embedding call that
-    outlives the semantic deadline ends its process. The record then proves that
-    the published generation it names is untouched. The process must be provably
-    gone; any doubt returns None, which keeps the caller fail-closed.
+    It said so itself, or its process is provably gone: a killed process can
+    neither publish nor report, and an embedding call that outlives the semantic
+    deadline ends its process. Any doubt returns None.
     """
-    try:
-        owner = json.loads((_index_lock_dir(repo_path) / _OWNER_FILE).read_text())
-    except OSError, ValueError:
-        return None
-    # Records written by earlier versions have no ``published_intact``.
-    if not isinstance(owner, dict) or not (
-        owner.get("published_intact") is True or owner.get("semantic") is True
-    ):
-        return None
-    pid = owner.get("pid")
-    recorded_start = owner.get("process_start")
+    owner = _read_owner(repo_path)
     if (
-        not isinstance(pid, int)
-        or pid <= 0
+        owner is None
         or owner.get("registration_id") != registration_id
         or owner.get("published_generation") != published_generation
-        or owner.get("host") != socket.gethostname()
     ):
+        return None
+    if owner.get("ended") is True:
+        return owner
+    pid = owner.get("pid")
+    if not isinstance(pid, int) or pid <= 0 or owner.get("host") != socket.gethostname():
         return None
     if not _pid_alive(pid):
         return owner
+    recorded_start = owner.get("process_start")
     current_start = _process_start_time(pid)
     reused = recorded_start and current_start and current_start != recorded_start
     return owner if reused else None
+
+
+def semantic_work_is_risky(owner: Optional[dict]) -> bool:
+    """Whether semantic work may have ended the process of this unpublished build."""
+    # Records written by earlier versions have only ``semantic``.
+    return owner is not None and owner.get("semantic_work", owner.get("semantic")) is True
+
+
+def _names_this_file(owner: dict, info: Any) -> bool:
+    current = index_identity(
+        getattr(info, "index_path", None), getattr(info, "index_generation", None)
+    )
+    # Earlier versions recorded no file. The generation inside it must do then.
+    return current is not None and owner.get("index_file", current) == current
+
+
+def kept_index(info: Any) -> Optional[dict]:
+    """The record of an unpublished build that left ``info``'s index as it was, else None.
+
+    It vouches only for the file that was admitted as healthy.
+    """
+    owner = unpublished_build(
+        Path(info.path),
+        registration_id=getattr(info, "registration_id", None),
+        published_generation=getattr(info, "index_generation", None),
+    )
+    if owner is None or owner.get("published_intact", owner.get("semantic")) is not True:
+        return None
+    return owner if _names_this_file(owner, info) else None
+
+
+def failed_build_kept_index(info: Any) -> bool:
+    """Whether ``info`` carries a failed build that never touched its published index."""
+    return (
+        getattr(info, "staleness_reason", None) == "partial_index_failure"
+        and kept_index(info) is not None
+    )
+
+
+def serving_rebuild_owner(info: Any) -> Optional[dict]:
+    """The live owner of a build, unless the index file was replaced since it began."""
+    owner = live_rebuild_owner(
+        Path(info.path),
+        registration_id=getattr(info, "registration_id", None),
+        published_generation=getattr(info, "index_generation", None),
+    )
+    if owner is None or owner.get("index_file") is None or _names_this_file(owner, info):
+        return owner
+    return None
 
 
 def live_rebuild_owner(
@@ -349,11 +484,8 @@ def live_rebuild_owner(
     keeps the caller fail-closed; that includes a start time that was not
     recorded or cannot be read now, since a reused pid would otherwise pass.
     """
-    try:
-        owner = json.loads((_index_lock_dir(repo_path) / _OWNER_FILE).read_text())
-    except OSError, ValueError:
-        return None
-    if not isinstance(owner, dict):
+    owner = _read_owner(repo_path)
+    if owner is None or owner.get("ended") is True:
         return None
     pid = owner.get("pid")
     if (
@@ -375,57 +507,3 @@ def live_rebuild_owner(
     if not writer_lock_held(repo_path):
         return None
     return owner
-
-
-def _index_identity(index_path: Path) -> list[int]:
-    stat = Path(index_path).stat()
-    return [stat.st_dev, stat.st_ino]
-
-
-def note_failed_build(
-    repo_path: Path,
-    *,
-    registration_id: Optional[str],
-    published_generation: Optional[str],
-    index_path: Path,
-    index_kept: bool,
-) -> bool:
-    """Record whether a failed build left the published index as it was.
-
-    Call it before the registry names the failure. Returns whether readers may
-    keep using the index; without a readable record they refuse it.
-    """
-    path = _index_lock_dir(repo_path) / _FAILURE_FILE
-    try:
-        if not index_kept:
-            path.unlink(missing_ok=True)
-            return False
-        record = {
-            "registration_id": registration_id,
-            "published_generation": published_generation,
-            "index_file": _index_identity(index_path),
-        }
-        path.write_text(json.dumps(record))
-        return True
-    except OSError:
-        return False
-
-
-def failed_build_kept_index(info: object) -> bool:
-    """Whether ``info`` carries a failed build that never touched its published index.
-
-    The record names the generation and the file, so it does not vouch for an
-    index that was published or replaced after the failure.
-    """
-    if getattr(info, "staleness_reason", None) != "partial_index_failure":
-        return False
-    try:
-        path = _index_lock_dir(Path(getattr(info, "path"))) / _FAILURE_FILE
-        expected = {
-            "registration_id": getattr(info, "registration_id", None),
-            "published_generation": getattr(info, "index_generation", None),
-            "index_file": _index_identity(getattr(info, "index_path")),
-        }
-        return bool(json.loads(path.read_text()) == expected)
-    except OSError, TypeError, ValueError:
-        return False
