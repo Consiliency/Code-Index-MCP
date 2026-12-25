@@ -117,7 +117,7 @@ class SemanticIndexerRegistry:
     ) -> "SemanticIndexer":
         from ..artifacts.semantic_profiles import SemanticProfileRegistry
         from ..core.path_resolver import PathResolver
-        from .semantic_indexer import SemanticIndexer
+        from .semantic_indexer import SemanticIndexer, failure_stage
 
         settings = get_settings()
         profiles = SemanticProfileRegistry.from_raw(
@@ -129,23 +129,25 @@ class SemanticIndexerRegistry:
         root.mkdir(parents=True, exist_ok=True)
         server = os.environ.get("QDRANT_URL")
         use_server = os.environ.get("QDRANT_USE_SERVER", "true").lower() not in {"0", "false", "no"}
-        indexer = SemanticIndexer(
-            qdrant_path=server if server and use_server else str(root / "vectors"),
-            metadata_file=str(root / ".index_metadata.json"),
-            repo_identifier=repo_id,
-            branch=branch,
-            commit=commit,
-            lineage_id=root.name,
-            collection=self._collection_name(repo_id, branch, commit),
-            profile_registry=profiles,
-            semantic_profile=profiles.default_profile,
-            path_resolver=PathResolver(
-                info.path,
-                source_root=ctx.workspace_root if ctx is not None and ctx.staging else None,
-            ),
-            sqlite_store=ctx.sqlite_store if ctx is not None else None,
-            staging=bool(ctx is not None and ctx.staging),
-        )
+        # Everything but opening the vector store concerns the embedding provider.
+        with failure_stage("embedding"):
+            indexer = SemanticIndexer(
+                qdrant_path=server if server and use_server else str(root / "vectors"),
+                metadata_file=str(root / ".index_metadata.json"),
+                repo_identifier=repo_id,
+                branch=branch,
+                commit=commit,
+                lineage_id=root.name,
+                collection=self._collection_name(repo_id, branch, commit),
+                profile_registry=profiles,
+                semantic_profile=profiles.default_profile,
+                path_resolver=PathResolver(
+                    info.path,
+                    source_root=ctx.workspace_root if ctx is not None and ctx.staging else None,
+                ),
+                sqlite_store=ctx.sqlite_store if ctx is not None else None,
+                staging=bool(ctx is not None and ctx.staging),
+            )
         try:
             _, current, _ = self._resolve(repo_id, ctx)
             if current != binding:

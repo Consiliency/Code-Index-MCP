@@ -48,7 +48,7 @@ class SecureIndexExporter:
         return self._excluded(path) if self.secure else False
 
     def create_filtered_database(self, source_db: str, target_db: str) -> Tuple[int, int]:
-        from mcp_server.storage.sqlite_store import SQLiteStore
+        from mcp_server.storage.sqlite_store import SQLiteStore, read_semantic_incomplete
 
         SQLiteStore.snapshot_database(Path(source_db), Path(target_db))
         store = SQLiteStore(target_db, path_resolver=PathResolver(self.repo_path))
@@ -71,6 +71,10 @@ class SecureIndexExporter:
                     "parse_cache",
                 ):
                     connection.execute(f"DELETE FROM {table}")
+                if read_semantic_incomplete(connection):
+                    # The marker stays behind, so a receiver could not tell that
+                    # vectors are missing. Share the complete text only.
+                    connection.execute("DELETE FROM semantic_points")
                 connection.execute(
                     "DELETE FROM index_config WHERE config_key NOT IN "
                     "('chunk_identity_scheme', 'chunker_version', 'index_generation')"

@@ -89,6 +89,46 @@ def test_bulk_sync_reports_skips_and_continues_after_refusal(sync_cli):
     ]
 
 
+@pytest.mark.parametrize("scope", [["--repo-id", "a"], ["--all"]])
+def test_unfinished_semantic_work_is_a_warning_with_a_command_that_retries_it(sync_cli, scope):
+    sync_cli.return_value = IndexSyncResult(
+        action="up_to_date",
+        commit="current",
+        semantic_incomplete={"stage": "failed", "error": "provider is down"},
+    )
+    result = CliRunner().invoke(commands.repository, ["sync", *scope])
+    assert result.exit_code == 0, result.output
+    assert "semantic search is not ready: provider is down" in result.stderr
+    # Repeating --all would not retry, and the caller may be in another folder.
+    assert "'mcp-index repository sync --repo-id a'" in result.stderr
+    # Only a full rebuild gets past a vector folder that will not open again.
+    assert "add --force-full" in result.stderr
+
+
+def test_artifact_sync_warns_about_unfinished_semantic_work(monkeypatch, tmp_path):
+    from mcp_server.cli import artifact_commands
+
+    index_path = tmp_path / "current.db"
+    index_path.touch()
+    info = SimpleNamespace(repository_id="a", index_path=index_path)
+    manager = Mock()
+    manager.sync_repository_index.return_value = IndexSyncResult(
+        action="incremental_update",
+        commit="new",
+        semantic_incomplete={"stage": "failed", "error": "provider is down"},
+    )
+    monkeypatch.setattr(artifact_commands, "_resolve_repository", lambda _name: info)
+    monkeypatch.setattr(artifact_commands, "MultiRepositoryManager", Mock())
+    monkeypatch.setattr(artifact_commands, "EnhancedDispatcher", Mock())
+    monkeypatch.setattr(
+        "mcp_server.storage.git_index_manager.GitAwareIndexManager", Mock(return_value=manager)
+    )
+    result = CliRunner().invoke(artifact_commands.artifact, ["sync", "--repository", "a"])
+    assert result.exit_code == 0, result.output
+    assert "semantic search is not ready: provider is down" in result.stderr
+    assert "'mcp-index repository sync --repo-id a'" in result.stderr
+
+
 def test_conflicting_sync_scope_is_refused_before_dispatch(sync_cli):
     result = CliRunner().invoke(commands.repository, ["sync", "--all", "--repo-id", "a"])
     assert result.exit_code == 2

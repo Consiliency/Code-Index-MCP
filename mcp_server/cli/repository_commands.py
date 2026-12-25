@@ -1069,7 +1069,37 @@ def unregister(repo_id: str):
         sys.exit(1)
 
 
-def _show_sync_outcome(result: IndexSyncResult, *, name: str = "") -> bool:
+def strict_semantic_failure(result: IndexSyncResult) -> Optional[str]:
+    """Say why a published update still fails the command in strict mode, if it does."""
+    from mcp_server.config.settings import get_settings
+
+    if not isinstance(getattr(result, "semantic_incomplete", None), dict):
+        return None
+    if not get_settings().semantic_strict_mode:
+        return None
+    return "Semantic work did not finish, and SEMANTIC_STRICT_MODE=true makes that an error"
+
+
+def show_semantic_incomplete(result: IndexSyncResult, repo_id: str, *, name: str = "") -> None:
+    """Warn when a sync published its text but could not finish semantic work."""
+    problem = getattr(result, "semantic_incomplete", None)
+    if not isinstance(problem, dict):
+        return
+    prefix = f"{name}: " if name else ""
+    click.echo(
+        click.style(
+            f"⚠ {prefix}Text search is current, but semantic search is not ready: "
+            f"{problem['error']} (stage: {problem['stage']}). Fix the cause, then run "
+            f"'mcp-index repository sync --repo-id {repo_id}' to retry the missing part. "
+            "If the cause is fixed and the problem remains, add --force-full to rebuild "
+            "all vectors.",
+            fg="yellow",
+        ),
+        err=True,
+    )
+
+
+def _show_sync_outcome(result: IndexSyncResult, repo_id: str, *, name: str = "") -> bool:
     """Display a completed sync and return whether it confirms a usable outcome."""
     prefix = f"{name}: " if name else ""
     if result.action == "up_to_date":
@@ -1084,15 +1114,21 @@ def _show_sync_outcome(result: IndexSyncResult, *, name: str = "") -> bool:
         message = f"✗ {prefix}Sync {result.action}"
         if detail:
             message += f": {detail}"
+        if getattr(result, "previous_generation_serving", False) is True:
+            message += ". The previous index was not changed."
         click.echo(click.style(message, fg="red"), err=True)
         return False
 
     click.echo(click.style(f"✓ {prefix}{message}", fg="green"))
+    show_semantic_incomplete(result, repo_id, name=name)
     if result.action == "downloaded" and not name:
         click.echo(
             "  Next step: run 'mcp-index artifact reconcile-workspace' if you manage multiple local repositories."
         )
-    return True
+    strict_failure = strict_semantic_failure(result)
+    if strict_failure:
+        click.echo(click.style(f"✗ {prefix}{strict_failure}", fg="red"), err=True)
+    return strict_failure is None
 
 
 @repository.command()
@@ -1130,12 +1166,12 @@ def sync(repo_id: Optional[str], force_full: bool, sync_all: bool):
             click.echo("Synchronizing all active auto-sync repositories...")
             failed = False
             attempted = 0
-            for _, name, result in index_manager.iter_repository_sync(force_full=force_full):
+            for key, name, result in index_manager.iter_repository_sync(force_full=force_full):
                 if result is None:
                     click.echo(f"Skipped {name} (inactive or auto-sync disabled)")
                     continue
                 attempted += 1
-                if not _show_sync_outcome(result, name=name):
+                if not _show_sync_outcome(result, key, name=name):
                     failed = True
             if not attempted:
                 click.echo("No active auto-sync repositories.")
@@ -1151,7 +1187,7 @@ def sync(repo_id: Optional[str], force_full: bool, sync_all: bool):
             expected_registration_id=repo_info.registration_id,
             reason="operator requested --force-full" if force_full else None,
         )
-        if not _show_sync_outcome(result):
+        if not _show_sync_outcome(result, repo_id):
             sys.exit(1)
     except Exception as e:
         click.echo(click.style(f"✗ Sync failed: {e}", fg="red"), err=True)

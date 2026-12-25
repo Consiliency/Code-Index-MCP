@@ -729,6 +729,15 @@ class TestArtifactPublishTriggers:
         artifact_manager.create_commit_artifact.assert_not_called()
         watcher._artifact_publisher.publish_on_reindex.assert_not_called()
 
+    def test_index_with_unfinished_semantic_work_is_not_published(self, tmp_path):
+        watcher, _registry, _ = self._watcher_for_sync(tmp_path, "incremental_update")
+        outcome = watcher.index_manager.sync_repository_index.return_value
+        outcome.semantic_incomplete = {"stage": "failed", "error": "provider is down"}
+
+        watcher._sync_repository("repo-1", "callback123")
+
+        watcher._artifact_publisher.publish_on_reindex.assert_not_called()
+
     def test_remote_publish_failure_records_publish_failed(self, tmp_path):
         watcher, registry, artifact_manager = self._watcher_for_sync(tmp_path, "full_index")
         watcher._artifact_publisher.publish_on_reindex.side_effect = RuntimeError("boom")

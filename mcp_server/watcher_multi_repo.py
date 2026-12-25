@@ -1072,6 +1072,8 @@ class MultiRepositoryWatcher:
                     repo_info
                     and repo_info.artifact_enabled
                     and self._artifact_publisher is not None
+                    # Never share an index whose vectors are incomplete.
+                    and not isinstance(getattr(result, "semantic_incomplete", None), dict)
                 ):
                     try:
                         from contextlib import nullcontext

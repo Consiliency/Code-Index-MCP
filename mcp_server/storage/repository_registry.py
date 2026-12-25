@@ -720,6 +720,32 @@ class RepositoryRegistry:
             repo.update(staleness_reason="partial_index_failure", last_sync_error=error)
             return True
 
+    def release_generation_mutation(
+        self,
+        repository_id: str,
+        *,
+        error: str,
+        expected_registration_id: Optional[str],
+        expected_generation: Optional[str],
+    ) -> bool:
+        """Drop the fence of an abandoned build that left the published index intact.
+
+        Unlike :meth:`fail_generation_mutation`, the published generation goes
+        back into service. Its own commit still decides whether it is stale.
+        Any reason other than the build's own fence was recorded by someone
+        else, for example because the index file was replaced, and stays.
+        """
+        with self._transaction(write=True):
+            repo = self._registry.get(repository_id)
+            if repo is None or (
+                repo.get("registration_id") != expected_registration_id
+                or repo.get("index_generation") != expected_generation
+                or repo.get("staleness_reason") != "index_publication_pending"
+            ):
+                return False
+            repo.update(staleness_reason=None, last_sync_error=error)
+            return True
+
     def publish_generation(
         self,
         repository_id: str,

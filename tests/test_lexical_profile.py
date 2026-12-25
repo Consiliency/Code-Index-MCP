@@ -12,10 +12,13 @@ from click.testing import CliRunner
 from mcp_server.cli import cli, stdio_runner
 from mcp_server.cli.bootstrap import initialize_stateless_services
 from mcp_server.config import environment, settings
+from mcp_server.core.path_resolver import PathResolver
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
+from mcp_server.health.repository_readiness import ReadinessClassifier
 from mcp_server.indexer.reranker import RerankerFactory
 from mcp_server.plugins.plugin_set_registry import PluginSetRegistry
 from mcp_server.storage.repository_registry import RepositoryRegistry
+from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.utils import semantic_indexer
 from mcp_server.utils.semantic_indexer_registry import SemanticIndexerRegistry
 from tests.fixtures.multi_repo import build_temp_repo
@@ -242,14 +245,20 @@ def test_native_default_is_not_an_explicit_request(
 
 
 def test_explicit_cli_conflict_does_not_start_a_build(
-    repository: tuple[Path, str], forbid_inference: None, monkeypatch: pytest.MonkeyPatch
+    repository: tuple[Path, str],
+    forbid_inference: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     path, repo_id = repository
     monkeypatch.chdir(path)
     monkeypatch.setenv("SEMANTIC_STRICT_MODE", "true")
-    result = CliRunner().invoke(cli, ["repository", "sync", "--force-full"])
-    assert result.exit_code != 0
-    assert "lexical_only" in result.output and "SEMANTIC_STRICT_MODE" in result.output
+    # Live logging (``log_cli``) resets sys.stdout and so defeats CliRunner here.
+    with pytest.raises(SystemExit) as exited:
+        cli.main(["repository", "sync", "--force-full"], prog_name="mcp-index")
+    output = capsys.readouterr().err
+    assert exited.value.code != 0
+    assert "lexical_only" in output and "SEMANTIC_STRICT_MODE" in output
     assert not RepositoryRegistry().get(repo_id).index_generation
     assert not (path / ".mcp-index" / "generations").exists()
 
@@ -288,8 +297,10 @@ def test_nonlexical_bootstrap_uses_prefixed_reranker(monkeypatch: pytest.MonkeyP
         stores.shutdown()
 
 
-def test_required_semantic_failure_does_not_publish(
-    repository: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+def test_strict_semantic_failure_publishes_text_but_fails_the_command(
+    repository: tuple[Path, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     path, repo_id = repository
     monkeypatch.chdir(path)
@@ -297,7 +308,32 @@ def test_required_semantic_failure_does_not_publish(
     monkeypatch.setenv("SEMANTIC_STRICT_MODE", "true")
     unavailable = Mock(side_effect=RuntimeError("fixture provider unavailable"))
     monkeypatch.setattr(SemanticIndexerRegistry, "lease", unavailable)
-    result = CliRunner().invoke(cli, ["repository", "sync", "--force-full"])
-    assert unavailable.called
-    assert result.exit_code != 0
-    assert not RepositoryRegistry().get(repo_id).index_generation
+    generations = set()
+    # The first command builds the text; the others find only semantic work left.
+    for command in (
+        ["repository", "sync", "--force-full"],
+        ["repository", "sync"],
+        ["repository", "sync", "--all"],
+        ["artifact", "sync"],
+    ):
+        unavailable.reset_mock()
+        # Live logging (``log_cli``) resets sys.stdout and so defeats CliRunner here.
+        with pytest.raises(SystemExit) as exited:
+            cli.main(command, prog_name="mcp-index")
+        output = capsys.readouterr()
+        assert exited.value.code == 1, (command, output)
+        # A bulk sync reports the gap but does not retry it at an unchanged commit.
+        assert unavailable.called == ("--all" not in command), command
+        assert "semantic search is not ready" in output.err, command
+        assert "SEMANTIC_STRICT_MODE=true makes that an error" in output.err, command
+        generations.add(RepositoryRegistry().get(repo_id).index_generation)
+
+    assert len(generations) == 1 and None not in generations
+    published = RepositoryRegistry().get(repo_id)
+    assert ReadinessClassifier.classify_registered(published).ready
+    store = SQLiteStore(str(published.index_path), path_resolver=PathResolver(path))
+    try:
+        assert store.search_code_fts("Larchmarker")
+        assert not ReadinessClassifier.classify_semantic_registered(published, store).ready
+    finally:
+        store.close()

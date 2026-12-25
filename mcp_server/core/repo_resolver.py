@@ -40,11 +40,33 @@ class RepositoryMutationNeedsRebuild(RuntimeError):
 
 
 class RepositoryMutationOwnerChanged(RuntimeError):
-    """A scoped mutation retained artifacts after losing its registry owner."""
+    """A scoped mutation was not published and recorded no failure.
+
+    It lost its registry owner, or it was dropped and the previous generation
+    still serves (``sync.previous_generation_serving``). Callers report ``sync``.
+    """
 
     def __init__(self, sync: IndexSyncResult):
         super().__init__("The repository registration or generation changed during reindex.")
         self.sync = sync
+
+
+def _only_semantic_work_failed(result: Any) -> bool:
+    """Whether a failed or cancelled mutation still stored all of its text rows."""
+    if isinstance(result, dict):
+        if result.get("semantic_only_failure") is True:
+            return True
+        return (
+            result.get("lexical_stage") == "completed"
+            and not result.get("storage_failure_family")
+            and not any(result.get(key) for key in ("failed_files", "error", "low_level_blocker"))
+        )
+    semantic = getattr(result, "semantic", None)
+    return (
+        isinstance(semantic, dict)
+        and bool(semantic.get("semantic_failed") or semantic.get("semantic_blocked"))
+        and not semantic.get("storage_failure_family")
+    )
 
 
 @dataclass(frozen=True)
@@ -367,7 +389,12 @@ class RepoResolver:
                     failed = failed or bool(
                         semantic.get("semantic_failed") or semantic.get("semantic_blocked")
                     )
-                return UpdateResult(indexed=indexed, failed=int(bool(failed)))
+                failures = int(bool(failed))
+                return UpdateResult(
+                    indexed=indexed,
+                    failed=failures,
+                    semantic_only_failures=failures if _only_semantic_work_failed(result) else 0,
+                )
 
             sync = self._index_manager._rebuild_repository_index_locked(
                 ctx.repo_id, stage_operation=staged_operation, expected_owner=ctx.registry_entry
@@ -377,7 +404,11 @@ class RepoResolver:
                     raise RepositoryMutationCancelled(outcome[0], sync=sync)
                 if sync.failure_recorded:
                     raise RepositoryMutationNeedsRebuild("Scoped index update requires a full rebuild")
-                if sync.failed_database_retained or sync.failed_history_recorded:
+                if (
+                    getattr(sync, "previous_generation_serving", False) is True
+                    or sync.failed_database_retained
+                    or sync.failed_history_recorded
+                ):
                     raise RepositoryMutationOwnerChanged(sync)
                 raise RuntimeError("Staged mutation did not publish; rebuild required")
             if isinstance(outcome[0], dict):

@@ -77,7 +77,7 @@ Configuration precedence:
 
 - `SEMANTIC_SEARCH_ENABLED=true`
 - `SEMANTIC_AUTOSTART_QDRANT=true`
-- `SEMANTIC_STRICT_MODE=false`
+- `SEMANTIC_STRICT_MODE=false`  # with `true`, `repository sync` and `artifact sync` exit 1 if semantic work does not finish, although the text is published
 - `SEMANTIC_PREFLIGHT_TIMEOUT_SECONDS=10`
 - `SEMANTIC_STAGE_TIMEOUT_SECONDS=`  # time limit for one build's semantic stage; default 120, see "Large First Semantic Build"
 - `QDRANT_URL=http://localhost:6333`
@@ -319,13 +319,17 @@ verified evidence.
 ## Large First Semantic Build
 
 A full semantic build summarizes every chunk before it writes any vector, and
-it does that inside a staged generation. If the build stops first (it reaches
-a limit, the endpoint fails, the process is stopped), the staged generation is
-discarded with every summary written in it, and the next `--force-full` starts
-again from the published index. On a large repository the first build may never
-finish that way.
+it does that inside a staged generation. If it
+reaches a limit or the endpoint fails, the build still
+publishes its text and the summaries written so far. Text search works, and
+semantic search reports that it is not ready and why. The next
+`mcp-index repository sync` for that repository, or the next commit, continues
+with the missing summaries and vectors. `repository sync --all` only reports
+the gap. If a repeated sync makes no progress, the published index stays in use
+unchanged. If the process is stopped, the staged generation is discarded with
+every summary written in it.
 
-Three limits can stop a build. The error names the one that was reached:
+Three limits can stop a build. The warning names the one that was reached:
 
 | Limit | Default | Setting that raises it |
 |---|---|---|
@@ -341,7 +345,17 @@ profiles in the file name their own models and endpoints, and summaries made
 without them are not reused. Profiles defined with
 `SEMANTIC_PROFILES_JSON` cannot set it and use the 30-second limit.
 
-`mcp-index repository summarize` makes the summaries durable. It writes
+Existing vectors are not always kept. If an update to a new commit cannot reach
+the embedding provider or the vector store when it starts, or if the process is
+killed while it works, the next repair embeds the whole repository again. So
+does a repair that finds some stored vectors missing from the vector store. That
+costs as many embedding calls as a full rebuild. If the whole collection is gone,
+or the embedding model or its settings changed, run
+`mcp-index repository sync --force-full`.
+
+Finishing a large repository with repeated syncs can take many of them.
+`mcp-index repository summarize` fills in the summaries first and keeps its work
+even when it is stopped. It writes
 authoritative chunk summaries straight into the repository's ready, published
 index, in bounded windows, so each window keeps what it wrote:
 

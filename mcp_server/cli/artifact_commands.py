@@ -203,6 +203,10 @@ def _run_incremental_reconcile(
     """Reconcile committed changes through the registered generation writer."""
     if not changes and repo_info is None:
         return True
+    from mcp_server.cli.repository_commands import (
+        show_semantic_incomplete,
+        strict_semantic_failure,
+    )
     from mcp_server.storage.git_index_manager import GitAwareIndexManager
 
     with closing(MultiRepositoryManager()) as owner:
@@ -231,7 +235,13 @@ def _run_incremental_reconcile(
             manager = GitAwareIndexManager(owner.registry, dispatcher)
             result = manager.sync_repository_index(repo_info.repository_id)
             click.echo(f"Committed reconcile: {result.action}; files={result.files_processed}")
-            return result.action in {"full_index", "incremental_update", "up_to_date"}
+            show_semantic_incomplete(result, repo_info.repository_id)
+            if result.action not in {"full_index", "incremental_update", "up_to_date"}:
+                return False
+            strict_failure = strict_semantic_failure(result)
+            if strict_failure:
+                raise click.ClickException(strict_failure)
+            return True
         finally:
             try:
                 dispatcher.shutdown()

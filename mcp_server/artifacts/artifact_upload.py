@@ -120,6 +120,7 @@ class IndexArtifactUploader:
         )
         db_path = Path(index_path) if index_path is not None else index_root / "current.db"
         self._refuse_degraded_generation(db_path)
+        self._refuse_missing_vectors(db_path)
         exporter = SecureIndexExporter(
             repo_path=repo_root,
             index_location=index_root,
@@ -160,6 +161,34 @@ class IndexArtifactUploader:
                 f"were unavailable: {languages}); run `mcp-index grammars prefetch` and "
                 "reindex before publishing an artifact"
             )
+
+    @staticmethod
+    def _refuse_missing_vectors(db_path: Path) -> None:
+        """Never publish an index whose semantic work is unfinished.
+
+        The archive does not carry the marker, so another host could neither
+        explain nor repair the gap. With semantic search off, the exporter
+        shares the complete text and leaves all vectors out.
+        """
+        if not get_settings().semantic_search_enabled:
+            return
+        marker = IndexArtifactUploader._semantic_incomplete(db_path)
+        if marker:
+            raise ValueError(
+                "Semantic search is not ready for this index "
+                f"({marker['stage']}: {marker['error']}); fix the cause and run "
+                "`mcp-index repository sync` before publishing an artifact, or set "
+                "SEMANTIC_SEARCH_ENABLED=false to share a text-only index"
+            )
+
+    @staticmethod
+    def _semantic_incomplete(db_path: Path) -> Optional[Dict[str, Any]]:
+        from mcp_server.storage.sqlite_store import read_semantic_incomplete
+
+        if not db_path.is_file():
+            return None
+        with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            return read_semantic_incomplete(conn)
 
     def _calculate_checksum(self, file_path: Path) -> str:
         sha256 = hashlib.sha256()
@@ -321,6 +350,16 @@ class IndexArtifactUploader:
             if index_path is not None
             else self._read_index_metadata(index_location=index_location)
         )
+        if index_path is not None and self._semantic_incomplete(Path(index_path)):
+            # The exporter left all vectors out. Naming their model would turn
+            # away receivers with another model, who can use the text.
+            return {
+                "schema_version": schema_version,
+                "chunk_schema_version": str(
+                    index_metadata.get("chunk_schema_version") or schema_version
+                ),
+                "embedding_model": None,
+            }
         profile_id, primary_profile = get_primary_semantic_profile_metadata(index_metadata)
         semantic_profiles = extract_semantic_profile_metadata(index_metadata)
         semantic_profiles = {

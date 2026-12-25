@@ -152,6 +152,10 @@ class SemanticSearchFailure(RuntimeError):
         self.collection_name = collection_name
 
 
+class SemanticMutationIncomplete(RuntimeError):
+    """A file's text rows were stored, but its required semantic work was not."""
+
+
 class IndexResultStatus(str, Enum):
     INDEXED = "indexed"
     DELETED = "deleted"
@@ -2047,7 +2051,10 @@ class EnhancedDispatcher:
             return
         with ExitStack() as resources:
             indexer = None
-            if getattr(self, "_semantic_enabled", False):
+            if (
+                getattr(self, "_semantic_enabled", False)
+                and getattr(ctx, "text_only", False) is not True
+            ):
                 try:
                     if self._semantic_registry is not None:
                         indexer = resources.enter_context(
@@ -2854,7 +2861,16 @@ class EnhancedDispatcher:
                     )
                 except Exception as e:
                     logger.warning(f"Semantic indexing failed for {path}: {type(e).__name__}")
-                    raise RuntimeError("Semantic indexing did not complete") from e
+                    if ctx.staging and not isinstance(e, sqlite3.Error):
+                        # The text rows are already stored: let the staged
+                        # build tell this apart from a text failure.
+                        semantic_stats = {
+                            "semantic_failed": 1,
+                            "semantic_stage": "failed",
+                            "semantic_error": f"Semantic indexing failed ({type(e).__name__})",
+                        }
+                    else:
+                        raise RuntimeError("Semantic indexing did not complete") from e
 
             if semantic_stats and (
                 semantic_stats.get("semantic_failed") or semantic_stats.get("semantic_blocked")
@@ -3609,9 +3625,8 @@ class EnhancedDispatcher:
                     "Missing authoritative summaries blocked strict semantic indexing "
                     f"after {stats['summary_passes']} bounded summary passes; "
                     f"{remaining_missing} chunks still require summaries. "
-                    "Set SEMANTIC_SUMMARY_PASS_BUDGET=0 to remove this limit, or sync with "
-                    "SEMANTIC_SEARCH_ENABLED=false, run `mcp-index repository summarize REPO`, "
-                    "and build again"
+                    "Set SEMANTIC_SUMMARY_PASS_BUDGET=0 to remove this limit, or run "
+                    "`mcp-index repository summarize REPO`, and build again"
                 )
                 if summary_missing_ids:
                     stats["summary_missing_chunk_ids"] = sorted(set(summary_missing_ids))

@@ -9,7 +9,7 @@ import os
 import re
 import threading
 import uuid
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -63,6 +63,17 @@ class TransientCollectionReadError(RuntimeError):
     would emit a misleading ``blocked``/reindex diagnostic for what is really a
     backend-reachability problem.
     """
+
+
+@contextmanager
+def failure_stage(stage: str):
+    """Note on an exception which part failed, unless an inner part already did."""
+    try:
+        yield
+    except Exception as exc:
+        if not hasattr(exc, "semantic_stage"):
+            exc.semantic_stage = stage  # type: ignore[attr-defined]
+        raise
 
 
 def _is_transient_qdrant_read_error(exc: BaseException) -> bool:
@@ -374,7 +385,8 @@ class SemanticIndexer:
             base_url=_build_metadata.get("openai_api_base"),
         )
         self.embedding_provider = self.embedding_client.provider_name
-        self.qdrant = self._init_qdrant_client(qdrant_path)
+        with failure_stage("vector_store"):
+            self.qdrant = self._init_qdrant_client(qdrant_path)
 
         # Assumed-profile bootstrap for construct-then-inspect back-compat. The
         # AUTHORITATIVE, provenance-attested profile the vectors are actually
@@ -1381,12 +1393,13 @@ class SemanticIndexer:
             return
 
         # 1. Attest (provider failure raises here — nothing mutated yet).
-        attestation = self._attest_active_profile()
-        if not attestation.ok:
-            # Fail closed, naming the remediation (INFERSAFE blocked-path parity).
-            raise RuntimeError(
-                attestation.failure_reason(subject=f"collection '{self.collection}'")
-            )
+        with failure_stage("embedding"):
+            attestation = self._attest_active_profile()
+            if not attestation.ok:
+                # Fail closed, naming the remediation (INFERSAFE blocked-path parity).
+                raise RuntimeError(
+                    attestation.failure_reason(subject=f"collection '{self.collection}'")
+                )
 
         self._check_indexed_profile(attestation)
 

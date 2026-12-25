@@ -229,8 +229,13 @@ def record_rebuild_owner(
     registration_id: Optional[str],
     published_generation: Optional[str],
     target_commit: str,
+    semantic: bool = False,
 ) -> Optional[dict]:
-    """Record this process as the owner of a staged build; None if unwritable."""
+    """Record this process as the owner of a staged build; None if unwritable.
+
+    ``semantic`` says the build does semantic work beside a healthy published
+    generation it never modifies; see :func:`interrupted_semantic_build`.
+    """
     owner = {
         "token": os.urandom(16).hex(),
         "pid": os.getpid(),
@@ -240,6 +245,7 @@ def record_rebuild_owner(
         "published_generation": published_generation,
         "target_commit": target_commit,
         "started_at": datetime.now(timezone.utc).isoformat(),
+        "semantic": semantic,
     }
     directory = _index_lock_dir(repo_path)
     temporary = None
@@ -268,6 +274,41 @@ def clear_rebuild_owner(repo_path: Path, token: str) -> None:
             path.unlink(missing_ok=True)
     except OSError, ValueError:
         pass
+
+
+def interrupted_semantic_build(
+    repo_path: Path,
+    *,
+    registration_id: Optional[str],
+    published_generation: Optional[str],
+) -> bool:
+    """Whether a staged build with semantic work died before it could publish.
+
+    An embedding call that outlives the semantic deadline ends the process, so
+    the build can neither publish nor report. Its record then proves that the
+    published generation it names is untouched. The process must be provably
+    gone; any doubt returns False, which keeps the caller fail-closed.
+    """
+    try:
+        owner = json.loads((_index_lock_dir(repo_path) / _OWNER_FILE).read_text())
+    except OSError, ValueError:
+        return False
+    if not isinstance(owner, dict) or owner.get("semantic") is not True:
+        return False
+    pid = owner.get("pid")
+    recorded_start = owner.get("process_start")
+    if (
+        not isinstance(pid, int)
+        or pid <= 0
+        or owner.get("registration_id") != registration_id
+        or owner.get("published_generation") != published_generation
+        or owner.get("host") != socket.gethostname()
+    ):
+        return False
+    if not _pid_alive(pid):
+        return True
+    current_start = _process_start_time(pid)
+    return bool(recorded_start and current_start and current_start != recorded_start)
 
 
 def live_rebuild_owner(

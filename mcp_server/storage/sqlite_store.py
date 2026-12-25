@@ -336,6 +336,33 @@ def read_grammar_degradation(conn: sqlite3.Connection) -> Optional[Dict[str, Any
     return {"version": GRAMMAR_DEGRADATION_VERSION, "languages": normalized}
 
 
+#: ``index_config`` key set when a staged build published complete text while its
+#: semantic work (summaries, embeddings or vector writes) did not finish. Value:
+#: ``{"version": 1, "stage": ..., "error": ...}``.
+SEMANTIC_INCOMPLETE_KEY = "semantic_incomplete"
+SEMANTIC_INCOMPLETE_VERSION = 1
+
+
+def read_semantic_incomplete(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
+    """Return the semantic-incomplete marker of an index, or None when absent.
+
+    A marker this binary cannot parse still reads as incomplete.
+    """
+    raw = _scheme_read_config_value(conn, SEMANTIC_INCOMPLETE_KEY)
+    if raw is None:
+        return None
+    try:
+        value = json.loads(raw)
+    except TypeError, ValueError:
+        value = None
+    if not isinstance(value, dict) or value.get("version") != SEMANTIC_INCOMPLETE_VERSION:
+        value = {}
+    return {
+        "stage": str(value.get("stage") or "unknown"),
+        "error": str(value.get("error") or "Semantic work did not complete"),
+    }
+
+
 #: ``code_chunks.chunk_type`` value used for synthetic history/document rows that
 #: are NOT produced by the tree-sitter chunker and must survive a rebuild.
 PRESERVED_CHUNK_TYPE = "document"
@@ -2583,6 +2610,53 @@ class SQLiteStore:
                 sort_keys=True,
             ),
             "Languages left out because their tree-sitter grammars were unavailable",
+        )
+
+    def get_semantic_incomplete(self) -> Optional[Dict[str, Any]]:
+        """Return this generation's semantic-incomplete marker (None: absent)."""
+        with self._get_connection() as conn:
+            return read_semantic_incomplete(conn)
+
+    def set_semantic_incomplete(self, value: Optional[Dict[str, Any]]) -> None:
+        """Write (or, with None, clear) the semantic-incomplete marker."""
+        with self._get_connection() as conn:
+            if value is None:
+                self._delete_config(conn, SEMANTIC_INCOMPLETE_KEY)
+                return
+            self._set_config(
+                conn,
+                SEMANTIC_INCOMPLETE_KEY,
+                json.dumps({"version": SEMANTIC_INCOMPLETE_VERSION, **value}, sort_keys=True),
+                "Text is complete but semantic work did not finish",
+            )
+
+    def paths_missing_semantics(
+        self, profile_id: str, prompt_fingerprint: Optional[str]
+    ) -> Tuple[List[str], List[str]]:
+        """Return files lacking only vectors, and files lacking summaries.
+
+        Uses the same chunk joins as ``get_semantic_readiness_evidence``, without
+        the imported document chunks that semantic indexing never embeds.
+        """
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                """SELECT f.relative_path,
+                          MAX(cs.chunk_hash IS NULL OR cs.file_id IS NOT c.file_id
+                              OR cs.is_authoritative IS NOT 1 OR cs.profile_id IS NOT ?
+                              OR (? IS NOT NULL AND cs.prompt_fingerprint IS NOT ?)),
+                          MAX(sp.chunk_id IS NULL)
+                   FROM code_chunks c
+                   JOIN files f ON f.id = c.file_id
+                   LEFT JOIN chunk_summaries cs ON cs.chunk_hash = c.chunk_id
+                   LEFT JOIN semantic_points sp
+                     ON sp.chunk_id = c.chunk_id AND sp.profile_id = ?
+                   WHERE c.chunk_type IS NOT 'document' AND c.chunk_id NOT LIKE 'history:%'
+                   GROUP BY f.id""",
+                (profile_id, prompt_fingerprint, prompt_fingerprint, profile_id),
+            ).fetchall()
+        return (
+            sorted(str(path) for path, summary, vector in rows if vector and not summary),
+            sorted(str(path) for path, summary, _vector in rows if summary),
         )
 
     def stored_paths_for_languages(self, languages) -> List[str]:

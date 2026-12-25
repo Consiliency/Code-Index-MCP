@@ -18,7 +18,11 @@ from mcp_server.core.repo_resolver import (
     RepositoryMutationOwnerChanged,
     run_repository_mutation,
 )
-from mcp_server.dispatcher.dispatcher_enhanced import IndexResult, IndexResultStatus
+from mcp_server.dispatcher.dispatcher_enhanced import (
+    IndexResult,
+    IndexResultStatus,
+    SemanticMutationIncomplete,
+)
 from mcp_server.indexing.checkpoint import ReindexCheckpoint
 from mcp_server.indexing.checkpoint import clear as clear_checkpoint
 from mcp_server.indexing.checkpoint import save
@@ -53,6 +57,8 @@ def staged_reindex_failure_effect(sync: IndexSyncResult) -> dict[str, Any]:
     """Project the durable effects observed for the writer's own failed generation."""
     if sync.failure_recorded:
         return reindex_failure_effect()
+    if getattr(sync, "previous_generation_serving", False) is True:
+        return {"mutation_performed": False}
     if sync.failed_database_retained or sync.failed_history_recorded:
         return {
             "cause": "repository_owner_changed",
@@ -80,7 +86,7 @@ def _file_mutation_count(mutation: Any) -> int:
         raise RuntimeError("File indexing did not return a completion result")
     semantic = mutation.semantic or {}
     if semantic.get("semantic_failed") or semantic.get("semantic_blocked"):
-        raise RuntimeError("Required semantic mutation did not complete")
+        raise SemanticMutationIncomplete("Required semantic mutation did not complete")
     if mutation.status == IndexResultStatus.SKIPPED_UNCHANGED:
         return 0
     if mutation.status != IndexResultStatus.INDEXED:

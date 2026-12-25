@@ -199,9 +199,13 @@ Even accepted PILOT evidence permits only a controlled rollout decision. It does
 not index the fleet, expand platform/language support, approve learned reranking,
 or establish broad retrieval quality from a two-file synthetic corpus.
 
-On shutdown during an admitted mutation, retain the pending publication fence;
-a nonzero process exit is expected if work did not finish. Do not remove active
-SQLite sidecars, break Qdrant locks or claim readiness for an old generation.
+On shutdown during an admitted mutation, a nonzero process exit is expected if
+work did not finish. Never clear a publication fence by hand. With semantic
+search enabled, the service itself puts an untouched published generation back
+in use: it reads as ready only while its commit is still the current one, and as
+`stale_commit` otherwise. In every other case the fence stays and the next sync
+rebuilds the index. Do not remove active SQLite sidecars, break Qdrant locks or
+claim readiness that `mcp-index repository status` does not report.
 Stop only resources owned by the run and preserve evidence.
 
 Publication requires the versioned PREP candidate, four requested review seats,
