@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
+
+import click
+from click.testing import CliRunner
 
 REPO = Path(__file__).resolve().parents[1]
 MAKEFILE = REPO / "Makefile"
@@ -32,3 +36,14 @@ def test_agent_validation_surface_owns_guard_and_coverage_generation() -> None:
     assert "agent-fast-local: alpha-dependency-sync coverage-artifact-guard" in text
     assert "agent-gate-local: agent-fast-local" in text
     assert "agent-full-local: agent-gate-local coverage" in text
+
+
+def test_command_output_survives_logging():
+    """Live logging would empty it, in the gate but not in a run that turns it off."""
+
+    @click.command()
+    def command():
+        logging.getLogger(__name__).info("working")
+        click.echo("done")
+
+    assert CliRunner().invoke(command).output == "done\n"
