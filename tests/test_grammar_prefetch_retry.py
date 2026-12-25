@@ -354,6 +354,92 @@ def test_prewarm_bundle_reports_every_failure_as_one_typed_error(monkeypatch, ra
         grammar_cache.prewarm_bundle(5)
 
 
+def _prewarm_error(detail: str) -> RuntimeError:
+    """A failure worded like treesitter-chunker 8.0.0's prewarm."""
+    return RuntimeError(f"Could not prewarm parsers-linux-x86_64.tar.zst: {detail}")
+
+
+def _prewarm_with(monkeypatch, *outcomes, deadline_seconds=300.0):
+    """Run ``prewarm_bundle`` on a fake clock; return its deadlines and sleeps."""
+    clock = _FakeClock()
+    pending = list(outcomes)
+    deadlines: list[float] = []
+
+    def _prewarm(*, deadline):
+        deadlines.append(deadline)
+        outcome = pending.pop(0) if len(pending) > 1 else pending[0]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    _fake_chunker_prewarm(monkeypatch, _prewarm)
+    try:
+        result = grammar_cache.prewarm_bundle(
+            deadline_seconds, sleep=clock.sleep, clock=clock, jitter=lambda: 1.0
+        )
+    except grammar_cache.GrammarPrewarmError as exc:
+        result = exc
+    return result, deadlines, clock.sleeps
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        "HTTP 504 obtaining release artifact",
+        "HTTP 500 obtaining release artifact",
+        "HTTP 429 obtaining release artifact",
+        "HTTP 408 obtaining release artifact",
+        "Could not read release artifact (URLError)",
+        "Could not read release artifact (ConnectionResetError)",
+        "Could not read release artifact (RemoteDisconnected)",
+    ],
+)
+def test_prewarm_retries_a_short_download_error(monkeypatch, tmp_path, caplog, detail):
+    archive = tmp_path / "bundle.tar.zst"
+    with caplog.at_level(logging.WARNING, logger="mcp_server.utils.grammar_cache"):
+        result, deadlines, sleeps = _prewarm_with(monkeypatch, _prewarm_error(detail), archive)
+
+    assert result == archive
+    assert sleeps == [4.0]
+    # The second attempt gets only what is left of the one deadline.
+    assert deadlines == [300.0, 296.0]
+    assert "attempt 1/5 failed" in caplog.text and detail in caplog.text
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _prewarm_error("Bundle size or SHA-256 differs from the pinned release"),
+        _prewarm_error("Manifest metadata differs from the pinned release"),
+        _prewarm_error("HTTP 404 obtaining release artifact"),
+        _prewarm_error("Could not read release artifact (PermissionError)"),
+        RuntimeError("No verified language-pack bundle for linux/riscv64"),
+        TimeoutError("parsers-linux-x86_64.tar.zst exceeded the 300-second prewarm deadline"),
+    ],
+)
+def test_prewarm_tries_other_failures_once(monkeypatch, error):
+    result, deadlines, sleeps = _prewarm_with(monkeypatch, error)
+
+    assert isinstance(result, grammar_cache.GrammarPrewarmError)
+    assert str(result) == str(error)
+    assert deadlines == [300.0]
+    assert sleeps == []
+
+
+def test_prewarm_gives_up_after_the_attempt_bound_and_within_the_deadline(monkeypatch):
+    error = _prewarm_error("HTTP 504 obtaining release artifact")
+
+    result, deadlines, sleeps = _prewarm_with(monkeypatch, error)
+    assert len(deadlines) == PREFETCH_ATTEMPTS == 5
+    assert sleeps == [4.0, 8.0, 16.0, 32.0]
+    assert "HTTP 504" in str(result) and "attempt 5, giving up" in str(result)
+
+    result, deadlines, sleeps = _prewarm_with(monkeypatch, error, deadline_seconds=10)
+    assert deadlines == [10, 6.0]
+    assert sleeps == [4.0]
+    assert "attempt 2, giving up" in str(result)
+
+
 def test_prewarm_bundle_strips_credentials_from_a_reported_url(monkeypatch):
     def _prewarm(*, deadline):
         raise RuntimeError(
