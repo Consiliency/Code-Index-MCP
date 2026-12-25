@@ -2295,7 +2295,7 @@ class GitAwareIndexManager:
                     replace_derived
                     or semantic_retry
                     or isinstance(exc, SemanticStageError)
-                    or (semantic_enabled and isinstance(exc, RebuildShutdownRequested))
+                    or isinstance(exc, RebuildShutdownRequested)
                 ):
                     previous_generation_serving = self.registry.release_generation_mutation(
                         repo_id,
@@ -2379,7 +2379,7 @@ class GitAwareIndexManager:
         except (KeyboardInterrupt, SystemExit) as exc:
             # Ctrl+C is a shutdown request. The owner record is about to go,
             # and without it readers would refuse the untouched generation.
-            if mutation_admitted and published_intact and (semantic_enabled or replace_derived):
+            if mutation_admitted and published_intact:
                 self.registry.release_generation_mutation(
                     repo_id,
                     error=f"The update was interrupted ({type(exc).__name__})",

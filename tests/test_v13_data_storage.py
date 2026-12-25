@@ -15,6 +15,10 @@ import pytest
 from mcp_server.core.path_resolver import PathResolver
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
+from mcp_server.health.repository_readiness import (
+    ReadinessClassifier,
+    RepositoryReadinessState,
+)
 from mcp_server.storage.git_index_manager import GitAwareIndexManager
 from mcp_server.storage.repository_registry import RepositoryRegistry
 from mcp_server.storage.sqlite_store import (
@@ -380,7 +384,43 @@ def test_shutdown_request_abandons_the_unpublished_generation(runtime, stage):
     assert current.index_path == original.index_path
     assert current.index_generation == original.index_generation
     assert original.index_path.read_bytes() == before
-    assert current.staleness_reason == "partial_index_failure"
+    # A stop is no failure: the untouched index goes back into service.
+    assert current.staleness_reason is None
+    assert "RebuildShutdownRequested" in current.last_sync_error
+
+
+@pytest.mark.parametrize("stop", ["request", "ctrl_c"])
+def test_stopping_a_text_only_update_keeps_the_ready_index_in_service(runtime, stop):
+    """With semantic search off, a stop during an update of a ready index used
+    to refuse every search until the next full rebuild."""
+    repo, registry, repo_id, _store, manager = runtime
+    assert manager.rebuild_repository_index(repo_id).action == "full_index"
+    before = registry.get(repo_id)
+    (repo / "added.py").write_text("def added_later():\n    return 1\n")
+    subprocess.run(["git", "add", "added.py"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "Add a file"], cwd=repo, check=True)
+    checkpoint = manager._rebuild_checkpoint
+
+    def stop_before_publish(point):
+        if point == "before_publish":
+            if stop == "ctrl_c":
+                raise KeyboardInterrupt
+            manager.request_shutdown()
+        checkpoint(point)
+
+    manager._rebuild_checkpoint = stop_before_publish
+    if stop == "ctrl_c":
+        with pytest.raises(KeyboardInterrupt):
+            manager.sync_repository_index(repo_id)
+    else:
+        assert "RebuildShutdownRequested" in manager.sync_repository_index(repo_id).error
+
+    current = RepositoryRegistry(registry.registry_path).get(repo_id)
+    assert current.index_generation == before.index_generation
+    assert current.staleness_reason is None
+    assert ReadinessClassifier.classify_registered(current).state is (
+        RepositoryReadinessState.STALE_COMMIT
+    )
 
 
 def test_shutdown_during_the_walk_is_recorded_as_abandoned(runtime, monkeypatch):
