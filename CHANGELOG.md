@@ -200,8 +200,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   yet. With semantic search on, those builds use the configured models; set
   `SEMANTIC_SEARCH_ENABLED=false` for the watch to avoid that. Ctrl+C stops a
   running build and keeps the published index, so the next sync indexes only the
-  changes. If the stopped build was for a new commit, searches are refused until
-  that commit is indexed.
+  changes. With semantic search on, it first waits for the model call under way,
+  up to its time limit. If the stopped build was for a new commit, searches are
+  refused until that commit is indexed.
 - **Qdrant autostart no longer starts a container that cannot help.** With a
   missing or unusable key, or a server that refuses the key, it says so at once.
 - **A gateway that cannot read its registry** searches the startup index only if
@@ -440,9 +441,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server whose answer it cannot use instead of failing.
 - **Preflight reports, gateway status and refusals show model and Qdrant server
   addresses in one consistent form.** Existing indexes stay valid.
-- **Shutdown no longer waits for a build.** The ref poller and `FileWatcher`
-  stop waiting for another process's writer lock when they are stopped, and the
-  gateway asks its own running build to stop first.
+- **Shutdown no longer waits for a whole build.** The ref poller and
+  `FileWatcher` stop waiting for another process's writer lock when they are
+  stopped, and the gateway asks its own running build to stop first.
 - **`FileWatcher` follows the ignore rules for ordinary events** when it is used
   without a managed index.
 - **A killed build no longer marks a ready index as failed**, also with semantic
