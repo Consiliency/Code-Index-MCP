@@ -51,12 +51,21 @@ bash /path/to/Code-Index-MCP/mcp-index-kit/hooks/install-hooks.sh
 
 ## Turning the Hooks Off
 
-Remove the hooks, or `.mcp-index.json`. Setting `enabled`, `auto_upload` or
-`auto_download` to `false` in `.mcp-index.json` does not stop the hooks.
+Remove the hooks, or set one of these to `false` in `.mcp-index.json`:
+
+- `enabled`: stops every hook, and all other indexing of the repository
+- `auto_upload`: stops `pre-push`
+- `auto_download`: stops `post-merge` and `post-checkout`
+
+The hooks also do nothing without a `.mcp-index.json`. Without `jq` they
+cannot read these settings and run as if everything were `true`. Hooks
+installed by an older version ignore `false`: run
+`mcp-index repository init-hooks` again.
 
 ## Requirements
 
 - Bash
+- `jq`, to read the settings in `.mcp-index.json`
 - GitHub CLI (`gh`), authenticated, for artifact operations
 
 ## Troubleshooting

@@ -258,6 +258,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   search, a remote Qdrant and `artifact push` send. `mcp-index artifact cleanup`
   now says that it deletes nothing and shows the pruning command with
   `--dry-run`.
+- **`"enabled": false` in `.mcp-index.json` stops indexing.** `repository sync`,
+  `reindex`, `history ingest` and artifact restores into a registered repository
+  refuse and name the file. The watcher, `sync --all` and the workspace commands
+  skip the repository, and `repository status` and `list` show the setting. An
+  existing index is kept and is searchable while its readiness is `ready`.
+- **The Git hooks respect settings that are `false`** (they need `jq`):
+  `enabled`, `auto_upload`, `auto_download` and `auto_sync_on_commit`.
+  `post-commit` reports success only if the sync worked. Run `mcp-index
+  repository init-hooks` again to update installed hooks.
+- **Unregistering a repository no longer stops the server.** Unregistering one,
+  or turning off its automatic sync, could end the whole server with status 1
+  while that repository's sync was running or waiting for the index lock. Now
+  only that repository's watch ends, and a sync that is already running may
+  finish.
 
 ## [1.6.0] - 2026-11-09
 
