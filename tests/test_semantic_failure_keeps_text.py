@@ -259,7 +259,7 @@ def test_work_that_ended_a_process_is_not_retried_automatically(index, monkeypat
     assert index.manager.semantic_retry_wanted(index.registry.get(index.repo_id))
 
     # An automatic retry hangs until the process ends; another process takes over.
-    _die_during_build(index, monkeypatch, semantic=True)
+    _die_during_build(index, monkeypatch, semantic=True, indexed=True)
     assert not index.manager.semantic_retry_wanted(index.registry.get(index.repo_id))
     index.manager.sync_repository_index(index.repo_id, require_auto_sync=True)
     info = index.registry.get(index.repo_id)
@@ -1274,15 +1274,19 @@ def test_scoped_update_keeps_the_previous_index_only_when_text_succeeded(index, 
         assert _semantic(index).ready
 
 
-def _die_during_build(index, monkeypatch, *, semantic):
-    """Leave the fence and owner record of a build whose process was killed."""
+def _die_during_build(index, monkeypatch, *, semantic, indexed=False):
+    """Leave the fence and owner record of a build whose process was killed.
+
+    It built the ``indexed`` commit again, or one that was rewritten since.
+    """
     info = index.registry.get(index.repo_id)
+    commit = info.last_indexed_commit if indexed else "f" * 40
     owner_records.record_rebuild_owner(
         index.repo,
         registration_id=info.registration_id,
         published_generation=info.index_generation,
-        target_commit=info.last_indexed_commit,
-        semantic=semantic,
+        target_commit=commit,
+        semantic_commit=commit if semantic else None,
         index_file=(
             owner_records.index_identity(info.index_path, info.index_generation)
             if semantic
@@ -1322,7 +1326,7 @@ def test_forced_build_after_a_hard_exit_runs_semantics_only_for_an_operator(
     index, monkeypatch, request_by
 ):
     automatic = request_by == "poller"
-    _die_during_build(index, monkeypatch, semantic=True)
+    _die_during_build(index, monkeypatch, semantic=True, indexed=True)
     _add(index, "zebra")
     _git(index.repo, "commit", "--amend", "-m", "rewritten")
     index.written.clear()
@@ -1349,7 +1353,7 @@ def test_forced_build_after_a_hard_exit_runs_semantics_only_for_an_operator(
 @pytest.mark.parametrize("end", ["fails", "is stopped"])
 def test_warning_outlives_a_text_first_build_that_does_not_publish(index, monkeypatch, end):
     """Otherwise the next automatic build repeats the work that ended a process."""
-    _die_during_build(index, monkeypatch, semantic=True)
+    _die_during_build(index, monkeypatch, semantic=True, indexed=True)
     _add(index, "zebra")
     _git(index.repo, "commit", "--amend", "-m", "rewritten")
     index.written.clear()
@@ -1417,7 +1421,7 @@ def test_a_spent_summary_budget_is_not_retried_automatically(index, monkeypatch,
 def test_unusable_settings_do_not_hide_that_semantic_work_ended_a_process(
     index, monkeypatch, tmp_path
 ):
-    _die_during_build(index, monkeypatch, semantic=True)
+    _die_during_build(index, monkeypatch, semantic=True, indexed=True)
     _add(index, "zebra")
     with monkeypatch.context() as patch:
         named = _unusable_settings(patch, "json", tmp_path)
@@ -1467,16 +1471,20 @@ def test_killed_restore_passes_on_the_warning_of_a_killed_build(
         assert index.written == ["zebra.py"]
 
 
-def _die_while_embedding(index):
-    """Sync in a process of its own that ends in its first embedding call."""
+def _die(*_args, **_kwargs):
+    os._exit(41)
+
+
+def _in_another_process(index, work):
+    """Run ``work`` as a server of its own would; return how that process ended."""
     # The child must open its own handles, not share the parent's.
     index.manager.dispatcher._semantic_registry.evict(index.repo_id)
     index.manager.store_registry.close(index.repo_id)
     pid = os.fork()
     if pid == 0:
         try:
-            SemanticIndexer._embed_texts = lambda *_args, **_kwargs: os._exit(41)
-            index.manager.sync_repository_index(index.repo_id)
+            work()
+            os._exit(0)
         finally:
             os._exit(42)
     # A child that hangs is ended, so this test cannot block the run.
@@ -1488,8 +1496,31 @@ def _die_while_embedding(index):
     if not ended:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
-        pytest.fail("The child process did not reach the embedding step in 120 seconds")
-    assert os.waitstatus_to_exitcode(status) == 41
+        pytest.fail("The child process did not end in 120 seconds")
+    return os.waitstatus_to_exitcode(status)
+
+
+def _die_while_embedding(index, **sync):
+    """Sync in a process of its own that ends in its first embedding call."""
+
+    def work():
+        SemanticIndexer._embed_texts = _die
+        index.manager.sync_repository_index(index.repo_id, **sync)
+
+    assert _in_another_process(index, work) == 41
+
+
+def _kill_in_the_text_phase(index, **sync):
+    """The same, but killed before any semantic work begins."""
+
+    def kill(*_args, **_kwargs):
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    def work():
+        SQLiteStore.store_file = index.manager._incremental_index_update = kill
+        index.manager.sync_repository_index(index.repo_id, **sync)
+
+    assert _in_another_process(index, work) == -signal.SIGKILL
 
 
 def test_process_killed_while_embedding_leaves_text_usable(index):
@@ -1553,3 +1584,64 @@ def test_killed_text_only_build_leaves_the_index_usable(index, monkeypatch, afte
 def test_hard_exit_of_any_other_build_still_requires_a_rebuild(index, monkeypatch):
     _die_during_build(index, monkeypatch, semantic=False)
     assert _state(index) == RepositoryReadinessState.MISSING_PROVENANCE
+
+
+@pytest.mark.parametrize("killed", [_kill_in_the_text_phase, _die_while_embedding])
+@pytest.mark.parametrize("build", ["forced", "repair of a gap"])
+def test_killed_build_of_the_indexed_commit_costs_the_next_one_nothing(
+    index, monkeypatch, killed, build
+):
+    if build == "forced":
+        expected = ["zebra.py"]
+        killed(index, force_full=True)
+    else:
+        expected = ["gap.py", "zebra.py"]
+        _publish_with_a_gap(index, monkeypatch, "gap")
+        killed(index)
+    index.written.clear()
+    same = index.manager.sync_repository_index(index.repo_id, require_auto_sync=True)
+    assert same.action == "up_to_date" and index.written == []
+
+    _add(index, "zebra")
+    result = index.manager.sync_repository_index(index.repo_id, require_auto_sync=True)
+    assert result.action == "incremental_update", result.error
+    assert result.semantic_incomplete is None
+    assert sorted(index.written) == expected
+    assert _semantic(index).ready
+
+
+def test_next_commit_is_text_first_once_it_ended_a_process_too(index):
+    _die_while_embedding(index, force_full=True)
+    _add(index, "zebra")
+    _die_while_embedding(index, require_auto_sync=True)
+    result = index.manager.sync_repository_index(index.repo_id, require_auto_sync=True)
+    assert result.action == "incremental_update", result.error
+    assert result.semantic_incomplete["stage"] == "interrupted"
+    assert index.written == []
+    assert _finds(index, "zebra")
+
+
+@pytest.mark.parametrize("phase", ["text", "copying vectors", "checking vectors"])
+def test_only_semantic_work_makes_a_killed_build_text_first(index, phase):
+    _add(index, "zebra")
+    if phase == "text":
+        _kill_in_the_text_phase(index, require_auto_sync=True)
+    else:
+        step = (
+            "_copy_retained_vectors" if phase == "copying vectors" else "_finalize_staged_vectors"
+        )
+
+        def work():
+            setattr(index.manager, step, _die)
+            index.manager.sync_repository_index(index.repo_id, require_auto_sync=True)
+
+        assert _in_another_process(index, work) == 41
+    result = index.manager.sync_repository_index(index.repo_id, require_auto_sync=True)
+    assert result.action == "incremental_update", result.error
+    assert _finds(index, "zebra")
+    if phase == "text":
+        assert result.semantic_incomplete is None
+        assert index.written == ["zebra.py"]
+    else:
+        assert result.semantic_incomplete["stage"] == "interrupted"
+        assert index.written == []

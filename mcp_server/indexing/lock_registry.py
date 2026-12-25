@@ -144,9 +144,9 @@ lock_registry: IndexingLockRegistry = IndexingLockRegistry()
 #
 # Publishing removes the record. A build that ended without publishing leaves it
 # behind if the next one has to know something: that the published index was
-# left as it was admitted, that semantic work once ended a process, or that a
-# failure is still on record. It is bound to registration and generation, so it
-# says nothing about any other index.
+# left as it was admitted, for which commit semantic work may have ended a
+# process, or that a failure is still on record. It is bound to registration
+# and generation, so it says nothing about any other index.
 
 _OWNER_FILE = "rebuild-owner.json"
 
@@ -303,7 +303,7 @@ def record_rebuild_owner(
     registration_id: Optional[str],
     published_generation: Optional[str],
     target_commit: str,
-    semantic: bool = False,
+    semantic_commit: Optional[str] = None,
     index_file: Optional[int] = None,
     after_failure: bool = False,
 ) -> Optional[dict]:
@@ -311,9 +311,10 @@ def record_rebuild_owner(
 
     ``index_file`` is the :func:`index_identity` of a published index that was
     healthy when the build, or the restore of an archive, was admitted; neither
-    ever modifies it. ``semantic`` says that this build does semantic work, or
-    follows one that died doing it. ``after_failure`` says that the failure of
-    an earlier build is still on record. See :func:`unpublished_build`.
+    ever modifies it. ``semantic_commit`` passes on the warning of an earlier
+    build, see :func:`risky_semantic_commit`; :func:`begin_semantic_work` adds
+    this build's own. ``after_failure`` says that the failure of an earlier
+    build is still on record. See :func:`unpublished_build`.
     """
     intact = index_file is not None
     owner = {
@@ -325,14 +326,37 @@ def record_rebuild_owner(
         "published_generation": published_generation,
         "target_commit": target_commit,
         "started_at": datetime.now(timezone.utc).isoformat(),
-        # Earlier versions also serve the index if this is true.
-        "semantic": semantic and intact,
-        "semantic_work": semantic,
+        # Earlier versions keep the index in service only if this is true.
+        "semantic": intact,
+        "semantic_commit": semantic_commit,
         "published_intact": intact,
         "index_file": index_file,
         "after_failure": after_failure,
     }
     return owner if _write_owner(repo_path, owner) else None
+
+
+def begin_semantic_work(repo_path: Path) -> None:
+    """Record that this process's build starts semantic work, which could end the process."""
+    owner = _read_owner(repo_path)
+    if owner is not None:
+        _set_semantic_commit(repo_path, owner, owner.get("target_commit"))
+
+
+def end_semantic_work(repo_path: Path, earlier: Optional[str]) -> None:
+    """Record that it is over for now; only the ``earlier`` warning is left."""
+    _set_semantic_commit(repo_path, _read_owner(repo_path), earlier)
+
+
+def _set_semantic_commit(repo_path: Path, owner: Optional[dict], commit: Optional[str]) -> None:
+    if (
+        owner is not None
+        and owner.get("pid") == os.getpid()
+        and owner.get("host") == socket.gethostname()
+        and owner.get("ended") is not True
+        and owner.get("semantic_commit") != commit
+    ):
+        _write_owner(repo_path, {**owner, "semantic_commit": commit})
 
 
 def clear_rebuild_owner(repo_path: Path, token: str) -> None:
@@ -345,24 +369,29 @@ def clear_rebuild_owner(repo_path: Path, token: str) -> None:
 
 
 def end_rebuild_owner(
-    repo_path: Path, token: str, *, index_kept: bool, semantic: bool, after_failure: bool = False
+    repo_path: Path,
+    token: str,
+    *,
+    index_kept: bool,
+    semantic_commit: Optional[str],
+    after_failure: bool = False,
 ) -> bool:
     """End our record without a publish; return whether it vouches for the index.
 
-    Call it before the registry names the outcome. ``semantic`` passes on the
-    warning of an earlier build: this one ended in an orderly way, so its own
-    semantic work did no harm.
+    Call it before the registry names the outcome. ``semantic_commit`` passes on
+    the warning of an earlier build: this one ended in an orderly way, so its
+    own semantic work did no harm.
     """
     owner = _read_owner(repo_path)
     if owner is None or owner.get("token") != token:
         return False
     # Someone may have found the index replaced meanwhile.
     index_kept = index_kept and owner.get("published_intact") is True
-    if index_kept or semantic:
+    if index_kept or semantic_commit:
         owner.update(
             ended=True,
             semantic=False,
-            semantic_work=semantic,
+            semantic_commit=semantic_commit,
             published_intact=index_kept,
             after_failure=after_failure,
         )
@@ -384,7 +413,7 @@ def distrust_index(
         and (owner.get("published_intact") is True or owner.get("semantic") is True)
     ):
         owner.update(
-            semantic=False, semantic_work=semantic_work_is_risky(owner), published_intact=False
+            semantic=False, semantic_commit=risky_semantic_commit(owner), published_intact=False
         )
         _write_owner(repo_path, owner)
 
@@ -421,10 +450,14 @@ def unpublished_build(
     return owner if reused else None
 
 
-def semantic_work_is_risky(owner: Optional[dict]) -> bool:
-    """Whether semantic work may have ended the process of this unpublished build."""
-    # Records written by earlier versions have only ``semantic``.
-    return owner is not None and owner.get("semantic_work", owner.get("semantic")) is True
+def risky_semantic_commit(owner: Optional[dict]) -> Optional[str]:
+    """The commit whose semantic work may have ended the process of an unpublished build."""
+    if owner is None:
+        return None
+    if "semantic_commit" in owner:
+        return owner["semantic_commit"]
+    # Earlier versions warned from the first second of a build.
+    return owner.get("target_commit") if owner.get("semantic") is True else None
 
 
 def _names_this_file(owner: dict, info: Any) -> bool:

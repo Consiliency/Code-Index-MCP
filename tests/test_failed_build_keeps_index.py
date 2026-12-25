@@ -384,7 +384,7 @@ def test_record_of_an_earlier_version_vouches_only_for_its_generation(live, monk
     _kill_a_build(live, monkeypatch)
     path = live.repo / ".mcp-index" / "rebuild-owner.json"
     record = json.loads(path.read_text())
-    for key in ("semantic_work", "published_intact", "index_file", "after_failure"):
+    for key in ("semantic_commit", "published_intact", "index_file", "after_failure"):
         del record[key]
     path.write_text(json.dumps({**record, "semantic": True}))
     assert live.state() == READY

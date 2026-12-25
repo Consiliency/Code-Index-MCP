@@ -340,12 +340,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   vectors are normally not embedded again. The whole repository is embedded
   again if some stored vectors are lost, if the update could not reach the
   embedding provider or the vector store at its start, or if its process was
-  killed. That also happens if the whole vector collection is gone, or if the
-  embedding model or its settings changed and a new commit was indexed since.
-  Without a new commit, run `mcp-index repository sync --force-full` after such
-  a change. An index with missing vectors cannot be uploaded as an artifact
-  while semantic search is enabled; with semantic search off, it is shared as
-  text only.
+  killed during the semantic work of a new commit. That also happens if the
+  whole vector collection is gone, or if the embedding model or its settings
+  changed and a new commit was indexed since. Without a new commit, run
+  `mcp-index repository sync --force-full` after such a change. An index with
+  missing vectors cannot be uploaded as an artifact while semantic search is
+  enabled; with semantic search off, it is shared as text only.
 - **`mcp-index index` commands no longer destroy a working index.** `index
   rebuild` used to delete `code_index.db` and then always fail. It now changes
   nothing, exits 1 and points to `mcp-index repository sync --force-full`, as
@@ -465,10 +465,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`FileWatcher` follows the ignore rules for ordinary events** when it is used
   without a managed index.
 - **A killed build no longer marks a ready index as failed**, also with semantic
-  search turned off. The next build indexes only what changed. After semantic
-  work ended a server's process, the next automatic build publishes the text
-  first, also for a first index, and also if a build in between fails or is
-  stopped.
+  search turned off. The next build indexes only what changed. If the process
+  ended during the semantic work of a new commit, the next automatic build
+  publishes the text first, also for a first index, and also if a build in
+  between fails or is stopped. If that commit was already indexed, the vectors
+  stay: the next commit embeds only new and missing files. Only an automatic
+  full build, or an automatic repair of the same commit, then publishes the text
+  first.
 - **Semantic problems say what to do.** If the semantic settings cannot be read,
   the text index is still published and the result names the setting to check. A
   changed embedding model, a missing vector collection and a missing
