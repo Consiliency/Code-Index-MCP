@@ -21,6 +21,10 @@ _FALLBACK_BRANCHES = ("main", "master", "HEAD")
 #: Longest wait before a build that keeps failing is tried again.
 MAX_RETRY_SECONDS = 1800.0
 
+#: Waits before each automatic retry of unfinished semantic work of one commit.
+#: After the last one a new commit, a manual sync or a restart has to follow.
+SEMANTIC_RETRY_SECONDS = (300.0, 900.0, 3600.0, 14400.0, 43200.0)
+
 
 class RefPoller:
     """Poll refs/heads/<tracked_branch> per repo and trigger reindex on advance."""
@@ -44,6 +48,8 @@ class RefPoller:
         self._last_branch_state: Dict[str, str] = {}
         # repo_id -> (registration and tip that failed to build, failures, next try)
         self._failed_builds: Dict[str, Tuple[Tuple[str, str], int, float]] = {}
+        # repo_id -> (registration and tip lacking semantics, retries, next retry)
+        self._semantic_retries: Dict[str, Tuple[Tuple[str, str], int, float]] = {}
 
     def start(self) -> None:
         self._stop_event.clear()
@@ -149,6 +155,8 @@ class RefPoller:
                 self._git_index_manager.sync_repository_index(
                     repo_id, expected_registration_id=owner, require_auto_sync=True
                 )
+            else:
+                self._retry_semantics(repo_info, tip_sha)
             return  # nothing changed
 
         if self._backed_off(repo_info, tip_sha):
@@ -219,6 +227,57 @@ class RefPoller:
             failures,
             delay,
         )
+
+    def _retry_semantics(self, repo_info: Any, tip_sha: str) -> None:
+        """Retry unfinished semantic work of a current index a few times.
+
+        Nothing else does so while no commit arrives. The waits are fixed and
+        their number is limited, so a dead model server is not called forever.
+        """
+        repo_id = repo_info.repository_id
+        build = (repo_info.registration_id, tip_sha)
+        retries = 0
+        due: float | None = None
+        previous = self._semantic_retries.get(repo_id)
+        if previous is not None and previous[0] == build:
+            _build, retries, due = previous
+            if retries >= len(SEMANTIC_RETRY_SECONDS) or time.monotonic() < due:
+                return
+        wanted = getattr(self._git_index_manager, "semantic_retry_wanted", None)
+        if not callable(wanted) or wanted(repo_info) is not True:
+            self._semantic_retries.pop(repo_id, None)
+            return
+        if due is None:  # Just seen: whatever stopped it is probably still there.
+            due = time.monotonic() + SEMANTIC_RETRY_SECONDS[0]
+            self._semantic_retries[repo_id] = (build, 0, due)
+            return
+        result: Any = None
+        try:
+            result = self._git_index_manager.sync_repository_index(
+                repo_id,
+                expected_registration_id=repo_info.registration_id,
+                require_auto_sync=True,
+                retry_semantics=True,
+            )
+        finally:
+            # A refusal, for example of uncommitted edits, called no model.
+            if getattr(result, "action", None) != "refused":
+                retries += 1
+            last = retries >= len(SEMANTIC_RETRY_SECONDS)
+            wait = SEMANTIC_RETRY_SECONDS[min(retries, len(SEMANTIC_RETRY_SECONDS) - 1)]
+            self._semantic_retries[repo_id] = (build, retries, time.monotonic() + wait)
+        if getattr(result, "semantic_incomplete", None):
+            logger.warning(
+                "ref_poller: semantic work of %s is still unfinished after %d automatic "
+                "retries; %s",
+                repo_id,
+                retries,
+                (
+                    "waiting for the next commit or a manual sync"
+                    if last
+                    else f"next retry in {wait:.0f} s"
+                ),
+            )
 
     def _coverage_recoverable(self, repo_info: Any) -> bool:
         check = getattr(self._git_index_manager, "recoverable_degraded_languages", None)

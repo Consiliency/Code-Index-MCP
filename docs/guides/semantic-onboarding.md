@@ -336,8 +336,10 @@ reaches a limit or the endpoint fails, the build still
 publishes its text and the summaries written so far. Text search works, and
 semantic search reports that it is not ready and why. The next
 `mcp-index repository sync` for that repository, or the next commit, continues
-with the missing summaries and vectors. `repository sync --all` only reports
-the gap. If a repeated sync makes no progress, the published index stays in use
+with the missing summaries and vectors. A running server also tries again by
+itself, after 5 minutes, then 15 minutes, 1, 4 and 12 hours later, and stops
+after the fifth try. It does not do so if the semantic work ended its process.
+`repository sync --all` only reports the gap. If a repeated sync makes no progress, the published index stays in use
 unchanged. If the process is stopped, the staged generation is discarded with
 every summary written in it.
 

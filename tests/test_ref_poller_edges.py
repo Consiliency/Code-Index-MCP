@@ -166,6 +166,64 @@ class TestBranchRename:
         gim.sync_repository_index.assert_not_called()
 
 
+class TestSemanticRetry:
+    """Unfinished semantic work of an unchanged tip is retried a few times."""
+
+    def _polling(self, monkeypatch, action="up_to_date"):
+        from mcp_server.watcher import ref_poller as module
+
+        now, retries = [1000.0], []
+        repo = _make_repo()
+        repo.last_indexed_commit = "tip-1"
+        poller, gim = _make_poller([repo])
+        poller._current_branch = lambda _path: "main"
+        poller._read_ref = lambda _path, _branch: repo.last_indexed_commit
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now[0]))
+        gim.semantic_retry_wanted.return_value = True
+
+        def sync(*_args, **kwargs):
+            assert kwargs["require_auto_sync"] and kwargs["retry_semantics"]
+            retries.append(now[0])
+            return SimpleNamespace(action=action, semantic_incomplete={"stage": "embedding"})
+
+        gim.sync_repository_index.side_effect = sync
+
+        def poll(seconds):
+            retries.clear()
+            start = now[0]
+            for _ in range(int(seconds // 30)):
+                poller._poll_one(repo)
+                now[0] += 30
+            return [when - start for when in retries]
+
+        return poll, repo, gim
+
+    def test_a_dead_model_server_is_tried_five_times_per_commit(self, monkeypatch):
+        poll, repo, _gim = self._polling(monkeypatch)
+        assert poll(3 * 24 * 3600) == [300, 1200, 4800, 19200, 62400]
+        repo.last_indexed_commit = "tip-2"
+        assert poll(600) == [300]
+
+    def test_a_retry_that_raises_counts_too(self, monkeypatch):
+        poll, _repo, gim = self._polling(monkeypatch)
+        gim.sync_repository_index.side_effect = RuntimeError("synthetic")
+        poll(300)
+        with pytest.raises(RuntimeError):
+            poll(30)
+        poll(600)
+        assert gim.sync_repository_index.call_count == 1
+
+    def test_a_refused_retry_is_not_counted(self, monkeypatch):
+        poll, *_ = self._polling(monkeypatch, action="refused")
+        assert poll(1500) == [300, 600, 900, 1200]
+
+    def test_finished_semantic_work_is_left_alone(self, monkeypatch):
+        poll, _repo, gim = self._polling(monkeypatch)
+        poll(300)
+        gim.semantic_retry_wanted.return_value = False
+        assert poll(24 * 3600) == []
+
+
 class TestFailedBuildBackoff:
     """A failed generation is rebuilt in full by every retry (Code-Index-MCP#145)."""
 
