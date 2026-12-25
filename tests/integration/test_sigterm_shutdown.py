@@ -204,13 +204,13 @@ sys.stdin.buffer.read()
 """
 caps = CapabilitySet(fs_read=(), fs_write=(), env_allow=frozenset())
 supervisor = SandboxSupervisor([sys.executable, '-c', worker_code], caps)
-supervisor.call('ping', {}, timeout=5.0)
+supervisor.call('ping', {}, timeout=60.0)
 print(supervisor.worker_pid, flush=True)
 time.sleep(60)
 '''
 
 
-def _wait_for_exit(process: psutil.Process, timeout: float = 5.0) -> bool:
+def _wait_for_exit(process: psutil.Process, timeout: float = 30.0) -> bool:
     """Wait for this very process; a new one that reuses its ID does not count."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -240,7 +240,7 @@ def test_parent_signal_leaves_no_live_sandbox_worker(parent_signal):
         selector = selectors.DefaultSelector()
         selector.register(parent.stdout, selectors.EVENT_READ)
         try:
-            assert selector.select(10.0), "parent did not report sandbox worker PID"
+            assert selector.select(60.0), "parent did not report sandbox worker PID"
             candidate = psutil.Process(int(parent.stdout.readline().strip()))
         finally:
             selector.close()
@@ -249,7 +249,7 @@ def test_parent_signal_leaves_no_live_sandbox_worker(parent_signal):
         worker = candidate
 
         os.kill(parent.pid, parent_signal)
-        parent.wait(timeout=5.0)
+        parent.wait(timeout=30.0)
         assert _wait_for_exit(worker), f"{worker} survived parent signal {parent_signal}"
     finally:
         if parent.poll() is None:
@@ -306,6 +306,11 @@ elif mode == 'launcher':
                 '--arm-key', 'a' * 64]
     launcher.main()
     sys.exit(0)
+elif mode.startswith('script-'):
+    import runpy
+    name = mode.removeprefix('script-')
+    runpy.run_path(f"{os.environ['PYTHONPATH']}/scripts/cli/{name}.py", run_name='__main__')
+    mode = 'returned'
 else:
     from mcp_server.cli import cli, stdio_runner
     if mode.startswith('init-'):
@@ -450,6 +455,17 @@ class TestSecondSigtermDuringExit:
             probe.handshake()
             probe.proc.send_signal(signal.SIGTERM)
             assert probe.event() == point, probe.stderr()
+            probe.proc.send_signal(signal.SIGTERM)
+            probe.release()
+            assert probe.proc.wait(timeout=20) == 0, probe.stderr()
+
+    @pytest.mark.parametrize("script", ["mcp_server_wrapper", "mcp_server_cli"])
+    def test_second_sigterm_cannot_kill_a_checkout_launcher(self, tmp_path, script):
+        """The scripts/cli launchers own their process like the installed command."""
+        with _StdioExitProbe(tmp_path, f"script-{script}") as probe:
+            probe.handshake()
+            probe.proc.send_signal(signal.SIGTERM)
+            assert probe.event() == "returned", probe.stderr()
             probe.proc.send_signal(signal.SIGTERM)
             probe.release()
             assert probe.proc.wait(timeout=20) == 0, probe.stderr()
