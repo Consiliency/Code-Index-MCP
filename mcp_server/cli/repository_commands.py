@@ -37,6 +37,7 @@ from mcp_server.config.settings import (  # noqa: E402
     reload_settings,
     summary_call_limit_hint,
 )
+from mcp_server.core.redaction import redact_secrets  # noqa: E402
 from mcp_server.core.repo_resolver import RepoResolver  # noqa: E402
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher  # noqa: E402
 from mcp_server.health.repo_status import build_health_row  # noqa: E402
@@ -1928,7 +1929,8 @@ def summarize(repo: str, limit: int, max_seconds: float, as_json: bool):
         emit_refusal(refusal)
         return
     except Exception as exc:
-        click.echo(click.style(f"✗ Summary prefill failed: {exc}", fg="red"), err=True)
+        reason = redact_secrets(str(exc))
+        click.echo(click.style(f"✗ Summary prefill failed: {reason}", fg="red"), err=True)
         sys.exit(1)
 
     status_value = _PREFILL_STATUS[outcome["stop_reason"]]

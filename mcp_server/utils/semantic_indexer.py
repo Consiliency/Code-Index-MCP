@@ -44,6 +44,7 @@ from ..artifacts.semantic_profiles import (
 from ..config.env_vars import resolve_qdrant_server_api_key
 from ..config.settings import ModelEndpointRefused, shown_address
 from ..core.path_resolver import PathResolver
+from ..core.redaction import redact_secrets
 from ..interfaces.inference_contracts import EmbeddingRole
 from ..plugins.language_registry import get_language_by_extension
 from .embedding_providers import create_embedding_provider
@@ -1164,7 +1165,9 @@ class SemanticIndexer:
                 )
             return True
         except Exception as e:
-            logger.error(f"Qdrant connection validation failed: {type(e).__name__}: {e}")
+            logger.error(
+                f"Qdrant connection validation failed: {type(e).__name__}: {redact_secrets(str(e))}"
+            )
             self._qdrant_available = False
             return False
 
@@ -1212,11 +1215,13 @@ class SemanticIndexer:
                 logger.debug("Collection already exists: %s", self.collection)
         except Exception as e:
             logger.error(
-                f"Failed to ensure collection '{self.collection}': {type(e).__name__}: {e}"
+                f"Failed to ensure collection '{self.collection}': "
+                f"{type(e).__name__}: {redact_secrets(str(e))}"
             )
             self._qdrant_available = False
             raise RuntimeError(
-                f"Failed to create or verify Qdrant collection '{self.collection}': {e}"
+                f"Failed to create or verify Qdrant collection '{self.collection}': "
+                f"{redact_secrets(str(e))}"
             )
 
     # ------------------------------------------------------------------
@@ -1614,7 +1619,8 @@ class SemanticIndexer:
                 raise TransientCollectionReadError(
                     f"Could not read the shape of Qdrant collection "
                     f"'{self.collection}': the backend was unreachable or timed out "
-                    f"({type(exc).__name__}: {exc}). This is retryable — retry once "
+                    f"({type(exc).__name__}: {redact_secrets(str(exc))}). "
+                    "This is retryable — retry once "
                     "the Qdrant backend is reachable again; it is NOT a shape "
                     "mismatch requiring a reindex."
                 ) from exc
@@ -3166,21 +3172,24 @@ class SemanticIndexer:
             except Exception as upsert_error:
                 logger.error(
                     f"Qdrant upsert failed for symbol '{name}': "
-                    f"{type(upsert_error).__name__}: {upsert_error}"
+                    f"{type(upsert_error).__name__}: {redact_secrets(str(upsert_error))}"
                 )
                 self._qdrant_available = False
-                raise RuntimeError(f"Failed to store symbol '{name}' in Qdrant: {upsert_error}")
+                raise RuntimeError(
+                    f"Failed to store symbol '{name}' in Qdrant: "
+                    f"{redact_secrets(str(upsert_error))}"
+                )
 
         except Exception as e:
             if "API key" in str(e) or "authentication" in str(e).lower():
                 raise RuntimeError(
-                    f"Semantic indexing failed due to API key issue: {e}\n"
+                    f"Semantic indexing failed due to API key issue: {redact_secrets(str(e))}\n"
                     "Configure Voyage AI API key using:\n"
                     "1. .mcp.json with env.VOYAGE_API_KEY for Claude Code\n"
                     "2. VOYAGE_API_KEY environment variable\n"
                     "3. VOYAGE_API_KEY in .env file"
                 )
-            raise RuntimeError(f"Failed to index symbol {name}: {e}")
+            raise RuntimeError(f"Failed to index symbol {name}: {redact_secrets(str(e))}")
 
     def delete_stale_vectors(
         self,
@@ -3424,7 +3433,7 @@ class SemanticIndexer:
             embedding = self._embed_texts([embedding_text], input_type=input_type)[0]
             return embedding
         except Exception as e:
-            raise RuntimeError(f"Failed to create document embedding: {e}")
+            raise RuntimeError(f"Failed to create document embedding: {redact_secrets(str(e))}")
 
     def index_document(
         self,
@@ -3546,10 +3555,12 @@ class SemanticIndexer:
             except Exception as e:
                 logger.error(
                     f"Failed to upsert {len(points)} sections for document {path}: "
-                    f"{type(e).__name__}: {e}"
+                    f"{type(e).__name__}: {redact_secrets(str(e))}"
                 )
                 self._qdrant_available = False
-                raise RuntimeError(f"Failed to store document sections for {path} in Qdrant: {e}")
+                raise RuntimeError(
+                    f"Failed to store document sections for {path} in Qdrant: {redact_secrets(str(e))}"
+                )
 
         return {
             "file": str(path),
@@ -3650,7 +3661,7 @@ class SemanticIndexer:
                         indexed_files.append(result["file"])
                         total_sections += result["total_sections"]
                     except Exception as e:
-                        print(f"Failed to index {file_path}: {e}")
+                        print(f"Failed to index {file_path}: {redact_secrets(str(e))}")
 
         return {
             "directory": str(directory),

@@ -30,6 +30,7 @@ from mcp_server.config import settings as settings_module
 from mcp_server.config.env_vars import QdrantAuthConfigError, resolve_qdrant_server_api_key
 from mcp_server.config.settings import ModelEndpointRefused
 from mcp_server.core.path_resolver import PathResolver
+from mcp_server.core.redaction import redact_secrets
 from mcp_server.core.repo_resolver import (
     RepoResolver,
     RepositoryMutationNeedsRebuild,
@@ -39,7 +40,6 @@ from mcp_server.core.repo_resolver import (
 from mcp_server.dispatcher.dispatcher_enhanced import (
     IndexResult,
     IndexResultStatus,
-    _redact_secrets,
 )
 from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
@@ -1133,7 +1133,7 @@ PEM_BEGIN, PEM_END = (f"-----{edge} PRIVATE KEY-----" for edge in ("BEGIN", "END
     ],
 )
 def test_redaction_keeps_switches_but_no_values(text, shown):
-    assert _redact_secrets(text) == (shown or text)
+    assert redact_secrets(text) == (shown or text)
 
 
 @pytest.mark.parametrize(
@@ -1148,7 +1148,7 @@ def test_redaction_of_json_inside_json(value, levels):
         return text
 
     # The value "\\" is longer than one character once it is written as JSON.
-    assert _redact_secrets(nest(value)) == nest("[REDACTED]")
+    assert redact_secrets(nest(value)) == nest("[REDACTED]")
 
 
 @pytest.mark.parametrize(
@@ -1172,7 +1172,8 @@ def test_redaction_of_json_inside_json(value, levels):
         "'",
     ],
 )
-def test_redaction_time_grows_with_the_text_only(unit):
+@pytest.mark.parametrize("strict", [False, True])
+def test_redaction_time_grows_with_the_text_only(unit, strict):
     """The cost follows the length of the text."""
 
     def cost(count):
@@ -1180,7 +1181,7 @@ def test_redaction_time_grows_with_the_text_only(unit):
         for _ in range(3):
             runs, start = 0, time.process_time()
             while (spent := time.process_time() - start) < 0.005:
-                _redact_secrets(text)
+                redact_secrets(text, strict=strict)
                 runs += 1
             best = min(best, spent / runs)
         return best

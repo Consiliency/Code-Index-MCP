@@ -37,6 +37,7 @@ from ..config.settings import (
 from ..core.errors import IndexingError, TransientArtifactError, record_handled_error
 from ..core.ignore_patterns import EXCLUDED_DIR_PARTS as _INDEX_EXCLUDED_DIRS
 from ..core.ignore_patterns import build_walker_filter
+from ..core.redaction import redact_secrets
 from ..core.repo_context import RepoContext, index_generation_key
 from ..graph import (
     CHUNKER_AVAILABLE,
@@ -298,78 +299,6 @@ def _get_endpoint_rerank_timeout_seconds() -> float:
 #: Reranker types that route source-code text to a third-party commercial API and
 #: therefore require the active deployment profile to permit commercial egress.
 _COMMERCIAL_RERANKER_TYPES = frozenset({"voyage", "cohere"})
-
-
-# Redact bearer tokens, api keys, and token-like substrings before any exception
-# text enters rerank diagnostics or logs. Kept deliberately small and defensive.
-# Keep every part linear in the length of the text: no part may scan again what an
-# earlier start position has already scanned.
-_CREDENTIAL_NAME = r"(?:api[_-]?key|token|secret|passw(?:or)?d|authorization|credential)"
-#: What follows ``-----BEGIN`` in a PEM private key, to the end of the text when truncated.
-_PEM_KEY_REST = r" [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"
-_SECRET_REDACTION_PATTERN = re.compile(
-    r"(?i:bearer\s+[A-Za-z0-9._\-]+)"
-    # key=value / key: value where the key names a credential (api_key, token,
-    # aws_secret_access_key, password, ...). Only the start of a name is tried, which is
-    # also where a PEM block ends; the name is looked through once and never given back.
-    r"|(?i:(?:(?<![A-Za-z0-9_.\-])|(?<=PRIVATE KEY-----))"
-    r"(?=[A-Za-z0-9_.\-]*?" + _CREDENTIAL_NAME + r")[A-Za-z0-9_.\-]*+\s*+[=:]\s*+"
-    # A switch such as QDRANT_REQUIRE_API_KEY=false is advice, not a credential.
-    r"(?!(?:true|false)(?:[\s,;'\"]|\.?$|\.\s))"
-    # "Authorization: Basic <credential>", unless that word may begin another match.
-    r"(?:(?:bearer|basic)\s++(?!\S*?(?:bearer|-----BEGIN|" + _CREDENTIAL_NAME + r"))"
-    r"[A-Za-z0-9._~+/\-]+=*(?=[\s,;'\"]|\Z)"
-    # Any other value, which can be a PEM block.
-    r"|[^\s,;'\"]+(?-i:(?<=-----BEGIN)" + _PEM_KEY_REST + r")?))"
-    r"|(?:sk-[A-Za-z0-9_\-]{6,})"
-    r"|(?:\bpa-[A-Za-z0-9._\-]{8,})"
-    # GitHub tokens: classic (ghp_/gho_/ghu_/ghs_/ghr_) and fine-grained PATs.
-    r"|(?:\bgh[pousr]_[A-Za-z0-9]{20,})"
-    r"|(?:\bgithub_pat_[A-Za-z0-9_]{20,})"
-    # AWS access key ids.
-    r"|(?:\b(?:AKIA|ASIA)[0-9A-Z]{16}\b)"
-    # Slack tokens.
-    r"|(?:\bxox[abprs]-[A-Za-z0-9\-]{10,})"
-    r"|(?:-----BEGIN" + _PEM_KEY_REST + r")"
-    # Credentials embedded in URLs (scheme://user:password@host).
-    r"|(?:(?<=://)[^/\s:@]+:[^/\s@]+@)"
-)
-
-# The value of name="value" or "name": "value"; the name stays readable. A quote may be
-# escaped, as in JSON inside JSON: the closing quote has as many backslashes (``esc``) as
-# the opening one, and one backslash more is an escaping backslash at that level. Without
-# a closing quote the value ends with the line. Linear, like the pattern above.
-_QUOTED_VALUE_PATTERN = re.compile(
-    r"(?i:(?<![A-Za-z0-9_.\-])(?=[A-Za-z0-9_.\-]*?" + _CREDENTIAL_NAME + r")[A-Za-z0-9_.\-]*+"
-    r"(?:\\{0,7}+['\"])?+\s*+[=:]{1,2}+>?+\s*+[bfru]{0,2}+)"
-    r"(?P<esc>\\{0,7}+)(?P<quote>['\"])"
-    # Nothing, one character, a switch, or the name of a setting such as OPENAI_API_KEY.
-    r"(?!(?:(?i:true|false|none|null)|[A-Z][A-Z0-9_]*_(?:KEY|TOKEN|SECRET|PASSWORD)|[^\\\n])?"
-    r"(?P=esc)(?P=quote))"
-    # The quote that ends a text such as "Missing token:", and the punctuation after it.
-    r"(?![ ,:;)\]}]{1,3}(?:(?P=esc)(?P=quote)|$|\n))"
-    r"(?P<value>(?:\\(?P=esc)(?:\\(?P=esc)|(?P=esc)['\"])|(?!(?P=esc)(?P=quote))[^\n])++)"
-)
-
-
-def _redact_secrets(text: Optional[str]) -> Optional[str]:
-    """Strip bearer/api-key/token-like substrings from *text*.
-
-    Applied to exception messages before they are stored in diagnostics or
-    written to logs so a leaked credential in a provider error can't surface.
-    """
-    if not text:
-        return text
-    text = str(text)
-    # Both patterns read the original text, so neither can uncover what the other hides.
-    spans = [match.span() for match in _SECRET_REDACTION_PATTERN.finditer(text)]
-    spans += [match.span("value") for match in _QUOTED_VALUE_PATTERN.finditer(text)]
-    shown, position = [], 0
-    for start, end in sorted(spans):
-        if start >= position:
-            shown += [text[position:start], "[REDACTED]"]
-        position = max(position, end)
-    return "".join(shown) + text[position:]
 
 
 def _active_profile_permits_commercial() -> bool:
@@ -1990,7 +1919,7 @@ class EnhancedDispatcher:
             duration_ms = (_time.perf_counter() - _start) * 1000.0
             logger.warning(
                 "_apply_reranker failed, returning original order: %s",
-                _redact_secrets(str(type(e).__name__)),
+                redact_secrets(str(type(e).__name__)),
             )
             self._record_rerank_diagnostics(
                 RerankDiagnostics(
@@ -1999,7 +1928,7 @@ class EnhancedDispatcher:
                     candidate_count=len(filtered),
                     returned_count=min(len(candidates), limit),
                     duration_ms=duration_ms,
-                    error=_redact_secrets(str(e)),
+                    error=redact_secrets(str(e)),
                 )
             )
             return candidates[:limit]
@@ -2038,7 +1967,7 @@ class EnhancedDispatcher:
                     returned_count=min(len(candidates), limit),
                     reordered=False,
                     duration_ms=duration_ms,
-                    error=_redact_secrets(str(last_error)),
+                    error=redact_secrets(str(last_error)),
                 )
             )
             return candidates[:limit]
@@ -4612,7 +4541,7 @@ class EnhancedDispatcher:
                     )
                 else:
                     stats["semantic_stage"] = "failed"
-                    stats["semantic_error"] = str(e)
+                    stats["semantic_error"] = redact_secrets(str(e))
 
         logger.info(
             f"Directory indexing complete: {stats['indexed_files']} indexed, "

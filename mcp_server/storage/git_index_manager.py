@@ -43,6 +43,7 @@ from ..config.index_config import (
 from ..config.settings import ModelEndpointRefused, loggable_failure
 from ..core.ignore_patterns import EXCLUDED_DIR_PARTS, build_walker_filter
 from ..core.path_resolver import PathResolver
+from ..core.redaction import redact_secrets
 from ..core.repo_context import RepoContext
 from ..core.repo_resolver import RepoResolver
 from ..dispatcher.dispatcher_enhanced import (
@@ -50,7 +51,6 @@ from ..dispatcher.dispatcher_enhanced import (
     IndexResult,
     IndexResultStatus,
     SemanticMutationIncomplete,
-    _redact_secrets,
     is_grammar_unavailable_result,
     is_unsupported_file_result,
 )
@@ -271,7 +271,7 @@ def _safe_error_text(text: object, strip_prefixes: List[str]) -> str:
     for prefix in sorted(strip_prefixes, key=len, reverse=True):
         if prefix:
             value = value.replace(prefix.rstrip("/\\") + os.sep, "").replace(prefix, "")
-    value = _redact_secrets(value) or ""
+    value = redact_secrets(value) or ""
     value = " ".join(value.split())
     if len(value) > _SYNC_ERROR_ITEM_CHARS:
         value = value[: _SYNC_ERROR_ITEM_CHARS - 3] + "..."

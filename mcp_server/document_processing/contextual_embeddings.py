@@ -19,6 +19,7 @@ except ImportError:
     ANTHROPIC_AVAILABLE = False
     AsyncAnthropic = None
 
+from ..core.redaction import redact_secrets
 from .document_interfaces import ChunkType, DocumentChunk
 
 logger = logging.getLogger(__name__)
@@ -393,8 +394,9 @@ class ContextualEmbeddingService:
                 return context, False
 
             except Exception as e:
-                logger.error(f"Failed to generate context for chunk {chunk.id}: {e}")
-                self.current_metrics.errors.append(f"Chunk {chunk.id}: {str(e)}")
+                reason = redact_secrets(str(e))
+                logger.error(f"Failed to generate context for chunk {chunk.id}: {reason}")
+                self.current_metrics.errors.append(f"Chunk {chunk.id}: {reason}")
                 # Return a basic context on error
                 return (
                     f"Content from {chunk.metadata.document_path}: {chunk.content[:100]}...",
