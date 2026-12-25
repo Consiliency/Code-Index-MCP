@@ -41,6 +41,11 @@ test_*/
 pytest_cache/
 .pytest_cache/
 
+# Local settings can hold keys
+.env
+.env.*
+!.env.example
+
 # Local data
 data/
 .mcp-index/
