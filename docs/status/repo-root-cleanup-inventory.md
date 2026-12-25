@@ -35,7 +35,7 @@ cleanup:
 | --- | --- | --- | --- |
 | `tracked_editor_rules_under_ignored_parent` | `.cursor/rules/*.mdc` | keep | Team-shared editor guidance remains tracked even though `.cursor/` stays ignored for user-local state. |
 | `tracked_generated_metadata_under_runtime_ignore` | `.index_metadata.json` | defer | Legacy tracked index metadata remains outside the active owned-file set; it needs a later explicit keep/drop decision. |
-| `tracked_local_mcp_example_under_private_ignore` | `.mcp.json` | defer | Existing tracked local MCP config remains outside the active owned-file set; cleanup recorded it instead of mutating an unowned private config surface. |
+| `tracked_local_mcp_example_under_private_ignore` | `.mcp.json` | drop | Removed later: it held one machine's paths. Copy `.mcp.json.example` or run `scripts/setup-mcp-json.sh` instead. |
 
 The broad `cache/` ignore hazard was repaired by scoping the ignore rule to
 `/cache/`, so `mcp_server/cache/` is no longer classified as tracked-but-ignored
@@ -50,8 +50,8 @@ source.
   `.mcp.json.templates/` were preserved.
 - Keep: source and test files were preserved unless explicitly listed in the
   cleanup inventory above.
-- Defer: `.index_metadata.json` and `.mcp.json` remain for a later bounded
-  cleanup because the active plan did not own those exact paths.
+- Defer: `.index_metadata.json` remains for a later bounded cleanup because the
+  active plan did not own that exact path. `.mcp.json` was removed later.
 
 ## Path-Length Audit
 

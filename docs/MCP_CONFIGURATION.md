@@ -78,6 +78,9 @@ The setup script automatically detects your environment:
 ./scripts/setup-mcp-json.sh --interactive
 ```
 
+The result, `.mcp.json`, is your own file: Git ignores it, so it can hold your
+paths. To write it by hand, start from `.mcp.json.example`.
+
 ### Detection Logic
 
 | Environment | Detection Method | Configuration Used |

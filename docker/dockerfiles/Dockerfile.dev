@@ -40,7 +40,6 @@ COPY tests/ ./tests/
 COPY pytest.ini .
 COPY .coveragerc .
 COPY .claude.json .
-COPY .mcp.json .
 COPY mcp_server_cli.py .
 
 # Install the package in development mode

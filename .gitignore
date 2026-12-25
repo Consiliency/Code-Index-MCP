@@ -149,7 +149,7 @@ logs/
 # .mcp.json.example            - MCP server config template (safe to share)
 #
 # DO NOT add these to .gitignore - they are valuable for team collaboration
-# NOTE: .mcp.json itself IS gitignored as it may contain API keys
+# NOTE: .mcp.json itself IS gitignored: it holds your own paths and maybe API keys
 
 # =============================================================================
 # LOCAL AI SETTINGS - USER-SPECIFIC (DO IGNORE)

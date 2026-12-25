@@ -704,7 +704,6 @@ def test_every_shipped_example_key_is_a_placeholder():
     examples = _shipped_example_keys()
     # The search itself must keep working.
     expected = {
-        "local",
         "vllm-local",
         "your-key",
         "your_key",
@@ -722,7 +721,7 @@ def test_every_shipped_example_key_is_a_placeholder():
 
 
 @pytest.mark.parametrize(
-    "key", ["", "  ", " Your-Key ", "YOUR_API_KEY", "${KEY:-}", "$KEY", "sk-..."]
+    "key", ["", "  ", " Your-Key ", "YOUR_API_KEY", "${KEY:-}", "$KEY", "sk-...", "local"]
 )
 def test_other_unedited_keys_are_placeholders(key):
     from mcp_server.config.settings import hosted_api_key

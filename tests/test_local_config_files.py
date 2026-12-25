@@ -4,6 +4,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 # Long enough to skip the short made-up keys in tests; none may contain EXAMPLE.
@@ -32,8 +34,9 @@ def test_no_tracked_file_holds_a_provider_key():
     assert found == []
 
 
-def test_the_setup_scripts_backup_is_ignored():
-    """scripts/setup-mcp-json.* copies the user's .mcp.json, with any keys, to this name."""
-    ignored = subprocess.run(["git", "check-ignore", "-q", "--no-index", ".mcp.json.backup"], cwd=ROOT)
+@pytest.mark.parametrize("name", [".mcp.json", ".mcp.json.backup"])
+def test_the_users_own_client_configuration_is_not_tracked(name):
+    """The setup scripts write both files, with this machine's paths and any keys."""
+    ignored = subprocess.run(["git", "check-ignore", "-q", "--no-index", name], cwd=ROOT)
     assert ignored.returncode == 0
-    assert ".mcp.json.backup" not in _tracked()
+    assert name not in _tracked()
