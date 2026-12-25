@@ -364,7 +364,8 @@ agent-gate-local: agent-fast-local
 		tests/test_summary_decisions.py tests/test_collection_commands.py \
 		tests/test_markdown_incomplete_blocks.py tests/test_plaintext_sentence_splitter.py \
 		tests/test_document_edge_cases.py tests/test_malformed_documents.py \
-		tests/test_unicode_documents.py tests/test_config_environment.py \
+		tests/test_unicode_documents.py tests/test_non_ascii_sources.py \
+		tests/test_config_environment.py \
 		tests/test_local_config_files.py tests/test_v13_safety.py \
 		tests/test_v13_data_storage.py \
 		-q --no-cov
