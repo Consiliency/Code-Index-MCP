@@ -9,7 +9,11 @@ from pathlib import Path
 from typing import Dict
 
 from mcp_server.core.path_resolver import PathResolver
-from mcp_server.indexing.lock_registry import interrupted_build, live_rebuild_owner
+from mcp_server.indexing.lock_registry import (
+    failed_build_kept_index,
+    interrupted_build,
+    live_rebuild_owner,
+)
 from mcp_server.storage.connection_pool import ConnectionPool
 from mcp_server.storage.repository_registry import RepositoryRegistry
 from mcp_server.storage.sqlite_store import SQLiteStore
@@ -76,7 +80,11 @@ class StoreRegistry:
         info = self._registry.get(repo_id)
         return (
             info is not None
-            and (not info.staleness_reason or self._serving_during_rebuild(info))
+            and (
+                not info.staleness_reason
+                or failed_build_kept_index(info)
+                or self._serving_during_rebuild(info)
+            )
             and store.registry_binding == self.binding(info)
         )
 

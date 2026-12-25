@@ -16,7 +16,12 @@ from mcp_server.health.repository_readiness import (
     RepositoryReadinessState,
     fresh_readiness,
 )
-from mcp_server.indexing.lock_registry import WriteGate, live_rebuild_owner, lock_registry
+from mcp_server.indexing.lock_registry import (
+    WriteGate,
+    failed_build_kept_index,
+    live_rebuild_owner,
+    lock_registry,
+)
 from mcp_server.storage.repository_registry import RepositoryRegistry
 from mcp_server.storage.store_registry import StoreRegistry
 
@@ -227,7 +232,7 @@ class RepoResolver:
             info = self._registry.get(repo_id)
             return (
                 info is not None
-                and not info.staleness_reason
+                and (not info.staleness_reason or failed_build_kept_index(info))
                 and self._store_registry.binding(info) == self._store_registry.binding(expected)
             )
         except Exception as exc:
@@ -307,7 +312,7 @@ class RepoResolver:
         info = self._registry.get(target.repo_id)
         return (
             info is not None
-            and not info.staleness_reason
+            and (not info.staleness_reason or failed_build_kept_index(info))
             and self._store_registry.binding(info) == target.binding
         )
 

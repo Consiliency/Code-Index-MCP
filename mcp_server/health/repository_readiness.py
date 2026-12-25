@@ -16,7 +16,11 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
 
-from mcp_server.indexing.lock_registry import interrupted_build, live_rebuild_owner
+from mcp_server.indexing.lock_registry import (
+    failed_build_kept_index,
+    interrupted_build,
+    live_rebuild_owner,
+)
 from mcp_server.storage.repo_identity import compute_repo_id
 from mcp_server.storage.sqlite_store import (
     evaluate_chunk_scheme,
@@ -484,6 +488,9 @@ class ReadinessClassifier:
                 # The dead build never touched the published generation, so it
                 # is judged by its own commit: current text stays in service.
                 staleness_reason = None
+        elif failed_build_kept_index(repo_info):
+            # Nor did this failed one. Status still names the failure.
+            staleness_reason = None
 
         if live_git_required and (current_branch is None or current_commit is None):
             state = RepositoryReadinessState.UNREGISTERED_REPOSITORY

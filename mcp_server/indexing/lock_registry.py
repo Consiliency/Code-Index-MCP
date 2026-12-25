@@ -142,6 +142,7 @@ lock_registry: IndexingLockRegistry = IndexingLockRegistry()
 # pid, process start time and host rule out a different process holding it.
 
 _OWNER_FILE = "rebuild-owner.json"
+_FAILURE_FILE = "failed-build.json"
 
 
 class WriteGate(str, Enum):
@@ -374,3 +375,57 @@ def live_rebuild_owner(
     if not writer_lock_held(repo_path):
         return None
     return owner
+
+
+def _index_identity(index_path: Path) -> list[int]:
+    stat = Path(index_path).stat()
+    return [stat.st_dev, stat.st_ino]
+
+
+def note_failed_build(
+    repo_path: Path,
+    *,
+    registration_id: Optional[str],
+    published_generation: Optional[str],
+    index_path: Path,
+    index_kept: bool,
+) -> bool:
+    """Record whether a failed build left the published index as it was.
+
+    Call it before the registry names the failure. Returns whether readers may
+    keep using the index; without a readable record they refuse it.
+    """
+    path = _index_lock_dir(repo_path) / _FAILURE_FILE
+    try:
+        if not index_kept:
+            path.unlink(missing_ok=True)
+            return False
+        record = {
+            "registration_id": registration_id,
+            "published_generation": published_generation,
+            "index_file": _index_identity(index_path),
+        }
+        path.write_text(json.dumps(record))
+        return True
+    except OSError:
+        return False
+
+
+def failed_build_kept_index(info: object) -> bool:
+    """Whether ``info`` carries a failed build that never touched its published index.
+
+    The record names the generation and the file, so it does not vouch for an
+    index that was published or replaced after the failure.
+    """
+    if getattr(info, "staleness_reason", None) != "partial_index_failure":
+        return False
+    try:
+        path = _index_lock_dir(Path(getattr(info, "path"))) / _FAILURE_FILE
+        expected = {
+            "registration_id": getattr(info, "registration_id", None),
+            "published_generation": getattr(info, "index_generation", None),
+            "index_file": _index_identity(getattr(info, "index_path")),
+        }
+        return bool(json.loads(path.read_text()) == expected)
+    except OSError, TypeError, ValueError:
+        return False
