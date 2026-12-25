@@ -42,8 +42,8 @@ pytest_cache/
 .pytest_cache/
 
 # Local settings can hold keys
-.env
-.env.*
+**/.env
+**/.env.*
 !.env.example
 
 # Local data

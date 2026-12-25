@@ -211,10 +211,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Codex launcher and the standard image load settings like everything
   else.** Run `codex-setup.sh` again to get the new `start-mcp-server.sh`:
   exported variables win, then `.env.local`, `.env` and `.env.native` in the
-  checkout root, also for `HOST`, `PORT` and `LOG_LEVEL`. An image you build
-  from `Dockerfile.standard` no longer reads the `.env` of the repository it
-  indexes, and builds no longer copy `.env` files into an image: pass settings
-  with `-e` or `--env-file`, and the key as `VOYAGE_API_KEY`.
+  checkout root, also for `HOST`, `PORT` and `LOG_LEVEL`. Image builds no longer
+  copy `.env` files into an image: pass settings with `-e` or `--env-file`, and
+  the key as `VOYAGE_API_KEY`.
 - **New native `.mcp.json` files do not name `VOYAGE_API_KEY`.** The empty entry
   hid a key in the checkout's `.env`. In an existing file, remove the line. If
   your client does not pass exported variables to servers, put the key in `.env`
@@ -327,23 +326,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is not ready and why. The next commit, or `mcp-index repository sync` for that
   repository (not `--all`), continues with the missing semantic work. A running
   server or `repository watch` also retries it without a new commit, up to five
-  times per commit: after 5 and 15 minutes, then after 1, 4 and 12 hours. These
-  retries use the configured models. A first index without a model provider now
-  gives working text search. `repository sync` and `artifact sync` exit 0 with a
-  warning in this case; they failed before. With `SEMANTIC_STRICT_MODE=true`
-  they still exit 1, although the text is published. A whole-repository
-  `reindex` succeeds too and reports the gap. If semantic work fails in an
-  update of a single file or folder, the previous index stays in service. A
-  shutdown that stops a build keeps the previous index too, but after a new
-  commit searches are refused until that commit is indexed. Files that have
-  vectors are normally not embedded again. The whole repository is embedded
-  again if some stored vectors are lost, if the update could not reach the
-  embedding provider or the vector store at its start, or if its process was
-  killed. That also happens if the whole vector collection is gone. If the
-  embedding model or its settings changed, run `mcp-index repository sync
-  --force-full`. An index with missing vectors cannot be uploaded as an artifact
-  while semantic search is enabled; with semantic search off, it is shared as
-  text only.
+  times per commit for each running server: after 5 and 15 minutes, then after
+  1, 4 and 12 hours. A restart starts the count again. These retries use the
+  configured models. A first index without a model provider now gives working
+  text search. `repository sync` and `artifact sync` exit 0 with a warning in
+  this case; they failed before. With `SEMANTIC_STRICT_MODE=true` they still
+  exit 1, although the text is published. A whole-repository `reindex` succeeds
+  too and reports the gap. If semantic work fails in an update of a single file
+  or folder, the previous index stays in service. A shutdown that stops a build
+  keeps the previous index too, but after a new commit searches are refused
+  until that commit is indexed. Files that have vectors are normally not
+  embedded again. The whole repository is embedded again if some stored vectors
+  are lost, if the update could not reach the embedding provider or the vector
+  store at its start, or if its process was killed. That also happens if the
+  whole vector collection is gone, or if the embedding model or its settings
+  changed and a new commit was indexed since. Without a new commit, run
+  `mcp-index repository sync --force-full` after such a change. An index with
+  missing vectors cannot be uploaded as an artifact while semantic search is
+  enabled; with semantic search off, it is shared as text only.
 - **`mcp-index index` commands no longer destroy a working index.** `index
   rebuild` used to delete `code_index.db` and then always fail. It now changes
   nothing, exits 1 and points to `mcp-index repository sync --force-full`, as
@@ -441,7 +441,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   An unclosed code block, an empty heading or an empty list item made the index
   build fail. A code block now closes only at a matching fence: a longer fence
   around a shorter one, or a block starting with `---`, hid the headings after
-  it.
+  it. Run `mcp-index repository sync --force-full` to repair an existing index;
+  with semantic search on, it embeds all files again.
 - **Plain text with several decimal numbers or ellipses is no longer garbled**
   when it is split into sentences, and a URL that touches an email address is
   kept.
@@ -478,12 +479,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fetch-workspace` say why and try up to nine more. No check is relaxed. The
   gateway's startup log names the archive it installed.
 - **The index kit's download script works again.** `templates/download-index.sh`
-  uses `mcp-index artifact pull`. The unused `templates/github-workflow.yml` is
-  gone; `install.sh` writes the workflow.
+  uses `mcp-index artifact pull`, which installs signed archives only. The
+  unused `templates/github-workflow.yml` is gone; `install.sh` writes the
+  workflow.
 - **Symbols in JavaScript, TypeScript, C++, HTML and CSS files with non-ASCII
   characters are right.** After the first such character, or in a file with a
-  byte order mark, names and signatures came from the wrong place. Run
-  `mcp-index repository sync --force-full` to repair an existing index.
+  byte order mark, names and signatures came from the wrong place. CSS names
+  with characters outside Latin, such as Chinese or Cyrillic ones, are still cut
+  short or missing. Run `mcp-index repository sync --force-full` to repair an
+  existing index; with semantic search on, it embeds all files again.
 - **A failed build no longer marks a ready index as unproven.** When a sync,
   update or automatic rebuild fails, for example because a parser cannot handle
   one file, search keeps working if the previous index matches the current
