@@ -227,6 +227,13 @@ class TestSemanticRetry:
         poll, *_ = self._polling(monkeypatch, action="refused")
         assert poll(1500) == [300, 600, 900, 1200]
 
+    def test_another_server_that_builds_does_not_restart_the_count(self, monkeypatch):
+        """While it builds, the registry says that nothing can be retried."""
+        poll, _repo, gim = self._polling(monkeypatch)
+        building = iter([False, False, True] * 5000)  # True: just when a retry is due.
+        gim.semantic_retry_wanted.side_effect = lambda _repo: not next(building)
+        assert len(poll(3 * 24 * 3600)) == 5
+
     def test_finished_semantic_work_is_left_alone(self, monkeypatch):
         poll, _repo, gim = self._polling(monkeypatch)
         poll(300)
