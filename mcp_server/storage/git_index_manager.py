@@ -1854,7 +1854,12 @@ class GitAwareIndexManager:
                 problem = self._semantic_settings_problem(settings, exc)
                 if replace_derived and semantic_enabled:
                     raise
-                if semantic_retry or (semantic_enabled and not semantic_optional):
+                published_profile = repo_info.index_profile or settings.semantic_default_profile
+                if semantic_retry or (
+                    semantic_enabled
+                    and not semantic_optional
+                    and (writes_vectors or self._has_vector_links(stage_store, published_profile))
+                ):
                     # Publishing would only lose the vectors that still exist.
                     raise SemanticStageError(problem["error"], stage=problem["stage"]) from exc
                 logger.warning(
@@ -1867,8 +1872,14 @@ class GitAwareIndexManager:
                 if semantic_enabled:
                     settings_unusable = True
                     semantic_problem = problem
+                    if text_only:
+                        # The poller must not retry this once the settings work again.
+                        semantic_problem = {
+                            "stage": "interrupted",
+                            "error": f"The previous update did not finish. {problem['error']}",
+                        }
                     # The rows to keep or drop belong to the profile that wrote them.
-                    profile = repo_info.index_profile or profile
+                    profile = published_profile
             stage_info = replace(
                 repo_info,
                 index_path=generation_path,
@@ -1974,7 +1985,14 @@ class GitAwareIndexManager:
                         self._discard_unowned_vectors(repo_id, stage_ctx)
                     elif semantic_retry or not semantic_optional:
                         # Publishing would only lose the vectors that still exist.
-                        raise SemanticStageError(problem["error"], stage=problem["stage"]) from exc
+                        error = problem["error"]
+                        if not semantic_retry and isinstance(exc, RetainedVectorsLost):
+                            # No gap is on record, so an ordinary sync would do nothing.
+                            error = (
+                                "The vector store no longer has this index's vectors. "
+                                "`mcp-index repository sync --force-full` embeds all files again"
+                            )
+                        raise SemanticStageError(error, stage=problem["stage"]) from exc
                     else:
                         semantic_problem = problem
                         self._drop_vector_links(stage_store, profile)

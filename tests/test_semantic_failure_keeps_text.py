@@ -212,6 +212,43 @@ def test_quiet_repository_is_repaired_by_the_ref_poller(index, monkeypatch):
     assert _semantic(index).ready
 
 
+@pytest.mark.parametrize("fault", ["settings", "lost_collection"])
+def test_ref_poller_keeps_trying_until_the_cause_is_repaired(index, monkeypatch, tmp_path, fault):
+    _publish_with_a_gap(index, monkeypatch, "zebra")
+    if fault == "lost_collection":
+        with _published_indexer(index) as published:
+            published.qdrant.delete_collection(published.collection)
+    before = index.registry.get(index.repo_id).index_generation
+    now = [1000.0]
+    monkeypatch.setattr(ref_poller, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    resolver = SimpleNamespace(classify=lambda _path: None)
+    poller = ref_poller.RefPoller(index.registry, index.manager, None, resolver)
+    index.written.clear()
+
+    def poll(seconds):
+        now[0] += seconds
+        poller._poll_one(index.registry.get(index.repo_id))
+
+    poll(0)
+    with monkeypatch.context() as patch:
+        if fault == "settings":
+            _unusable_settings(patch, "json", tmp_path)
+        else:
+            _break_semantics(patch, "embedding")
+        poll(300)
+        poll(900)
+    assert poller._semantic_retries[index.repo_id][1] == 2
+    info = index.registry.get(index.repo_id)
+    assert (info.index_generation, info.staleness_reason) == (before, None)
+    assert index.written == []
+
+    poll(3600)
+    assert "zebra.py" in index.written
+    # Vectors that are gone are embedded again without an operator, too.
+    assert ("hello.py" in index.written) is (fault == "lost_collection")
+    assert _semantic(index).ready
+
+
 def test_work_that_ended_a_process_is_not_retried_automatically(index, monkeypatch):
     _add(index, "zebra")
     with monkeypatch.context() as patch:
@@ -1118,6 +1155,59 @@ def test_forced_build_after_a_hard_exit_runs_semantics_only_for_an_operator(
     else:
         assert result.semantic_incomplete is None
         assert "zebra.py" in index.written
+
+
+def test_unusable_settings_do_not_hide_that_semantic_work_ended_a_process(
+    index, monkeypatch, tmp_path
+):
+    _die_during_build(index, monkeypatch, semantic=True)
+    _add(index, "zebra")
+    with monkeypatch.context() as patch:
+        named = _unusable_settings(patch, "json", tmp_path)
+        result = index.manager.enqueue_full_rescan(index.repo_id, require_auto_sync=True)
+    assert result.action == "full_index", result.error
+    assert named in result.semantic_incomplete["error"]
+    assert _finds(index, "zebra")
+
+    # Repairing the settings does not make the dangerous work safe to retry unasked.
+    index.written.clear()
+    assert not index.manager.semantic_retry_wanted(index.registry.get(index.repo_id))
+    assert index.manager.sync_repository_index(index.repo_id).semantic_incomplete is None
+    assert "zebra.py" in index.written
+
+
+@pytest.mark.parametrize("after_semantic_kill", [False, True])
+def test_killed_restore_passes_on_the_warning_of_a_killed_build(
+    index, monkeypatch, after_semantic_kill
+):
+    monkeypatch.setattr(owner_records, "_pid_alive", lambda _pid: False)
+    if after_semantic_kill:
+        _die_during_build(index, monkeypatch, semantic=True)
+
+    class Killed(BaseException):
+        """Stands in for SIGKILL: neither the fence nor the record is cleaned up."""
+
+    def die(_stage):
+        raise Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr("mcp_server.storage.git_index_manager.clear_rebuild_owner", lambda *_: None)
+        with pytest.raises(Killed):
+            index.manager._rebuild_repository_index_locked(
+                index.repo_id, stage_operation=die, replace_derived=True
+            )
+    assert _state(index) == RepositoryReadinessState.READY
+
+    _add(index, "zebra")
+    index.written.clear()
+    result = index.manager.sync_repository_index(index.repo_id, require_auto_sync=True)
+    assert result.action == "incremental_update", result.error
+    if after_semantic_kill:
+        assert result.semantic_incomplete["stage"] == "interrupted"
+        assert index.written == []
+    else:
+        assert result.semantic_incomplete is None
+        assert index.written == ["zebra.py"]
 
 
 def test_process_killed_while_embedding_leaves_text_usable(index):
