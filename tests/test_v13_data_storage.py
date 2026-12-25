@@ -1417,7 +1417,7 @@ def test_snapshot_retains_documents_and_only_valid_code_summaries(runtime, tmp_p
             "prompt": "1 made with another summary model, endpoint or prompt",
         }
         assert [r.getMessage() for r in caplog.records if "saved summaries" in r.getMessage()] == [
-            f"This build drops 1 saved summaries of unchanged files: {reasons[drift]}"
+            f"Publishing this build drops 1 saved summaries of unchanged files: {reasons[drift]}"
             for _ in range(drift in reasons)
         ]
         assert Path(original.db_path).read_bytes() == before
