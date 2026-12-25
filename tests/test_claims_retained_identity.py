@@ -1,5 +1,8 @@
 """Negative controls for retaining the original verifier and its runner."""
 
+import shlex
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -65,6 +68,147 @@ def test_support_scope_cannot_promote_development_metadata(tmp_path: Path) -> No
     support.write_text(support.read_text().replace("A development fixture", "A native client", 1))
     with pytest.raises(r.ReceiptError, match="claims_docs_history"):
         r.claims_docs(tmp_path)
+
+
+@pytest.fixture
+def claims_checkout(tmp_path: Path) -> Path:
+    for name in r.CLAIMS_DOCS:
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((fx.CHECKOUT / name).read_bytes())
+    return tmp_path
+
+
+STAGED, RUNTIME = r.CLAIMS_MATRIX_REVIEWED_TEXT
+
+
+def edit_matrix(checkout: Path, old: str, new: str) -> Path:
+    support = checkout / r.CLAIMS_SUPPORT_MATRIX
+    before = support.read_text()
+    assert before.count(old) == 1
+    support.write_text(before.replace(old, new))
+    return support
+
+
+@pytest.mark.parametrize("name, start, end", [passage[:3] for passage in (STAGED, RUNTIME)])
+@pytest.mark.parametrize(
+    "added",
+    [
+        "Same-repo sibling worktrees and non-default branches are fully supported.",
+        "Results are authoritative in every readiness state.",
+        "The server advertises the July 2026 Tasks extension; Claude Code 2.1.x "
+        "negotiates 2026-07-28.",
+        "Summary writers may write into a generation while `rebuild` is set.",
+        "All listed languages are GA-supported on Windows.",
+        "Live thresholds are calibrated.",
+        "### Supported clients\n\nRemote Streamable HTTP MCP, Cursor and the PMCP rehearsal "
+        "are GA-supported.",
+        "Supported clients\n=================",
+        "Supported clients\n-----------------",
+        " ## Supported clients",
+        "##\tSupported clients",
+        "<h2>Supported clients</h2>",
+        "<!--",
+        "```",
+        "",
+    ],
+)
+def test_unreviewed_matrix_text_is_refused(
+    claims_checkout: Path, name: str, start: bytes, end: bytes, added: str
+) -> None:
+    edit_matrix(claims_checkout, end.decode(), f"\n\n{added}\n{end.decode()}")
+    with pytest.raises(r.ReceiptError, match=f'claims_matrix_reviewed_text: the passage "{name}"'):
+        r.claims_docs(claims_checkout)
+
+
+@pytest.mark.parametrize("name, start, end", [passage[:3] for passage in (STAGED, RUNTIME)])
+def test_reviewed_matrix_passage_cannot_be_emptied(
+    claims_checkout: Path, name: str, start: bytes, end: bytes
+) -> None:
+    support = claims_checkout / r.CLAIMS_SUPPORT_MATRIX
+    text = support.read_bytes()
+    left, right = text.index(start) + len(start), text.index(end)
+    support.write_bytes(text[:left] + text[right:])
+    with pytest.raises(r.ReceiptError, match=f'claims_matrix_reviewed_text: the passage "{name}"'):
+        r.claims_docs(claims_checkout)
+
+
+def test_reversed_meaning_in_a_passage_is_refused(claims_checkout: Path) -> None:
+    edit_matrix(claims_checkout, "**Shadow sends source.**", "**Shadow sends no source.**")
+    with pytest.raises(r.ReceiptError, match='the passage "summarization runtime"'):
+        r.claims_docs(claims_checkout)
+
+
+def test_mismatch_says_what_to_do_and_the_new_digest_is_accepted(
+    claims_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    support = edit_matrix(
+        claims_checkout, STAGED[2].decode(), " One more fact." + STAGED[2].decode()
+    )
+    with pytest.raises(r.ReceiptError) as refused:
+        r.claims_docs(claims_checkout)
+    message = str(refused.value)
+    for needed in (
+        '"staged builds"',
+        r.CLAIMS_SUPPORT_MATRIX,
+        "Compare each changed sentence with the code",
+        "CLAIMS_MATRIX_REVIEWED_TEXT",
+        "in the same commit",
+        r.CLAIMS_MATRIX_DIGEST_COMMAND,
+    ):
+        assert needed in message
+    assert '"summarization runtime"' not in message
+
+    digest = r.claims_matrix_split(support.read_bytes())[1]["staged builds"]
+    monkeypatch.setattr(r, "CLAIMS_MATRIX_REVIEWED_TEXT", ((*STAGED[:3], digest), RUNTIME))
+    docs, _ = r.claims_docs(claims_checkout)
+    # The whole current file is still hashed, so a run records what it saw.
+    assert docs[r.CLAIMS_SUPPORT_MATRIX] == r.digest(support)
+
+
+def test_digest_command_prints_the_current_digests() -> None:
+    program, flag, code = shlex.split(r.CLAIMS_MATRIX_DIGEST_COMMAND)
+    assert (program, flag) == ("python", "-c")
+    printed = subprocess.run(
+        [sys.executable, flag, code], cwd=fx.CHECKOUT, capture_output=True, text=True, check=True
+    ).stdout
+    assert printed.splitlines() == [
+        f"{reviewed}  {name}" for name, _, _, reviewed in r.CLAIMS_MATRIX_REVIEWED_TEXT
+    ]
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        # Scope, tier, release and install text no receipt allows to change.
+        ("remains deferred until a later roadmap phase", "is supported"),
+        ("remain beta\n  surfaces", "are GA\n  surfaces"),
+        ("| Dart | beta |", "| Dart | GA-supported |"),
+        ("(PMCP rehearsal and browser\nnot run)", "(all checks passed)"),
+        # Writer fencing is observed by the TOOLS and TASKS receipts.
+        ("stores nothing for that batch", "stores that batch"),
+        # One reviewed exception is not leave to drop the rule.
+        ("still require `ready`, except\nthat a `reindex`", "never require `ready`:\na `reindex`"),
+    ],
+)
+def test_support_matrix_scope_stays_frozen(claims_checkout: Path, old: str, new: str) -> None:
+    edit_matrix(claims_checkout, old, new)
+    with pytest.raises(r.ReceiptError, match="claims_docs_history: .*CLAIMS_MATRIX_CORRECTIONS"):
+        r.claims_docs(claims_checkout)
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        (" Mutating tools\n(`reindex`, ", " Tools\n(`reindex`, "),
+        ("\n## V13 Verification Boundary\n", "\n## V13 Verification Boundary\n" * 2),
+        ("\n## Summarization runtime (BAML)\n", "\n"),
+    ],
+)
+def test_matrix_passages_keep_their_markers(claims_checkout: Path, old: str, new: str) -> None:
+    edit_matrix(claims_checkout, old, new)
+    with pytest.raises(r.ReceiptError, match="claims_matrix_markers: .*the passage"):
+        r.claims_docs(claims_checkout)
 
 
 def test_receipt_timestamp_uses_publication_clock(

@@ -7643,6 +7643,136 @@ CLAIMS_DOC_DIGESTS = dict(zip(CLAIMS_DOCS, (
 ), strict=True))
 
 
+CLAIMS_SUPPORT_MATRIX = "docs/SUPPORT_MATRIX.md"
+# Reviewed corrections to matrix text that is otherwise frozen at CLAIMS_BASE. Each
+# pair is the text there and the text now. Correct a pair here, or add one, in the
+# commit that changes the matrix. tests/test_baml_contract.py wants the BAML version too.
+CLAIMS_MATRIX_CORRECTIONS = (
+    (
+        b'  negotiate 2025-11-25; Claude Code 2.1.x negotiates 2026-07-28. Both serve the\n'
+        b'  same tools and results in the earlier client observations. July 2026 models\n',
+        b'  negotiate 2025-11-25. The installed July probe used `wire-probe/0`.\n'
+        b'  A development fixture sent `claude-code/2.1.321` metadata. Neither\n'
+        b'  observation establishes July negotiation by a native Claude Code client\n'
+        b'  across the 2.1 series. The July 2026 protocol models\n',
+    ),
+    (
+        b'BAML generation and runtime are pinned together at 0.23.0; regeneration is\n',
+        b'BAML generation and runtime are pinned together at 0.28.0; regeneration is\n',
+    ),
+    # The old text said that `reindex` always needs `ready`. A `reindex` of the whole
+    # repository is how the states in _RECOVERABLE_REINDEX_STATES (cli/tool_handlers.py)
+    # are repaired. Only a file or folder in it is refused with `full_rebuild_required`.
+    (
+        b'(`reindex`, `write_summaries`, `summarize_sample`) still require `ready`, and\n'
+        b'while `rebuild` is set the summary writers (`write_summaries`, including task\n'
+        b'mode, and `summarize_sample` with',
+        b'(`reindex`, `write_summaries`, `summarize_sample`) still require `ready`, except\n'
+        b'that a `reindex` of the whole repository, not of a path in it, also runs in the\n'
+        b'states a rebuild repairs, such as `stale_commit`, `missing_provenance` and\n'
+        b'`scheme_mismatch`. While `rebuild` is set the summary writers\n'
+        b'(`write_summaries`, including task mode,\n'
+        b'and `summarize_sample` with',
+    ),
+    # Parser stack and grammar cache: treesitter-chunker 8 (#166).
+    (
+        b'The parser stack is treesitter-chunker 7.x, tree-sitter 0.26.x and\n'
+        b'tree-sitter-language-pack 1.20.x (Consiliency/Code-Index-MCP#115). Support\n',
+        b'The parser stack is treesitter-chunker 8.x, tree-sitter 0.26.x and\n'
+        b'tree-sitter-language-pack 1.20.0 (Consiliency/Code-Index-MCP#115). Verified\n'
+        b'prewarm in chunker 8.0.0 requires that exact language-pack release. Support\n',
+    ),
+    (
+        b'  network access is available; `mcp-index grammars check` verifies every\n'
+        b'  grammar loads offline. A cold cache with no network fails with\n',
+        b'  network access is available. It first caches the platform parser bundle\n'
+        b'  after checking it against the release manifest, size and SHA-256 pinned in\n'
+        b'  treesitter-chunker 8, then extracts every registry grammar from that bundle,\n'
+        b'  and fails if the bundle cannot be verified. No folder above the cache may be\n'
+        b'  group- or world-writable (mode 775 or 777), sticky directories excepted.\n'
+        b'  `mcp-index grammars check` verifies every grammar loads offline. A cold cache with no network fails with\n',
+    ),
+    (
+        b'  7.x indexes are stamped `treesitter_chunk_id_v7`. An index built with 6.x\n'
+        b'  (`treesitter_chunk_id_v6`) or 4.x (`treesitter_chunk_id_v4`) reports\n'
+        b'  `scheme_mismatch`, fails closed and needs a full `reindex`; it is never mixed\n'
+        b'  with 7.x ids. The 7.x chunk-id algorithm is unchanged from 6.x for the text\n',
+        b'  8.x indexes are stamped `treesitter_chunk_id_v8`. An index built with 7.x\n'
+        b'  (`treesitter_chunk_id_v7`), 6.x (`treesitter_chunk_id_v6`) or 4.x\n'
+        b'  (`treesitter_chunk_id_v4`) reports `scheme_mismatch`, fails closed and needs\n'
+        b'  a full `reindex`; it is never mixed with 8.x ids. The 8.x chunk-id algorithm\n'
+        b'  is unchanged from 6.x and 7.x for the text\n',
+    ),
+    (
+        b'  changed ids. Semantic profiles fingerprint the chunker version, so older\n'
+        b'  vectors and summaries read as profile-incompatible until rebuilt.\n',
+        b'  changed ids. For that reason it keeps the summaries of unchanged files from a\n'
+        b'  6.x or 7.x index if the semantic profile, summary endpoint and model are the\n'
+        b'  same. Semantic profiles fingerprint the full chunker version, so\n'
+        b'  older vectors read as profile-incompatible until rebuilt.\n',
+    ),
+)
+# Two passages follow the code instead: what readiness reports and queries get around a
+# staged build, and the summarization runtime. Each digest says "a person or agent
+# compared this text with the code, and this is the text they read". It is not evidence
+# of a test run, a client or a platform. It covers the text between the two markers, so
+# any change to a passage needs a new review. Writer fencing, client scope, tiers and
+# all other matrix text stay frozen above.
+CLAIMS_MATRIX_REVIEWED_TEXT = (
+    (
+        "staged builds",
+        b"\nDuring a staged rebuild or incremental update ", b" Mutating tools\n(`reindex`, ",
+        "1a515fdac2772991f3a78867ebd8cdb1bb5ed8eaee64f79de8780804960627ea",
+    ),
+    (
+        "summarization runtime",
+        b"\n## Summarization runtime (BAML)\n", b"\n## V13 Verification Boundary\n",
+        "e53939903c3c3c0c2823541dd65aa9452a27859c16c9be440b6a24abe204fe5f",
+    ),
+)
+CLAIMS_MATRIX_DIGEST_COMMAND = (
+    'python -c "from scripts import protocol_receipts as r; r.print_reviewed_text_digests()"'
+)
+
+
+def claims_matrix_split(text: bytes) -> tuple[bytes, dict[str, str]]:
+    """Return the matrix without its two reviewed passages, and the digest of each."""
+    digests = {}
+    for name, start, end, _ in CLAIMS_MATRIX_REVIEWED_TEXT:
+        left, right = text.find(start) + len(start), text.find(end)
+        require(
+            text.count(start) == text.count(end) == 1 and left <= right,
+            f'claims_matrix_markers: in {CLAIMS_SUPPORT_MATRIX}, the passage "{name}" must '
+            f"start after {start.decode()!r} and end before {end.decode()!r}, line breaks "
+            "included, and each must occur once. Restore them",
+        )
+        digests[name] = hashlib.sha256(text[left:right]).hexdigest()
+        text = text[:left] + text[right:]
+    return text, digests
+
+
+def print_reviewed_text_digests() -> None:
+    """Print the digest of each passage as it is now, for CLAIMS_MATRIX_REVIEWED_TEXT."""
+    checkout = Path(__file__).resolve().parents[1]
+    for name, value in claims_matrix_split((checkout / CLAIMS_SUPPORT_MATRIX).read_bytes())[1].items():
+        print(f"{value}  {name}")
+
+
+def claims_matrix_remainder(text: bytes) -> bytes:
+    """Require the reviewed passages and return the rest, which is frozen."""
+    remainder, digests = claims_matrix_split(text)
+    for name, _, _, reviewed in CLAIMS_MATRIX_REVIEWED_TEXT:
+        require(
+            digests[name] == reviewed,
+            f'claims_matrix_reviewed_text: the passage "{name}" of {CLAIMS_SUPPORT_MATRIX} '
+            "is not the text that was reviewed. Compare each changed sentence with the code. "
+            "Then put the new digest in CLAIMS_MATRIX_REVIEWED_TEXT "
+            "(scripts/protocol_receipts.py), in the same commit as the text. This prints it: "
+            + CLAIMS_MATRIX_DIGEST_COMMAND,
+        )
+    return remainder
+
+
 def claims_docs(checkout: Path) -> tuple[dict, list]:
     docs, rows = {}, []
     start, end = b"<!-- V14 CLAIMS START -->", b"<!-- V14 CLAIMS END -->"
@@ -7664,21 +7794,20 @@ def claims_docs(checkout: Path) -> tuple[dict, list]:
                 if row.startswith("| ") and not row.startswith(("| Case |", "| ---")):
                     rows.append(dict(zip(columns, row[2:-2].split(" | "), strict=True)))
         else:
-            if path == "docs/SUPPORT_MATRIX.md":
-                # Only the scoped correction to the pre-CLAIMS client wording
-                # is allowed. The signed section and all other bytes stay pinned.
-                prior = (
-                    b'  negotiate 2025-11-25; Claude Code 2.1.x negotiates 2026-07-28. Both serve the\n'
-                    b'  same tools and results in the earlier client observations. July 2026 models\n'
+            if path == CLAIMS_SUPPORT_MATRIX:
+                for prior, scoped in CLAIMS_MATRIX_CORRECTIONS:
+                    require(original.count(prior) == 1, "claims_docs_history")
+                    original = original.replace(prior, scoped, 1)
+                # The text at CLAIMS_BASE is only cut; the digests describe today's passages.
+                original, _ = claims_matrix_split(original)
+                remainder = claims_matrix_remainder(remainder)
+                require(
+                    remainder == original + b"\n",
+                    f"claims_docs_history: {path} changed outside its two reviewed passages, "
+                    "where the text is frozen. If the change is right, add the old and new "
+                    "text to CLAIMS_MATRIX_CORRECTIONS (scripts/protocol_receipts.py) in the "
+                    "same commit",
                 )
-                scoped = (
-                    b'  negotiate 2025-11-25. The installed July probe used `wire-probe/0`.\n'
-                    b'  A development fixture sent `claude-code/2.1.321` metadata. Neither\n'
-                    b'  observation establishes July negotiation by a native Claude Code client\n'
-                    b'  across the 2.1 series. The July 2026 protocol models\n'
-                )
-                require(original.count(prior) == 1, "claims_docs_history")
-                original = original.replace(prior, scoped, 1)
             require(remainder == original + b"\n", "claims_docs_history")
         docs[path] = hashlib.sha256(text).hexdigest()
     return docs, rows

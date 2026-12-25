@@ -44,11 +44,56 @@ rows):
 | Live owner, but HEAD moved away from the build's target, tracked files are edited, or the published index was not healthy when the build began | `missing_provenance` | `missing_provenance` | `index_unavailable` |
 | A sync, update or automatic rebuild failed (`partial_index_failure`), published index untouched | `missing_provenance` | Judged by its own commit: `ready` if it matches HEAD and the tracked tree is clean, otherwise `stale_commit` | Served when `ready`, otherwise `index_unavailable` |
 | The `reindex` tool failed on text (a path or the whole repository), or the index file was replaced from outside | `missing_provenance` | `missing_provenance` | `index_unavailable` |
+| Only semantic work failed in a full build or a commit update | `missing_provenance` | `ready` on the new generation | Text results are served from the new generation; semantic requests are refused |
+| Only semantic work failed in an update of one file or folder | `missing_provenance` | That of the published commit | Served when `ready`, otherwise `index_unavailable` |
 
-After such a failed sync, the build's own record stays behind and names the
-published generation and its file, which that build never modified. Status keeps
-showing `partial_index_failure` until a build succeeds, and that build is again
-a full rebuild. Without a matching record the index is refused.
+After such a failed sync, update or automatic rebuild, the build's own record
+stays behind and names the published generation and its file, which that build
+never modified. Status keeps showing `partial_index_failure` until a build
+succeeds. The next sync is a full rebuild; a `reindex` of one path that succeeds
+also clears the failure, without one. Without a matching record the index is
+refused.
+
+**Builds with semantic work.** When semantic search is enabled, a staged build
+also writes summaries and vectors. If only that work fails, or the semantic
+settings cannot be read, a full build or a commit update publishes its text and
+records the failure in the new generation. Until the gap is filled, semantic
+readiness is not `ready` and its `remediation` and `evidence.last_failure` name
+the stage and error. The next commit, or `mcp-index repository sync` for that
+repository (not `--all`), tries the missing work again. A retry that achieves
+nothing publishes no new generation and puts the old one back into service.
+
+Automatic syncs of the same commit only report the gap, unless they have files
+to index. While no commit arrives, a server or `mcp-index repository watch
+--daemon` that polls the branch tries again after 5 minutes, then 15 minutes, 1,
+4 and 12 hours later, and stops after the fifth try. A new commit or a restart
+starts the count again, and each running server counts for itself. There is no
+automatic retry if the work may have ended its process, if the summary passes
+ran out (`SEMANTIC_SUMMARY_PASS_BUDGET`), or while `partial_index_failure` is
+shown.
+
+**Killed builds.** The process of a build or artifact restore is provably gone
+when its record is from this host and the process no longer exists, or its pid
+now belongs to a process with another start time. The published generation then
+stays in service if it was `ready` or `stale_commit` when the build began and
+its file was not replaced. If it is current and no earlier failure is on record,
+the next sync only puts it back into service.
+
+If the process was killed during semantic work, that work may have ended it. The
+next automatic build, or ordinary sync with something to index, therefore
+publishes text only. The warning stands until a build publishes, also if a build
+in between fails, is stopped or is killed. If the killed build's commit was
+already the published one, an incremental update to the next commit does its
+semantic work as usual and keeps the vectors. `mcp-index repository sync
+--force-full`, also with `--all`, and a whole-repository `reindex` skip the
+precaution; the automatic full rebuild after a force-push does not. After a kill
+at any other time, builds work as usual. With shared artifacts enabled, a sync
+may first install an archive for the commit.
+
+**Stopped builds.** A service shutdown or Ctrl+C during a build, and a restore
+that fails, put a published generation that was `ready` or `stale_commit` back
+into service if its file is untouched, with or without semantic search. Its own
+commit decides. An earlier `partial_index_failure` stays on record.
 
 `stale_commit` without a live rebuild, and every other non-ready state, stay
 fail-closed as before. `get_status` reports `query_status: "serving_stale"`
@@ -61,9 +106,12 @@ same-commit rebuild, or `503` when the repository is not ready. A query
 whose generation is published mid-flight finishes on its open connection to
 the old file (retention keeps that file) and is then refused by the generation
 recheck, so the caller retries against the new generation. Mutating tools
-(`reindex`, `write_summaries`, `summarize_sample`) still require `ready`, and
-while `rebuild` is set the summary writers (`write_summaries`, including task
-mode, and `summarize_sample` with `persist: true`) return `code:
+(`reindex`, `write_summaries`, `summarize_sample`) still require `ready`, except
+that a `reindex` of the whole repository, not of a path in it, also runs in the
+states a rebuild repairs, such as `stale_commit`, `missing_provenance` and
+`scheme_mismatch`. While `rebuild` is set the summary writers
+(`write_summaries`, including task mode,
+and `summarize_sample` with `persist: true`) return `code:
 "rebuild_in_progress"` instead of writing into the generation about to be
 replaced (retry after it publishes). Every summary write is also fenced at the
 write itself, after the provider call: the writer takes the repository writer
@@ -387,14 +435,20 @@ tiers above are unchanged by the upgrade.
 
 ## Summarization runtime (BAML)
 
-Chunk summarization calls its LLM through the generated `baml_sdk` and the
-`baml-bridge` 0.28.0 runtime. Summarization prompts contain the indexed
-repository's source code.
+Summarization prompts contain the indexed repository's source code. A
+configured profile endpoint is called first, directly through its
+OpenAI-compatible API. The Cerebras route after it uses the generated `baml_sdk`
+and the `baml-bridge` 0.28.0 runtime. A single chunk can then also go directly
+to Cerebras, Anthropic or OpenAI, or to the client through MCP sampling, where
+the deployment settings permit it. The rest of this part, up to the call
+timeouts, is about the BAML calls only.
 
 **Run recording and Boundary upload are off by default.** baml-bridge 0.21+
-records every call under `BAML_HOME` (default `~/.baml/btel`). When
-`BOUNDARY_API_KEY` is set or a saved `baml auth login` exists, it also uploads
-the recordings to Boundary's cloud (`api.prod.bcs.boundaryml.com`).
+records every call in `$BAML_HOME/btel`. Without `BAML_HOME` that is `.baml/btel`
+next to the `baml.toml` of the project it runs in, for example a source checkout,
+or `~/.baml/btel` outside a project. When `BOUNDARY_API_KEY` is set or a saved
+`baml auth login` exists, it uploads the recordings to Boundary's cloud
+(`api.prod.bcs.boundaryml.com`).
 `scripts/generate_baml_sdk.py` bakes `off` into the generated SDK as its own
 default, so the default holds no matter which code imports `baml_sdk` first.
 
@@ -412,17 +466,19 @@ default, so the default holds no matter which code imports `baml_sdk` first.
   process to change it.
 - Opting in uploads recordings, which include prompts containing source code,
   to Boundary whenever `BOUNDARY_API_KEY` or a saved Boundary login is present.
-  To keep them local, set `BOUNDARY_API_KEY=local`. Before opting in, consider
-  adding `[bridge] http_bodies = false` to `baml.toml` and regenerating, so
-  recordings omit request and response bodies.
+  To keep them local, set `BOUNDARY_API_KEY=local`. Omitting HTTP bodies
+  (`[bridge] http_bodies = false` in `baml.toml`, then regenerating) does not
+  keep source code out: at `medium` and `high` the recordings still hold the
+  function's inputs.
 
-**LLM call timeouts.** Since baml-bridge 0.21, each LLM call has a 5 minute total
-timeout and a 10 second connect timeout; 0.20.1 had no limit. Repository-scope
-summarization also applies its own per-call timeout (three times
-`call_timeout_s` when configured or three times `timeout_s` otherwise, with a
-15-second minimum). The single-file `summarize_file_chunks` path uses that
-budget by default, or an explicit timeout when supplied. The batch and
-fallback share the file's budget, which is capped by any caller deadline.
+**LLM call timeouts.** Each BAML summary call has a 5 minute total timeout
+and a 10 second connect timeout. A call to a profile endpoint has three times
+`timeout_s`, at least 10 seconds. Summarization also gives each file one budget
+for its whole pass (three times `call_timeout_s` when configured or three times
+`timeout_s` otherwise, with a 15-second minimum). The single-file
+`summarize_file_chunks` path uses that budget by default, or an explicit timeout
+when supplied. The model probe, the batch and the fallback share the file's
+budget, which is capped by any caller deadline.
 
 **SDK API.** In 0.28.0, await `SummarizeFileChunks` and `SummarizeChunkAlone`
 directly. Synchronous calls use the `_sync` suffix, including spec helpers such
@@ -440,15 +496,16 @@ eligible predecessors directly. It never contacts Typesafe AI, reads
 permission for anything else. Generation for unresolved targets and the
 configured profile's model probe, which reuse requires, keep their existing
 gates. A file window or lazy entry which ordinary generation would refuse
-returns no local result either. Each window still covers at most four groups,
+returns no local result either. When a lazy entry is left to generation, a
+direct API prompt can include the verified file, cut to a size limit. Each window still covers at most four groups,
 of four targets then singletons. One target without verified evidence sends its
 whole group to ordinary generation. Turning the mode off applies from the next
 group.
 
 **Shadow sends source.** It is observational only and requires an explicitly
 selected `MCP_DEPLOYMENT_PROFILE=commercial`, `MCP_ALLOW_COMMERCIAL_EGRESS=1`,
-permission for both commercial egress and learned models, and the approved
-`typesafeai` decision provider. An eligible request can send the whole
+permission for both commercial egress and learned models, the approved
+`typesafeai` decision provider and a configured `TYPESAFE_API_KEY`. An eligible request can send the whole
 verified Python file, symbol spans and previous chunk text to Typesafe AI.
 Allow up to four requests per selected file window, in groups of four real
 targets followed by singletons. Each request is limited to 64 KiB of encoded
@@ -488,8 +545,8 @@ Python `ClientSearchOptions(query="make_widget", role="calls")` and STDIO
 `RERANKER_TYPE=role-decision` explicitly on the enhanced dispatcher.
 `MCP_ROLE_DECISIONS` defaults to `off`. Missing roles and disabled or unknown
 modes keep ordinary search ordering. Simple, semantic, fuzzy, history and
-friction searches keep their existing retrieval and report `unsupported_role`
-on successful role requests.
+friction searches, and any other reranker, keep their existing retrieval and
+report `unsupported_role` on successful role requests.
 
 **Shadow can send code.** The `shadow` mode sends the query, requested role,
 relative paths, selected snippets and spans to TypeSafe AI Jev only with
