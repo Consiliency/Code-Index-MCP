@@ -1257,9 +1257,11 @@ def _staged_rebuild_failure(sync_result: IndexSyncResult) -> list[types.TextCont
         {
             "error": "Reindex failed",
             "code": sync_result.code or "reindex_failed",
+            # The cause is the redacted text that `repository sync` prints.
             "details": (
                 "Only semantic work failed, so this update was not published. "
-                "The previous index stays in service."
+                "The previous index stays in service. "
+                f"Cause: {sync_result.semantic_incomplete['error']}"
                 if only_semantic
                 else "The staged repository rebuild did not publish an index."
             ),
