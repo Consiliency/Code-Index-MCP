@@ -88,9 +88,9 @@ def main():
         },
         {
             "category": "A. Exact Symbol (Go-To-Def)",
-            "name": "Find _build_sqlite_baseline function",
-            "native_cmd": lambda: run_native_rg("def _build_sqlite_baseline", cwd),
-            "mcp_path": "/symbol?symbol=_build_sqlite_baseline",
+            "name": "Find _get_vector_backend_status function",
+            "native_cmd": lambda: run_native_rg("def _get_vector_backend_status", cwd),
+            "mcp_path": "/symbol?symbol=_get_vector_backend_status",
             "expected_file": "index_management.py",
         },
         {
