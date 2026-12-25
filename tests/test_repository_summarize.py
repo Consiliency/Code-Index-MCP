@@ -367,8 +367,8 @@ def test_documented_first_build_survives_a_commit_and_a_stopped_build(prefill, m
     summarizer.calls.clear()
     monkeypatch.setenv("SEMANTIC_STAGE_TIMEOUT_SECONDS", "0.000001")
     stopped, _provider = _semantic_force_full(ctx)
-    assert stopped.action == "failed"
-    assert "SEMANTIC_STAGE_TIMEOUT_SECONDS" in stopped.error
+    assert stopped.action == "full_index"
+    assert "SEMANTIC_STAGE_TIMEOUT_SECONDS" in stopped.semantic_incomplete["error"]
 
     # Recovery keeps the summaries, and the build then finishes with more time.
     text_only_sync()

@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections import deque
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -39,6 +40,7 @@ from ..dispatcher.dispatcher_enhanced import (
     EnhancedDispatcher,
     IndexResult,
     IndexResultStatus,
+    SemanticMutationIncomplete,
     _redact_secrets,
     is_grammar_unavailable_result,
     is_unsupported_file_result,
@@ -50,10 +52,16 @@ from ..health.repository_readiness import (
     RepositoryReadinessState,
     coverage_from_marker,
     published_grammar_degradation,
+    published_semantic_incomplete,
 )
 from ..indexing.admission import BOUNDED_PATH_POLICY
 from ..indexing.change_detector import ChangeDetector, nul_fields, read_git_inventory
-from ..indexing.lock_registry import clear_rebuild_owner, lock_registry, record_rebuild_owner
+from ..indexing.lock_registry import (
+    clear_rebuild_owner,
+    interrupted_semantic_build,
+    lock_registry,
+    record_rebuild_owner,
+)
 from ..plugins.language_registry import get_language_by_extension
 from ..utils import grammar_cache
 from ..utils.memory_release import release_rebuild_memory
@@ -147,6 +155,12 @@ class IndexSyncResult:
     #: Languages the published generation left out because their grammars
     #: were unavailable, as stored in the marker (#117); None when complete.
     degraded_languages: Optional[Dict[str, Any]] = None
+    #: Why semantic work is unfinished (``stage`` and ``error``): of the
+    #: published generation, whose text is complete, or of a scoped update that
+    #: was dropped for that reason alone. None when nothing is missing.
+    semantic_incomplete: Optional[Dict[str, Any]] = None
+    #: Nothing was published, and the intact previous generation still serves.
+    previous_generation_serving: bool = False
     #: The registry recorded failure against the admitted owner.
     failure_recorded: bool = False
     #: Durable effects of this writer's unpublished generation.
@@ -175,6 +189,10 @@ class UpdateResult:
     #: language is dropped from the generation and recorded in its marker.
     deferred: int = 0
     degraded_languages: Optional[Dict[str, Dict[str, Any]]] = None
+    #: How many of ``failed`` and of ``errors`` are semantic work on files
+    #: whose text rows were stored.
+    semantic_only_failures: int = 0
+    semantic_only_errors: int = 0
 
     def __post_init__(self) -> None:
         if self.errors is None:
@@ -192,11 +210,20 @@ class UpdateResult:
 
     @property
     def files_processed(self) -> int:
-        return self.indexed + self.deleted + self.moved
+        return self.indexed + self.deleted + self.moved + self.semantic_only_failures
 
     @property
     def clean(self) -> bool:
         return self.failed == 0 and self.skipped == 0 and not self.errors
+
+    @property
+    def text_clean(self) -> bool:
+        """True when all text work succeeded, whatever happened to semantic work."""
+        return (
+            self.failed == self.semantic_only_failures
+            and self.skipped == 0
+            and len(self.errors) == self.semantic_only_errors
+        )
 
 
 @dataclass
@@ -274,6 +301,10 @@ _GENERATION_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 _GENERATION_SIDECARS = ("-wal", "-shm", "-journal")
 #: An operator pin: ``generations/<id>.keep`` keeps that generation forever.
 _GENERATION_PIN_SUFFIX = ".keep"
+#: Files per batch when finishing vectors an earlier update left out.
+_SEMANTIC_REPAIR_BATCH = 64
+#: Failures in a row (a timeout counts twice) that end such a repair.
+_SEMANTIC_REPAIR_FAILURES = 4
 #: Failed (never published) generations kept as evidence, newest first.
 _FAILED_GENERATION_RETENTION = 1
 
@@ -498,6 +529,19 @@ class ArtifactIncompleteError(StagedRebuildError):
 #: Other exception text (OS, SQLite, plugin errors) can carry private detail, so
 #: only their type is reported; per-file detail comes from ``UpdateResult.errors``.
 _DESCRIBED_REBUILD_ERRORS = (StagedRebuildError, RebuildShutdownRequested, SnapshotStalledError)
+
+
+class SemanticStageError(StagedRebuildError):
+    """Only semantic work failed; the published generation is still intact and current."""
+
+    def __init__(self, message: str, *, stage: str = "failed"):
+        super().__init__(message)
+        self.stage = stage
+
+
+class RetainedVectorsLost(RuntimeError):
+    """The vector store answered, but no longer holds vectors the index refers to."""
+
 
 #: How often a running git subprocess is checked for shutdown and its deadline.
 _GIT_POLL_SECONDS = 0.25
@@ -1067,6 +1111,38 @@ class GitAwareIndexManager:
                 ),
             )
 
+        # A build that died during semantic work left the published generation
+        # intact. Unless the operator forces a full build, publish text first:
+        # repeating the same semantic work could end the process again.
+        interrupted = (
+            repo_info.staleness_reason == "index_publication_pending"
+            and interrupted_semantic_build(
+                repo_path,
+                registration_id=repo_info.registration_id,
+                published_generation=repo_info.index_generation,
+            )
+        )
+        semantic_incomplete = (
+            self._published_semantic_incomplete(repo_info)
+            if getattr(self.dispatcher, "_semantic_enabled", False) is True
+            else None
+        )
+        if (
+            interrupted
+            and not force_full
+            and readiness.ready
+            and current_commit == last_indexed_commit
+            and self.registry.release_generation_mutation(
+                repo_id,
+                error="The previous update did not finish",
+                expected_registration_id=repo_info.registration_id,
+                expected_generation=repo_info.index_generation,
+            )
+        ):
+            # Nothing is left to index, so the published generation simply
+            # goes back into service. The next request may retry semantics.
+            repo_info.staleness_reason = None
+
         # Matching provenance is insufficient when the database is not ready.
         if (
             current_commit == last_indexed_commit
@@ -1091,10 +1167,23 @@ class GitAwareIndexManager:
                     expected_registration_id=repo_info.registration_id,
                     require_auto_sync=require_auto_sync,
                 )
+            if semantic_incomplete and not require_auto_sync and not interrupted:
+                # Automatic same-commit syncs (one per file event) only report
+                # it: retrying there would repeat provider calls and create a
+                # vector collection each time. The next commit retries too.
+                logger.info("Retrying unfinished semantic work of %s", repo_id)
+                return self._rebuild_repository_index_locked(
+                    repo_id,
+                    changes=ChangeSet(added=[], modified=[], deleted=[], renamed=[]),
+                    changes_commit=current_commit,
+                    expected_registration_id=repo_info.registration_id,
+                    semantic_retry=True,
+                )
             return IndexSyncResult(
                 action="up_to_date",
                 commit=current_commit,
                 duration_seconds=(datetime.now() - start_time).total_seconds(),
+                semantic_incomplete=semantic_incomplete,
             )
 
         if repo_info.artifact_enabled and not force_full:
@@ -1113,7 +1202,10 @@ class GitAwareIndexManager:
             full_reason = "no previously indexed commit"
         elif not index_exists_before_mutation:
             full_reason = "no durable index to update"
-        elif repo_info.staleness_reason in {"index_publication_pending", "partial_index_failure"}:
+        elif not interrupted and repo_info.staleness_reason in {
+            "index_publication_pending",
+            "partial_index_failure",
+        }:
             full_reason = f"previous generation left {repo_info.staleness_reason}"
         elif (published_grammar_degradation(Path(repo_info.index_path)) or {}).get("unreadable"):
             full_reason = "grammar-degradation marker unreadable"
@@ -1152,6 +1244,7 @@ class GitAwareIndexManager:
             expected_registration_id=repo_info.registration_id,
             require_auto_sync=require_auto_sync,
             full_reason=full_reason,
+            text_only=interrupted and not force_full,
         )
 
     def rebuild_repository_index(self, repo_id: str) -> IndexSyncResult:
@@ -1386,7 +1479,20 @@ class GitAwareIndexManager:
         verify_stage=None,
         changes_commit: Optional[str] = None,
         full_reason: Optional[str] = None,
+        text_only: bool = False,
+        semantic_retry: bool = False,
     ) -> IndexSyncResult:
+        """Build a sibling generation and publish it.
+
+        When only semantic work fails, a full or incremental build still
+        publishes its complete text, marked semantic-incomplete. A scoped
+        update, or a build stopped by shutdown, is dropped instead and the
+        published generation goes back into service. ``text_only`` skips the
+        semantic work of a build whose predecessor may have died doing it.
+        ``semantic_retry`` marks a build with no text to index: unless it makes
+        progress, whatever stops it, the published generation goes back into
+        service.
+        """
         start_time = datetime.now()
         repo_info = self.registry.get_repository(repo_id)
         if repo_info is None:
@@ -1512,6 +1618,19 @@ class GitAwareIndexManager:
         full_call_completed = False
         mutation_admitted = False
         build_owner = None
+        semantic_enabled = getattr(self.dispatcher, "_semantic_enabled", False) is True
+        # Restores verify their vectors as part of the artifact: no partial result.
+        semantic_optional = semantic_enabled and stage_operation is None
+        # In these states the staged build never touches the published files.
+        published_intact = readiness.state in {
+            RepositoryReadinessState.READY,
+            RepositoryReadinessState.STALE_COMMIT,
+        }
+        semantic_retry = semantic_retry and semantic_optional and published_intact
+        semantic_problem: Optional[Dict[str, Any]] = None
+        previous_marker = (
+            self._published_semantic_incomplete(repo_info) if semantic_enabled else None
+        )
 
         try:
             # Recorded before the fence goes up, so readers keep serving the
@@ -1523,7 +1642,18 @@ class GitAwareIndexManager:
                 registration_id=repo_info.registration_id,
                 published_generation=repo_info.index_generation,
                 target_commit=current_commit,
+                **(
+                    {"semantic": True}
+                    if semantic_enabled
+                    and published_intact
+                    and not replace_derived
+                    and not text_only
+                    else {}
+                ),
             )
+            if semantic_retry and build_owner is None:
+                # Without the record readers could not use the index meanwhile.
+                raise SemanticStageError("The rebuild owner record could not be written")
             self.registry.begin_generation_mutation(
                 repo_id,
                 expected_registration_id=repo_info.registration_id,
@@ -1654,10 +1784,50 @@ class GitAwareIndexManager:
                     connection.execute("DELETE FROM query_cache")
                     connection.execute("DELETE FROM parse_cache")
             self._rebuild_checkpoint("stage_created")
-            if getattr(self.dispatcher, "_semantic_enabled", False) is True:
+            if semantic_enabled:
                 if not callable(getattr(self.dispatcher, "_semantic_lease", None)):
                     raise StagedRebuildError("Staged semantic integration unavailable")
-                self._copy_retained_vectors(repo_id, stage_ctx)
+                assert self.dispatcher is not None
+                try:
+                    if semantic_optional and text_only:
+                        raise SemanticStageError(
+                            "The previous update did not finish, so this one updated text only",
+                            stage="interrupted",
+                        )
+                    self._copy_retained_vectors(repo_id, stage_ctx)
+                    if semantic_optional:
+                        # Prove the vector store opens before indexing relies on it.
+                        with self.dispatcher._semantic_lease(stage_ctx):
+                            pass
+                except Exception as exc:
+                    if self._shutdown.is_set():
+                        raise RebuildShutdownRequested(
+                            "service shutdown requested while copying vectors"
+                        ) from exc
+                    if replace_derived:
+                        raise
+                    problem = self._semantic_problem("vector_store", exc, repo_path)
+                    if (
+                        semantic_retry
+                        and isinstance(exc, RetainedVectorsLost)
+                        and self._stage_accepts_vectors(repo_id, stage_ctx)
+                    ):
+                        # Every retry would miss the same vectors again, so
+                        # embed the files anew. Other errors may pass.
+                        logger.warning(
+                            "Stored vectors of %s are lost (%s); embedding all files again",
+                            repo_id,
+                            problem["error"],
+                        )
+                        self._drop_vector_links(stage_store, profile)
+                        self._discard_unowned_vectors(repo_id, stage_ctx)
+                    elif semantic_retry or not semantic_optional:
+                        # Publishing would only lose the vectors that still exist.
+                        raise SemanticStageError(problem["error"], stage=problem["stage"]) from exc
+                    else:
+                        semantic_problem = problem
+                        self._drop_vector_links(stage_store, profile)
+                        stage_ctx = replace(stage_ctx, text_only=True)
             # Per-language degradation is opt-in for staged full and incremental
             # builds only; gateway and subdirectory stage operations stay fail-
             # closed. Availability is decided once, here (#117).
@@ -1669,7 +1839,12 @@ class GitAwareIndexManager:
                 )
 
             if stage_operation is not None:
-                result = stage_operation(stage_ctx)
+                try:
+                    result = stage_operation(stage_ctx)
+                except SemanticMutationIncomplete as exc:
+                    if not semantic_enabled:
+                        raise
+                    raise SemanticStageError(str(exc)) from exc
                 if verify_stage is not None:
                     verify_stage(hashes, stored)
                     # A verified complete restore replaces every derived row,
@@ -1767,6 +1942,19 @@ class GitAwareIndexManager:
                     result = self._incremental_index_update(repo_id, stage_ctx, admitted)
                 result.deleted += removed_shared
                 result.ignored += not_admitted
+                if (
+                    previous_marker
+                    and semantic_optional
+                    and not stage_ctx.text_only
+                    and result.text_clean
+                    and not self._shutdown.is_set()
+                    # Nothing embedded and something failed: do not add more
+                    # calls to a provider that looks down.
+                    and (result.clean or (result.semantic or {}).get("semantic_indexed"))
+                ):
+                    attempted = set(admitted.added) | set(admitted.modified)
+                    attempted.update(new_path for _old, new_path in admitted.renamed)
+                    self._repair_missing_semantics(stage_ctx, profile, attempted, result)
             if not result.clean:
                 if self._shutdown.is_set():
                     # The walk stopped because the service is shutting down:
@@ -1775,11 +1963,17 @@ class GitAwareIndexManager:
                     raise RebuildShutdownRequested(
                         "service shutdown requested during the index walk"
                     )
-                raise StagedRebuildError(
-                    "Staged full index did not complete cleanly"
-                    if changes is None
-                    else "Staged index update did not complete cleanly"
-                )
+                semantic_only = semantic_enabled and not replace_derived and result.text_clean
+                if semantic_only and semantic_optional:
+                    semantic_problem = self._semantic_problem_from_result(result, repo_path)
+                elif semantic_only:
+                    raise SemanticStageError("Semantic work did not complete")
+                else:
+                    raise StagedRebuildError(
+                        "Staged full index did not complete cleanly"
+                        if changes is None
+                        else "Staged index update did not complete cleanly"
+                    )
             degradation = None
             if grammar_availability is not None:
                 degradation = self._apply_grammar_degradation(
@@ -1815,8 +2009,70 @@ class GitAwareIndexManager:
             # copied hashes as evidence that it regenerated the source.
             if full_call_completed and result.indexed < len(admitted_hashes):
                 raise StagedRebuildError("Full walk did not index every admitted source file")
-            if getattr(self.dispatcher, "_semantic_enabled", False) is True:
-                self._finalize_staged_vectors(repo_id, stage_ctx)
+            if semantic_enabled and not stage_ctx.text_only:
+                try:
+                    if semantic_problem is not None:
+                        self._discard_unowned_vectors(repo_id, stage_ctx)
+                    self._finalize_staged_vectors(repo_id, stage_ctx)
+                    if semantic_problem is not None and not self._semantics_missing(
+                        stage_ctx, profile
+                    ):
+                        # A late timeout can still have stored everything.
+                        semantic_problem = None
+                except Exception as exc:
+                    if self._shutdown.is_set():
+                        raise RebuildShutdownRequested(
+                            "service shutdown requested while verifying vectors"
+                        ) from exc
+                    if replace_derived:
+                        raise
+                    problem = self._semantic_problem("vector_verification", exc, repo_path)
+                    if semantic_retry or not semantic_optional:
+                        raise SemanticStageError(problem["error"], stage=problem["stage"]) from exc
+                    semantic_problem = semantic_problem or problem
+                    self._drop_vector_links(stage_store, profile)
+            if semantic_optional:
+                # The stage inherits the marker even when the published copy
+                # could not be read. Clear it only once nothing is missing.
+                inherited = previous_marker or stage_store.get_semantic_incomplete()
+                if (
+                    semantic_problem is None
+                    and inherited
+                    and self._semantics_missing(stage_ctx, profile)
+                ):
+                    semantic_problem = {
+                        "stage": "incomplete",
+                        "error": "Some files still lack summaries or vectors",
+                    }
+                if (
+                    semantic_retry
+                    and semantic_problem is not None
+                    and not any(
+                        (result.semantic or {}).get(key)
+                        for key in ("semantic_indexed", "summaries_written")
+                    )
+                ):
+                    raise SemanticStageError(
+                        semantic_problem["error"], stage=semantic_problem["stage"]
+                    )
+                if semantic_problem is not None:
+                    self._merge_semantic_result(
+                        result,
+                        {
+                            "semantic_stage": semantic_problem["stage"],
+                            "semantic_error": semantic_problem["error"],
+                        },
+                    )
+                    logger.warning(
+                        "Publishing current text of %s; semantic search is not ready (%s: %s)",
+                        repo_id,
+                        semantic_problem["stage"],
+                        semantic_problem["error"],
+                    )
+                stage_store.set_semantic_incomplete(semantic_problem)
+            elif previous_marker and not self._semantics_missing(stage_ctx, profile):
+                # A scoped update or a restored artifact filled the gap.
+                stage_store.set_semantic_incomplete(None)
             stage_store.rebuild_generation_indexes(admitted_hashes=admitted_hashes)
             # Parser inputs are disposable; all published paths remain canonical.
             with stage_store._get_connection() as connection:
@@ -1898,7 +2154,11 @@ class GitAwareIndexManager:
                             "stage": "force_full_completed",
                             "stage_family": "final_closeout",
                             "in_flight_path": None,
-                            "blocker_source": "final_closeout",
+                            "blocker_source": (
+                                self._trace_blocker_source(result)
+                                if semantic_problem
+                                else "final_closeout"
+                            ),
                         },
                     )
                 except Exception as exc:
@@ -1916,7 +2176,9 @@ class GitAwareIndexManager:
                     "previous_state": readiness.state.value,
                     "quarantine_path": str(quarantine_path) if quarantine_path else None,
                     "coverage": coverage_from_marker(published_marker),
+                    **({"semantic_incomplete": semantic_problem} if semantic_problem else {}),
                 },
+                semantic_incomplete=semantic_problem,
                 semantic=result.semantic,
                 duration_seconds=(datetime.now() - start_time).total_seconds(),
                 degraded_languages=(
@@ -1936,20 +2198,35 @@ class GitAwareIndexManager:
             failure_recorded = False
             failed_database_retained = False
             failed_history_recorded = False
+            previous_generation_serving = False
             if mutation_admitted:
-                failure_recorded = self.registry.fail_generation_mutation(
-                    repo_id,
-                    error=error,
-                    expected_registration_id=repo_info.registration_id,
-                    expected_generation=repo_info.index_generation,
-                )
+                # Text work did not fail and nothing touched the published
+                # generation, so put it back into service as it was.
+                if published_intact and (
+                    semantic_retry
+                    or isinstance(exc, SemanticStageError)
+                    or (semantic_enabled and isinstance(exc, RebuildShutdownRequested))
+                ):
+                    previous_generation_serving = self.registry.release_generation_mutation(
+                        repo_id,
+                        error=error,
+                        expected_registration_id=repo_info.registration_id,
+                        expected_generation=repo_info.index_generation,
+                    )
+                if not previous_generation_serving:
+                    failure_recorded = self.registry.fail_generation_mutation(
+                        repo_id,
+                        error=error,
+                        expected_registration_id=repo_info.registration_id,
+                        expected_generation=repo_info.index_generation,
+                    )
                 if failure_recorded:
                     self.failed_builds[repo_id] = (repo_info.registration_id, current_commit)
                 if generation_path.exists():
                     # Keep the newest failed generation as evidence; older
                     # recorded failures are removed (#114 review N6).
                     self._prune_superseded_generations(generation_dir, failed_generation=generation)
-                    if not failure_recorded:
+                    if not failure_recorded and not previous_generation_serving:
                         failed_database_retained = generation_path.is_file()
                         try:
                             history = _read_generation_history(
@@ -1979,6 +2256,22 @@ class GitAwareIndexManager:
                         "runtime_restore_declined_reason": "old_generation_retained",
                     },
                 )
+            semantic_failure = (
+                {"stage": exc.stage, "error": _safe_error_text(exc, [str(repo_path)])}
+                if isinstance(exc, SemanticStageError)
+                and (previous_generation_serving or not mutation_admitted)
+                else None
+            )
+            if semantic_retry and semantic_failure:
+                # The text was and still is current; only the retry got nowhere.
+                return IndexSyncResult(
+                    action="up_to_date",
+                    commit=current_commit,
+                    semantic=result.semantic,
+                    duration_seconds=(datetime.now() - start_time).total_seconds(),
+                    semantic_incomplete=semantic_failure,
+                    previous_generation_serving=True,
+                )
             return IndexSyncResult(
                 action="failed",
                 commit=current_commit,
@@ -1988,9 +2281,22 @@ class GitAwareIndexManager:
                 duration_seconds=(datetime.now() - start_time).total_seconds(),
                 code=exc.code if isinstance(exc, StagedRebuildError) else None,
                 failure_recorded=failure_recorded,
+                previous_generation_serving=previous_generation_serving,
+                semantic_incomplete=semantic_failure,
                 failed_database_retained=failed_database_retained,
                 failed_history_recorded=failed_history_recorded,
             )
+        except (KeyboardInterrupt, SystemExit) as exc:
+            # Ctrl+C is a shutdown request. The owner record is about to go,
+            # and without it readers would refuse the untouched generation.
+            if mutation_admitted and published_intact and semantic_enabled:
+                self.registry.release_generation_mutation(
+                    repo_id,
+                    error=f"The update was interrupted ({type(exc).__name__})",
+                    expected_registration_id=repo_info.registration_id,
+                    expected_generation=repo_info.index_generation,
+                )
+            raise
         finally:
             if force_full:
                 self._finalize_running_force_full_trace_as_interrupted(
@@ -2442,6 +2748,184 @@ class GitAwareIndexManager:
         except OSError, subprocess.SubprocessError, UnicodeDecodeError:
             return False
 
+    @staticmethod
+    def _published_semantic_incomplete(repo_info: Any) -> Optional[Dict[str, Any]]:
+        """The published generation's semantic-incomplete marker, if it has one."""
+        index_path = getattr(repo_info, "index_path", None)
+        return published_semantic_incomplete(Path(index_path)) if index_path else None
+
+    @staticmethod
+    def _semantic_problem(stage: str, exc: Exception, repo_path: Path) -> Dict[str, Any]:
+        """Describe why semantic work stopped, without provider or store payloads."""
+        if isinstance(exc, StagedRebuildError):
+            stage = exc.stage if isinstance(exc, SemanticStageError) else stage
+            return {"stage": stage, "error": _safe_error_text(exc, [str(repo_path)])}
+        # The indexer says so when the embedding side failed, not the store.
+        stage = getattr(exc, "semantic_stage", stage)
+        what = "The embedding provider" if stage == "embedding" else "The vector store"
+        return {"stage": stage, "error": f"{what} could not be used ({type(exc).__name__})"}
+
+    @staticmethod
+    def _semantic_problem_from_result(result: UpdateResult, repo_path: Path) -> Dict[str, Any]:
+        semantic = result.semantic or {}
+        text = semantic.get("semantic_error") or "Semantic work did not complete"
+        # File errors can name the disposable staging copy; keep only the
+        # repository-relative part of such paths.
+        text = re.sub(r"\S*/\.current\.db\.staging-[^/\s]+/source/", "", str(text))
+        return {
+            "stage": str(semantic.get("semantic_stage") or "failed"),
+            "error": _safe_error_text(text, [str(repo_path)]),
+        }
+
+    @staticmethod
+    def _drop_vector_links(store: SQLiteStore, profile: str) -> None:
+        """Forget staged vectors that cannot be trusted; a later update embeds them again."""
+        with store._get_connection() as connection:
+            connection.execute("DELETE FROM semantic_points WHERE profile_id=?", (profile,))
+
+    def _paths_missing_semantics(
+        self, ctx: RepoContext, profile: str
+    ) -> Tuple[List[str], List[str]]:
+        assert self.dispatcher is not None
+        contract = self.dispatcher.get_semantic_summary_contract(ctx) or {}
+        return ctx.sqlite_store.paths_missing_semantics(profile, contract.get("prompt_fingerprint"))
+
+    def _semantics_missing(self, ctx: RepoContext, profile: str) -> bool:
+        """Whether files lack summaries or vectors; True when that cannot be told."""
+        try:
+            return any(self._paths_missing_semantics(ctx, profile))
+        except sqlite3.Error:
+            raise
+        except Exception as exc:
+            logger.warning("Missing semantic work not listed (%s)", type(exc).__name__)
+            return True
+
+    def _stage_accepts_vectors(self, repo_id: str, ctx: RepoContext) -> bool:
+        """Whether both the embedding provider and the vector store work right now."""
+        assert self.dispatcher is not None
+        assert self.dispatcher._semantic_registry is not None
+        try:
+            with self.dispatcher._semantic_registry.lease(repo_id, ctx=ctx) as staged:
+                staged._prepare_for_writes()
+                staged.qdrant.get_collections()
+            return True
+        except Exception:
+            return False
+
+    def _repair_missing_semantics(
+        self, ctx: RepoContext, profile: str, attempted: set, result: UpdateResult
+    ) -> None:
+        """Finish only the semantic work earlier generations left undone.
+
+        Files that lack nothing but vectors go first, in small batches: each
+        has its own deadline and its vectors persist. A failed batch is retried
+        file by file, so a rejected file does not hold up the others. Several
+        failures in a row look like an outage and end the repair. Files without
+        summaries form one batch, so the summary pass budget still limits
+        spending.
+        """
+        assert self.dispatcher is not None
+        try:
+            vectors_only, no_summary = self._paths_missing_semantics(ctx, profile)
+        except sqlite3.Error:
+            raise
+        except Exception as exc:
+            result.errors.append(f"Missing semantic work not listed ({type(exc).__name__})")
+            result.semantic_only_errors += 1
+            return
+
+        def pending(paths: List[str]) -> List[str]:
+            return [
+                path
+                for path in paths
+                if path not in attempted and (ctx.workspace_root / path).is_file()
+            ]
+
+        vectors_only, no_summary = pending(vectors_only), pending(no_summary)
+        batches = deque(
+            vectors_only[start : start + _SEMANTIC_REPAIR_BATCH]
+            for start in range(0, len(vectors_only), _SEMANTIC_REPAIR_BATCH)
+        )
+        if no_summary:
+            batches.append(no_summary)
+        failures = 0
+        while batches:
+            batch = batches.popleft()
+            if self._shutdown.is_set():
+                # Not clean, so the marker cannot be cleared by accident.
+                result.errors.append("Semantic repair stopped by shutdown")
+                result.semantic_only_errors += 1
+                return
+            paths = [ctx.workspace_root / path for path in batch]
+            with ctx.sqlite_store._get_connection() as connection:
+                # Retained rows carry canonical paths; semantic work selects
+                # by staged path. Publication restores the canonical ones.
+                connection.executemany(
+                    "UPDATE files SET path=? WHERE relative_path=?",
+                    [(str(path), relative) for path, relative in zip(paths, batch)],
+                )
+            try:
+                semantic = self.dispatcher.rebuild_semantic_for_paths(
+                    ctx, paths, cancel_check=self._shutdown.is_set
+                )
+            except sqlite3.Error:
+                raise
+            except Exception as exc:
+                semantic = {
+                    "semantic_failed": len(batch),
+                    "semantic_stage": getattr(exc, "semantic_stage", "failed"),
+                    "semantic_error": f"Semantic repair failed ({type(exc).__name__})",
+                }
+            self._merge_semantic_result(result, semantic)
+            if not (semantic.get("semantic_failed") or semantic.get("semantic_blocked")):
+                failures = 0
+                continue
+            # A timeout is slow to repeat, so two of them are already enough.
+            failures += 2 if "timeout" in str(semantic.get("semantic_stage")) else 1
+            if len(batch) > 1 and batch is not no_summary and failures < _SEMANTIC_REPAIR_FAILURES:
+                # One rejected file fails its whole batch: try the rest without it.
+                missing = set(self._paths_missing_semantics(ctx, profile)[0])
+                batches.extendleft([path] for path in reversed(batch) if path in missing)
+                continue
+            result.errors.append("Unfinished semantic work was not repaired")
+            result.semantic_only_errors += 1
+            if failures >= _SEMANTIC_REPAIR_FAILURES:
+                return
+
+    def _discard_unowned_vectors(self, repo_id: str, ctx: RepoContext) -> None:
+        """Remove staged points a failed file wrote before its links were stored."""
+        assert self.dispatcher is not None
+        assert self.dispatcher._semantic_registry is not None
+        with self.dispatcher._semantic_registry.lease(repo_id, ctx=ctx) as staged:
+            if not any(
+                item.name == staged.collection
+                for item in staged.qdrant.get_collections().collections
+            ):
+                return
+            with ctx.sqlite_store._get_connection() as connection:
+                owned = {
+                    row[0]
+                    for row in connection.execute(
+                        "SELECT point_id FROM semantic_points WHERE profile_id=?",
+                        (staged.semantic_profile.profile_id,),
+                    )
+                }
+            owned.add(staged.PROVENANCE_POINT_ID)
+            unowned: List[Any] = []
+            offset = None
+            while True:
+                points, offset = staged.qdrant.scroll(
+                    collection_name=staged.collection,
+                    limit=1000,
+                    offset=offset,
+                    with_payload=False,
+                    with_vectors=False,
+                )
+                unowned.extend(point.id for point in points if point.id not in owned)
+                if offset is None:
+                    break
+            staged.delete_remote_points(unowned, collection=staged.collection)
+
     def _finalize_staged_vectors(self, repo_id: str, ctx: RepoContext) -> None:
         """Drain only this unpublished owner and verify its live point mappings."""
         from qdrant_client import models
@@ -2556,11 +3040,11 @@ class GitAwareIndexManager:
                         with_vectors=True,
                     )
                     if {point.id for point in points} != set(ids):
-                        raise RuntimeError("Retained vector mappings are incomplete")
+                        raise RetainedVectorsLost("Retained vector mappings are incomplete")
                     copied_points = []
                     for point in points:
                         if point.vector is None:
-                            raise RuntimeError("Retained vector payload is missing")
+                            raise RetainedVectorsLost("Retained vector payload is missing")
                         copied_points.append(
                             models.PointStruct(
                                 id=point.id,
@@ -3154,6 +3638,9 @@ class GitAwareIndexManager:
         ):
             result.failed += 1
             result.errors.append("Required semantic mutation did not complete")
+            if not self._semantic_storage_closeout(mutation.semantic):
+                result.semantic_only_failures += 1
+                result.semantic_only_errors += 1
             return
         if mutation.status == success_status:
             setattr(result, success_counter, getattr(result, success_counter) + 1)
@@ -3414,6 +3901,8 @@ class GitAwareIndexManager:
         semantic_error = self._semantic_stage_error(result.semantic)
         if semantic_error:
             result.errors.append(semantic_error)
+            if not self._semantic_storage_closeout(result.semantic or {}):
+                result.semantic_only_errors += 1
         result.duration_seconds = (datetime.now() - start_time).total_seconds()
         logger.info(f"Indexed {total_indexed} files in {repo_info.name}")
 

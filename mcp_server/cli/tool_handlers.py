@@ -1264,11 +1264,20 @@ def _scoped_rebuild_required() -> list[types.TextContent]:
 
 
 def _staged_rebuild_failure(sync_result: IndexSyncResult) -> list[types.TextContent]:
+    only_semantic = (
+        getattr(sync_result, "previous_generation_serving", False) is True
+        and getattr(sync_result, "semantic_incomplete", None) is not None
+    )
     return _json_text_response(
         {
             "error": "Reindex failed",
             "code": sync_result.code or "reindex_failed",
-            "details": "The staged repository rebuild did not publish an index.",
+            "details": (
+                "Only semantic work failed, so this update was not published. "
+                "The previous index stays in service."
+                if only_semantic
+                else "The staged repository rebuild did not publish an index."
+            ),
             "readiness": sync_result.readiness,
             **staged_reindex_failure_effect(sync_result),
         }

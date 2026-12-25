@@ -42,6 +42,7 @@ from .core.logging import setup_logging
 from .core.repo_resolver import (
     RepositoryWriteRefused,
     WriteTarget,
+    _only_semantic_work_failed,
     run_repository_mutation,
 )
 from .dispatcher.dispatcher_enhanced import EnhancedDispatcher
@@ -2389,6 +2390,7 @@ async def reindex(
                         **(semantic if isinstance(semantic, dict) else {}),
                         "indexed_files": int(status == "indexed"),
                         "failed_files": int(failed),
+                        "semantic_only_failure": _only_semantic_work_failed(result),
                     }
                 return dispatcher.index_directory(current, source_target, recursive=True)
 

@@ -41,6 +41,8 @@ class RepoContext:
     registry_entry: RepositoryInfo
     requested_path: Path | None = None
     staging: bool = False
+    #: Index text only; the dispatcher then borrows no semantic resources.
+    text_only: bool = False
 
     @property
     def generation_key(self) -> tuple:

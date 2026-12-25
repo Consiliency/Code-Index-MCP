@@ -11,14 +11,18 @@ from collections import OrderedDict
 import contextvars
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
 
-from mcp_server.indexing.lock_registry import live_rebuild_owner
+from mcp_server.indexing.lock_registry import interrupted_semantic_build, live_rebuild_owner
 from mcp_server.storage.repo_identity import compute_repo_id
-from mcp_server.storage.sqlite_store import evaluate_chunk_scheme, read_grammar_degradation
+from mcp_server.storage.sqlite_store import (
+    evaluate_chunk_scheme,
+    read_grammar_degradation,
+    read_semantic_incomplete,
+)
 from mcp_server.utils.subprocess_env import get_full_env
 
 #: ``coverage.state`` values (Consiliency/Code-Index-MCP#117).
@@ -328,6 +332,19 @@ def published_grammar_degradation(index_path: Optional[Path]) -> Optional[dict]:
     return None if marker is _UNREAD else marker
 
 
+def published_semantic_incomplete(index_path: Path) -> Optional[dict]:
+    """Return a published index's semantic-incomplete marker, or None.
+
+    Reads the file directly: the marker is written before publication and
+    never changes afterwards.
+    """
+    try:
+        with closing(sqlite3.connect(index_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            return read_semantic_incomplete(conn)
+    except sqlite3.Error, OSError, ValueError:
+        return None
+
+
 def coverage_from_marker(marker: Optional[dict]) -> dict[str, Any]:
     """Build the readiness ``coverage`` object from a degradation marker.
 
@@ -459,6 +476,14 @@ class ReadinessClassifier:
                     "target_commit": owner.get("target_commit"),
                     "started_at": owner.get("started_at"),
                 }
+            elif owner is None and interrupted_semantic_build(
+                registered_path,
+                registration_id=getattr(repo_info, "registration_id", None),
+                published_generation=getattr(repo_info, "index_generation", None),
+            ):
+                # The dead build never touched the published generation, so it
+                # is judged by its own commit: current text stays in service.
+                staleness_reason = None
 
         if live_git_required and (current_branch is None or current_commit is None):
             state = RepositoryReadinessState.UNREGISTERED_REPOSITORY
@@ -668,6 +693,48 @@ class ReadinessClassifier:
 
     @classmethod
     def classify_semantic_registered(
+        cls,
+        repo_info: Any,
+        sqlite_store: Any,
+    ) -> SemanticReadiness:
+        """Classify semantic evidence, naming the last semantic failure if one is recorded."""
+        readiness = cls._classify_semantic_evidence(repo_info, sqlite_store)
+        getter = getattr(sqlite_store, "get_semantic_incomplete", None)
+        try:
+            marker = getter() if callable(getter) and readiness.profile_id is not None else None
+        except Exception:
+            # Fail closed: a marker may be there.
+            return replace(
+                readiness,
+                state=(
+                    SemanticReadinessState.VECTORS_MISSING if readiness.ready else readiness.state
+                ),
+                remediation=(
+                    "The index could not be read, so it is not known whether the last semantic "
+                    "update finished. Resolve the index problem first."
+                ),
+            )
+        if not isinstance(marker, dict):
+            return readiness
+        return replace(
+            readiness,
+            # The recorded failure wins over evidence that looks complete.
+            state=(SemanticReadinessState.VECTORS_MISSING if readiness.ready else readiness.state),
+            remediation=(
+                "The last semantic update did not finish "
+                f"({marker['stage']}: {marker['error']}). Fix the cause, then run "
+                "`mcp-index repository sync`; the next index update also retries it. If the "
+                "cause is fixed and the problem remains, add --force-full to rebuild all "
+                "vectors. For text search only, set SEMANTIC_SEARCH_ENABLED=false."
+            ),
+            evidence={
+                **(readiness.evidence or {}),
+                "last_failure": {"stage": marker["stage"], "error": marker["error"]},
+            },
+        )
+
+    @classmethod
+    def _classify_semantic_evidence(
         cls,
         repo_info: Any,
         sqlite_store: Any,

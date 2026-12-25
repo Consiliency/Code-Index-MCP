@@ -1,0 +1,726 @@
+"""Text search keeps working when only the semantic part of an index update fails."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import importlib
+import json
+import os
+import signal
+import sqlite3
+import subprocess
+import tarfile
+import time
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
+
+import jsonschema
+import pytest
+
+from mcp_server.artifacts.artifact_download import IndexArtifactDownloader
+from mcp_server.artifacts.artifact_upload import IndexArtifactUploader
+from mcp_server.artifacts.integrity_gate import validate_required_metadata_fields
+from mcp_server.artifacts.manifest_v2 import LEXICAL_ONLY_SEMANTIC_PROFILE_HASH
+from mcp_server.cli.stdio_runner import _build_tool_list
+from mcp_server.cli.tool_handlers import handle_reindex, handle_search_code
+from mcp_server.core.path_resolver import PathResolver
+from mcp_server.core.repo_resolver import (
+    RepoResolver,
+    RepositoryMutationNeedsRebuild,
+    RepositoryMutationOwnerChanged,
+    run_repository_mutation,
+)
+from mcp_server.dispatcher.dispatcher_enhanced import IndexResult, IndexResultStatus
+from mcp_server.health.repository_readiness import (
+    ReadinessClassifier,
+    RepositoryReadinessState,
+)
+from mcp_server.storage.sqlite_store import SQLiteStore
+from mcp_server.utils.semantic_indexer import SemanticIndexer
+from tests.test_issue_145_rebuild_decisions import _commit_all
+from tests.test_v13_data_storage import _build_semantic_fixture, runtime  # noqa: F401
+
+# The package exports a lock object under the module's own name.
+owner_records = importlib.import_module("mcp_server.indexing.lock_registry")
+WRITER = "mcp_server.indexing.summarization.ComprehensiveChunkWriter"
+
+
+@pytest.fixture
+def index(runtime, monkeypatch):  # noqa: F811
+    """A repository with complete text and vectors, and a log of files embedded since."""
+    repo, registry, repo_id, _store, manager = runtime
+    # Enough files that one changed file stays an incremental update.
+    for number in range(8):
+        (repo / f"pad{number}.py").write_text(f"def pad{number}():\n    return {number}\n")
+    _commit_all(repo, "padding")
+    _build_semantic_fixture(runtime, monkeypatch)
+    written: list[str] = []
+    store_embeddings = SemanticIndexer._store_file_embeddings
+
+    def record(self, path, prep, embeds):
+        stored = store_embeddings(self, path, prep, embeds)
+        written.append(prep["relative_path"])
+        return stored
+
+    monkeypatch.setattr(SemanticIndexer, "_store_file_embeddings", record)
+    return SimpleNamespace(
+        repo=repo, registry=registry, repo_id=repo_id, manager=manager, written=written
+    )
+
+
+def _git(repo, *args):
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+
+def _add(index, name):
+    (index.repo / f"{name}.py").write_text(f"def {name}_marker():\n    return '{name}'\n")
+    return _commit_all(index.repo, f"add {name}")
+
+
+def _search(index, query, *, semantic=False, repo=None):
+    blocks = asyncio.run(
+        handle_search_code(
+            arguments={
+                "query": query,
+                "repository": str(repo or index.repo),
+                "semantic": semantic,
+            },
+            dispatcher=index.manager.dispatcher,
+            repo_resolver=RepoResolver(index.registry, index.manager.store_registry),
+        )
+    )
+    return json.loads(blocks[0].text)
+
+
+def _finds(index, name, *, query=None, repo=None):
+    found = _search(index, query or f"{name}_marker", repo=repo)
+    return f"{name}.py" in json.dumps(found)
+
+
+def _semantic(index, repo_id=None):
+    ctx = index.manager._resolve_ctx(repo_id or index.repo_id)
+    return ReadinessClassifier.classify_semantic_registered(ctx.registry_entry, ctx.sqlite_store)
+
+
+def _state(index):
+    return ReadinessClassifier.classify_registered(index.registry.get(index.repo_id)).state
+
+
+def _stand_in_down(*_args, **_kwargs):
+    raise RuntimeError("stand-in provider is down")
+
+
+async def _no_summaries(_self, **_kwargs):
+    return SimpleNamespace(
+        summaries_written=0,
+        chunks_attempted=0,
+        authoritative_chunks=0,
+        missing_chunk_ids=[],
+        files_attempted=0,
+        files_summarized=0,
+    )
+
+
+def _break_semantics(patch, kind):
+    if kind == "embedding":
+        patch.setattr(SemanticIndexer, "_embed_texts", _stand_in_down)
+    elif kind == "one_file":
+        working = SemanticIndexer._store_file_embeddings
+
+        def fail_zebra(self, path, prep, embeds):
+            if prep["relative_path"] == "zebra.py":
+                _stand_in_down()
+            return working(self, path, prep, embeds)
+
+        patch.setattr(SemanticIndexer, "_store_file_embeddings", fail_zebra)
+    elif kind == "summaries":
+        patch.setattr(f"{WRITER}.process_scope", _no_summaries)
+    else:
+
+        def deadline(*_args, **_kwargs):
+            raise TimeoutError("stand-in deadline")
+
+        patch.setattr(SemanticIndexer, "index_files_batch", deadline)
+
+
+@pytest.mark.parametrize("kind", ["embedding", "one_file", "summaries", "timeout"])
+def test_update_publishes_text_and_the_next_sync_repairs_only_the_gap(index, monkeypatch, kind):
+    head = _add(index, "zebra")
+    with monkeypatch.context() as patch:
+        _break_semantics(patch, kind)
+        result = index.manager.sync_repository_index(index.repo_id)
+
+    assert result.action == "incremental_update", result.error
+    assert result.semantic_incomplete["error"]
+    info = index.registry.get(index.repo_id)
+    assert info.last_indexed_commit == head
+    assert info.staleness_reason is None
+    assert _finds(index, "zebra")
+
+    # Semantic search says it is not ready, and why.
+    readiness = _semantic(index)
+    assert not readiness.ready
+    assert readiness.evidence["last_failure"]["error"] == result.semantic_incomplete["error"]
+    refused = _search(index, "zebra", semantic=True)
+    assert refused["code"] == "semantic_not_ready", refused
+    assert "did not finish" in refused["remediation"]
+
+    # One automatic sync per file event must not call the provider again.
+    index.written.clear()
+    automatic = index.manager.sync_repository_index(index.repo_id, require_auto_sync=True)
+    assert automatic.action == "up_to_date"
+    assert automatic.semantic_incomplete["error"] == result.semantic_incomplete["error"]
+    assert index.written == []
+
+    repaired = index.manager.sync_repository_index(index.repo_id)
+    assert repaired.action == "incremental_update", repaired.error
+    assert repaired.semantic_incomplete is None
+    assert index.written == ["zebra.py"]
+    assert _semantic(index).ready
+    assert index.manager.sync_repository_index(index.repo_id).action == "up_to_date"
+
+
+def test_next_commit_also_repairs_the_gap(index, monkeypatch):
+    _add(index, "zebra")
+    with monkeypatch.context() as patch:
+        _break_semantics(patch, "embedding")
+        index.manager.sync_repository_index(index.repo_id)
+    _add(index, "okapi")
+    index.written.clear()
+
+    result = index.manager.sync_repository_index(index.repo_id, require_auto_sync=True)
+
+    assert result.action == "incremental_update", result.error
+    assert result.semantic_incomplete is None
+    assert sorted(index.written) == ["okapi.py", "zebra.py"]
+    assert _semantic(index).ready
+
+
+def test_first_build_without_a_model_provider_publishes_text(index, monkeypatch):
+    second = index.repo.parent / "second"
+    second.mkdir()
+    for command in (["init", "-b", "main"], ["config", "user.email", "t@example.com"]):
+        _git(second, *command)
+    _git(second, "config", "user.name", "Test")
+    (second / ".git" / "info" / "exclude").write_text("/.mcp-index/\n")
+    (second / "zebra.py").write_text("def zebra_marker():\n    return 'zebra'\n")
+    _commit_all(second, "first commit")
+    second_id = index.registry.register_repository(str(second))
+
+    with monkeypatch.context() as patch:
+        _break_semantics(patch, "summaries")
+        result = index.manager.sync_repository_index(second_id)
+
+    assert result.action == "full_index", result.error
+    assert "Missing authoritative summaries" in result.semantic_incomplete["error"]
+    assert _finds(index, "zebra", repo=second)
+    assert not _semantic(index, second_id).ready
+
+    repaired = index.manager.sync_repository_index(second_id)
+    assert repaired.semantic_incomplete is None, repaired.error
+    assert _semantic(index, second_id).ready
+
+
+def test_full_rebuild_publishes_text(index, monkeypatch):
+    head = _add(index, "zebra")
+    with monkeypatch.context() as patch:
+        _break_semantics(patch, "embedding")
+        result = index.manager.rebuild_repository_index(index.repo_id)
+    assert result.action == "full_index", result.error
+    assert result.semantic_incomplete
+    assert index.registry.get(index.repo_id).last_indexed_commit == head
+    assert _finds(index, "zebra")
+    assert not _semantic(index).ready
+
+
+def test_text_failure_is_still_refused(index, monkeypatch):
+    before = index.registry.get(index.repo_id)
+    _add(index, "zebra")
+
+    def broken(_ctx, path, *_args, **_kwargs):
+        return IndexResult(IndexResultStatus.ERROR, Path(path), None, None, error="text failed")
+
+    monkeypatch.setattr(index.manager.dispatcher, "index_file", broken)
+    result = index.manager.sync_repository_index(index.repo_id)
+    assert result.action == "failed"
+    info = index.registry.get(index.repo_id)
+    assert info.index_generation == before.index_generation
+    assert info.staleness_reason == "partial_index_failure"
+
+
+def test_shutdown_during_semantic_work_leaves_the_published_index_usable(index, monkeypatch):
+    before = index.registry.get(index.repo_id)
+    _add(index, "zebra")
+    embed = SemanticIndexer._embed_texts
+
+    def stop_service(self, *args, **kwargs):
+        index.manager.request_shutdown()
+        return embed(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SemanticIndexer, "_embed_texts", stop_service)
+        result = index.manager.sync_repository_index(index.repo_id)
+    assert result.action == "failed"
+    assert "RebuildShutdownRequested" in result.error
+    assert result.previous_generation_serving
+    info = index.registry.get(index.repo_id)
+    assert info.index_generation == before.index_generation
+    assert info.staleness_reason is None
+    # The old text is never presented as current.
+    assert _state(index) == RepositoryReadinessState.STALE_COMMIT
+
+    index.manager._shutdown.clear()
+    resumed = index.manager.sync_repository_index(index.repo_id)
+    assert resumed.action == "incremental_update", resumed.error
+    assert resumed.semantic_incomplete is None
+    assert _semantic(index).ready
+
+
+def test_vector_store_outage_keeps_text_current_and_is_repaired_once(index, monkeypatch):
+    def outage(*_args, **_kwargs):
+        raise ConnectionError("stand-in vector store is down")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(index.manager, "_copy_retained_vectors", outage)
+        for name in ("zebra", "okapi"):
+            _add(index, name)
+            result = index.manager.sync_repository_index(index.repo_id)
+            assert result.action == "incremental_update", result.error
+            assert result.semantic_incomplete["stage"] == "vector_store"
+            assert _finds(index, name)
+
+    index.written.clear()
+    repaired = index.manager.sync_repository_index(index.repo_id)
+    assert repaired.semantic_incomplete is None, repaired.error
+    # The lost vectors are embedded again, each file once.
+    assert {"hello.py", "pad1.py", "okapi.py", "zebra.py"} <= set(index.written)
+    assert len(index.written) == len(set(index.written))
+    assert _semantic(index).ready
+    assert index.manager.sync_repository_index(index.repo_id).action == "up_to_date"
+
+
+def _publish_with_a_gap(index, monkeypatch, *names):
+    for name in names:
+        _add(index, name)
+    with monkeypatch.context() as patch:
+        _break_semantics(patch, "embedding")
+        result = index.manager.sync_repository_index(index.repo_id)
+    assert result.semantic_incomplete, result.error
+    return index.registry.get(index.repo_id)
+
+
+def _published_indexer(index):
+    # Without the context, as no product code does it, the next sync is refused.
+    return index.manager.dispatcher._semantic_registry.lease(
+        index.repo_id, ctx=index.manager._resolve_ctx(index.repo_id)
+    )
+
+
+@pytest.mark.parametrize("fault", ["provider", "vector_store", "vector_read", "late_provider"])
+def test_failed_retry_keeps_the_published_index(index, monkeypatch, caplog, fault):
+    before = _publish_with_a_gap(index, monkeypatch, "zebra")
+    with _published_indexer(index) as published:
+        provider, client = published.embedding_client, type(published.qdrant)
+    retrieve = client.retrieve
+    failed_reads = []
+
+    def fail_vector_reads(self, *args, **kwargs):
+        if kwargs.get("with_vectors"):
+            failed_reads.append(1)
+            raise TimeoutError("stand-in read timeout")
+        return retrieve(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        if fault == "provider":
+            patch.setattr(provider, "embed_with_provenance", _stand_in_down)
+        elif fault == "vector_store":
+            patch.setattr("mcp_server.utils.semantic_indexer.QdrantClient", _stand_in_down)
+            index.manager.dispatcher._semantic_registry.evict(index.repo_id)
+        elif fault == "vector_read":
+            patch.setattr(client, "retrieve", fail_vector_reads)
+        else:
+            patch.setattr(SemanticIndexer, "_embed_texts", _stand_in_down)
+        result = index.manager.sync_repository_index(index.repo_id)
+
+    # Text is still current, so this is no failure; the gap is reported.
+    assert result.action == "up_to_date", result.error
+    expected = {"provider": "embedding", "late_provider": "failed"}.get(fault, "vector_store")
+    assert result.semantic_incomplete["stage"] == expected
+    assert bool(failed_reads) == (fault == "vector_read")
+    # None of these faults means that stored vectors are lost.
+    assert "embedding all files again" not in caplog.text
+    info = index.registry.get(index.repo_id)
+    assert info.index_generation == before.index_generation
+    assert info.staleness_reason is None
+    assert _state(index) == RepositoryReadinessState.READY
+    assert _finds(index, "zebra")
+
+    # The vectors that existed were not given up either.
+    index.written.clear()
+    repaired = index.manager.sync_repository_index(index.repo_id)
+    assert repaired.semantic_incomplete is None, repaired.error
+    assert index.written == ["zebra.py"]
+    assert _semantic(index).ready
+
+
+@pytest.mark.parametrize("fault", ["shutdown", "edit", "interrupt"])
+def test_stopped_retry_keeps_the_published_index(index, monkeypatch, fault):
+    before = _publish_with_a_gap(index, monkeypatch, "zebra")
+    source = index.repo / "pad1.py"
+    text = source.read_text()
+    embed = SemanticIndexer._embed_texts
+
+    def stop(self, *args, **kwargs):
+        if fault == "shutdown":
+            index.manager.request_shutdown()
+        else:
+            source.write_text(text + "# edited during the retry\n")
+        return embed(self, *args, **kwargs)
+
+    def interrupt(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        if fault == "interrupt":
+            patch.setattr(index.manager, "_copy_retained_vectors", interrupt)
+            with pytest.raises(KeyboardInterrupt):
+                index.manager.sync_repository_index(index.repo_id)
+        else:
+            patch.setattr(SemanticIndexer, "_embed_texts", stop)
+            result = index.manager.sync_repository_index(index.repo_id)
+            assert result.action == "failed"
+            assert result.previous_generation_serving
+            assert not result.failure_recorded
+    source.write_text(text)
+    index.manager._shutdown.clear()
+
+    info = index.registry.get(index.repo_id)
+    assert info.index_generation == before.index_generation
+    assert info.staleness_reason is None
+    assert _state(index) == RepositoryReadinessState.READY
+    assert _finds(index, "zebra")
+    assert index.manager.sync_repository_index(index.repo_id).semantic_incomplete is None
+    assert _semantic(index).ready
+
+
+def test_corrupt_retained_generation_does_not_matter(index, monkeypatch):
+    retained = Path(index.registry.get(index.repo_id).index_path)
+    _publish_with_a_gap(index, monkeypatch, "zebra")
+    assert retained != Path(index.registry.get(index.repo_id).index_path)
+    retained.write_bytes(b"not a database" * 512)
+
+    head = _add(index, "okapi")
+    result = index.manager.sync_repository_index(index.repo_id)
+
+    assert result.action == "incremental_update", result.error
+    assert index.registry.get(index.repo_id).last_indexed_commit == head
+    assert _finds(index, "okapi")
+    assert result.semantic_incomplete is None
+    assert _semantic(index).ready
+
+
+def test_retry_embeds_again_what_the_store_has_lost(index, monkeypatch, caplog):
+    _publish_with_a_gap(index, monkeypatch, "zebra")
+    with _published_indexer(index) as published:
+        points, _ = published.qdrant.scroll(published.collection, limit=100)
+        lost = next(
+            point.id for point in points if (point.payload or {}).get("relative_path") == "pad3.py"
+        )
+        published.qdrant.delete(published.collection, [lost], wait=True)
+
+    index.written.clear()
+    repaired = index.manager.sync_repository_index(index.repo_id)
+
+    assert repaired.semantic_incomplete is None, repaired.error
+    assert "embedding all files again" in caplog.text
+    assert {"pad3.py", "zebra.py"} <= set(index.written)
+    assert _semantic(index).ready
+    assert index.manager.sync_repository_index(index.repo_id).action == "up_to_date"
+
+
+def test_one_rejected_file_does_not_hold_up_the_others(index, monkeypatch):
+    # The rejected file sorts first, so its batch is also the first one.
+    _publish_with_a_gap(index, monkeypatch, "aardvark", "okapi", "zebra")
+    embed = SemanticIndexer._embed_texts
+
+    def reject(self, texts, *args, **kwargs):
+        if any("aardvark" in text for text in texts):
+            raise RuntimeError("stand-in provider rejects this input")
+        return embed(self, texts, *args, **kwargs)
+
+    index.written.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(SemanticIndexer, "_embed_texts", reject)
+        result = index.manager.sync_repository_index(index.repo_id)
+    assert result.action == "incremental_update", result.error
+    assert result.semantic_incomplete
+    assert index.written == ["okapi.py", "zebra.py"]
+
+    repaired = index.manager.sync_repository_index(index.repo_id)
+    assert repaired.semantic_incomplete is None, repaired.error
+    assert index.written == ["okapi.py", "zebra.py", "aardvark.py"]
+
+
+def test_releasing_a_build_keeps_a_failure_someone_else_recorded(index):
+    info = index.registry.get(index.repo_id)
+    owner = {
+        "expected_registration_id": info.registration_id,
+        "expected_generation": info.index_generation,
+    }
+    index.registry.begin_generation_mutation(index.repo_id, **owner)
+    index.registry.update_staleness_reason(index.repo_id, "partial_index_failure")
+    assert not index.registry.release_generation_mutation(index.repo_id, error="stopped", **owner)
+    assert index.registry.get(index.repo_id).staleness_reason == "partial_index_failure"
+
+    index.registry.begin_generation_mutation(index.repo_id, **owner)
+    assert index.registry.release_generation_mutation(index.repo_id, error="stopped", **owner)
+    assert index.registry.get(index.repo_id).staleness_reason is None
+
+
+@pytest.mark.parametrize("damage", ["corrupt", "locked"])
+def test_unreadable_index_is_not_called_current(index, monkeypatch, tmp_path, damage):
+    info = _publish_with_a_gap(index, monkeypatch, "zebra")
+    copy = tmp_path / "copy.db"
+    SQLiteStore.snapshot_database(Path(info.index_path), copy)
+    store = SQLiteStore(str(copy), path_resolver=PathResolver(index.repo))
+    writer = sqlite3.connect(copy, isolation_level=None)
+    try:
+        # Leaving WAL mode removes the side files and lets one writer block readers.
+        assert writer.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+        if damage == "locked":
+            writer.execute("BEGIN EXCLUSIVE")
+        else:
+            writer.close()
+            copy.write_bytes(b"not a database" * 512)
+        readiness = ReadinessClassifier.classify_semantic_registered(info, store)
+    finally:
+        writer.close()
+        store.close()
+
+    assert not readiness.ready
+    assert "could not be read" in readiness.remediation
+    assert "is current" not in readiness.remediation
+    assert "last_failure" not in (readiness.evidence or {})
+
+
+def test_stale_index_is_not_called_current(index, monkeypatch):
+    _publish_with_a_gap(index, monkeypatch, "zebra")
+    _add(index, "okapi")
+    assert _state(index) == RepositoryReadinessState.STALE_COMMIT
+    info = index.registry.get(index.repo_id)
+    readiness = ReadinessClassifier.classify_semantic_registered(
+        info, index.manager.store_registry.get(index.repo_id)
+    )
+    assert "did not finish" in readiness.remediation
+    assert "is current" not in readiness.remediation
+
+
+def test_marker_stays_until_nothing_is_missing(index, monkeypatch):
+    _add(index, "zebra")
+    with monkeypatch.context() as patch:
+        _break_semantics(patch, "embedding")
+        index.manager.sync_repository_index(index.repo_id)
+    _add(index, "okapi")
+    with monkeypatch.context() as patch:
+        # As after a failed read: this update does not know about the gap.
+        patch.setattr(index.manager, "_published_semantic_incomplete", lambda _info: None)
+        result = index.manager.sync_repository_index(index.repo_id)
+    assert result.action == "incremental_update", result.error
+    assert result.semantic_incomplete["stage"] == "incomplete"
+
+    repaired = index.manager.sync_repository_index(index.repo_id)
+    assert repaired.semantic_incomplete is None, repaired.error
+    assert _semantic(index).ready
+
+
+def test_index_with_missing_vectors_cannot_be_uploaded(index, monkeypatch, tmp_path):
+    settings = SimpleNamespace(semantic_search_enabled=True)
+    monkeypatch.setattr("mcp_server.artifacts.artifact_upload.get_settings", lambda: settings)
+    _add(index, "zebra")
+    with monkeypatch.context() as patch:
+        _break_semantics(patch, "embedding")
+        index.manager.sync_repository_index(index.repo_id)
+    info = index.registry.get(index.repo_id)
+    archive = tmp_path / "archive.tar.gz"
+    uploader = IndexArtifactUploader(repo="owner/repo")
+
+    with pytest.raises(ValueError, match="Semantic search is not ready for this index"):
+        uploader.compress_indexes(
+            archive,
+            repo_path=index.repo,
+            index_location=info.index_location,
+            index_path=info.index_path,
+        )
+    assert not archive.exists()
+
+    # The complete text may still be shared, but without the partial vectors.
+    settings.semantic_search_enabled = False
+    index.manager.dispatcher._semantic_registry.evict(index.repo_id)
+    uploader.compress_indexes(
+        archive,
+        repo_path=index.repo,
+        index_location=info.index_location,
+        index_path=info.index_path,
+    )
+    with tarfile.open(archive) as packed:
+        assert packed.getnames() == ["current.db"]
+        packed.extract("current.db", tmp_path, filter="data")
+    with closing(sqlite3.connect(tmp_path / "current.db")) as exported:
+        assert exported.execute("SELECT COUNT(*) FROM semantic_points").fetchone()[0] == 0
+        assert exported.execute("SELECT 1 FROM files WHERE relative_path='zebra.py'").fetchone()
+
+    # So a receiver with another embedding model is not turned away either.
+    metadata = uploader.create_metadata(
+        hashlib.sha256(archive.read_bytes()).hexdigest(),
+        archive.stat().st_size,
+        repo_id=index.repo_id,
+        tracked_branch="main",
+        commit=info.last_indexed_commit,
+        index_location=info.index_location,
+        index_path=info.index_path,
+    )
+    assert metadata["semantic_profile_hash"] == LEXICAL_ONLY_SEMANTIC_PROFILE_HASH
+    assert not validate_required_metadata_fields(metadata)
+    receiver = IndexArtifactDownloader(repo="owner/repo")
+    monkeypatch.setattr(receiver, "_get_requested_semantic_profiles", lambda: {"other": "x"})
+    monkeypatch.setattr(
+        "mcp_server.artifacts.artifact_download.get_settings",
+        lambda: SimpleNamespace(semantic_embedding_model="another-model"),
+    )
+    assert receiver.check_compatibility(metadata) == (True, [])
+
+
+def test_scoped_mcp_reindex_says_only_semantic_work_failed(index, monkeypatch):
+    target = index.repo / "hello.py"
+    outcome = IndexResult(
+        IndexResultStatus.INDEXED, target, None, None, semantic={"semantic_failed": 1}
+    )
+    monkeypatch.setattr(index.manager.dispatcher, "index_file", lambda *_a, **_k: outcome)
+    resolver = RepoResolver(index.registry, index.manager.store_registry)
+    resolver._index_manager = index.manager
+
+    blocks = asyncio.run(
+        handle_reindex(
+            arguments={"path": str(target)},
+            dispatcher=index.manager.dispatcher,
+            repo_resolver=resolver,
+        )
+    )
+
+    payload = json.loads(blocks[0].text)
+    assert payload["error"] == "Reindex failed"
+    assert "Only semantic work failed" in payload["details"]
+    assert payload["mutation_performed"] is False
+    schema = next(tool.output_schema for tool in _build_tool_list() if tool.name == "reindex")
+    jsonschema.validate(payload, schema)
+
+
+@pytest.mark.parametrize("text_failed", [False, True])
+def test_scoped_update_keeps_the_previous_index_only_when_text_succeeded(index, text_failed):
+    before = index.registry.get(index.repo_id)
+    resolver = RepoResolver(index.registry, index.manager.store_registry)
+    resolver._index_manager = index.manager
+    ctx = resolver.resolve_ready(index.repo)
+    outcome = IndexResult(
+        IndexResultStatus.ERROR if text_failed else IndexResultStatus.INDEXED,
+        index.repo / "hello.py",
+        None,
+        None,
+        semantic=None if text_failed else {"semantic_failed": 1, "semantic_stage": "failed"},
+    )
+    expected = RepositoryMutationNeedsRebuild if text_failed else RepositoryMutationOwnerChanged
+    with pytest.raises(expected) as failure:
+        run_repository_mutation(resolver, ctx, lambda _stage: outcome)
+    info = index.registry.get(index.repo_id)
+    assert info.index_generation == before.index_generation
+    assert info.staleness_reason == ("partial_index_failure" if text_failed else None)
+    if not text_failed:
+        assert failure.value.sync.previous_generation_serving
+        assert _state(index) == RepositoryReadinessState.READY
+        assert _semantic(index).ready
+
+
+def _die_during_build(index, monkeypatch, *, semantic):
+    """Leave the fence and owner record of a build whose process was killed."""
+    info = index.registry.get(index.repo_id)
+    owner_records.record_rebuild_owner(
+        index.repo,
+        registration_id=info.registration_id,
+        published_generation=info.index_generation,
+        target_commit=info.last_indexed_commit,
+        semantic=semantic,
+    )
+    index.registry.begin_generation_mutation(
+        index.repo_id,
+        expected_registration_id=info.registration_id,
+        expected_generation=info.index_generation,
+    )
+    monkeypatch.setattr(owner_records, "_pid_alive", lambda _pid: False)
+
+
+def test_hard_exit_during_semantic_work_resumes_with_text_first(index, monkeypatch):
+    _die_during_build(index, monkeypatch, semantic=True)
+    assert _state(index) == RepositoryReadinessState.READY
+    assert _finds(index, "pad1", query="pad1")
+
+    _add(index, "zebra")
+    index.written.clear()
+    result = index.manager.sync_repository_index(index.repo_id)
+    assert result.action == "incremental_update", result.error
+    assert result.semantic_incomplete["stage"] == "interrupted"
+    assert index.written == []
+    assert _finds(index, "zebra")
+
+    repaired = index.manager.sync_repository_index(index.repo_id)
+    assert repaired.semantic_incomplete is None, repaired.error
+    assert {"pad1.py", "zebra.py"} <= set(index.written)
+    assert _semantic(index).ready
+    assert index.manager.sync_repository_index(index.repo_id).action == "up_to_date"
+
+
+def test_process_killed_while_embedding_leaves_text_usable(index):
+    before = index.registry.get(index.repo_id)
+    _add(index, "zebra")
+    # The child must open its own handles, not share the parent's.
+    index.manager.dispatcher._semantic_registry.evict(index.repo_id)
+    index.manager.store_registry.close(index.repo_id)
+    pid = os.fork()
+    if pid == 0:
+        try:
+            SemanticIndexer._embed_texts = lambda *_args, **_kwargs: os._exit(41)
+            index.manager.sync_repository_index(index.repo_id)
+        finally:
+            os._exit(42)
+    # A child that hangs is ended, so this test cannot block the run.
+    deadline = time.monotonic() + 120
+    ended, status = os.waitpid(pid, os.WNOHANG)
+    while not ended and time.monotonic() < deadline:
+        time.sleep(0.05)
+        ended, status = os.waitpid(pid, os.WNOHANG)
+    if not ended:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        pytest.fail("The child process did not reach the embedding step in 120 seconds")
+    assert os.waitstatus_to_exitcode(status) == 41
+
+    info = index.registry.get(index.repo_id)
+    assert info.index_generation == before.index_generation
+    assert info.staleness_reason == "index_publication_pending"
+    assert _state(index) == RepositoryReadinessState.STALE_COMMIT
+
+    first = index.manager.sync_repository_index(index.repo_id, require_auto_sync=True)
+    assert first.action == "incremental_update", first.error
+    assert first.semantic_incomplete["stage"] == "interrupted"
+    assert index.written == []
+    assert _finds(index, "zebra")
+
+    repaired = index.manager.sync_repository_index(index.repo_id)
+    assert repaired.semantic_incomplete is None, repaired.error
+    assert _semantic(index).ready
+
+
+def test_hard_exit_of_any_other_build_still_requires_a_rebuild(index, monkeypatch):
+    _die_during_build(index, monkeypatch, semantic=False)
+    assert _state(index) == RepositoryReadinessState.MISSING_PROVENANCE
