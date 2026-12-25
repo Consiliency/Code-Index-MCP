@@ -18,6 +18,7 @@ from ...plugin_base import (
 )
 from ...plugin_base_enhanced import PluginWithSemanticSearch
 from ...utils.fuzzy_indexer import FuzzyIndexer
+from ...utils.treesitter_wrapper import node_text
 
 if TYPE_CHECKING:
     from ...storage.sqlite_store import SQLiteStore
@@ -188,7 +189,7 @@ class JsPluginSemantic(PluginWithSemanticSearch):
         if node.type in ["function_declaration", "function"]:
             name_node = node.child_by_field_name("name")
             if name_node:
-                name = content[name_node.start_byte : name_node.end_byte]
+                name = node_text(name_node)
                 params = self._extract_parameters(node, content)
                 is_async = self._is_async_function(node, content)
                 is_generator = self._is_generator_function(node, content)
@@ -234,7 +235,7 @@ class JsPluginSemantic(PluginWithSemanticSearch):
         elif node.type == "class_declaration":
             name_node = node.child_by_field_name("name")
             if name_node:
-                name = content[name_node.start_byte : name_node.end_byte]
+                name = node_text(name_node)
                 doc = self._extract_jsdoc(node, content)
 
                 symbol_info = {
@@ -271,7 +272,7 @@ class JsPluginSemantic(PluginWithSemanticSearch):
                 value_node = declarator.child_by_field_name("value")
 
                 if name_node and value_node and value_node.type == "arrow_function":
-                    name = content[name_node.start_byte : name_node.end_byte]
+                    name = node_text(name_node)
                     params = self._extract_parameters(value_node, content)
                     is_async = self._is_async_function(value_node, content)
                     doc = self._extract_jsdoc(node, content)
@@ -302,7 +303,7 @@ class JsPluginSemantic(PluginWithSemanticSearch):
         if node.type == "import_statement":
             source_node = node.child_by_field_name("source")
             if source_node:
-                module = content[source_node.start_byte : source_node.end_byte].strip("\"'")
+                module = node_text(source_node).strip("\"'")
                 imports.append({"module": module})
 
         for child in node.children:
@@ -326,14 +327,15 @@ class JsPluginSemantic(PluginWithSemanticSearch):
         """Extract function parameters."""
         params_node = node.child_by_field_name("parameters")
         if params_node:
-            return content[params_node.start_byte : params_node.end_byte].strip("()")
+            return node_text(params_node).strip("()")
         return ""
 
     def _is_async_function(self, node: Node, content: str) -> bool:
         """Check if function is async."""
         # Check for async keyword before function
         start = node.start_byte
-        prefix = content[max(0, start - 10) : start].strip()
+        source = content.encode("utf-8")
+        prefix = source[max(0, start - 10) : start].decode("utf-8", errors="ignore").strip()
         return prefix.endswith("async")
 
     def _is_generator_function(self, node: Node, content: str) -> bool:

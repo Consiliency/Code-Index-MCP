@@ -8,6 +8,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from tree_sitter import Node
 
+from ...utils.treesitter_wrapper import node_text
+
 logger = logging.getLogger(__name__)
 
 
@@ -144,7 +146,7 @@ class TypeInferenceEngine:
 
         # Variable references
         elif node_type == "identifier":
-            name = content[node.start_byte : node.end_byte]
+            name = node_text(node)
             return context.get("variables", {}).get(name, "any")
 
         # Member expressions
@@ -163,7 +165,7 @@ class TypeInferenceEngine:
         elif node_type == "type_assertion":
             type_node = node.child_by_field_name("type")
             if type_node:
-                return content[type_node.start_byte : type_node.end_byte]
+                return node_text(type_node)
 
         # Conditional expressions
         elif node_type == "ternary_expression":
@@ -190,7 +192,7 @@ class TypeInferenceEngine:
                 value_node = child.child_by_field_name("value")
 
                 if key_node and value_node:
-                    key = content[key_node.start_byte : key_node.end_byte]
+                    key = node_text(key_node)
                     if key.startswith('"') or key.startswith("'"):
                         key = key[1:-1]  # Remove quotes
 
@@ -199,7 +201,7 @@ class TypeInferenceEngine:
             elif child.type == "method_definition":
                 name_node = child.child_by_field_name("name")
                 if name_node:
-                    name = content[name_node.start_byte : name_node.end_byte]
+                    name = node_text(name_node)
                     func_type = self._infer_function_type(child, content, context)
                     properties.append(f"{name}: {func_type}")
 
@@ -220,7 +222,7 @@ class TypeInferenceEngine:
                     type_annotation = child.child_by_field_name("type")
 
                     if pattern_node:
-                        param_name = content[pattern_node.start_byte : pattern_node.end_byte]
+                        param_name = node_text(pattern_node)
                         param_type = "any"
 
                         if type_annotation:
@@ -230,7 +232,7 @@ class TypeInferenceEngine:
                                 else None
                             )
                             if type_node:
-                                param_type = content[type_node.start_byte : type_node.end_byte]
+                                param_type = node_text(type_node)
 
                         optional_suffix = "?" if child.type == "optional_parameter" else ""
                         param_types.append(f"{param_name}{optional_suffix}: {param_type}")
@@ -244,7 +246,7 @@ class TypeInferenceEngine:
                 return_type_node.named_children[0] if return_type_node.named_children else None
             )
             if type_node:
-                return_type = content[type_node.start_byte : type_node.end_byte]
+                return_type = node_text(type_node)
         else:
             # Try to infer return type from body
             body_node = node.child_by_field_name("body")
@@ -265,7 +267,7 @@ class TypeInferenceEngine:
             return "any"
 
         object_type = self.infer_type(object_node, content, context)
-        property_name = content[property_node.start_byte : property_node.end_byte]
+        property_name = node_text(property_node)
 
         # Look up property type in type definitions
         if object_type in self._type_definitions:
@@ -292,7 +294,7 @@ class TypeInferenceEngine:
 
         # Handle different types of function calls
         if function_node.type == "identifier":
-            func_name = content[function_node.start_byte : function_node.end_byte]
+            func_name = node_text(function_node)
 
             # Built-in constructors
             if func_name in ["Array", "Object", "String", "Number", "Boolean"]:
@@ -326,7 +328,7 @@ class TypeInferenceEngine:
         if not operator_node:
             return "any"
 
-        operator = content[operator_node.start_byte : operator_node.end_byte]
+        operator = node_text(operator_node)
 
         left_node = node.child_by_field_name("left")
         right_node = node.child_by_field_name("right")
@@ -403,7 +405,7 @@ class TypeInferenceEngine:
             return "any"
 
         object_type = self.infer_type(object_node, content, context)
-        method_name = content[property_node.start_byte : property_node.end_byte]
+        method_name = node_text(property_node)
 
         # Handle built-in method calls
         if object_type in self._type_definitions:
@@ -448,7 +450,7 @@ class TypeInferenceEngine:
                     return_type_node.named_children[0] if return_type_node.named_children else None
                 )
                 if type_node:
-                    return content[type_node.start_byte : type_node.end_byte]
+                    return node_text(type_node)
 
             # Infer from body
             body_node = func_node.child_by_field_name("body")
@@ -660,7 +662,7 @@ class TypeAnnotationExtractor:
                 type_annotation.named_children[0] if type_annotation.named_children else None
             )
             if type_node:
-                return content[type_node.start_byte : type_node.end_byte]
+                return node_text(type_node)
 
         return None
 

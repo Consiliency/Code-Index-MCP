@@ -17,6 +17,7 @@ from ...plugin_base import (
     SymbolDef,
 )
 from ...utils.fuzzy_indexer import FuzzyIndexer
+from ...utils.treesitter_wrapper import node_text, source_lines
 from ..language_registry import get_language_by_extension
 
 if TYPE_CHECKING:
@@ -207,7 +208,7 @@ class Plugin(IPlugin):
         ]:
             name_node = node.child_by_field_name("name")
             if name_node:
-                name = content[name_node.start_byte : name_node.end_byte]
+                name = node_text(name_node)
                 params = self._extract_parameters(node, content)
                 is_async = self._is_async_function(node, content)
                 is_generator = node.type in [
@@ -260,7 +261,7 @@ class Plugin(IPlugin):
                     )
 
                     if name_node:
-                        name = content[name_node.start_byte : name_node.end_byte]
+                        name = node_text(name_node)
 
                         if value_node and value_node.type == "arrow_function":
                             # Arrow function
@@ -337,7 +338,7 @@ class Plugin(IPlugin):
         elif node.type in ["class_declaration", "class"]:
             name_node = node.child_by_field_name("name")
             if name_node:
-                name = content[name_node.start_byte : name_node.end_byte]
+                name = node_text(name_node)
                 superclass = self._extract_superclass(node, content)
 
                 signature = f"class {name}{' extends ' + superclass if superclass else ''}"
@@ -388,7 +389,7 @@ class Plugin(IPlugin):
         elif node.type in ["method_definition", "field_definition"]:
             name_node = node.child_by_field_name("name")
             if name_node:
-                name = content[name_node.start_byte : name_node.end_byte]
+                name = node_text(name_node)
 
                 if node.type == "method_definition":
                     params = self._extract_parameters(node, content)
@@ -431,8 +432,8 @@ class Plugin(IPlugin):
                 obj_node = left.child_by_field_name("object")
 
                 if prop_node and obj_node:
-                    prop_name = content[prop_node.start_byte : prop_node.end_byte]
-                    obj_name = content[obj_node.start_byte : obj_node.end_byte]
+                    prop_name = node_text(prop_node)
+                    obj_name = node_text(obj_node)
 
                     # Check if it's a method assignment
                     if right and right.type in [
@@ -459,7 +460,7 @@ class Plugin(IPlugin):
         elif node.type == "interface_declaration":
             name_node = node.child_by_field_name("name")
             if name_node:
-                name = content[name_node.start_byte : name_node.end_byte]
+                name = node_text(name_node)
                 signature = f"interface {name}"
 
                 symbol_info = {
@@ -474,7 +475,7 @@ class Plugin(IPlugin):
         elif node.type == "type_alias_declaration":
             name_node = node.child_by_field_name("name")
             if name_node:
-                name = content[name_node.start_byte : name_node.end_byte]
+                name = node_text(name_node)
                 signature = f"type {name}"
 
                 symbol_info = {
@@ -507,7 +508,7 @@ class Plugin(IPlugin):
         if params_node:
             if params_node.type == "identifier":
                 # Single parameter arrow function
-                return content[params_node.start_byte : params_node.end_byte]
+                return node_text(params_node)
             else:
                 # Extract parameter names
                 params = []
@@ -518,14 +519,14 @@ class Plugin(IPlugin):
                         "optional_parameter",
                     ]:
                         if child.type == "identifier":
-                            params.append(content[child.start_byte : child.end_byte])
+                            params.append(node_text(child))
                         else:
                             # Handle TypeScript parameters
                             name_node = child.child_by_field_name(
                                 "pattern"
                             ) or child.child_by_field_name("name")
                             if name_node:
-                                param_text = content[name_node.start_byte : name_node.end_byte]
+                                param_text = node_text(name_node)
                                 if child.type == "optional_parameter":
                                     param_text += "?"
                                 params.append(param_text)
@@ -540,7 +541,7 @@ class Plugin(IPlugin):
                 return True
             # Check text content for 'async' keyword before function/arrow
             if not child.is_named and child.end_byte <= node.start_byte + 10:
-                text = content[child.start_byte : child.end_byte].strip()
+                text = node_text(child).strip()
                 if text == "async":
                     return True
         return False
@@ -551,7 +552,7 @@ class Plugin(IPlugin):
         found_function = False
         for child in node.children:
             if not child.is_named:
-                text = content[child.start_byte : child.end_byte].strip()
+                text = node_text(child).strip()
                 if text == "function":
                     found_function = True
                 elif found_function and text == "*":
@@ -562,7 +563,7 @@ class Plugin(IPlugin):
         """Check if a node has a specific modifier."""
         for child in node.children:
             if not child.is_named:
-                text = content[child.start_byte : child.end_byte].strip()
+                text = node_text(child).strip()
                 if text == modifier:
                     return True
         return False
@@ -572,7 +573,7 @@ class Plugin(IPlugin):
         # Check the first token
         for child in node.children:
             if not child.is_named:
-                text = content[child.start_byte : child.end_byte].strip()
+                text = node_text(child).strip()
                 if text in ["var", "let", "const"]:
                     return text
         return "const"  # Default
@@ -585,11 +586,11 @@ class Plugin(IPlugin):
                 # The value field holds the superclass expression
                 value_node = child.child_by_field_name("value")
                 if value_node:
-                    return content[value_node.start_byte : value_node.end_byte]
+                    return node_text(value_node)
                 # Fallback: look for first identifier/member_expression
                 for subchild in child.named_children:
                     if subchild.type in ["identifier", "member_expression"]:
-                        return content[subchild.start_byte : subchild.end_byte]
+                        return node_text(subchild)
         return None
 
     def _extract_imports(self, root: Node, content: str) -> List[Dict[str, Any]]:
@@ -601,7 +602,7 @@ class Plugin(IPlugin):
             if node.type in ["import_statement", "import_declaration"]:
                 source_node = node.child_by_field_name("source")
                 if source_node:
-                    source = content[source_node.start_byte : source_node.end_byte].strip("\"'`")
+                    source = node_text(source_node).strip("\"'`")
 
                     # Extract imported names
                     imported_names = []
@@ -611,20 +612,16 @@ class Plugin(IPlugin):
                     for child in node.named_children:
                         if child.type == "identifier" and child != source_node:
                             # Default import
-                            default_import = content[child.start_byte : child.end_byte]
+                            default_import = node_text(child)
                         elif child.type == "import_clause":
                             for clause_child in child.named_children:
                                 if clause_child.type == "identifier":
-                                    default_import = content[
-                                        clause_child.start_byte : clause_child.end_byte
-                                    ]
+                                    default_import = node_text(clause_child)
                                 elif clause_child.type == "namespace_import":
                                     # import * as name
                                     for ns_child in clause_child.named_children:
                                         if ns_child.type == "identifier":
-                                            namespace_import = content[
-                                                ns_child.start_byte : ns_child.end_byte
-                                            ]
+                                            namespace_import = node_text(ns_child)
                                 elif clause_child.type == "named_imports":
                                     # import { a, b, c }
                                     for spec in clause_child.named_children:
@@ -632,13 +629,9 @@ class Plugin(IPlugin):
                                             name_node = spec.child_by_field_name("name")
                                             alias_node = spec.child_by_field_name("alias")
                                             if name_node:
-                                                name = content[
-                                                    name_node.start_byte : name_node.end_byte
-                                                ]
+                                                name = node_text(name_node)
                                                 if alias_node:
-                                                    alias = content[
-                                                        alias_node.start_byte : alias_node.end_byte
-                                                    ]
+                                                    alias = node_text(alias_node)
                                                     imported_names.append(f"{name} as {alias}")
                                                 else:
                                                     imported_names.append(name)
@@ -664,11 +657,11 @@ class Plugin(IPlugin):
                 args_node = node.child_by_field_name("arguments")
 
                 if func_node and args_node:
-                    func_text = content[func_node.start_byte : func_node.end_byte]
+                    func_text = node_text(func_node)
                     if func_text == "require" and args_node.named_child_count > 0:
                         arg_node = args_node.named_children[0]
                         if arg_node.type in ["string", "template_string"]:
-                            source = content[arg_node.start_byte : arg_node.end_byte].strip("\"'`")
+                            source = node_text(arg_node).strip("\"'`")
                             imports.append(
                                 {
                                     "source": source,
@@ -691,10 +684,7 @@ class Plugin(IPlugin):
                 # export default
                 default_export = False
                 for child in node.children:
-                    if (
-                        not child.is_named
-                        and content[child.start_byte : child.end_byte].strip() == "default"
-                    ):
+                    if not child.is_named and node_text(child).strip() == "default":
                         default_export = True
                         break
 
@@ -702,7 +692,7 @@ class Plugin(IPlugin):
                     if declaration.type in ["function_declaration", "function"]:
                         name_node = declaration.child_by_field_name("name")
                         if name_node:
-                            name = content[name_node.start_byte : name_node.end_byte]
+                            name = node_text(name_node)
                             exports.append(
                                 {
                                     "name": name,
@@ -714,7 +704,7 @@ class Plugin(IPlugin):
                     elif declaration.type in ["class_declaration", "class"]:
                         name_node = declaration.child_by_field_name("name")
                         if name_node:
-                            name = content[name_node.start_byte : name_node.end_byte]
+                            name = node_text(name_node)
                             exports.append(
                                 {
                                     "name": name,
@@ -732,7 +722,7 @@ class Plugin(IPlugin):
                             if child.type == "variable_declarator":
                                 name_node = child.child_by_field_name("name")
                                 if name_node:
-                                    name = content[name_node.start_byte : name_node.end_byte]
+                                    name = node_text(name_node)
                                     exports.append(
                                         {
                                             "name": name,
@@ -750,16 +740,14 @@ class Plugin(IPlugin):
                                 name_node = spec.child_by_field_name("name")
                                 alias_node = spec.child_by_field_name("alias")
                                 if name_node:
-                                    name = content[name_node.start_byte : name_node.end_byte]
+                                    name = node_text(name_node)
                                     export_info = {
                                         "name": name,
                                         "kind": "named",
                                         "line": node.start_point[0] + 1,
                                     }
                                     if alias_node:
-                                        export_info["alias"] = content[
-                                            alias_node.start_byte : alias_node.end_byte
-                                        ]
+                                        export_info["alias"] = node_text(alias_node)
                                     exports.append(export_info)
 
             # CommonJS exports
@@ -770,8 +758,8 @@ class Plugin(IPlugin):
                     prop_node = left.child_by_field_name("property")
 
                     if obj_node and prop_node:
-                        obj_text = content[obj_node.start_byte : obj_node.end_byte]
-                        prop_text = content[prop_node.start_byte : prop_node.end_byte]
+                        obj_text = node_text(obj_node)
+                        prop_text = node_text(prop_node)
 
                         # module.exports = ...
                         if obj_text == "module" and prop_text == "exports":
@@ -824,7 +812,7 @@ class Plugin(IPlugin):
         doc = None
         if "line" in symbol:
             # Try to extract JSDoc comment above the symbol
-            lines = content.splitlines()
+            lines = source_lines(content)
             line_idx = symbol["line"] - 1
             if line_idx > 0:
                 # Look for JSDoc comment
@@ -888,7 +876,7 @@ class Plugin(IPlugin):
         seen: Set[Tuple[str, int]] = set()
 
         def _search_content(path_str: str, content: str) -> None:
-            lines = content.splitlines()
+            lines = source_lines(content)
             for i, line in enumerate(lines):
                 pat = r"\b" + _re.escape(symbol) + r"\b"
                 if _re.search(pat, line):
@@ -920,7 +908,7 @@ class Plugin(IPlugin):
                     content = path.read_text(encoding="utf-8")
 
                     # Simple text search for references
-                    lines = content.splitlines()
+                    lines = source_lines(content)
                     for i, line in enumerate(lines):
                         # Look for whole word matches
                         import re
