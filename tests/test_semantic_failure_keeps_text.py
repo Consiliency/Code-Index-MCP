@@ -1382,6 +1382,24 @@ def test_first_build_that_semantic_work_ended_publishes_text_next(index, monkeyp
     assert _semantic(index).ready
 
 
+@pytest.mark.parametrize("budget", ["1", "0"])
+def test_a_spent_summary_budget_is_not_retried_automatically(index, monkeypatch, budget):
+    """The budget is a chosen limit; missing summaries for another reason are a fault."""
+    monkeypatch.setenv("SEMANTIC_SUMMARY_PASS_BUDGET", budget)
+    _add(index, "zebra")
+    with monkeypatch.context() as patch:
+        _break_semantics(patch, "summaries")
+        result = index.manager.sync_repository_index(index.repo_id, force_full=True)
+    assert result.action == "full_index", result.error
+    assert result.semantic_incomplete["stage"].startswith("blocked_")
+    spent = budget == "1"
+    assert ("SEMANTIC_SUMMARY_PASS_BUDGET" in result.semantic_incomplete["error"]) is spent
+    wanted = index.manager.semantic_retry_wanted(index.registry.get(index.repo_id))
+    assert wanted is not spent
+    # An operator's sync continues either way.
+    assert index.manager.sync_repository_index(index.repo_id).semantic_incomplete is None
+
+
 def test_unusable_settings_do_not_hide_that_semantic_work_ended_a_process(
     index, monkeypatch, tmp_path
 ):
