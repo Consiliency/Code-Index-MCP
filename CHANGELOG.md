@@ -469,6 +469,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   characters are right.** After the first such character, or in a file with a
   byte order mark, names and signatures came from the wrong place. Run
   `mcp-index repository sync --force-full` to repair an existing index.
+- **A failed build no longer marks a ready index as unproven.** When a sync,
+  update or automatic rebuild fails, for example because a parser cannot handle
+  one file, search keeps working if the previous index matches the current
+  commit. Status still shows the failed build and its error.
 
 ## [1.6.0] - 2026-11-09
 
