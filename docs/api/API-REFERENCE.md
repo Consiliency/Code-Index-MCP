@@ -896,32 +896,6 @@ ws.onmessage = (event) => {
 };
 ```
 
-## SDK and Client Libraries
-
-Official SDKs are available for:
-
-- **Python**: `pip install mcp-server-client`
-- **JavaScript/TypeScript**: `npm install @mcp/client`
-- **Go**: `go get github.com/mcp-server/go-client`
-
-Example Python usage:
-
-```python
-from mcp_client import MCPClient
-
-# Initialize client
-client = MCPClient(base_url="https://api.yourdomain.com")
-
-# Authenticate
-token = client.auth.login("username", "password")
-
-# Search for symbols
-results = client.search.symbols("authenticate")
-
-# Get symbol definition
-definition = client.symbols.get("MyClass")
-```
-
 ## OpenAPI Specification
 
 Interactive API documentation is available at:

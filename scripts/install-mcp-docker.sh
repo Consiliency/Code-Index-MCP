@@ -294,7 +294,7 @@ print_next_steps() {
     echo "   - Copy .mcp.json to your project root"
     echo "   - Claude will automatically use the Docker version"
     echo
-    echo "Documentation: https://github.com/Code-Index-MCP/docs/DOCKER_GUIDE.md"
+    echo "Documentation: https://github.com/Consiliency/Code-Index-MCP/blob/main/docs/DOCKER_GUIDE.md"
 }
 
 # Main installation flow

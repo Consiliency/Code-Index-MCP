@@ -412,7 +412,7 @@ class PreFlightValidator:
                 )
             else:
                 recommendations.append(
-                    "Create index: Run 'mcp-index index' or 'claude-index create'"
+                    "Create index: Run 'mcp-index repository register .' and 'mcp-index repository sync'"
                 )
 
         # Configuration recommendations

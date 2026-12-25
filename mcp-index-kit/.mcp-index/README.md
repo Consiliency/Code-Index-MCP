@@ -24,4 +24,4 @@ To disable MCP indexing:
 
 ## More Information
 
-Visit https://github.com/yourusername/Code-Index-MCP for more details.
+Visit https://github.com/Consiliency/Code-Index-MCP for more details.

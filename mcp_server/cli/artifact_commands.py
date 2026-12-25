@@ -656,28 +656,25 @@ def sync(repository: Optional[str]):
 
 
 @artifact.command()
-@click.option("--older-than", type=int, default=30, help="Delete artifacts older than N days")
-@click.option("--keep-latest", type=int, default=5, help="Keep at least N latest artifacts")
-@click.option("--dry-run", is_flag=True, help="Show what would be deleted without deleting")
+@click.option("--older-than", type=int, default=30, help="Age in days for the printed command")
+@click.option("--keep-latest", type=int, default=5, help="Releases to keep in the printed command")
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Accepted for compatibility; the printed command always has --dry-run",
+)
 def cleanup(older_than: int, keep_latest: int, dry_run: bool):
-    """Clean up old artifacts to save storage."""
-    try:
-        click.echo(f"🧹 Cleaning up artifacts older than {older_than} days...")
-        click.echo(f"   Keeping at least {keep_latest} latest artifacts")
-
-        if dry_run:
-            click.echo("   🔍 DRY RUN - no changes will be made")
-
-        # This would trigger the GitHub Actions workflow
-        # For now, just show instructions
-        click.echo("\n📝 To clean up artifacts, run:")
-        click.echo("   gh workflow run index-artifact-management.yml -f action=cleanup")
-
-        click.echo("\nOr use the GitHub Actions UI to trigger the cleanup workflow.")
-
-    except Exception as e:
-        click.echo(f"❌ Error: {e}", err=True)
-        raise click.Abort()
+    """Show how to preview the pruning of old releases. Deletes nothing itself."""
+    click.echo("This command deletes nothing.")
+    click.echo(
+        "`retention prune` deletes GitHub releases. It covers every release in the "
+        "repository, including software releases, not only index artifacts."
+    )
+    click.echo("To list what it would delete, run:")
+    click.echo(
+        "   python -m mcp_server.cli retention prune --repo OWNER/REPO "
+        f"--older-than-days {older_than} --keep-latest-n {keep_latest} --dry-run"
+    )
 
 
 @artifact.command()

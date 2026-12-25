@@ -1,6 +1,6 @@
 # Docker Guide for MCP Index Server
 
-This guide documents the published stable-surface Docker path for Code-Index-MCP `1.4.0`.
+This guide documents the published stable-surface Docker path for Code-Index-MCP `1.6.0`.
 The documented container naming surface is `ghcr.io/consiliency/code-index-mcp`.
 MCP STDIO is the primary LLM surface; FastAPI remains a secondary admin
 surface. The pre-GA release boundary and evidence map are frozen in
@@ -10,10 +10,9 @@ The Docker path is one explicit support surface in
 language/runtime or topology contract. The container name is a separate surface
 from the canonical Python distribution name `index-it-mcp`.
 
-> **Published:** `v1.4.0` is published — pull
-> `ghcr.io/consiliency/code-index-mcp:v1.4.0` (or `:latest`). GHCR commands in
-> this guide work as written and the installer helpers default to the published
-> image. For local development and testing you can still run
+> **Published:** releases are pinned by digest in the release's
+> `image-reference.txt` asset. The `v1.4.0` and `latest` image tags are not
+> updated and point to an older release. For local development you can run
 > `make release-smoke-container` and use the `local-smoke` tag; the installer
 > offers it as a dev option and fails clearly if it has not been built.
 
@@ -56,20 +55,28 @@ for the canonical support contract.
 P23 documents one image package:
 
 ```bash
-ghcr.io/consiliency/code-index-mcp:v1.4.0
+# ghcr.io/consiliency/code-index-mcp@sha256:...
+export MCP_IMAGE_REF=$(curl -fsSL https://github.com/Consiliency/Code-Index-MCP/releases/download/v1.6.0/image-reference.txt)
 ```
+
+The image's default command starts the FastAPI admin gateway, so name the command
+you want: `mcp-index stdio` for the MCP server.
 
 Enable optional behavior with environment variables and installed extras rather
 than relying on documented variant tags. Semantic search requires provider
-configuration such as `VOYAGE_API_KEY`; artifact sync requires GitHub CLI
+configuration and is off by default in the image; artifact sync requires GitHub CLI
 authentication and suitable repository permissions.
 
 ## Installation
 
 ### Quick Install (Linux/macOS)
 
+Run the installer in your project. It installs a `mcp-index` launcher and writes
+`.mcp.json` there, replacing an existing one.
+
 ```bash
-curl -sSL https://raw.githubusercontent.com/Consiliency/Code-Index-MCP/main/scripts/install-mcp-docker.sh | bash
+curl -fsSLO https://raw.githubusercontent.com/Consiliency/Code-Index-MCP/main/scripts/install-mcp-docker.sh
+bash install-mcp-docker.sh
 ```
 
 ### Quick Install (Windows PowerShell)
@@ -87,160 +94,66 @@ iwr -useb https://raw.githubusercontent.com/Consiliency/Code-Index-MCP/main/scri
 
 2. **Pull the image**:
    ```bash
-   docker pull ghcr.io/consiliency/code-index-mcp:v1.4.0
+   docker pull "$MCP_IMAGE_REF"
    ```
 
-3. **Create launcher script**:
-   ```bash
-   # Linux/macOS
-   echo 'docker run -i --rm -v $(pwd):/workspace ghcr.io/consiliency/code-index-mcp:v1.4.0 "$@"' > /usr/local/bin/mcp-index
-   chmod +x /usr/local/bin/mcp-index
-   ```
+3. Run it with the settings the launcher uses; see
+   [Docker Run Settings](#docker-run-settings).
 
 ## Configuration
 
 ### Environment Variables
 
-Configure the Docker container using environment variables:
+The container does not read `.env` from the workspace. The launcher sets the
+workspace, registry and environment, and passes on `VOYAGE_API_KEY`. To pass
+anything else, add `-e NAME` to the `docker run` lines in the launcher,
+`/usr/local/bin/mcp-index`.
 
-```bash
-# Basic configuration
-docker run -it \
-  -e LOG_LEVEL=DEBUG \
-  -e MCP_WORKSPACE_ROOT=/workspace \
-  ghcr.io/consiliency/code-index-mcp:v1.4.0
-```
-
-### Configuration File (.env)
-
-Create a `.env` file in your project root:
-
-```env
-# Semantic Search (optional)
-VOYAGE_API_KEY=your-api-key-here
-SEMANTIC_SEARCH_ENABLED=true
-
-# GitHub Artifact Sync
-MCP_ARTIFACT_SYNC=true
-AUTO_UPLOAD=true
-AUTO_DOWNLOAD=true
-
-# Performance
-INDEXING_MAX_WORKERS=8
-INDEXING_BATCH_SIZE=50
-
-# Logging
-LOG_LEVEL=INFO
-```
-
-The Docker container automatically loads `.env` from the workspace.
-
-### MCP Index Configuration (.mcp-index.json)
-
-Control index behavior and sharing:
-
-```json
-{
-  "version": "1.0",
-  "enabled": true,
-  "github_artifacts": {
-    "enabled": true,
-    "auto_upload": false,
-    "auto_download": true,
-    "compression": true,
-    "max_size_mb": 100,
-    "exclude_patterns": [
-      "internal/*",
-      "*.secret"
-    ]
-  },
-  "languages": "auto",
-  "exclude_defaults": true
-}
-```
+The launcher runs keyword search only. For semantic search, use a native install
+and see [Enable Semantic Search](../README.md#-enable-semantic-search).
 
 ## Usage
 
 ### Basic Commands
 
-```bash
-# Index current directory
-mcp-index
+With the launcher from Quick Install:
 
-# Index specific directory
-mcp-index /path/to/code
+```bash
+# Register the current directory, then build its index
+mcp-index setup
+mcp-index repository sync
+
+# Start the MCP server
+mcp-index
 
 # Show version
 mcp-index --version
 
-# Run setup wizard
-mcp-index setup
-
-# Upgrade to latest version
+# Pull the pinned image again; rerun the installer to change release
 mcp-index upgrade
 ```
 
-### Docker Run Examples
+### Docker Run Settings
 
-```bash
-# Minimal version - basic search
-docker run -it -v $(pwd):/workspace ghcr.io/consiliency/code-index-mcp:v1.4.0
+A plain `docker run ... mcp-index stdio` starts a server with an empty repository
+registry, so searches return `index_unavailable`. The launcher adds what is
+needed:
 
-# Standard version - with API key
-docker run -it \
-  -v $(pwd):/workspace \
-  -e VOYAGE_API_KEY=your-key \
-  ghcr.io/consiliency/code-index-mcp:v1.4.0
+| Setting | Why |
+|---|---|
+| Workspace mounted at `/workspace`, with `--workdir /workspace` | The repository to index |
+| A registry folder mounted at `/app/.mcp`, `HOME=/app/.mcp` and `MCP_REPO_REGISTRY` | Keeps the registration between runs |
+| `MCP_ENVIRONMENT=development` | The image defaults to `production`, where `repository sync` requires `DATABASE_URL`, `JWT_SECRET_KEY`, `DEFAULT_ADMIN_EMAIL` and `REDIS_URL` |
+| `--user "$(id -u):$(id -g)"` | Lets the container write the index as you |
+| `MCP_WORKSPACE_ROOT` and `MCP_ALLOWED_ROOTS` set to `/workspace` | Allows access to the mount |
 
-# Full version - with external services
-docker run -it \
-  -v $(pwd):/workspace \
-  -e VOYAGE_API_KEY=your-key \
-  -e REDIS_URL=redis://redis:6379 \
-  -e QDRANT_URL=http://qdrant:6333 \
-  -e QDRANT_API_KEY \
-  ghcr.io/consiliency/code-index-mcp:v1.4.0
-```
-
-For many unrelated repositories, mount each root deliberately, set
-`MCP_ALLOWED_ROOTS`, register each repo, and inspect readiness before MCP tool
-use:
-
-```bash
-docker run -it \
-  -v /abs/repo-a:/repos/repo-a \
-  -v /abs/repo-b:/repos/repo-b \
-  -e MCP_ALLOWED_ROOTS=/repos/repo-a:/repos/repo-b \
-  ghcr.io/consiliency/code-index-mcp:v1.4.0
-
-mcp-index repository register /repos/repo-a
-mcp-index repository register /repos/repo-b
-mcp-index repository list -v
-```
+The launcher serves one repository. To serve many unrelated repositories from one
+server, use a native install, set `MCP_ALLOWED_ROOTS`, register each repo, and
+inspect readiness before MCP tool use.
 
 Register one worktree per git common directory. Same-repo sibling worktrees and
 non-default branch queries return `index_unavailable` with
 `safe_fallback: "native_search"` instead of reusing another checkout's index.
-
-### Docker Compose
-
-For production deployments, use Docker Compose:
-
-```yaml
-version: '3.8'
-
-services:
-  mcp-index:
-    image: ghcr.io/consiliency/code-index-mcp:v1.4.0
-    volumes:
-      - ./:/workspace
-      - ~/.mcp-index:/app/.mcp-index
-    environment:
-      - VOYAGE_API_KEY=${VOYAGE_API_KEY}
-      - MCP_ARTIFACT_SYNC=true
-    stdin_open: true
-    tty: true
-```
 
 ## API Key Management
 
@@ -251,113 +164,57 @@ services:
    - Sign up for free account
    - Generate API key in dashboard
 
-2. **Pricing**:
-   - Free tier: 50M tokens/month (~50K embeddings)
-   - Paid: $0.05 per 1M tokens
-   - 1 token ≈ 1 character of code
-
-3. **Configure the Key**:
+2. **Configure the Key**:
    ```bash
-   # Option 1: Environment variable
    export VOYAGE_API_KEY=your-key
-   
-   # Option 2: Docker run
-   docker run -e VOYAGE_API_KEY=your-key ...
-   
-   # Option 3: .env file
-   echo "VOYAGE_API_KEY=your-key" >> .env
    ```
-
-### Cost Estimation
-
-| Codebase Size | Files | Embeddings | Monthly Cost |
-|---------------|-------|------------|--------------|
-| Small (1MB) | ~100 | ~1,000 | Free tier |
-| Medium (10MB) | ~1,000 | ~10,000 | Free tier |
-| Large (100MB) | ~10,000 | ~100,000 | ~$5/month |
-| Huge (1GB) | ~100,000 | ~1,000,000 | ~$50/month |
 
 ## GitHub Artifact Sync
 
-### Privacy Settings
-
-Control index sharing per repository:
-
-```json
-// .mcp-index.json
-{
-  "github_artifacts": {
-    "enabled": false,     // Completely disable sync
-    "auto_upload": false, // Manual upload only
-    "auto_download": true // Still receive team indexes
-  }
-}
-```
-
-### Manual Sync Commands
+No index is uploaded to GitHub unless you push an artifact. Semantic search sends
+source code to the providers you configure. Artifact commands need GitHub CLI
+authentication, so run them from a native install on the host:
 
 ```bash
-# Check sync status
-docker run -it -v $(pwd):/workspace ghcr.io/consiliency/code-index-mcp:v1.4.0 artifact status
+# Check local artifact state
+mcp-index artifact workspace-status
 
-# Download latest index
-docker run -it -v $(pwd):/workspace ghcr.io/consiliency/code-index-mcp:v1.4.0 artifact pull
+# Download the latest index
+mcp-index artifact pull --latest --repository <name>
 
-# Upload your index
-docker run -it -v $(pwd):/workspace ghcr.io/consiliency/code-index-mcp:v1.4.0 artifact push
+# Prepare your index for publishing
+mcp-index artifact push --repository <name> --prepare-only
 ```
+
+To publish it, follow
+[Publication and Signing](guides/artifact-persistence.md#publication-and-signing).
 
 ### Security Features
 
 - Automatic .gitignore filtering
 - Additional patterns via .mcp-index-ignore
 - Audit logs of excluded files
-- No secrets in shared indexes
+- Filename filtering only; it is not a secret scanner
 
 ## MCP Integration
 
 ### Claude Code Configuration
 
-Create `.mcp.json` in your project root:
+The installer writes this `.mcp.json`, which starts the launcher:
 
 ```json
 {
   "mcpServers": {
     "code-index": {
-      "command": "docker",
-      "args": [
-        "run", 
-        "-i", 
-        "--rm",
-        "-v", "${workspace}:/workspace",
-        "-v", "${HOME}/.mcp-index:/app/.mcp-index",
-        "-e", "VOYAGE_API_KEY=${VOYAGE_API_KEY:-}",
-        "-e", "MCP_ARTIFACT_SYNC=${MCP_ARTIFACT_SYNC:-true}",
-        "ghcr.io/consiliency/code-index-mcp:v1.4.0"
-      ]
+      "command": "mcp-index",
+      "args": ["stdio"]
     }
   }
 }
 ```
 
-### Environment Variables in MCP
-
-Claude Code passes environment variables to the Docker container:
-
-```json
-{
-  "mcpServers": {
-    "code-index": {
-      "command": "docker",
-      "args": ["run", "-i", "--rm", "..."],
-      "env": {
-        "VOYAGE_API_KEY": "your-key",
-        "LOG_LEVEL": "DEBUG"
-      }
-    }
-  }
-}
-```
+Register the repository first, with `mcp-index setup` and
+`mcp-index repository sync`.
 
 ## Nested Container Scenarios
 
@@ -383,8 +240,8 @@ If you're already in a development container with Python:
 {
   "mcpServers": {
     "code-index-native": {
-      "command": "python",
-      "args": ["scripts/cli/mcp_server_cli.py"],
+      "command": "mcp-index",
+      "args": ["stdio"],
       "cwd": "${workspace}"
     }
   }
@@ -399,30 +256,11 @@ If you're already in a development container with Python:
 
 #### Option 2: Docker Sidecar Pattern
 
-Run MCP as a separate service alongside your dev container:
-
-1. **Start the sidecar container:**
-   ```bash
-   docker-compose -f docker/compose/development/docker-compose.mcp-sidecar.yml up -d
-   ```
-
-2. **Configure MCP to use the sidecar:**
-   ```json
-   // .mcp.json
-   {
-     "mcpServers": {
-       "code-index-sidecar": {
-         "command": "docker",
-         "args": ["exec", "-i", "mcp-sidecar", "python", "/app/scripts/cli/mcp_server_cli.py"]
-       }
-     }
-   }
-   ```
-
-**Advantages:**
-- Isolated dependencies
-- Consistent environment
-- No conflicts with dev container packages
+The Compose file `docker/compose/development/docker-compose.mcp-sidecar.yml` starts
+the published image next to your dev container, but the sidecar cannot build or
+search an index as it is. It has no registered repository, and the image runs in
+production mode without the [settings that mode needs](#docker-run-settings). Use
+Option 1 instead.
 
 #### Option 3: Docker Socket Mounting
 
@@ -449,38 +287,20 @@ Connect to Docker running on the host:
 ```bash
 # Inside dev container
 export DOCKER_HOST=tcp://host.docker.internal:2375
-docker run -it -v /mnt/c/path/to/code:/workspace ghcr.io/consiliency/code-index-mcp:v1.4.0
+docker version
 ```
 
-**Note:** Requires Docker Desktop with exposed daemon.
+**⚠️ Security Warning:** Port 2375 is an unauthenticated Docker daemon. Anyone who
+can reach it has root-equivalent access to the host.
 
 ### WSL2 Specific Configuration
 
 For WSL2 with Docker Desktop:
 
 1. **Ensure WSL integration is enabled** in Docker Desktop settings
-2. **Use WSL paths** for volume mounts:
-   ```bash
-   # Convert Windows path to WSL path
-   docker run -it -v /mnt/c/Users/name/project:/workspace ghcr.io/consiliency/code-index-mcp:v1.4.0
-   ```
-
-3. **Configure .mcp.json for WSL:**
-   ```json
-   {
-     "mcpServers": {
-       "code-index-wsl": {
-         "command": "docker",
-         "args": [
-           "run", "-i", "--rm",
-           "-v", "${workspace}:/workspace",
-           "-v", "/mnt/c/Users/${USER}/.mcp-index:/app/.mcp-index",
-           "ghcr.io/consiliency/code-index-mcp:v1.4.0"
-         ]
-       }
-     }
-   }
-   ```
+2. **Run the launcher from the WSL path** of your project, for example
+   `/mnt/c/Users/name/project`. The `.mcp.json` from
+   [Claude Code Configuration](#claude-code-configuration) works unchanged.
 
 ### Automatic Configuration
 
@@ -508,12 +328,11 @@ Use the setup script to auto-detect and configure:
 
 2. **Use appropriate configuration:**
    - Dev containers → Native Python
-   - Production → Docker sidecar
    - CI/CD → Docker-in-Docker
 
 3. **Avoid recursive containers:**
    - Don't run Docker inside Docker inside Docker
-   - Use sidecar pattern instead
+   - Use native Python instead
 
 4. **Handle permissions carefully:**
    - Match UID/GID between containers
@@ -524,7 +343,6 @@ Use the setup script to auto-detect and configure:
 | Method | Startup Time | Resource Usage | Complexity |
 |--------|-------------|----------------|------------|
 | Native Python | Fast (1-2s) | Low | Low |
-| Docker Sidecar | Medium (5-10s) | Medium | Medium |
 | Docker-in-Docker | Slow (10-20s) | High | High |
 | Remote Docker | Fast (2-5s) | Low | Medium |
 
@@ -534,15 +352,14 @@ Use the setup script to auto-detect and configure:
 # Check Docker availability
 docker version
 
-# Test MCP connection
-echo '{"jsonrpc":"2.0","method":"initialize","id":1}' | \
-  docker run -i --rm ghcr.io/consiliency/code-index-mcp:v1.4.0
+# Check that the image and CLI start
+docker run --rm "$MCP_IMAGE_REF" mcp-index --version
 
 # Verify volume mounts
 docker run --rm -v $(pwd):/workspace alpine ls -la /workspace
 
 # Check container logs
-docker logs mcp-sidecar
+docker logs <container>
 ```
 
 ## Troubleshooting
@@ -573,119 +390,38 @@ Error: Container killed (OOM)
 Solution: Increase Docker memory limit in Docker Desktop settings
 ```
 
-### Debug Mode
-
-Enable detailed logging:
-
-```bash
-docker run -it \
-  -e LOG_LEVEL=DEBUG \
-  -e MCP_LOG_FILE=/workspace/mcp-debug.log \
-  -v $(pwd):/workspace \
-  ghcr.io/consiliency/code-index-mcp:v1.4.0
-```
-
 ### Health Checks
 
-Check container health:
-
 ```bash
-# Check if MCP server is responsive
-docker run --rm ghcr.io/consiliency/code-index-mcp:v1.4.0 --health
+# Check that the image and CLI start
+docker run --rm "$MCP_IMAGE_REF" mcp-index --version
 
-# Test database connection
-docker run --rm -v $(pwd):/workspace ghcr.io/consiliency/code-index-mcp:v1.4.0 test db
-
-# Verify index status
-docker run --rm -v $(pwd):/workspace ghcr.io/consiliency/code-index-mcp:v1.4.0 index status
+# With the Quick Install launcher: check repository readiness
+mcp-index repository list -v
 ```
 
 ## Advanced Topics
 
 ### Custom Dockerfile
 
-Extend the base images for your needs:
+Extend the published image for your needs:
 
 ```dockerfile
-FROM ghcr.io/consiliency/code-index-mcp:v1.4.0
+# Pass --build-arg MCP_IMAGE_REF="$MCP_IMAGE_REF"
+ARG MCP_IMAGE_REF
+FROM ${MCP_IMAGE_REF}
 
-# Add custom dependencies
-RUN pip install --no-cache-dir custom-package
-
-# Add custom configuration
-COPY my-config.yaml /app/config/
-
-# Custom entrypoint
-COPY entrypoint.sh /app/
-ENTRYPOINT ["/app/entrypoint.sh"]
-```
-
-### Multi-Architecture Builds
-
-The images support multiple architectures:
-
-```bash
-# Build for multiple platforms
-docker buildx build \
-  --platform linux/amd64,linux/arm64,linux/arm/v7 \
-  -t my-mcp-index:latest \
-  -f docker/dockerfiles/Dockerfile.minimal \
-  .
+COPY my-profiles.yaml /app/my-profiles.yaml
+ENV MCP_PROFILES_PATH=/app/my-profiles.yaml
 ```
 
 ### Volume Mounts
 
-Advanced volume configurations:
-
-```bash
-# Persistent index across runs
-docker run -it \
-  -v $(pwd):/workspace \
-  -v mcp-index-data:/app/data \
-  -v mcp-index-cache:/app/.cache \
-  ghcr.io/consiliency/code-index-mcp:v1.4.0
-
-# Read-only workspace
-docker run -it \
-  -v $(pwd):/workspace:ro \
-  ghcr.io/consiliency/code-index-mcp:v1.4.0
-```
-
-### Network Configuration
-
-For production deployments:
-
-```bash
-# Create isolated network
-docker network create mcp-network
-
-# Run with Redis
-docker run -d --name redis --network mcp-network redis:alpine
-
-# Run MCP with Redis
-docker run -it \
-  --network mcp-network \
-  -e REDIS_URL=redis://redis:6379 \
-  ghcr.io/consiliency/code-index-mcp:v1.4.0
-```
-
-### Performance Tuning
-
-Optimize for large codebases:
-
-```bash
-docker run -it \
-  -e INDEXING_MAX_WORKERS=16 \
-  -e INDEXING_BATCH_SIZE=100 \
-  -e CACHE_MAX_MEMORY_MB=1000 \
-  --cpus="4" \
-  --memory="8g" \
-  ghcr.io/consiliency/code-index-mcp:v1.4.0
-```
+The launcher writes the index to `.mcp-index/` and the registry to
+`.mcp-index/docker-registry/` in the workspace, so both persist between runs. The
+workspace mount must be writable.
 
 ## Support
 
-- **Documentation**: https://github.com/Code-Index-MCP/docs
-- **Issues**: https://github.com/Code-Index-MCP/issues
-- **Discord**: https://discord.gg/code-index-mcp
-- **Email**: support@code-index-mcp.io
+- **Documentation**: https://github.com/Consiliency/Code-Index-MCP/tree/main/docs
+- **Issues**: https://github.com/Consiliency/Code-Index-MCP/issues

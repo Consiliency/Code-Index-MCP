@@ -114,7 +114,7 @@ jobs:
         if: steps.cache-indexer.outputs.cache-hit != 'true'
         run: |
           mkdir -p ~/.mcp/indexer
-          curl -L https://github.com/yourusername/Code-Index-MCP/releases/download/v${{ env.MCP_INDEX_VERSION }}/mcp-portable-indexer.pyz \
+          curl -fL https://github.com/Consiliency/Code-Index-MCP/releases/download/v${{ env.MCP_INDEX_VERSION }}/mcp-portable-indexer.pyz \
             -o ~/.mcp/indexer/mcp-indexer.pyz
           chmod +x ~/.mcp/indexer/mcp-indexer.pyz
       

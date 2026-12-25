@@ -12,9 +12,10 @@ setup(
     description="Portable index management for repositories using MCP Code Indexer",
     long_description=long_description,
     long_description_content_type="text/markdown",
-    url="https://github.com/yourusername/mcp-index-kit",
+    url="https://github.com/Consiliency/Code-Index-MCP",
     packages=find_packages(),
     classifiers=[
+        "Private :: Do Not Upload",
         "Programming Language :: Python :: 3",
         "License :: OSI Approved :: MIT License",
         "Operating System :: OS Independent",

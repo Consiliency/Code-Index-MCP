@@ -13,9 +13,9 @@ We support security updates for the following versions:
 
 We take security seriously. If you discover a security vulnerability, please follow these steps:
 
-1. **DO NOT** open a public issue
-2. Email security@code-index-mcp.com with details
-3. Include steps to reproduce if possible
+1. **DO NOT** describe the vulnerability in a public issue
+2. Open a GitHub issue that only asks the maintainers for a private contact. Do not include any details of the vulnerability.
+3. Send the details to that contact, with steps to reproduce if possible
 4. We'll respond within 48 hours
 
 ## Security Measures
@@ -43,7 +43,7 @@ We take security seriously. If you discover a security vulnerability, please fol
 - Dangerous operations blocked (eval, exec, etc.)
 
 ### Data Protection
-- Local-first design - no data leaves your machine by default
+- Text search is local. Semantic search, a remote Qdrant, a hosted reranker and published artifacts send data elsewhere; see [Privacy in the README](README.md#-privacy--github-artifact-sync)
 - Optional encryption at rest
 - Secure deletion of temporary files
 - No telemetry or usage tracking
@@ -70,5 +70,5 @@ pip-audit
 
 ## Contact
 
-Security Team: security@code-index-mcp.com
+Use the reporting steps described above.
 PGP Key: [Available on request]

@@ -83,7 +83,7 @@ if command -v mcp-index &> /dev/null; then
     fi
 else
     echo -e "${YELLOW}⚠️  MCP Index: CLI not installed${NC}"
-    echo -e "${YELLOW}   Install with: pip install mcp-index-kit${NC}"
+    echo -e "${YELLOW}   Install with: pip install index-it-mcp${NC}"
 fi
 
 # Create .mcp-index directory if it doesn't exist

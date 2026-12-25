@@ -345,6 +345,6 @@ curl -s -H "Authorization: Bearer $GITHUB_TOKEN" \
 
 ## See Also
 
-- `docs/configuration/environment-variables.md` — `MCP_ARTIFACT_RETENTION_DAYS` and `MCP_ARTIFACT_RETENTION_COUNT`
+- `docs/configuration/ENVIRONMENT-VARIABLES.md` — `MCP_ARTIFACT_RETENTION_DAYS` and `MCP_ARTIFACT_RETENTION_COUNT`
 - `docs/operations/gateway-startup-checklist.md` — gateway deployment
 - `mcp_server/artifacts/retention.py` — janitor implementation

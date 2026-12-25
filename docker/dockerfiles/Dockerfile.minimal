@@ -98,5 +98,5 @@ ENTRYPOINT ["python", "/app/mcp_server_cli.py"]
 LABEL org.opencontainers.image.title="MCP Index Server - Minimal" \
       org.opencontainers.image.description="Zero-configuration code indexing with BM25 search" \
       org.opencontainers.image.version="minimal" \
-      org.opencontainers.image.source="https://github.com/Code-Index-MCP" \
-      org.opencontainers.image.documentation="https://github.com/Code-Index-MCP/docs/DOCKER_GUIDE.md"
+      org.opencontainers.image.source="https://github.com/Consiliency/Code-Index-MCP" \
+      org.opencontainers.image.documentation="https://github.com/Consiliency/Code-Index-MCP/blob/main/docs/DOCKER_GUIDE.md"

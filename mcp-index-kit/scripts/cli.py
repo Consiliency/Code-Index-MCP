@@ -101,7 +101,7 @@ def build(semantic: bool, output: str, config: str, stats: bool):
         indexer_path.parent.mkdir(parents=True, exist_ok=True)
         # In real implementation, download from releases
         click.echo(click.style('✗ Indexer download not implemented', fg='red'))
-        click.echo('Please download manually from: https://github.com/yourusername/Code-Index-MCP/releases')
+        click.echo('Please download manually from: https://github.com/Consiliency/Code-Index-MCP/releases')
         sys.exit(1)
     
     # Build command

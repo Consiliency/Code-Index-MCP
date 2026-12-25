@@ -157,8 +157,8 @@ ENTRYPOINT ["/app/entrypoint-production.sh", "python", "/app/mcp_server_cli.py"]
 LABEL org.opencontainers.image.title="MCP Index Server - Full Production" \
       org.opencontainers.image.description="Complete production stack with caching, monitoring, and high availability" \
       org.opencontainers.image.version="full" \
-      org.opencontainers.image.source="https://github.com/Code-Index-MCP" \
-      org.opencontainers.image.documentation="https://github.com/Code-Index-MCP/docs/DOCKER_GUIDE.md" \
+      org.opencontainers.image.source="https://github.com/Consiliency/Code-Index-MCP" \
+      org.opencontainers.image.documentation="https://github.com/Consiliency/Code-Index-MCP/blob/main/docs/DOCKER_GUIDE.md" \
       org.opencontainers.image.licenses="MIT" \
       com.mcp.features="semantic-search,github-sync,reranking,redis-cache,qdrant-db,monitoring" \
       com.mcp.api-keys="VOYAGE_AI_API_KEY" \

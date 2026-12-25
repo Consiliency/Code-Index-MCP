@@ -269,7 +269,7 @@ function Show-NextSteps {
     Write-Host "   - Copy .mcp.json to your project root"
     Write-Host "   - Claude will automatically use the Docker version"
     Write-Host ""
-    Write-Host "Documentation: https://github.com/Code-Index-MCP/docs/DOCKER_GUIDE.md"
+    Write-Host "Documentation: https://github.com/Consiliency/Code-Index-MCP/blob/main/docs/DOCKER_GUIDE.md"
 }
 
 # Main installation flow

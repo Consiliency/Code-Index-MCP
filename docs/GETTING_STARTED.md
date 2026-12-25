@@ -21,6 +21,9 @@ This guide walks you through installing and using Code-Index-MCP to index and se
 > [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md); do not treat every install path or
 > language row as equivalent support.
 >
+> Some behavior described here is newer than 1.6.0; see Unreleased in
+> [CHANGELOG.md](../CHANGELOG.md).
+>
 > **Public alpha repository model**: one server can serve many unrelated
 > repositories, with one registered worktree per git common directory. Only the
 > tracked/default branch is indexed automatically. Indexed MCP results are
@@ -32,7 +35,7 @@ This guide walks you through installing and using Code-Index-MCP to index and se
 - Python 3.14 or higher
 - Git (for version control features)
 - A code repository to index
-- `gh` CLI authenticated with access to the repository artifacts (`gh auth login`)
+- Optional, to restore a published index: `gh` CLI with access to the repository artifacts (`gh auth login`)
 
 ## Installation
 
@@ -104,30 +107,35 @@ clone locations or third-party tooling.
 
 ## Quick Start
 
-### 1. Pull Your Project Baseline Index
+### 1. Build Your Project Index
 
-Navigate to your project directory and restore the latest published index:
+Register the repository and build its index from the committed files:
 
 ```bash
+# Source install only: activate the checkout's environment so `mcp-index` is found
+source /path/to/Code-Index-MCP/.venv/bin/activate
+
 cd /path/to/your/project
 
-# Check repo/artifact readiness first
-mcp-index preflight
+# Keyword search only; leave this out once a semantic provider is configured
+export SEMANTIC_SEARCH_ENABLED=false
 
-# Pull the latest shared artifact baseline
-mcp-index artifact pull --latest
+mcp-index repository register .
+mcp-index repository sync
 
-# Reconcile only your local changes after restore
-mcp-index artifact sync
-
-# Check the index status
-mcp-index index status
+# Readiness should be `ready`
+mcp-index repository list -v
 ```
 
-If there is no published artifact yet, fall back to a local rebuild:
+If the repository publishes index artifacts, you can restore one instead of
+building it. Use the registered name shown by `repository list`:
 
 ```bash
-mcp-index index rebuild --force
+mcp-index preflight   # is this checkout behind its remote or missing index files?
+mcp-index artifact pull --latest --repository <name>
+
+# Reconcile only your local changes after restore
+mcp-index artifact sync --repository <name>
 ```
 
 ### 2. Start the MCP Server
@@ -136,7 +144,10 @@ mcp-index index rebuild --force
 # Start the primary MCP STDIO server used by LLM clients
 mcp-index stdio
 
-# Or start the secondary FastAPI admin/debug gateway on a less crowded port
+# Or start the secondary FastAPI admin/debug gateway on a less crowded port;
+# it needs both settings
+export JWT_SECRET_KEY="$(openssl rand -base64 32)"
+export DEFAULT_ADMIN_PASSWORD='<strong-password>'
 mcp-index serve --port 9123
 ```
 
@@ -169,7 +180,8 @@ mcp-index artifact reconcile-workspace
 
 Newly registered repos usually start with `artifact_health: missing` until you
 restore local runtime files with `mcp-index artifact pull --latest` or build a
-local index with `mcp-index repository sync`.
+local index with `mcp-index repository sync` (set `SEMANTIC_SEARCH_ENABLED=false`
+first unless a semantic provider is configured).
 Use `mcp-index repository list -v` or the MCP `get_status` tool before trusting
 indexed results. If `search_code` or `symbol_lookup` returns
 `index_unavailable` with `safe_fallback: "native_search"`, use native search
@@ -196,11 +208,14 @@ First, register the server in your project's `.mcp.json`:
     "code-index": {
       "command": "mcp-index",
       "args": ["stdio"],
-      "cwd": "/path/to/your/project"
+      "cwd": "/path/to/your/project",
+      "env": { "SEMANTIC_SEARCH_ENABLED": "false" }
     }
   }
 }
 ```
+
+Remove the `env` line once a semantic provider is configured.
 
 Then the LLM (or any MCP client) invokes the indexer via tool calls. Example
 JSON for a pattern/keyword search:
@@ -242,24 +257,25 @@ surface.
 The FastAPI gateway exposes the same operations as an HTTP admin surface for
 diagnostics and scripts that cannot speak MCP. It is a secondary surface; use
 the MCP tool calls above for normal LLM-driven workflows. See the
-[API Reference in the README](../README.md#-admin-rest-interface-secondary)
+[API Reference in the README](../README.md#admin-rest-interface-secondary)
 for endpoint details.
 
 ## Configuration
 
 ### Environment Variables
 
-Create a `.env` file in your project root:
+Set these in the server's environment, for example in the `env` block of
+`.mcp.json`. A `.env` file is read from the root of a Code-Index-MCP source
+checkout; do not rely on one in the project being indexed:
 
 ```env
-# Server settings
+# FastAPI admin gateway (`mcp-index serve`)
 MCP_SERVER_HOST=127.0.0.1
-MCP_SERVER_PORT=8000
-MCP_LOG_LEVEL=INFO
+MCP_SERVER_PORT=8765
 
 # Index settings
-MCP_WORKSPACE_ROOT=.
-MCP_MAX_FILE_SIZE=10485760
+MCP_WORKSPACE_ROOT=/path/to/your/project
+MCP_MAX_FILE_SIZE_BYTES=10485760
 ```
 
 ### Ignore Patterns
@@ -277,19 +293,24 @@ build/
 
 ## Optional: Semantic Search
 
-For AI-powered semantic search, install with semantic support:
-
-```bash
-uv sync --locked --extra semantic
-```
-
-Then configure Voyage AI:
+Semantic search needs Qdrant, an embedding provider and a chat model for chunk
+summaries. It sends source code to the providers you configure. For Voyage AI
+embeddings, set:
 
 ```env
-# Add to .env
-VOYAGE_API_KEY=your_api_key_here
 SEMANTIC_SEARCH_ENABLED=true
+SEMANTIC_DEFAULT_PROFILE=commercial_high
+VOYAGE_API_KEY=your_api_key_here
+OPENAI_API_KEY=your-openai-key
 ```
+
+The wheel does not include the `commercial_high` profile. On a wheel install,
+either leave out `SEMANTIC_DEFAULT_PROFILE` to use the built-in Voyage profile, or
+set `MCP_PROFILES_PATH` to a copy of `code-index-mcp.profiles.yaml`.
+
+Check the setup with `mcp-index index check-semantic`. See
+[Enable Semantic Search](../README.md#-enable-semantic-search) for the local
+option.
 
 Get a free API key at [voyageai.com](https://www.voyageai.com/).
 
@@ -297,31 +318,36 @@ Get a free API key at [voyageai.com](https://www.voyageai.com/).
 
 ```bash
 # Index management
-mcp-index index status          # Show index status
-mcp-index index rebuild         # Rebuild the index
 mcp-index index check-compatibility  # Check index compatibility
 
 # Artifact sync (recommended)
 mcp-index artifact pull --latest    # Download team index baseline
 mcp-index artifact sync             # Reconcile local drift after restore
-mcp-index artifact push             # Publish a refreshed index baseline
+mcp-index artifact push --prepare-only  # Prepare an index for signing and publishing
 
 # Repository
+export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
 mcp-index repository status     # Show repository info
+mcp-index repository sync       # Build or update the index
+mcp-index repository sync --force-full  # Rebuild it from scratch
 mcp-index repository summarize REPO --max-seconds 7200  # Prefill semantic summaries in a window
 ```
+
+To publish an index, follow
+[Publication and Signing](guides/artifact-persistence.md#publication-and-signing).
 
 ## Troubleshooting
 
 ### Index not found
 
 ```bash
-# Pull the team baseline first, then rebuild only if needed
-mcp-index artifact pull --latest
-mcp-index artifact sync
+mcp-index repository list -v
 
-# Fallback if no artifact is available or drift is too large
-mcp-index index rebuild --force
+# If the repository is not listed yet
+mcp-index repository register .
+
+export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
+mcp-index repository sync
 ```
 
 ### Artifact pull fails
@@ -350,15 +376,14 @@ mcp-index artifact pull --latest
 
 Check if the port is in use:
 ```bash
-lsof -i :8000
+lsof -i :8765
 ```
 
 ### Slow indexing
 
-For large repositories, try:
+For large repositories, build without semantic search first:
 ```bash
-# Use SQL-only mode (faster, no semantic search)
-mcp-index index rebuild --mode sql
+SEMANTIC_SEARCH_ENABLED=false mcp-index repository sync
 ```
 
 ## Next Steps

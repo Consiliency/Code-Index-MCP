@@ -20,22 +20,21 @@ docker/
 
 ### Using Pre-built Images
 
-> **Published:** `v1.4.0` is published — pull
-> `ghcr.io/consiliency/code-index-mcp:v1.4.0` (or `:latest`). The GHCR commands
-> below work as written. For local development and testing you can also build the
-> image with `make release-smoke-container` and use the `local-smoke` tag — see
+> **Published:** releases are pinned by digest in the release's
+> `image-reference.txt` asset; version and `latest` tags are not updated. For
+> local development you can also build the image with
+> `make release-smoke-container` and use the `local-smoke` tag — see
 > `docs/DOCKER_GUIDE.md`.
 
 ```bash
-# Basic search (no API keys required) - 2 minute setup
-docker run -it -v $(pwd):/workspace ghcr.io/consiliency/code-index-mcp:v1.4.0
+# Installs a `mcp-index` launcher for ghcr.io/consiliency/code-index-mcp, pinned by digest.
+# Run it in your project: it also writes .mcp.json there, replacing an existing one.
+curl -fsSLO https://raw.githubusercontent.com/Consiliency/Code-Index-MCP/main/scripts/install-mcp-docker.sh
+bash install-mcp-docker.sh
 
-# AI-powered search (requires Voyage AI key; lexical search is the image default)
-docker run -it -v $(pwd):/workspace -e SEMANTIC_SEARCH_ENABLED=true -e VOYAGE_API_KEY=your-key ghcr.io/consiliency/code-index-mcp:v1.4.0
-
-# Install helper script (recommended)
-curl -sSL https://raw.githubusercontent.com/Consiliency/Code-Index-MCP/main/scripts/install-mcp-docker.sh | bash
-mcp-index  # Now available as a command
+mcp-index setup            # register the current directory
+mcp-index repository sync  # build its index
+mcp-index stdio            # start the MCP server
 ```
 
 ### Release Smoke
@@ -45,30 +44,12 @@ make release-smoke
 make release-smoke-container
 ```
 
-### Development Setup (All Features)
-```bash
-# Set your Voyage AI API key for semantic search
-export VOYAGE_API_KEY="your-voyage-ai-key"
+### Compose Files
 
-# Start development environment with all features
-docker-compose -f docker-compose.yml -f docker-compose.dev.yml up -d
-
-# Access with monitoring
-# - MCP Server: http://localhost:8000
-# - Prometheus: http://localhost:9090
-# - Grafana: http://localhost:3000 (admin/dev)
-# - Redis Commander: http://localhost:8081
-```
-
-### Production Setup
-```bash
-# Copy and customize production environment
-cp .env.production.example .env.production
-# Edit .env.production with your production values
-
-# Start production stack
-docker-compose --env-file .env.production up -d
-```
+The Compose files build from Dockerfiles in the repository root, and those now
+live in `docker/dockerfiles/`. They do not build as they are.
+`docker-compose.qdrant.yml` works on its own and starts a local Qdrant once
+`QDRANT_API_KEY` is set.
 
 ## Services Overview
 
@@ -118,64 +99,11 @@ docker-compose exec redis redis-cli ping
 curl http://localhost:8000/cache/stats
 ```
 
-### 3. Advanced Indexing
-Configure via environment variables:
-
-```bash
-# Enable advanced indexing features
-export INDEXING_GENERATE_EMBEDDINGS=true
-export INDEXING_MAX_WORKERS=8
-export INDEXING_BATCH_SIZE=20
-
-# Apply configuration
-docker-compose restart mcp-server
-```
-
 ## Environment Configuration
 
-### Development (.env)
 ```bash
 cp .env.example .env
 # Edit .env for development settings
-```
-
-### Production (.env.production)
-```bash
-cp .env.production.example .env.production
-# Edit .env.production for production settings
-
-# Use production environment
-docker-compose --env-file .env.production up -d
-```
-
-## Running Tests
-
-### Basic Tests
-```bash
-# Run tests in container
-docker-compose -f docker-compose.yml -f docker-compose.dev.yml run --rm test-runner
-
-# Run specific test suites
-docker-compose -f docker-compose.yml -f docker-compose.dev.yml run --rm test-runner \
-  python -m pytest tests/real_world/ -v
-```
-
-### Dormant Features Tests
-```bash
-# Set required environment variables
-export VOYAGE_API_KEY="your-key"
-export REDIS_URL="redis://redis:6379"
-
-# Run dormant features validation
-docker-compose -f docker-compose.yml -f docker-compose.dev.yml run --rm test-runner \
-  python run_parallel_tests.py --phases dormant_features_validation
-```
-
-### Performance Tests
-```bash
-# Run with real-world repositories
-docker-compose -f docker-compose.yml -f docker-compose.dev.yml run --rm test-runner \
-  python run_parallel_tests.py --phases real_world_validation --setup-real-world
 ```
 
 ## Data Persistence
@@ -267,55 +195,6 @@ docker-compose logs -f qdrant
 # Enter container for debugging
 docker-compose exec mcp-server bash
 docker-compose exec redis redis-cli
-```
-
-## Development Workflow
-
-### 1. Initial Setup
-```bash
-# Clone repository and set up environment
-git clone <repository>
-cd Code-Index-MCP
-cp .env.example .env
-# Edit .env with your settings
-
-# Get Voyage AI API key (for semantic search)
-# Register at https://www.voyageai.com/
-export VOYAGE_API_KEY="your-key"
-```
-
-### 2. Start Development Environment
-```bash
-# Start all services including monitoring
-docker-compose -f docker-compose.yml -f docker-compose.dev.yml up -d
-
-# Check all services are healthy
-docker-compose ps
-```
-
-### 3. Run Tests
-```bash
-# Run full test suite
-make test
-
-# Run specific test categories
-make test-dormant-features
-make test-real-world
-make test-performance
-```
-
-### 4. Monitor and Debug
-```bash
-# Access monitoring dashboards
-open http://localhost:3000  # Grafana
-open http://localhost:9090  # Prometheus
-open http://localhost:8081  # Redis Commander
-
-# View real-time logs
-make logs
-
-# Check service health
-make health-check
 ```
 
 ## Production Deployment

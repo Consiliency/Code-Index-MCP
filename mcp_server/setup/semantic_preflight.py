@@ -1426,7 +1426,7 @@ def run_semantic_preflight(
     except ImportError:
         warnings.append(
             "flashrank not installed — reranking disabled. "
-            "Install with: pip install flashrank  (or pip install -r requirements-semantic.txt)"
+            "Install with: pip install 'index-it-mcp[rerank]'"
         )
 
     if strict and not can_write_semantic_vectors:

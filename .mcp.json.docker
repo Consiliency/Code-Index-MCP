@@ -12,7 +12,8 @@
         "-e", "MCP_ARTIFACT_SYNC=${MCP_ARTIFACT_SYNC:-true}",
         "-e", "AUTO_UPLOAD=${AUTO_UPLOAD:-true}",
         "-e", "AUTO_DOWNLOAD=${AUTO_DOWNLOAD:-true}",
-        "ghcr.io/code-index-mcp/mcp-index:standard"
+        "ghcr.io/consiliency/code-index-mcp@sha256:db5547ea9d8b24657a6fdee6167c38042e3abb158e44a5e587a32f42a6289923",
+        "mcp-index", "stdio"
       ],
       "env": {
         "MCP_LOG_LEVEL": "INFO"
@@ -26,7 +27,8 @@
         "--rm",
         "-v", "${workspace}:/workspace",
         "-v", "${HOME}/.mcp-index:/app/.mcp-index",
-        "ghcr.io/code-index-mcp/mcp-index:minimal"
+        "ghcr.io/consiliency/code-index-mcp@sha256:db5547ea9d8b24657a6fdee6167c38042e3abb158e44a5e587a32f42a6289923",
+        "mcp-index", "stdio"
       ],
       "env": {
         "MCP_LOG_LEVEL": "INFO",
