@@ -71,6 +71,62 @@ def test_profile_without_key_env_names_no_key():
     assert not any(key.endswith("_key_env") for key in profile["build_metadata"])
 
 
+def _base_profile(root, base="oss_high", dimension=4096):
+    return canary.write_base_profile(
+        root,
+        base,
+        "canary-abc",
+        model="Qwen/Qwen3-Embedding-8B",
+        dimension=dimension,
+        embedder_url="http://127.0.0.1:9/embed/v1",
+        enrichment_url="http://127.0.0.1:9/enrich/v1",
+        enrichment_model="chat",
+        key_env="CANARY_EMBEDDER_API_KEY",
+    )
+
+
+def test_base_profile_keeps_the_shipped_limits_under_the_run_id(tmp_path, monkeypatch):
+    from mcp_server.config.settings import Settings
+
+    env = canary.server_env(
+        tmp_path,
+        qdrant_url="http://qdrant",
+        qdrant_key="q-secret",
+        profile_id="canary-abc",
+        profile=_base_profile(tmp_path),
+        key_env="CANARY_EMBEDDER_API_KEY",
+        embedder_key=None,
+    )
+    assert "SEMANTIC_PROFILES_JSON" not in env
+    for name in list(canary.os.environ):
+        if name.startswith(("SEMANTIC_", "VLLM_", "MCP_PROFILES")):
+            monkeypatch.delenv(name)
+    for name in ("MCP_PROFILES_PATH", "SEMANTIC_DEFAULT_PROFILE"):
+        monkeypatch.setenv(name, env[name])
+    settings = Settings.from_environment()
+    assert settings.get_semantic_default_profile() == "canary-abc"
+    profile = settings.get_semantic_profiles_config()["canary-abc"]
+    summaries = settings.get_profile_summarization_config("canary-abc")
+    assert (profile["distance_metric"], profile["normalization_policy"]) == ("dot", "l2")
+    assert profile["vector_dimension"] == 4096
+    assert profile["build_metadata"]["embedding_api_base"] == "http://127.0.0.1:9/embed/v1"
+    assert "oss_high" not in profile["build_metadata"]["collection_name"]
+    assert summaries["base_url"] == "http://127.0.0.1:9/enrich/v1"
+    assert summaries["timeout_s"] == 60
+    assert summaries["api_key_env"] == "CANARY_EMBEDDER_API_KEY"
+    # One summary call must fit into the stage, and the stage into the tool call.
+    assert 3 * summaries["timeout_s"] < float(env["SEMANTIC_STAGE_TIMEOUT_SECONDS"])
+    assert float(env["SEMANTIC_STAGE_TIMEOUT_SECONDS"]) < _args().tool_timeout
+
+
+def test_base_profile_refuses_commercial_unknown_and_mismatched(tmp_path):
+    for base in ("commercial_high", "no_such_profile"):
+        with pytest.raises(canary.CanaryFailure, match="base_profile_not_self_hosted"):
+            _base_profile(tmp_path, base)
+    with pytest.raises(canary.CanaryFailure, match="base_profile_model_mismatch"):
+        _base_profile(tmp_path, dimension=8)
+
+
 def test_missing_qdrant_key_fails_closed_without_secrets(monkeypatch):
     monkeypatch.delenv("QDRANT_API_KEY", raising=False)
     receipt = canary.run_canary(_args())
@@ -249,3 +305,31 @@ def test_temporary_cleanup_failure_fails_a_passing_run(fake_flow, monkeypatch):
     receipt = canary.run_canary(_args())
     assert receipt["result"] == "fail"
     assert receipt["failed_check"] == "temporary_cleanup_failed"
+
+
+def test_failure_log_is_kept_only_for_a_failed_run(fake_flow, monkeypatch, tmp_path):
+    async def failing_session(_argv, _env, root, *_args, **_kwargs):
+        (root / "server.log").write_text("synthetic server log")
+        raise canary.CanaryFailure("semantic_not_ready")
+
+    fake_flow["anon"] = [401]
+    monkeypatch.setattr(canary, "run_session", failing_session)
+    log = tmp_path / "private" / "server.log"
+    receipt = canary.run_canary(_args(failure_log=log))
+    assert receipt["failed_check"] == "semantic_not_ready"
+    assert log.read_text() == "synthetic server log"
+    assert log.stat().st_mode & 0o777 == 0o600
+    assert "failure_log" not in receipt
+
+    # An existing file is never overwritten, and the run still reports its own code.
+    receipt = canary.run_canary(_args(failure_log=log))
+    assert receipt["failed_check"] == "semantic_not_ready"
+    assert log.read_text() == "synthetic server log"
+
+
+def test_passing_run_keeps_no_log(fake_flow, monkeypatch, tmp_path):
+    fake_flow["anon"] = [401]
+    _session_collection(monkeypatch, fake_flow)
+    log = tmp_path / "server.log"
+    assert canary.run_canary(_args(failure_log=log))["result"] == "pass"
+    assert not log.exists()

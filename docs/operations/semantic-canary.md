@@ -62,6 +62,8 @@ URLs or hostnames. The exit status is 0 on pass and 1 on fail.
 | `--enrichment-url` | OpenAI-compatible summary base URL (default: `--embedder-url`). Semantic indexing requires authoritative summaries |
 | `--enrichment-model` | Summary model id (default `chat`) |
 | `--embedder-key-env` | Name of the variable holding the embedder/summary key |
+| `--base-profile NAME` | Test a bundled self-hosted profile, such as `oss_high`, with its own summary limit, distance and normalization, under the per-run id. The default is a minimal profile with a 30-second summary limit. Commercial profiles are refused |
+| `--failure-log PATH` | Keep the server log when the run fails. The file must not exist yet. It is created with mode 600, can name endpoints and paths, and is not evidence to publish |
 | `--receipt PATH` | Write the receipt JSON to `PATH` |
 | `--entrypoint` | `index-it-mcp` executable (default: from `PATH`, else `python -m mcp_server.cli`) |
 
@@ -124,10 +126,12 @@ EOF
 op run --env-file=semantic-canary.env -- \
   uv run --extra semantic python scripts/semantic_canary.py \
     --qdrant-url <authenticated Qdrant URL> \
+    --base-profile oss_high \
     --embedder-url http://ai:8001/v1 \
     --model Qwen/Qwen3-Embedding-8B \
     --enrichment-url http://ai:8002/v1 \
     --enrichment-model chat \
+    --failure-log <private dir>/semantic-canary-server.log \
     --receipt <evidence dir>/semantic-canary-receipt.json
 ```
 
