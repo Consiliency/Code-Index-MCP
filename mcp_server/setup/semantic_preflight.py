@@ -1321,6 +1321,12 @@ def summarize_collection_bootstrap(
     )
 
 
+def _qdrant_url(settings: Settings) -> str:
+    """Return the Qdrant address; the index ignores spaces around it too."""
+    default = f"http://{settings.qdrant_host}:{settings.qdrant_port}"
+    return os.getenv("QDRANT_URL", default).strip()
+
+
 def bootstrap_active_profile_collection(
     *,
     settings: Settings,
@@ -1334,7 +1340,7 @@ def bootstrap_active_profile_collection(
     namespace_resolver = SemanticNamespaceResolver()
     profile_check, _, selected_profile = resolve_profile_registry(settings, profile=profile)
     selected_profile_id = profile or settings.get_semantic_default_profile()
-    qdrant_url = os.getenv("QDRANT_URL", f"http://{settings.qdrant_host}:{settings.qdrant_port}")
+    qdrant_url = _qdrant_url(settings)
     address = shown_address(qdrant_url)
 
     if not profile_check.ok or selected_profile is None:
@@ -1462,7 +1468,7 @@ def run_semantic_preflight(
     profile_check, _, selected_profile = resolve_profile_registry(settings, profile=profile)
     namespace_resolver = SemanticNamespaceResolver()
 
-    qdrant_url = os.getenv("QDRANT_URL", f"http://{settings.qdrant_host}:{settings.qdrant_port}")
+    qdrant_url = _qdrant_url(settings)
     address = shown_address(qdrant_url)
     selected_profile_id = profile or settings.get_semantic_default_profile()
     provider = ""

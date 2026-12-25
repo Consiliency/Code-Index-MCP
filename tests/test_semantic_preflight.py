@@ -969,6 +969,26 @@ def test_a_full_report_names_addresses_without_credentials(monkeypatch, url, sho
     assert config["embedding"]["base_url"] == config["enrichment"]["base_url"] == shown
 
 
+@pytest.mark.parametrize("url", ["http://qdrant.test:6333/ ", " http://qdrant.test:6333\n"])
+def test_spaces_around_the_qdrant_address_do_not_reach_the_probe(monkeypatch, url):
+    monkeypatch.setenv("QDRANT_URL", url)
+    asked = []
+
+    def refuse(req, setting, **_kwargs):
+        if setting == "QDRANT_URL":
+            asked.append(req.full_url)
+        raise error.URLError("refused")
+
+    monkeypatch.setattr(semantic_preflight, "open_request", refuse)
+    settings = _semantic_settings()
+    run_semantic_preflight(settings=settings)
+    bootstrap_active_profile_collection(settings=settings)
+    assert len(asked) >= 2
+    assert {address.partition("/collections")[0] for address in asked} == {
+        "http://qdrant.test:6333"
+    }
+
+
 @pytest.mark.parametrize("rest", ["hid/den@localhost", "hid\u2100den@localhost"])
 def test_an_unreadable_address_in_a_profile_is_reported_without_its_text(rest):
     settings = _semantic_settings()
