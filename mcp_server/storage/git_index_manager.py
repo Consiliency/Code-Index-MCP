@@ -318,6 +318,8 @@ _GENERATION_PIN_SUFFIX = ".keep"
 _SEMANTIC_REPAIR_BATCH = 64
 #: Failures in a row (a timeout counts twice) that end such a repair.
 _SEMANTIC_REPAIR_FAILURES = 4
+#: How often a repair may go on after such failures because the provider still works.
+_SEMANTIC_REPAIR_EXTENSIONS = 3
 #: Failed (never published) generations kept as evidence, newest first.
 _FAILED_GENERATION_RETENTION = 1
 
@@ -3055,6 +3057,16 @@ class GitAwareIndexManager:
         except Exception:
             return False
 
+    def _provider_embeds(self, ctx: RepoContext) -> bool:
+        """Whether the embedding provider accepts a harmless text right now."""
+        assert self.dispatcher is not None
+        try:
+            with self.dispatcher._semantic_lease(ctx) as staged:
+                staged._embed_texts(["probe"])
+            return True
+        except Exception:
+            return False
+
     def _repair_missing_semantics(
         self, ctx: RepoContext, profile: str, attempted: set, result: UpdateResult
     ) -> None:
@@ -3065,8 +3077,10 @@ class GitAwareIndexManager:
         file by file, so a rejected file does not hold up the others. Several
         failures in a row look like an outage and end the repair. The last try
         before that comes from the other end of the list, so that rejected files
-        next to each other do not stop it every time. Files without summaries
-        form one batch, so the summary pass budget still limits spending.
+        next to each other do not stop it every time. If the provider then still
+        embeds a word, the files were rejected and the repair goes on, a few
+        times at most. Files without summaries form one batch, so the summary
+        pass budget still limits spending.
         """
         assert self.dispatcher is not None
         try:
@@ -3092,7 +3106,7 @@ class GitAwareIndexManager:
         )
         if no_summary:
             batches.append(no_summary)
-        failures = 0
+        failures = extensions = 0
         from_end = False
         while batches:
             batch = batches.pop() if from_end else batches.popleft()
@@ -3135,6 +3149,15 @@ class GitAwareIndexManager:
             # A timeout is slow to repeat, so two of them are already enough.
             cost = 2 if "timeout" in str(semantic.get("semantic_stage")) else 1
             failures += cost
+            if (
+                failures >= _SEMANTIC_REPAIR_FAILURES
+                and cost == 1
+                and (batches or len(batch) > 1)
+                and extensions < _SEMANTIC_REPAIR_EXTENSIONS
+                and self._provider_embeds(ctx)
+            ):
+                extensions += 1
+                failures = 0
             from_end = failures + cost >= _SEMANTIC_REPAIR_FAILURES
             if len(batch) > 1 and batch is not no_summary and failures < _SEMANTIC_REPAIR_FAILURES:
                 # One rejected file fails its whole batch: try the rest without it.

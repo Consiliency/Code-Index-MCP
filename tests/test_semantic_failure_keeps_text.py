@@ -737,6 +737,37 @@ def test_adjacent_rejected_files_do_not_hold_up_the_others(index, monkeypatch):
     assert sorted(index.written) == ["okapi.py", "zebra.py"]
 
 
+def test_rejected_files_at_both_ends_do_not_hold_up_the_others(index, monkeypatch):
+    rejected = (*REJECTED, "yak", "zebra")
+    _publish_with_a_gap(index, monkeypatch, *rejected, "okapi")
+    index.written.clear()
+    with monkeypatch.context() as patch:
+        _reject(patch, *rejected)
+        result = index.manager.sync_repository_index(index.repo_id)
+    assert result.action == "incremental_update", result.error
+    assert result.semantic_incomplete
+    assert index.written == ["okapi.py"]
+
+
+@pytest.mark.parametrize("fault, expected", [("outage", 4 + 1), ("rejects_every_file", 4 * 4 + 3)])
+def test_a_repair_that_gets_nowhere_makes_few_calls(index, monkeypatch, fault, expected):
+    """Four failures end a repair; a provider that still answers gets three more rounds."""
+    _publish_with_a_gap(index, monkeypatch, *(f"extra{number:02}" for number in range(30)))
+    embed, calls = SemanticIndexer._embed_texts, []
+
+    def refuse(self, texts, *args, **kwargs):
+        calls.append(texts)
+        if fault == "outage" or texts != ["probe"]:
+            raise RuntimeError("stand-in provider refuses")
+        return embed(self, texts, *args, **kwargs)
+
+    monkeypatch.setattr(SemanticIndexer, "_embed_texts", refuse)
+    result = index.manager.sync_repository_index(index.repo_id)
+    assert result.action == "up_to_date", result.error
+    assert result.semantic_incomplete
+    assert len(calls) == expected
+
+
 def test_rejected_files_do_not_hold_up_files_without_summaries(index, monkeypatch):
     _publish_with_a_gap(index, monkeypatch, *REJECTED)
     _add(index, "zebra")
