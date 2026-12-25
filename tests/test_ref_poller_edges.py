@@ -213,6 +213,16 @@ class TestSemanticRetry:
         poll(600)
         assert gim.sync_repository_index.call_count == 1
 
+    def test_waiting_in_vain_for_another_writer_is_not_counted(self, monkeypatch):
+        poll, repo, gim = self._polling(monkeypatch)
+        retry = gim.sync_repository_index.side_effect
+        gim.sync_repository_index.side_effect = TimeoutError("Index writer busy")
+        poll(300)
+        with pytest.raises(TimeoutError):
+            poll(30)
+        gim.sync_repository_index.side_effect = retry
+        assert len(poll(3 * 24 * 3600)) == 5
+
     def test_a_refused_retry_is_not_counted(self, monkeypatch):
         poll, *_ = self._polling(monkeypatch, action="refused")
         assert poll(1500) == [300, 600, 900, 1200]
