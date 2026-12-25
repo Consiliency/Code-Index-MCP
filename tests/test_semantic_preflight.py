@@ -1205,8 +1205,10 @@ def test_an_answer_that_does_not_end_is_given_up(status):
 
     with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        threading.Timer(8, stop.set).start()  # Ends the test if the check does not.
+        timer = threading.Timer(8, stop.set)  # Ends the test if the check does not.
+        timer.start()
         result = check_qdrant(f"http://127.0.0.1:{server.server_address[1]}", timeout_s=0.5)
+        timer.cancel()
         in_time = not stop.is_set()
         stop.set()
         server.shutdown()
