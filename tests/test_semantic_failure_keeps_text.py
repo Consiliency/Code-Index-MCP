@@ -974,6 +974,26 @@ def _reindex_tool(index, path):
     return payload
 
 
+@pytest.mark.parametrize("path", ["hello.py", "."])
+def test_scoped_mcp_reindex_survives_a_vector_store_outage(index, monkeypatch, path):
+    before = index.registry.get(index.repo_id).index_generation
+    with monkeypatch.context() as patch:
+        patch.setattr("mcp_server.utils.semantic_indexer.QdrantClient", _stand_in_down)
+        index.manager.dispatcher._semantic_registry.evict(index.repo_id)
+        payload = _reindex_tool(index, index.repo / path)
+
+    assert payload["error"] == "Reindex failed", payload
+    assert "The vector store could not be used" in payload["details"]
+    assert "stand-in" not in json.dumps(payload)
+    assert payload["mutation_performed"] is False
+    info = index.registry.get(index.repo_id)
+    assert (info.index_generation, info.staleness_reason) == (before, None)
+    assert _state(index) == RepositoryReadinessState.READY
+    assert _finds(index, "hello", query="hello")
+    # The stored vectors were kept, so nothing is left to repair.
+    assert _semantic(index).ready
+
+
 def test_missing_vector_store_key_is_explained_everywhere(index, monkeypatch):
     monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:9")
     for name in ("QDRANT_API_KEY", "QDRANT_REQUIRE_API_KEY", "QDRANT_USE_SERVER"):
