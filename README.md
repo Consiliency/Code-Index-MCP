@@ -409,7 +409,7 @@ is `ready`.
 
 **Options:**
 - Set `MCP_AUTO_INDEX=false` in the server environment to skip background auto-indexing and call the `reindex` MCP tool manually (recommended for very large repos).
-- `{"enabled": false}` in a repository's `.mcp-index.json` does not keep it out of the index: `mcp-index repository sync` ignores it, and a server still answers from an existing index. To keep a repository out of the index, do not register it, or remove it with `mcp-index repository unregister <name>`.
+- `{"enabled": false}` in a repository's `.mcp-index.json` turns indexing off for that repository. The watcher, `mcp-index repository sync --all` and the workspace commands skip it, and `mcp-index repository sync` and the `reindex` tool refuse with a message that names the file. `mcp-index repository status` and `list` show the setting. An existing index is kept and is searchable while its readiness is `ready`. To stop serving it, run `mcp-index repository unregister <name>`.
 - After a full reindex or code changes, call the `reindex` MCP tool to rebuild the index on demand.
 
 **Semantic profiles:** for semantic (vector) search, a source checkout loads its own `code-index-mcp.profiles.yaml`, so there is no need to copy it to each repo. The wheel does not contain this file: set `MCP_PROFILES_PATH=/abs/path/to/your-profiles.yaml` in the server environment, which also selects a custom profile file. To override individual endpoint URLs without editing the YAML, use the env vars referenced in the file (`SEMANTIC_EMBEDDING_BASE_URL`, `SEMANTIC_ENRICHMENT_BASE_URL`).
@@ -901,7 +901,8 @@ server ID, not the Python distribution name.
 
 `enabled` is described under [Using Against Many Repos](#using-against-many-repos).
 The other two control the gateway's first-index download at startup; either one
-set to `false` turns it off.
+set to `false` turns it off. `auto_download` set to `false` also stops the
+`post-merge` and `post-checkout` [Git hooks](docs/GIT_HOOKS_DOCUMENTATION.md#turning-the-hooks-off).
 
 #### Index Management
 ```bash
