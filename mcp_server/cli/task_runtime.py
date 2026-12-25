@@ -145,7 +145,11 @@ class TaskContext:
     """What task work sees; the subset of the v1 ``ServerTaskContext`` it used."""
 
     def __init__(
-        self, task: types.Task, registry: MCPTaskRegistry, session: Any = None, *,
+        self,
+        task: types.Task,
+        registry: MCPTaskRegistry,
+        session: Any = None,
+        *,
         owner: Event | None = None,
     ) -> None:
         self._task = task

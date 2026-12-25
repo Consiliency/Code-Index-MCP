@@ -409,6 +409,7 @@ def test_collection_records_malformed_observer(tmp_path, monkeypatch) -> None:
     observer.chmod(0o700)
     # Replace only fixture provisioning. The real orchestration invokes and reaps
     # the offline executable and processes its private output.
+
     def provision(argv, **kwargs):
         if argv[1] == "clone":
             Path(argv[-1]).mkdir()
@@ -795,6 +796,7 @@ def test_installed_adapter_mechanics(tmp_path, request, arm: str) -> None:
                 "name": "search_code", "arguments": {"query": sentinel},
             })
             assert denied_tool["isError"] is True
+
             async def send_reindex(*ids: int) -> None:
                 for request_id in ids:
                     frame = {

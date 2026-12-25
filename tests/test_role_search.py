@@ -469,9 +469,7 @@ async def test_role_symbol_expansion_uses_published_fts(
     store = search.ctx.sqlite_store
     with store._get_connection() as conn:
         conn.execute("CREATE VIRTUAL TABLE bm25_content USING fts5(filepath, content)")
-        conn.execute(
-            "INSERT INTO bm25_content VALUES (?, ?)", ("obsolete.py", "make_widget()")
-        )
+        conn.execute("INSERT INTO bm25_content VALUES (?, ?)", ("obsolete.py", "make_widget()"))
     payload = await wire_search(role="calls", limit=5)
     assert {Path(hit["file"]).name for hit in payload["results"]} == {
         name for name, _, _ in FILES.values()

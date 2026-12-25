@@ -289,7 +289,8 @@ async def run_reindex_task(
             def start(current) -> dict[str, Any]:
                 if not task.is_cancelled:
                     _save_checkpoint(
-                        ctx=ctx, pending_paths=pending_paths,
+                        ctx=ctx,
+                        pending_paths=pending_paths,
                         last_completed_path=last_completed_path,
                     )
                 return do_work(current)
@@ -306,7 +307,10 @@ async def run_reindex_task(
             ) as exc:
                 # The ordinary dispatcher owns the public refusal envelopes.
                 from mcp_server.cli.stdio_runner import _to_call_tool_result
-                from mcp_server.cli.tool_handlers import _scoped_rebuild_required, _staged_rebuild_failure
+                from mcp_server.cli.tool_handlers import (
+                    _scoped_rebuild_required,
+                    _staged_rebuild_failure,
+                )
 
                 refusal = (
                     _scoped_rebuild_required()
@@ -346,9 +350,7 @@ async def run_reindex_task(
     async with anyio.create_task_group() as tg:
         tg.start_soon(cancel_observer)
         with anyio.CancelScope(shield=True):
-            result = await anyio.to_thread.run_sync(
-                mutate, abandon_on_cancel=False
-            )
+            result = await anyio.to_thread.run_sync(mutate, abandon_on_cancel=False)
         tg.cancel_scope.cancel()
     if isinstance(result, SafeTaskProtocolError):
         raise result
@@ -391,7 +393,8 @@ async def run_reindex_task(
             "total_embedding_units": outcome.get("total_embedding_units"),
             "semantic_error": (
                 "The required semantic update did not complete."
-                if outcome.get("semantic_error") else None
+                if outcome.get("semantic_error")
+                else None
             ),
             "semantic_blocker": outcome.get("semantic_blocker"),
             "semantic_paths_queued": outcome.get("semantic_paths_queued"),
