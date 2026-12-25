@@ -493,13 +493,14 @@ def test_broken_profile_file_does_not_stop_an_incremental_text_only_sync(prefill
     assert ReadinessClassifier.classify_registered(published).ready
     assert f"(ParserError); check {broken}" in caplog.text
 
-    # A semantic build must still refuse the file instead of guessing a profile.
-    caplog.clear()
+    # A semantic build publishes its text too, but guesses no profile and embeds nothing.
     ctx["settings"].semantic_search_enabled = True
-    refused, _provider = _semantic_force_full(ctx)
-    assert refused.action == "failed"
-    assert "ParserError" in refused.error
-    assert "Continuing with text only" not in caplog.text
+    built, provider = _semantic_force_full(ctx)
+    assert built.action == "full_index", built.error
+    assert built.semantic_incomplete["stage"] == "settings"
+    assert "(ParserError)" in built.semantic_incomplete["error"]
+    assert ctx["registry"].get(ctx["repo_id"]).index_profile == published.index_profile
+    assert not provider.calls
 
 
 def test_limit_windows_resume_with_only_the_missing_chunks(prefill):

@@ -26,6 +26,7 @@ from mcp_server.artifacts.integrity_gate import validate_required_metadata_field
 from mcp_server.artifacts.manifest_v2 import LEXICAL_ONLY_SEMANTIC_PROFILE_HASH
 from mcp_server.cli.stdio_runner import _build_tool_list
 from mcp_server.cli.tool_handlers import handle_reindex, handle_search_code
+from mcp_server.config import settings as settings_module
 from mcp_server.config.settings import ModelEndpointRefused
 from mcp_server.core.path_resolver import PathResolver
 from mcp_server.core.repo_resolver import (
@@ -281,6 +282,65 @@ def test_full_rebuild_publishes_text(index, monkeypatch):
     assert index.registry.get(index.repo_id).last_indexed_commit == head
     assert _finds(index, "zebra")
     assert not _semantic(index).ready
+
+
+def _unusable_settings(patch, kind, tmp_path):
+    """Damage the semantic settings of the fixture; returns what the message must name."""
+    settings = settings_module.get_settings()
+    if kind == "summary":
+        profiles = json.loads(settings.semantic_profiles_json)
+        profiles["fixture"]["build_metadata"] = ["not", "a", "mapping"]
+        patch.setattr(settings, "semantic_profiles_json", json.dumps(profiles))
+        return "SEMANTIC_PROFILES_JSON"
+    if kind == "json":
+        patch.setattr(settings, "semantic_profiles_json", '{"api_key": "private-value"')
+        return "SEMANTIC_PROFILES_JSON"
+    broken = tmp_path / "private-profiles.yaml"
+    broken.write_text("profiles: [private-value\n")
+    patch.setattr(settings, "semantic_profiles_json", None)
+    patch.setenv("MCP_PROFILES_PATH", str(broken))
+    return "MCP_PROFILES_PATH"
+
+
+def _stored_summaries(index):
+    store = index.manager._resolve_ctx(index.repo_id).sqlite_store
+    with store._get_connection() as connection:
+        return {row[0] for row in connection.execute("SELECT chunk_hash FROM chunk_summaries")}
+
+
+@pytest.mark.parametrize("full", [False, True])
+@pytest.mark.parametrize("kind", ["file", "json", "summary"])
+def test_unusable_semantic_settings_do_not_hold_up_text(index, monkeypatch, tmp_path, kind, full):
+    summaries = _stored_summaries(index)
+    assert summaries
+    head = _add(index, "zebra")
+    with monkeypatch.context() as patch:
+        named = _unusable_settings(patch, kind, tmp_path)
+        if full:
+            result = index.manager.rebuild_repository_index(index.repo_id)
+        else:
+            result = index.manager.sync_repository_index(index.repo_id)
+        assert result.action == ("full_index" if full else "incremental_update"), result.error
+        assert index.registry.get(index.repo_id).last_indexed_commit == head
+        assert _finds(index, "zebra")
+        problem = result.semantic_incomplete
+        assert problem["stage"] == "settings"
+        assert named in problem["error"]
+        assert "private" not in problem["error"]
+
+        # Nothing is left to index, so another try changes nothing.
+        published = index.registry.get(index.repo_id).index_generation
+        again = index.manager.sync_repository_index(index.repo_id)
+        assert again.action == "up_to_date", again.error
+        assert again.semantic_incomplete == problem
+        assert index.registry.get(index.repo_id).index_generation == published
+        assert _finds(index, "zebra")
+
+    # Summaries cost provider calls, so they outlive the mistake.
+    assert summaries <= _stored_summaries(index)
+    repaired = index.manager.sync_repository_index(index.repo_id)
+    assert repaired.semantic_incomplete is None, repaired.error
+    assert _semantic(index).ready
 
 
 def test_text_failure_is_still_refused(index, monkeypatch):
