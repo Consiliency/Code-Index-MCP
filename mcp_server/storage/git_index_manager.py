@@ -3045,9 +3045,10 @@ class GitAwareIndexManager:
         Files that lack nothing but vectors go first, in small batches: each
         has its own deadline and its vectors persist. A failed batch is retried
         file by file, so a rejected file does not hold up the others. Several
-        failures in a row look like an outage and end the repair. Files without
-        summaries form one batch, so the summary pass budget still limits
-        spending.
+        failures in a row look like an outage and end the repair. The last try
+        before that comes from the other end of the list, so that rejected files
+        next to each other do not stop it every time. Files without summaries
+        form one batch, so the summary pass budget still limits spending.
         """
         assert self.dispatcher is not None
         try:
@@ -3074,8 +3075,9 @@ class GitAwareIndexManager:
         if no_summary:
             batches.append(no_summary)
         failures = 0
+        from_end = False
         while batches:
-            batch = batches.popleft()
+            batch = batches.pop() if from_end else batches.popleft()
             if self._shutdown.is_set():
                 # Not clean, so the marker cannot be cleared by accident.
                 result.errors.append("Semantic repair stopped by shutdown")
@@ -3101,15 +3103,23 @@ class GitAwareIndexManager:
                     "semantic_stage": getattr(exc, "semantic_stage", "failed"),
                     "semantic_error": f"Semantic repair failed ({loggable_failure(exc)})",
                 }
-            self._merge_semantic_result(result, semantic)
             if not (semantic.get("semantic_failed") or semantic.get("semantic_blocked")):
-                failures = 0
+                self._merge_semantic_result(result, semantic)
+                failures, from_end = 0, False
                 continue
+            # A batch that runs out of time reports nothing, not even the files it stored.
+            missing, unsummarized = map(set, self._paths_missing_semantics(ctx, profile))
+            stored = len(set(batch) - missing - unsummarized)
+            semantic["semantic_indexed"] = max(semantic.get("semantic_indexed") or 0, stored)
+            self._merge_semantic_result(result, semantic)
+            if stored or semantic.get("summaries_written"):
+                failures = 0  # It got somewhere, so this is no outage.
             # A timeout is slow to repeat, so two of them are already enough.
-            failures += 2 if "timeout" in str(semantic.get("semantic_stage")) else 1
+            cost = 2 if "timeout" in str(semantic.get("semantic_stage")) else 1
+            failures += cost
+            from_end = failures + cost >= _SEMANTIC_REPAIR_FAILURES
             if len(batch) > 1 and batch is not no_summary and failures < _SEMANTIC_REPAIR_FAILURES:
                 # One rejected file fails its whole batch: try the rest without it.
-                missing = set(self._paths_missing_semantics(ctx, profile)[0])
                 batches.extendleft([path] for path in reversed(batch) if path in missing)
                 continue
             result.errors.append("Unfinished semantic work was not repaired")
