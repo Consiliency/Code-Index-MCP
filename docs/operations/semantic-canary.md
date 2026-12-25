@@ -65,7 +65,7 @@ URLs or hostnames. The exit status is 0 on pass and 1 on fail.
 | `--base-profile NAME` | Test a bundled self-hosted profile, such as `oss_high`, with its own summary limit, distance and normalization, under the per-run id. The default is a minimal profile with a 30-second summary limit. Commercial profiles are refused |
 | `--failure-log PATH` | Keep the server log when the run fails. The file must not exist yet. It is created with mode 600, can name endpoints and paths, and is not evidence to publish |
 | `--receipt PATH` | Write the receipt JSON to `PATH` |
-| `--entrypoint` | `index-it-mcp` executable (default: from `PATH`, else `python -m mcp_server.cli`) |
+| `--entrypoint` | `index-it-mcp` executable (default: the one next to the running Python, then `PATH`, then the package imported by that Python) |
 
 ## Tier A: CI wiring (not acceptance)
 

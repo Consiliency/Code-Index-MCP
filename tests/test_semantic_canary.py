@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 
 import pytest
 
@@ -125,6 +126,28 @@ def test_base_profile_refuses_commercial_unknown_and_mismatched(tmp_path):
             _base_profile(tmp_path, base)
     with pytest.raises(canary.CanaryFailure, match="base_profile_model_mismatch"):
         _base_profile(tmp_path, dimension=8)
+
+
+def test_entrypoint_prefers_the_running_install_and_can_register(tmp_path, monkeypatch):
+    monkeypatch.setattr(canary.shutil, "which", lambda _name: "/other/bin/index-it-mcp")
+    monkeypatch.setattr(canary.sys, "executable", str(tmp_path / "python"))
+    assert canary.entrypoint_argv("/given") == ["/given"]
+    assert canary.entrypoint_argv(None) == ["/other/bin/index-it-mcp"]
+    (tmp_path / "index-it-mcp").touch()
+    assert canary.entrypoint_argv(None) == [str(tmp_path / "index-it-mcp")]
+
+
+def test_entrypoint_fallback_has_the_commands_the_canary_runs(tmp_path, monkeypatch):
+    real = canary.sys.executable
+    monkeypatch.setattr(canary.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(canary.sys, "executable", str(tmp_path / "python"))
+    argv = canary.entrypoint_argv(None)
+    assert argv[0] == str(tmp_path / "python")
+    for command in (["repository", "register"], ["stdio"]):
+        done = subprocess.run(
+            [real, *argv[1:], *command, "--help"], capture_output=True, text=True, timeout=120
+        )
+        assert done.returncode == 0, done.stderr
 
 
 def test_missing_qdrant_key_fails_closed_without_secrets(monkeypatch):

@@ -372,8 +372,11 @@ def create_repository(root: Path) -> Path:
 def entrypoint_argv(entrypoint: str | None) -> list[str]:
     if entrypoint:
         return [entrypoint]
-    found = shutil.which("index-it-mcp")
-    return [found] if found else [sys.executable, "-m", "mcp_server.cli"]
+    # The install that runs this script comes first: PATH may hold another version.
+    # ``python -m mcp_server.cli`` is no fallback, it has no ``repository`` command.
+    sibling = Path(sys.executable).with_name("index-it-mcp")
+    found = str(sibling) if sibling.is_file() else shutil.which("index-it-mcp")
+    return [found] if found else [sys.executable, "-c", "from mcp_server.cli import cli; cli()"]
 
 
 def payload(result: Any) -> Any:
@@ -785,7 +788,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Keep the server log of a failed run in this new file (private; do not publish)",
     )
     parser.add_argument("--receipt", type=Path, help="Write the receipt JSON here")
-    parser.add_argument("--entrypoint", help="index-it-mcp executable (default: from PATH)")
+    parser.add_argument(
+        "--entrypoint",
+        help="index-it-mcp executable (default: next to this Python, else from PATH)",
+    )
     parser.add_argument("--timeout", type=float, default=900.0, help="Overall MCP session limit")
     parser.add_argument("--tool-timeout", type=float, default=600.0, help="Per-tool-call limit")
     return parser.parse_args(argv)
