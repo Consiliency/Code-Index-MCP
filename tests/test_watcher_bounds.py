@@ -1323,6 +1323,23 @@ def test_new_requests_do_not_defeat_the_retry_backoff(tmp_path):
     assert attempts == [0, 1, 3, 7, 15]
 
 
+def test_failing_repair_waits_for_one_backoff_only(tmp_path):
+    now, repairs = [0.0], []
+    cooldown = sweeper_module.RESCAN_COOLDOWN_SECONDS
+    (tmp_path / "missed.py").write_text("x = 1\n")
+    sweeper = _sweeper(
+        tmp_path,
+        lambda: now[0],
+        on_repository_drift=lambda _repo: repairs.append(now[0] / cooldown) or False,
+    )
+    sweeper.request_rescan("repo")
+    while now[0] <= cooldown * 63:
+        sweeper._run_due_rescans(now[0])
+        now[0] += cooldown
+    assert repairs == [0, 1, 3, 7, 15, 31, 63]
+    assert sweeper.sweep_once() == []  # Full sweeps still skip.
+
+
 def test_request_during_a_successful_rescan_is_kept(tmp_path):
     now = [0.0]
     cooldown = sweeper_module.RESCAN_COOLDOWN_SECONDS

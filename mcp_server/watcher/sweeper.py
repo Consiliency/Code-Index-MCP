@@ -232,6 +232,11 @@ class WatcherSweeper:
             _due, delay = self._rescans.pop(repo_id)
             self._last_rescan[repo_id] = self._clock()
         self._settled.discard(repo_id)
+        failed = self._failed_drift.get(repo_id)
+        if failed is not None:
+            # This request has waited its own delay. The skips are for full
+            # sweeps; applied here too, the two waits would multiply.
+            self._failed_drift[repo_id] = (failed[0], failed[1], 0)
         try:
             recovered = self._recover_failed(repo_id) if self._recover_failed else None
             if recovered is None:
