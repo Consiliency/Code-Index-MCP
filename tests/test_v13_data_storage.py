@@ -951,7 +951,10 @@ def test_real_semantic_generation_uses_its_own_backend_and_matching_summary_ids(
     if restore_fault:
         assert result.action == "failed"
         assert registry.get(repo_id).index_path == before_path
-        assert registry.get(repo_id).staleness_reason == "partial_index_failure"
+        # Nothing touched the published index, so it stays in service.
+        assert registry.get(repo_id).staleness_reason is None
+        assert result.previous_generation_serving
+        assert ReadinessClassifier.classify_registered(registry.get(repo_id)).ready
         return
     assert result.action == "full_index", result.error
     with manager.dispatcher._semantic_registry.lease(repo_id) as indexer:

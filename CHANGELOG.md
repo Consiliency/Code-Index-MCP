@@ -296,6 +296,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while that repository's sync was running or waiting for the index lock. Now
   only that repository's watch ends, and a sync that is already running may
   finish.
+- **Sharing an index between clones.** `mcp-index artifact pull`, `recover` and
+  `sync` with `--repository`, and `fetch-workspace`, now accept an archive that
+  another clone of the same GitHub repository published, on any machine or path.
+  Before, only the clone that published it could use it. The archive must be for
+  the tracked branch and the commit you have checked out. One with embeddings
+  also needs semantic search with the same embedding profile settings, including
+  the model server addresses. Both clones need this version: archives now name
+  their repository as `owner/name`, so publish older ones again to share them.
+  An archive that names another repository is refused, and archives from
+  workflow runs of forks are never selected automatically. After a repository is
+  renamed, update `origin` and publish again.
+- **Restoring an archive after `git pull`.** These commands now use the commit
+  that is checked out, not the one of the last sync. On another branch they stop
+  before downloading. If a restore fails, the previous index is left as it was.
 
 ## [1.6.0] - 2026-11-09
 

@@ -19,6 +19,12 @@ mcp-index artifact sync --repository <name>
 mcp-index artifact workspace-status
 ```
 
+An archive can come from any clone of the same GitHub repository. `origin` must
+point to that repository in both clones, and the archive must be for the tracked
+branch and the commit you have checked out. One with embeddings also needs
+semantic search with the same embedding profile settings. Archives published by
+versions before this one work only in the clone that published them.
+
 Registration does not itself prove index readiness. Query tools return
 `index_unavailable` with `safe_fallback: "native_search"` until the repository
 is ready. A sibling worktree remains unsupported even though it shares the
@@ -79,8 +85,10 @@ match; failed or ambiguous remote mutations are not overwritten or deleted.
 An `index-latest` pointer is updated only after successful asset verification.
 This is an advisory discovery pointer, not a remote compare-and-swap primitive;
 acceptance always validates the authenticated target identity. Latest selection
-examines at most ten full candidates and stops on authentication, integrity or
-installation errors. Identity mismatches alone permit another candidate.
+examines at most ten full candidates and stops on authentication, integrity,
+age or installation errors. An archive with another identity, or one that does
+not fit the local index schema or embedding settings, is skipped and the next
+candidate is tried. Archives from workflow runs of forks are not considered.
 Temporary workspace-publish archives are cleaned up after the attempt.
 
 GitHub Actions artifact downloads remain a compatibility transport, not an

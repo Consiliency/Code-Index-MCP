@@ -381,7 +381,8 @@ class MultiRepoArtifactCoordinator:
                         expected_owner=repo,
                         repo_path=repo.path,
                         tracked_branch=repo.tracked_branch or repo.current_branch or "main",
-                        target_commit=repo.current_commit,
+                        # `git pull` does not change the commit in the registry.
+                        target_commit=ReadinessClassifier.classify_registered(repo).current_commit,
                         index_location=index_location,
                         index_path=repo.index_path,
                     )
