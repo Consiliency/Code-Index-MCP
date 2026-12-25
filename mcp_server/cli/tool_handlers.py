@@ -672,6 +672,7 @@ async def handle_search_code(
                     dispatcher=dispatcher,
                     repo_resolver=repo_resolver,
                     options=options,
+                    cancelled=cancel.is_set,
                 ),
             ),
             timeout=search_timeout,
