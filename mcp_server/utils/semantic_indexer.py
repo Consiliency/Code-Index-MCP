@@ -41,7 +41,7 @@ from ..artifacts.semantic_profiles import (
     get_primary_semantic_profile_metadata,
 )
 from ..config.env_vars import resolve_qdrant_server_api_key
-from ..config.settings import ModelEndpointRefused
+from ..config.settings import ModelEndpointRefused, shown_address
 from ..core.path_resolver import PathResolver
 from ..interfaces.inference_contracts import EmbeddingRole
 from ..plugins.language_registry import get_language_by_extension
@@ -169,6 +169,11 @@ class CollectionEnsureResult:
             "actual_dimension": self.actual_dimension,
             "actual_distance_metric": self.actual_distance_metric,
         }
+
+
+def _recorded_store(location: str) -> str:
+    """Return a vector store's location for the metadata file: a server's as messages show it."""
+    return shown_address(location) if location.startswith(("http://", "https://")) else location
 
 
 def _is_already_exists_error(exc: BaseException) -> bool:
@@ -1251,7 +1256,7 @@ class SemanticIndexer:
             "chunk_schema_version": self.chunk_schema_version,
             "created_at": existing_metadata.get("created_at", timestamp),
             "updated_at": timestamp,
-            "qdrant_path": self.qdrant_path,
+            "qdrant_path": _recorded_store(self.qdrant_path),
             "collection_name": self.collection,
             "compatibility_hash": self._generate_compatibility_hash(),
             "git_commit": self._get_git_commit_hash(),
@@ -1260,6 +1265,9 @@ class SemanticIndexer:
         if self._profile_active:
             # Preserve ALL existing profiles; current profile is merged/updated below
             semantic_profiles = dict(extract_semantic_profile_metadata(existing_metadata))
+            for record in semantic_profiles.values():
+                if record.get("qdrant_path"):
+                    record["qdrant_path"] = _recorded_store(str(record["qdrant_path"]))
             current_profile_metadata = {
                 "profile_id": self.semantic_profile.profile_id,
                 "compatibility_fingerprint": self.compatibility_fingerprint,
@@ -1272,7 +1280,7 @@ class SemanticIndexer:
                 "normalization_policy": self.normalization_policy,
                 "chunk_schema_version": self.chunk_schema_version,
                 "collection_name": self.collection,
-                "qdrant_path": self.qdrant_path,
+                "qdrant_path": _recorded_store(self.qdrant_path),
                 "created_at": semantic_profiles.get(self.semantic_profile.profile_id, {}).get(
                     "created_at", timestamp
                 ),

@@ -309,6 +309,45 @@ def test_secure_export_server_backend_passes_api_key(monkeypatch, tmp_path, api_
     assert RecordingQdrantClient.instances[0].kwargs["api_key"] == api_key
 
 
+@pytest.mark.parametrize(
+    ("recorded", "configured", "same"),
+    [
+        ("http://qdrant.test:6333", "http://user:new@qdrant.test:6333", True),
+        ("http://user:old@qdrant.test:6333", "http://user:old@qdrant.test:6333", True),
+        ("http://user:old@qdrant.test:6333", "http://user:new@qdrant.test:6333", True),
+        ("http://qdrant.test:6333", "http://user:new@other.test:6333", False),
+        ("http://qdrant.test:6333", "http://user:new@qdrant.test:6334", False),
+        ("http://qdrant.test:6333", None, False),
+        # These addresses have no form that can be shown, so nothing says they are the same.
+        ("http://one.test/a@b", "http://two.test/a@b", False),
+        ("the configured address", "http://two.test/a@b", False),
+        ("the configured address", None, False),
+    ],
+)
+def test_secure_export_accepts_older_and_newer_records_of_the_server(
+    monkeypatch, tmp_path, api_key, recorded, configured, same
+):
+    exporter, database = _secure_export_fixture(monkeypatch, tmp_path)
+    metadata = {**exporter.read_generation_metadata(), "qdrant_path": recorded}
+    monkeypatch.setattr(SecureIndexExporter, "read_generation_metadata", lambda *args: metadata)
+    if configured is None:
+        monkeypatch.delenv("QDRANT_URL")
+    else:
+        monkeypatch.setenv("QDRANT_URL", configured)
+    point = SimpleNamespace(id="point", payload={"relative_path": "sample.py"}, vector=[0.1])
+    monkeypatch.setattr(RecordingQdrantClient, "retrieve", lambda *a, **k: [point], raising=False)
+    monkeypatch.setattr(RecordingQdrantClient, "close", lambda self: None, raising=False)
+
+    if same:
+        exporter._export_vectors(database, tmp_path / "vectors.jsonl")
+        assert [client.kwargs["url"] for client in RecordingQdrantClient.instances] == [configured]
+        return
+    with pytest.raises(RuntimeError, match="not the configured server") as refusal:
+        exporter._export_vectors(database, tmp_path / "vectors.jsonl")
+    assert RecordingQdrantClient.instances == []
+    assert "old" not in str(refusal.value) and "new" not in str(refusal.value)
+
+
 def test_bootstrap_collection_passes_api_key(monkeypatch, api_key):
     monkeypatch.setattr(
         "mcp_server.setup.semantic_preflight.check_qdrant",

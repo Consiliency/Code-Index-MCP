@@ -315,6 +315,42 @@ def test_compatibility_metadata_differs_by_profile(monkeypatch, tmp_path):
     assert oss.collection == "semantic-oss-high"
 
 
+@pytest.mark.parametrize(
+    ("location", "recorded"),
+    [
+        ("http://user:hidden-pw@qdrant.test:6333/?k=hidden-pw", "http://qdrant.test:6333/"),
+        ("http://user:hidden/pw@qdrant.test:6333", "the configured address"),
+        ("http://qdrant.test:6333", "http://qdrant.test:6333"),
+        ("/data/a#b?c@d/vectors", "/data/a#b?c@d/vectors"),
+        (":memory:", ":memory:"),
+    ],
+)
+def test_metadata_records_where_the_vector_store_is(monkeypatch, tmp_path, location, recorded):
+    _patch_indexer_runtime(monkeypatch, tmp_path)
+    registry = SemanticProfileRegistry.from_raw(_sample_profiles(), "commercial-high")
+    metadata_file = tmp_path / ".index_metadata.json"
+    # An older file holds the full address, also for a profile that is not written now.
+    older = {"profile_id": "oss-high", "qdrant_path": location, "collection_name": "kept"}
+    metadata_file.write_text(
+        json.dumps({"qdrant_path": location, "semantic_profiles": {"oss-high": older}})
+    )
+
+    indexer = SemanticIndexer(
+        collection="code-index",
+        qdrant_path=location,
+        profile_registry=registry,
+        semantic_profile="commercial-high",
+    )
+    indexer._update_metadata()
+
+    metadata = json.loads(metadata_file.read_text())
+    assert indexer.qdrant_path == location
+    assert metadata["qdrant_path"] == recorded
+    assert metadata["semantic_profiles"]["commercial-high"]["qdrant_path"] == recorded
+    assert metadata["semantic_profiles"]["oss-high"] == older | {"qdrant_path": recorded}
+    assert "hidden" not in metadata_file.read_text()
+
+
 def test_metadata_file_accumulates_multiple_semantic_profiles(monkeypatch, tmp_path):
     _patch_indexer_runtime(monkeypatch, tmp_path)
     registry = SemanticProfileRegistry.from_raw(_sample_profiles(), "commercial-high")
