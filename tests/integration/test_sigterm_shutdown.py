@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import os
 import selectors
@@ -10,10 +11,15 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import psutil
 import pytest
+
+from mcp_server.storage.repository_registry import RepositoryRegistry
+from tests.test_git_index_manager import _make_git_repo
 
 # ---------------------------------------------------------------------------
 # Fake components that record call order
@@ -204,13 +210,11 @@ time.sleep(60)
 '''
 
 
-def _wait_for_pid_exit(pid: int, timeout: float = 5.0) -> bool:
-    import psutil
-
+def _wait_for_exit(process: psutil.Process, timeout: float = 5.0) -> bool:
+    """Wait for this very process; a new one that reuses its ID does not count."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            process = psutil.Process(pid)
             if not process.is_running() or process.status() == psutil.STATUS_ZOMBIE:
                 return True
         except psutil.NoSuchProcess:
@@ -230,30 +234,31 @@ def test_parent_signal_leaves_no_live_sandbox_worker(parent_signal):
         stderr=subprocess.DEVNULL,
         text=True,
     )
-    child_pid = None
+    worker = None
     try:
         assert parent.stdout is not None
         selector = selectors.DefaultSelector()
         selector.register(parent.stdout, selectors.EVENT_READ)
         try:
             assert selector.select(10.0), "parent did not report sandbox worker PID"
-            child_pid = int(parent.stdout.readline().strip())
+            candidate = psutil.Process(int(parent.stdout.readline().strip()))
         finally:
             selector.close()
+        # Only a child of the process started here may ever be signalled below.
+        assert candidate.ppid() == parent.pid
+        worker = candidate
 
         os.kill(parent.pid, parent_signal)
         parent.wait(timeout=5.0)
-        assert _wait_for_pid_exit(
-            child_pid
-        ), f"sandbox worker {child_pid} survived parent signal {parent_signal}"
+        assert _wait_for_exit(worker), f"{worker} survived parent signal {parent_signal}"
     finally:
         if parent.poll() is None:
             parent.kill()
             parent.wait(timeout=5.0)
-        if child_pid is not None and not _wait_for_pid_exit(child_pid, timeout=0.1):
+        if worker is not None and not _wait_for_exit(worker, timeout=0.1):
             try:
-                os.kill(child_pid, signal.SIGKILL)
-            except ProcessLookupError:
+                worker.kill()  # Refuses if the ID now belongs to another process.
+            except psutil.NoSuchProcess:
                 pass
 
 
@@ -282,8 +287,25 @@ def disposition(signum):
 code = 0
 if mode == 'embedded':
     from mcp_server.cli.stdio_runner import run
+    from mcp_server.indexing.lock_registry import lock_registry
     signal.signal(signal.SIGTERM, lambda *_args: None)
     run()
+    assert not lock_registry._waits_cancelled.is_set()
+elif mode == 'launcher':
+    # The measurement launcher insists on an isolated installed runtime, which a
+    # source checkout is not. Everything else here is its real entry point.
+    from scripts import mcp_client_measurement_server as launcher
+    home = os.getcwd()
+    launcher.sys = types.SimpleNamespace(
+        prefix=os.environ['PYTHONPATH'], flags=types.SimpleNamespace(isolated=True)
+    )
+    claim = launcher.claim_mutation
+    launcher.claim_mutation = lambda path: park('reporting') or claim(path)
+    sys.argv = ['launcher', '--arm', 'suppressed', '--registry', f'{home}/registry.json',
+                '--repository', 'fixture', '--report', f'{home}/backend.json',
+                '--arm-key', 'a' * 64]
+    launcher.main()
+    sys.exit(0)
 else:
     from mcp_server.cli import cli, stdio_runner
     if mode.startswith('init-'):
@@ -295,7 +317,8 @@ else:
     if mode == 'hung':
         stdio_runner._EXIT_GRACE_SECONDS = 5
     elif mode.endswith('-hung'):
-        stdio_runner._FINALIZE_GRACE_SECONDS = 2
+        # Must exceed the time from the exit hook to the probe's report under load.
+        stdio_runner._FINALIZE_GRACE_SECONDS = 5
     try:
         cli(['stdio'])
     except SystemExit as stop:
@@ -384,12 +407,12 @@ class _StdioExitProbe:
                 line += block
         return line.decode().strip()
 
-    def handshake(self) -> None:
-        def send(message: dict[str, Any]) -> None:
-            self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
-            self.proc.stdin.flush()
+    def send(self, message: dict[str, Any]) -> None:
+        self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+        self.proc.stdin.flush()
 
-        send(
+    def handshake(self) -> None:
+        self.send(
             {
                 "id": 1,
                 "method": "initialize",
@@ -402,7 +425,7 @@ class _StdioExitProbe:
         )
         reply = json.loads(self._line(self.proc.stdout.fileno()) or "{}")
         assert "result" in reply, f"{reply}; stderr:\n{self.stderr()}"
-        send({"method": "notifications/initialized"})
+        self.send({"method": "notifications/initialized"})
 
     def event(self) -> str:
         return self._line(self._events)
@@ -484,6 +507,57 @@ class TestSecondSigtermDuringExit:
             assert probe.event().split()[1] == "default_int_handler", probe.stderr()
             probe.release()
             assert probe.proc.wait(timeout=20) == 0, probe.stderr()
+
+    def test_second_sigterm_cannot_lose_a_measurement_report(self, tmp_path):
+        """The launcher still has its report to write after the server returns."""
+        registry = tmp_path / "registry.json"
+        registry.write_text("{}")
+        registry.chmod(0o600)
+        tmp_path.chmod(0o700)
+        with _StdioExitProbe(tmp_path, "launcher") as probe:
+            probe.handshake()
+            probe.proc.send_signal(signal.SIGTERM)
+            assert probe.event() == "reporting", probe.stderr()
+            probe.proc.send_signal(signal.SIGTERM)
+            probe.release()
+            assert probe.proc.wait(timeout=20) == 0, probe.stderr()
+        assert json.loads((tmp_path / "backend.json").read_text())["requests"] == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals required")
+@pytest.mark.parametrize("writer", ["background sync", "reindex tool"])
+def test_sigterm_ends_a_wait_for_another_process_s_writer_lock(tmp_path, writer):
+    """This test process is the other writer, as during a long rebuild."""
+    repo = _make_git_repo(tmp_path)
+    lock_path = repo / ".mcp-index" / "writer.lock"
+    lock_path.parent.mkdir()
+    registry_path = tmp_path / "registry.json"
+    repo_id = RepositoryRegistry(registry_path).register_repository(
+        str(repo), auto_sync=writer == "background sync", artifact_enabled=False
+    )
+    with lock_path.open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with _StdioExitProbe(tmp_path, "returned") as probe:
+            probe.handshake()
+            if writer == "reindex tool":
+                arguments = {"name": "reindex", "arguments": {"repository": str(repo)}}
+                probe.send({"id": 2, "method": "tools/call", "params": arguments})
+            server = psutil.Process(probe.proc.pid)
+            deadline = time.monotonic() + 60
+            while not any(Path(file.path) == lock_path for file in server.open_files()):
+                assert time.monotonic() < deadline, f"no wait; stderr:\n{probe.stderr()}"
+                time.sleep(0.05)
+
+            probe.proc.send_signal(signal.SIGTERM)
+            assert probe.event() == "returned", probe.stderr()
+            probe.release()
+            assert probe.proc.wait(timeout=20) == 0, probe.stderr()
+
+    entry = RepositoryRegistry(registry_path).get_repository(repo_id)
+    assert (entry.index_generation, entry.last_indexed_commit) == (None, None)
+    # Neither a published nor a half-built generation was left behind.
+    assert not (lock_path.parent / "generations").exists()
+    assert not list(lock_path.parent.glob(".current.db.staging-*"))
 
 
 # ---------------------------------------------------------------------------
