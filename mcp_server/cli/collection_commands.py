@@ -27,6 +27,13 @@ from mcp_server.storage.git_index_manager import (
 
 KEEP, CANDIDATE, UNKNOWN = "keep", "candidate", "unknown"
 _TIMEOUT_SECONDS = 30
+_LOCK_TIMEOUT_SECONDS = 5
+_DELETION_LIST = "pending_vector_deletions"
+#: For an index that retention never removes. Only its owner can decide against it.
+_STEP = (
+    "If you will not go back to that index, move that file and any -wal and -shm file beside "
+    "it elsewhere or delete them, then run this again"
+)
 _GENERATED_NAME = re.compile(r"ci__([0-9a-f]{12})__.+__([a-z0-9-]+)")
 #: Names an old plugin wrote: ``code-embeddings-<language>`` and ``typescript-<object id>``.
 _OLD_PLUGIN_NAME = re.compile(r"code-embeddings-\w+|typescript-\d{9,}")
@@ -49,6 +56,8 @@ class _LocalUse:
     retired: Set[Tuple[str, str]] = field(default_factory=set)
     creators: Set[str] = field(default_factory=set)
     repositories: Dict[str, str] = field(default_factory=dict)
+    #: Collections whose vectors an index only lists for deletion -> that repository.
+    replaced: Dict[str, str] = field(default_factory=dict)
     #: Anything that could not be read. Deletion is refused while this is not empty.
     problems: List[str] = field(default_factory=list)
 
@@ -62,9 +71,14 @@ class _LocalUse:
         ]
         if claims:
             return KEEP, min(claims)[1]
+        if any((namespace, creator) in self.retired for creator in self.creators):
+            return CANDIDATE, "created on this machine; its index generation was removed"
+        if name in self.replaced:
+            return UNKNOWN, (
+                f"the index of {self.replaced[name]} used it and has replaced it, but nothing "
+                "shows that this machine created it; a copy of that index may still use it"
+            )
         if generated:
-            if any((namespace, creator) in self.retired for creator in self.creators):
-                return CANDIDATE, "created on this machine; its index generation was removed"
             owner = self.repositories.get(generated.group(1))
             if owner:
                 return UNKNOWN, (
@@ -111,20 +125,32 @@ def _registry_paths(extra: Tuple[str, ...]) -> List[Path]:
     return [*dict.fromkeys(path.resolve() for path in paths)]
 
 
-def _linked_collections(database: Path) -> Set[str]:
-    """Collections an index refers to, read without changing any file."""
+def _linked_collections(database: Path) -> Tuple[Set[str], Set[str]]:
+    """Collections an index searches, and those it only lists vectors of for deletion.
+
+    A full rebuild lists every vector it replaces, and each generation inherits the list.
+    Such a row says that the index no longer needs the vector, so it is no use of the
+    collection. The generation that does need it names it itself, and a collection whose
+    deletions are still being worked off belongs to a generation with a folder for it.
+    """
     # ``immutable`` keeps SQLite from adding files, but it would ignore pending writes.
     mode = "mode=ro" if Path(f"{database}-wal").exists() else "mode=ro&immutable=1"
     uri = f"{database.resolve().as_uri()}?{mode}"
     with closing(sqlite3.connect(uri, uri=True)) as connection:
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master")}
-        return {
-            row[0]
-            for table in ("semantic_points", "pending_vector_deletions")
-            if table in tables
-            for row in connection.execute(f"SELECT DISTINCT collection FROM {table}")
-            if row[0]
-        }
+        used, listed = (
+            (
+                {
+                    row[0]
+                    for row in connection.execute(f"SELECT DISTINCT collection FROM {table}")
+                    if row[0]
+                }
+                if table in tables
+                else set()
+            )
+            for table in ("semantic_points", _DELETION_LIST)
+        )
+    return used, listed - used
 
 
 def _read_index_folder(use: _LocalUse, folder: Path, live: Path, repository: str) -> None:
@@ -139,11 +165,17 @@ def _read_index_folder(use: _LocalUse, folder: Path, live: Path, repository: str
         semantic = entry.suffix == ".semantic"
         if not (semantic or entry.suffix == ".db" or (quarantined and ".db." in entry.name)):
             continue
+        if entry.name.endswith(("-wal", "-shm")):
+            continue
         database = entry.with_suffix(".db") if semantic else entry
         if database.resolve() == live:
             claim = (0, f"in service for {repository}")
+        elif quarantined:
+            claim = (4, f"the quarantined copy {entry} of {repository} refers to it. {_STEP}")
         elif (folder / f"{database.stem}{_GENERATION_PIN_SUFFIX}").exists():
             claim = (1, f"generation {database.stem} of {repository} is pinned")
+        elif folder.name != "generations":
+            claim = (2, f"the earlier index {database} of {repository} is still on disk. {_STEP}")
         else:
             claim = (2, f"generation {database.stem} of {repository} is still on disk")
         if semantic:
@@ -155,12 +187,13 @@ def _read_index_folder(use: _LocalUse, folder: Path, live: Path, repository: str
         else:
             found = use.names
             try:
-                keys = _linked_collections(entry)
+                keys, listed = _linked_collections(entry)
             except sqlite3.Error as exc:
                 # A quarantined copy may be damaged; it is out of service either way.
                 if not quarantined:
                     use.problems.append(f"index {entry} cannot be read ({type(exc).__name__})")
                 continue
+            use.replaced.update(dict.fromkeys(listed, repository))
         for key in keys:
             found[key] = min(claim, found.get(key, claim))
 
@@ -324,9 +357,48 @@ def list_collections(registries: Tuple[str, ...]) -> None:
     _show_problems(use)
 
 
+def _clear_deletion_lists(registries: Tuple[str, ...], gone: List[str]) -> None:
+    """Drop what the live indexes still list for deletion in collections that are gone.
+
+    Each new generation copies the list, so it would only grow. Rows are removed only now,
+    because the server has just shown that their vectors are deleted. A failure is harmless.
+    """
+    from mcp_server.indexing.lock_registry import lock_registry
+
+    marks = ",".join("?" * len(gone))
+    for registry in _registry_paths(registries):
+        try:
+            rows = json.loads(registry.read_text(encoding="utf-8")).items()
+        except OSError, ValueError:
+            continue  # Readable a moment ago, so it is being replaced. The rows are harmless.
+        for repo_id, row in rows:
+            index = Path(row["index_path"])
+            try:
+                if not index.exists() or not _linked_collections(index)[1].intersection(gone):
+                    continue
+                with lock_registry.acquire(
+                    repo_id, repo_path=Path(row["path"]), timeout=_LOCK_TIMEOUT_SECONDS
+                ):
+                    # A build may have published another index before the lock was free.
+                    current = json.loads(registry.read_text(encoding="utf-8")).get(repo_id) or {}
+                    if current.get("index_path") != row["index_path"]:
+                        raise TimeoutError
+                    uri = f"{index.resolve().as_uri()}?mode=rw"
+                    with closing(sqlite3.connect(uri, uri=True)) as connection, connection:
+                        connection.execute(
+                            f"DELETE FROM {_DELETION_LIST} WHERE collection IN ({marks})", gone
+                        )
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                click.echo(
+                    f"The index of {row.get('name') or repo_id} still lists the deleted vectors "
+                    f"({type(exc).__name__}). This wastes a little space and does no harm.",
+                    err=True,
+                )
+
+
 def _refusal(item: _Collection, include_unknown: bool) -> Optional[str]:
     if item.status == KEEP:
-        return f"{_printable(item.name)} is in use: {item.reason}"
+        return f"{_printable(item.name)} is kept: {item.reason}"
     if item.status == UNKNOWN and not include_unknown:
         return (
             f"{_printable(item.name)} is unknown: {item.reason}. Add --include-unknown only if "
@@ -440,5 +512,8 @@ def delete_collections(
     if others:
         click.echo("Also gone, but not by this command: " + ", ".join(map(_printable, others)))
     click.echo(f"Remaining: {_total(after)}")
+    gone = [name for name in attempted if name not in after]
+    if gone:
+        _clear_deletion_lists(registries, gone)
     if stopped or any(name in after for name in wanted):
         raise click.ClickException("Not every named collection was deleted.")

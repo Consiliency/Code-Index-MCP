@@ -58,7 +58,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   afterwards. Collections in use are refused, and unknown ones need
   `--include-unknown`. Builds and index retention now record which machine
   created a collection. Only one that this machine created and retired becomes a
-  candidate; older ones show as unknown.
+  candidate; older ones, including all those of 1.6.0, show as unknown. The
+  collection that a full rebuild replaced can be deleted once retention has
+  removed the old generation. After an upgrade from an older chunker or schema,
+  a quarantined copy of the old index keeps it as well; the output names that
+  file and what to do with it. Deleting a collection also clears its entries
+  from the live index's list of vectors to delete.
 - **The semantic canary can test a bundled self-hosted profile**
   (Consiliency/Code-Index-MCP#113). `scripts/semantic_canary.py --base-profile
   oss_high` uses that profile's own summary limit. `--failure-log` keeps the

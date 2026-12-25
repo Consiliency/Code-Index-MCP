@@ -6,6 +6,7 @@ The Qdrant client is a stand-in; no test contacts a server.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 from contextlib import closing
@@ -15,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from qdrant_client import QdrantClient
 
 from mcp_server.artifacts.semantic_namespace import (
     VECTOR_CREATOR_FILE,
@@ -23,10 +25,13 @@ from mcp_server.artifacts.semantic_namespace import (
 )
 from mcp_server.cli import cli
 from mcp_server.core.repo_context import RepoContext
+from mcp_server.indexing.lock_registry import lock_registry
 from mcp_server.storage.git_index_manager import GitAwareIndexManager
 from mcp_server.storage.repository_registry import RepositoryRegistry
 from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.utils.semantic_indexer_registry import SemanticIndexerRegistry
+from tests.test_issue_145_rebuild_decisions import _commit_all
+from tests.test_v13_data_storage import _build_semantic_fixture, runtime  # noqa: F401
 
 REPO_ID = "0123456789abcdef"
 KEY = "synthetic-key-value"
@@ -81,13 +86,15 @@ class FakeQdrant:
         pass
 
 
-def _index(path: Path, *collections: str) -> None:
+def _index(path: Path, *collections: str, listed: tuple = ()) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as connection:
-        connection.execute("CREATE TABLE semantic_points (collection TEXT)")
-        connection.executemany(
-            "INSERT INTO semantic_points VALUES (?)", [(c,) for c in collections]
-        )
+        for table, names in (
+            ("semantic_points", collections),
+            ("pending_vector_deletions", listed),
+        ):
+            connection.execute(f"CREATE TABLE {table} (collection TEXT)")
+            connection.executemany(f"INSERT INTO {table} VALUES (?)", [(name,) for name in names])
         connection.commit()
 
 
@@ -231,7 +238,7 @@ def test_delete_removes_only_the_named_collections_and_reads_back(machine, run):
 def test_a_collection_in_use_is_refused_even_with_every_flag(machine, run, name):
     code, text = run("delete", RETIRED, name, "--yes", "--include-unknown")
     assert code == 1 and machine.server.deleted == []
-    assert f"{name} is in use" in text
+    assert f"{name} is kept" in text
 
 
 @pytest.mark.parametrize(
@@ -297,7 +304,7 @@ def test_a_collection_taken_into_use_meanwhile_is_not_deleted(machine, run):
     machine.server.on_delete = publish
     code, text = run("delete", RETIRED, RETIRED_2, "someone-elses", "--yes", "--include-unknown")
     assert code == 1 and machine.server.deleted == [RETIRED]
-    assert f"Stopped early: {RETIRED_2} is in use" in text
+    assert f"Stopped early: {RETIRED_2} is kept" in text
     assert f"- {RETIRED_2}: not attempted (70 points)" in text
     assert "- someone-elses: not attempted (90 points)" in text
 
@@ -452,3 +459,194 @@ def test_the_creator_is_recorded_only_for_a_new_staged_namespace(tmp_path, monke
     assert vector_creator(REGISTRATION) is None
     assert sorted(path.name for path in tmp_path.rglob(VECTOR_CREATOR_FILE)) == []
     assert (tmp_path / "live").is_dir() and (tmp_path / "no-machine-id").is_dir()
+
+
+def _listed(index: Path) -> list:
+    with closing(sqlite3.connect(index)) as connection:
+        return [r[0] for r in connection.execute("SELECT collection FROM pending_vector_deletions")]
+
+
+def test_a_listed_deletion_is_no_use_but_every_real_use_still_counts(machine, run, tmp_path):
+    """The list of vectors to delete names a collection the index has left, or its own."""
+    live = machine.generations / f"{LIVE}.db"
+    live.unlink()
+    # Its own collection is being worked off and has no other row left. Its folder says so.
+    listed = (IN_SERVICE, SUPERSEDED, RETIRED, OTHER_REPOSITORY, COPIED)
+    _index(live, listed=listed)
+    (live.with_suffix(".semantic") / LIVE / LIVE_NS).mkdir(parents=True)
+    second_index = tmp_path / "second" / ".mcp-index" / "current.db"
+    _index(second_index, OTHER_REPOSITORY)
+    rows = json.loads(machine.registry.read_text())
+    rows["another"] = {
+        "name": "second",
+        "path": str(tmp_path / "second"),
+        "index_path": str(second_index),
+    }
+    machine.registry.write_text(json.dumps(rows))
+
+    status = _statuses(run("list")[1])
+    assert status[IN_SERVICE] == "keep: in service for demo"
+    assert "still on disk" in status[SUPERSEDED]  # A rollback would search it again.
+    assert status[OTHER_REPOSITORY] == "keep: in service for second"
+    assert status[RETIRED].startswith("candidate: ")
+    assert status[COPIED].startswith("unknown: the index of demo used it and has replaced it")
+    for name in (IN_SERVICE, SUPERSEDED, OTHER_REPOSITORY):
+        code, text = run("delete", name, "--yes", "--include-unknown")
+        assert code == 1 and f"{name} is kept" in text
+    assert machine.server.deleted == []
+
+    code, _text = run("delete", RETIRED, "--yes")
+    assert code == 0 and machine.server.deleted == [RETIRED]
+    assert sorted(_listed(live)) == sorted(set(listed) - {RETIRED})
+
+
+def test_an_earlier_index_outside_the_generations_is_named_with_the_step(machine, run):
+    earlier = machine.generations.parent / "current.db"
+    _index(earlier, RETIRED)
+    status = _statuses(run("list")[1])[RETIRED]
+    assert status.startswith("keep: the earlier index") and str(earlier) in status
+    assert "If you will not go back to that index" in status
+    code, text = run("delete", RETIRED, "--yes", "--include-unknown")
+    assert code == 1 and str(earlier) in text and machine.server.deleted == []
+
+
+def test_a_busy_index_keeps_its_list_and_the_deletion_still_succeeds(machine, run, monkeypatch):
+    live = machine.generations / f"{LIVE}.db"
+    live.unlink()
+    _index(live, IN_SERVICE, listed=(RETIRED,))
+    monkeypatch.setattr(lock_registry, "acquire", MagicMock(side_effect=TimeoutError))
+    code, text = run("delete", RETIRED, "--yes")
+    assert code == 0 and machine.server.deleted == [RETIRED]
+    assert "still lists the deleted vectors" in text and _listed(live) == [RETIRED]
+
+
+@pytest.fixture
+def deployed(runtime, monkeypatch, tmp_path):  # noqa: F811
+    """A repository indexed by the real builds into a stand-in for a Qdrant server."""
+    memory = QdrantClient(":memory:")
+    server = MagicMock(wraps=memory)
+    server.close = lambda: None
+    monkeypatch.setattr("mcp_server.utils.semantic_indexer.QdrantClient", lambda **_: server)
+    monkeypatch.setattr("qdrant_client.QdrantClient", lambda **_: server)
+    # The grammars stay where they are; the registry in the home folder must not be read.
+    monkeypatch.setenv("XDG_CACHE_HOME", os.getenv("XDG_CACHE_HOME") or str(Path.home() / ".cache"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("MCP_REPO_REGISTRY", str(tmp_path / "registry.json"))
+    monkeypatch.delenv("QDRANT_USE_SERVER", raising=False)
+    monkeypatch.delenv("MCP_INDEX_GENERATION_RETENTION", raising=False)
+    _set_machine(monkeypatch, tmp_path, "0" * 32)
+    repo, registry, repo_id, _store, manager = runtime
+    for number in range(8):  # So that one changed file stays an incremental update.
+        (repo / f"pad{number}.py").write_text(f"def pad{number}():\n    return {number}\n")
+    _commit_all(repo, "padding")
+    _ctx, settings = _build_semantic_fixture(runtime, monkeypatch)
+    monkeypatch.setattr("mcp_server.cli.collection_commands.get_settings", lambda: settings)
+    monkeypatch.setenv("QDRANT_URL", "http://qdrant.invalid:6333")
+    monkeypatch.setenv("QDRANT_API_KEY", KEY)
+
+    def index_path() -> Path:
+        return Path(registry.get(repo_id).index_path)
+
+    def collection() -> str:
+        with closing(sqlite3.connect(index_path())) as connection:
+            [(name,)] = connection.execute("SELECT DISTINCT collection FROM semantic_points")
+        return name
+
+    def sync(action, **options) -> str:
+        result = manager.sync_repository_index(repo_id, **options)
+        assert result.action == action, result.error
+        assert result.semantic_incomplete is None
+        return collection()
+
+    def commit_three_times() -> None:
+        for number in range(3):
+            with (repo / "hello.py").open("a") as source:
+                source.write(f"# change {number}\n")
+            _commit_all(repo, f"change {number}")
+            sync("incremental_update")
+
+    first = sync("full_index", force_full=True)
+    yield SimpleNamespace(
+        manager=manager,
+        repo_id=repo_id,
+        name=registry.get(repo_id).name,
+        index_path=index_path,
+        sync=sync,
+        collection=collection,
+        commit_three_times=commit_three_times,
+        first=first,
+        names=lambda: {item.name for item in memory.get_collections().collections},
+    )
+    memory.close()
+
+
+def _make_old(index: Path, *, marked: bool) -> None:
+    """Turn a new index into one that chunker 7 wrote; 1.6.0 left no creation mark either."""
+    with closing(sqlite3.connect(index)) as connection, connection:
+        changed = connection.execute(
+            "UPDATE index_config SET config_value='treesitter_chunk_id_v7' "
+            "WHERE config_key='chunk_identity_scheme'"
+        )
+        assert changed.rowcount == 1
+    [mark] = index.with_suffix(".semantic").glob(f"*/*/{VECTOR_CREATOR_FILE}")
+    if not marked:
+        mark.unlink()
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["chunker-7", "release-1.6.0"])
+def test_the_collection_of_an_older_chunker_can_be_deleted(deployed, run, marked):
+    old = deployed.first
+    _make_old(deployed.index_path(), marked=marked)
+    assert deployed.sync("full_index") != old
+    deployed.commit_three_times()
+
+    # The upgrade kept a copy of the old index, which nothing else ever removes.
+    copies = deployed.index_path().parent.glob("quarantine/*")
+    [copy] = [path for path in copies if path.name.endswith("Z")]
+    status = _statuses(run("list")[1])
+    assert status[old].startswith("keep: the quarantined copy") and str(copy) in status[old]
+    code, text = run("delete", old, "--yes", "--include-unknown")
+    assert code == 1 and str(copy) in text and old in deployed.names()
+    assert copy.exists()
+
+    copy.unlink()
+    replaced = f"unknown: the index of {deployed.name} used it and has replaced it"
+    expected = "candidate: " if marked else replaced
+    assert _statuses(run("list")[1])[old].startswith(expected)
+    code, _text = run("delete", old, "--yes")
+    if not marked:
+        assert code == 1 and old in deployed.names()
+        code, _text = run("delete", old, "--yes", "--include-unknown")
+    assert code == 0 and old not in deployed.names()
+    assert old not in _listed(deployed.index_path())
+    assert run("delete", deployed.collection(), "--yes", "--include-unknown")[0] == 1
+    deployed.commit_three_times()
+
+
+def test_the_collection_left_by_a_forced_rebuild_can_be_deleted(deployed, run):
+    old = deployed.first
+    assert deployed.sync("full_index", force_full=True) != old
+    # The previous generation is still there for a rollback.
+    code, text = run("delete", old, "--yes", "--include-unknown")
+    assert code == 1 and "still on disk" in text and old in deployed.names()
+
+    deployed.commit_three_times()
+    assert old in _listed(deployed.index_path())
+    assert _statuses(run("list")[1])[old].startswith("candidate: ")
+    code, _text = run("delete", old, "--yes")
+    assert code == 0 and old not in deployed.names()
+    assert old not in _listed(deployed.index_path())
+
+
+def test_a_failed_rebuild_leaves_the_collection_in_service(deployed, run, monkeypatch):
+    def fail(stage):
+        if stage == "before_provenance":
+            raise RuntimeError("synthetic failure")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(deployed.manager, "_rebuild_checkpoint", fail)
+        result = deployed.manager.sync_repository_index(deployed.repo_id, force_full=True)
+        assert result.action == "failed"
+    assert deployed.collection() == deployed.first
+    code, text = run("delete", deployed.first, "--yes", "--include-unknown")
+    assert code == 1 and "in service for" in text and deployed.first in deployed.names()
