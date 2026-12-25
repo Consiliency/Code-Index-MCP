@@ -236,6 +236,37 @@ class TestShutdownEndsTheWait:
         with registry.acquire("repo", repo_path=tmp_path, timeout=0):
             pass
 
+    def test_one_worker_stops_waiting_while_another_keeps_its_place(self, tmp_path):
+        registry = IndexingLockRegistry()
+        stopped = threading.Event()
+        outcome = {}
+
+        def write(name, stop):
+            try:
+                with registry.waits_end_with(stop):
+                    with registry.acquire("repo", repo_path=tmp_path):
+                        outcome[name] = "admitted"
+            except WriterWaitCancelled:
+                outcome[name] = "cancelled"
+
+        with registry.acquire("repo", repo_path=tmp_path):
+            ended = threading.Thread(target=write, args=("ended", stopped), daemon=True)
+            other = threading.Thread(target=write, args=("other", threading.Event()), daemon=True)
+            ended.start()
+            other.start()
+            stopped.set()
+            ended.join(timeout=10)
+            assert outcome == {"ended": "cancelled"}
+        other.join(timeout=10)
+        assert outcome == {"ended": "cancelled", "other": "admitted"}
+
+        # The scope ends with its block, even on the thread that was stopped.
+        with registry.waits_end_with(stopped):
+            pass
+        with registry.acquire("repo", repo_path=tmp_path):
+            pass
+        assert registry._held.stops == ()
+
     def test_probe_still_reports_busy_and_waits_can_be_allowed_again(self, tmp_path):
         registry = IndexingLockRegistry()
         lock_path = tmp_path / ".mcp-index" / "writer.lock"

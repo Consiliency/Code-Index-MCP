@@ -18,7 +18,7 @@ _WAIT_POLL_SECONDS = 0.05
 
 
 class WriterWaitCancelled(TimeoutError):
-    """Shutdown ended a wait for the writer lock; the lock was never held.
+    """The wait for the writer lock was called off; the lock was never held.
 
     A ``TimeoutError``, so callers treat it like any other busy writer.
     """
@@ -54,13 +54,28 @@ class IndexingLockRegistry:
         """
         self._waits_cancelled.clear()
 
+    @contextmanager
+    def waits_end_with(self, stopped: threading.Event):
+        """End waits for a contended lock in this block once ``stopped`` is set.
+
+        Only the calling thread is affected, however deep the wait is, so that
+        stopping one worker leaves every other writer waiting.
+        """
+        outer = getattr(self._held, "stops", ())
+        self._held.stops = (*outer, stopped)
+        try:
+            yield
+        finally:
+            self._held.stops = outer
+
     def _check_wait(self, repo_id: str, deadline: float) -> float:
         """Return how long a blocked writer may wait before it tries again."""
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError(f"Index writer busy for {repo_id}")
-        if self._waits_cancelled.is_set():
-            raise WriterWaitCancelled(f"Shutdown ended the index writer wait for {repo_id}")
+        stops = getattr(self._held, "stops", ())
+        if self._waits_cancelled.is_set() or any(stopped.is_set() for stopped in stops):
+            raise WriterWaitCancelled(f"Index writer wait called off for {repo_id}")
         return min(_WAIT_POLL_SECONDS, remaining)
 
     @contextmanager

@@ -43,14 +43,18 @@ raise AssertionError('hung mutation returned without retiring its worker')
     assert result.returncode == 1, result.stderr
 
 
-def test_running_repository_sync_retires_process_before_closing_storage():
+def test_running_repository_sync_keeps_its_storage_and_the_service():
+    """A writer that outlives its repository's watch is waited for, not killed."""
     program = """
 import threading
+import time
 from concurrent.futures import Future
 from types import SimpleNamespace
+from mcp_server import watcher_multi_repo
 from mcp_server.core import lifecycle
 from mcp_server.watcher_multi_repo import MultiRepositoryWatcher
 lifecycle._RETIREMENT_GRACE_SECONDS = 0.15
+watcher_multi_repo._RETIREMENT_WAIT_SECONDS = 0.05
 future = Future()
 future.set_running_or_notify_cancel()
 owner = SimpleNamespace(
@@ -58,18 +62,24 @@ owner = SimpleNamespace(
     observers={},
     watchers={},
     _pending_syncs={'repo': [(future, threading.Event())]},
-    store_registry=SimpleNamespace(close=lambda *a, **kw: print('unsafe close', flush=True)),
+    _retirements={},
+    store_registry=SimpleNamespace(close=lambda *a, **kw: print('storage closed', flush=True)),
     semantic_indexer_registry=None,
     dispatcher=SimpleNamespace(),
 )
 MultiRepositoryWatcher._stop_repo_watcher(owner, 'repo', SimpleNamespace(path='repo'))
-raise AssertionError('hung writer escaped retirement')
+# Ending the watch again must not close the storage under the same writer.
+MultiRepositoryWatcher._stop_repo_watcher(owner, 'repo', SimpleNamespace(path='repo'))
+time.sleep(0.5)
+print('service alive', flush=True)
+future.set_result(None)
+owner._retirements['repo'].join(5)
 """
     result = subprocess.run(
         [sys.executable, "-c", program], capture_output=True, text=True, timeout=10
     )
-    assert result.returncode == 1, result.stderr
-    assert "unsafe close" not in result.stdout
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split("\n") == ["service alive", "storage closed", "storage closed", ""]
 
 
 @pytest.mark.parametrize("behavior", ["hang", "fail"])

@@ -809,6 +809,7 @@ def test_repository_retirement_joins_observer_before_closing_resources(tmp_path)
         observers={"synthetic": observer},
         watchers={},
         _pending_syncs={},
+        _retirements={},
         store_registry=SimpleNamespace(close=lambda repo_id, **kwargs: calls.append("store")),
         plugin_set_registry=SimpleNamespace(evict=lambda repo_id: calls.append("plugins")),
         semantic_indexer_registry=SimpleNamespace(
@@ -839,6 +840,7 @@ def test_retired_watcher_cannot_close_replacement_store_or_run_queued_sync(runti
     watcher = MultiRepositoryWatcher.__new__(MultiRepositoryWatcher)
     watcher._watch_lock = threading.RLock()
     watcher._pending_syncs = {}
+    watcher._retirements = {}
     watcher.running = True
     watcher.registry = registry
     watcher.index_manager = MagicMock()
