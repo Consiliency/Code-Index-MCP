@@ -14,4 +14,6 @@ exclude =
     logs,
 per-file-ignores =
     */__init__.py:F401
-    tests/*:F811,F821,F841,E402,W605
+    tests/*:F811,F841,E402,W605
+    tests/real_world/test_advanced_indexing.py:F821
+    tests/root_tests/test_document_storage.py:F821
