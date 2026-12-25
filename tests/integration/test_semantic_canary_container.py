@@ -217,6 +217,8 @@ def _run(qdrant_url, embedder_url):
             dimension=DIMENSION,
             embedder_key_env=canary.DEFAULT_EMBEDDER_KEY_ENV,
             entrypoint=None,
+            base_profile=None,
+            failure_log=None,
             timeout=600.0,
             tool_timeout=300.0,
         )

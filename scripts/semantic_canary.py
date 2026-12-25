@@ -79,6 +79,10 @@ PASSTHROUGH_ENV = (
     "TREE_SITTER_LANGUAGE_PACK_LIBS_DIR",
     "UV_CACHE_DIR",
 )
+PROFILES_FILE = Path(__file__).resolve().parents[1] / "code-index-mcp.profiles.yaml"
+#: Semantic stage limit in the server child. The product default (120 s) is shorter
+#: than one slow summary call; this stays below the default ``--tool-timeout``.
+STAGE_TIMEOUT_SECONDS = 540
 _NO_PROXY = request.build_opener(request.ProxyHandler({}))
 
 
@@ -216,6 +220,45 @@ def build_profile(
     }
 
 
+def write_base_profile(
+    root: Path,
+    base_profile: str,
+    profile_id: str,
+    *,
+    model: str,
+    dimension: int,
+    embedder_url: str,
+    enrichment_url: str,
+    enrichment_model: str,
+    key_env: str,
+) -> Path:
+    """Copy a bundled self-hosted profile under the per-run id; return the profile file.
+
+    Everything but the id, the endpoints and the key's variable name stays as
+    shipped, including the summary call limit, distance and normalization, which
+    ``SEMANTIC_PROFILES_JSON`` cannot all express.
+    """
+    import yaml
+
+    profiles = yaml.safe_load(PROFILES_FILE.read_text())["profiles"]
+    profile = profiles.get(base_profile)
+    if profile is None or profile.get("provider") != "openai_compatible":
+        raise CanaryFailure("base_profile_not_self_hosted")
+    if profile["model"]["name"] != model or profile["model"]["output_dimension"] != dimension:
+        raise CanaryFailure("base_profile_model_mismatch")
+    profile["profile_id"] = profile_id
+    profile["serving"] = {"vllm": {"base_url": embedder_url, "model_id": model}}
+    # The registry names the collection; drop the shared name so nothing can use it.
+    profile["vector_store"].pop("collection", None)
+    profile["auth"] = {"api_key_env": key_env}
+    profile["summarization"].update(
+        base_url=enrichment_url, model_name=enrichment_model, api_key_env=key_env
+    )
+    path = root / "profiles.yaml"
+    path.write_text(yaml.safe_dump({"profiles": {profile_id: profile}}))
+    return path
+
+
 def git_env(root: Path) -> dict[str, str]:
     return {
         "PATH": os.environ.get("PATH", os.defpath),
@@ -231,7 +274,7 @@ def server_env(
     qdrant_url: str,
     qdrant_key: str,
     profile_id: str,
-    profile: dict,
+    profile: dict | Path,
     key_env: str | None,
     embedder_key: str | None,
 ) -> dict[str, str]:
@@ -262,12 +305,16 @@ def server_env(
         RERANKER_TYPE="none",
         SEMANTIC_SEARCH_ENABLED="true",
         SEMANTIC_AUTOSTART_QDRANT="false",
-        SEMANTIC_PROFILES_JSON=json.dumps({profile_id: profile}),
+        SEMANTIC_STAGE_TIMEOUT_SECONDS=str(STAGE_TIMEOUT_SECONDS),
         SEMANTIC_DEFAULT_PROFILE=profile_id,
         QDRANT_URL=qdrant_url,
         QDRANT_USE_SERVER="true",
         QDRANT_API_KEY=qdrant_key,
     )
+    if isinstance(profile, Path):
+        env["MCP_PROFILES_PATH"] = str(profile)
+    else:
+        env["SEMANTIC_PROFILES_JSON"] = json.dumps({profile_id: profile})
     if key_env and embedder_key:
         env[key_env] = embedder_key
     return env
@@ -567,6 +614,18 @@ def write_receipt(path: Path, receipt: dict) -> None:
     tmp.replace(path)
 
 
+def keep_server_log(root: Path, target: Path) -> None:
+    """Copy the server log of a failed run to a new private file. Best effort."""
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(root / "server.log", "rb") as source:
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                shutil.copyfileobj(source, stream)
+    except OSError as exc:
+        print(f"server log not kept ({type(exc).__name__})", file=sys.stderr)
+
+
 def run_canary(args: argparse.Namespace) -> dict:
     """Run the canary and return its receipt. Never raises for a failed check."""
     qdrant_url = args.qdrant_url.rstrip("/")
@@ -611,18 +670,28 @@ def run_canary(args: argparse.Namespace) -> dict:
         receipt["dimension"] = dimension
 
         repo = create_repository(root)
+        endpoints = {
+            "model": args.model,
+            "dimension": dimension,
+            "embedder_url": embedder_url,
+            "enrichment_url": enrichment_url,
+            "enrichment_model": args.enrichment_model,
+        }
         env = server_env(
             root,
             qdrant_url=qdrant_url,
             qdrant_key=qdrant_key,
             profile_id=profile_id,
-            profile=build_profile(
-                model=args.model,
-                dimension=dimension,
-                embedder_url=embedder_url,
-                enrichment_url=enrichment_url,
-                enrichment_model=args.enrichment_model,
-                key_env=key_env if embedder_key else None,
+            profile=(
+                write_base_profile(
+                    root,
+                    args.base_profile,
+                    profile_id,
+                    key_env=key_env or DEFAULT_EMBEDDER_KEY_ENV,
+                    **endpoints,
+                )
+                if args.base_profile
+                else build_profile(key_env=key_env if embedder_key else None, **endpoints)
             ),
             key_env=key_env,
             embedder_key=embedder_key,
@@ -671,6 +740,8 @@ def run_canary(args: argparse.Namespace) -> dict:
             )
             if verdict:
                 receipt["failed_check"] = verdict
+        if args.failure_log and receipt["failed_check"]:
+            keep_server_log(root, args.failure_log)
         try:
             shutil.rmtree(root)
         except OSError:
@@ -703,6 +774,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--embedder-key-env",
         default=DEFAULT_EMBEDDER_KEY_ENV,
         help="Name of the environment variable holding the embedder/summary key (optional)",
+    )
+    parser.add_argument(
+        "--base-profile",
+        help="Bundled self-hosted profile to test, such as oss_high (default: a minimal profile)",
+    )
+    parser.add_argument(
+        "--failure-log",
+        type=Path,
+        help="Keep the server log of a failed run in this new file (private; do not publish)",
     )
     parser.add_argument("--receipt", type=Path, help="Write the receipt JSON here")
     parser.add_argument("--entrypoint", help="index-it-mcp executable (default: from PATH)")
