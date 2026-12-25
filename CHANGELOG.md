@@ -225,7 +225,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   then at growing intervals of up to 30 minutes, instead of on every 30-second
   poll. A new commit is still built on the next poll.
 - **The periodic sweep checks every repository** even if one fails, and starts
-  no repair once the watcher has been told to stop.
+  no repair once the watcher has been told to stop. `repository watch` also
+  stops without waiting for another process that is writing the index.
 - **`repository init-hooks` keeps your Git hooks.** `mcp-index repository
   init-hooks` no longer overwrites or deletes hooks it did not install. It
   renames them to `<hook>.backup.<timestamp>`, and `--disable` restores the
@@ -295,7 +296,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `reindex`, `history ingest` and artifact restores into a registered repository
   refuse and name the file. The watcher, `sync --all` and the workspace commands
   skip the repository, and `repository status` and `list` show the setting. An
-  existing index is kept and is searchable while its readiness is `ready`.
+  existing index is kept and is searchable while its readiness is `ready`. After
+  you enable a repository that was indexed before, a running watcher indexes the
+  commits made in the meantime, also when the last build had failed. It checks
+  every 30 seconds and needs tracked files without uncommitted edits, so commit
+  the setting too if Git tracks that file.
 - **The Git hooks respect settings that are `false`** (they need `jq`):
   `enabled`, `auto_upload`, `auto_download` and `auto_sync_on_commit`.
   `post-commit` reports success only if the sync worked. Run `mcp-index

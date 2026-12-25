@@ -14,6 +14,7 @@ from typing import Any, Callable, Collection, Dict, Iterable, List, Optional, Tu
 from ..core.ignore_patterns import build_walker_filter
 from ..health.repository_readiness import RepositoryReadinessState
 from ..indexing.admission import index_admission_reason
+from ..indexing.lock_registry import WriterWaitCancelled, lock_registry
 from ..metrics.prometheus_exporter import mcp_watcher_sweep_errors_total
 from ..plugins.language_registry import get_all_extensions, get_language_by_extension
 from ..storage.sqlite_store import SQLiteStore
@@ -184,6 +185,11 @@ class WatcherSweeper:
         self._wake.set()
 
     def _loop(self) -> None:
+        # A repair that waits for another writer must not begin after stop.
+        with lock_registry.waits_end_with(self._stop_event):
+            self._sweep_until_stopped()
+
+    def _sweep_until_stopped(self) -> None:
         """Daemon loop: sweep everything per interval, and single repositories on request."""
         next_sweep = self._clock() + self.interval_minutes * 60
         while not self._stop_event.is_set():
@@ -205,6 +211,8 @@ class WatcherSweeper:
 
     @staticmethod
     def _note_sweep_error(error: Exception) -> None:
+        if isinstance(error, WriterWaitCancelled):
+            return  # Stopping called the repair off.
         logger.warning("watcher sweep error: %s", type(error).__name__)
         mcp_watcher_sweep_errors_total.inc()
 
@@ -488,14 +496,20 @@ class WatcherSweeper:
                 continue
 
             for old_rel, new_rel in sorted(renamed):
+                if self._stop_event.is_set():
+                    return drifted
                 self._on_missed_rename(repo_id, old_rel, new_rel)
                 repo_has_drift = True
 
             for rel_str in sorted((created - renamed_created) | modified):
+                if self._stop_event.is_set():
+                    return drifted
                 self._on_missed_create(repo_id, rel_str)
                 repo_has_drift = True
 
             for rel_str in sorted(deleted - renamed_deleted):
+                if self._stop_event.is_set():
+                    return drifted
                 self._on_missed_delete(repo_id, rel_str)
                 repo_has_drift = True
 

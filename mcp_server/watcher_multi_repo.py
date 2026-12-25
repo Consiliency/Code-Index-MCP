@@ -93,6 +93,12 @@ class GitMonitor:
                 continue
 
             try:
+                if skip_disabled_repository(repo_info.path):
+                    # A HEAD that is not indexed is reported once enabled again.
+                    indexed = repo_info.last_indexed_commit or self.last_commits.get(repo_id)
+                    self.last_commits[repo_id] = indexed
+                    continue
+
                 current_commit = self._get_current_commit(repo_info.path)
                 if not current_commit:
                     continue
@@ -877,6 +883,9 @@ class MultiRepositoryWatcher:
         # Stop all file watchers
         with self._watch_lock:
             observers = list(self.observers.values())
+            for pending in self._pending_syncs.values():
+                for _future, retired in pending:
+                    retired.set()  # Ends a wait for the writer lock.
         for observer in observers:
             observer.stop()
         for observer in observers:
