@@ -84,6 +84,11 @@ class SecureIndexExporter:
                     "UPDATE files SET path=relative_path WHERE relative_path IS NOT NULL"
                 )
                 connection.execute("UPDATE repositories SET path='.'")
+                connection.execute(
+                    "UPDATE chunk_summaries SET audit_metadata="
+                    "json_remove(audit_metadata, '$.base_url') "
+                    "WHERE json_valid(audit_metadata)"
+                )
                 if connection.execute("PRAGMA foreign_key_check").fetchall():
                     raise RuntimeError("Export contains dangling storage relationships")
             store.rebuild_generation_indexes()

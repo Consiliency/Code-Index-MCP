@@ -1138,7 +1138,10 @@ def test_export_snapshots_wal_and_filters_owned_rows_without_leaking_paths(runti
             node_id=name,
             treesitter_file_id=name,
         )
-        store.store_chunk_summary(name, file_id, 0, len(name), name, "fixture")
+        audit = {"base_url": "http://user:hidden-pw@model.test/v1", "origin": "kept"}
+        store.store_chunk_summary(
+            name, file_id, 0, len(name), name, "fixture", audit_metadata=audit
+        )
         store.upsert_semantic_point("fixture", name, file_id, "fixture")
     target = repo.parent / "export.db"
     exporter = SecureIndexExporter(repo_path=repo, index_path=store.db_path)
@@ -1148,12 +1151,13 @@ def test_export_snapshots_wal_and_filters_owned_rows_without_leaking_paths(runti
         assert connection.execute("SELECT relative_path FROM files").fetchall() == [
             ("nested/public.py",)
         ]
-        assert connection.execute("SELECT chunk_hash FROM chunk_summaries").fetchall() == [
-            ("nested/public.py",)
-        ]
+        assert connection.execute(
+            "SELECT chunk_hash, audit_metadata FROM chunk_summaries"
+        ).fetchall() == [("nested/public.py", '{"origin":"kept"}')]
         assert (
             connection.execute("SELECT COUNT(*) FROM pending_vector_deletions").fetchone()[0] == 0
         )
+    assert b"hidden-pw" not in target.read_bytes()
     assert not (Path.cwd() / "excluded_files.log").exists()
     assert (
         len(store.get_semantic_point_ids("fixture", ["nested/hidden.py", "nested/public.py"])) == 2

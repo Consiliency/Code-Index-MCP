@@ -2646,6 +2646,18 @@ async def test_chunk_routes_try_the_profile_first_and_sampling_last(
     assert bool(audit.get("base_url")) == ("effective_model_name" in audit) == (winner == "profile")
 
 
+def test_summary_attribution_names_the_endpoint_as_messages_do(tmp_path):
+    def recorded(config):
+        writer = ChunkWriter(str(tmp_path / "x.db"), None, summarization_config=config)
+        return writer._build_summary_audit_metadata(
+            model_name="m", provider_name="openai_compatible", origin=None
+        )["base_url"]
+
+    assert recorded({"base_url": "http://user:pw@ai:8002/v1?k=pw"}) == "http://ai:8002/v1"
+    assert recorded({"base_url": "http://ai:8002/v1"}) == "http://ai:8002/v1"
+    assert recorded({}) is None
+
+
 @pytest.mark.parametrize("change", ["stop", "local_only", "lexical_only"])
 @pytest.mark.parametrize("during", _CHUNK_ROUTES[:-1])
 @pytest.mark.asyncio

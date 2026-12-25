@@ -51,6 +51,7 @@ from ..config.settings import (
     learned_models_allowed,
     permitted_api_key,
     profile_endpoint_setting,
+    shown_address,
 )
 from ..indexing.lock_registry import WriteGate
 from ..setup.semantic_preflight import (
@@ -752,7 +753,7 @@ class ChunkWriter:
             "origin": origin,
             "llm_model": model_name,
             "profile_id": self.summarization_config.get("profile_id"),
-            "base_url": base_url,
+            "base_url": shown_address(str(base_url)) if base_url else None,
             "prompt_fingerprint": self._prompt_fingerprint(),
         }
         resolution = self._profile_model_resolution
