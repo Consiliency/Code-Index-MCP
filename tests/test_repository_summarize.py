@@ -215,9 +215,9 @@ def _summaries(ctx) -> dict[str, tuple]:
 def _summarize(ctx, *args: str, selector: str | None = None, as_json: bool = True):
     """Run the command in-process.
 
-    pytest.ini enables ``log_cli``, whose live logging resets ``sys.stdout``
-    around every record and so defeats ``CliRunner``'s stream swap; fixture
-    capture (``capsys``) is restored correctly, so the command runs under it.
+    Live logging (``-o log_cli=true``) resets ``sys.stdout`` around every record
+    and so defeats ``CliRunner``'s stream swap; fixture capture (``capsys``) is
+    restored correctly, so the command runs under it.
     """
     capsys = ctx["capsys"]
     capsys.readouterr()
