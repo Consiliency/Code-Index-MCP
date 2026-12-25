@@ -352,6 +352,41 @@ def test_wheel_source_binding(reviewed_wheel, tmp_path, damage):
         assert result["source_files_verified"] > 290
 
 
+def test_container_smoke_first_indexes_typescript_offline_as_the_image_user(monkeypatch):
+    """The cold-image proof: after ``prepare`` and before any other index, the
+    image's own (non-root) USER indexes a TypeScript file with no network, so the
+    grammars can only come from the build-time prewarm and export."""
+    from scripts import release_smoke as smoke
+
+    calls = []
+    monkeypatch.setattr(smoke.shutil, "which", lambda _: "/usr/bin/docker")
+    monkeypatch.setattr(smoke, "_run", lambda command, **kwargs: calls.append(command))
+
+    def output(command, **kwargs):
+        if command[:2] == ["docker", "run"]:
+            raise subprocess.TimeoutExpired(command, 1)
+        return "sha256:" + "a" * 64
+
+    monkeypatch.setattr(smoke.subprocess, "check_output", output)
+    monkeypatch.setattr(smoke.subprocess, "run", lambda command, **kwargs: None)
+    with pytest.raises(subprocess.TimeoutExpired):
+        smoke.smoke_container()
+
+    probes = [command for command in calls if "--mode" in command]
+    modes = [command[command.index("--mode") + 1] for command in probes]
+    assert modes == ["schema", "prepare", "typescript", "python"]
+    offline = probes[2]
+    assert offline[:5] == ["docker", "run", "--rm", "--network", "none"]
+    assert offline[-1] == "--offline"
+    # No uid override: the image's configured USER runs it.
+    assert not {"--user", "-u"} & set(offline)
+    assert all("--network" not in command for command in probes[:2] + probes[3:])
+
+    probe = _read("scripts/installed_runtime_smoke.py")
+    assert 'assert interfaces == ["lo"]' in probe
+    assert "os.getuid() != 0" in probe
+
+
 def test_ambiguous_smoke_container_creation_cleans_owned_name(monkeypatch):
     from scripts import release_smoke as smoke
 

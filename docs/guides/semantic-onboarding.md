@@ -500,13 +500,19 @@ option.
 ### Embed Again After a Chunker Change
 
 A new version of the chunker makes the stored vectors incompatible, and
-semantic search stays off until the repository is embedded again:
+semantic search stays off until the repository is embedded again. If
+`mcp-index repository status` reports `scheme_mismatch`, text search is refused
+too until the index is rebuilt.
 
-- If `mcp-index repository status` reports `scheme_mismatch`, the chunk IDs
-  changed too. No old summary can be reused, so this is a first build again. Run
-  `SEMANTIC_SEARCH_ENABLED=false mcp-index repository sync --force-full`, then
-  continue with step 2 of the procedure above.
-- Otherwise the summaries of unchanged files are kept. Start with step 4.
+- **An index from chunker 6 or 7** (1.5.0 and later) that moves to chunker 8, and
+  any index without `scheme_mismatch`, keeps the summaries of unchanged files. A
+  summary counts only for the endpoint and model it was written with, so export
+  the settings of step 2 first. Then start with step 4. To have text search back
+  sooner, run `SEMANTIC_SEARCH_ENABLED=false mcp-index repository sync
+  --force-full` before it, with the same settings exported.
+- **After any other `scheme_mismatch`** no old summary can be reused, so this is a
+  first build again. Run `SEMANTIC_SEARCH_ENABLED=false mcp-index repository sync
+  --force-full`, then continue with step 2 of the procedure above.
 
 ### Retire Old Qdrant Collections
 

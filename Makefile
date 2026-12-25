@@ -372,7 +372,7 @@ agent-gate-local: agent-fast-local
 		tests/test_v13_data_storage.py \
 		-q --no-cov
 	SEMANTIC_SEARCH_ENABLED=false $(UV_RUN) --extra dev pytest \
-		tests/test_grammar_registry.py tests/test_chunker_v7_contract.py \
+		tests/test_grammar_registry.py tests/test_chunker_v8_contract.py \
 		tests/test_chunker_scheme_recovery.py tests/test_chunker_identity_migration.py \
 		tests/test_sandbox_default_on.py tests/integration/test_sigterm_shutdown.py \
 		tests/test_index_kit_workflow.py -q --no-cov

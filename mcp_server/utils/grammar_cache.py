@@ -454,6 +454,41 @@ def _backoff_delay(attempt: int, jitter: Callable[[], float]) -> float:
     return ceiling / 2 + jitter() * ceiling / 2
 
 
+#: Wall-clock budget for the verified platform-bundle prewarm.
+PREWARM_DEADLINE_SECONDS = 300.0
+
+
+class GrammarPrewarmError(RuntimeError):
+    """The verified parser-bundle prewarm failed; the message is safe to log."""
+
+
+def prewarm_bundle(deadline_seconds: float = PREWARM_DEADLINE_SECONDS) -> Path:
+    """Cache the pinned, checksum-verified parser bundle for this platform.
+
+    treesitter-chunker 8 checks the language-pack release manifest and the
+    platform archive against pins it ships, under one wall-clock deadline, and
+    stores the archive in the pack cache. :func:`prefetch` then extracts
+    grammars from that archive without another download. Call it after
+    :func:`configure_cache_dir`. Returns the archive path.
+
+    Raises :class:`GrammarPrewarmError` on a timeout, an integrity failure, an
+    unsupported platform or pack version, or a cache path other users can
+    replace.
+    """
+    try:
+        from chunker.prewarm import prewarm
+    except ImportError as exc:
+        raise GrammarPrewarmError("verified prewarm needs treesitter-chunker 8 or newer") from exc
+    try:
+        return Path(prewarm(deadline=deadline_seconds))
+    except TimeoutError as exc:
+        raise GrammarPrewarmError(str(exc) or "prewarm deadline exceeded") from None
+    except (RuntimeError, ValueError, OSError) as exc:
+        # Mirror and proxy URLs can carry credentials; keep only scheme, host and path.
+        detail = _URL.sub(lambda match: _safe_url(match.group(0)) or "<url>", str(exc))
+        raise GrammarPrewarmError(detail or type(exc).__name__) from None
+
+
 def prefetch(
     languages: Optional[Sequence[str]] = None,
     *,

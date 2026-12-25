@@ -285,6 +285,14 @@ def classify_sqlite_storage_failure(error: BaseException) -> Optional[Dict[str, 
 #: stable across chunker package majors 1-3, so pre-v4 chunkers map to this.
 LEGACY_CHUNK_ID_SCHEME = "treesitter_chunk_id_v1"
 
+#: Older schemes whose chunk ids are the same as those of a newer one. A rebuild from
+#: them may keep saved summaries, which are looked up by chunk id and cost model calls;
+#: every other derived row is still replaced. Add an entry only after comparing the ids
+#: of both chunker releases over a real corpus. 6.0.0, 7.0.0 and 8.0.0 gave equal ids.
+SCHEMES_WITH_EQUAL_IDS = {
+    "treesitter_chunk_id_v8": frozenset({"treesitter_chunk_id_v6", "treesitter_chunk_id_v7"}),
+}
+
 #: ``index_config`` keys for the persisted scheme markers.
 CHUNK_SCHEME_MARKER_KEY = "chunk_identity_scheme"
 CHUNK_IDENTITY_ALGORITHM_KEY = "chunk_identity_algorithm"
@@ -996,16 +1004,16 @@ class SQLiteStore:
             conn.execute("BEGIN IMMEDIATE")
             retained_files = self.retained_file_sources(conn)
             files_by_id = {row["id"]: dict(row) for row in conn.execute("SELECT * FROM files")}
-            readable_scheme = evaluate_chunk_scheme(conn, self._current_scheme())[0] in {
-                "compatible",
-                "compatible_legacy",
-            }
+            status, marker, target = evaluate_chunk_scheme(conn, self._current_scheme())
+            same_ids = status in {"compatible", "compatible_legacy"} or (
+                status == "mismatch" and marker in SCHEMES_WITH_EQUAL_IDS.get(target, ())
+            )
             valid_summaries = {
                 row["chunk_hash"]
                 for row in conn.execute("SELECT * FROM chunk_summaries")
                 if retained_files.get(row["file_id"]) is False
                 or (
-                    readable_scheme
+                    same_ids
                     and prompt_fingerprint is not None
                     and bool(row["is_authoritative"])
                     and row["profile_id"] == profile_id

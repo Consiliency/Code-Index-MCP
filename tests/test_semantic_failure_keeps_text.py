@@ -397,6 +397,53 @@ def test_unusable_semantic_settings_do_not_hold_up_text(
     assert _semantic(index).ready
 
 
+@pytest.mark.parametrize("text_first", [False, True])
+@pytest.mark.parametrize("built_with, kept", [("6", True), ("7", True), ("4", False)])
+def test_chunker_upgrade_keeps_only_summaries_of_equal_chunk_ids(
+    index, monkeypatch, built_with, kept, text_first
+):
+    """An index from an older chunker is refused and rebuilt. Chunker 6 and 7 gave the same
+    chunk ids as 8, so their summaries still fit and are not paid for again."""
+    summaries = _stored_summaries(index)
+    assert summaries
+    store = index.manager._resolve_ctx(index.repo_id).sqlite_store
+    with store._get_connection() as connection:
+        store._stamp_scheme(connection, f"treesitter_chunk_id_v{built_with}")
+        connection.execute("UPDATE chunk_summaries SET summary_text = 'paid for earlier'")
+        connection.execute("UPDATE symbols SET name = 'wrong' WHERE name = 'pad3'")
+    # Vectors of another chunker version belong to a collection of their own.
+    settings = settings_module.get_settings()
+    profiles = json.loads(settings.semantic_profiles_json)
+    profiles["fixture"]["chunker_version"] = "treesitter-chunker@new"
+    monkeypatch.setattr(settings, "semantic_profiles_json", json.dumps(profiles))
+    assert _state(index) is RepositoryReadinessState.SCHEME_MISMATCH
+    assert _search(index, "pad3")["safe_fallback"] == "native_search"
+    index.written.clear()
+
+    if text_first:
+        with monkeypatch.context() as patch:
+            patch.setattr(index.manager.dispatcher, "_semantic_enabled", False)
+            text = index.manager.sync_repository_index(index.repo_id)
+            assert text.action == "full_index", text.error
+            assert _finds(index, "pad3", query="pad3")
+        assert index.written == []
+        result = index.manager.rebuild_repository_index(index.repo_id)
+    else:
+        result = index.manager.sync_repository_index(index.repo_id)
+
+    assert (result.action, result.semantic_incomplete) == ("full_index", None), result.error
+    assert _state(index) is RepositoryReadinessState.READY
+    assert _semantic(index).ready
+    assert {"hello.py", "pad3.py"} <= set(index.written)
+    assert _stored_summaries(index) == summaries
+    store = index.manager._resolve_ctx(index.repo_id).sqlite_store
+    with store._get_connection() as connection:
+        texts = {row[0] for row in connection.execute("SELECT summary_text FROM chunk_summaries")}
+        names = {row[0] for row in connection.execute("SELECT name FROM symbols")}
+    assert texts == {"paid for earlier" if kept else "Synthetic summary"}
+    assert "pad3" in names and "wrong" not in names
+
+
 def test_text_failure_is_still_refused(index, monkeypatch):
     before = index.registry.get(index.repo_id)
     _add(index, "zebra")
