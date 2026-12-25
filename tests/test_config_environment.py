@@ -7,8 +7,10 @@ process.
 
 import asyncio
 import os
+import re
 import runpy
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -211,3 +213,74 @@ def test_cli_script_uses_the_same_files(loading_checkout, monkeypatch):
     assert exited.value.code == 0
     assert str(repo) in (loading_checkout / "state" / "registry.json").read_text()
     assert not (repo / "other.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("exported", "expected"),
+    [
+        ({}, "127.0.0.1 8123 debug"),
+        ({"PORT": "9000", "LOG_LEVEL": "WARNING"}, "127.0.0.1 9000 warning"),
+    ],
+)
+def test_codex_launcher_uses_the_same_files(tmp_path, exported, expected):
+    """The script that codex-setup.sh writes, with a stand-in for uvicorn."""
+    root = Path(__file__).resolve().parents[1]
+    checkout, elsewhere = tmp_path / "checkout", tmp_path / "elsewhere"
+    config = checkout / "mcp_server" / "config"
+    config.mkdir(parents=True)
+    elsewhere.mkdir()
+    (config.parent / "__init__.py").touch()
+    (config / "__init__.py").touch()
+    shutil.copy(environment.__file__, config / "environment.py")
+    (checkout / "uvicorn.py").write_text(
+        "def run(app, host, port, reload, log_level):\n    print(app, host, port, log_level)\n"
+    )
+    setup = (root / "codex-setup.sh").read_text(encoding="utf-8")
+    script = re.search(r"cat > start-mcp-server\.sh << 'EOF'\n(.*?)^EOF$", setup, re.S | re.M)
+    (checkout / "start-mcp-server.sh").write_text(script.group(1))
+    # The list with spaces is from the .env that codex-setup.sh writes.
+    (checkout / ".env").write_text(
+        'PORT=8000\nHOST=127.0.0.1\nLOG_LEVEL=DEBUG\nCORS_ORIGINS=["http://a", "http://b"]\n'
+    )
+    (checkout / ".env.local").write_text("PORT=8123\n")
+    (elsewhere / ".env").write_text("HOST=elsewhere\n")
+
+    done = subprocess.run(
+        ["bash", str(checkout / "start-mcp-server.sh")],
+        cwd=elsewhere,
+        env={"PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.defpath}", **exported},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[-1] == f"mcp_server.gateway:app {expected}"
+
+
+def test_standard_image_ignores_the_indexed_repositorys_env_file(tmp_path):
+    """Its entrypoint script, with a folder in place of /workspace."""
+    dockerfile = Path(__file__).resolve().parents[1] / "docker/dockerfiles/Dockerfile.standard"
+    text = dockerfile.read_text(encoding="utf-8")
+    script = re.search(r"^RUN echo '(.*?)' > /app/docker-entrypoint\.sh", text, re.S | re.M)
+    # Docker drops comment lines and joins the rest; echo then expands the line ends.
+    lines = [line for line in script.group(1).split("\n") if not line.startswith("# ")]
+    entrypoint = tmp_path / "entrypoint.sh"
+    entrypoint.write_text(
+        "\n".join(line.removesuffix("\\n\\") for line in lines).replace("/workspace", str(tmp_path))
+    )
+    (tmp_path / ".env").write_text(f"{SENTINEL}=repository\nLOG_LEVEL=repository\n")
+    given = {"LOG_LEVEL": "given", "VOYAGE_API_KEY": "given", "SEMANTIC_SEARCH_ENABLED": "true"}
+
+    done = subprocess.run(
+        ["bash", str(entrypoint), "env"],
+        env={"PATH": os.defpath, **given},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert done.returncode == 0, done.stderr
+    seen = dict(line.split("=", 1) for line in done.stdout.splitlines())
+    assert SENTINEL not in seen
+    assert {name: seen[name] for name in given} == given

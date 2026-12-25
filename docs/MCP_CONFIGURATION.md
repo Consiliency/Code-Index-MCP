@@ -109,7 +109,6 @@ gateway, not as MCP client registration.
       "cwd": "${workspace}",
       "env": {
         "PYTHONPATH": "${workspace}",
-        "VOYAGE_API_KEY": "${VOYAGE_API_KEY:-}",
         "SEMANTIC_SEARCH_ENABLED": "${SEMANTIC_SEARCH_ENABLED:-false}",
         "MCP_WORKSPACE_ROOT": "${workspace}"
       }
@@ -117,6 +116,11 @@ gateway, not as MCP client registration.
   }
 }
 ```
+
+Export `VOYAGE_API_KEY` before you start the client, or put it in `.env` in the root of a
+source checkout. The template does not name it, because a value here, even an empty one,
+beats the one in `.env`. If your client does not pass its environment on to servers, add
+the key to `env`.
 
 **Use Cases:**
 - Development containers

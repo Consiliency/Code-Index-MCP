@@ -187,9 +187,8 @@ order. Nothing else is read: not a `.env` in the current folder, in the reposito
 indexed, or in a folder above the installation. An installed package has no checkout, so set
 real environment variables there. Set `PYTHON_DOTENV_DISABLED=1` to skip loading.
 
-A few development helpers still load a `.env` in their own way: the test, benchmark and bulk
-indexing scripts in `scripts/`, the launcher that `codex-setup.sh` writes, and images you
-build from `Dockerfile.standard`.
+The test, benchmark and bulk indexing scripts in `scripts/` still load a `.env` in their own
+way.
 
 `MCP_REPO_REGISTRY` in one of these files moves the registry for every repository you manage
 from that checkout. A relative path starts at the checkout root. Each process that takes the

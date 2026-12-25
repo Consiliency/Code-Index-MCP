@@ -447,6 +447,9 @@ create_mcp_startup_script() {
 
 set -euo pipefail
 
+# The virtual environment, the package and the env files are those of this checkout
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+
 # Check if UV virtual environment should be activated
 if [[ -d ".venv" ]]; then
     echo "Activating UV virtual environment..."
@@ -456,22 +459,26 @@ elif [[ -d "venv" ]]; then
     source venv/bin/activate
 fi
 
-# Load environment variables
-if [[ -f ".env" ]]; then
-    echo "Loading MCP environment variables..."
-    export $(grep -v '^#' .env | xargs)
-fi
-
 # Create data directory if it doesn't exist
 mkdir -p data
 
-# Start the MCP server
+# Start the MCP server. HOST, PORT and LOG_LEVEL come from exported variables, then from
+# .env.local, .env and .env.native, like every other setting.
 echo "Starting MCP server for Codex..."
-exec python3 -m uvicorn mcp_server.gateway:app \
-    --host "${HOST:-0.0.0.0}" \
-    --port "${PORT:-8000}" \
-    --reload \
-    --log-level "${LOG_LEVEL:-info}"
+exec python3 -c '
+import os
+import uvicorn
+from mcp_server.config.environment import load_local_env_files
+
+load_local_env_files()
+uvicorn.run(
+    "mcp_server.gateway:app",
+    host=os.environ.get("HOST") or "0.0.0.0",
+    port=int(os.environ.get("PORT") or 8000),
+    reload=True,
+    log_level=(os.environ.get("LOG_LEVEL") or "info").lower(),
+)
+'
 EOF
     
     chmod +x start-mcp-server.sh
