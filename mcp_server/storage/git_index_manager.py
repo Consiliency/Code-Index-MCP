@@ -1838,11 +1838,18 @@ class GitAwareIndexManager:
 
             settings = get_settings()
             # Resolve as `repository summarize` does, or this build drops its summaries.
+            settings_unusable = False
             try:
                 profile = settings.get_semantic_default_profile()
+                if semantic_enabled:
+                    settings.get_profile_summarization_config(profile)
             except Exception as exc:  # YAML errors and wrongly shaped files, too
-                if getattr(self.dispatcher, "_semantic_enabled", False) is True:
+                problem = self._semantic_settings_problem(settings, exc)
+                if replace_derived and semantic_enabled:
                     raise
+                if semantic_retry or (semantic_enabled and not semantic_optional):
+                    # Publishing would only lose the vectors that still exist.
+                    raise SemanticStageError(problem["error"], stage=problem["stage"]) from exc
                 logger.warning(
                     "Semantic profile settings are unusable (%s); check %s. "
                     "Continuing with text only.",
@@ -1850,6 +1857,11 @@ class GitAwareIndexManager:
                     os.environ.get("MCP_PROFILES_PATH") or "code-index-mcp.profiles.yaml",
                 )
                 profile = settings.semantic_default_profile
+                if semantic_enabled:
+                    settings_unusable = True
+                    semantic_problem = problem
+                    # The rows to keep or drop belong to the profile that wrote them.
+                    profile = repo_info.index_profile or profile
             stage_info = replace(
                 repo_info,
                 index_path=generation_path,
@@ -1888,7 +1900,15 @@ class GitAwareIndexManager:
             prepared_sources = None
             if replace_derived or (changes is None and stage_operation is None):
                 contract_getter = getattr(self.dispatcher, "get_semantic_summary_contract", None)
-                contract = contract_getter(stage_ctx) if callable(contract_getter) else None
+                if settings_unusable:
+                    # The prompt in use is unknown. Keep the paid summaries: the next
+                    # update with usable settings compares their prompt again.
+                    contract = {
+                        "profile_id": profile,
+                        "prompt_fingerprint": self._latest_prompt_fingerprint(stage_store, profile),
+                    }
+                else:
+                    contract = contract_getter(stage_ctx) if callable(contract_getter) else None
                 prepared_sources = stage_store.prepare_generation(
                     admitted_hashes,
                     profile,
@@ -1903,9 +1923,12 @@ class GitAwareIndexManager:
                     connection.execute("DELETE FROM query_cache")
                     connection.execute("DELETE FROM parse_cache")
             self._rebuild_checkpoint("stage_created")
-            if not writes_vectors and not self._has_vector_links(stage_store, profile):
+            if settings_unusable:
+                self._drop_vector_links(stage_store, profile)
                 stage_ctx = replace(stage_ctx, text_only=True)
-            if semantic_enabled and not stage_ctx.text_only:
+            elif not writes_vectors and not self._has_vector_links(stage_store, profile):
+                stage_ctx = replace(stage_ctx, text_only=True)
+            elif semantic_enabled:
                 if not callable(getattr(self.dispatcher, "_semantic_lease", None)):
                     raise StagedRebuildError("Staged semantic integration unavailable")
                 assert self.dispatcher is not None
@@ -2911,6 +2934,35 @@ class GitAwareIndexManager:
             return {"stage": stage, "error": _safe_error_text(exc, [str(repo_path)])}
         what = "The embedding provider" if stage == "embedding" else "The vector store"
         return {"stage": stage, "error": f"{what} could not be used ({type(exc).__name__})"}
+
+    @staticmethod
+    def _semantic_settings_problem(settings: Any, exc: Exception) -> Dict[str, Any]:
+        """Name the settings to check. The error itself can quote them, so only its type is shown."""
+        if settings.semantic_profiles_json:
+            source = "SEMANTIC_PROFILES_JSON"
+        elif os.environ.get("MCP_PROFILES_PATH"):
+            source = "the file named by MCP_PROFILES_PATH"
+        else:
+            source = "code-index-mcp.profiles.yaml"
+        return {
+            "stage": "settings",
+            "error": (
+                f"Semantic profile settings are unusable ({type(exc).__name__}); "
+                f"check {source} and SEMANTIC_DEFAULT_PROFILE"
+            ),
+        }
+
+    @staticmethod
+    def _latest_prompt_fingerprint(store: SQLiteStore, profile: str) -> Optional[str]:
+        """The prompt that most of the profile's stored summaries were written with."""
+        with store._get_connection() as connection:
+            row = connection.execute(
+                "SELECT prompt_fingerprint FROM chunk_summaries "
+                "WHERE profile_id=? AND is_authoritative=1 AND prompt_fingerprint IS NOT NULL "
+                "GROUP BY prompt_fingerprint ORDER BY COUNT(*) DESC LIMIT 1",
+                (profile,),
+            ).fetchone()
+        return row[0] if row else None
 
     @staticmethod
     def _semantic_problem_from_result(result: UpdateResult, repo_path: Path) -> Dict[str, Any]:
