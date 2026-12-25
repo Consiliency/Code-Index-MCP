@@ -4485,6 +4485,7 @@ class EnhancedDispatcher:
             except Exception as e:
                 logger.error(f"Failed to index {path}: {type(e).__name__}")
                 stats["failed_files"] += 1
+                stats.setdefault("errors", []).append(f"{path}: {type(e).__name__}")
 
             if stats["low_level_blocker"] is not None:
                 break

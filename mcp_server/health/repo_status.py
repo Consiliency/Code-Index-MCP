@@ -70,6 +70,11 @@ def _rollout_remediation(
             "Artifact publication failed. Re-run the publish path after fixing release or workflow access, "
             "then confirm workspace status reports ready."
         )
+    if rollout_status == "partial_index_failure" and readiness.ready:
+        return (
+            "The last build failed, so the previous index stays in service. It matches the current "
+            "commit. `mcp-index repository status` shows the error; fix the cause, then reindex."
+        )
     if rollout_status == "partial_index_failure":
         return (
             "A required incremental mutation failed. Run a full reindex or hydrate a known-good artifact, "

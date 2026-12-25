@@ -69,6 +69,7 @@ from ..indexing.lock_registry import (
     clear_rebuild_owner,
     interrupted_build,
     lock_registry,
+    note_failed_build,
     record_rebuild_owner,
 )
 from ..plugins.language_registry import get_language_by_extension
@@ -915,6 +916,7 @@ class GitAwareIndexManager:
         )
         result = self._rebuild_repository_index_locked(
             repo_id,
+            keep_index_on_failure=True,
             changes=ChangeSet(added=created, modified=modified, deleted=deleted, renamed=[]),
             changes_commit=current_commit,
             expected_registration_id=repo_info.registration_id,
@@ -1204,6 +1206,7 @@ class GitAwareIndexManager:
         }:
             return self._rebuild_repository_index_locked(
                 repo_id,
+                keep_index_on_failure=True,
                 force_full=force_full,
                 expected_registration_id=repo_info.registration_id,
                 require_auto_sync=require_auto_sync,
@@ -1268,6 +1271,7 @@ class GitAwareIndexManager:
                 )
                 return self._rebuild_repository_index_locked(
                     repo_id,
+                    keep_index_on_failure=True,
                     changes=ChangeSet(added=[], modified=[], deleted=[], renamed=[]),
                     changes_commit=current_commit,
                     expected_registration_id=repo_info.registration_id,
@@ -1353,6 +1357,7 @@ class GitAwareIndexManager:
                 full_reason = "change inventory unavailable"
         return self._rebuild_repository_index_locked(
             repo_id,
+            keep_index_on_failure=True,
             changes=changes,
             changes_commit=current_commit if changes is not None else None,
             force_full=force_full,
@@ -1600,6 +1605,7 @@ class GitAwareIndexManager:
         expected_registration_id: Optional[str] = None,
         require_auto_sync: bool = False,
         expected_owner=None,
+        keep_index_on_failure: bool = False,
         verify_stage=None,
         changes_commit: Optional[str] = None,
         full_reason: Optional[str] = None,
@@ -2396,12 +2402,24 @@ class GitAwareIndexManager:
                         expected_generation=repo_info.index_generation,
                     )
                 if not previous_generation_serving:
+                    # The failure stays recorded, so nothing repeats this build
+                    # at once, but it does not take the untouched index out of
+                    # service. The ``reindex`` tool promises that its failure
+                    # does, for a path as well as for the whole repository.
+                    index_kept = note_failed_build(
+                        repo_path,
+                        registration_id=repo_info.registration_id,
+                        published_generation=repo_info.index_generation,
+                        index_path=repo_info.index_path,
+                        index_kept=published_intact and keep_index_on_failure,
+                    )
                     failure_recorded = self.registry.fail_generation_mutation(
                         repo_id,
                         error=error,
                         expected_registration_id=repo_info.registration_id,
                         expected_generation=repo_info.index_generation,
                     )
+                    previous_generation_serving = failure_recorded and index_kept
                 if failure_recorded:
                     self.failed_builds[repo_id] = (repo_info.registration_id, current_commit)
                 if generation_path.exists():
