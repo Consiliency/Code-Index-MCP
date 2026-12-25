@@ -175,8 +175,8 @@ class CollectionEnsureResult:
 
 
 def _recorded_store(location: str) -> str:
-    """Return a vector store's location for the metadata file: a server's as messages show it."""
-    return shown_address(location) if is_server_address(location) else location
+    """Return a vector store's location for the metadata file: an address as messages show it."""
+    return shown_address(location) if "://" in location else location
 
 
 def _is_already_exists_error(exc: BaseException) -> bool:
