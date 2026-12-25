@@ -360,6 +360,12 @@ agent-gate-local: agent-fast-local
 		tests/test_preflight_commands.py tests/docs/test_readme_cli_commands.py \
 		tests/docs/test_shipped_names.py tests/test_lexical_profile.py tests/test_repo_context.py \
 		tests/test_retrieval_contract.py tests/test_gateway_search_contract.py \
+		tests/test_setup_cli.py tests/test_v13_pmcp_pilot.py \
+		tests/test_summary_decisions.py tests/test_collection_commands.py \
+		tests/test_markdown_incomplete_blocks.py tests/test_plaintext_sentence_splitter.py \
+		tests/test_document_edge_cases.py tests/test_malformed_documents.py \
+		tests/test_unicode_documents.py tests/test_config_environment.py \
+		tests/test_local_config_files.py \
 		-q --no-cov
 	SEMANTIC_SEARCH_ENABLED=false $(UV_RUN) --extra dev pytest \
 		tests/test_grammar_registry.py tests/test_chunker_v7_contract.py \
