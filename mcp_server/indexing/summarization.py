@@ -664,11 +664,14 @@ class ChunkWriter:
         return self._sqlite_store
 
     def _prompt_fingerprint(self) -> str:
+        base_url = str(self.summarization_config.get("base_url", ""))
+        if "@" in base_url or "?" in base_url:
+            base_url = shown_address(base_url)  # Others stay exactly as stored summaries have them.
         payload = "\n".join(
             [
                 _SYSTEM_PROMPT,
                 _USER_PROMPT_TEMPLATE,
-                str(self.summarization_config.get("base_url", "")),
+                base_url,
                 str(self.summarization_config.get("model_name", "")),
                 str(self.summarization_config.get("profile_id", "")),
             ]
