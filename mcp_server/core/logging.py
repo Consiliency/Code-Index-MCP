@@ -99,13 +99,13 @@ def _use_json_logging() -> bool:
 
 
 def setup_logging(log_level: str = "INFO", log_file: Optional[str] = None) -> None:
-    """Configure logging for the MCP Server."""
-    configure_private_diagnostics()
-    if log_file is None:
-        log_file = "mcp_server.log"
+    """Log to stderr, and also to ``log_file`` or ``MCP_LOG_FILE`` when one is set.
 
-    log_path = Path(log_file)
-    log_path.parent.mkdir(parents=True, exist_ok=True)
+    Importing the gateway, which the Python client does, calls this. Without a
+    configured path it must not create a file in the caller's directory.
+    """
+    configure_private_diagnostics()
+    log_file = log_file or os.getenv("MCP_LOG_FILE")
 
     numeric_level = getattr(logging, log_level.upper(), logging.INFO)
 
@@ -117,10 +117,11 @@ def setup_logging(log_level: str = "INFO", log_file: Optional[str] = None) -> No
             datefmt="%Y-%m-%d %H:%M:%S",
         )
 
-    handlers: list[logging.Handler] = [
-        logging.StreamHandler(sys.stderr),
-        logging.FileHandler(log_path, mode="a", encoding="utf-8"),
-    ]
+    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stderr)]
+    if log_file:
+        log_path = Path(log_file)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        handlers.append(logging.FileHandler(log_path, mode="a", encoding="utf-8"))
     for h in handlers:
         h.setFormatter(formatter)
 
@@ -133,7 +134,7 @@ def setup_logging(log_level: str = "INFO", log_file: Optional[str] = None) -> No
     logging.getLogger("fastapi").setLevel(logging.WARNING)
 
     logger = logging.getLogger(__name__)
-    logger.info(f"Logging initialized - Level: {log_level}, File: {log_path}")
+    logger.info(f"Logging initialized - Level: {log_level}, File: {log_file or 'none'}")
 
 
 def get_logger(name: str) -> logging.Logger:

@@ -19,6 +19,8 @@ import logging
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
+from dotenv import dotenv_values
+
 from mcp_server.core.path_utils import PathUtils
 
 logging.basicConfig(level=logging.INFO, format='%(message)s')
@@ -112,49 +114,43 @@ def setup_mcp_config(force: bool = False):
 
 
 def setup_docker_env():
-    """Setup Docker-specific environment files."""
-    docker_env_path = project_root / ".env.docker"
-    
-    env_content = f"""# Docker environment configuration
-MCP_WORKSPACE_ROOT=/app
-MCP_INDEX_STORAGE_PATH=PathUtils.get_workspace_root() / .indexes
-MCP_REPO_REGISTRY=PathUtils.get_workspace_root() / PathUtils.get_repo_registry_path()
-MCP_PYTHON_PATH=/usr/local/bin/python
-MCP_LOG_PATH=PathUtils.get_log_path()
-MCP_TEMP_PATH=/tmp
-MCP_DATA_PATH=PathUtils.get_workspace_root() / data
-MCP_ENABLE_MULTI_REPO=true
-MCP_ENABLE_MULTI_PATH=true
-SEMANTIC_SEARCH_ENABLED=true
-"""
-    
-    with open(docker_env_path, 'w') as f:
-        f.write(env_content)
-    
-    logger.info(f"✓ Created: {docker_env_path}")
+    """Point at the tracked Docker file; its container paths do not vary by machine."""
+    logger.info(f"✓ Tracked, nothing to generate: {project_root / '.env.docker'}")
 
 
 def setup_native_env():
-    """Setup native environment files."""
-    native_env_path = project_root / ".env.native"
+    """Write this machine's paths to .env.local, which Git ignores.
+
+    .env.native is tracked and loaded on every machine, so it must not hold them.
+    MCP_REPO_REGISTRY is left out: `mcp-index repository register` opens its
+    registry before the env files are loaded, so a value here would not reach it.
+    Keys already set in .env are left out too, because .env.local overrides .env.
+    """
+    local_env_path = project_root / ".env.local"
     
-    env_content = f"""# Native environment configuration
-MCP_WORKSPACE_ROOT={PathUtils.get_workspace_root()}
-MCP_INDEX_STORAGE_PATH={PathUtils.get_index_storage_path()}
-MCP_REPO_REGISTRY={PathUtils.get_repo_registry_path()}
-MCP_PYTHON_PATH={PathUtils.get_python_executable()}
-MCP_LOG_PATH={PathUtils.get_log_path()}
-MCP_TEMP_PATH={PathUtils.get_temp_path()}
-MCP_DATA_PATH={PathUtils.get_data_path()}
-MCP_ENABLE_MULTI_REPO=true
-MCP_ENABLE_MULTI_PATH=true
-SEMANTIC_SEARCH_ENABLED=true
-"""
+    paths = {
+        "MCP_WORKSPACE_ROOT": PathUtils.get_workspace_root(),
+        "MCP_INDEX_STORAGE_PATH": PathUtils.get_index_storage_path(),
+        "MCP_PYTHON_PATH": PathUtils.get_python_executable(),
+        "MCP_LOG_PATH": PathUtils.get_log_path(),
+        "MCP_TEMP_PATH": PathUtils.get_temp_path(),
+        "MCP_DATA_PATH": PathUtils.get_data_path(),
+    }
+    in_dotenv = dotenv_values(project_root / ".env")
+    env_content = "# Local environment configuration for this machine\n" + "".join(
+        f"{key}={value}\n" for key, value in paths.items() if in_dotenv.get(key) is None
+    )
+
+    try:
+        # "x": never replace an existing file, even with --force. It may hold API keys.
+        with open(local_env_path, 'x') as f:
+            f.write(env_content)
+    except FileExistsError:
+        logger.warning(f"Kept existing {local_env_path}. Add any of these you need:")
+        logger.info(env_content)
+        return
     
-    with open(native_env_path, 'w') as f:
-        f.write(env_content)
-    
-    logger.info(f"✓ Created: {native_env_path}")
+    logger.info(f"✓ Created: {local_env_path}")
 
 
 def create_directories():
@@ -192,12 +188,12 @@ def main():
     parser.add_argument(
         "--docker",
         action="store_true",
-        help="Setup Docker environment files"
+        help="Show the Docker environment file to use"
     )
     parser.add_argument(
         "--native",
         action="store_true",
-        help="Setup native environment files"
+        help="Write this machine's paths to .env.local"
     )
     parser.add_argument(
         "--info",
@@ -224,7 +220,7 @@ def main():
     
     # Setup environment files if requested
     if args.docker:
-        logger.info("\nSetting up Docker environment...")
+        logger.info("\nDocker environment:")
         setup_docker_env()
         
     if args.native:
