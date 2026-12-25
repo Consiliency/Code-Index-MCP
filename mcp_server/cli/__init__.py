@@ -29,6 +29,7 @@ cli.add_command(grammars)
 def _register_heavy_commands():
     """Lazy-register commands with heavy import chains (avoids circular imports on module load)."""
     from .artifact_commands import artifact
+    from .collection_commands import collections
     from .history_commands import history
     from .index_management import index
     from .preflight_commands import preflight
@@ -39,6 +40,7 @@ def _register_heavy_commands():
     cli.add_command(history)
     cli.add_command(artifact)
     cli.add_command(preflight)
+    repository.add_command(collections)
     cli.add_command(repository)
     cli.add_command(setup)
 
