@@ -416,7 +416,7 @@ is `ready`.
 
 ### ⚡ Enable Semantic Search
 
-Text (BM25) search needs no provider. Semantic search is also on by default. If its provider is missing or fails, `mcp-index repository sync` still publishes the text index, exits 0 and warns that semantic search is not ready. To skip semantic work, set:
+Text (BM25) search needs no provider. Semantic search is also on by default. If its provider is missing or fails, `mcp-index repository sync` still publishes the text index and warns that semantic search is not ready. It exits 0 unless strict mode is on (`SEMANTIC_STRICT_MODE=true`). To skip semantic work, set:
 ```bash
 export SEMANTIC_SEARCH_ENABLED=false
 ```

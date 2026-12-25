@@ -105,6 +105,7 @@ def setup_logging(log_level: str = "INFO", log_file: Optional[str] = None) -> No
     configured path it must not create a file in the caller's directory.
     """
     configure_private_diagnostics()
+    source = "the log_file argument" if log_file else "MCP_LOG_FILE"
     log_file = log_file or os.getenv("MCP_LOG_FILE")
 
     numeric_level = getattr(logging, log_level.upper(), logging.INFO)
@@ -120,8 +121,16 @@ def setup_logging(log_level: str = "INFO", log_file: Optional[str] = None) -> No
     handlers: list[logging.Handler] = [logging.StreamHandler(sys.stderr)]
     if log_file:
         log_path = Path(log_file)
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        handlers.append(logging.FileHandler(log_path, mode="a", encoding="utf-8"))
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            handlers.append(logging.FileHandler(log_path, mode="a", encoding="utf-8"))
+        except OSError as exc:
+            # The errno keeps the subclass, such as PermissionError.
+            raise OSError(
+                exc.errno,
+                f"Cannot write the log file {log_path}, which {source} names: {exc.strerror}. "
+                "Name a file that this process can write, or none to log only to stderr",
+            ) from exc
     for h in handlers:
         h.setFormatter(formatter)
 

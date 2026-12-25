@@ -175,7 +175,9 @@ on:
 
 env:
   MCP_INDEX_ENABLED: \${{ vars.MCP_INDEX_ENABLED || 'true' }}
-  # Optional: add VOYAGE_API_KEY to repository secrets to enable semantic (vector) search
+
+permissions:
+  contents: read
 
 jobs:
   check-enabled:
@@ -201,6 +203,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       
       - name: Check for existing index
         id: check_index
@@ -233,49 +236,51 @@ jobs:
 
       - name: Build Index
         if: steps.check_index.outputs.found == 'false' && steps.download.outputs.downloaded == 'false'
+        env:
+          SEMANTIC_SEARCH_ENABLED: 'false'  # text search only
         run: |
-          mkdir -p .mcp-index
-          mcp-index index rebuild --sqlite-only
-          mv code_index.db .mcp-index/code_index.db
+          # A pull request is checked out without a branch, and only a branch can be indexed
+          git symbolic-ref -q HEAD || git switch -c mcp-index-build
+          mcp-index grammars prefetch
+          mcp-index repository register .
+          mcp-index repository sync --force-full
+          mcp-index artifact push --prepare-only --metadata-output artifact-metadata.json
+          mv .mcp-index/index-archive-*.tar.gz mcp-index-archive.tar.gz
       
-      - name: Create index metadata
-        if: steps.check_index.outputs.found == 'false' && steps.download.outputs.downloaded == 'false'
+      - name: Compress the index found in the repository
+        if: steps.check_index.outputs.found == 'true'
         run: |
-          cat > .mcp-index/.index_metadata.json <<EOF
-          {
-            "version": "1.0",
-            "created_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-            "commit": "\${{ github.sha }}",
-            "branch": "\${{ github.ref_name }}",
-            "repository": "\${{ github.repository }}"
-          }
-          EOF
-      
-      - name: Compress index for artifact
-        run: |
-          test -f .mcp-index/code_index.db || { echo "::error::Index build failed — no index file produced"; exit 1; }
           cd .mcp-index
           tar -czf ../mcp-index-archive.tar.gz .
           cd ..
       
+      # These archives are unsigned. A name that starts with index- or mcp-index- would make
+      # 'mcp-index artifact pull --latest' stop at one instead of reaching a signed release.
       - name: Upload index artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: mcp-index-\${{ github.sha }}
-          path: mcp-index-archive.tar.gz
+          name: text-index-\${{ github.sha }}
+          path: |
+            mcp-index-archive.tar.gz
+            artifact-metadata.json
           retention-days: \${{ fromJSON(github.event_name == 'push' && '30' || '7') }}
       
       - name: Upload index for PRs
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: mcp-index-pr-\${{ github.event.pull_request.number }}
-          path: mcp-index-archive.tar.gz
+          name: text-index-pr-\${{ github.event.pull_request.number }}
+          path: |
+            mcp-index-archive.tar.gz
+            artifact-metadata.json
           retention-days: 7
 
   cleanup-old-artifacts:
     runs-on: ubuntu-latest
     if: github.event_name == 'schedule'
+    permissions:
+      actions: write
     steps:
       - name: Cleanup old artifacts
         uses: actions/github-script@v6
@@ -291,7 +296,8 @@ jobs:
             cutoffDate.setDate(cutoffDate.getDate() - 30);
             
             for (const artifact of artifacts.data.artifacts) {
-              if (artifact.name.startsWith('mcp-index-') && 
+              // Older versions of this workflow used mcp-index-
+              if (['text-index-', 'mcp-index-'].some(prefix => artifact.name.startsWith(prefix)) &&
                   new Date(artifact.created_at) < cutoffDate) {
                 await github.rest.actions.deleteArtifact({
                   owner: context.repo.owner,

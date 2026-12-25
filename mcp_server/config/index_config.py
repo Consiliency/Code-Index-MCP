@@ -4,7 +4,7 @@ import json
 import logging
 import threading
 from pathlib import Path
-from typing import Set
+from typing import Any, Optional, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -16,6 +16,31 @@ _announced: Set[str] = set()
 _announced_lock = threading.Lock()
 
 
+def _load_config(repo_path: Path | str) -> Tuple[Any, Optional[str]]:
+    """Return the file's JSON value, and why it cannot be used, without quoting the file."""
+    config = Path(repo_path) / INDEX_CONFIG_NAME
+    try:
+        # Not a pipe or device: opening one could block a watcher thread.
+        if not config.is_file():
+            return {}, "it is not a regular file" if config.exists() else None
+        # jq skips a byte order mark, so the hooks and this check agree.
+        content = json.loads(config.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as exc:
+        return {}, f"invalid JSON at line {exc.lineno}, column {exc.colno}"
+    except UnicodeDecodeError:
+        return {}, "it is not UTF-8 text"
+    except ValueError, RecursionError:
+        return {}, "its JSON is too large or nested too deeply"
+    except OSError as exc:
+        return {}, exc.strerror or type(exc).__name__
+    return content, None if isinstance(content, dict) else "it is not a JSON object"
+
+
+def index_config_problem(repo_path: Path | str) -> Optional[str]:
+    """Say why the repository's file is ignored; None if it is missing or usable."""
+    return _load_config(repo_path)[1]
+
+
 def indexing_disabled(repo_path: Path | str) -> bool:
     """Whether the repository sets the top-level ``enabled`` to JSON ``false``.
 
@@ -23,15 +48,7 @@ def indexing_disabled(repo_path: Path | str) -> bool:
     other value, and a nested ``enabled`` (semantic search and GitHub artifacts
     have their own) leave indexing on.
     """
-    config = Path(repo_path) / INDEX_CONFIG_NAME
-    try:
-        # Not a pipe or device: opening one could block a watcher thread.
-        if not config.is_file():
-            return False
-        # jq skips a byte order mark, so the hooks and this check agree.
-        content = json.loads(config.read_text(encoding="utf-8-sig"))
-    except OSError, ValueError, RecursionError:
-        return False
+    content, _problem = _load_config(repo_path)
     return isinstance(content, dict) and content.get("enabled") is False
 
 

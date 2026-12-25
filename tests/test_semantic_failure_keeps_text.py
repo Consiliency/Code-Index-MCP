@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import jsonschema
 import pytest
 
+from mcp_server import gateway
 from mcp_server.artifacts.artifact_download import IndexArtifactDownloader
 from mcp_server.artifacts.artifact_upload import IndexArtifactUploader
 from mcp_server.artifacts.integrity_gate import validate_required_metadata_fields
@@ -653,6 +654,71 @@ def test_scoped_mcp_reindex_says_only_semantic_work_failed(index, monkeypatch):
     assert payload["mutation_performed"] is False
     schema = next(tool.output_schema for tool in _build_tool_list() if tool.name == "reindex")
     jsonschema.validate(payload, schema)
+
+
+def _refused_http_reindex(index, monkeypatch, path):
+    resolver = RepoResolver(index.registry, index.manager.store_registry)
+    resolver._index_manager = index.manager
+    monkeypatch.setattr(gateway, "dispatcher", index.manager.dispatcher)
+    monkeypatch.setattr(gateway, "repo_resolver", resolver)
+    monkeypatch.setattr(gateway, "git_index_manager", index.manager)
+    monkeypatch.setattr(gateway, "get_repo_ctx", lambda _request: resolver.resolve(index.repo))
+    request = SimpleNamespace(headers={}, query_params={"repository": index.repo_id})
+    with pytest.raises(gateway.HTTPException) as error:
+        asyncio.run(gateway.reindex(request, path=path, current_user=None))
+    return error.value
+
+
+@pytest.mark.parametrize("text_failed", [False, True])
+def test_scoped_http_reindex_says_only_semantic_work_failed(index, monkeypatch, text_failed):
+    target = index.repo / "hello.py"
+    semantic = {"semantic_failed": 1, "semantic_error": "provider body: def hello()"}
+    outcome = IndexResult(
+        IndexResultStatus.ERROR if text_failed else IndexResultStatus.INDEXED,
+        target,
+        None,
+        None,
+        semantic=None if text_failed else semantic,
+    )
+    monkeypatch.setattr(index.manager.dispatcher, "index_file", lambda *_a, **_k: outcome)
+    before = index.registry.get(index.repo_id).index_generation
+
+    error = _refused_http_reindex(index, monkeypatch, "hello.py")
+
+    assert index.registry.get(index.repo_id).index_generation == before
+    if text_failed:
+        assert (error.status_code, error.detail) == (500, "Reindexing failed")
+        return
+    assert error.status_code == 409
+    detail = error.detail
+    assert detail["code"] == "reindex_failed"
+    assert "Only semantic work failed" in detail["message"]
+    # Nothing else to advise: the text is current, and a whole reindex would drop the vectors.
+    assert detail["message"].endswith("Fix the cause and retry.")
+    assert detail["semantic"] == {"stage": "failed", "error": "Semantic work did not complete"}
+    assert detail["mutation_performed"] is False
+    assert "provider body" not in json.dumps(detail)
+
+
+@pytest.mark.parametrize("path", ["hello.py", "."])
+def test_scoped_http_reindex_survives_a_vector_store_outage(index, monkeypatch, path):
+    """An index without vectors used to go out of service, as if its text had failed."""
+    monkeypatch.setattr("mcp_server.utils.semantic_indexer.QdrantClient", _stand_in_down)
+    index.manager.dispatcher._semantic_registry.evict(index.repo_id)
+    _add(index, "zebra")
+    published = index.manager.sync_repository_index(index.repo_id)
+    assert published.semantic_incomplete["stage"] == "vector_store", published.error
+    before = index.registry.get(index.repo_id).index_generation
+
+    error = _refused_http_reindex(index, monkeypatch, path)
+
+    assert error.status_code == 409, error.detail
+    assert error.detail["semantic"]["stage"] == "vector_store"
+    assert "stand-in" not in json.dumps(error.detail)
+    info = index.registry.get(index.repo_id)
+    assert (info.index_generation, info.staleness_reason) == (before, None)
+    assert _state(index) == RepositoryReadinessState.READY
+    assert _finds(index, "zebra")
 
 
 @pytest.mark.parametrize("text_failed", [False, True])

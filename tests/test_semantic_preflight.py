@@ -1,8 +1,12 @@
 """Tests for semantic preflight readiness checks."""
 
 import http.client
+import io
+import socketserver
+import threading
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib import error
 
 import pytest
 
@@ -225,15 +229,89 @@ def test_run_semantic_preflight_effective_config_reports_configured_and_effectiv
     )
 
 
-def test_enrichment_chat_reports_missing_api_key_env():
+def test_enrichment_chat_reports_missing_api_key_env(monkeypatch):
+    """Your own server needs no key; a server not known to be yours still does."""
+    monkeypatch.delenv("MISSING_CHAT_KEY", raising=False)
     result = check_enrichment_chat(
-        base_url="http://profile-enrich:8002/v1",
+        base_url="https://enrich.example.com/v1",
         model="chat",
         api_key_env="MISSING_CHAT_KEY",
         timeout_s=0.1,
     )
-    assert result.status == ServiceStatus.MISCONFIGURED
-    assert result.details["failure_class"] == "missing_api_key_env"
+    assert not result.ok and "Set MISSING_CHAT_KEY to " in result.message
+    assert result.details["failure_class"] == "model_endpoint_refused"
+
+
+@pytest.mark.parametrize("url", ["http://ai:8002/v1", "https://llm.example.com/v1"])
+@pytest.mark.parametrize(
+    "key, answered",
+    [
+        ("SECRET-KEY\n", False),
+        ("SECRET\r\nKEY", False),
+        ("SECRET-KEY\u2026", False),
+        ("SECRET-KEY\x7f", False),
+        ("SECRET-KEY ", False),
+        ("SECRET-KEY\t", False),
+        ("SECRET-KEY", True),
+    ],
+    ids=[
+        "ends in a line break",
+        "line break",
+        "not ASCII",
+        "control character",
+        "ends in a space",
+        "ends in a tab",
+        "repeated",
+    ],
+)
+def test_preflight_never_shows_a_key(monkeypatch, url, key, answered):
+    """A key that cannot be sent is reported by its setting, and no result holds a key."""
+    monkeypatch.delenv("MCP_DEPLOYMENT_PROFILE", raising=False)
+    monkeypatch.setenv("PREFLIGHT_KEY", key)
+    sent = []
+
+    def answer(req, setting, **options):
+        value = req.get_header("Authorization")
+        if value != "Bearer SECRET-KEY":
+            raise ValueError(f"Invalid header value {value.encode()!r}")
+        sent.append(req.full_url)
+        raise error.HTTPError(url, 401, "no", {}, io.BytesIO(f"bad key: {value}".encode()))
+
+    monkeypatch.setattr(semantic_preflight, "open_request", answer)
+    options = {"base_url": url, "model": "m", "api_key_env": "PREFLIGHT_KEY", "timeout_s": 1}
+    chat = check_enrichment_chat(**options)
+    vector = check_embedding_smoke(**options, expected_dimension=1)
+    for result in (chat, vector):
+        assert not result.ok
+        assert "SECRET" not in repr(result) and "\\u2026" not in ascii(result)
+        if answered:
+            assert result.details["error"] == "bad key: Bearer [redacted]"
+        else:
+            assert result.message.startswith("Set PREFLIGHT_KEY to ")
+            assert result.details["failure_class"] == "model_endpoint_refused"
+    assert len(sent) == (3 if answered else 0)
+
+
+@pytest.mark.parametrize("key", [" ", "x"], ids=["blank", "dummy"])
+def test_preflight_keeps_the_answer_readable_with_a_dummy_key(monkeypatch, key):
+    body = "The model `m` does not exist"
+
+    def answer(req, setting, **options):
+        raise error.HTTPError(req.full_url, 404, "no", {}, io.BytesIO(body.encode()))
+
+    monkeypatch.setenv("PREFLIGHT_KEY", key)
+    monkeypatch.setattr(semantic_preflight, "open_request", answer)
+    options = {
+        "base_url": "http://ai:8002/v1",
+        "model": "m",
+        "api_key_env": "PREFLIGHT_KEY",
+        "timeout_s": 1,
+    }
+    chat = check_enrichment_chat(**options)
+    assert chat.details["failure_class"] == "wrong_chat_model"
+    assert chat.details["models_probe_failure"] == f"http_404:{body}"
+    vector = check_embedding_smoke(**options, expected_dimension=1)
+    assert chat.details["error"] == vector.details["error"] == body
 
 
 def test_embedding_smoke_rejects_dimension_mismatch(monkeypatch):
@@ -648,7 +726,7 @@ def test_enrichment_smoke_needs_egress_permission(monkeypatch, revoke):
 @pytest.mark.parametrize("api_key", ["offline", None])
 @pytest.mark.parametrize("revoke", ["before", "during_probe", None])
 def test_enrichment_smoke_needs_learned_model_permission(monkeypatch, revoke, api_key):
-    """A private endpoint is always egress permitted, but lexical_only allows no model at all."""
+    """A private endpoint needs no key or egress permission, but lexical_only allows no model."""
     monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "fleet_local")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     if api_key:
@@ -669,14 +747,10 @@ def test_enrichment_smoke_needs_learned_model_permission(monkeypatch, revoke, ap
     result = check_enrichment_chat(
         base_url="http://ai:8002/v1", model="m", api_key_env="OPENAI_API_KEY", timeout_s=1
     )
-    denied = revoke == "before" or (revoke and api_key)
-    if not api_key:
-        assert sent == []
-    else:
-        assert sent == {"before": [], "during_probe": ["GET"], None: ["GET", "POST"]}[revoke]
-    assert result.ok is (not denied and api_key is not None)
-    assert (result.details["failure_class"] == "deployment_policy") is bool(denied)
-    if denied:
+    assert sent == {"before": [], "during_probe": ["GET"], None: ["GET", "POST"]}[revoke]
+    assert result.ok is (revoke is None)
+    if revoke:
+        assert result.details["failure_class"] == "deployment_policy"
         assert "commercial" not in result.message
 
 
@@ -767,3 +841,80 @@ def test_voyage_preflight_matches_what_the_indexer_accepts(monkeypatch, key, pro
         monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", profile)
     result = semantic_preflight.check_voyage_key_present()
     assert result.ok is ready and (ready or result.message.startswith("Set "))
+
+
+@pytest.mark.requires_network
+@pytest.mark.parametrize("check", [check_embedding_smoke, check_enrichment_chat])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        b"\x15\x03\x01\x00\x02\x02\x46",  # A TLS server that is asked for plain HTTP.
+        b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]",
+    ],
+    ids=["not-http", "cut-off", "json-list"],
+)
+def test_an_unusable_answer_is_reported_and_not_raised(monkeypatch, check, answer):
+    """The gateway runs these checks at startup and must start without the model server."""
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.recv(65536)
+            self.request.sendall(answer)
+
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        more = {"expected_dimension": 4} if check is check_embedding_smoke else {}
+        result = check(
+            base_url=f"http://127.0.0.1:{server.server_address[1]}/v1",
+            model="m",
+            api_key_env="OPENAI_API_KEY",
+            timeout_s=5,
+            **more,
+        )
+        server.shutdown()
+    assert result.status is ServiceStatus.UNREACHABLE
+
+
+@pytest.mark.parametrize("check", [check_embedding_smoke, check_enrichment_chat])
+@pytest.mark.parametrize("port", [":9", ""])
+def test_an_unreachable_address_is_named_without_its_credentials(monkeypatch, check, port):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    def refuse(req, *args, **kwargs):
+        if port:
+            raise error.URLError("refused")
+        raise http.client.InvalidURL("nonnumeric port: 'hidden@localhost'")
+
+    monkeypatch.setattr(semantic_preflight, "open_request", refuse)
+    more = {"expected_dimension": 4} if check is check_embedding_smoke else {}
+    result = check(
+        base_url=f"http://user:hidden@localhost{port}/v1?token=hidden",
+        model="m",
+        api_key_env="OPENAI_API_KEY",
+        timeout_s=1,
+        **more,
+    )
+    assert result.status is ServiceStatus.UNREACHABLE
+    assert f"http://localhost{port}/v1" in result.message
+    assert "hidden" not in result.message + result.details["error"]
+
+
+@pytest.mark.parametrize("check", [check_embedding_smoke, check_enrichment_chat])
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "http://user:hid/den@localhost:9/v1",
+        "http://user:hid?den@localhost:9/v1",
+        "http://user:hid#den@localhost:9/v1",
+        "//user:hidden@localhost:9/v1",
+    ],
+)
+def test_a_malformed_address_does_not_show_its_credentials(monkeypatch, check, base_url):
+    """No connection is made: urllib refuses each of these addresses."""
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    more = {"expected_dimension": 4} if check is check_embedding_smoke else {}
+    result = check(base_url=base_url, model="m", api_key_env="OPENAI_API_KEY", timeout_s=1, **more)
+    assert result.ok is False
+    assert "hid" not in f"{result.message} {result.details.get('error', '')} {result.fixes}"

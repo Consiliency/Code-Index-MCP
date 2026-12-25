@@ -27,7 +27,11 @@ from mcp_server.config.env_vars import (  # noqa: E402
     get_index_git_timeout_seconds,
     get_index_snapshot_stall_seconds,
 )
-from mcp_server.config.index_config import INDEXING_DISABLED, indexing_disabled  # noqa: E402
+from mcp_server.config.index_config import (  # noqa: E402
+    INDEXING_DISABLED,
+    index_config_problem,
+    indexing_disabled,
+)
 from mcp_server.config.settings import (  # noqa: E402
     profile_endpoint_setting,
     reload_settings,
@@ -1273,6 +1277,13 @@ def status(repo_id: Optional[str]):
         click.echo(f"ID: {status['repo_id']}")
         if indexing_disabled(status["path"]):
             click.echo(click.style(f"Indexing: {_DISABLED_LABEL}", fg="yellow"))
+        elif problem := index_config_problem(status["path"]):
+            click.echo(
+                click.style(
+                    f"Indexing: on; .mcp-index.json is ignored because of a problem: {problem}",
+                    fg="yellow",
+                )
+            )
         click.echo()
 
         # Git status

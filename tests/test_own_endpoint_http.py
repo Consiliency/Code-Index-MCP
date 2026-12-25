@@ -655,3 +655,34 @@ def test_search_reports_why_the_query_was_not_embedded(monkeypatch, provenance):
     with pytest.raises(ModelEndpointRefused) as raised:
         indexer._live_query_candidates("SOURCE", 1, None)
     assert raised.value is refusal
+
+
+@pytest.mark.parametrize("key", [None, " "])
+@pytest.mark.asyncio
+async def test_preflight_needs_no_key_where_the_indexer_needs_none(
+    serve, tmp_path, monkeypatch, key
+):
+    """Preflight used to report a missing key and so kept semantic search off."""
+    for name in ("OWN_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+        if key is not None:
+            monkeypatch.setenv(name, key)
+    server = serve()
+    url = f"{server.url}/v1"
+    chat = preflight.check_enrichment_chat(
+        base_url=url, model="m", api_key_env="OWN_KEY", timeout_s=5
+    )
+    vector = preflight.check_embedding_smoke(
+        base_url=url, model="m", api_key_env="OWN_KEY", expected_dimension=1, timeout_s=5
+    )
+    assert (chat.ok, vector.ok) == (True, True), (chat.message, vector.message)
+    assert not chat.details["api_key_present"] and not vector.details["api_key_present"]
+    # The summary writer and the indexer send the same placeholder.
+    assert await _summary(server.url, tmp_path, monkeypatch) == "Synthetic summary."
+    provider = OpenAICompatibleEmbeddingProvider("m", 1, api_key=None, base_url=url)
+    try:
+        provider.embed_with_provenance(["SOURCE"])
+    finally:
+        provider.client.close()
+    posts = [seen for seen in server.seen if seen.target != "/v1/models"]
+    assert [seen.headers["authorization"] for seen in posts] == ["Bearer vllm-local"] * 4

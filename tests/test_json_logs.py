@@ -175,3 +175,27 @@ def test_setup_logging_writes_a_file_only_when_configured(tmp_path, monkeypatch,
 
     assert list(work.iterdir()) == []
     assert target.exists() is (source is not None)
+
+
+@pytest.mark.parametrize("source", ["the log_file argument", "MCP_LOG_FILE"])
+@pytest.mark.parametrize("obstacle", ["a folder", "a parent that is a file"])
+def test_an_unusable_log_file_names_the_setting_and_the_path(
+    tmp_path, monkeypatch, source, obstacle
+):
+    from mcp_server.core.logging import setup_logging
+
+    (tmp_path / "file").write_text("")
+    target = tmp_path if obstacle == "a folder" else tmp_path / "file" / "logs" / "server.log"
+    monkeypatch.delenv("MCP_LOG_FILE", raising=False)
+    if source == "MCP_LOG_FILE":
+        monkeypatch.setenv("MCP_LOG_FILE", str(target))
+    root = logging.getLogger()
+    before = root.handlers[:]
+
+    with pytest.raises(OSError) as error:
+        setup_logging(log_file=None if source == "MCP_LOG_FILE" else str(target))
+
+    assert f"Cannot write the log file {target}, which {source} names: " in str(error.value)
+    expected = IsADirectoryError if obstacle == "a folder" else NotADirectoryError
+    assert type(error.value) is expected
+    assert root.handlers == before
