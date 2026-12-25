@@ -7,6 +7,8 @@ import sys
 from io import StringIO
 from unittest.mock import patch
 
+import pytest
+
 
 def test_json_formatter_in_prod_mode(tmp_path):
     """JSON format when MCP_ENVIRONMENT=production."""
@@ -147,3 +149,29 @@ def test_json_formatter_output_is_valid_json():
     assert parsed["message"] == "something failed"
     assert parsed["level"] == "ERROR"
     assert parsed["name"] == "my.module"
+
+
+@pytest.mark.parametrize("source", [None, "argument", "MCP_LOG_FILE"])
+def test_setup_logging_writes_a_file_only_when_configured(tmp_path, monkeypatch, source):
+    """Importing the gateway configures logging, so the default must not touch the cwd."""
+    from mcp_server.core.logging import setup_logging
+
+    work, target = tmp_path / "work", tmp_path / "logs" / "server.log"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    monkeypatch.delenv("MCP_LOG_FILE", raising=False)
+    if source == "MCP_LOG_FILE":
+        monkeypatch.setenv("MCP_LOG_FILE", str(target))
+    root = logging.getLogger()
+    original_handlers, original_level = root.handlers, root.level
+    try:
+        setup_logging(log_file=str(target) if source == "argument" else None)
+        for handler in root.handlers:
+            if isinstance(handler, logging.FileHandler):
+                handler.close()
+    finally:
+        root.handlers = original_handlers
+        root.setLevel(original_level)
+
+    assert list(work.iterdir()) == []
+    assert target.exists() is (source is not None)
