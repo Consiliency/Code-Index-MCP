@@ -1004,6 +1004,7 @@ def _build_repositories(repo_resolver: Any, dispatcher: Any = None) -> list:
                 info,
                 features=features,
                 semantic_readiness=semantic_readiness,
+                registry=registry,
             )
         )
     return rows

@@ -4877,6 +4877,6 @@ class GitAwareIndexManager:
         if trace is not None:
             status["force_full_exit_trace"] = trace
 
-        status.update(build_health_row(repo_info))
+        status.update(build_health_row(repo_info, registry=self.registry))
 
         return status

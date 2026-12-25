@@ -2216,7 +2216,9 @@ async def get_status(
                                     _features = dispatcher.get_runtime_feature_status(_ctx)
                         except Exception:
                             _features = None
-                    _repositories.append(_build_health_row(info, features=_features))
+                    _repositories.append(
+                        _build_health_row(info, features=_features, registry=_repo_registry)
+                    )
             except Exception as _repo_err:
                 logger.warning(
                     "Failed to build repository health rows: %s", type(_repo_err).__name__

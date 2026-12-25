@@ -204,7 +204,7 @@ class RepoResolver:
                 != self._store_registry.binding(ctx.registry_entry)
             ):
                 return None
-            readiness = ReadinessClassifier.classify_registered(info)
+            _info, readiness = ReadinessClassifier.classify_current(self._registry, info)
             # Check the store last so a swap during the Git observation also refuses the read.
             if readiness.queryable and self._store_registry.is_current(
                 ctx.repo_id, ctx.sqlite_store

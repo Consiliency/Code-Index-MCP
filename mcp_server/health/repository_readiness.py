@@ -601,6 +601,30 @@ class ReadinessClassifier:
         )
 
     @classmethod
+    def classify_current(
+        cls,
+        registry: Any,
+        repo_info: Any,
+        requested_path: Optional[Path] = None,
+        indexing_active: bool = False,
+    ) -> tuple[Any, RepositoryReadiness]:
+        """Classify an entry of ``registry``; return the entry that was judged, too.
+
+        A build can end, or the next one begin, after the entry was read and
+        before the build record is. The two then do not belong together. So
+        before an entry that a build has marked is refused, the entry and git
+        are read again and judged once more; that answer stands.
+        """
+        readiness = cls.classify_registered(repo_info, requested_path, indexing_active)
+        if readiness.queryable or not getattr(repo_info, "staleness_reason", None):
+            return repo_info, readiness
+        current = registry.get(repo_info.repository_id)
+        if current is None or current.registration_id != repo_info.registration_id:
+            return repo_info, readiness
+        with fresh_readiness():
+            return current, cls.classify_registered(current, requested_path, indexing_active)
+
+    @classmethod
     def classify_path(
         cls,
         registry: Any,
@@ -618,9 +642,7 @@ class ReadinessClassifier:
                 remediation="Ambiguous selector: matches multiple repository IDs.",
             )
         if len(id_matches) == 1:
-            return cls.classify_registered(
-                id_matches[0], requested_path=None, indexing_active=indexing_active
-            )
+            return cls.classify_current(registry, id_matches[0], None, indexing_active)[1]
 
         # 2. Exact registered name match
         name_matches = [repo for repo in registry.list_all() if repo.name == selector_str]
@@ -631,9 +653,7 @@ class ReadinessClassifier:
                 remediation="Ambiguous selector: matches multiple repository names.",
             )
         if len(name_matches) == 1:
-            return cls.classify_registered(
-                name_matches[0], requested_path=None, indexing_active=indexing_active
-            )
+            return cls.classify_current(registry, name_matches[0], None, indexing_active)[1]
 
         # 3. Path-based matching
         is_path_like = (
@@ -668,9 +688,7 @@ class ReadinessClassifier:
         if repo_id:
             repo_info = registry.get(repo_id)
             if repo_info is not None:
-                return cls.classify_registered(
-                    repo_info, requested_path=resolved_path, indexing_active=indexing_active
-                )
+                return cls.classify_current(registry, repo_info, resolved_path, indexing_active)[1]
 
         git_root = _find_git_root(resolved_path)
         if git_root is None:
@@ -685,9 +703,7 @@ class ReadinessClassifier:
         if repo_id:
             repo_info = registry.get(repo_id)
             if repo_info is not None:
-                return cls.classify_registered(
-                    repo_info, requested_path=resolved_path, indexing_active=indexing_active
-                )
+                return cls.classify_current(registry, repo_info, resolved_path, indexing_active)[1]
 
         try:
             git_common_dir = compute_repo_id(git_root).git_common_dir
@@ -712,9 +728,8 @@ class ReadinessClassifier:
                     requested_path=str(resolved_path),
                     remediation="Ambiguous path selector: matches multiple registered repositories.",
                 )
-            return cls.classify_registered(
-                exact_matches[0], requested_path=resolved_path, indexing_active=indexing_active
-            )
+            match = exact_matches[0]
+            return cls.classify_current(registry, match, resolved_path, indexing_active)[1]
         elif worktree_matches:
             return cls._unsupported_worktree(worktree_matches[0], resolved_path)
         else:
