@@ -25,6 +25,7 @@ from mcp_server.config.settings import (
     learned_models_allowed,
     permitted_api_key,
     profile_endpoint_setting,
+    require_sendable_key,
     shown_address,
     voyage_api_key,
 )
@@ -216,26 +217,33 @@ def _http_post_json(
     )
 
 
-def _require_sendable_key(name: str, key: str) -> None:
-    """Refuse a key that no request header can hold. The message does not show it."""
-    if re.search(r"[^\t -~]|[\t ]$", key):
-        raise ModelEndpointRefused(
-            f"Set {name} to the key alone. It ends in a space or tab, or contains a line break "
-            "or another character that a request header cannot hold, so nothing was sent."
-        )
-
-
 def _read_http_error(exc: error.HTTPError, key: Optional[str] = None) -> Tuple[int, str]:
-    """Return the status and the body, without *key* if the server repeats it.
-
-    A key under 8 characters is a dummy such as ``x``. Replacing it would garble the text.
-    """
+    """Return the status and the body, without *key* if the server repeats it."""
     try:
         body = exc.read().decode("utf-8", errors="replace")
     except Exception:
         body = str(exc)
+    return exc.code, _without_key(body, key)
+
+
+#: What a probe can raise if the server is away or its answer is unusable.
+_PROBE_ERRORS = (OSError, ValueError, http.client.HTTPException, RecursionError)
+
+
+def _section(answer: Any, *names: str) -> Any:
+    """Return a nested value of a JSON answer, or None if the answer has another shape."""
+    for name in names:
+        answer = answer.get(name) if isinstance(answer, dict) else None
+    return answer
+
+
+def _without_key(text: str, key: Optional[str]) -> str:
+    """Return *text* without *key*, in case the server or a client repeats it.
+
+    A key under 8 characters is a dummy such as ``x``. Replacing it would garble the text.
+    """
     key = (key or "").strip()
-    return exc.code, body.replace(key, "[redacted]") if len(key) >= 8 else body
+    return text.replace(key, "[redacted]") if len(key) >= 8 else text
 
 
 def _unreachable(address: str, exc: Exception) -> str:
@@ -257,10 +265,15 @@ def _redacted_auth_headers(api_key_env: str) -> Dict[str, str]:
 
 
 def _qdrant_auth_headers() -> Dict[str, str]:
-    """Qdrant API-key header; raises QdrantAuthConfigError when a required key is missing."""
+    """Qdrant API-key header.
+
+    Raises QdrantAuthConfigError when a required key is missing, and ModelEndpointRefused
+    for a key that cannot be sent.
+    """
     api_key = resolve_qdrant_server_api_key()
     if not api_key:
         return {}
+    require_sendable_key("QDRANT_API_KEY", api_key)
     return {"api-key": api_key}
 
 
@@ -432,23 +445,25 @@ def check_qdrant(qdrant_url: str, timeout_s: float = 5.0) -> CheckResult:
             details={"url": address, "failure_class": "qdrant_api_key_missing"},
             fixes=[_QDRANT_API_KEY_FIX],
         )
+    except ModelEndpointRefused as exc:
+        return _refused_result("qdrant", str(exc), {"url": address})
     try:
         payload = _http_get_json(probe, timeout_s=timeout_s, headers=headers, setting="QDRANT_URL")
-        collections = payload.get("result", {}).get("collections", [])
+        collections = _section(payload, "result", "collections")
         return CheckResult(
             name="qdrant",
             status=ServiceStatus.READY,
             message="Qdrant is reachable",
             details={
                 "url": address,
-                "collections": len(collections),
+                "collections": len(collections) if isinstance(collections, list) else 0,
                 "failure_class": None,
             },
         )
     except ModelEndpointRefused as exc:
         return _refused_result("qdrant", str(exc), {"url": address})
     except error.HTTPError as exc:
-        status_code, body = _read_http_error(exc)
+        status_code, body = _read_http_error(exc, headers.get("api-key"))
         fixes = [
             "Check the Qdrant server health and route",
             "Or set QDRANT_URL to a reachable server endpoint",
@@ -467,7 +482,7 @@ def check_qdrant(qdrant_url: str, timeout_s: float = 5.0) -> CheckResult:
             },
             fixes=fixes,
         )
-    except (error.URLError, TimeoutError, ValueError, OSError) as exc:
+    except _PROBE_ERRORS as exc:
         reason = _unreachable(address, exc)
         return CheckResult(
             name="qdrant",
@@ -493,7 +508,8 @@ def check_openai_compatible(base_url: str, timeout_s: float = 5.0) -> CheckResul
                 "SEMANTIC_EMBEDDING_BASE_URL", "the embedding address"
             ),
         )
-        data = payload.get("data") or []
+        data = payload.get("data")
+        data = data if isinstance(data, list) else []
         model_ids = [item.get("id") for item in data if isinstance(item, dict)]
         return CheckResult(
             name="embedding_openai_compatible",
@@ -520,7 +536,7 @@ def check_openai_compatible(base_url: str, timeout_s: float = 5.0) -> CheckResul
                 "Or point OPENAI_API_BASE to a reachable OpenAI-compatible server",
             ],
         )
-    except (error.URLError, TimeoutError, ValueError, OSError) as exc:
+    except _PROBE_ERRORS as exc:
         reason = _unreachable(address, exc)
         return CheckResult(
             name="embedding_openai_compatible",
@@ -665,7 +681,7 @@ def check_enrichment_chat(
     try:
         # As in the summary writer, a self-hosted endpoint without a key gets a placeholder.
         api_key = endpoint_api_key(base_url, os.getenv(api_key_env), api_key_env)
-        _require_sendable_key(api_key_env, api_key)
+        require_sendable_key(api_key_env, api_key)
     except ModelEndpointRefused as exc:
         return _refused_result(
             "enrichment_chat",
@@ -775,14 +791,7 @@ def check_enrichment_chat(
                 "Or update SEMANTIC_ENRICHMENT_MODEL / profile metadata to a supported chat model",
             ],
         )
-    except (
-        error.URLError,
-        TimeoutError,
-        ValueError,
-        OSError,
-        http.client.HTTPException,
-        RecursionError,
-    ) as exc:
+    except _PROBE_ERRORS as exc:
         reason = _unreachable(address, exc)
         return CheckResult(
             name="enrichment_chat",
@@ -833,7 +842,7 @@ def check_embedding_smoke(
             api_key_env,
             setting,
         )
-        _require_sendable_key(api_key_env, api_key)
+        require_sendable_key(api_key_env, api_key)
     except ModelEndpointRefused as exc:
         return _refused_result("embedding_vector", str(exc), details)
     key_present = bool((os.getenv(api_key_env) or "").strip())
@@ -927,14 +936,7 @@ def check_embedding_smoke(
                 "Confirm the endpoint accepts OpenAI-compatible embedding requests",
             ],
         )
-    except (
-        error.URLError,
-        TimeoutError,
-        ValueError,
-        OSError,
-        http.client.HTTPException,
-        RecursionError,
-    ) as exc:
+    except _PROBE_ERRORS as exc:
         reason = _unreachable(address, exc)
         return CheckResult(
             name="embedding_vector",
@@ -984,6 +986,12 @@ def check_qdrant_collection(
             },
             fixes=[_QDRANT_API_KEY_FIX],
         )
+    except ModelEndpointRefused as exc:
+        return _refused_result(
+            "qdrant_collection",
+            str(exc),
+            {"qdrant_url": address, "collection_name": collection_name},
+        )
     try:
         payload = _http_get_json(
             qdrant_url.rstrip("/") + f"/collections/{collection_name}",
@@ -991,8 +999,7 @@ def check_qdrant_collection(
             headers=headers,
             setting="QDRANT_URL",
         )
-        result = payload.get("result") or {}
-        vectors = (((result.get("config") or {}).get("params") or {}).get("vectors")) or {}
+        vectors = _section(payload, "result", "config", "params", "vectors") or {}
         if isinstance(vectors, dict) and "size" not in vectors and len(vectors) == 1:
             vectors = next(iter(vectors.values()))
 
@@ -1049,7 +1056,7 @@ def check_qdrant_collection(
             {"qdrant_url": address, "collection_name": collection_name},
         )
     except error.HTTPError as exc:
-        status_code, body = _read_http_error(exc)
+        status_code, body = _read_http_error(exc, headers.get("api-key"))
         if status_code == 404:
             return CheckResult(
                 name="qdrant_collection",
@@ -1089,7 +1096,7 @@ def check_qdrant_collection(
                 "Retry once the Qdrant API is reachable",
             ],
         )
-    except (error.URLError, TimeoutError, ValueError, OSError) as exc:
+    except _PROBE_ERRORS as exc:
         reason = _unreachable(address, exc)
         return CheckResult(
             name="qdrant_collection",
@@ -1306,9 +1313,10 @@ def bootstrap_active_profile_collection(
             allow_recreate=False,
         )
     except Exception as exc:
+        reason = _without_key(str(exc), os.getenv("QDRANT_API_KEY"))
         return CollectionBootstrapResult(
             status="blocked",
-            message=f"Failed to bootstrap the active semantic collection: {exc}",
+            message=f"Failed to bootstrap the active semantic collection: {reason}",
             profile_id=selected_profile.profile_id,
             collection_name=collection_name,
             normalized_collection_name=normalized_collection_name,
@@ -1317,7 +1325,7 @@ def bootstrap_active_profile_collection(
             expected_distance_metric=distance_metric,
             blocker={
                 "code": "collection_bootstrap_failed",
-                "message": f"Failed to bootstrap the active semantic collection: {exc}",
+                "message": f"Failed to bootstrap the active semantic collection: {reason}",
             },
         )
 
