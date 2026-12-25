@@ -303,6 +303,52 @@ def test_index_replaced_after_a_killed_build_is_refused(live, monkeypatch, repla
         assert live.search("newest_marker") == {"newest.py"}
 
 
+@pytest.mark.parametrize(
+    "end", ["stopped", "stopped after a failure", "interrupted", "restore failed", "killed"]
+)
+def test_release_checks_the_index_file_once_more(live, monkeypatch, end):
+    """The file can change between the last check and the registry's write."""
+    database, copy = _build_twice(live)
+    if end == "stopped after a failure":
+        _rebuild(live, monkeypatch, _raising(ValueError("synthetic parser fault")))
+    elif end == "killed":
+        _kill_a_build(live, monkeypatch)
+    release = live.server.registry.release_generation_mutation
+    calls = []
+
+    def replace_then_release(*args, **kwargs):
+        live.server.store_registry.close(live.repo_id)
+        copy.replace(database)
+        calls.append(release(*args, **kwargs))
+        return calls[-1]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(live.server.registry, "release_generation_mutation", replace_then_release)
+        if end == "killed":  # The next sync puts its index back, or builds a new one.
+            result = live.manager.sync_repository_index(live.repo_id)
+        elif end == "interrupted":
+            with pytest.raises(KeyboardInterrupt):
+                _rebuild(live, monkeypatch, _raising(KeyboardInterrupt()))
+        elif end == "restore failed":
+            result = live.manager._rebuild_repository_index_locked(
+                live.repo_id, stage_operation=_unusable_archive, replace_derived=True
+            )
+        else:
+            result = _rebuild(live, monkeypatch, _raising(RebuildShutdownRequested("synthetic")))
+    assert calls == [True]
+    if end != "killed":
+        _assert_refused(live)
+        if end != "interrupted":
+            assert result.action == "failed" and not result.previous_generation_serving
+        result = live.manager.sync_repository_index(live.repo_id)
+    assert result.action == "full_index", result.error
+    assert live.search("newest_marker") == {"newest.py"}
+
+
+def _unusable_archive(_stage):
+    raise ValueError("synthetic archive fault")
+
+
 def test_replacement_that_a_search_noticed_is_not_forgotten(live, monkeypatch):
     _fail_a_rebuild(live, monkeypatch)
     database = Path(live.info().index_path)
