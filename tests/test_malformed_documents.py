@@ -5,10 +5,6 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.skip(
-    reason="Document plugin edge-case error recovery not yet fully implemented"
-)
-
 from mcp_server.plugins.language_registry import LANGUAGE_CONFIGS
 from mcp_server.plugins.markdown_plugin.plugin import MarkdownPlugin
 from mcp_server.plugins.plaintext_plugin.plugin import PlainTextPlugin
@@ -16,6 +12,7 @@ from mcp_server.storage.sqlite_store import SQLiteStore
 from tests.test_utils import create_malformed_content
 
 
+@pytest.mark.skip(reason="Document plugin edge-case error recovery not yet fully implemented")
 class TestMalformedDocuments:
     """Test suite for handling various types of malformed documents."""
 
@@ -202,3 +199,51 @@ This section is incomple"""  # Truncated mid-word
         content_joined = " ".join(chunk["content"] for chunk in result["chunks"])
         assert "Document Title" in content_joined
         assert "Section 1" in content_joined
+
+
+class TestMalformedDocumentSymbols:
+    """Damaged files still give the expected symbols."""
+
+    @staticmethod
+    def _headings(content):
+        result = MarkdownPlugin(enable_semantic=False).indexFile("test.md", content)
+        return [sym["symbol"] for sym in result["symbols"] if sym["kind"] == "heading"]
+
+    def test_empty_document(self):
+        """An empty document is still one symbol, so the file stays findable."""
+        for plugin, name in (
+            (MarkdownPlugin(enable_semantic=False), "empty.md"),
+            (PlainTextPlugin(LANGUAGE_CONFIGS["plaintext"], enable_semantic=False), "empty.txt"),
+        ):
+            result = plugin.indexFile(name, "")
+            assert [sym["kind"] for sym in result["symbols"]] == ["document"]
+
+    @pytest.mark.parametrize(
+        "frontmatter",
+        [
+            "---\ntitle: Test\nauthor: Test Author\n\n",
+            "---\ntitle: Test\nauthor: [Invalid: YAML: Structure\n---\n\n",
+            "---\ntitle: Test\x00\x01\x02\nauthor: Test\xff\xfe\n---\n\n",
+        ],
+        ids=["unclosed", "invalid-yaml", "control-characters"],
+    )
+    def test_malformed_markdown_frontmatter(self, frontmatter):
+        """Broken frontmatter does not hide the content below it."""
+        assert self._headings(frontmatter + "# Content\n\nRegular content here.") == ["Content"]
+
+    def test_circular_references(self):
+        """Links and reference definitions in a circle leave every heading in place."""
+        content = """# Document
+
+See [Section A](#section-a) which links to [Section B](#section-b).
+
+## Section A
+This links back to [Section B](#section-b).
+
+## Section B
+This links back to [Section A](#section-a).
+
+[ref1]: #ref2
+[ref2]: #ref1"""
+
+        assert self._headings(content) == ["Document", "Section A", "Section B"]
