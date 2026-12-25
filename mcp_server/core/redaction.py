@@ -69,6 +69,18 @@ _MORE_VALUE_PATTERNS = (
         r"(?i:authorization['\"]?+\s*+[=:]\s*+['\"]?+(?:bearer|basic)\s++)"
         r"(?P<value>[A-Za-z0-9._~+/\-]++=*+)"
     ),
+    # The same for other schemes with one value, and for schemes with parameters, whose
+    # names say nothing about them: there the rest of the line is hidden.
+    re.compile(
+        r"(?i:authorization['\"]?+\s*+[=:]\s*+['\"]?+"
+        r"(?:token|api-?key|api-?token|private-?token|key|negotiate|ntlm|dpop)\s++)"
+        r"(?P<value>[^\s,;'\"\])}]++)"
+    ),
+    re.compile(
+        r"(?i:authorization['\"]?+\s*+[=:]\s*+['\"]?+"
+        r"(?:digest|hawk|oauth|signature|googlelogin|sharedkey(?:lite)?|scram-sha-(?:1|256)"
+        r"|aws4-hmac-sha256)[ \t]++)(?P<value>[^\n]++)"
+    ),
     # "password": 12345. Names with "token" are left out, because those numbers are counts.
     re.compile(
         r"(?i:(?:api[_-]?key|passw(?:or)?d|secret|credential)\\{0,7}+['\"]\s*+:\s*+)"
