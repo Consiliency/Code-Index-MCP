@@ -541,6 +541,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   commit. The failure stays visible until a build succeeds. An index file that
   was replaced from outside before or during such a build is refused, also while
   the build runs.
+- **The support matrix describes staged builds with semantic work.** It says what
+  readiness reports and what queries get when only semantic work fails, when such
+  a build is killed or stopped, and when a server tries again by itself. It also
+  says that a `reindex` of a whole repository runs on an index that is not
+  `ready`.
+- **The support matrix is corrected on BAML recordings.** Without `BAML_HOME`, a
+  source checkout keeps them in its own `.baml/btel`, not in your home folder. At
+  `medium` and `high` they contain source code even with `http_bodies = false`.
 
 ## [1.6.0] - 2026-11-09
 
