@@ -84,6 +84,7 @@ from ..storage.sqlite_store import (
 )
 from ..storage.store_registry import StoreRegistry
 from ..storage.two_phase import TwoPhaseCommitError, two_phase_commit
+from ..utils.query_model_use import note_model_call
 from ..utils.semantic_indexer import SemanticIndexer
 from ..utils.semantic_indexer_registry import SemanticIndexerRegistry
 from .cross_repo_coordinator import (
@@ -1914,6 +1915,7 @@ class EnhancedDispatcher:
         if hasattr(self._reranker, "last_fallback"):
             self._reranker.last_fallback = None
 
+        note_model_call()
         _start = _time.perf_counter()
         try:
             reranked = self._reranker.rerank(query, filtered, limit)[:limit]
@@ -2203,6 +2205,7 @@ class EnhancedDispatcher:
             if time.monotonic() >= ranking.deadline:
                 raise TimeoutError
             adapter = SyncRerankerAdapter(ranker, deadline=ranking.deadline)
+            note_model_call()
             result = adapter.rerank(query, hits, len(hits))
             diag = ranker.diagnostics
             if time.monotonic() >= ranking.deadline:

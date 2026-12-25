@@ -114,6 +114,11 @@ def test_search_ready_transition_does_not_open_store_or_dispatch():
                 state=RepositoryReadinessState.STALE_COMMIT,
                 repository_id="repo",
             ),
+            # The query is run once more and is refused at its first look.
+            RepositoryReadiness(
+                state=RepositoryReadinessState.STALE_COMMIT,
+                repository_id="repo",
+            ),
         ]
     )
     dispatcher = MagicMock()
@@ -124,6 +129,7 @@ def test_search_ready_transition_does_not_open_store_or_dispatch():
         options=ClientSearchOptions(query="demo", repository="repo"),
     )
     assert result.index_unavailable is not None
+    assert result.index_unavailable.readiness["state"] == "stale_commit"
     assert result.safe_fallback == "native_search"
 
     resolver._store_registry.get.assert_not_called()

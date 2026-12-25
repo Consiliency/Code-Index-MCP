@@ -329,6 +329,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   commit that changes no indexed file is retried too. An index whose build
   failed is rebuilt by these retries at most once per new commit, per server,
   apart from a rare race with another build.
+- **A search or symbol lookup overtaken by a new commit or a finished build is
+  run once more** (Consiliency/Code-Index-MCP#145) and answered from the new
+  index, or refused with the current state, unless a reranking model was asked.
 - **Failing builds are retried less often** (Consiliency/Code-Index-MCP#145).
   The branch check in servers retries a build that keeps failing after 1 minute,
   then at growing intervals of up to 30 minutes, instead of on every 30-second

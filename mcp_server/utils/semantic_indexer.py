@@ -49,6 +49,7 @@ from ..core.redaction import redact_secrets
 from ..interfaces.inference_contracts import EmbeddingRole
 from ..plugins.language_registry import get_language_by_extension
 from .embedding_providers import create_embedding_provider
+from .query_model_use import kept_query_vector
 from .retrieval_evidence import apply_overlap_bonus
 
 if TYPE_CHECKING:
@@ -2789,9 +2790,14 @@ class SemanticIndexer:
             ),
         )
 
+        # A repeated query reuses its vector, but checks it against the index it now reads.
+        vector_key = (repr(getattr(self, "semantic_profile", None)), text)
         if self._provider_supports_provenance():
             try:
-                response = self.embedding_client.embed_with_provenance([text], input_type="query")
+                response = kept_query_vector(
+                    vector_key,
+                    lambda: self.embedding_client.embed_with_provenance([text], input_type="query"),
+                )
                 embedding = self._validate_embedding_response(response, 1)[0]
             except ModelEndpointRefused:
                 raise
@@ -2801,7 +2807,9 @@ class SemanticIndexer:
             self._check_query_provenance(response)
         else:
             try:
-                embedding = self._embed_texts([text], input_type="query")[0]
+                embedding = kept_query_vector(
+                    vector_key, lambda: self._embed_texts([text], input_type="query")
+                )[0]
             except ModelEndpointRefused:
                 raise
             except Exception:
