@@ -1785,6 +1785,7 @@ class GitAwareIndexManager:
         full_call_completed = False
         mutation_admitted = False
         build_owner = None
+        build_ended = False
         semantic_enabled = getattr(self.dispatcher, "_semantic_enabled", False) is True
         # Restores verify their vectors as part of the artifact: no partial result.
         semantic_optional = semantic_enabled and stage_operation is None
@@ -1809,17 +1810,36 @@ class GitAwareIndexManager:
         )
 
         def end_build(*, index_kept: bool, failed: bool) -> bool:
-            nonlocal build_owner
+            """Say in the build record how it ended; the last call decides."""
+            nonlocal build_ended
             if build_owner is None:
                 return False
-            token, build_owner = build_owner["token"], None
+            build_ended = True
             return end_rebuild_owner(
                 repo_path,
-                token,
+                build_owner["token"],
                 index_kept=index_kept,
                 semantic_commit=risky_commit,
                 after_failure=failed,
             )
+
+        def release_index(error: str) -> bool:
+            """Put the untouched index back into service, without a gap for readers.
+
+            The record vouches for it until the registry does. If this process
+            is killed in between, the next one finds the same.
+            """
+            end_build(index_kept=True, failed=after_failure)
+            released = self.registry.release_generation_mutation(
+                repo_id,
+                error=error,
+                expected_registration_id=repo_info.registration_id,
+                expected_generation=repo_info.index_generation,
+                **({"after_failure": True} if after_failure else {}),
+            )
+            if released:
+                end_build(index_kept=after_failure, failed=after_failure)
+            return released
 
         def index_untouched() -> bool:
             """Whether the admitted index file is still there and nobody objected."""
@@ -2462,14 +2482,8 @@ class GitAwareIndexManager:
                     or isinstance(exc, SemanticStageError)
                     or isinstance(exc, RebuildShutdownRequested)
                 ):
-                    end_build(index_kept=after_failure, failed=after_failure)
-                    previous_generation_serving = self.registry.release_generation_mutation(
-                        repo_id,
-                        error=error,
-                        expected_registration_id=repo_info.registration_id,
-                        expected_generation=repo_info.index_generation,
-                        **({"after_failure": True} if after_failure else {}),
-                    )
+                    # If not, someone else has recorded a reason to refuse it.
+                    untouched = previous_generation_serving = release_index(error)
                 if not previous_generation_serving:
                     # The failure stays recorded, so nothing repeats this build
                     # at once, but it does not take the untouched index out of
@@ -2554,16 +2568,10 @@ class GitAwareIndexManager:
         except (KeyboardInterrupt, SystemExit) as exc:
             # Ctrl+C is a shutdown request. The owner record is about to go,
             # and without it readers would refuse the untouched generation.
-            untouched = mutation_admitted and index_untouched()
-            end_build(index_kept=untouched and after_failure, failed=after_failure)
-            if untouched:
-                self.registry.release_generation_mutation(
-                    repo_id,
-                    error=f"The update was interrupted ({type(exc).__name__})",
-                    expected_registration_id=repo_info.registration_id,
-                    expected_generation=repo_info.index_generation,
-                    **({"after_failure": True} if after_failure else {}),
-                )
+            if mutation_admitted and index_untouched():
+                release_index(f"The update was interrupted ({type(exc).__name__})")
+            else:
+                end_build(index_kept=False, failed=after_failure)
             raise
         finally:
             if force_full:
@@ -2583,7 +2591,7 @@ class GitAwareIndexManager:
                     stage_store.close()
             if stage_dir is not None:
                 shutil.rmtree(stage_dir, ignore_errors=True)
-            if build_owner is not None:
+            if build_owner is not None and not build_ended:
                 clear_rebuild_owner(repo_path, build_owner["token"])
             if mutation_admitted:
                 release_rebuild_memory(repo_id)
