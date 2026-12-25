@@ -70,8 +70,11 @@ def effective_ttl_ms(
 
 
 def create_task_state(
-    metadata: TaskMetadata, task_id: str | None = None, *,
-    ttl_ms: int | None = None, now: datetime | None = None,
+    metadata: TaskMetadata,
+    task_id: str | None = None,
+    *,
+    ttl_ms: int | None = None,
+    now: datetime | None = None,
 ) -> Task:
     """Create a new task in ``working`` status, as the v1 SDK helper did."""
     if now is None:
@@ -283,9 +286,7 @@ class MCPTaskRegistry:
         outcome = record.wire_error or record.terminal_result
         return outcome.model_copy(deep=True) if outcome is not None else None
 
-    async def settle(
-        self, task_id: str, owner: Event, outcome: Result | ErrorData
-    ) -> Task | None:
+    async def settle(self, task_id: str, owner: Event, outcome: Result | ErrorData) -> Task | None:
         """Publish one outcome and release its worker slot at the worker boundary."""
         record = self._tasks.get(task_id)
         if record is None or record.owner is not owner or record.finished_at is not None:

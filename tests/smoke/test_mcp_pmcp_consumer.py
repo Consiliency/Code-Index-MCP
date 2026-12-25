@@ -71,7 +71,6 @@ def safe_fault_backend(entrypoint: str, error: dict) -> None:
     runpy.run_path(entrypoint, run_name="__main__")
 
 
-
 @contextlib.contextmanager
 def audited_gateway_scratch(root: Path, prefix: str, sessions: tuple[str, ...]):
     """Audit transient gateway files after shutdown and before deletion."""

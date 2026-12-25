@@ -1584,6 +1584,7 @@ async def test_source_catalog_and_sanitization(monkeypatch, era):
         for tool in tools:
             Draft202012Validator.check_schema(tool["outputSchema"])
         schema = tools[1]["outputSchema"]
+
         async def call(arguments, variant):
             frame = await wire.request(
                 "tools/call", {**metadata, "name": "search_code", "arguments": arguments}

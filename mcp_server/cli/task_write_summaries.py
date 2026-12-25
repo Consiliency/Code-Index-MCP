@@ -238,7 +238,8 @@ async def run_write_summaries_task(
     if refusal is not None:
         # Same envelope as the synchronous tool, with the task's counters (#145).
         counters = {
-            key: value for key, value in payload.items()
+            key: value
+            for key, value in payload.items()
             if key not in {"persisted", "semantic_vectors_written"}
         }
         counters["chunks_summarized"] = total_committed
