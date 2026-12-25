@@ -1322,7 +1322,9 @@ class GitAwareIndexManager:
             expected_registration_id=repo_info.registration_id,
             require_auto_sync=require_auto_sync,
             full_reason=full_reason,
-            text_only=interrupted and not force_full,
+            # Only an operator's force-full skips this. The automatic one, after
+            # a force-push, would repeat the same semantic work on every restart.
+            text_only=interrupted and (require_auto_sync or not force_full),
         )
 
     def rebuild_repository_index(self, repo_id: str) -> IndexSyncResult:

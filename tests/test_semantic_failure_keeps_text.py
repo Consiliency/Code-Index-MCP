@@ -784,6 +784,30 @@ def test_hard_exit_during_semantic_work_resumes_with_text_first(index, monkeypat
     assert index.manager.sync_repository_index(index.repo_id).action == "up_to_date"
 
 
+@pytest.mark.parametrize("automatic", [True, False])
+def test_forced_build_after_a_hard_exit_runs_semantics_only_for_an_operator(
+    index, monkeypatch, automatic
+):
+    _die_during_build(index, monkeypatch, semantic=True)
+    _add(index, "zebra")
+    _git(index.repo, "commit", "--amend", "-m", "rewritten")
+    index.written.clear()
+
+    if automatic:  # What the ref poller asks for after a force-push.
+        result = index.manager.enqueue_full_rescan(index.repo_id, require_auto_sync=True)
+    else:
+        result = index.manager.sync_repository_index(index.repo_id, force_full=True)
+
+    assert result.action == "full_index", result.error
+    assert _finds(index, "zebra")
+    if automatic:
+        assert result.semantic_incomplete["stage"] == "interrupted"
+        assert index.written == []
+    else:
+        assert result.semantic_incomplete is None
+        assert "zebra.py" in index.written
+
+
 def test_process_killed_while_embedding_leaves_text_usable(index):
     before = index.registry.get(index.repo_id)
     _add(index, "zebra")
