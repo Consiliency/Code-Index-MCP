@@ -1790,3 +1790,59 @@ def test_a_build_with_a_failed_file_starts_no_semantic_work(index, monkeypatch):
     assert len(index.written) == len(set(index.written))
     assert _semantic(index).ready
     assert _finds(index, "bad", query="repaired_marker")
+
+
+@pytest.mark.parametrize("killed", [False, True])
+@pytest.mark.parametrize("end", ["stopped", "interrupted", "semantic work failed"])
+def test_index_stays_in_service_while_a_stopped_build_ends(index, monkeypatch, end, killed):
+    """The build record vouches for the index until the registry does."""
+    if end == "semantic work failed":
+        _publish_with_a_gap(index, monkeypatch, "gap")
+    index.written.clear()
+    release = index.registry.release_generation_mutation
+    seen = []
+
+    def look(*args, **kwargs):
+        if killed:
+            _die()
+        seen.append((_state(index), _finds(index, "pad1", query="pad1")))
+        released = release(*args, **kwargs)
+        seen.append((_state(index), released))
+        return released
+
+    def stop(stage):
+        if stage == "before_replacement" and end != "semantic work failed":
+            raise (
+                KeyboardInterrupt if end == "interrupted" else RebuildShutdownRequested("synthetic")
+            )
+
+    def build():
+        with monkeypatch.context() as patch:
+            patch.setattr(index.registry, "release_generation_mutation", look)
+            patch.setattr(index.manager, "_rebuild_checkpoint", stop)
+            if end == "semantic work failed":
+                _break_semantics(patch, "embedding")
+                return index.manager.sync_repository_index(index.repo_id)
+            return index.manager.sync_repository_index(index.repo_id, force_full=True)
+
+    if killed:
+        assert _in_another_process(index, build) == 41
+    elif end == "interrupted":
+        with pytest.raises(KeyboardInterrupt):
+            build()
+    else:
+        assert build().previous_generation_serving
+    if not killed:
+        assert seen == [(RepositoryReadinessState.READY, True)] * 2
+        assert not (index.repo / ".mcp-index" / "rebuild-owner.json").exists()
+    assert _state(index) == RepositoryReadinessState.READY
+
+    # No full build follows, and nothing is embedded again.
+    index.written.clear()
+    result = index.manager.sync_repository_index(index.repo_id, require_auto_sync=True)
+    assert result.action == "up_to_date", result.error
+    _add(index, "zebra")
+    result = index.manager.sync_repository_index(index.repo_id, require_auto_sync=True)
+    assert result.action == "incremental_update", result.error
+    assert result.semantic_incomplete is None
+    assert "zebra.py" in index.written and "pad1.py" not in index.written

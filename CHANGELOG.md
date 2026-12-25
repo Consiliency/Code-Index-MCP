@@ -543,7 +543,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   commit. The failure stays visible until a build succeeds. An index file that
   was replaced from outside before or during such a build is refused, also while
   the build runs. After a failed `reindex` call, queries stay refused until a
-  build succeeds, also while the next one runs.
+  build succeeds, also while the next one runs. A ready index is no longer
+  refused for a moment while a build is being stopped.
 - **A file that cannot be indexed no longer costs embeddings again and again.**
   With semantic search on, every automatic retry of a commit with such a file
   embedded the whole repository and then threw the result away. A build now
