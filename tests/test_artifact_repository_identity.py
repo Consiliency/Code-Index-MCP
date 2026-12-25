@@ -592,10 +592,10 @@ def several(world, monkeypatch, tmp_path):
     (bindir / "gh").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
 
-    def keep(number, name, commit=None):
+    def keep(number, name, commit=None, newest=True):
         shutil.copyfile(root / "artifact.zip", root / f"{number}.zip")
         item = json.loads((root / "item.json").read_text())
-        created = f"2026-01-01T00:00:{len(items):02}Z"
+        created = f"202{6 if newest else 5}-01-01T00:00:{len(items):02}Z"
         items.append({**item, "id": number, "name": name, "created_at": created})
         if commit:
             items[-1]["workflow_run"] = {"head_sha": commit}
@@ -636,6 +636,74 @@ def test_this_clones_own_unusable_archive_does_not_hide_a_newer_one(world, sever
     assert result.exit_code == 0, result.output
     assert world.installed() is not None
     assert several.downloads() == ["2"]
+
+
+@pytest.mark.parametrize("fault", ["unsigned", "expired", "damaged", "content", "gone"])
+@pytest.mark.parametrize(
+    "command", [PULL, RECOVER, ["recover", "--commit", "HEAD", *RECEIVER]], ids=["p", "b", "c"]
+)
+def test_an_unusable_newest_archive_does_not_hide_an_older_one(world, several, command, fault):
+    change = {"timestamp": "2020-01-01T00:00:00+00:00"} if fault == "expired" else {}
+    newest = world.export(change, name="newest")
+    commit = world.advance() if fault == "content" else git_head(world.receiver)
+    command = [commit if part == "HEAD" else part for part in command]
+    archive = world.github.root / "mcp-index-newest.tar.gz"
+    if fault == "unsigned":
+        world.github.offer(world.publisher, archive, json.dumps(newest), signed=False)
+    elif fault == "content":  # Signed as this commit's, but it lacks one of its files.
+        newest["commit"] = commit
+        del newest["manifest_v2"]
+        world.github.offer(world.publisher, archive, json.dumps(newest))
+    several.keep(2, f"mcp-index-{commit}-main-2", commit=commit)
+    world.export()
+    several.keep(1, f"mcp-index-{commit}-main", newest=False)
+    if fault == "damaged":
+        (world.github.root / "2.zip").write_bytes(b"not a zip")
+    elif fault == "gone":
+        (world.github.root / "2.zip").unlink()
+
+    result = _run(world, command)
+
+    assert result.exit_code == 0, result.output
+    assert several.downloads() == ["2", "1"]
+    assert _state(world)[2] == "ready"
+    (line,) = [text for text in result.output.splitlines() if "was not used" in text]
+    assert f"mcp-index-{commit}-main-2 was not used" in line
+    reasons = {
+        "unsigned": "ATTESTATION_PREREQ",
+        "expired": "stale_age",
+        "damaged": "BadZipFile",
+        "content": "lacks 1 committed file",
+        "gone": "the download failed",
+    }
+    assert reasons[fault] in line
+
+
+@pytest.mark.parametrize("command", [PULL, RECOVER], ids=["pull", "recover"])
+def test_no_signature_is_waived_when_every_archive_is_unsigned(world, several, command):
+    for number in (1, 2):
+        metadata = world.export(name=str(number))
+        archive = world.github.root / f"mcp-index-{number}.tar.gz"
+        world.github.offer(world.publisher, archive, json.dumps(metadata), signed=False)
+        several.keep(number, f"mcp-index-main-{number}")
+    result = _run(world, command)
+    assert result.exit_code != 0
+    assert several.downloads() == ["2", "1"]
+    assert "Error: ATTESTATION_PREREQ" in result.output
+    assert world.installed() is None
+
+
+def test_the_search_stops_after_a_newer_index_was_published(world, monkeypatch):
+    newer = artifact_download.ArtifactSuperseded("superseded")
+    result, tried = _candidates(world, monkeypatch, {"mcp-index-x": newer, "mcp-index-y": None})
+    assert result is newer
+    assert tried == ["mcp-index-x"]
+
+
+def test_the_search_ends_at_its_time_limit(world, monkeypatch):
+    monkeypatch.setattr(artifact_download, "CANDIDATE_SEARCH_SECONDS", -1)
+    result, tried = _candidates(world, monkeypatch, {"mcp-index-x": None})
+    assert isinstance(result, ArtifactIdentityMismatch) and tried == []
 
 
 def test_an_archive_with_embeddings_does_not_hide_a_text_only_one(world, several):
