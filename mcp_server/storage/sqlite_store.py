@@ -1040,7 +1040,7 @@ class SQLiteStore:
                         f"{other_settings} made with another summary model, endpoint or prompt"
                     )
                 logger.warning(
-                    "This build drops %d saved summaries of unchanged files: %s",
+                    "Publishing this build drops %d saved summaries of unchanged files: %s",
                     other_profiles.total() + other_settings,
                     "; ".join(reasons),
                 )

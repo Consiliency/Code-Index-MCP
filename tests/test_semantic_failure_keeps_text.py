@@ -1792,6 +1792,48 @@ def test_a_build_with_a_failed_file_starts_no_semantic_work(index, monkeypatch):
     assert _finds(index, "bad", query="repaired_marker")
 
 
+def test_a_failed_rename_keeps_the_other_renamed_files_from_being_embedded(index, monkeypatch):
+    for name in ("old_a", "old_b", "old_c"):
+        _add(index, name)
+    assert index.manager.sync_repository_index(index.repo_id).semantic_incomplete is None
+    index.written.clear()
+    parse = PythonPlugin.indexFile
+
+    def raising(self, path, content):
+        if "BOOM" in content:
+            raise ValueError("synthetic parser fault")
+        return parse(self, path, content)
+
+    monkeypatch.setenv("MCP_PLUGIN_SANDBOX_DISABLE", "1")
+    monkeypatch.setattr(PythonPlugin, "indexFile", raising)
+    for name in ("a", "b", "c"):
+        (index.repo / f"old_{name}.py").rename(index.repo / f"new_{name}.py")
+    with (index.repo / "new_a.py").open("a") as stream:
+        stream.write("# BOOM\n")
+    _commit_all(index.repo, "rename")
+
+    result = index.manager.sync_repository_index(index.repo_id, require_auto_sync=True)
+
+    assert (result.action, "Failed to move old_a.py" in str(result.error)) == ("failed", True)
+    assert index.written == []
+
+
+def test_an_interrupted_build_vouches_for_no_index_the_registry_will_not_release(
+    index, monkeypatch
+):
+    def stop(stage):
+        if stage == "before_replacement":
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(index.manager, "_rebuild_checkpoint", stop)
+        patch.setattr(index.registry, "release_generation_mutation", lambda *a, **k: False)
+        with pytest.raises(KeyboardInterrupt):
+            index.manager.sync_repository_index(index.repo_id, force_full=True)
+
+    assert _state(index) == RepositoryReadinessState.MISSING_PROVENANCE
+
+
 @pytest.mark.parametrize("killed", [False, True])
 @pytest.mark.parametrize("end", ["stopped", "interrupted", "semantic work failed"])
 def test_index_stays_in_service_while_a_stopped_build_ends(index, monkeypatch, end, killed):

@@ -1837,8 +1837,8 @@ class GitAwareIndexManager:
                 expected_generation=repo_info.index_generation,
                 **({"after_failure": True} if after_failure else {}),
             )
-            if released:
-                end_build(index_kept=after_failure, failed=after_failure)
+            # If somebody objected to the index meanwhile, nothing vouches for it.
+            end_build(index_kept=released and after_failure, failed=after_failure)
             return released
 
         def index_untouched() -> bool:
@@ -3911,6 +3911,9 @@ class GitAwareIndexManager:
 
             # Handle renames
             for old_path, new_path in changes.renamed:
+                if ctx.staging is True and not ctx.text_only and not result.text_clean:
+                    # This stage will not be published. Only look for more failures.
+                    ctx = replace(ctx, text_only=True)
                 try:
                     old_full = repo_path / old_path
                     new_full = repo_path / new_path
