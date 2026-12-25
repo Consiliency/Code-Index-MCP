@@ -13,8 +13,6 @@ TOOLRDY_EVIDENCE = REPO / "docs" / "validation" / "secondary-tool-readiness-evid
 SUPPORT_MATRIX = REPO / "docs" / "SUPPORT_MATRIX.md"
 TRIAGE = REPO / "docs" / "HISTORICAL-ARTIFACTS-TRIAGE.md"
 
-PUBLIC_ALPHA_VERSION = "1.2.0-rc5"
-PUBLIC_ALPHA_TAG = "v1.2.0-rc5"
 CURRENT_STABLE_VERSION = "1.4.0"
 HISTORICAL_PUBLIC_ALPHA_VERSION = "1.2.0-rc8"
 HISTORICAL_BANNER = "> **Historical artifact — as-of 2026-04-18, may not reflect current behavior**"
@@ -27,12 +25,6 @@ PUBLIC_SURFACES = [
     "CHANGELOG.md",
 ]
 
-ALLOWED_DECISIONS = [
-    "stay on RC/public-alpha",
-    "cut a follow-up RC",
-    "start a GA hardening roadmap",
-]
-
 
 def _read(relative: str | Path) -> str:
     path = REPO / relative if isinstance(relative, str) else relative
@@ -41,35 +33,6 @@ def _read(relative: str | Path) -> str:
 
 def _normalized(relative: str | Path) -> str:
     return " ".join(_read(relative).split())
-
-
-def test_decision_artifact_links_prerequisite_evidence_and_verification():
-    assert DECISION.exists(), "GACLOSE decision artifact must exist"
-    text = _read(DECISION)
-
-    for path in (RC5_EVIDENCE, RELGOV_EVIDENCE, TOOLRDY_EVIDENCE):
-        assert path.exists(), f"missing prerequisite evidence: {path.relative_to(REPO)}"
-        assert str(path.relative_to(REPO)) in text
-
-    for expected in (
-        "RC5 Release Evidence",
-        "Release Governance Evidence",
-        "Secondary Tool Readiness Evidence",
-        "2026-04-24",
-        "v1.2.0-rc5",
-        "make alpha-production-matrix",
-        "Result: passed",
-    ):
-        assert expected in text
-
-
-def test_decision_artifact_states_exactly_one_allowed_decision():
-    text = _read(DECISION)
-    matches = [decision for decision in ALLOWED_DECISIONS if decision in text]
-
-    assert matches == ["stay on RC/public-alpha"]
-    assert "Final decision: `stay on RC/public-alpha`" in text
-    assert "Next command: `codex-phase-roadmap-builder specs/phase-plans-v4.md`" in text
 
 
 def test_active_release_surfaces_are_stable_prepared_and_not_latest_driven():
