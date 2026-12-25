@@ -31,7 +31,7 @@ By participating in this project, you agree to abide by our Code of Conduct:
 1. **Fork the repository**
    ```bash
    # Click "Fork" button on GitHub
-   git clone https://github.com/YOUR_USERNAME/Code-Index-MCP.git
+   git clone https://github.com/<your-username>/Code-Index-MCP.git
    cd Code-Index-MCP
    ```
 
@@ -291,8 +291,8 @@ If your changes affect architecture:
 
 ## Questions?
 
-- Check [existing issues](https://github.com/yourusername/Code-Index-MCP/issues)
-- Join [discussions](https://github.com/yourusername/Code-Index-MCP/discussions)
+- Check [existing issues](https://github.com/Consiliency/Code-Index-MCP/issues)
+- Join [discussions](https://github.com/Consiliency/Code-Index-MCP/discussions)
 - Read the [documentation](./docs/)
 
 Thank you for contributing!

@@ -87,8 +87,8 @@ ENTRYPOINT ["/app/docker-entrypoint.sh", "python", "/app/mcp_server_cli.py"]
 LABEL org.opencontainers.image.title="MCP Index Server - Standard" \
       org.opencontainers.image.description="AI-powered code search with semantic understanding" \
       org.opencontainers.image.version="standard" \
-      org.opencontainers.image.source="https://github.com/Code-Index-MCP" \
-      org.opencontainers.image.documentation="https://github.com/Code-Index-MCP/docs/DOCKER_GUIDE.md" \
+      org.opencontainers.image.source="https://github.com/Consiliency/Code-Index-MCP" \
+      org.opencontainers.image.documentation="https://github.com/Consiliency/Code-Index-MCP/blob/main/docs/DOCKER_GUIDE.md" \
       org.opencontainers.image.licenses="MIT" \
       com.mcp.features="semantic-search,github-sync,reranking" \
       com.mcp.api-keys="VOYAGE_AI_API_KEY"

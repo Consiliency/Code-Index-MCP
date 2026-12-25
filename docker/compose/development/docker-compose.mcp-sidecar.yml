@@ -3,7 +3,7 @@ version: '3.8'
 services:
   # MCP as a sidecar service for dev containers
   mcp-sidecar:
-    image: ${MCP_DOCKER_IMAGE:-mcp-index:minimal}
+    image: ${MCP_DOCKER_IMAGE:-ghcr.io/consiliency/code-index-mcp@sha256:db5547ea9d8b24657a6fdee6167c38042e3abb158e44a5e587a32f42a6289923}
     container_name: mcp-sidecar
     
     # Keep the container running
@@ -52,7 +52,8 @@ volumes:
     name: mcp-index-data
     driver: local
 
-# Note: To use this sidecar:
+# Note: as it is, this sidecar cannot build or search an index; see docs/DOCKER_GUIDE.md.
+# To start it:
 # 1. Start it: docker-compose -f docker/compose/development/docker-compose.mcp-sidecar.yml up -d
 # 2. Use the docker-sidecar.json template: cp .mcp.json.templates/docker-sidecar.json .mcp.json
-# 3. The sidecar will be accessible via: docker exec -i mcp-sidecar python /app/scripts/cli/mcp_server_cli.py
+# 3. The sidecar will be accessible via: docker exec -i mcp-sidecar mcp-index stdio

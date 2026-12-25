@@ -933,7 +933,7 @@ def register(path: str, auto_sync: bool, artifacts: bool):
         if not index_path.exists():
             click.echo(
                 click.style(
-                    "\nNote: No local runtime index found. Run 'mcp-index artifact pull --latest' or 'mcp repository sync' to prepare this repository.",
+                    "\nNote: No local runtime index found. Run 'mcp-index artifact pull --latest' or 'mcp-index repository sync' to prepare this repository.",
                     fg="yellow",
                 )
             )
@@ -962,7 +962,7 @@ def list(verbose: bool):
 
         if not repos:
             click.echo("No repositories registered.")
-            click.echo("Register a repository with: mcp repository register <path>")
+            click.echo("Register a repository with: mcp-index repository register <path>")
             return
 
         click.echo(f"Registered repositories ({len(repos)}):\n")
@@ -2031,7 +2031,7 @@ def discover(search_paths: tuple, register: bool):
 
         if register and registered_count > 0:
             click.echo(f"\nRegistered {registered_count} new repository(ies)")
-            click.echo("Run 'mcp repository list -v' to inspect readiness across repos")
+            click.echo("Run 'mcp-index repository list -v' to inspect readiness across repos")
             click.echo(
                 "Run 'mcp-index artifact workspace-status' to see local-first artifact/runtime readiness"
             )

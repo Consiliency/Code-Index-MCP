@@ -133,8 +133,8 @@ The Code-Index-MCP Server project has been successfully completed. Starting from
 ### Quick Start
 ```bash
 # Clone repository
-git clone https://github.com/your-org/code-index-mcp.git
-cd code-index-mcp
+git clone https://github.com/Consiliency/Code-Index-MCP.git
+cd Code-Index-MCP
 
 # Historical rc4 production deploy example; non-current.
 VERSION=v1.2.0-rc4 ./scripts/deploy-production.sh

@@ -337,7 +337,7 @@ To disable MCP indexing:
 
 ## More Information
 
-Visit https://github.com/yourusername/Code-Index-MCP for more details.
+Visit https://github.com/Consiliency/Code-Index-MCP for more details.
 EOF
     print_info "Created index directory README"
 }
@@ -387,11 +387,11 @@ main() {
             bash "$HOOKS_INSTALLER"
         else
             print_warning "Git hooks installer not found. You can install them later with:"
-            echo "  mcp-index hooks install"
+            echo "  bash /path/to/Code-Index-MCP/mcp-index-kit/hooks/install-hooks.sh"
         fi
     else
         print_info "Skipping git hooks installation"
-        echo "You can install them later with: mcp-index hooks install"
+        echo "You can install them later with: bash /path/to/Code-Index-MCP/mcp-index-kit/hooks/install-hooks.sh"
     fi
     
     print_success "Installation complete!"

@@ -43,7 +43,7 @@ elif [ -f "mcp_cli.py" ]; then
     done
 else
     echo -e "${YELLOW}⚠️  MCP Index: CLI not found${NC}"
-    echo -e "${YELLOW}   Install with: pip install mcp-index-kit${NC}"
+    echo -e "${YELLOW}   Install with: pip install index-it-mcp${NC}"
     exit 0
 fi
 

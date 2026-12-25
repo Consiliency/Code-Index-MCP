@@ -2,7 +2,7 @@
 
 **Give your AI coding assistant instant, precise search across your whole codebase — so it finds the exact code it needs in milliseconds instead of burning time and tokens reading whole files.**
 
-Code-Index-MCP is a fast, **local-first** search index for your code. It plugs into Claude Code and other AI assistants (through the Model Context Protocol, "MCP") and lets them look up any symbol or search any text in your repository almost instantly — without your code ever leaving your machine.
+Code-Index-MCP is a fast, **local-first** search index for your code. It plugs into Claude Code and other AI assistants (through the Model Context Protocol, "MCP") and lets them look up any symbol or search any text in your repository almost instantly. With text search, your code never leaves your machine.
 
 > **New to Code-Index-MCP?** Start with the [Getting Started Guide](docs/GETTING_STARTED.md).
 >
@@ -25,6 +25,9 @@ Code-Index-MCP is a fast, **local-first** search index for your code. It plugs i
 > MCP STDIO is primary; FastAPI is secondary admin only.
 > See [release preparation and acceptance](docs/operations/v13-release.md).
 > Deployment and fleet rollout remain separate gates.
+>
+> Some behavior described here is newer than 1.6.0; see Unreleased in
+> [CHANGELOG.md](CHANGELOG.md).
 
 ## Project Status
 **Version**: 1.6.0 (published 2026-11-10 UTC; delivered acceptance partial: wheel, image, co-installs and PMCP prepare/offline passed, PMCP rehearsal/browser not run, see [release acceptance](docs/operations/v13-release.md); not deployed)
@@ -51,33 +54,21 @@ When an AI assistant works in a large codebase, it often reads big chunks of fil
 
 ## Who it's for
 
-Developers and teams using AI coding assistants on real, sizable codebases who want **faster, cheaper, more accurate** results — and who want their code to stay **private, on their own machine**.
+Developers and teams using AI coding assistants on real, sizable codebases who want **faster, cheaper, more accurate** results — and who want to choose what, if anything, leaves their machine (see [Privacy](#-privacy--github-artifact-sync)).
 
 ## What you get
 
 - **⚡ Instant lookups** — sub-100ms symbol lookup, sub-500ms search on indexed repos.
-- **🔒 Local-first & private** — indexing runs on your machine; your code isn't shipped to a cloud.
-- **💸 Lower token cost** — the assistant *searches* instead of reading whole files (see the charts below).
+- **🔒 Local-first & private** — text indexing and search run on your machine and send nothing to a cloud.
+- **💸 Lower token cost** — the assistant *searches* instead of reading whole files.
 - **🧠 Semantic search (optional)** — natural-language code search via embeddings.
 - **🌐 Many languages, many repos** — one server can index multiple repositories with mixed languages.
 - **🔌 Plugin-based & extensible** — add language support without touching the core.
 
-## See it in action
-
-Benchmarks in this repository show large token/cost reductions when an assistant searches with Code-Index-MCP instead of reading files directly:
-
-![Token and cost savings — summary](reports/performance_charts/summary_infographic.png)
-
-![Cost savings](reports/performance_charts/cost_savings.png)
-
-![Token reduction by language](reports/performance_charts/token_reduction_by_language.png)
-
-*(Charts generated from the benchmarks in `reports/`; numbers vary by repo size and language mix.)*
-
 ## 🎯 Key Features
 
 - **🚀 Local-First Architecture**: All indexing happens locally for speed and privacy
-- **📂 Local Index Storage**: All indexes stored at `.indexes/` (relative to MCP server)
+- **📂 Local Index Storage**: Each registered repository keeps its index in its own `.mcp-index/` directory
 - **🔌 Plugin-Based Design**: Easily extensible with language-specific plugins
 - **🔍 Language support**: Tiered language/runtime support is documented in [docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md)
 - **⚡ Real-Time Updates**: File system monitoring for instant index updates
@@ -86,7 +77,6 @@ Benchmarks in this repository show large token/cost reductions when an assistant
 - **🚀 Enhanced Performance**: Sub-100ms queries with timeout protection and BM25 bypass
 - **🔄 Git Synchronization**: Automatic index updates tracking repository changes
 - **📦 Portable Index Management**: Zero-cost index sharing via GitHub Artifacts
-- **🔄 Automatic Index Sync**: Pull indexes on clone, push on changes
 - **🎯 Smart Result Reranking**: Multi-strategy reranking for improved relevance
 - **🎯 Query-Intent Routing**: Symbol-pattern queries (`class Foo`, `def bar`, CamelCase) bypass BM25 and hit the symbols table directly for sub-5ms lookups
 - **🔒 Security-Aware Export**: Automatic filtering of sensitive files from shared indexes
@@ -194,6 +184,9 @@ claim; row-level support tiers still live in the support matrix.
 ```
 
 This automatically detects your environment and creates the appropriate `.mcp.json` configuration.
+Docker templates use the published image; set `MCP_DOCKER_IMAGE` to use another one.
+They start the server without a registered repository. For Docker, use the
+installer below instead: its launcher also sets up the repository registry.
 
 ### 🐳 Docker Setup
 
@@ -206,20 +199,28 @@ checkout with `make release-smoke-container`.
 
 #### Option 1: Basic Search (No API Keys) - 2 Minutes
 ```bash
-# After v1.6.0 release acceptance, start STDIO with the published, signed image reference
-export MCP_IMAGE_REF=$(curl -fsSL https://github.com/Consiliency/Code-Index-MCP/releases/download/v1.6.0/image-reference.txt)
-[[ "$MCP_IMAGE_REF" =~ ^ghcr\.io/consiliency/code-index-mcp@sha256:[0-9a-f]{64}$ ]] || exit 1
-docker run -i --rm -v "$(pwd):/workspace" "$MCP_IMAGE_REF" index-it-mcp stdio
+# Installs a `mcp-index` launcher for the published, signed image reference.
+# Run it in your project: it also writes .mcp.json there, replacing an existing one.
+cd /path/to/your/repo
+curl -fsSLO https://raw.githubusercontent.com/Consiliency/Code-Index-MCP/main/scripts/install-mcp-docker.sh
+bash install-mcp-docker.sh
+
+# Register the repository and build its index
+mcp-index setup
+mcp-index repository sync
+
+# Start the MCP server
+mcp-index stdio
 ```
+
+A plain `docker run` has no registered repository, so its searches return
+`index_unavailable`. The [Docker guide](docs/DOCKER_GUIDE.md) explains what the
+launcher sets.
 
 #### Option 2: AI-Powered Search
-```bash
-# Set your API key (get one at https://www.voyageai.com — free tier available)
-export VOYAGE_API_KEY=your-key
 
-# Run with semantic search enabled explicitly
-docker run -i --rm -v "$(pwd):/workspace" -e SEMANTIC_SEARCH_ENABLED=true -e VOYAGE_API_KEY "$MCP_IMAGE_REF" index-it-mcp stdio
-```
+The Docker launcher runs keyword search only. For semantic search, use a native
+install and follow [Enable Semantic Search](#-enable-semantic-search).
 
 ### 💻 Environment-Specific Setup
 
@@ -228,8 +229,8 @@ docker run -i --rm -v "$(pwd):/workspace" -e SEMANTIC_SEARCH_ENABLED=true -e VOY
 # PowerShell
 .\scripts\setup-mcp-json.ps1
 
-# Or use the digest-pinning Docker installer after publication
-.\scripts\install-mcp-docker.ps1
+# Or run the digest-pinning Docker installer in your project
+iwr -useb https://raw.githubusercontent.com/Consiliency/Code-Index-MCP/main/scripts/install-mcp-docker.ps1 | iex
 ```
 
 #### 🍎 macOS
@@ -263,12 +264,8 @@ uv sync --locked
 #### 📦 Nested Containers (Dev Containers)
 ```bash
 # For VS Code/Cursor dev containers
-# Option 1: Use native Python (already in container)
+# Use native Python (already in container)
 cp .mcp.json.templates/native.json .mcp.json
-
-# Option 2: Use Docker sidecar (avoids dependency conflicts)
-docker-compose -f docker/compose/development/docker-compose.mcp-sidecar.yml up -d
-cp .mcp.json.templates/docker-sidecar.json .mcp.json
 ```
 
 ### Windows Path-Length Fallback
@@ -298,23 +295,23 @@ The setup script creates the appropriate `.mcp.json` for your environment. Manua
 ```
 
 #### Docker (Windows/Mac/Linux)
-Replace the digest placeholder with the full `image-reference.txt` release asset,
-or use the installer's generated configuration, which already pins that value.
+Install the launcher from [Docker Setup](#-docker-setup) first.
 ```json
 {
   "mcpServers": {
     "code-index-docker": {
-      "command": "docker",
-      "args": [
-        "run", "-i", "--rm",
-        "-v", "${workspace}:/workspace",
-        "ghcr.io/consiliency/code-index-mcp@sha256:<published-digest>",
-        "index-it-mcp", "stdio"
-      ]
+      "command": "mcp-index",
+      "args": ["stdio"]
     }
   }
 }
 ```
+
+#### Claude Code CLI
+```bash
+claude mcp add code-index-mcp -e SEMANTIC_SEARCH_ENABLED=false -- mcp-index stdio
+```
+Repeat `-e` for each other setting the server needs.
 
 ### Release Smoke
 
@@ -412,27 +409,43 @@ is `ready`.
 
 **Options:**
 - Set `MCP_AUTO_INDEX=false` in the server environment to skip background auto-indexing and call the `reindex` MCP tool manually (recommended for very large repos).
-- Add `{"enabled": false}` to `.mcp-index.json` in the target repo to disable indexing for that repo entirely.
+- `{"enabled": false}` in a repository's `.mcp-index.json` only stops a server started in that repository from loading its index. `mcp-index repository sync` ignores it. To keep a repository out of the index, do not register it, or remove it with `mcp-index repository unregister <name>`.
 - After a full reindex or code changes, call the `reindex` MCP tool to rebuild the index on demand.
 
-**Semantic profiles:** BM25 search requires no extra config. For semantic (vector) search, the server automatically loads `code-index-mcp.profiles.yaml` from its own installation directory — no need to copy it to each repo. To override with a custom profile file, set `MCP_PROFILES_PATH=/abs/path/to/your-profiles.yaml` in the server environment. To override individual endpoint URLs without editing the YAML, use the env vars referenced in the file (e.g. `VLLM_EMBEDDING_BASE_URL`, `VLLM_SUMMARIZATION_BASE_URL`).
+**Semantic profiles:** for semantic (vector) search, a source checkout loads its own `code-index-mcp.profiles.yaml`, so there is no need to copy it to each repo. The wheel does not contain this file: set `MCP_PROFILES_PATH=/abs/path/to/your-profiles.yaml` in the server environment, which also selects a custom profile file. To override individual endpoint URLs without editing the YAML, use the env vars referenced in the file (`SEMANTIC_EMBEDDING_BASE_URL`, `SEMANTIC_ENRICHMENT_BASE_URL`).
 
 ### ⚡ Enable Semantic Search
 
-BM25 keyword search works with zero configuration. To add vector (semantic) search, choose one path:
+Semantic search is on by default. For keyword (BM25) search only, without any provider, turn it off before the first index build:
+```bash
+export SEMANTIC_SEARCH_ENABLED=false
+```
+With it on and no reachable provider, a first `mcp-index repository sync` can fail without publishing an index. To use vector (semantic) search, choose one path. Both need Qdrant; see [Easy Semantic Setup](#easy-semantic-setup-docker-first).
+
+Both options use profiles from `code-index-mcp.profiles.yaml`. A source checkout
+finds that file by itself. On a wheel install, first set `MCP_PROFILES_PATH` to a
+copy of it; without the file, `commercial_high` is an error.
 
 **Option A — Voyage AI (recommended):**
 ```bash
-export VOYAGE_API_KEY=your-key   # free tier available at voyageai.com
+export SEMANTIC_DEFAULT_PROFILE=commercial_high
+export VOYAGE_API_KEY=your-key   # embeddings; free tier available at voyageai.com
+export OPENAI_API_KEY=your-openai-key   # chunk summaries
 ```
-The `commercial_high` profile activates automatically. Restart the MCP server — the startup log will confirm semantic search is active.
 
-**Option B — Local OSS (Qwen3-Embedding-8B via vLLM, no API key needed):**
+**Option B — Local OSS (Qwen3-Embedding-8B via vLLM, no paid API key):**
 ```bash
-export VLLM_EMBEDDING_BASE_URL=http://localhost:8000/v1
+# The default profile, oss_high
+export SEMANTIC_EMBEDDING_BASE_URL=http://localhost:8000/v1
+# Chunk summaries need an OpenAI-compatible chat endpoint as well
+export SEMANTIC_ENRICHMENT_BASE_URL=http://localhost:8002/v1
+# Must be set; a local server without authentication ignores the value
+export OPENAI_API_KEY=vllm-local
 # Start vLLM (requires ~20GB VRAM or shared CPU with --dtype float32):
 docker run -p 8000:8000 vllm/vllm-openai --model Qwen/Qwen3-Embedding-8B
 ```
+
+Check either one with `mcp-index index check-semantic`.
 
 Both profiles and their collection names are defined in `code-index-mcp.profiles.yaml` and can be customized.
 
@@ -442,7 +455,8 @@ install target.
 ### Costs & Optional Features
 
 The documented container package is `ghcr.io/consiliency/code-index-mcp`.
-BM25 code search works without provider credentials. Semantic search, reranking,
+BM25 code search works without provider credentials when
+`SEMANTIC_SEARCH_ENABLED=false`. Semantic search, reranking,
 artifact sync, and monitoring depend on extras, environment variables, and
 service configuration. See [docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md)
 for language/runtime support details.
@@ -477,6 +491,9 @@ uv run mcp-index --version
 uv run --extra dev python -m build --wheel
 python -m pip install dist/index_it_mcp-1.6.0-py3-none-any.whl
 index-it-mcp --version
+
+# Prefetch tree-sitter grammars (files that need a missing grammar are not indexed)
+mcp-index grammars prefetch
 ```
 
 The canonical Python distribution remains `index-it-mcp`. Published `1.6.0` is
@@ -497,31 +514,34 @@ unresolvable. See
 ### Quick Start After Installation
 
 ```bash
-# Authenticate GitHub artifact access once
+# Source install only: activate the checkout's environment so `mcp-index` is found
+source /path/to/Code-Index-MCP/.venv/bin/activate
+
+cd /path/to/your/repo
+
+# Keyword search only; leave this out once a semantic provider is configured
+export SEMANTIC_SEARCH_ENABLED=false
+
+# Register the repository and build its index from the committed files
+mcp-index repository register .
+mcp-index repository sync
+
+# Or, if the repository publishes index artifacts, restore one instead of building
 gh auth login
+mcp-index preflight   # is this checkout behind its remote or missing index files?
+mcp-index artifact pull --latest --repository <name>
+mcp-index artifact sync --repository <name>
 
-# Check repo/artifact readiness before starting work
-mcp-index preflight
-
-# Pull the latest published index baseline for this repo
-mcp-index artifact pull --latest
-
-# Reconcile only your local drift after restore
-mcp-index artifact sync
-
-# The restored files live locally for MCP runtime use:
-# - code_index.db
-# - .index_metadata.json
-# - vector_index.qdrant/
-
-# Check index status
-mcp-index index status
+# Check readiness; the index lives in .mcp-index/ inside the repository
+mcp-index repository list -v
 
 # Start the MCP STDIO runner (primary surface used by LLMs via .mcp.json)
 mcp-index stdio
 
 # Or start the FastAPI admin REST gateway (secondary, for diagnostics only;
-# this is not the repo's MCP Streamable HTTP transport)
+# this is not the repo's MCP Streamable HTTP transport); it needs both settings
+export JWT_SECRET_KEY="$(openssl rand -base64 32)"
+export DEFAULT_ADMIN_PASSWORD='<strong-password>'
 mcp-index serve
 mcp-index serve --port 9123   # alternate port
 ```
@@ -593,48 +613,40 @@ remote Streamable HTTP MCP remains deferred.
 
 ### 🔧 Configuration
 
-Create a `.env` file for configuration:
+Set these in the server's environment, for example in the `env` block of
+`.mcp.json`. A `.env` file is read from the root of the Code-Index-MCP source
+checkout; do not rely on one in the repository being indexed:
 
 ```env
-# Semantic profile setup — set VOYAGE_API_KEY (free tier at voyageai.com) to enable vector search
+# Semantic profile setup (see "Enable Semantic Search")
 VOYAGE_API_KEY=your_api_key_here
-# Use 127.0.0.1 for local inference, or a Tailscale/SSH tunnel IP for remote GPUs
-OPENAI_API_BASE=http://127.0.0.1:8001/v1
-QDRANT_PATH=vector_index.qdrant
 # Server-mode Qdrant: QDRANT_URL plus QDRANT_API_KEY, which must match the server's
 # QDRANT__SERVICE__API_KEY. Server-mode clients refuse to connect without a key
 # (docs/operations/qdrant-authentication.md).
 # QDRANT_URL=http://localhost:6333
 # QDRANT_API_KEY=inject-from-your-secret-manager
 
-# Server settings
-MCP_SERVER_HOST=0.0.0.0
-MCP_SERVER_PORT=8000
-MCP_LOG_LEVEL=INFO
+# FastAPI admin gateway (`mcp-index serve`)
+MCP_SERVER_HOST=127.0.0.1
+MCP_SERVER_PORT=8765
 
 # Workspace settings
-MCP_WORKSPACE_ROOT=.
-MCP_MAX_FILE_SIZE=10485760  # 10MB
-
-# GitHub Artifact Sync (privacy settings)
-MCP_ARTIFACT_SYNC=false  # Set to true to enable
-AUTO_UPLOAD=false        # Auto-upload on changes
-AUTO_DOWNLOAD=true       # Auto-download on clone
+MCP_WORKSPACE_ROOT=/path/to/your/repo
+MCP_MAX_FILE_SIZE_BYTES=10485760  # 10MB; larger files are skipped
 ```
 
-Published artifacts now carry the full lexical baseline plus two semantic
-profiles:
+An artifact carries the full lexical baseline, and vectors only for the
+semantic profile it was built with. The shipped profiles are:
 
 - `commercial_high` using `voyage-code-3`
 - `oss_high` using `Qwen/Qwen3-Embedding-8B`
 
-Those profiles are stored in separate Qdrant collections inside the artifact so
-consumers can pull one baseline and use either profile locally.
+Each profile uses its own Qdrant collection.
 
 **Pro Tip: Remote Inference for the Open-Source Profile**
 If your local machine lacks the GPU power to run the `oss_high` embedding model locally (e.g., via vLLM or Ollama), you can run inference on a remote machine and point the MCP server to it:
-- **Tailscale/VPN:** Set `OPENAI_API_BASE=http://<tailnet-ip>:8001/v1`
-- **SSH Tunnel:** Run `ssh -L 8001:localhost:8001 user@remote-gpu-machine`, and the default `127.0.0.1:8001` configuration will tunnel directly to your inference server.
+- **Tailscale/VPN:** Set `SEMANTIC_EMBEDDING_BASE_URL=http://<tailnet-ip>:8001/v1`
+- **SSH Tunnel:** Run `ssh -L 8001:localhost:8001 user@remote-gpu-machine` and set `SEMANTIC_EMBEDDING_BASE_URL=http://127.0.0.1:8001/v1`.
 
 The generated index files are not meant to live in git history. The repo tracks
 the code, workflow, and configuration needed to build/publish them; GitHub
@@ -677,48 +689,58 @@ MRREADY freezes the rollout-facing interpretation of those commands:
 
 ### 🔐 Privacy & GitHub Artifact Sync
 
-Control how your code index is shared:
+Text search and its index stay on your machine. These send data elsewhere:
+
+- **Semantic search**, which is on by default, sends source code to the embedding
+  and summary endpoints you configure, and each query to the embedding endpoint.
+  If a summary endpoint fails, a hosted provider whose key is set can be used instead;
+  `MCP_DEPLOYMENT_PROFILE=fleet_local` prevents that fallback.
+  `SEMANTIC_SEARCH_ENABLED=false` turns semantic indexing off.
+- **A remote `QDRANT_URL`** stores vectors together with the source text of each
+  chunk.
+- **The `voyage` reranker** sends the query and the matching code to Voyage.
+- **Publishing an artifact** uploads the index, which contains the text of the
+  indexed files, to GitHub.
+
+Controls for publishing:
+
+- `mcp-index artifact push` filters the export by `.gitignore` and
+  `.mcp-index-ignore`. Add your own patterns to `.mcp-index-ignore`.
+- `mcp-index artifact push --prepare-only` writes the archive and its metadata
+  locally so you can inspect them before
+  [signing and publishing](docs/guides/artifact-persistence.md#publication-and-signing).
+- `mcp-index repository register <path> --no-artifacts` leaves a repository out
+  of automatic and workspace publishing. `mcp-index artifact push` still works
+  for it.
+
+The FastAPI gateway (`mcp-index serve`) can download an index at startup when its
+workspace has none. Turn that off in the workspace's `.mcp-index.json`:
 
 ```json
-// .mcp-index.json
 {
-  "github_artifacts": {
-    "enabled": false,        // Disable sync entirely
-    "auto_upload": false,    // Manual upload only
-    "auto_download": true,   // Still get team indexes
-    "exclude_patterns": [    // Additional exclusions
-      "internal/*",
-      "proprietary/*"
-    ]
-  }
+  "auto_download": false
 }
 ```
-
-**Privacy Features:**
-- Indexes filtered by .gitignore automatically
-- Additional patterns via .mcp-index-ignore
-- Audit logs show what was excluded
-- Sync disabled by default in Docker minimal version
 
 ## 🆕 Advanced Features
 
 ### Search Result Reranking
 
-Three rerankers are available, configured via the `RERANKER_TYPE` environment variable:
+These rerankers are available, configured via the `RERANKER_TYPE` environment variable:
 
 | Value | Reranker | Notes |
 |---|---|---|
 | `flashrank` | FlashRank | OSS, local, fast (~1–5 ms overhead) |
 | `cross-encoder` | Cross-Encoder | OSS, local, highest quality |
-| `voyage` | Voyage Reranker | Cloud API, requires `VOYAGE_API_KEY` |
+| `voyage` | Voyage Reranker | Cloud API, requires `VOYAGE_API_KEY`, `MCP_DEPLOYMENT_PROFILE=commercial` and `MCP_ALLOW_COMMERCIAL_EGRESS=1` |
 | `none` | Disabled | Default |
 
 ```bash
 export RERANKER_TYPE=flashrank   # or cross-encoder, voyage, none
 ```
 
-Reranking applies only to the semantic retrieval path. BM25/FTS results are not reranked.
-Implementation: `mcp_server/dispatcher/reranker.py`.
+`flashrank` and `cross-encoder` rerank keyword (BM25) results and are skipped for semantic results.
+Implementation: `mcp_server/indexer/reranker.py`.
 
 ### LLM Chunk Summarization
 
@@ -728,7 +750,6 @@ retrieval of intent-based queries. Configured per-profile in `code-index-mcp.pro
 ```yaml
 summarization:
   enabled: true
-  mode: lazy           # lazy (on first query) | comprehensive (at index time)
   provider: openai_compatible
   model_name: gpt-4o-mini
   base_url: "https://api.openai.com/v1"
@@ -737,83 +758,41 @@ summarization:
 ```
 
 > ⚠️ **Security**: Do not summarize untrusted code with cloud LLMs. Hidden instructions in
-> comments can be executed by the summarizer. See the [Security Notes](#-security-notes) section.
+> comments can be executed by the summarizer. See the [Security](#-security-1) section.
 
 Implementation: `mcp_server/indexing/summarization.py`
 
 ### Security-Aware Index Sharing
 
-Prevent accidental sharing of sensitive files:
-
-```bash
-# Analyze current index for security issues
-python scripts/utilities/analyze_gitignore_security.py
-
-# Create secure index export (filters gitignored files)
-python scripts/utilities/secure_index_export.py
-
-# The secure export will:
-# - Exclude all gitignored files
-# - Remove sensitive patterns (*.env, *.key, etc.)
-# - Create audit logs of excluded files
-```
+`mcp-index artifact push` leaves out gitignored files and the patterns in
+`.mcp-index-ignore`, unless you pass `--no-secure`. The filter works on file
+names; it is not a secret scanner.
 
 ### BM25 Hybrid Search
 
-Combines traditional full-text search with semantic search:
+Hybrid mode is a FastAPI gateway feature (`GET /search?mode=hybrid`). It
+combines BM25 and fuzzy search; its semantic branch is disabled. Weights are
+gateway environment variables:
 
-```python
-# The system automatically uses hybrid search when available
-# Configure weights in settings:
-HYBRID_SEARCH_BM25_WEIGHT=0.3
-HYBRID_SEARCH_SEMANTIC_WEIGHT=0.5
-HYBRID_SEARCH_FUZZY_WEIGHT=0.2
+```env
+HYBRID_BM25_WEIGHT=0.5
+HYBRID_FUZZY_WEIGHT=0.2
 ```
 
 ## 🔧 Dispatcher Configuration
 
-### Enhanced Dispatcher (Default)
-The enhanced dispatcher includes timeout protection and automatic fallback:
-
-```python
-from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
-from mcp_server.storage.sqlite_store import SQLiteStore
-
-store = SQLiteStore(".indexes/YOUR_REPO_ID/current.db")
-dispatcher = EnhancedDispatcher(
-    sqlite_store=store,
-    semantic_search_enabled=True,  # Enable if Qdrant available
-    lazy_load=True,               # Load plugins on-demand
-    use_plugin_factory=True       # Use dynamic plugin loading
-)
-
-# Search with automatic optimization
-results = list(dispatcher.search("your query", limit=10))
-```
-
-### Simple Dispatcher (Lightweight Alternative)
-For maximum performance with BM25-only search:
-
-```python
-from mcp_server.dispatcher.simple_dispatcher import create_simple_dispatcher
-
-# Ultra-fast BM25 search without plugin overhead
-dispatcher = create_simple_dispatcher(".indexes/YOUR_REPO_ID/current.db")
-results = list(dispatcher.search("your query", limit=10))
-```
+The default dispatcher loads language plugins on demand and supports semantic
+search. Set `MCP_USE_SIMPLE_DISPATCHER=true` for a lightweight dispatcher that
+only does BM25 search. For programmatic access, use the
+[Python client](#python-client-api-beta-local-api).
 
 ### Configuration Options
 Configure dispatcher behavior via environment variables:
 
 ```env
 # Dispatcher settings
-MCP_DISPATCHER_TIMEOUT=5          # Plugin loading timeout (seconds)
+MCP_PLUGIN_TIMEOUT=5              # Plugin loading timeout (seconds)
 MCP_USE_SIMPLE_DISPATCHER=false   # Use simple dispatcher
-MCP_PLUGIN_LAZY_LOAD=true        # Load plugins on-demand
-
-# Performance tuning
-MCP_BM25_BYPASS_ENABLED=true     # Enable direct BM25 bypass
-MCP_MAX_PLUGIN_MEMORY=1024       # Max memory for plugins (MB)
 
 # Auto-indexing (cross-repo use)
 MCP_AUTO_INDEX=true               # Set false to skip background auto-index on first run
@@ -821,114 +800,62 @@ MCP_AUTO_INDEX_MAX_FILES=100000   # Skip auto-index if repo exceeds this file co
 MCP_PROFILES_PATH=                # Absolute path to a custom profiles YAML (overrides built-in)
 
 # Endpoint overrides (no need to edit profiles.yaml)
-VLLM_EMBEDDING_BASE_URL=          # Override vLLM embedding endpoint (default: http://ai:8001/v1)
-VLLM_SUMMARIZATION_BASE_URL=      # Override summarization endpoint (default: http://win:8002/v1)
+SEMANTIC_EMBEDDING_BASE_URL=      # Override embedding endpoint (default: http://ai:8001/v1)
+SEMANTIC_ENRICHMENT_BASE_URL=     # Override summarization endpoint (default: http://ai:8002/v1)
 ```
 
 ## 🗂️ Index Management
 
-### Centralized Index Storage
+### Index Storage
 
-All indexes are now stored centrally at `.indexes/` (relative to the MCP project) for better organization and to prevent accidental commits:
-
-```
-.indexes/
-├── {repo_hash}/              # Unique hash for each repository
-│   ├── main_abc123.db        # Index for main branch at commit abc123
-│   ├── main_abc123.metadata.json
-│   └── current.db -> main_abc123.db  # Symlink to active index
-├── qdrant/                   # Semantic search embeddings
-│   └── main.qdrant/          # Centralized Qdrant database
-```
-
-**Benefits:**
-- Indexes never accidentally committed to git
-- Reusable across multiple clones of same repository
-- Clear separation between code and indexes
-- Automatic discovery based on git remote
-
-**Migration:**
-For existing repositories with local indexes:
-```bash
-python scripts/move_indexes_to_central.py
-```
+Each registered repository keeps its index in `.mcp-index/` inside the
+repository. Rebuilds write a new database under `.mcp-index/generations/` and
+switch to it only when it is complete; the registry records which one is active.
+Add `.mcp-index/` to your `.gitignore`.
 
 ### For This Repository
 
-This project uses GitHub Actions Artifacts for efficient index sharing, so most users start from a published index baseline instead of rebuilding locally.
+Build the index of this checkout like any other, or restore a shared one if an
+index artifact is available:
 
 ```bash
-# First time setup - pull latest indexes
-mcp-index artifact pull --latest
+export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
+mcp-index repository register .
+mcp-index artifact pull --latest --repository <name>
 
 # After pull, reconcile only your branch/worktree drift
-mcp-index artifact sync
+mcp-index artifact sync --repository <name>
 
-# Share your indexes with the team
-mcp-index artifact push
+# To share your index: prepare it, then sign and publish it
+mcp-index artifact push --repository <name> --prepare-only
 
-# Check sync status
-mcp-index artifact sync
-
-# Optional: Install git hooks for automatic sync
-mcp-index hooks install
-# Now indexes upload automatically on git push
-# and download automatically on git pull
+# Optional: install the git hooks from this source checkout
+mcp-index repository init-hooks
 ```
 
-### For ANY Repository (MCP Index Kit)
+See [Publication and Signing](docs/guides/artifact-persistence.md#publication-and-signing) for the
+steps after `--prepare-only`.
 
-Enable portable index management in any repository with zero GitHub compute costs:
+See [Git hooks](docs/GIT_HOOKS_DOCUMENTATION.md) for what they do.
 
-#### Quick Install
+### For Any Other Repository
+
+Register it and build its index locally:
 
 ```bash
-npm install -g mcp-index-kit
-mcp-index init
+cd /path/to/your-repo
+export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
+mcp-index repository register .
+mcp-index repository sync
 ```
-
-#### How It Works
-
-1. **Zero-Cost Architecture**:
-   - All indexing happens on developer machines
-   - Indexes stored as GitHub Artifacts (free for public repos)
-   - Automatic download on clone, upload on push
-   - No GitHub Actions compute required
-
-2. **Portable Design**:
-   - Single command setup for any repository
-   - Auto-detected by MCP servers and tools
-   - Language/runtime behavior follows the explicit support tiers in `docs/SUPPORT_MATRIX.md`
-   - Enable/disable per repository
-
-3. **Usage**:
-   ```bash
-   # Initialize in your repo
-   cd your-repo
-   mcp-index init
-
-   # Build index locally
-   mcp-index build
-
-   # Push to GitHub Artifacts
-   mcp-index push
-
-   # Pull latest index
-   mcp-index pull
-
-   # Auto sync
-   mcp-index sync
-   ```
 
 #### Configuration
 
 ##### Semantic Search Configuration
 
-To enable semantic search capabilities, you need a Voyage AI API key. Get one from [https://www.voyageai.com/](https://www.voyageai.com/).
-
-**Method 1: Claude Code Configuration (Recommended)**
-
-Create or edit `.mcp.json` in your project root:
+See [Enable Semantic Search](#-enable-semantic-search) for the settings of both
+options. Give the MCP server the same settings you used to build the index. For
+Voyage AI, in the `.mcp.json` of your project:
 
 ```json
 {
@@ -937,127 +864,91 @@ Create or edit `.mcp.json` in your project root:
       "command": "mcp-index",
       "args": ["stdio"],
       "env": {
+        "SEMANTIC_DEFAULT_PROFILE": "commercial_high",
         "VOYAGE_API_KEY": "your-voyage-ai-api-key-here",
-        "SEMANTIC_SEARCH_ENABLED": "true"
+        "OPENAI_API_KEY": "your-openai-key"
       }
     }
   }
 }
 ```
 
+On a wheel install, also add `MCP_PROFILES_PATH` to `env`.
+
 The server label `code-index-mcp` in these examples is a client-local MCP
 server ID, not the Python distribution name.
 
-**Method 2: Claude Code CLI**
-
-```bash
-claude mcp add code-index-mcp -e VOYAGE_API_KEY=your_key -e SEMANTIC_SEARCH_ENABLED=true -- mcp-index stdio
-```
-
-**Method 3: Environment Variables**
-
-```bash
-export VOYAGE_API_KEY=your_key
-export SEMANTIC_SEARCH_ENABLED=true
-```
-
-**Method 4: .env File**
-
-Create a `.env` file in your project root:
-
-```
-VOYAGE_API_KEY=your_key
-SEMANTIC_SEARCH_ENABLED=true
-```
-
-**Check Configuration**
-
-Verify your semantic search setup:
-
-```bash
-mcp-index index check-semantic
-```
-
 ##### Index Configuration
 
-Edit `.mcp-index.json` in your repository:
+`.mcp-index.json` in your repository supports these keys:
 
 ```json
 {
   "enabled": true,
   "auto_download": true,
-  "artifact_retention_days": 30,
   "github_artifacts": {
-    "enabled": true,
-    "max_size_mb": 100
+    "enabled": true
   }
 }
 ```
 
-See [mcp-index-kit](./mcp-index-kit/) for full documentation
-
-
-# View artifact details
-mcp-index artifact info 12345
-```
+`enabled` is described under [Using Against Many Repos](#using-against-many-repos).
+The other two control the gateway's download at startup; either one set to
+`false` turns it off.
 
 #### Index Management
 ```bash
-# Check index status
-mcp-index index status
+# Check a registered repository's index
+mcp-index repository status
 
 # Check compatibility
 mcp-index index check-compatibility
 
-# Rebuild indexes locally only if artifact sync cannot catch up
-mcp-index index rebuild
+# Rebuild the index locally
+export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
+mcp-index repository sync --force-full
 
-# Create backup
+# Back up a legacy code_index.db in the current folder (not .mcp-index/)
 mcp-index index backup my_backup
 
-# Restore from backup
+# Restore that backup
 mcp-index index restore my_backup
 ```
 
 ### GitHub Actions Integration
 
-- **Pull Requests**: Validates developer-provided indexes (no rebuilding)
-- **Merges to Main**: Promotes validated indexes to artifacts
-- **Cost-Efficient**: Uses free GitHub Actions Artifacts storage
-- **Auto-Cleanup**: Old artifacts cleaned up after 30 days
+Indexes are built on developer machines, not in CI. The index workflows run only
+when started by hand; `index-artifact-management.yml` validates an uploaded
+artifact:
 
-### Storage & Cost
-
-- **GitHub Actions Artifacts**: FREE for public repos, included in private repo quotas
-- **Retention**: 7 days for PR artifacts, 30 days for main branch
-- **Size Limits**: 500MB per artifact (compressed)
-- **Automatic Compression**: ~70% size reduction with tar.gz
+```bash
+gh workflow run index-artifact-management.yml -f action=validate -f artifact_name=<name>
+```
 
 ### Developer Workflow
 
 1. **Clone Repository**
    ```bash
-   git clone https://github.com/yourusername/Code-Index-MCP.git
+   git clone https://github.com/<your-username>/Code-Index-MCP.git
    cd Code-Index-MCP
    ```
 
-2. **Get Latest Indexes**
+2. **Build the Index**
    ```bash
-    gh auth login
-    mcp-index artifact pull --latest
+   export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
+   mcp-index repository register .
+   mcp-index repository sync
    ```
-    - This downloads the current full GitHub artifact snapshot.
-    - `mcp-index artifact sync` then reconciles only your local branch/worktree drift when incremental catch-up is appropriate.
+    - `mcp-index artifact sync` reconciles only your local branch/worktree drift after you restore a shared index.
 
 3. **Make Your Changes**
    - Edit code as normal
     - Indexes update automatically via file watcher
 
 4. **Share Updates**
-   ```bash
-   # Your indexes are already updated locally
-    mcp-index artifact push
-   ```
+
+   To publish your index, follow
+   [Publication and Signing](docs/guides/artifact-persistence.md#publication-and-signing).
 
 ### Embedding Model Compatibility
 
@@ -1094,8 +985,8 @@ mcp-index setup semantic
 Settings precedence (highest to lowest):
 1. CLI flags (for one command run)
 2. Environment variables / `.env`
-3. `code-index-mcp.profiles.yaml`
-4. `SEMANTIC_PROFILES_JSON`
+3. `SEMANTIC_PROFILES_JSON`
+4. `code-index-mcp.profiles.yaml`
 5. Built-in defaults
 
 Common controls:
@@ -1124,7 +1015,7 @@ Set `MCP_AUTO_DETECT_LANGUAGES=false` to force `plugins.yaml` language selection
 
 For a dual-profile setup (Voyage + local vLLM/Qwen), set:
 - `VOYAGE_API_KEY`
-- `OPENAI_API_BASE` (for example `http://127.0.0.1:8000/v1`)
+- `SEMANTIC_EMBEDDING_BASE_URL` (for example `http://127.0.0.1:8000/v1`)
 - `OPENAI_API_KEY` (placeholder accepted for local vLLM setups)
 
 If you use a different embedding model, the system will detect incompatibility and rebuild locally with your configuration.
@@ -1142,32 +1033,34 @@ If you use a different embedding model, the system will detect incompatibility a
 
 2. **Implement the plugin interface**
    ```python
-   from mcp_server.plugin_base import PluginBase
-   
-   class MyLanguagePlugin(PluginBase):
-       def __init__(self):
-           self.tree_sitter_language = "my_language"
-       
-       def index(self, file_path: str) -> Dict:
-           # Parse and index the file
-           pass
-       
-       def getDefinition(self, symbol: str, context: Dict) -> Dict:
-           # Find symbol definition
-           pass
-       
-       def getReferences(self, symbol: str, context: Dict) -> List[Dict]:
-           # Find symbol references
-           pass
+   from pathlib import Path
+   from typing import Iterable
+
+   from mcp_server.plugin_base import (
+       IndexShard, IPlugin, Reference, SearchOpts, SearchResult, SymbolDef
+   )
+
+   class Plugin(IPlugin):
+       lang = "my_language"
+
+       def supports(self, path: str | Path) -> bool:
+           return Path(path).suffix == ".mylang"
+
+       def indexFile(self, path: str | Path, content: str) -> IndexShard:
+           ...
+
+       def getDefinition(self, symbol: str) -> SymbolDef | None:
+           ...
+
+       def findReferences(self, symbol: str) -> Iterable[Reference]:
+           ...
+
+       def search(self, query: str, opts: SearchOpts | None = None) -> Iterable[SearchResult]:
+           ...
    ```
 
-3. **Register the plugin**
-   ```python
-   # In dispatcher.py
-   from .plugins.my_language_plugin import MyLanguagePlugin
-   
-   self.plugins['my_language'] = MyLanguagePlugin()
-   ```
+3. **Register the plugin** by adding its language and module to
+   `SPECIFIC_PLUGINS` in `mcp_server/plugins/plugin_factory.py`.
 
 ### Running Tests
 
@@ -1176,7 +1069,7 @@ If you use a different embedding model, the system will detect incompatibility a
 pytest
 
 # Run specific test
-pytest test_python_plugin.py
+pytest tests/test_python_plugin.py
 
 # Measure the current local/offloaded coverage baseline
 make coverage-baseline
@@ -1217,20 +1110,23 @@ docker run --rm -p 8080:8080 \
 #### `GET /symbol`
 Get symbol definition (admin/debug surface — prefer the `symbol_lookup` MCP tool):
 ```
-GET /symbol?symbol_name=parseFile&file_path=/path/to/file.py
+GET /symbol?symbol=parseFile&repository=my-repo
 ```
 Query parameters:
-- `symbol_name` (required): Name of the symbol to find
-- `file_path` (optional): Specific file to search in
+- `symbol` (required): Name of the symbol to find
+- `repository` (optional): Registered repository to search
 
 #### `GET /search`
 Search for code patterns (admin/debug surface — prefer the `search_code` MCP tool):
 ```
-GET /search?query=async+def.*parse&file_extensions=.py,.js
+GET /search?q=parse&language=python&limit=20
 ```
 Query parameters:
-- `query` (required): Search pattern (regex supported)
-- `file_extensions` (optional): Comma-separated list of extensions
+- `q` (required): Search query
+- `mode` (optional): `auto`, `hybrid`, `bm25`, `semantic`, `fuzzy` or `classic`
+- `limit` (optional): Maximum number of results (default 20)
+- `language`, `file_filter` (optional): Filter by language or file path pattern
+- `repository` (optional): Registered repository to search
 - `source_type` (optional): `friction` or `history`
 - `friction_categories` (optional): comma-separated friction categories
 - `history_labels` (optional): comma-separated history issue labels
@@ -1262,87 +1158,23 @@ remote service client.
 
 ### Response Format
 
-All API responses follow a consistent JSON structure:
-
-**Success Response:**
-```json
-{
-  "status": "success",
-  "data": { ... },
-  "timestamp": "2024-01-01T00:00:00Z"
-}
-```
-
-**Error Response:**
-```json
-{
-  "status": "error",
-  "error": "Error message",
-  "code": "ERROR_CODE",
-  "timestamp": "2024-01-01T00:00:00Z"
-}
-```
+`GET /search` returns a JSON list of results and `GET /symbol` returns one symbol
+definition or `null`. Errors use the HTTP status code and a `detail` field.
 
 ## 🚢 Deployment
 
-### Docker Deployment Options
+### Docker
 
-The project includes multiple Docker configurations for different environments:
+Use the published image as shown in [Docker Setup](#-docker-setup). Its default
+command starts the FastAPI admin gateway; add `index-it-mcp stdio` for the MCP
+server. `docker-compose.qdrant.yml` starts a local Qdrant for semantic search.
 
-**Development (Default):**
-```bash
-# Uses docker-compose.yml + Dockerfile
-docker-compose up -d
-# - SQLite database
-# - Uvicorn development server  
-# - Volume mounts for code changes
-# - Debug logging enabled
-```
-
-**Production:**
-```bash
-# Uses docker-compose.production.yml + Dockerfile.production
-docker-compose -f docker-compose.production.yml up -d
-# - PostgreSQL database
-# - Gunicorn + Uvicorn workers
-# - Multi-stage optimized builds
-# - Security hardening (non-root user)
-# - Production logging
-```
-
-**Enhanced Development:**
-```bash
-# Uses both compose files with development overrides
-docker-compose -f docker-compose.yml -f docker-compose.dev.yml up -d
-# - Development base + enhanced debugging
-# - Source code volume mounting
-# - Read-write code access
-```
-
-### Container Restart Behavior
-
-**Important**: By default, `docker-compose restart` uses the **DEVELOPMENT** configuration:
-- `docker-compose restart` → Uses `docker-compose.yml` (Development)
-- `docker-compose -f docker-compose.production.yml restart` → Uses Production
+The other Compose files are not a ready-made install path: they build from
+Dockerfiles in the repository root, and those now live in `docker/dockerfiles/`.
 
 ### Production Deployment
 
-For production environments, we provide:
-
-1. **Multi-stage Docker builds** with security hardening
-2. **PostgreSQL database** with async support
-3. **Redis caching** for performance optimization
-4. **Qdrant vector database** for semantic search
-5. **Prometheus + Grafana** monitoring stack
-6. **Kubernetes manifests** in `k8s/` directory
-7. **nginx reverse proxy** configuration
-
-See our [Deployment Guide](docs/DEPLOYMENT-GUIDE.md) for detailed instructions including:
-- Kubernetes deployment configurations
-- Auto-scaling setup
-- Database optimization
-- Security best practices
-- Monitoring and observability
+See the [Deployment Guide](docs/DEPLOYMENT-GUIDE.md).
 
 ### System Requirements
 
@@ -1350,21 +1182,21 @@ See our [Deployment Guide](docs/DEPLOYMENT-GUIDE.md) for detailed instructions i
 - **Recommended**: 8GB RAM, 4 CPU cores, 50GB SSD storage
 - **Large codebases**: 16GB+ RAM, 8+ CPU cores, 100GB+ SSD storage
 
-## 📦 Releases & Pre-built Indexes
+## 📦 Releases
 
-### Using Pre-built Indexes
+### Downloading Release Files
 
-For quick setup, download pre-built indexes from our GitHub releases:
+From a source checkout, list and download the files attached to a GitHub release:
 
 ```bash
 # List available releases
 python scripts/download-release.py --list
 
-# Download the current pre-built index artifact
+# Download the files of the latest release
 python scripts/download-release.py --latest
 
 # Download specific version
-python scripts/download-release.py --tag v2024.01.15 --output ./my-index
+python scripts/download-release.py --tag v1.6.0 --output ./release
 ```
 
 ### Creating Releases
@@ -1387,11 +1219,8 @@ unreviewed moving branch. See [release gates](docs/operations/v13-release.md).
 
 ### Automatic Index Synchronization
 
-The project includes Git hooks for automatic index synchronization:
-- **Pre-push**: Uploads index changes to GitHub artifacts
-- **Post-merge**: Downloads compatible indexes after pulling
-
-Install hooks with: `mcp-index hooks install`
+Optional Git hooks sync the index after a commit and try to publish it before a
+push. See [Git hooks](docs/GIT_HOOKS_DOCUMENTATION.md).
 
 ## 🤝 Contributing
 
@@ -1468,17 +1297,14 @@ See [ROADMAP.md](ROADMAP.md) for detailed development plans and current progress
 
 ### Optimization Tips
 
-Performance optimization features are implemented and available:
-
-1. **Enable caching**: Redis caching is implemented and configurable via environment variables
-2. **Adjust batch size**: Configurable via `INDEXING_BATCH_SIZE` environment variable
-3. **Use SSD storage**: Improves indexing speed significantly
-4. **Limit file size**: Configurable via `INDEXING_MAX_FILE_SIZE` environment variable
-5. **Parallel processing**: Multi-worker indexing configurable via `INDEXING_MAX_WORKERS`
+1. **Limit file size**: files above `MCP_MAX_FILE_SIZE_BYTES` (default 10 MiB) are not indexed
+2. **Exclude generated files**: add patterns to `.mcp-index-ignore`
+3. **Use SSD storage**: improves indexing speed
+4. **Cache gateway queries in Redis**: set `CACHE_BACKEND=redis` and `REDIS_URL` for `mcp-index serve`
 
 ## 🔒 Security
 
-- **Local-first**: All processing happens locally by default
+- **Local-first**: Text indexing and search run locally. Semantic search sends source code to the providers you configure; see [Privacy](#-privacy--github-artifact-sync)
 - **Path validation**: Prevents directory traversal attacks
 - **Input sanitization**: All queries are sanitized
 - **Sensitive-file exclusions**: Indexing honors ignore policies; this is not a secret scanner. Review source and exports before sharing.

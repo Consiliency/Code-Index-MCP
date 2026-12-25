@@ -4,8 +4,8 @@ MCP Server CLI - Main entry point for command-line tools.
 
 Usage:
     python mcp_cli.py index check-compatibility
-    python mcp_cli.py index rebuild --force
-    python mcp_cli.py index status
+    python mcp_cli.py repository sync --force-full
+    python mcp_cli.py repository status
 """
 
 import sys

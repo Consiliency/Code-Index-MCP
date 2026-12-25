@@ -9,7 +9,7 @@
         "-v", "${workspace}:/workspace",
         "-v", "${HOME}/.mcp-index:/app/.mcp-index",
         "-e", "VOYAGE_API_KEY=${VOYAGE_API_KEY:-}",
-        "${MCP_DOCKER_IMAGE:-ghcr.io/code-index-mcp/mcp-index:minimal}",
+        "${MCP_DOCKER_IMAGE:-ghcr.io/consiliency/code-index-mcp@sha256:db5547ea9d8b24657a6fdee6167c38042e3abb158e44a5e587a32f42a6289923}",
         "mcp-index",
         "stdio"
       ],

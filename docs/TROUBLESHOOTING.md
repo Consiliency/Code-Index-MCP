@@ -5,8 +5,7 @@
 ### 1. MCP Server Returns No Results
 
 **Symptoms:**
-- `mcp-index search` returns 0 results
-- Claude Code MCP tools return empty results
+- Claude Code MCP tools return empty results or `index_unavailable`
 - Direct SQL queries work but MCP doesn't
 
 **Solutions:**
@@ -25,14 +24,13 @@ export MCP_PLUGIN_TIMEOUT=10
 
 #### B. Index Not Found
 ```bash
-# Check if index exists
-ls ~/.mcp/indexes/*/current.db
+# Is the repository registered and ready?
+mcp-index repository list -v
 
-# If missing, create index
-mcp-index index
-
-# Or move existing index to central location
-python scripts/move_indexes_to_central.py
+# If not, register it and build its index
+export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
+mcp-index repository register .
+mcp-index repository sync
 ```
 
 ### 2. Qdrant Lock Conflicts
@@ -71,20 +69,18 @@ export QDRANT_USE_SERVER=false
 
 #### A. Sync Index with Git
 ```bash
-# Sync all indexes with their repositories
-python sync_indexes_with_git.py
+# Update the current repository's index from its committed files
+export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
+mcp-index repository sync
 
-# Check sync status
-python scripts/check_index_status.py
+# Or update every registered repository
+mcp-index repository sync --all
 ```
 
-#### B. Reindex Changed Files
+#### B. Rebuild from Scratch
 ```bash
-# Reindex current directory
-mcp-index reindex
-
-# Or full reindex
-mcp-index index --force
+export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
+mcp-index repository sync --force-full
 ```
 
 ### 4. Performance Issues
@@ -104,14 +100,13 @@ export MCP_USE_SIMPLE_DISPATCHER=true
 
 #### B. Disable Semantic Search
 ```bash
-# In your search commands
-mcp-index search "query" --no-semantic
+export SEMANTIC_SEARCH_ENABLED=false
 ```
 
 #### C. Check Index Size
 ```bash
-# Find large indexes
-du -sh ~/.mcp/indexes/*/*db | sort -h
+# Size of this repository's index
+du -sh .mcp-index
 
 # Consider excluding large generated files
 echo "node_modules/" >> .mcp-index-ignore
@@ -143,7 +138,7 @@ docker-compose up -d
 #### C. Use Native Installation
 ```bash
 # Install without Docker
-pip install -e .
+uv sync --locked
 ```
 
 ### 6. Claude Code Integration Issues
@@ -161,7 +156,7 @@ pip install -e .
 cat .mcp.json
 
 # Check server is running
-ps aux | grep mcp_server_cli
+ps aux | grep 'mcp-index stdio'
 ```
 
 #### B. Restart Claude Code
@@ -171,7 +166,7 @@ ps aux | grep mcp_server_cli
 
 #### C. Use Debug Mode
 ```bash
-# Enable debug logging
+# Log each tool response to stderr
 export MCP_DEBUG=1
 ```
 
@@ -184,41 +179,30 @@ export MCP_DEBUG=1
 **Solutions:**
 
 #### A. Check Supported Languages
-```bash
-# List all supported languages
-mcp-index status | grep -A50 "Supported Languages"
-```
+See [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md), or call the `list_plugins` MCP tool.
 
-#### B. Verify Tree-Sitter Parser
+#### B. Verify Tree-Sitter Grammars
 ```bash
-# Install missing parsers
-pip install tree-sitter-[language]
+mcp-index grammars check
+
+# Download missing grammars
+mcp-index grammars prefetch
 ```
 
 ### 8. Git Integration Issues
 
 **Symptoms:**
 - Repository ID not found
-- Can't determine git remote
 - Index not linking to repository
 
 **Solutions:**
 
 #### A. Check Git Configuration
 ```bash
-# Verify git remote exists
-git remote -v
+# The path must be a Git repository; no remote is needed
+git rev-parse --git-common-dir
 
-# Add remote if missing
-git remote add origin [url]
-```
-
-#### B. Use Path-Based ID
-```bash
-# The system will fall back to path-based hash
-# Check logs for the generated ID
-export MCP_DEBUG=1
-mcp-index index
+mcp-index repository register /path/to/repo
 ```
 
 ### 9. Windows Path-Length Fallback
@@ -238,8 +222,7 @@ tree is clean.
 |----------|---------|-------------|
 | `MCP_USE_SIMPLE_DISPATCHER` | `false` | Use lightweight BM25-only dispatcher |
 | `MCP_PLUGIN_TIMEOUT` | `5` | Seconds before plugin loading timeout |
-| `MCP_DEBUG` | `0` | Enable debug logging (1 = enabled) |
-| `MCP_INDEX_STORAGE_PATH` | `~/.mcp/indexes` | Central index storage location |
+| `MCP_DEBUG` | `0` | Log each tool response, including source code, to stderr (1 = enabled) |
 | `QDRANT_USE_SERVER` | `true` | Use Qdrant server mode vs file mode |
 | `QDRANT_URL` | `http://localhost:6333` | Qdrant server URL |
 | `QDRANT_API_KEY` | None | Required for server-mode Qdrant; must match the server's `QDRANT__SERVICE__API_KEY`. Without it, clients refuse to connect (`qdrant_api_key_missing`); an HTTP 401 from the Qdrant probe means it is wrong |
@@ -249,32 +232,28 @@ tree is clean.
 ## Debug Commands
 
 ```bash
-# Check index status
-python scripts/check_test_indexes.py
+# Registration, readiness and remediation for every repository
+mcp-index repository list -v
 
-# Verify dispatcher functionality
-python scripts/test_mcp_directly.py
+# Details for the current repository
+mcp-index repository status
 
-# Test search performance
-python scripts/test_mcp_performance.py
-
-# Validate all indexes
-python scripts/verify_all_indexes_parallel.py
+# Semantic provider and Qdrant checks
+mcp-index index check-semantic
 ```
 
 ## Getting Help
 
 1. **Check Logs**: Always check stderr output for detailed error messages
-2. **Enable Debug Mode**: `export MCP_DEBUG=1` for verbose logging
-3. **GitHub Issues**: Report bugs at https://github.com/[repo]/issues
+2. **Enable Debug Mode**: `export MCP_DEBUG=1`
+3. **GitHub Issues**: Report bugs at https://github.com/Consiliency/Code-Index-MCP/issues
 4. **Documentation**: See `/docs` directory for detailed guides
 
 ## Quick Fixes Checklist
 
-- [ ] Is the index created? (`mcp-index index`)
-- [ ] Is the index in central location? (`ls ~/.mcp/indexes/`)
+- [ ] Is the repository registered and ready? (`mcp-index repository list -v`)
 - [ ] Are there any lock files? (`rm vector_index.qdrant/.lock`)
 - [ ] Is simple dispatcher faster? (`export MCP_USE_SIMPLE_DISPATCHER=true`)
-- [ ] Is the repository synced? (`python sync_indexes_with_git.py`)
+- [ ] Is the repository synced? (`mcp-index repository sync`)
 - [ ] Are large files excluded? (`.mcp-index-ignore`)
 - [ ] Is debug mode helpful? (`export MCP_DEBUG=1`)

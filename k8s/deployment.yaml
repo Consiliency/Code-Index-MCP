@@ -23,7 +23,7 @@ spec:
       serviceAccountName: code-index-mcp
       containers:
       - name: code-index-mcp
-        image: code-index-mcp:latest
+        image: ghcr.io/consiliency/code-index-mcp@sha256:db5547ea9d8b24657a6fdee6167c38042e3abb158e44a5e587a32f42a6289923
         imagePullPolicy: Always
         ports:
         - containerPort: 8000

@@ -46,7 +46,7 @@ MCP_PYTHON_PATH        # Python executable path
 2. **Configuration Templates**: Created `.mcp.json.template` with variable substitution
 3. **Setup Script**: Created `setup_environment.py` for easy environment configuration
 4. **Path Migration**: Fixed 211 out of 237 files with hardcoded paths
-5. **Environment Files**: Generated `.env.docker` and `.env.native` for different environments
+5. **Environment Files**: `.env.docker` and `.env.native` hold the defaults for each environment
 
 ### 📊 Results
 - **Before**: 237 files with hardcoded paths
@@ -63,16 +63,16 @@ MCP_PYTHON_PATH        # Python executable path
 ### Setting Up a New Environment
 ```bash
 # 1. Clone the repository
-git clone https://github.com/example/Code-Index-MCP.git
+git clone https://github.com/Consiliency/Code-Index-MCP.git
 cd Code-Index-MCP
 
 # 2. Run setup script
 python scripts/setup_environment.py
 
-# 3. For Docker environment
+# 3. Prepare the Docker environment file
 python scripts/setup_environment.py --docker
 
-# 4. For native environment  
+# 4. Prepare the environment file for this machine
 python scripts/setup_environment.py --native
 ```
 

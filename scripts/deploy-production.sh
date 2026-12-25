@@ -3,6 +3,7 @@ set -euo pipefail
 
 # Production Deployment Script for MCP Server
 # This script handles the complete production deployment process
+# VERSION must be a tag of the image. 1.6.0 is published by digest and has no version tag.
 
 # Color codes for output
 RED='\033[0;31m'
@@ -16,7 +17,7 @@ DEPLOYMENT_ENV=${DEPLOYMENT_ENV:-production}
 NAMESPACE=${NAMESPACE:-mcp-system}
 DEPLOYMENT_NAME=${DEPLOYMENT_NAME:-code-index-mcp}
 DOCKER_REGISTRY=${DOCKER_REGISTRY:-ghcr.io}
-DOCKER_IMAGE=${DOCKER_IMAGE:-$DOCKER_REGISTRY/your-org/code-index-mcp}
+DOCKER_IMAGE=${DOCKER_IMAGE:-$DOCKER_REGISTRY/consiliency/code-index-mcp}
 ROLLBACK_ON_FAILURE=${ROLLBACK_ON_FAILURE:-true}
 HEALTH_CHECK_RETRIES=${HEALTH_CHECK_RETRIES:-10}
 HEALTH_CHECK_INTERVAL=${HEALTH_CHECK_INTERVAL:-30}

@@ -23,9 +23,9 @@ This guide provides comprehensive information on configuring the Code-Index-MCP 
 
 For release containers, replace every `<published-digest>` placeholder below
 with the digest from the accepted GitHub release's `image-reference.txt` asset,
-or use the Docker installer's generated configuration. Set `MCP_DOCKER_IMAGE`
-to that full digest reference when using a client that expands environment
-variables. There is no version-tag or `latest`-tag fallback for `1.6.0`.
+or use the Docker installer's generated configuration. The shipped templates use
+the published image; set `MCP_DOCKER_IMAGE` to a full digest reference to use
+another one. There is no version-tag or `latest`-tag fallback for `1.6.0`.
 >
 > **Public alpha repository model**: one server can serve many unrelated
 > repositories, with one registered worktree per git common directory. Only the
@@ -39,7 +39,7 @@ variables. There is no version-tag or `latest`-tag fallback for `1.6.0`.
 2. [Environment Detection](#environment-detection)
 3. [Configuration Templates](#configuration-templates)
 4. [Manual Configuration](#manual-configuration)
-5. [Multi-Repository and Smart Plugin Loading](#multi-repository-and-smart-plugin-loading)
+5. [Multi-Repository Setup](#multi-repository-setup)
 5. [Advanced Configurations](#advanced-configurations)
 6. [Troubleshooting](#troubleshooting)
 7. [Security Considerations](#security-considerations)
@@ -76,9 +76,6 @@ The setup script automatically detects your environment:
 
 # Interactive mode with options
 ./scripts/setup-mcp-json.sh --interactive
-
-# Force specific environment
-./scripts/setup-mcp-json.sh --env docker
 ```
 
 ### Detection Logic
@@ -86,7 +83,7 @@ The setup script automatically detects your environment:
 | Environment | Detection Method | Configuration Used |
 |-------------|-----------------|-------------------|
 | Dev Container | Checks for `/.dockerenv` file | `native.json` |
-| Docker Available | Checks `docker` command | `docker-minimal.json` |
+| Docker Available | Checks that `docker ps` works | `docker-standard.json` with a Voyage key, else `docker-minimal.json` |
 | WSL | Checks `/proc/version` for "microsoft" | `wsl-docker.json` |
 | Native | Default if others not detected | `native.json` |
 
@@ -111,9 +108,7 @@ gateway, not as MCP client registration.
         "PYTHONPATH": "${workspace}",
         "VOYAGE_API_KEY": "${VOYAGE_API_KEY:-}",
         "SEMANTIC_SEARCH_ENABLED": "${SEMANTIC_SEARCH_ENABLED:-false}",
-        "MCP_WORKSPACE_ROOT": "${workspace}",
-        "MCP_ARTIFACT_SYNC": "${MCP_ARTIFACT_SYNC:-false}",
-        "LOG_LEVEL": "${LOG_LEVEL:-INFO}"
+        "MCP_WORKSPACE_ROOT": "${workspace}"
       }
     }
   }
@@ -139,68 +134,20 @@ For the current named-client and transport matrix, see
 
 **File:** `.mcp.json.templates/docker-minimal.json`
 
-```json
-{
-  "mcpServers": {
-    "code-index-minimal": {
-      "command": "docker",
-      "args": [
-        "run",
-        "-i",
-        "--rm",
-        "-v", "${workspace}:/workspace",
-        "-v", "${HOME}/.mcp-index:/app/.mcp-index",
-        "-e", "MCP_WORKSPACE_ROOT=/workspace",
-        "-e", "LOG_LEVEL=${LOG_LEVEL:-INFO}",
-        "-e", "MCP_ARTIFACT_SYNC=false",
-        "${MCP_DOCKER_IMAGE:-ghcr.io/consiliency/code-index-mcp@sha256:<published-digest>}",
-        "mcp-index",
-        "stdio"
-      ]
-    }
-  }
-}
-```
+Runs `mcp-index stdio` in the published image with the workspace mounted at
+`/workspace`, for keyword search without a provider key.
 
-**Features:**
-- Privacy-first (no external API calls)
-- No artifact sync
-- Basic code search functionality; see [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md)
-- Smallest image size
+The Docker templates start the server without a registered repository, so searches
+return `index_unavailable`. For a ready-to-use Docker setup, use the installer in the
+[Docker guide](DOCKER_GUIDE.md).
 
 ### Docker Standard Configuration
 
 **File:** `.mcp.json.templates/docker-standard.json`
 
-```json
-{
-  "mcpServers": {
-    "code-index-standard": {
-      "command": "docker",
-      "args": [
-        "run",
-        "-i",
-        "--rm",
-        "-v", "${workspace}:/workspace",
-        "-v", "${HOME}/.mcp-index:/app/.mcp-index",
-        "-e", "MCP_WORKSPACE_ROOT=/workspace",
-        "-e", "VOYAGE_API_KEY=${VOYAGE_API_KEY:-}",
-        "-e", "SEMANTIC_SEARCH_ENABLED=${SEMANTIC_SEARCH_ENABLED:-true}",
-        "-e", "MCP_ARTIFACT_SYNC=${MCP_ARTIFACT_SYNC:-true}",
-        "-e", "LOG_LEVEL=${LOG_LEVEL:-INFO}",
-        "${MCP_DOCKER_IMAGE:-ghcr.io/consiliency/code-index-mcp@sha256:<published-digest>}",
-        "mcp-index",
-        "stdio"
-      ]
-    }
-  }
-}
-```
-
-**Features:**
-- Semantic search with Voyage AI
-- GitHub artifact synchronization
-- Optimal for most use cases
+The same, and passes on `VOYAGE_API_KEY`. It does not set
+`SEMANTIC_SEARCH_ENABLED`, which is `false` in the published image, so this is
+keyword search too.
 
 ### Docker Sidecar Configuration
 
@@ -221,27 +168,18 @@ For the current named-client and transport matrix, see
       "env": {
         "MCP_WORKSPACE_ROOT": "/workspace",
         "VOYAGE_API_KEY": "${VOYAGE_API_KEY:-}",
-        "SEMANTIC_SEARCH_ENABLED": "${SEMANTIC_SEARCH_ENABLED:-false}",
-        "LOG_LEVEL": "${LOG_LEVEL:-INFO}"
+        "SEMANTIC_SEARCH_ENABLED": "${SEMANTIC_SEARCH_ENABLED:-false}"
       }
     }
   }
 }
 ```
 
-**Use Cases:**
-- Nested container scenarios
-- VS Code dev containers
-- Avoiding dependency conflicts
-
-**Setup:**
-```bash
-# Start sidecar container
-docker-compose -f docker/compose/development/docker-compose.mcp-sidecar.yml up -d
-
-# Use sidecar configuration
-cp .mcp.json.templates/docker-sidecar.json .mcp.json
-```
+It connects to the container from
+`docker/compose/development/docker-compose.mcp-sidecar.yml`. That container cannot
+build or search an index as it is; see the
+[Docker guide](DOCKER_GUIDE.md#option-2-docker-sidecar-pattern). In a dev container,
+use the native configuration.
 
 ## Manual Configuration
 
@@ -279,17 +217,15 @@ Every `.mcp.json` file follows this structure:
 | Variable | Description | Values |
 |----------|-------------|--------|
 | `MCP_WORKSPACE_ROOT` | Root directory to index | Path |
-| `LOG_LEVEL` | Logging verbosity | DEBUG, INFO, WARN, ERROR |
-| `MCP_MAX_FILE_SIZE` | Max file size to index | Bytes (default: 10MB) |
+| `MCP_ALLOWED_ROOTS` | Directories the server may read and index | Paths separated by `:` (`;` on Windows) |
+| `MCP_MAX_FILE_SIZE_BYTES` | Max file size to index | Bytes (default: 10485760) |
 
 #### Feature Flags
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `SEMANTIC_SEARCH_ENABLED` | Enable AI-powered search | false |
-| `MCP_ARTIFACT_SYNC` | Enable GitHub sync | false |
-| `AUTO_UPLOAD` | Auto-upload indexes | false |
-| `AUTO_DOWNLOAD` | Auto-download indexes | true |
+| `SEMANTIC_SEARCH_ENABLED` | Enable AI-powered search | true (false in the published image) |
+| `MCP_AUTO_INDEX` | Index in the background on first run | true |
 
 #### API Keys
 
@@ -302,31 +238,35 @@ Every `.mcp.json` file follows this structure:
 
 ### Multi-Repository Setup
 
-For one shared server, mount or allow the unrelated repository roots, register
-one worktree per git common directory, and check readiness before MCP tool use:
+For one shared server, allow the unrelated repository roots, register one worktree
+per git common directory, and check readiness before MCP tool use:
 
 ```json
 {
   "mcpServers": {
     "code-index": {
-      "command": "docker",
-      "args": [
-        "run", "-i", "--rm",
-        "-v", "${HOME}/projects/repo-a:/repos/repo-a",
-        "-v", "${HOME}/projects/repo-b:/repos/repo-b",
-        "-e", "MCP_ALLOWED_ROOTS=/repos/repo-a:/repos/repo-b",
-        "ghcr.io/consiliency/code-index-mcp@sha256:<published-digest>"
-      ]
+      "command": "mcp-index",
+      "args": ["stdio"],
+      "env": {
+        "MCP_ALLOWED_ROOTS": "/home/me/projects/repo-a:/home/me/projects/repo-b",
+        "SEMANTIC_SEARCH_ENABLED": "false"
+      }
     }
   }
 }
 ```
 
-Then register and inspect:
+Set `SEMANTIC_SEARCH_ENABLED` to `true` if a semantic provider is configured.
+
+Then register and index each one:
 
 ```bash
-mcp-index repository register /repos/repo-a
-mcp-index repository register /repos/repo-b
+cd /home/me/projects/repo-a
+export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
+mcp-index repository register .
+mcp-index repository sync
+
+# Repeat for the other repositories, then check readiness
 mcp-index repository list -v
 ```
 
@@ -338,6 +278,9 @@ than one shared multi-worktree index.
 
 ### Custom Docker Images
 
+The `docker run` examples from here on show one option each. A working setup also
+needs the [settings the launcher uses](DOCKER_GUIDE.md#docker-run-settings).
+
 Use locally built or custom images:
 
 ```json
@@ -348,7 +291,8 @@ Use locally built or custom images:
       "args": [
         "run", "-i", "--rm",
         "-v", "${workspace}:/workspace",
-        "my-company/mcp-index:custom"
+        "registry.example.com/code-index-mcp:custom",
+        "mcp-index", "stdio"
       ]
     }
   }
@@ -369,7 +313,8 @@ Add Docker resource constraints:
         "--memory", "2g",
         "--cpus", "2",
         "-v", "${workspace}:/workspace",
-        "ghcr.io/consiliency/code-index-mcp@sha256:<published-digest>"
+        "ghcr.io/consiliency/code-index-mcp@sha256:<published-digest>",
+        "mcp-index", "stdio"
       ]
     }
   }
@@ -378,7 +323,7 @@ Add Docker resource constraints:
 
 ### Network Isolation
 
-For maximum security:
+Without network access, only text search works:
 
 ```json
 {
@@ -388,12 +333,10 @@ For maximum security:
       "args": [
         "run", "-i", "--rm",
         "--network", "none",
-        "-v", "${workspace}:/workspace:ro",
-        "ghcr.io/consiliency/code-index-mcp@sha256:<published-digest>"
-      ],
-      "env": {
-        "MCP_ARTIFACT_SYNC": "false"
-      }
+        "-v", "${workspace}:/workspace",
+        "ghcr.io/consiliency/code-index-mcp@sha256:<published-digest>",
+        "mcp-index", "stdio"
+      ]
     }
   }
 }
@@ -454,7 +397,8 @@ MCP server did not respond within timeout
 
 ### Debug Mode
 
-Enable debug logging:
+Log each tool response, including the source code in it, to stderr with
+`MCP_DEBUG=1`:
 
 ```json
 {
@@ -464,9 +408,9 @@ Enable debug logging:
       "args": [
         "run", "-i", "--rm",
         "-v", "${workspace}:/workspace",
-        "-e", "LOG_LEVEL=DEBUG",
-        "-e", "MCP_DEBUG=true",
-        "ghcr.io/consiliency/code-index-mcp@sha256:<published-digest>"
+        "-e", "MCP_DEBUG=1",
+        "ghcr.io/consiliency/code-index-mcp@sha256:<published-digest>",
+        "mcp-index", "stdio"
       ]
     }
   }
@@ -478,21 +422,15 @@ Enable debug logging:
 Test your configuration:
 
 ```bash
-# Test MCP connection
-echo '{"jsonrpc":"2.0","method":"initialize","id":1,"params":{}}' | docker run -i --rm ghcr.io/consiliency/code-index-mcp@sha256:<published-digest>
-
-# Expected response:
-# {"jsonrpc":"2.0","id":1,"result":{"capabilities":...}}
+# The image and CLI start
+docker run --rm "$MCP_DOCKER_IMAGE" mcp-index --version
 ```
 
 ## Security Considerations
 
 ### Best Practices
 
-1. **Use Read-Only Mounts** when possible:
-   ```json
-   "-v", "${workspace}:/workspace:ro"
-   ```
+1. **Keep the workspace writable**: the index is written to `.mcp-index/` in it.
 
 2. **Disable Network** for offline usage:
    ```json
@@ -507,7 +445,7 @@ echo '{"jsonrpc":"2.0","method":"initialize","id":1,"params":{}}' | docker run -
 
 4. **Use Non-Root User** (built into our images):
    ```dockerfile
-   USER mcp-user
+   USER mcp
    ```
 
 5. **Validate Environment Variables**:
@@ -526,41 +464,9 @@ The system automatically filters sensitive files:
 - Files matching `.gitignore`
 - Files matching `.mcp-index-ignore`
 
-**Additional Security:**
-```json
-{
-  "github_artifacts": {
-    "enabled": false,
-    "exclude_patterns": [
-      "internal/*",
-      "credentials/*",
-      "*.secret"
-    ]
-  }
-}
-```
-
-### Audit Logging
-
-Enable security audit logs:
-
-```json
-{
-  "mcpServers": {
-    "code-index-audit": {
-      "command": "docker",
-      "args": [
-        "run", "-i", "--rm",
-        "-v", "${workspace}:/workspace:ro",
-        "-v", "${HOME}/mcp-audit:/app/logs",
-        "-e", "MCP_AUDIT_LOG=/app/logs/audit.log",
-        "-e", "MCP_SECURITY_MODE=strict",
-        "ghcr.io/consiliency/code-index-mcp@sha256:<published-digest>"
-      ]
-    }
-  }
-}
-```
+Add your own patterns to `.mcp-index-ignore`.
+`mcp-index repository register <path> --no-artifacts` leaves a repository out of
+automatic and workspace publishing. `mcp-index artifact push` still works for it.
 
 ## Next Steps
 

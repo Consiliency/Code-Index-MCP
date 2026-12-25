@@ -369,9 +369,8 @@ class MCPDiagnostics:
                     "issue": "No index available",
                     "fix": "Create an index for the repository",
                     "commands": [
-                        "mcp-index index",
-                        "# or",
-                        "claude-index create --repo . --path .",
+                        "mcp-index repository register .",
+                        "mcp-index repository sync",
                     ],
                 }
             )

@@ -30,13 +30,7 @@ uv sync --locked --python 3.14
 
 **Solution**:
 ```bash
-# Ensure you're in virtual environment
-source venv/bin/activate  # Linux/Mac
-# or
-venv\Scripts\activate  # Windows
-
-# Reinstall dependencies
-pip install -r requirements.txt
+uv sync --locked
 ```
 
 ### Tree-sitter Build Errors
@@ -62,12 +56,12 @@ pip install -r requirements.txt
 
 **Solution**:
 ```bash
-# Find process using port 8000
-lsof -i :8000  # Linux/Mac
-netstat -ano | findstr :8000  # Windows
+# Find process using the default port 8765
+lsof -i :8765  # Linux/Mac
+netstat -ano | findstr :8765  # Windows
 
 # Kill the process or use different port
-uvicorn mcp_server.gateway:app --port 8001
+mcp-index serve --port 9123
 ```
 
 ### Import Errors
@@ -88,7 +82,7 @@ export PYTHONPATH="${PYTHONPATH}:$(pwd)"
 **Problem**: `Plugin 'python' not found`
 
 **Solution**:
-1. Check plugin is registered in dispatcher.py
+1. Check plugin is listed in `SPECIFIC_PLUGINS` in `mcp_server/plugins/plugin_factory.py`
 2. Verify plugin file exists in correct location
 3. Check for import errors in plugin
 
@@ -96,14 +90,8 @@ export PYTHONPATH="${PYTHONPATH}:$(pwd)"
 **Problem**: `Language 'python' not available`
 
 **Solution**:
-```python
-# Install language grammar
-from tree_sitter import Language
-
-Language.build_library(
-    'build/languages.so',
-    ['vendor/tree-sitter-python']
-)
+```bash
+mcp-index grammars prefetch
 ```
 
 ## Performance Issues
@@ -112,40 +100,28 @@ Language.build_library(
 **Problem**: Indexing takes too long for large codebases
 
 **Solutions**:
-1. **Increase batch size**:
+1. **Skip large files** (default limit 10 MiB):
    ```bash
-   export INDEX_BATCH_SIZE=1000
+   export MCP_MAX_FILE_SIZE_BYTES=5242880  # 5MB
    ```
 
-2. **Skip large files**:
-   ```bash
-   export MAX_FILE_SIZE=5242880  # 5MB
-   ```
+2. **Exclude files**: add patterns to `.mcp-index-ignore`
 
-3. **Use faster storage**: Move index to SSD
-
-4. **Limit file types**:
-   ```python
-   # Only index specific extensions
-   ALLOWED_EXTENSIONS = ['.py', '.js', '.cpp']
-   ```
+3. **Use faster storage**: Move the repository to SSD
 
 ### High Memory Usage
 **Problem**: Server using too much RAM
 
 **Solutions**:
-1. **Limit cache size**:
+1. **Limit plugin memory** (default 1024 MB):
    ```bash
-   export CACHE_SIZE_MB=512
+   export MCP_MAX_MEMORY_MB=512
    ```
 
-2. **Enable garbage collection**:
-   ```python
-   import gc
-   gc.collect()  # Force garbage collection
+2. **Limit the gateway cache** (default 100 MB):
+   ```bash
+   export CACHE_MAX_MEMORY_MB=50
    ```
-
-3. **Process files in chunks**
 
 ## API Errors
 
@@ -167,8 +143,7 @@ Language.build_library(
 
 **Solution**:
 1. Check server logs for stack trace
-2. Enable debug mode: `export DEBUG=true`
-3. Common causes:
+2. Common causes:
    - Plugin crashes
    - Database locked
    - Out of memory
@@ -198,23 +173,12 @@ chmod 644 problem_file.py
 ### Symlink Issues
 **Problem**: Symbolic links not followed
 
-**Solution**:
-```python
-# Enable symlink following
-FOLLOW_SYMLINKS = True
-```
+**Solution**: The indexer does not follow symbolic links. Register the real path instead.
 
 ## Debug Mode
 
-Enable detailed logging:
 ```bash
-# Set log level
-export LOG_LEVEL=DEBUG
-
-# Enable FastAPI debug mode
-export DEBUG=true
-
-# Start server with reload
+# Start the admin gateway with verbose server logs
 uvicorn mcp_server.gateway:app --reload --log-level debug
 ```
 
@@ -222,8 +186,8 @@ uvicorn mcp_server.gateway:app --reload --log-level debug
 
 If you're still having issues:
 
-1. **Check existing issues**: [GitHub Issues](https://github.com/yourusername/Code-Index-MCP/issues)
-2. **Ask in discussions**: [GitHub Discussions](https://github.com/yourusername/Code-Index-MCP/discussions)
+1. **Check existing issues**: [GitHub Issues](https://github.com/Consiliency/Code-Index-MCP/issues)
+2. **Ask in discussions**: [GitHub Discussions](https://github.com/Consiliency/Code-Index-MCP/discussions)
 3. **Create a bug report** with:
    - Error message and stack trace
    - Steps to reproduce
@@ -234,29 +198,7 @@ If you're still having issues:
 
 | Error | Likely Cause | Solution |
 |-------|--------------|----------|
-| `ConnectionRefusedError` | Server not running | Start server with `uvicorn` |
+| `ConnectionRefusedError` | Server not running | Start server with `mcp-index serve` |
 | `JSONDecodeError` | Invalid request body | Check API request format |
 | `TimeoutError` | Large file or slow system | Increase timeout settings |
-| `MemoryError` | Out of RAM | Reduce batch size or file limits |
-| `KeyError: 'symbol_name'` | Missing required field | Check API documentation |
-
-## Performance Tuning
-
-### Recommended Settings for Large Codebases
-```bash
-# .env file
-INDEX_BATCH_SIZE=1000
-MAX_FILE_SIZE=10485760  # 10MB
-CACHE_SIZE_MB=1024
-WORKER_THREADS=4
-ENABLE_PROFILING=true
-```
-
-### Database Optimization
-```sql
--- Optimize SQLite
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-PRAGMA cache_size = -64000;  -- 64MB
-PRAGMA temp_store = MEMORY;
-```
+| `MemoryError` | Out of RAM | Lower `MCP_MAX_MEMORY_MB` or file limits |

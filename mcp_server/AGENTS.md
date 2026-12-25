@@ -113,7 +113,7 @@ curl "http://localhost:8000/symbol?symbol_name=parse&file_path=mcp_server/gatewa
 curl "http://localhost:8000/search?query=def%20parse&limit=10"
 
 # Debugging
-tail -f mcp_server.log  # If logging is configured
+mcp-index stdio 2>stderr.log  # Server logs go to stderr
 ```
 
 ## CODE_STYLE_PREFERENCES
