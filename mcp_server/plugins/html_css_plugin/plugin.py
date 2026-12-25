@@ -32,6 +32,7 @@ from ...plugin_base import (
 )
 from ...storage.sqlite_store import SQLiteStore
 from ...utils.fuzzy_indexer import FuzzyIndexer
+from ...utils.treesitter_wrapper import node_text, source_lines
 from ..language_registry import LANGUAGE_CONFIGS
 
 logger = logging.getLogger(__name__)
@@ -307,7 +308,7 @@ class Plugin(IPlugin, IHtmlCssPlugin, ILanguageAnalyzer):
                 return Result.success_result([])
 
             content = path.read_text(encoding="utf-8")
-            lines = content.splitlines()
+            lines = source_lines(content)
 
             if line >= len(lines):
                 return Result.success_result([])
@@ -708,7 +709,7 @@ class Plugin(IPlugin, IHtmlCssPlugin, ILanguageAnalyzer):
                     # Find tag name in start_tag
                     for tag_child in child.children:
                         if tag_child.type == "tag_name":
-                            tag_name = content[tag_child.start_byte : tag_child.end_byte]
+                            tag_name = node_text(tag_child)
                             break
                     break
 
@@ -849,14 +850,12 @@ class Plugin(IPlugin, IHtmlCssPlugin, ILanguageAnalyzer):
                         # Extract attribute name and value
                         for attr_part in attr_child.children:
                             if attr_part.type == "attribute_name":
-                                attr_name = content[attr_part.start_byte : attr_part.end_byte]
+                                attr_name = node_text(attr_part)
                             elif attr_part.type == "quoted_attribute_value":
                                 # Get the actual value inside the quotes
                                 for value_child in attr_part.children:
                                     if value_child.type == "attribute_value":
-                                        attr_value = content[
-                                            value_child.start_byte : value_child.end_byte
-                                        ]
+                                        attr_value = node_text(value_child)
                                         break
 
                         if attr_name is not None:
@@ -959,7 +958,7 @@ class Plugin(IPlugin, IHtmlCssPlugin, ILanguageAnalyzer):
             keyframe_name = None
             for child in node.children:
                 if child.type == "keyframes_name":
-                    keyframe_name = content[child.start_byte : child.end_byte]
+                    keyframe_name = node_text(child)
                     break
 
             if keyframe_name:
@@ -997,7 +996,7 @@ class Plugin(IPlugin, IHtmlCssPlugin, ILanguageAnalyzer):
         ]:
             # Extract other @rules
             rule_type = node.type.replace("_statement", "")
-            rule_text = content[node.start_byte : node.end_byte]
+            rule_text = node_text(node)
 
             # For rules with blocks, extract just the part before the block
             if "{" in rule_text:
@@ -1044,10 +1043,10 @@ class Plugin(IPlugin, IHtmlCssPlugin, ILanguageAnalyzer):
 
             for child in node.children:
                 if child.type == "property_name":
-                    prop_name = content[child.start_byte : child.end_byte]
+                    prop_name = node_text(child)
                 elif child.type not in [":", ";", " ", "\n"]:
                     # Collect all value parts
-                    prop_value_parts.append(content[child.start_byte : child.end_byte])
+                    prop_value_parts.append(node_text(child))
 
             if prop_name and prop_name.startswith("--"):
                 # CSS variable
@@ -1086,7 +1085,7 @@ class Plugin(IPlugin, IHtmlCssPlugin, ILanguageAnalyzer):
                     break
 
             if name_node:
-                mixin_name = content[name_node.start_byte : name_node.end_byte]
+                mixin_name = node_text(name_node)
                 symbol_info = {
                     "symbol": f"@mixin {mixin_name}",
                     "kind": "mixin",
@@ -1103,7 +1102,7 @@ class Plugin(IPlugin, IHtmlCssPlugin, ILanguageAnalyzer):
     def _extract_css_selectors(self, selectors_node: Node, content: str) -> List[str]:
         """Extract selectors from a selectors node."""
         # For simple cases, just extract the text content
-        selector_text = content[selectors_node.start_byte : selectors_node.end_byte]
+        selector_text = node_text(selectors_node)
 
         # Split by comma for multiple selectors
         if "," in selector_text:
@@ -1185,7 +1184,7 @@ class Plugin(IPlugin, IHtmlCssPlugin, ILanguageAnalyzer):
                         continue
 
                     content = path.read_text(encoding="utf-8")
-                    lines = content.splitlines()
+                    lines = source_lines(content)
 
                     for i, line in enumerate(lines):
                         found = False
@@ -1229,7 +1228,7 @@ class Plugin(IPlugin, IHtmlCssPlugin, ILanguageAnalyzer):
                         continue
 
                     content = path.read_text(encoding="utf-8")
-                    lines = content.splitlines()
+                    lines = source_lines(content)
 
                     for i, line in enumerate(lines):
                         # Look for the symbol as a selector or reference
