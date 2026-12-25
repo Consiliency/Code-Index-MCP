@@ -1002,6 +1002,7 @@ async def startup_event():
                 settings=settings,
                 profile=settings.get_semantic_default_profile(),
                 strict=settings.semantic_strict_mode,
+                previous=semantic_setup_report,
             )
 
         semantic_setup_status = semantic_setup_report.to_dict()
