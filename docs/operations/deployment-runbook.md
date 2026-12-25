@@ -36,12 +36,13 @@ workspace.
 | `wrong_branch` | The checkout is not on the tracked/default branch. | Switch to the tracked branch or register the intended repo path. |
 | `stale_commit` | The index is behind `HEAD`. | Reindex or fetch the matching artifact, then reconcile workspace state. |
 | `missing_index` | No durable local index exists. | Reindex or fetch workspace state before querying. |
-| `partial_index_failure` | Text indexing failed during an update and persisted a fail-closed marker. A semantic-only failure normally does not set this state. | Run a full reindex or hydrate a known-good artifact, then reconcile workspace state. |
+| `partial_index_failure` | Text indexing failed during an update. After a failed sync the previous index stays in service while it matches `HEAD`; after a failed `reindex` call queries are refused. A semantic-only failure normally does not set this state. | Run a full reindex or hydrate a known-good artifact, then reconcile workspace state. |
 
 Status surfaces are not query results. Query tools still return
 `index_unavailable` with `safe_fallback: "native_search"` for non-ready cases.
-The one exception is a staged rebuild whose owner is alive: queries keep
-serving the published generation, labelled `stale_commit` with a `rebuild`
+A failed or killed build does not make a healthy index non-ready by itself.
+The one exception to the refusal is a staged rebuild whose owner is alive:
+queries keep serving the published generation, labelled `stale_commit` with a `rebuild`
 object while a newer commit is indexed; see the readiness notes in
 [`../SUPPORT_MATRIX.md`](../SUPPORT_MATRIX.md) (#145).
 Because multi-repo and STDIO remain beta, the current MRREADY verdict is

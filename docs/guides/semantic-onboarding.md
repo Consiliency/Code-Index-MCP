@@ -338,7 +338,8 @@ semantic search reports that it is not ready and why. The next
 `mcp-index repository sync` for that repository, or the next commit, continues
 with the missing summaries and vectors. A running server also tries again by
 itself, after 5 minutes, then 15 minutes, 1, 4 and 12 hours later, and stops
-after the fifth try. It does not do so if the semantic work ended its process.
+after the fifth try. A restart starts the count again, and each running server
+counts for itself. It does not try again if the semantic work ended its process.
 `repository sync --all` only reports the gap. If a repeated sync makes no progress, the published index stays in use
 unchanged. If the process is stopped, the staged generation is discarded with
 every summary written in it.
@@ -363,9 +364,10 @@ Existing vectors are not always kept. If an update to a new commit cannot reach
 the embedding provider or the vector store when it starts, or if the process is
 killed while it works, the next repair embeds the whole repository again. So
 does a repair that finds some stored vectors missing from the vector store. That
-costs as many embedding calls as a full rebuild. If the whole collection is gone,
-or the embedding model or its settings changed, run
-`mcp-index repository sync --force-full`.
+costs as many embedding calls as a full rebuild. That also happens if the whole
+collection is gone, or if the embedding model or its settings changed and a new
+commit was indexed since. Without a new commit, run
+`mcp-index repository sync --force-full` after such a change.
 
 Finishing a large repository with repeated syncs can take many of them.
 `mcp-index repository summarize` fills in the summaries first and keeps its work
