@@ -53,6 +53,19 @@ def expand_template_vars(template_str: str, env_vars: dict) -> str:
     return re.sub(pattern, replace_var, template_str)
 
 
+def backup_file(path: Path) -> None:
+    """Copy a file aside, never over an earlier copy: that may be the user's only one."""
+    backup = path.with_name(f"{path.name}.backup")
+    number = 0
+    while backup.exists():
+        if backup.read_bytes() == path.read_bytes():
+            return
+        number += 1
+        backup = path.with_name(f"{path.name}.backup.{number}")
+    shutil.copy2(path, backup)
+    logger.info(f"✓ Kept the previous file as {backup}")
+
+
 def setup_mcp_config(force: bool = False):
     """
     Generate .mcp.json from template.
@@ -76,7 +89,6 @@ def setup_mcp_config(force: bool = False):
     env_vars = {
         "MCP_WORKSPACE_ROOT": str(PathUtils.get_workspace_root()),
         "MCP_INDEX_STORAGE_PATH": str(PathUtils.get_index_storage_path()),
-        "MCP_REPO_REGISTRY": str(PathUtils.get_repo_registry_path()),
         "MCP_PYTHON_PATH": PathUtils.get_python_executable(),
         "MCP_LOG_PATH": str(PathUtils.get_log_path()),
         "MCP_TEMP_PATH": str(PathUtils.get_temp_path()),
@@ -105,6 +117,9 @@ def setup_mcp_config(force: bool = False):
         logger.debug(f"Expanded content:\n{expanded_content}")
         return False
     
+    if config_path.exists():
+        backup_file(config_path)
+
     # Write config
     with open(config_path, 'w') as f:
         json.dump(config_data, f, indent=2)

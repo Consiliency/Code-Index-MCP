@@ -23,7 +23,6 @@ class PathUtils:
     # Environment variable names
     ENV_WORKSPACE_ROOT = "MCP_WORKSPACE_ROOT"
     ENV_INDEX_STORAGE = "MCP_INDEX_STORAGE_PATH"
-    ENV_REPO_REGISTRY = "MCP_REPO_REGISTRY"
     ENV_TEMP_PATH = "MCP_TEMP_PATH"
     ENV_LOG_PATH = "MCP_LOG_PATH"
     ENV_DATA_PATH = "MCP_DATA_PATH"
@@ -89,14 +88,9 @@ class PathUtils:
         Returns:
             Path to repository registry JSON file
         """
-        if env_path := os.environ.get(cls.ENV_REPO_REGISTRY):
-            path = Path(env_path)
-            if str(path).startswith("~"):
-                path = path.expanduser()
-            return path.resolve()
+        from mcp_server.config.environment import repo_registry_path
 
-        # Default to index storage location
-        return cls.get_index_storage_path() / "repository_registry.json"
+        return repo_registry_path()
 
     @classmethod
     def get_temp_path(cls) -> Path:

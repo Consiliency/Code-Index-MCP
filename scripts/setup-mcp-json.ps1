@@ -79,12 +79,28 @@ function Test-ApiKey {
         }
     }
     
-    Write-Warn "No Voyage AI API key found. Semantic search will be disabled."
-    Write-Info "Get your free API key at: https://www.voyageai.com/"
+    Write-Info "No Voyage AI API key found"
     return $false
 }
 
-# Replace .mcp.json with a template, keeping one copy of the user's file
+# Copy .mcp.json aside, and never over an earlier copy: that may be the user's only one
+function Backup-McpJson {
+    $backup = ".mcp.json.backup"
+    $n = 1
+    $current = (Get-FileHash ".mcp.json").Hash
+    while (Test-Path $backup) {
+        if ((Get-FileHash $backup).Hash -eq $current) {
+            Write-Info "$backup already holds the existing .mcp.json"
+            return
+        }
+        $backup = ".mcp.json.backup.$n"
+        $n++
+    }
+    Write-Info "Backing up existing .mcp.json to $backup"
+    Copy-Item ".mcp.json" $backup
+}
+
+# Replace .mcp.json with a template
 function Install-Template($name) {
     $templatePath = ".mcp.json.templates/$name"
     if (-not (Test-Path $templatePath)) {
@@ -92,8 +108,7 @@ function Install-Template($name) {
         exit 1
     }
     if (Test-Path ".mcp.json") {
-        Write-Info "Backing up existing .mcp.json to .mcp.json.backup"
-        Copy-Item ".mcp.json" ".mcp.json.backup" -Force
+        Backup-McpJson
     }
     Copy-Item $templatePath ".mcp.json" -Force
 }
@@ -156,13 +171,9 @@ function Set-McpJson {
         }
     }
     
-    if (-not (Test-ApiKey | Out-Null)) {
-        Write-Host ""
-        Write-Host "To enable semantic search:"
-        Write-Host "1. Get an API key from https://www.voyageai.com/"
-        Write-Host "2. Set it: `$env:VOYAGE_API_KEY='your-key'"
-        Write-Host "3. Re-run this script"
-    }
+    Write-Host ""
+    Write-Host "This sets up keyword search. For semantic search, use native Python, set"
+    Write-Host "`$env:SEMANTIC_SEARCH_ENABLED='true' and follow 'Enable Semantic Search' in README.md."
 }
 
 # Interactive mode

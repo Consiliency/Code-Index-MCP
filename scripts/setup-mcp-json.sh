@@ -69,21 +69,34 @@ check_api_key() {
         print_info "Voyage AI API key found in .env file"
         return 0
     else
-        print_warn "No Voyage AI API key found. Semantic search will be disabled."
-        print_info "Get your free API key at: https://www.voyageai.com/"
+        print_info "No Voyage AI API key found"
         return 1
     fi
 }
 
-# Replace .mcp.json with a template, keeping one copy of the user's file
+# Copy .mcp.json aside, and never over an earlier copy: that may be the user's only one
+backup_mcp_json() {
+    local backup=.mcp.json.backup n=1
+    while [ -e "$backup" ]; do
+        if cmp -s .mcp.json "$backup"; then
+            print_info "$backup already holds the existing .mcp.json"
+            return
+        fi
+        backup=".mcp.json.backup.$n"
+        n=$((n + 1))
+    done
+    print_info "Backing up existing .mcp.json to $backup"
+    cp .mcp.json "$backup"
+}
+
+# Replace .mcp.json with a template
 install_template() {
     if [ ! -f ".mcp.json.templates/$1" ]; then
         print_error "Template not found: .mcp.json.templates/$1"
         exit 1
     fi
     if [ -f .mcp.json ]; then
-        print_info "Backing up existing .mcp.json to .mcp.json.backup"
-        cp .mcp.json .mcp.json.backup
+        backup_mcp_json
     fi
     cp ".mcp.json.templates/$1" .mcp.json
 }
@@ -146,13 +159,9 @@ setup_mcp_json() {
             ;;
     esac
     
-    if ! check_api_key >/dev/null 2>&1; then
-        echo
-        echo "To enable semantic search:"
-        echo "1. Get an API key from https://www.voyageai.com/"
-        echo "2. Set it: export VOYAGE_API_KEY=your-key"
-        echo "3. Re-run this script"
-    fi
+    echo
+    echo "This sets up keyword search. For semantic search, use native Python, export"
+    echo "SEMANTIC_SEARCH_ENABLED=true and follow \"Enable Semantic Search\" in README.md."
 }
 
 # Interactive mode

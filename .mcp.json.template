@@ -12,7 +12,6 @@
         "PYTHONPATH": "${MCP_WORKSPACE_ROOT:-.}",
         "MCP_WORKSPACE_ROOT": "${MCP_WORKSPACE_ROOT:-.}",
         "MCP_INDEX_STORAGE_PATH": "${MCP_INDEX_STORAGE_PATH:-.indexes}",
-        "MCP_REPO_REGISTRY": "${MCP_REPO_REGISTRY:-.indexes/repository_registry.json}",
         "MCP_ENABLE_MULTI_REPO": "${MCP_ENABLE_MULTI_REPO:-true}",
         "MCP_ENABLE_MULTI_PATH": "${MCP_ENABLE_MULTI_PATH:-true}",
         "SEMANTIC_SEARCH_ENABLED": "${SEMANTIC_SEARCH_ENABLED:-true}",
