@@ -531,16 +531,34 @@ collection, and one of these states:
 
 | State | Meaning | Can be deleted |
 |---|---|---|
-| `keep` | An index generation on this machine refers to it (live, pinned with `<id>.keep`, or still on disk), or a semantic profile names it | No |
+| `keep` | An index generation on this machine refers to it (live, pinned with `<id>.keep`, or still on disk), a quarantined copy of an index does, or a semantic profile names it | No |
 | `candidate` | It was created on this machine under a repository registration that still exists, and its generation was removed | Yes |
 | `unknown` | This machine cannot tell who uses it | Only with `--include-unknown` |
 
 `unknown` does not mean unused. The server may be shared, and this machine sees
 only its own indexes. Check the other machines and projects first. Collections
-of generations built or removed before this command existed are `unknown` too.
+of generations built or removed before this command existed, such as all those
+of 1.6.0, are `unknown` too and always need `--include-unknown`.
 So are those of a repository that was unregistered, and those named like an old
 plugin's collections (`code-embeddings-<language>`), because any machine or
 project may have written them.
+
+After a full rebuild the old collection stays on `keep` for a while:
+
+1. The previous generation is kept for a rollback. With the default
+   `MCP_INDEX_GENERATION_RETENTION=2` it is removed at about the third indexed
+   commit after the rebuild. A generation that is pinned, or that retention has
+   no record of, stays until you remove it.
+2. If the rebuild replaced an index of an older chunker or schema, a copy of that
+   index stays in a `quarantine` folder. It is never removed automatically, and
+   it keeps the collection. `list` shows its full path. If you will not go back
+   to that index, move the copy and any `-wal` and `-shm` file beside it
+   elsewhere, or delete them. The same applies to an earlier index file outside
+   the `generations` folder.
+
+Then run `list` again. The index also keeps a list of replaced vectors that are
+still to be deleted. That list does not keep a collection. Once the server shows
+that the collection is gone, `delete` removes its entries from the live index.
 
 The proof for a `candidate` is a mark that a build leaves next to its vectors:
 a hash of the machine ID (`/etc/machine-id`) and the registration of the
