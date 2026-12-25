@@ -7732,7 +7732,7 @@ CLAIMS_MATRIX_REVIEWED_TEXT = (
     (
         "staged builds",
         b"\nDuring a staged rebuild or incremental update ", b" Mutating tools\n(`reindex`, ",
-        "58ab809185fdc0cd46a805a75afb00497bca78eef7b7cbd1ed81185022af2459",
+        "cfe0eb47b50b805ae10d7834d43768db7c73ac3edfc22f6883a1e5f8e54b92ec",
     ),
     (
         "summarization runtime",
