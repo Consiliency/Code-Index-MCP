@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional, Tuple
 
+from mcp_server.config.environment import repo_registry_path
 from mcp_server.config.settings import resolve_inference_policy
 from mcp_server.core.repo_resolver import RepoResolver
 from mcp_server.dispatcher.protocol import DispatcherProtocol
@@ -35,6 +36,8 @@ def initialize_stateless_services(
     The dispatcher holds no per-repo state; every public method takes ``ctx: RepoContext``.
     ``registry_path`` overrides the default registry location (mainly for tests).
     """
+    # First: finding the default registry loads the env files that the policy reads.
+    resolved_registry_path = registry_path or repo_registry_path()
     policy = resolve_inference_policy()
     reset_process_singletons()
 
@@ -43,7 +46,6 @@ def initialize_stateless_services(
     from mcp_server.utils.semantic_indexer_registry import SemanticIndexerRegistry
 
     # Build registry + store registry
-    resolved_registry_path = registry_path or _default_registry_path()
     repo_registry = RepositoryRegistry(registry_path=resolved_registry_path)
     store_registry = StoreRegistry.for_registry(repo_registry)
     repo_resolver = RepoResolver(registry=repo_registry, store_registry=store_registry)
@@ -137,13 +139,6 @@ def reset_process_singletons() -> None:
         setattr(_m, "_loader_instance", None)
     except ImportError:
         pass
-
-
-def _default_registry_path() -> Path:
-    env_path = os.environ.get("MCP_REPO_REGISTRY")
-    if env_path:
-        return Path(env_path)
-    return Path.home() / ".mcp" / "repository_registry.json"
 
 
 def _allowed_roots() -> list[Path]:

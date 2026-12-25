@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from mcp_server.config.environment import repo_registry_path
 from mcp_server.storage.repo_identity import compute_repo_id, resolve_tracked_branch
 
 logger = logging.getLogger(__name__)
@@ -91,13 +92,8 @@ class RepositoryRegistry:
         logger.info(f"Repository registry initialized at {registry_path}")
 
     def _get_default_registry_path(self) -> Path:
-        """Return the default registry path under the user home directory."""
-        env_path = os.environ.get("MCP_REPO_REGISTRY")
-        if env_path:
-            return Path(env_path)
-
-        home = Path.home()
-        return home / ".mcp" / "repository_registry.json"
+        """Return MCP_REPO_REGISTRY, or the default path under the user home directory."""
+        return repo_registry_path()
 
     def _load(self):
         """Load registry from disk, migrating legacy entries to new id scheme."""

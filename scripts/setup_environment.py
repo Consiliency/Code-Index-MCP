@@ -122,8 +122,8 @@ def setup_native_env():
     """Write this machine's paths to .env.local, which Git ignores.
 
     .env.native is tracked and loaded on every machine, so it must not hold them.
-    MCP_REPO_REGISTRY is left out: `mcp-index repository register` opens its
-    registry before the env files are loaded, so a value here would not reach it.
+    MCP_REPO_REGISTRY is left out: a value here would move this checkout's servers and
+    commands away from the default registry, where repositories are already registered.
     Keys already set in .env are left out too, because .env.local overrides .env.
     """
     local_env_path = project_root / ".env.local"

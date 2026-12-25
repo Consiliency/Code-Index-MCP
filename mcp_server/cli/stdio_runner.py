@@ -2378,13 +2378,9 @@ async def _serve(registry_path=None, *, owns_process: bool = False) -> None:
     _shutdown_called = False
     lock_registry.allow_waits()
 
-    from dotenv import load_dotenv
+    from mcp_server.config.environment import load_local_env_files
 
-    from mcp_server.config.environment import local_env_files_disabled
-
-    # python-dotenv < 1.2 ignores PYTHON_DOTENV_DISABLED, so check it here too.
-    if not local_env_files_disabled():
-        load_dotenv()
+    load_local_env_files()
 
     logging.basicConfig(
         level=logging.INFO,

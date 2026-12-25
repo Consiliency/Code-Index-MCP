@@ -9,11 +9,13 @@ import click
 from mcp_server.cli.preflight_commands import preflight_env
 from mcp_server.cli.retention_commands import retention
 from mcp_server.cli.server_commands import serve, stdio
+from mcp_server.config.environment import load_local_env_files
 
 
 @click.group()
 def _cli():
     """MCP Server CLI."""
+    load_local_env_files()
 
 
 _cli.add_command(serve)

@@ -181,9 +181,15 @@ This document lists the main environment variables Code-Index-MCP reads, with th
 
 A source checkout reads `.env.local`, `.env` and `.env.native` from the root of the
 Code-Index-MCP checkout, in that order. The first value found wins, and variables
-already set in the process always win. The STDIO server also reads the first `.env` it
-finds in or above the folder it is installed in. Do not rely on a `.env` in the repository
-being indexed. Set `PYTHON_DOTENV_DISABLED=1` to skip loading.
+already set in the process always win, including those from a client's `env` block. The
+`mcp-index` commands, the STDIO server, the gateway and the Python client all follow this
+order. Nothing else is read: not a `.env` in the current folder, in the repository being
+indexed, or in a folder above the installation. An installed package has no checkout, so set
+real environment variables there. Set `PYTHON_DOTENV_DISABLED=1` to skip loading.
+
+`MCP_REPO_REGISTRY` in one of these files moves the registry for every repository you manage
+from that checkout. A relative path starts at the checkout root. Each process that takes the
+registry from a file names both on stderr.
 
 ## P17 enforced (wired in P17)
 
@@ -240,7 +246,7 @@ being indexed. Set `PYTHON_DOTENV_DISABLED=1` to skip loading.
 - **Note**: When `MCP_ENVIRONMENT=production` or `MCP_LOG_FORMAT=json`, logs emit as JSON with fields: `timestamp`, `level`, `name`, `message`, and additional context fields.
 
 ### `MCP_LOG_FILE`
-- **Description**: Also write server logs to this file. Set it in the process environment; a STDIO server also reads it from `.env`. The server does not start if the path cannot be written
+- **Description**: Also write server logs to this file. Set it in the process environment or in a [local env file](#environment-file-loading). The server does not start if the path cannot be written
 - **Type**: Path
 - **Default**: Unset (stderr only)
 
