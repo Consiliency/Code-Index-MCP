@@ -366,7 +366,8 @@ agent-gate-local: agent-fast-local
 		tests/test_document_edge_cases.py tests/test_malformed_documents.py \
 		tests/test_unicode_documents.py tests/test_non_ascii_sources.py \
 		tests/test_config_environment.py tests/test_failed_build_keeps_index.py \
-		tests/test_secret_redaction.py \
+		tests/test_secret_redaction.py tests/test_history_issue_cli.py \
+		tests/integration/obs/test_obs_smoke.py \
 		tests/test_local_config_files.py tests/test_v13_safety.py \
 		tests/test_v13_data_storage.py \
 		-q --no-cov
