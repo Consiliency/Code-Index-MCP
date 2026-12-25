@@ -48,6 +48,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     their keys and set `MCP_DEPLOYMENT_PROFILE=fleet_local` or
     `standalone_local`.
 
+### Added
+
+- **List and retire Qdrant collections** (Consiliency/Code-Index-MCP#121).
+  `mcp-index repository collections list` shows every collection on the Qdrant
+  server with its point count, vector size and whether it is kept, a candidate
+  for deletion or unknown. `mcp-index repository collections delete NAME...
+  --yes` deletes exactly the named collections and reports what the server holds
+  afterwards. Collections in use are refused, and unknown ones need
+  `--include-unknown`. Builds and index retention now record which machine
+  created a collection. Only one that this machine created and retired becomes a
+  candidate; older ones show as unknown.
+- **The semantic canary can test a bundled self-hosted profile**
+  (Consiliency/Code-Index-MCP#113). `scripts/semantic_canary.py --base-profile
+  oss_high` uses that profile's own summary limit. `--failure-log` keeps the
+  server log of a failed run in a private file. The canary runs the installation
+  it was started from, not another version on `PATH`.
+
 ### Changed
 
 - **Gateway search maintenance targets one repository**
@@ -150,6 +167,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   registered repository is not ready, and when the gateway would refuse an
   unregistered index at startup because of its schema. Where a rebuild
   repairs the index, it names the command. It does not change the index itself.
+- **One order for env files.** The CLI, both servers and the Python client read
+  `.env.local`, `.env` and `.env.native` from the checkout root; exported
+  variables win. `MCP_REPO_REGISTRY` in one of them now applies to every
+  command, and a relative path starts at the checkout root. If your repositories
+  look unregistered after upgrading, look for it in all three files:
+  `setup_environment.py --native` in 1.6.0 wrote it to `.env.native`.
+- **The STDIO server no longer reads a `.env` in or above the folder it is
+  installed in.** Only the files in the root of a source checkout count; no
+  setting in any other `.env` applies any more. Check `MCP_CLIENT_SECRET` first:
+  without it, the server runs with its tool guard off. For an installed package,
+  set real environment variables, for example in the `env` block of your MCP
+  client.
+- **`.mcp.json` and `.mcp.json.backup` are no longer tracked.** Pulling deletes
+  unchanged copies and stops if you changed either file. First copy both to a
+  folder outside the checkout, run `git checkout .mcp.json .mcp.json.backup`,
+  pull, and put your `.mcp.json` back. Keep the copy: checking out an older
+  commit replaces both files without a warning, and returning deletes them.
+- **The setup scripts keep every earlier `.mcp.json`.** They number further
+  copies instead of replacing the first. They no longer offer the Docker
+  sidecar, which could not index or search, or steps for semantic search that
+  did not turn it on. New configurations no longer set `MCP_REPO_REGISTRY`, so
+  the server sees what `mcp-index repository register` adds. If your existing
+  `.mcp.json` sets it, remove that line or register with the same value.
+- Unused configuration backups and old test scripts are removed.
+- **`mcp-index repository watch --all --daemon` also builds missed commits**
+  (Consiliency/Code-Index-MCP#194). It builds a commit made while it was not
+  running, retries a failed build after one minute and then at growing intervals
+  of up to 30 minutes, and builds registered repositories that have no index
+  yet. With semantic search on, those builds use the configured models; set
+  `SEMANTIC_SEARCH_ENABLED=false` for the watch to avoid that. Ctrl+C stops a
+  running build.
+- **Qdrant autostart no longer starts a container that cannot help.** With a
+  missing or unusable key, or a server that refuses the key, it says so at once.
 
 ### Removed
 
@@ -344,18 +394,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that the previous index stays in service. Before, it returned a plain `500`.
   A vector store that cannot be opened counts as a semantic failure too, also in
   the MCP `reindex` tool. It used to take an index without vectors out of service.
-- **Semantic preflight needs no key for your own model server.** It now makes the
-  same request as the indexer and the summary writer, which already worked
+- **Semantic preflight needs no key for your own model server.** It now makes
+  the same request as the indexer and the summary writer, which already worked
   without one. Hosted endpoints still need a real key. With semantic search on,
   which is the default, the gateway at startup and `mcp-index repository status`
-  therefore contact these servers even if no key is set. A server that does not
-  answer delays each check by about 30 seconds with default settings, or longer
-  if its name has several addresses. The gateway may check twice. An answer that
-  is not a valid model response is reported and does not stop the gateway from
-  starting. If you have no such server, set `SEMANTIC_SEARCH_ENABLED=false`.
+  therefore contact these servers even if no key is set. A server that cannot be
+  reached delays this by about 10 seconds with default settings, and one that
+  accepts the connection but does not answer by up to about 30, or longer if its
+  name has several addresses. After a failed connection the same server is not
+  asked again, and the gateway repeats only the Qdrant checks after it starts
+  Qdrant. An answer that is not a valid model response is reported and does not
+  stop the gateway from starting. If you have no such server, set
+  `SEMANTIC_SEARCH_ENABLED=false`.
 - **Semantic preflight reports an unusable key for an OpenAI-compatible summary or
   embedding endpoint without showing it**, for example one that ends in a line
   break. It names the setting and sends nothing to that endpoint.
+- **One unfinished Markdown file no longer takes a repository out of search.**
+  An unclosed code block, an empty heading or an empty list item made the index
+  build fail.
+- **Plain text with several decimal numbers or ellipses is no longer garbled**
+  when it is split into sentences.
+- **`scripts/cli/mcp_server_wrapper.py` starts again.** It crashed on Linux
+  before the first reply, and a second SIGTERM could kill it while it was
+  exiting.
+- **`mcp-index preflight` gives advice that works.** It asks you to commit or
+  discard tracked edits before a rebuild that they would block, reports a
+  damaged index that is not registered, and looks for an index in every folder
+  that the gateway searches.
+- **Semantic preflight reports a blank key as missing**, and reports a Qdrant
+  server whose answer it cannot use instead of failing.
+- **Preflight reports, gateway status and refusals show model and Qdrant server
+  addresses in one consistent form.** Existing indexes stay valid.
+- **Shutdown no longer waits for a build.** The ref poller and `FileWatcher`
+  stop waiting for another process's writer lock when they are stopped, and the
+  gateway asks its own running build to stop first.
+- **`FileWatcher` follows the ignore rules for ordinary events** when it is used
+  without a managed index.
 
 ## [1.6.0] - 2026-11-09
 
