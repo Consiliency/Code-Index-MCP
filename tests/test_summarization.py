@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import hashlib
 import importlib
 import json
 import re
@@ -437,6 +438,29 @@ class TestLazyChunkWriterInit:
             summarization_config={"base_url": "http://localhost:11434"},
         )
         assert lw._has_direct_api() is True
+
+
+def test_prompt_fingerprint_names_the_server_only(tmp_path):
+    from mcp_server.indexing import summarization
+
+    def fingerprint(base_url):
+        config = {"base_url": base_url, "model_name": "chat", "profile_id": "p"}
+        return FileBatchSummarizer(
+            db_path=str(tmp_path / "summaries.db"), qdrant_client=None, summarization_config=config
+        )._prompt_fingerprint()
+
+    # Stored summaries are reused only while the fingerprint of their address stays the same.
+    for address in ("http://ai:8002/v1", "HTTPS://Models.example/v1/", " http://ai/v1 ", ""):
+        parts = (
+            summarization._SYSTEM_PROMPT,
+            summarization._USER_PROMPT_TEMPLATE,
+            address,
+            "chat",
+            "p",
+        )
+        assert fingerprint(address) == hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
+    for address in ("http://user:one@ai:8002/v1", "http://two@ai:8002/v1", "http://ai:8002/v1?k=3"):
+        assert fingerprint(address) == fingerprint("http://ai:8002/v1")
 
 
 @pytest.mark.asyncio
