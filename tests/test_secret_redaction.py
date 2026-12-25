@@ -305,6 +305,13 @@ def test_github_command_errors_are_redacted(monkeypatch):
         ('{"token": true, "secret": "false"}', {"token": True, "secret": "false"}),
         ('{"?key=private": "token=x\\t&private"}', {"?key=[REDACTED]": "[REDACTED]"}),
         ('{"token=\'\'\'": "token=x\\t&private"}', {"token='''": "[REDACTED]"}),
+        ('{"d": "x Authorization: Own private private", "n": 1}', {"d": "x [REDACTED]", "n": 1}),
+        ('{"Authorization:": "private"}', {"Authorization:": "[REDACTED]"}),
+        ('{"Authorization=": "private"}', {"Authorization=": "[REDACTED]"}),
+        ('{"Authorization: token": "private"}', {"[REDACTED]": "[REDACTED]"}),
+        ("{\"'Authorization', 'secret\": 1234}", {"'Authorization', '[REDACTED]": "[REDACTED]"}),
+        ('{"d": "private Authorization:Authorization=\\""}', {"d": "[REDACTED]"}),
+        ('{"Authorization:": "false", "n": "x"}', {"Authorization:": "false", "n": "x"}),
         # The same name twice: only the last value is an answer.
         ('{"d": "Bearer private", "d": "x"}', {"d": "x"}),
         ('[{"a": {"d": "Bearer private", "d": "x"}}]', [{"a": {"d": "x"}}]),

@@ -56,6 +56,21 @@ _QUOTED_VALUE_PATTERN = re.compile(
     r"(?P<value>(?:\\(?P=esc)(?:\\(?P=esc)|(?P=esc)['\"])|(?!(?P=esc)(?P=quote))[^\n])++)"
 )
 
+_ONE_VALUE_SCHEMES = r"token|api-?key|api-?token|private-?token|key|negotiate|ntlm|dpop"
+_PARAMETER_SCHEMES = (
+    r"digest|hawk|oauth|signature|googlelogin|sharedkey(?:lite)?|scram-sha-(?:1|256)"
+    r"|aws4-hmac-sha256"
+)
+# Parts of an Authorization header. A line that starts with a space or a tab continues the
+# line before it, unless it is the next "Name: value" of an indented list.
+_FOLD = r"\n[ \t]++(?![A-Za-z0-9_\-]++:\s)"
+_HEADER_SPACE = r"(?:[ \t]|\r?" + _FOLD + r")"
+#: The quote that closes the text around a header, not one inside a value such as "it's".
+_CLOSING_QUOTE = r"\\{0,7}+['\"](?=[\s,;:.)\]}\\]|\Z)"
+#: Only words in lower case up to the end, as in "authorization: missing header".
+_WORDS = r"[a-z]++(?:[,.]?[ \t]++[a-z]++)*+[,.]?"
+_PROSE = _WORDS + r"(?:" + _CLOSING_QUOTE + r"|[ \t\r]*+(?:\n|\Z))"
+
 # More forms, each on its own. Only ``value`` is hidden.
 _MORE_VALUE_PATTERNS = (
     # name = """value""", over several lines. Without closing quotes it ends with the text.
@@ -73,13 +88,12 @@ _MORE_VALUE_PATTERNS = (
     # names say nothing about them: there the rest of the line is hidden.
     re.compile(
         r"(?i:authorization['\"]?+\s*+[=:]\s*+['\"]?+"
-        r"(?:token|api-?key|api-?token|private-?token|key|negotiate|ntlm|dpop)\s++)"
+        r"(?:" + _ONE_VALUE_SCHEMES + r")\s++)"
         r"(?P<value>[^\s,;'\"\])}]++)"
     ),
     re.compile(
         r"(?i:authorization['\"]?+\s*+[=:]\s*+['\"]?+"
-        r"(?:digest|hawk|oauth|signature|googlelogin|sharedkey(?:lite)?|scram-sha-(?:1|256)"
-        r"|aws4-hmac-sha256)[ \t]++)(?P<value>[^\n]++)"
+        r"(?:" + _PARAMETER_SCHEMES + r")[ \t]++)(?P<value>[^\n]++)"
     ),
     # "password": 12345. Names with "token" are left out, because those numbers are counts.
     re.compile(
@@ -91,6 +105,36 @@ _MORE_VALUE_PATTERNS = (
     re.compile(r"(?i:[?&]key=)(?P<value>[^\s&#'\"<>]++)"),
     # Google API keys.
     re.compile(r"(?P<value>AIza[A-Za-z0-9_\-]{16,})"),
+)
+
+# Authorization headers in running text, each rule on its own. Only ``value`` is hidden.
+_HEADER_PATTERNS = (
+    # The rule above for schemes with parameters, with the lines that continue the header.
+    re.compile(
+        r"(?i:authorization['\"]?+\s*+[=:]\s*+['\"]?+"
+        r"(?:" + _PARAMETER_SCHEMES + r")" + _HEADER_SPACE + r"++)"
+        r"(?P<value>(?:[^\n]|" + _FOLD + r")++)"
+    ),
+    # Any other scheme or none: all of the header, up to the end of the quoted text around
+    # it. Quoted parts inside the value belong to it, but a quote that can close the text
+    # around it always does, as after "=" at the end of a value. A switch, ordinary words
+    # and, after a quoted name, a JSON object, list or number are no header.
+    re.compile(
+        r"(?i:authorization(?:['\"]\s*+[=:]" + _HEADER_SPACE + r"*+(?![\[{0-9])"
+        r"|\s*+[=:]" + _HEADER_SPACE + r"*+)(?:\\{0,7}+['\"])?+"
+        r"(?!(?:bearer|basic|" + _ONE_VALUE_SCHEMES + "|" + _PARAMETER_SCHEMES + r")\s)"
+        r"(?!(?:true|false|none|null)(?:[\s,;'\")\]}]|\.?$|\.\s)))(?!" + _PROSE + r")"
+        r"(?P<value>(?:(?<=[\s=:,;(\[{])(?!" + _CLOSING_QUOTE + r")(?P<inner>\\{0,7}+['\"])"
+        r"(?:(?!(?P=inner))[^\n])*+(?P=inner)?+"
+        r"|(?!" + _CLOSING_QUOTE + r")[^\n]|" + _FOLD + r")++)"
+    ),
+    # ("Authorization", "<value>"), but not a list of header names.
+    re.compile(
+        r"(?i:authorization)\\{0,7}+['\"]\s*+,\s*+[bfruBFRU]{0,2}+"
+        r"(?P<esc>\\{0,7}+)(?P<quote>['\"])"
+        r"(?!(?:[A-Za-z_\-]{0,30}+|" + _WORDS + r")(?P=esc)(?P=quote))"
+        r"(?P<value>(?:\\(?P=esc)(?:\\(?P=esc)|(?P=esc)['\"])|(?!(?P=esc)(?P=quote))[^\n])++)"
+    ),
 )
 
 # What reranker errors hide on top of that: switches, and everything attached to a value.
@@ -107,20 +151,24 @@ _ATTACHED_VALUE_PATTERNS = (
 )
 
 
-def redact_secrets(text: Optional[str], *, strict: bool = False) -> Optional[str]:
+def redact_secrets(
+    text: Optional[str], *, strict: bool = False, headers: bool = True
+) -> Optional[str]:
     """Return *text* with everything that looks like a credential replaced.
 
     Names stay readable where possible, and so do switches such as
     ``QDRANT_REQUIRE_API_KEY=false``. With *strict* those are hidden too, with
     quotes and brackets that follow a value. Reranker errors use it: they give no
-    advice about settings.
+    advice about settings. Without *headers* the rules for header lines are left out,
+    for a caller that builds *text* from a name and its value.
     """
     if not text:
         return text
     text = str(text)
     # All patterns read the original text, so none can uncover what another one hides.
     spans = [match.span() for match in _SECRET_REDACTION_PATTERN.finditer(text)]
-    for pattern in (_QUOTED_VALUE_PATTERN, *_MORE_VALUE_PATTERNS):
+    header_patterns = _HEADER_PATTERNS if headers else ()
+    for pattern in (_QUOTED_VALUE_PATTERN, *_MORE_VALUE_PATTERNS, *header_patterns):
         spans += [match.span("value") for match in pattern.finditer(text)]
     if strict:
         spans += [match.span() for p in _ATTACHED_VALUE_PATTERNS for match in p.finditer(text)]

@@ -1255,6 +1255,89 @@ def test_redaction_keeps_switches_but_no_values(text, shown):
 
 
 @pytest.mark.parametrize(
+    "text, shown",
+    [
+        ("Authorization: SSWS private private", "[REDACTED]"),
+        ("authorization=My-Scheme id=private;sig=private\nnext", "[REDACTED]\nnext"),
+        ('Authorization: Own user="private one", sig="private" x', "[REDACTED]"),
+        ("Authorization: Own 'private one' it's", "[REDACTED]"),
+        ('Authorization: Own {"user":"private"}\nnext', "[REDACTED]\nnext"),
+        ("curl -H 'Authorization: SSWS private' host", "curl -H '[REDACTED]' host"),
+        ('{"d": "Authorization: SSWS private", "n": 1}', '{"d": "[REDACTED]", "n": 1}'),
+        (r'"{\"d\": \"Authorization: SSWS private\"}"', r'"{\"d\": \"[REDACTED]\"}"'),
+        ('{"Authorization": "SSWS private", "n": 1}', '{"Authorization": "[REDACTED]", "n": 1}'),
+        ("Authorization: custom private1", "[REDACTED]"),
+        ("Authorization:\r\n SSWS\r\n\tprivate\r\nHost: h", "[REDACTED]\nHost: h"),
+        ('Authorization: Digest a="private",\r\n b="private"\nnext', "[REDACTED] [REDACTED]\nnext"),
+        ("Authorization: Own a=private,\n b=private\n Host: h", "[REDACTED]\n Host: h"),
+        ("('Authorization', 'SSWS private')", "('Authorization', '[REDACTED]')"),
+        ("[(b'authorization', b'private1'), 1]", "[(b'authorization', b'[REDACTED]'), 1]"),
+        (
+            '[["Proxy-Authorization", "Own private"], 1]',
+            '[["Proxy-Authorization", "[REDACTED]"], 1]',
+        ),
+        (r'"[\"Authorization\", \"Own private\"]"', r'"[\"Authorization\", \"[REDACTED]\"]"'),
+        ("Authorization: a/b private, x (private)", "[REDACTED]"),
+        ("Authorization: id=private sig=private", "[REDACTED]"),
+        (r'{"d": "Authorization: \"Own private\", x"}', r'{"d": "[REDACTED]"[REDACTED]\", x"}'),
+        (
+            '{"Authorization": "Own private=", "n": 403}',
+            '{"Authorization": "[REDACTED]", "n": 403}',
+        ),
+        ("curl -H 'Authorization: Own private==' host -d x", "curl -H '[REDACTED]' host -d x"),
+        ('"Authorization: Own a=\\"private\\", b=private=", 1', '"[REDACTED]", 1'),
+        # Ordinary text.
+        ('{"authorization": {"type": "object"}, "n": 1}', None),
+        ("password='' and authorization='' next 1", None),
+        ("authorization failed: not permitted", None),
+        ("Authorization failed: Not permitted for user 12", None),
+        ("authorization: missing header, see the guide.", "[REDACTED] header, see the guide."),
+        ('{"d": "authorization: missing header", "n": 1}', '{"d": "[REDACTED] header", "n": 1}'),
+        ("Missing authorization:\nPlease log in", "Missing [REDACTED] log in"),
+        ("authorization=false (default)", None),
+        ("missing one of ['authorization', 'x-api-key']", None),
+        ("check('authorization', 'must not be empty')", None),
+    ],
+)
+def test_redaction_of_header_lines(text, shown):
+    assert redact_secrets(text) == (shown or text)
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "authorization:",
+        "authorization:x ",
+        "authorization: a b",
+        "authorization:x\n ",
+        'authorization:x a="',
+        "authorization:x \\",
+        "'authorization','",
+        "'authorization','x \\",
+        " a",
+        " A",
+        "\n a",
+        "\n a:",
+        '="',
+        "\\'",
+    ],
+)
+@pytest.mark.parametrize("strict", [False, True])
+def test_redaction_time_for_long_header_lines(unit, strict):
+    """The cost follows the length of the text, up to 400,000 characters."""
+
+    def cost(size):
+        text, best = ("authorization: X y" + unit * size)[:size], float("inf")
+        for _ in range(3):
+            start = time.process_time()
+            redact_secrets(text, strict=strict)
+            best = min(best, time.process_time() - start)
+        return best
+
+    assert cost(400_000) < 24 * cost(50_000)
+
+
+@pytest.mark.parametrize(
     "value", ["private", 'pri"v\\ate', "it's, \\\\ private\n", "\\", '"a" "b"']
 )
 @pytest.mark.parametrize("levels", [1, 2, 3])

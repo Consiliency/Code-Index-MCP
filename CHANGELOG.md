@@ -496,6 +496,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server whose answer it cannot use instead of failing.
 - **Preflight reports, gateway status and refusals show model and Qdrant server
   addresses in one consistent form.** Existing indexes stay valid.
+- **Error messages show header lines in one consistent form.** The rest of such a
+  line is left out.
 - **Shutdown no longer waits for a whole build.** The ref poller and
   `FileWatcher` stop waiting for another process's writer lock when they are
   stopped, and the gateway asks its own running build to stop first.
