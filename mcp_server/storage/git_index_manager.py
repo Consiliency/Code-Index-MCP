@@ -1587,6 +1587,7 @@ class GitAwareIndexManager:
         full_reason: Optional[str] = None,
         text_only: bool = False,
         semantic_retry: bool = False,
+        writes_vectors: bool = True,
     ) -> IndexSyncResult:
         """Build a sibling generation and publish it.
 
@@ -1597,7 +1598,9 @@ class GitAwareIndexManager:
         semantic work of a build whose predecessor may have died doing it.
         ``semantic_retry`` marks a build with no text to index: unless it makes
         progress, whatever stops it, the published generation goes back into
-        service.
+        service. ``writes_vectors=False`` is for a scoped update without
+        semantic work: it needs the vector store only if there are published
+        vectors to carry over.
         """
         start_time = datetime.now()
         repo_info = self.registry.get_repository(repo_id)
@@ -1892,7 +1895,9 @@ class GitAwareIndexManager:
                     connection.execute("DELETE FROM query_cache")
                     connection.execute("DELETE FROM parse_cache")
             self._rebuild_checkpoint("stage_created")
-            if semantic_enabled:
+            if not writes_vectors and not self._has_vector_links(stage_store, profile):
+                stage_ctx = replace(stage_ctx, text_only=True)
+            if semantic_enabled and not stage_ctx.text_only:
                 if not callable(getattr(self.dispatcher, "_semantic_lease", None)):
                     raise StagedRebuildError("Staged semantic integration unavailable")
                 assert self.dispatcher is not None
@@ -2910,6 +2915,14 @@ class GitAwareIndexManager:
             "stage": str(semantic.get("semantic_stage") or "failed"),
             "error": _safe_error_text(text, [str(repo_path)]),
         }
+
+    @staticmethod
+    def _has_vector_links(store: SQLiteStore, profile: str) -> bool:
+        with store._get_connection() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM semantic_points WHERE profile_id=? LIMIT 1", (profile,)
+            ).fetchone()
+        return row is not None
 
     @staticmethod
     def _drop_vector_links(store: SQLiteStore, profile: str) -> None:

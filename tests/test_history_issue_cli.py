@@ -3,7 +3,7 @@ import os
 import sqlite3
 import subprocess
 import sys
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,10 +11,11 @@ import pytest
 from click.testing import CliRunner
 
 from mcp_server.cli import cli
+from mcp_server.core.repo_resolver import RepoResolver
 from mcp_server.storage.git_index_manager import GitAwareIndexManager
 from mcp_server.storage.sqlite_store import SQLiteStore
 from tests.test_git_index_manager import _make_git_repo
-from tests.test_v13_data_storage import runtime  # noqa: F401
+from tests.test_v13_data_storage import _build_semantic_fixture, runtime  # noqa: F401
 
 
 def test_history_ingest_wires_filters_and_prints_metadata_only_summary(monkeypatch, tmp_path):
@@ -265,6 +266,50 @@ def test_history_refusals_never_fall_back_or_claim_success(
         assert after.staleness_reason
         with closing(sqlite3.connect(before.index_path)) as conn:
             assert not conn.execute("SELECT 1 FROM code_chunks WHERE language='history'").fetchone()
+
+
+@pytest.mark.parametrize("has_vectors", [False, True])
+def test_history_import_while_the_vector_store_is_down(
+    runtime: tuple, monkeypatch: pytest.MonkeyPatch, caplog, has_vectors: bool
+) -> None:
+    repo, registry, repo_id, _original, manager = runtime
+    monkeypatch.setenv("MCP_REPO_REGISTRY", str(registry.registry_path))
+    monkeypatch.setattr(
+        "mcp_server.cli.history_commands.fetch_github_issues", lambda _: [_issue(7, "outagetoken")]
+    )
+    _build_semantic_fixture(runtime, monkeypatch)
+    if not has_vectors:
+        store = manager._resolve_ctx(repo_id).sqlite_store
+        with store._get_connection() as connection:
+            connection.execute("DELETE FROM semantic_points")
+    before = registry.get(repo_id)
+
+    # The command opens its own client; lend it this process's semantic owner.
+    client = SimpleNamespace(repo_resolver=RepoResolver(registry, manager.store_registry))
+    client.repo_resolver._index_manager = manager
+    monkeypatch.setattr("mcp_server.client.open_client", lambda **_: nullcontext(client))
+
+    def down(*_args, **_kwargs):
+        raise ConnectionError("secret address")
+
+    manager.dispatcher._semantic_registry.evict(repo_id)
+    monkeypatch.setattr("mcp_server.utils.semantic_indexer.QdrantClient", down)
+    monkeypatch.chdir(repo)
+    # Live logging empties CliRunner's output in the agent gate.
+    with caplog.at_level("CRITICAL"):
+        result = CliRunner().invoke(cli, ["history", "ingest", "--repo", "owner/repo"])
+
+    after = registry.get(repo_id)
+    assert after.staleness_reason is None
+    if has_vectors:
+        # Publishing without them would lose every vector for one import.
+        assert result.exit_code == 1
+        assert after.index_generation == before.index_generation
+        assert "vectors of this index" in result.output
+        assert "vector store" in result.output and "secret" not in result.output
+    else:
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["stored_count"] == 1
 
 
 def test_history_fetch_failure_redacts_raw_response(

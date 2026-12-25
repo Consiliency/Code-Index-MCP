@@ -360,9 +360,17 @@ class RepoResolver:
                 raise RepositoryWriteRefused(WriteGate.FENCED, committed=True)
 
     def mutate(
-        self, ctx: RepoContext, operation: Callable[[RepoContext], _MutationResult]
+        self,
+        ctx: RepoContext,
+        operation: Callable[[RepoContext], _MutationResult],
+        *,
+        writes_vectors: bool = True,
     ) -> _MutationResult:
-        """Run a scoped mutation in the same staged boundary as full rebuilds."""
+        """Run a scoped mutation in the same staged boundary as full rebuilds.
+
+        ``writes_vectors=False`` promises that ``operation`` does no semantic
+        work, so an index without vectors is updated without the vector store.
+        """
         with lock_registry.acquire(ctx.repo_id, repo_path=ctx.workspace_root):
             if not self.is_current(ctx):
                 raise RuntimeError("Repository generation changed before mutation")
@@ -413,7 +421,10 @@ class RepoResolver:
                 )
 
             sync = self._index_manager._rebuild_repository_index_locked(
-                ctx.repo_id, stage_operation=staged_operation, expected_owner=ctx.registry_entry
+                ctx.repo_id,
+                stage_operation=staged_operation,
+                expected_owner=ctx.registry_entry,
+                **({} if writes_vectors else {"writes_vectors": False}),
             )
             if sync.action != "full_index":
                 if sync.code == INDEXING_DISABLED:

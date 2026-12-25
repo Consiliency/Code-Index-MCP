@@ -11,7 +11,7 @@ import click
 
 from mcp_server.config.index_config import indexing_disabled, indexing_disabled_message
 from mcp_server.core.repo_context import RepoContext
-from mcp_server.core.repo_resolver import RepositoryMutationDisabled
+from mcp_server.core.repo_resolver import RepositoryMutationDisabled, RepositoryMutationOwnerChanged
 from mcp_server.health.repository_readiness import ReadinessClassifier, RepositoryReadinessState
 from mcp_server.indexing.github_issues import (
     GitHubIssueFetchOptions,
@@ -23,6 +23,10 @@ from mcp_server.storage.repository_registry import RepositoryRegistry
 from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.storage.store_registry import StoreRegistry
 from mcp_server.utils.subprocess_env import get_command_availability
+
+_UNCONFIRMED = (
+    "History import could not be confirmed. Check repository status and rebuild if needed."
+)
 
 
 def _store_local(
@@ -128,7 +132,7 @@ def _import_history(options: GitHubIssueFetchOptions) -> dict:
                 "storage_surface": "registered_generation",
                 "index_generation": owner.index_generation,
             }
-        summary = resolver.mutate(current, write)
+        summary = resolver.mutate(current, write, writes_vectors=False)
         published = resolver.resolve_ready(cwd)
         if (
             published is None
@@ -195,10 +199,17 @@ def ingest_history(
         raise
     except RepositoryMutationDisabled as exc:
         raise click.ClickException(str(exc)) from None
-    except Exception:
+    except RepositoryMutationOwnerChanged as exc:
+        # Set only when semantic work alone stopped the import; free of payloads.
+        problem = exc.sync.semantic_incomplete
+        if not problem:
+            raise click.ClickException(_UNCONFIRMED) from None
         raise click.ClickException(
-            "History import could not be confirmed. Check repository status and rebuild if needed."
+            "Nothing was imported, because the vectors of this index could not be carried over: "
+            f"{problem['error']}. The current index stays in use. Fix the cause and retry."
         ) from None
+    except Exception:
+        raise click.ClickException(_UNCONFIRMED) from None
 
     click.echo(
         json.dumps(
