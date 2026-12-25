@@ -45,10 +45,9 @@ Not migrated:
 
 - `mcp_server/utils/semantic_discovery.py` and the `scripts/*` maintenance utilities
   that open file-mode (`path=`) stores. There is no network listener.
-- The frozen benchmark record `benchmarks/retrieval_eval/runs/inferbound-v10/run_inference_gate.py`,
-  the legacy `tests/root_tests/` files (excluded by
-  `norecursedirs` in `pytest.ini`) and `archive/`. Run against an
-  authenticated server, these fail with HTTP 401. They do not bypass authentication.
+- The frozen benchmark record `benchmarks/retrieval_eval/runs/inferbound-v10/run_inference_gate.py`
+  and `archive/`. Run against an authenticated server, these fail with HTTP 401. They do not
+  bypass authentication.
 - Scheduled GitHub workflows. None of them talk to a Qdrant server.
   `index-artifact-management.yml` only packages the file-mode `vector_index.qdrant` directory.
 - `k8s/deployment.yaml` already maps `QDRANT_API_KEY` from the `qdrant-api-key` secret.
