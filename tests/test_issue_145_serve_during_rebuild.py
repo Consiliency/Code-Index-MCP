@@ -970,7 +970,7 @@ def test_lazy_queue_entry_is_dropped_when_a_rebuild_starts_mid_call(tmp_path, mo
         writer = LazyChunkWriter(
             db_path=str(published),
             qdrant_client=None,
-            summarization_config={"base_url": "http://synthetic.invalid/v1"},
+            summarization_config={"base_url": "http://127.0.0.1:9/v1"},
         )
         provider_calls: list = []
 
@@ -1020,7 +1020,7 @@ def test_lazy_queue_entry_is_stored_without_a_rebuild(tmp_path, monkeypatch):
         writer = LazyChunkWriter(
             db_path=str(published),
             qdrant_client=None,
-            summarization_config={"base_url": "http://synthetic.invalid/v1"},
+            summarization_config={"base_url": "http://127.0.0.1:9/v1"},
         )
 
         async def direct(*args, **kwargs):
@@ -1112,7 +1112,7 @@ def _lazy_writer(published: Path, monkeypatch, on_call=None) -> tuple:
     writer = LazyChunkWriter(
         db_path=str(published),
         qdrant_client=None,
-        summarization_config={"base_url": "http://synthetic.invalid/v1"},
+        summarization_config={"base_url": "http://127.0.0.1:9/v1"},
     )
     calls: list = []
 

@@ -5,20 +5,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests.conftest import _BAML_OFFLINE, _PROVIDER_ENV
+
 ROOT = Path(__file__).resolve().parents[1]
 #: Synthetic values, as if exported in the developer's shell.
-INHERITED = {
-    name: f"synthetic-{name.lower()}"
-    for name in (
-        "ANTHROPIC_API_KEY",
-        "CEREBRAS_API_KEY",
-        "COHERE_API_KEY",
-        "OPENAI_API_KEY",
-        "TYPESAFE_API_KEY",
-        "VOYAGE_API_KEY",
-        "VOYAGE_API_KEY_PATH",
-    )
-}
+INHERITED = {name: f"synthetic-{name.lower()}" for name in _PROVIDER_ENV}
 
 # Every dispatch below is refused before a lookup, connection or native call, and every
 # refusal is swallowed, as the provider fallbacks in the product do.
@@ -115,7 +106,7 @@ def test_blocked_provider_despite_network_marker():
     swallow(lambda: socket.create_connection(("api.cohere.com", 443), timeout=1))
 
 
-@pytest.mark.parametrize("name", ["SummarizeFileChunks", "DecideSummaryOne", "spec", "stream", "from_spec"])
+@pytest.mark.parametrize("name", ["SummarizeFileChunks", "DecideSummaryOne", "spec", "stream", "from_spec", "shell"])
 def test_blocked_native_baml(name, monkeypatch):
     import baml_sdk
 
@@ -135,16 +126,24 @@ def test_blocked_native_baml(name, monkeypatch):
         from baml_sdk.ai.stream import from_spec_sync
 
         swallow(lambda: from_spec_sync(baml_sdk.SummarizeFileChunks_spec_sync(**file)))
+    elif name == "shell":
+        from baml_sdk.baml.sys import shell_sync
+
+        swallow(lambda: shell_sync("true"))
     else:
         swallow(lambda: asyncio.run(baml_sdk.SummarizeFileChunks(**file)))
 """
 
 
-def _run(path: Path, **extra: str) -> str:
-    env = {k: v for k, v in os.environ.items() if k != "RUN_REAL_WORLD_TESTS"}
+#: The caller's own options must not change what the inner run collects or how it runs.
+_RUN_OPTIONS = ("PYTEST_ADDOPTS", "RUN_REAL_WORLD_TESTS")
+
+
+def _run(path: Path, code: int = 0, **extra: str) -> str:
+    env = {k: v for k, v in os.environ.items() if k not in _RUN_OPTIONS}
     env.update(INHERITED, **extra)
     env["PYTHONPATH"] = str(ROOT)
-    return subprocess.run(
+    result = subprocess.run(
         [
             *(sys.executable, "-m", "pytest", "-c", os.devnull, "-p", "tests.conftest"),
             *("-p", "no:cacheprovider", "-o", "asyncio_mode=auto", "-rA", "--tb=no", "-q"),
@@ -156,13 +155,15 @@ def _run(path: Path, **extra: str) -> str:
         capture_output=True,
         text=True,
         timeout=120,
-    ).stdout
+    )
+    assert result.returncode == code, result.stdout + result.stderr
+    return result.stdout
 
 
 def test_a_swallowed_provider_dispatch_still_fails_the_test(tmp_path):
     path = tmp_path / "test_inner.py"
     path.write_text(_INNER)
-    report = _run(path).splitlines()
+    report = _run(path, code=1).splitlines()
 
     failed = {line.split("::")[1].split(" ")[0] for line in report if line.startswith("ERROR")}
     assert failed == {
@@ -179,9 +180,25 @@ def test_a_swallowed_provider_dispatch_still_fails_the_test(tmp_path):
         "test_blocked_native_baml[spec]",
         "test_blocked_native_baml[stream]",
         "test_blocked_native_baml[from_spec]",
+        "test_blocked_native_baml[shell]",
     }, report
     assert not [line for line in report if line.startswith("FAILED")]
-    assert sum(line.startswith("PASSED") for line in report) == 17, report
+    assert sum(line.startswith("PASSED") for line in report) == 18, report
+
+
+def test_baml_guard_refuses_every_name_it_does_not_list():
+    """Allowing by shape is not enough: none of these looks like a send."""
+    for name in (
+        "reflect.call_any",
+        "google.internal.gcp_access_token",
+        "google.internal._gm_open_sse",
+        "baml.sys.run",
+        "baml.http.fetch",
+        "ai.FunctionSpec.unknown",
+        "unknown.new",
+        "",
+    ):
+        assert not _BAML_OFFLINE.fullmatch(name), name
 
 
 def test_inherited_telemetry_is_off_in_every_test(tmp_path):

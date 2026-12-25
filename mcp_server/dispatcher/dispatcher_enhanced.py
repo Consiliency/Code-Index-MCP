@@ -27,6 +27,7 @@ from ..config.env_vars import (
 )
 from ..config.settings import (
     DecisionMode,
+    ModelEndpointRefused,
     reload_settings,
     resolve_inference_policy,
     role_decision_mode,
@@ -331,6 +332,11 @@ def _redact_secrets(text: Optional[str]) -> Optional[str]:
     if not text:
         return text
     return _SECRET_REDACTION_PATTERN.sub("[REDACTED]", str(text))
+
+
+def _loggable_failure(exc: BaseException) -> str:
+    """Name a failure. Only a refusal keeps its text: it names the setting that fixes it."""
+    return str(exc) if isinstance(exc, ModelEndpointRefused) else type(exc).__name__
 
 
 def _active_profile_permits_commercial() -> bool:
@@ -771,7 +777,7 @@ class EnhancedDispatcher:
                     reranker_type, endpoint_rerank_transport=endpoint_rerank_transport
                 )
             except Exception as e:
-                logger.warning(f"Failed to initialize reranker: {type(e).__name__}")
+                logger.warning("Failed to initialize reranker: %s", _loggable_failure(e))
         # Skip text/lexical rerankers on the pure-vector semantic path. Expressed
         # as an explicit capability contract (see _reranker_skips_semantic_path):
         # a reranker may declare `skips_semantic_path`; otherwise the text-only
@@ -2067,7 +2073,7 @@ class EnhancedDispatcher:
                 except Exception as exc:
                     if getattr(ctx, "staging", False):
                         raise
-                    logger.warning("Semantic generation unavailable (%s)", type(exc).__name__)
+                    logger.warning("Semantic generation unavailable (%s)", _loggable_failure(exc))
             token = _semantic_borrower.set((id(self), id(ctx), indexer))
             try:
                 yield indexer

@@ -1,6 +1,7 @@
 """Tests for mcp_server/indexing/summarization.py — ChunkWriter and LazyChunkWriter."""
 
 import asyncio
+import contextlib
 import importlib
 import json
 import re
@@ -2167,6 +2168,329 @@ async def test_keyless_baml_batch_is_refused_before_any_request_and_falls_back(
     assert result.work.generation_calls == (2 if fallback == "sampling" else 0)
     assert result.work.fallback_reasons == {"batch_failure": 2}
     assert cancelled.cancelled and [s.chunk_id for s in cancelled.summaries] == ["chunk-1"]
+
+
+@pytest.fixture
+def profile_requests(monkeypatch):
+    """Record the key and source of each OpenAI-compatible request instead of sending it."""
+    sent = []
+
+    class Client:
+        def __init__(self, *, api_key, **_kwargs):
+            self.api_key, self.chat = api_key, SimpleNamespace(completions=self)
+
+        async def create(self, *, messages, **_kwargs):
+            sent.append((self.api_key, messages[-1]["content"]))
+            message = SimpleNamespace(content="Synthetic summary.")
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr("openai.AsyncOpenAI", Client)
+    return sent
+
+
+def _profile_writer(tmp_path, base_url, **kwargs):
+    config = {"base_url": base_url, "model_name": "m", "api_key_env": "PROFILE_KEY"}
+    writer = FileBatchSummarizer(
+        str(tmp_path / "profile.db"), None, summarization_config=config, **kwargs
+    )
+    writer._profile_model_resolution = EnrichmentModelResolution("m", "m", "configured")
+    return writer
+
+
+@pytest.mark.parametrize("key", [None, "", " ", "vllm-local", "local", "your-key"])
+@pytest.mark.parametrize("base_url", ["https://api.openai.com/v1", "https://llm.example.com/v1"])
+async def test_hosted_profile_without_a_real_key_never_receives_source(
+    tmp_path, monkeypatch, profile_requests, caplog, base_url, key
+):
+    from mcp_server.cli.tool_handlers import _summary_unavailable
+
+    if key is not None:
+        monkeypatch.setenv("PROFILE_KEY", key)
+    writer = _profile_writer(tmp_path, base_url)
+    resolution, writer._profile_model_resolution = writer._profile_model_resolution, None
+
+    def unexpected_probe(**kwargs):
+        raise AssertionError("A refused endpoint must not be probed for its model")
+
+    monkeypatch.setattr(writer, "_resolve_effective_profile_model", unexpected_probe)
+    chunk = {"chunk_id": "c", "content": "SOURCE", "line_start": 1, "line_end": 1}
+
+    with pytest.raises(RuntimeError, match="^Set PROFILE_KEY to "):
+        await writer._call_profile_api("system", "SOURCE")
+    assert await writer._call_direct_api("system", "SOURCE") == (None, None)
+    store, file_id = _seed_chunk_summary_tables(tmp_path / "profile.db", tmp_path)
+    result = await writer.summarize_file_chunks(
+        file_id, "a.py", "SOURCE", [chunk], persist=False, cancel_check=lambda: False
+    )
+    store.close()
+
+    assert profile_requests == [] and result.summaries == ()
+    assert not writer.can_summarize()
+    # The reason is logged once, not once per chunk.
+    assert caplog.text.count("Set PROFILE_KEY to ") == 1
+    details = json.loads(_summary_unavailable(writer)[0].text)["details"]
+    assert "Set PROFILE_KEY to " in details
+
+    # Rotating in a real key turns the route back on.
+    monkeypatch.setenv("PROFILE_KEY", "synthetic-key")
+    writer._profile_model_resolution = resolution
+    assert writer.can_summarize()
+    assert await writer._call_direct_api("system", "SOURCE") == ("Synthetic summary.", "m")
+    assert profile_requests == [("synthetic-key", "SOURCE")]
+
+
+_OWN_SERVER = "https://llm.example.com/v1"
+
+
+@pytest.fixture
+def every_provider(monkeypatch, profile_requests):
+    """Record which provider receives source, on every route but the profile endpoint."""
+    import httpx
+
+    sent = []
+
+    def baml(name):
+        async def send(**kwargs):
+            sent.append(name)
+            chunks = kwargs.get("chunks") or []
+            return SimpleNamespace(
+                summary="Synthetic summary.",
+                summaries=[
+                    SimpleNamespace(chunk_id=c.chunk_id, summary="Synthetic summary.")
+                    for c in chunks
+                ],
+            )
+
+        return send
+
+    @contextlib.asynccontextmanager
+    async def client(_key):
+        yield None
+
+    async def post(_client, url, **kwargs):
+        sent.append("anthropic")
+        body = {"content": [{"text": "Synthetic summary."}]}
+        return httpx.Response(200, json=body, request=httpx.Request("POST", url))
+
+    async def sample(**kwargs):
+        sent.append("sampling")
+        return SimpleNamespace(content=SimpleNamespace(text="Synthetic summary."), model="m")
+
+    monkeypatch.setattr("mcp_server.indexing.summarization._cerebras_client", client)
+    monkeypatch.setattr("baml_sdk.SummarizeChunkAlone", baml("cerebras"))
+    monkeypatch.setattr("baml_sdk.SummarizeFileChunks", baml("cerebras"))
+    monkeypatch.setattr("httpx.AsyncClient.post", post)
+    session = SimpleNamespace(
+        client_params=SimpleNamespace(capabilities=SimpleNamespace(sampling=SimpleNamespace())),
+        create_message=sample,
+    )
+    return session, lambda: sent + ["openai" for _ in profile_requests]
+
+
+async def _summarize_both_ways(writer, tmp_path):
+    """Send one chunk down the file path and one down the single-chunk path."""
+    store, file_id = _seed_chunk_summary_tables(tmp_path / "profile.db", tmp_path)
+    store.close()
+    chunk = {"chunk_id": "c", "content": "SOURCE", "line_start": 1, "line_end": 1}
+    await writer.summarize_file_chunks(file_id, "a.py", "SOURCE", [chunk], persist=False)
+    await writer.summarize_chunk(
+        chunk_hash="single",
+        file_id=file_id,
+        chunk_start=1,
+        chunk_end=1,
+        symbol="s",
+        content="SOURCE",
+        language="python",
+        is_authoritative=False,
+    )
+
+
+@pytest.mark.parametrize("key", [None, "vllm-local"])
+@pytest.mark.parametrize("other", ["ANTHROPIC", "OPENAI", "CEREBRAS", "sampling"])
+async def test_refusing_your_own_server_never_picks_another_provider(
+    tmp_path, monkeypatch, every_provider, caplog, other, key
+):
+    session, sent = every_provider
+    if key:
+        monkeypatch.setenv("PROFILE_KEY", key)
+    if other != "sampling":
+        monkeypatch.setenv(f"{other}_API_KEY", "synthetic-key")
+    writer = _profile_writer(
+        tmp_path, _OWN_SERVER, session=session if other == "sampling" else None
+    )
+
+    await _summarize_both_ways(writer, tmp_path)
+
+    assert sent() == []
+    assert not writer.can_summarize()
+    assert (writer.refusal() or "").startswith("Set PROFILE_KEY to ")
+    assert "llm.example.com is not known to be private, so nothing was sent to it" in caplog.text
+
+
+async def test_refusing_your_own_server_never_starts_the_cerebras_batch(
+    tmp_path, monkeypatch, every_provider
+):
+    _, sent = every_provider
+    monkeypatch.setenv("CEREBRAS_API_KEY", "synthetic-key")
+    chunks = [{"chunk_id": "c", "content": "SOURCE"}]
+    writer = _profile_writer(tmp_path, _OWN_SERVER)
+    with pytest.raises(RuntimeError, match="^Set PROFILE_KEY to "):
+        await writer._call_batch_api(1, "a.py", "SOURCE", chunks, {})
+    assert sent() == []
+
+
+@pytest.mark.parametrize("url", ["https://b\u00fccher.example/v1", "llm.example.com/v1"])
+async def test_an_address_we_cannot_judge_never_picks_another_provider(
+    tmp_path, monkeypatch, every_provider, url
+):
+    """Refused like a hosted API, but not known to be one."""
+    _, sent = every_provider
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-key")
+    writer = _profile_writer(tmp_path, url)
+    await _summarize_both_ways(writer, tmp_path)
+    assert sent() == [] and not writer.can_summarize()
+
+
+async def test_a_key_lost_during_the_model_probe_never_picks_another_provider(
+    tmp_path, monkeypatch, every_provider
+):
+    _, sent = every_provider
+    monkeypatch.setenv("PROFILE_KEY", "synthetic-key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-key")
+    writer = _profile_writer(tmp_path, _OWN_SERVER)
+
+    async def lose_the_key(_cancel_check):
+        monkeypatch.delenv("PROFILE_KEY")
+        return False
+
+    monkeypatch.setattr(writer, "_profile_stop_after_resolution", lose_the_key)
+    assert await writer._call_direct_api("system", "SOURCE") == (None, None)
+    assert sent() == []
+
+
+async def test_refusing_your_own_openai_base_url_never_picks_client_sampling(
+    tmp_path, monkeypatch, every_provider
+):
+    session, sent = every_provider
+    monkeypatch.setenv("OPENAI_API_KEY", "vllm-local")
+    monkeypatch.setenv("OPENAI_BASE_URL", _OWN_SERVER)
+    writer = FileBatchSummarizer(str(tmp_path / "profile.db"), None, session=session)
+
+    await _summarize_both_ways(writer, tmp_path)
+
+    assert sent() == [] and not writer.can_summarize()
+    assert (writer.refusal() or "").startswith("Set OPENAI_API_KEY to ")
+    # An unset key never chose that server, and a hosted one could not have answered.
+    for name in ("OPENAI_API_KEY", "OPENAI_BASE_URL"):
+        with monkeypatch.context() as patch:
+            patch.delenv(name)
+            assert writer.can_summarize()
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["https://api.openai.com/v1", "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1"],
+)
+async def test_refused_hosted_profile_still_falls_back(tmp_path, monkeypatch, every_provider, url):
+    """Such a request could never succeed, so the next provider was always used."""
+    _, sent = every_provider
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-key")
+    writer = _profile_writer(tmp_path, url)
+    await _summarize_both_ways(writer, tmp_path)
+    assert sent() == ["anthropic", "anthropic"] and writer.can_summarize()
+
+
+async def test_your_own_server_that_fails_still_falls_back(tmp_path, monkeypatch, every_provider):
+    _, sent = every_provider
+    monkeypatch.setenv("PROFILE_KEY", "synthetic-key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-key")
+    writer = _profile_writer(tmp_path, _OWN_SERVER)
+
+    async def unavailable(*args, **kwargs):
+        raise RuntimeError("Synthetic outage")
+
+    monkeypatch.setattr(writer, "_call_profile_api", unavailable)
+    await _summarize_both_ways(writer, tmp_path)
+    assert sent() == ["anthropic", "anthropic"]
+
+
+@pytest.mark.parametrize("key", [None, "", " "])
+@pytest.mark.parametrize(
+    "base_url, profile",
+    [
+        ("http://ai:8002/v1", None),
+        ("http://100.100.1.2:8002/v1", None),
+        ("https://llm.example.com/v1", "fleet_local"),
+    ],
+)
+async def test_self_hosted_profile_still_needs_no_key(
+    tmp_path, monkeypatch, profile_requests, base_url, profile, key
+):
+    if profile:
+        monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", profile)
+    if key is not None:
+        monkeypatch.setenv("PROFILE_KEY", key)
+    writer = _profile_writer(tmp_path, base_url)
+
+    assert writer.can_summarize()
+    assert await writer._call_direct_api("system", "SOURCE") == ("Synthetic summary.", "m")
+    assert profile_requests == [("vllm-local", "SOURCE")]
+
+
+@pytest.mark.parametrize("key", [None, "synthetic-key"])
+@pytest.mark.parametrize(
+    "profile, advice",
+    [
+        ("fleet_local", "Set SEMANTIC_ENRICHMENT_BASE_URL to your own server"),
+        ("lexical_only", "Set MCP_DEPLOYMENT_PROFILE to "),
+    ],
+)
+async def test_forbidden_profile_endpoint_is_not_told_to_set_a_key(
+    tmp_path, monkeypatch, profile_requests, profile, advice, key
+):
+    """A key would not help: the deployment profile refuses the address itself."""
+    monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", profile)
+    if key:
+        monkeypatch.setenv("PROFILE_KEY", key)
+    writer = _profile_writer(tmp_path, "https://api.openai.com/v1")
+
+    refusal = writer.profile_refusal()
+    assert refusal and refusal.startswith(advice) and "PROFILE_KEY" not in refusal
+    assert not writer.can_summarize()
+    assert await writer._call_direct_api("system", "SOURCE") == (None, None)
+    assert profile_requests == []
+
+
+@pytest.mark.parametrize(
+    "key, openai_url, sent",
+    [
+        (" ", None, []),
+        ("vllm-local", None, []),
+        ("local", None, []),
+        ("vllm-local", "http://127.0.0.1:9/v1", [("vllm-local", "SOURCE")]),
+        ("synthetic-key", None, [("synthetic-key", "SOURCE")]),
+    ],
+)
+async def test_last_openai_fallback_needs_a_key_its_server_could_accept(
+    tmp_path, monkeypatch, profile_requests, key, openai_url, sent
+):
+    """A failed local endpoint must not turn its placeholder key into a hosted request."""
+    monkeypatch.setenv("OPENAI_API_KEY", key)
+    if openai_url:
+        monkeypatch.setenv("OPENAI_BASE_URL", openai_url)
+    writer = _profile_writer(tmp_path, "http://ai:8002/v1")
+
+    async def unavailable(*args, **kwargs):
+        raise RuntimeError("Synthetic local endpoint unavailable")
+
+    monkeypatch.setattr(writer, "_call_profile_api", unavailable)
+    text, _ = await writer._call_direct_api("system", "SOURCE")
+
+    assert profile_requests == sent
+    assert text == ("Synthetic summary." if sent else None)
 
 
 @pytest.mark.parametrize("explicit", [False, True])

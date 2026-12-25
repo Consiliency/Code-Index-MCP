@@ -302,7 +302,9 @@ class CohereReranker(BaseReranker):
 
     def __init__(self, config: Dict[str, Any]):
         super().__init__(config)
-        self.api_key = config.get("cohere_api_key") or os.getenv("COHERE_API_KEY")
+        self.api_key = settings.hosted_api_key(
+            config.get("cohere_api_key") or os.getenv("COHERE_API_KEY")
+        )
         self.model = config.get("model", "rerank-english-v2.0")
         self.client = None
 
@@ -1032,7 +1034,7 @@ class VoyageReranker:
     """
 
     def __init__(self, model: str = "rerank-2"):
-        api_key = os.getenv("VOYAGE_API_KEY")
+        api_key = settings.voyage_api_key()
         import voyageai
 
         self._client = voyageai.Client(api_key=api_key) if api_key else voyageai.Client()

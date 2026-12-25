@@ -14,9 +14,14 @@ from mcp_server.artifacts.semantic_namespace import SemanticNamespaceResolver
 from mcp_server.artifacts.semantic_profiles import SemanticProfile, SemanticProfileRegistry
 from mcp_server.config.env_vars import QdrantAuthConfigError, resolve_qdrant_server_api_key
 from mcp_server.config.settings import (
+    ModelEndpointRefused,
     Settings,
+    commercial_egress_allowed,
+    endpoint_api_key,
     endpoint_egress_allowed,
     learned_models_allowed,
+    permitted_api_key,
+    voyage_api_key,
 )
 
 
@@ -243,6 +248,17 @@ def _missing_api_key_result(
             f"Set {api_key_env} before running semantic preflight",
             f"Re-run preflight after exporting the {label.lower()} API key env var",
         ],
+    )
+
+
+def _refused_result(name: str, refusal: str, details: Dict[str, Any]) -> CheckResult:
+    """Report a setup that the indexer or summary writer would refuse to use."""
+    return _build_unavailable_result(
+        name=name,
+        message=refusal,
+        failure_class="model_endpoint_refused",
+        details=details,
+        fixes=["Change the setting named in the message, then re-run semantic preflight"],
     )
 
 
@@ -490,8 +506,19 @@ def check_openai_compatible(base_url: str, timeout_s: float = 5.0) -> CheckResul
 
 
 def check_voyage_key_present() -> CheckResult:
-    """Check voyage credential presence."""
-    key = os.getenv("VOYAGE_API_KEY")
+    """Check that Voyage is permitted and its credential is usable."""
+    if not learned_models_allowed() or not commercial_egress_allowed():
+        return _refused_result(
+            "embedding_voyage",
+            "Set MCP_DEPLOYMENT_PROFILE=commercial and MCP_ALLOW_COMMERCIAL_EGRESS=1, or select "
+            "a semantic profile with a self-hosted embedding endpoint. The deployment profile "
+            "forbids Voyage embeddings.",
+            {"api_key_env": "VOYAGE_API_KEY"},
+        )
+    try:
+        key = voyage_api_key()
+    except ModelEndpointRefused as exc:
+        return _refused_result("embedding_voyage", str(exc), {"api_key_env": "VOYAGE_API_KEY"})
     if key:
         return CheckResult(
             name="embedding_voyage",
@@ -600,6 +627,14 @@ def check_enrichment_chat(
 
     if denial := _enrichment_denied(base_url):
         return denied(denial)
+    try:
+        endpoint_api_key(base_url, os.getenv(api_key_env), api_key_env)
+    except ModelEndpointRefused as exc:
+        return _refused_result(
+            "enrichment_chat",
+            str(exc),
+            {"base_url": base_url, "model": model, "api_key_env": api_key_env},
+        )
     if not os.getenv(api_key_env):
         return _missing_api_key_result(
             name="enrichment_chat",
@@ -738,6 +773,17 @@ def check_embedding_smoke(
     timeout_s: float,
 ) -> CheckResult:
     """Send an embedding smoke and verify vector length."""
+    details = {"base_url": base_url, "model": model, "api_key_env": api_key_env}
+    if not learned_models_allowed():
+        return _refused_result(
+            "embedding_vector", "Deployment profile forbids learned models", details
+        )
+    try:
+        permitted_api_key(
+            base_url, os.getenv(api_key_env), api_key_env, "SEMANTIC_EMBEDDING_BASE_URL"
+        )
+    except ModelEndpointRefused as exc:
+        return _refused_result("embedding_vector", str(exc), details)
     if not os.getenv(api_key_env):
         return _missing_api_key_result(
             name="embedding_vector",

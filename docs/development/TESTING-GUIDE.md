@@ -43,11 +43,15 @@ Default tests are hermetic. `tests/conftest.py` rejects unmarked TCP
 connections; a test that intentionally uses a bounded local server or external
 network must declare `@pytest.mark.requires_network`. Unix-domain IPC remains
 available for local process tests. A refused external attempt fails the test even
-when the code under test catches the error, and so does a native BAML send.
+when the code under test catches the error, and so does any native BAML function
+that `tests/conftest.py` does not list as sending nothing, unless the call names a
+client for a loopback server. Other native network clients, such as the grammar
+downloader, are not seen by this check.
 
 Provider credentials from your shell are removed before collection. A test that
 must call a hosted provider needs `@pytest.mark.live_provider`, and it gets the
-credentials back only when `RUN_REAL_WORLD_TESTS=1` is set. Child processes lose
+credentials back only when `RUN_REAL_WORLD_TESTS=1` is set and the run does not
+use `-n`, because xdist workers do not get them. Child processes lose
 the credentials too, but their connections are not checked.
 
 Committed type evidence lives at `config/mypy_baseline.json`. Local coverage

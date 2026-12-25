@@ -17,6 +17,7 @@ from mcp_server.artifacts.semantic_profiles import SemanticProfileRegistry
 from mcp_server.cli import stdio_runner
 from mcp_server.client import search_result_for_gateway
 from mcp_server.client_types import SearchRequestError
+from mcp_server.config.settings import ModelEndpointRefused
 from mcp_server.core.path_resolver import PathResolver
 from mcp_server.dispatcher import EnhancedDispatcher, SimpleDispatcher
 from mcp_server.health.repository_readiness import (
@@ -134,6 +135,31 @@ def inventory(ctx: SimpleNamespace, dispatcher: EnhancedDispatcher) -> Path:
         },
     )
     return path
+
+
+@pytest.mark.parametrize(
+    "failure, logged",
+    [
+        (ModelEndpointRefused("Set PROFILE_KEY to a real key."), "Set PROFILE_KEY to a real key."),
+        (RuntimeError("private detail"), "RuntimeError"),
+    ],
+)
+def test_unavailable_semantic_index_logs_only_a_refusal_in_full(
+    dispatcher: EnhancedDispatcher,
+    ctx: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: Exception,
+    logged: str,
+) -> None:
+    """After an upgrade, an index already in service must say which setting stopped it."""
+    monkeypatch.setattr(dispatcher, "_semantic_enabled", True)
+    registry = SimpleNamespace(lease=Mock(side_effect=failure))
+    monkeypatch.setattr(dispatcher, "_semantic_registry", registry)
+    with dispatcher._semantic_lease(ctx) as indexer:
+        assert indexer is None
+    assert f"Semantic generation unavailable ({logged})" in caplog.text
+    assert "private detail" not in caplog.text
 
 
 @pytest.mark.parametrize(

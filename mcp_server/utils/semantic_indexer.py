@@ -383,6 +383,7 @@ class SemanticIndexer:
             vector_dimension=self.embedding_dimension,
             api_key=_resolved_api_key,
             base_url=_build_metadata.get("openai_api_base"),
+            api_key_env=_api_key_env,
         )
         self.embedding_provider = self.embedding_client.provider_name
         with failure_stage("vector_store"):

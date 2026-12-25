@@ -12,6 +12,10 @@ EMBEDPROV no-mutation) with a spy client under a shape mismatch and asserts a
 degraded diagnostic from the profile degradation policy.
 """
 
+import re
+import subprocess
+from pathlib import Path
+
 import pytest
 
 from mcp_server.config.settings import (
@@ -607,6 +611,8 @@ async def test_denied_decision_never_accesses_provider(
         ("https://generativelanguage.googleapis.com/v1beta/openai", False),
         ("api.openai.com/v1", False),
         ("http://[broken/v1", False),
+        ("https://api\u3002openai\u3002com/v1", False),
+        ("https://api\uff61openai\uff61com/v1", False),
         ("http://ai:8002/v1", True),
         ("http://127.0.0.1:9/v1", True),
         ("http://[::1]:8002/v1", True),
@@ -625,3 +631,121 @@ def test_endpoint_permission_follows_its_destination(profile, url, local):
     commercial = {"MCP_DEPLOYMENT_PROFILE": "commercial"}
     assert endpoint_egress_allowed(url, commercial) is local
     assert endpoint_egress_allowed(url, {**commercial, "MCP_ALLOW_COMMERCIAL_EGRESS": "1"})
+
+
+@pytest.mark.parametrize(
+    "url, private, declared",
+    [
+        # Clearly the operator's own.
+        ("http://ai:8002/v1", True, True),
+        ("http://localhost:8001/v1", True, True),
+        ("http://[::1]:8002/v1", True, True),
+        ("http://192.168.1.4:8002/v1", True, True),
+        ("http://100.64.0.1:8002/v1", True, True),
+        ("http://[fd7a:115c:a1e0::1]:8002/v1", True, True),
+        ("https://vllm.tail1234.ts.net/v1", True, True),
+        ("http://host.docker.internal:8002/v1", True, True),
+        ("http://vllm.inference.svc:8002/v1", True, True),
+        # Possibly someone else's, until a local deployment profile says otherwise.
+        ("https://vllm.corp.example/v1", False, True),
+        ("http://8.8.8.8/v1", False, True),
+        ("http://134744072/v1", False, True),
+        ("https://localhost.corp.example/v1", False, True),
+        # Never.
+        ("https://api.openai.com/v1", False, False),
+        ("https://api\u3002openai\u3002com/v1", False, False),
+        ("https://api\uff0eopenai\uff0ecom/v1", False, False),
+        ("ai:8002/v1", False, False),
+        ("http://[broken/v1", False, False),
+    ],
+)
+def test_only_a_self_hosted_endpoint_needs_no_key(url, private, declared):
+    from mcp_server.config.settings import endpoint_is_self_hosted
+
+    assert endpoint_is_self_hosted(url, {}) is private
+    assert endpoint_is_self_hosted(url, {"MCP_DEPLOYMENT_PROFILE": "commercial"}) is private
+    for profile in ("fleet_local", "standalone_local"):
+        assert endpoint_is_self_hosted(url, {"MCP_DEPLOYMENT_PROFILE": profile}) is declared
+
+
+_KEY_EXAMPLE = re.compile(
+    r"""(?:OPENAI|ANTHROPIC|VOYAGE|VOYAGE_AI|CEREBRAS|COHERE|CO|TYPESAFE)_API_KEY"""
+    r"""["']?[ \t]*[:=](?!-)[ \t]*"""
+    r"""(?:"([^"\n]+)"|'([^'\n]+)'|(op://\S+|<[^>\n]+>|[^\s"'`,;\\]+))"""
+)
+#: Code that reads the variable, not an example value.
+_KEY_LOOKUP = re.compile(r"os\.|process\.")
+
+
+def _shipped_example_keys() -> dict[str, str]:
+    """Every example provider key in the files users copy from, with one place it appears."""
+    root = Path(__file__).resolve().parents[1]
+    files = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=root, capture_output=True, text=True, check=True
+    ).stdout.split("\0")
+    suffixes = (".example", ".json", ".md", ".ps1", ".sh", ".template", ".yaml", ".yml")
+    found: dict[str, str] = {}
+    for name in files:
+        user_facing = name.endswith(suffixes) or name in ("Makefile", "mcp_server/gateway.py")
+        if not user_facing or name.startswith(("archive/", "plans/", "specs/", "tests/")):
+            continue
+        text = (root / name).read_text(encoding="utf-8", errors="replace")
+        for match in _KEY_EXAMPLE.finditer(text):
+            value = next(filter(None, match.groups()))
+            if not _KEY_LOOKUP.match(value):
+                found.setdefault(value, name)
+    return found
+
+
+def test_every_shipped_example_key_is_a_placeholder():
+    """Source text must not go out with a key copied unedited from this repository."""
+    from mcp_server.config.settings import hosted_api_key
+
+    examples = _shipped_example_keys()
+    # The search itself must keep working.
+    expected = {
+        "local",
+        "vllm-local",
+        "your-key",
+        "your_key",
+        "your_api_key_here",
+        "your-voyage-ai-key",
+        "your-production-voyage-ai-api-key",
+        "<your-api-key>",
+        "op://<vault>/<voyage-item-uuid>/credential",
+    }
+    # Report expected names and files, never what was found: it could be a real key.
+    missing = expected - examples.keys()
+    assert missing == set()
+    accepted = sorted({name for value, name in examples.items() if hosted_api_key(value)})
+    assert accepted == []
+
+
+@pytest.mark.parametrize(
+    "key", ["", "  ", " Your-Key ", "YOUR_API_KEY", "${KEY:-}", "$KEY", "sk-..."]
+)
+def test_other_unedited_keys_are_placeholders(key):
+    from mcp_server.config.settings import hosted_api_key
+
+    assert hosted_api_key(key) is None
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        # Synthetic, in the shapes providers and self-hosted gateways issue.
+        "sk-proj-Ab3_x-xxYz09",
+        "sk-ant-api03-local-Q7",
+        "pa-your-Zk41",
+        "csk-9f8e7d",
+        "0123456789abcdef0123456789abcdef",
+        "yourcompany-gateway-7",
+        "local-gateway-7",
+        "keys-7",
+        "x",
+    ],
+)
+def test_a_real_looking_key_is_never_a_placeholder(key):
+    from mcp_server.config.settings import hosted_api_key
+
+    assert hosted_api_key(key) == key

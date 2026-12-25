@@ -32,6 +32,7 @@ from ..config.env_vars import (
     get_index_git_timeout_seconds,
     get_max_file_size_bytes,
 )
+from ..config.settings import ModelEndpointRefused
 from ..core.ignore_patterns import EXCLUDED_DIR_PARTS, build_walker_filter
 from ..core.path_resolver import PathResolver
 from ..core.repo_context import RepoContext
@@ -528,7 +529,12 @@ class ArtifactIncompleteError(StagedRebuildError):
 #: Exceptions whose messages are authored here and safe to store and print.
 #: Other exception text (OS, SQLite, plugin errors) can carry private detail, so
 #: only their type is reported; per-file detail comes from ``UpdateResult.errors``.
-_DESCRIBED_REBUILD_ERRORS = (StagedRebuildError, RebuildShutdownRequested, SnapshotStalledError)
+_DESCRIBED_REBUILD_ERRORS = (
+    ModelEndpointRefused,
+    RebuildShutdownRequested,
+    SnapshotStalledError,
+    StagedRebuildError,
+)
 
 
 class SemanticStageError(StagedRebuildError):
@@ -2757,11 +2763,11 @@ class GitAwareIndexManager:
     @staticmethod
     def _semantic_problem(stage: str, exc: Exception, repo_path: Path) -> Dict[str, Any]:
         """Describe why semantic work stopped, without provider or store payloads."""
-        if isinstance(exc, StagedRebuildError):
-            stage = exc.stage if isinstance(exc, SemanticStageError) else stage
-            return {"stage": stage, "error": _safe_error_text(exc, [str(repo_path)])}
         # The indexer says so when the embedding side failed, not the store.
         stage = getattr(exc, "semantic_stage", stage)
+        if isinstance(exc, _DESCRIBED_REBUILD_ERRORS):
+            stage = exc.stage if isinstance(exc, SemanticStageError) else stage
+            return {"stage": stage, "error": _safe_error_text(exc, [str(repo_path)])}
         what = "The embedding provider" if stage == "embedding" else "The vector store"
         return {"stage": stage, "error": f"{what} could not be used ({type(exc).__name__})"}
 

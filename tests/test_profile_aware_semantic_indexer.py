@@ -117,8 +117,9 @@ def _patch_indexer_runtime(monkeypatch, tmp_path) -> None:
         vector_dimension: int,
         api_key=None,
         base_url=None,
+        api_key_env=None,
     ):
-        del model_name, api_key, base_url
+        del model_name, api_key, base_url, api_key_env
         normalized = provider_name.strip().lower()
         if normalized in {"voyage", "voyageai"}:
             return _FakeEmbeddingProvider("voyage", vector_dimension)
@@ -218,6 +219,53 @@ def test_profile_configuration_is_selected_from_registry(monkeypatch, tmp_path):
     assert indexer.normalization_policy == "none"
     assert indexer.chunk_schema_version == "2.1"
     assert "__oss-high__" in indexer.collection
+
+
+@pytest.mark.parametrize("variable", ["SEMANTIC_EMBEDDING_BASE_URL", "VLLM_EMBEDDING_BASE_URL"])
+@pytest.mark.parametrize("profile", ["fleet_local", "standalone_local"])
+def test_local_deployment_profile_refuses_hosted_embeddings(
+    monkeypatch, tmp_path, profile, variable
+):
+    """One client embeds documents and queries, so refusing to build it covers both."""
+    from mcp_server.config.settings import ModelEndpointRefused, Settings
+    from mcp_server.storage.git_index_manager import (
+        StagedRebuildError,
+        UpdateResult,
+        _format_rebuild_error,
+    )
+    from mcp_server.utils.embedding_providers import create_embedding_provider
+
+    repo_root = Path(__file__).resolve().parents[1]
+    _patch_indexer_runtime(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        semantic_indexer_module, "create_embedding_provider", create_embedding_provider
+    )
+    monkeypatch.setenv("MCP_PROFILES_PATH", str(repo_root / "code-index-mcp.profiles.yaml"))
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-key")
+
+    def build():
+        registry = SemanticProfileRegistry.from_raw(
+            Settings().get_semantic_profiles_config(), "oss_high"
+        )
+        return SemanticIndexer(
+            qdrant_path=":memory:", profile_registry=registry, semantic_profile="oss_high"
+        )
+
+    monkeypatch.setenv(variable, "https://api.openai.com/v1")
+    assert str(build().embedding_client.client.base_url) == "https://api.openai.com/v1/"
+    monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", profile)
+    with pytest.raises(ModelEndpointRefused, match="^Set SEMANTIC_EMBEDDING_BASE_URL") as refused:
+        build()
+    assert profile in str(refused.value)
+    # The refusal survives whole in the bounded error a failed sync stores.
+    error = _format_rebuild_error(
+        StagedRebuildError("failed"),
+        UpdateResult(failed=1, errors=[f"Full index failed: {refused.value}"]),
+        strip_prefixes=[],
+    )
+    assert str(refused.value) in error
+    monkeypatch.setenv(variable, "http://ai:8001/v1")
+    assert str(build().embedding_client.client.base_url) == "http://ai:8001/v1/"
 
 
 def test_legacy_fallback_remains_compatible(monkeypatch, tmp_path):

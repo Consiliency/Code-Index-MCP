@@ -290,6 +290,27 @@ def test_stdio_health_omits_plugin_exception_text(monkeypatch):
     assert "plugin_health_failed" in result[0].text
 
 
+@pytest.mark.parametrize(
+    "keys, provider",
+    [
+        ({"ANTHROPIC_API_KEY": " ", "OPENAI_API_KEY": " "}, None),
+        ({"ANTHROPIC_API_KEY": " ", "OPENAI_API_KEY": "synthetic"}, "openai"),
+        ({"ANTHROPIC_API_KEY": "synthetic", "OPENAI_API_KEY": "vllm-local"}, "anthropic"),
+        ({"OPENAI_API_KEY": "vllm-local"}, None),
+    ],
+)
+def test_status_never_names_a_provider_without_a_usable_key(monkeypatch, keys, provider):
+    from mcp_server.cli.tool_handlers import handle_get_status
+    from mcp_server.dispatcher.simple_dispatcher import SimpleDispatcher
+
+    for name, value in keys.items():
+        monkeypatch.setenv(name, value)
+    result = asyncio.run(
+        handle_get_status(arguments={}, dispatcher=SimpleDispatcher(), repo_resolver=None)
+    )
+    assert json.loads(result[0].text)["summarization"]["api_provider"] == provider
+
+
 # ---------------------------------------------------------------------------
 # HTTP gateway.get_status includes repositories
 # ---------------------------------------------------------------------------
