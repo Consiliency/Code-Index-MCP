@@ -252,6 +252,7 @@ class RefPoller:
             self._semantic_retries[repo_id] = (build, 0, due)
             return
         result: Any = None
+        called = True
         try:
             result = self._git_index_manager.sync_repository_index(
                 repo_id,
@@ -259,10 +260,13 @@ class RefPoller:
                 require_auto_sync=True,
                 retry_semantics=True,
             )
-        finally:
             # A refusal, for example of uncommitted edits, called no model.
-            if getattr(result, "action", None) != "refused":
-                retries += 1
+            called = getattr(result, "action", None) != "refused"
+        except TimeoutError:
+            called = False  # Another writer kept the lock, or the poller stops.
+            raise
+        finally:
+            retries += called
             last = retries >= len(SEMANTIC_RETRY_SECONDS)
             wait = SEMANTIC_RETRY_SECONDS[min(retries, len(SEMANTIC_RETRY_SECONDS) - 1)]
             self._semantic_retries[repo_id] = (build, retries, time.monotonic() + wait)
