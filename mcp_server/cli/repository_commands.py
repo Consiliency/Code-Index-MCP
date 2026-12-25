@@ -1019,7 +1019,7 @@ def list(verbose: bool):
                     f"  Last published commit: {repo_info.last_published_commit[:8] if repo_info.last_published_commit else 'Never'}"
                 )
 
-                health_row = build_health_row(repo_info)
+                health_row = build_health_row(repo_info, registry=registry)
                 readiness = health_row["readiness"]
                 color = "green" if health_row["ready"] else "yellow"
                 click.echo(click.style(f"  Readiness: {readiness}", fg=color))

@@ -401,12 +401,10 @@ class MultiRepositoryManager:
         from mcp_server.health.repository_readiness import ReadinessClassifier
 
         repo = self.registry.get(repository_id)
-        return bool(
-            repo
-            and self.is_repo_authorized(repository_id)
-            and (binding is None or StoreRegistry.binding(repo) == binding)
-            and ReadinessClassifier.classify_registered(repo).ready
-        )
+        if not repo or not self.is_repo_authorized(repository_id):
+            return False
+        repo, readiness = ReadinessClassifier.classify_current(self.registry, repo)
+        return readiness.ready and (binding is None or StoreRegistry.binding(repo) == binding)
 
     @staticmethod
     def _query_unavailable(

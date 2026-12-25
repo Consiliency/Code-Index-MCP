@@ -486,11 +486,17 @@ def kept_index(info: Any) -> Optional[dict]:
 
 
 def failed_build_kept_index(info: Any) -> bool:
-    """Whether ``info`` carries a failed build that never touched its published index."""
-    return (
-        getattr(info, "staleness_reason", None) == "partial_index_failure"
-        and kept_index(info) is not None
-    )
+    """Whether ``info`` carries a failed build that never touched its published index.
+
+    The next build replaces the record of the failed one shortly before it marks
+    the registry entry. Until then its own record vouches for the same index.
+    """
+    if getattr(info, "staleness_reason", None) != "partial_index_failure":
+        return False
+    if kept_index(info) is not None:
+        return True
+    owner = serving_rebuild_owner(info) or {}
+    return owner.get("after_failure") is True and owner.get("published_intact") is True
 
 
 def serving_rebuild_owner(info: Any) -> Optional[dict]:

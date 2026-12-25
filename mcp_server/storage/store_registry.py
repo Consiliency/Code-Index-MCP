@@ -78,16 +78,17 @@ class StoreRegistry:
 
     def is_current(self, repo_id: str, store: SQLiteStore) -> bool:
         """Recheck a borrowed generation before returning authoritative results."""
-        info = self._registry.get(repo_id)
-        return (
-            info is not None
-            and (
+        for _attempt in range(2):  # A build can end between the reads of entry and record.
+            info = self._registry.get(repo_id)
+            if info is None:
+                return False
+            if (
                 not info.staleness_reason
                 or failed_build_kept_index(info)
                 or self._serving_during_rebuild(info)
-            )
-            and store.registry_binding == self.binding(info)
-        )
+            ):
+                return store.registry_binding == self.binding(info)
+        return False
 
     @staticmethod
     def _serving_during_rebuild(info) -> bool:

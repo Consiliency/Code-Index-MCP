@@ -1,7 +1,7 @@
 """Build per-repository health rows for the get_status surface."""
 
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from mcp_server.health.repository_readiness import (
     REINDEX,
@@ -107,8 +107,12 @@ def build_health_row(
     features: Optional[dict] = None,
     semantic_readiness: Optional[SemanticReadiness] = None,
     semantic_preflight: Optional[dict] = None,
+    registry: Any = None,
 ) -> dict:
-    if readiness is None:
+    """Build one row. With ``registry``, a build that just ended is not reported as a fault."""
+    if readiness is None and registry is not None:
+        repo_info, readiness = ReadinessClassifier.classify_current(registry, repo_info)
+    elif readiness is None:
         readiness = ReadinessClassifier.classify_registered(repo_info)
     if semantic_readiness is None:
         semantic_readiness = SemanticReadiness(

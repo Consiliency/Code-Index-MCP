@@ -4,6 +4,7 @@ import importlib
 import json
 import os
 import sqlite3
+import threading
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,8 +12,13 @@ from types import SimpleNamespace
 import pytest
 
 from mcp_server.cli.preflight_commands import run_preflight
+from mcp_server.cli.tool_handlers import _build_repositories
 from mcp_server.health.repo_status import build_health_row
-from mcp_server.health.repository_readiness import ReadinessClassifier, RepositoryReadinessState
+from mcp_server.health.repository_readiness import (
+    ReadinessClassifier,
+    RepositoryReadinessState,
+    readiness_snapshot_context,
+)
 from mcp_server.plugins.python_plugin.plugin import Plugin as PythonPlugin
 from mcp_server.storage.git_index_manager import (
     GitAwareIndexManager,
@@ -23,6 +29,7 @@ from tests.fixtures.multi_repo import boot_test_server, build_temp_repo, git
 
 # The package exports a lock object under the module's own name.
 owner_records = importlib.import_module("mcp_server.indexing.lock_registry")
+readiness_module = importlib.import_module("mcp_server.health.repository_readiness")
 READY = RepositoryReadinessState.READY
 STALE = RepositoryReadinessState.STALE_COMMIT
 MISSING = RepositoryReadinessState.MISSING_PROVENANCE
@@ -495,3 +502,133 @@ def test_failure_stays_on_record_when_the_next_build_does_not_finish(live, monke
     assert live.manager.sync_repository_index(live.repo_id).action == "full_index"
     assert live.info().staleness_reason is None
     assert not (live.repo / ".mcp-index" / "rebuild-owner.json").exists()
+
+
+def _read_while_a_build_ends(live, patch, error, hook, read):
+    """Return ``read()``, with a build that ends as soon as the reader calls ``hook``.
+
+    ``hook`` is a module and the name of a function that the reader calls after
+    it has taken the registry entry.
+    """
+    module, name = hook
+    original = getattr(module, name)
+    waiting, finish = threading.Event(), threading.Event()
+    results = []
+
+    def step():
+        waiting.set()
+        assert finish.wait(60)
+        if error is not None:
+            raise error
+
+    builder = threading.Thread(target=lambda: results.append(_rebuild(live, patch, step)))
+    builder.start()
+    assert waiting.wait(60)
+
+    def end_the_build_first(*args, **kwargs):
+        if threading.current_thread() is not builder:
+            finish.set()
+            builder.join(60)
+        return original(*args, **kwargs)
+
+    try:
+        with patch.context() as once:
+            once.setattr(module, name, end_the_build_first)
+            value = read()
+    finally:
+        finish.set()
+        builder.join(60)
+    assert not builder.is_alive() and len(results) == 1
+    return value, results[0]
+
+
+@pytest.mark.parametrize("surface", ["query", "status"])
+@pytest.mark.parametrize("end", ["published", "stopped", "stopped after a failure", "failed"])
+def test_reader_does_not_refuse_an_index_whose_build_just_ended(live, monkeypatch, end, surface):
+    """The build ends after the reader took the registry entry, before it reads the record."""
+    _build(live)
+    if end == "stopped after a failure":
+        _rebuild(live, monkeypatch, _raising(ValueError("synthetic parser fault")))
+    resolver = live.server.repo_resolver
+    error = {"published": None, "failed": ValueError("synthetic parser fault")}.get(
+        end, RebuildShutdownRequested("synthetic")
+    )
+
+    def read():
+        if surface == "query":
+            return resolver.classify(live.repo).state.value
+        (row,) = _build_repositories(resolver)
+        assert row["last_indexed_commit"] == live.info().last_indexed_commit
+        return row["readiness"]
+
+    state, result = _read_while_a_build_ends(
+        live, monkeypatch, error, (readiness_module, "_observe_git_state"), read
+    )
+    assert result.action == ("full_index" if end == "published" else "failed")
+    assert state == "ready"
+
+
+@pytest.mark.parametrize("end", ["published", "stopped"])
+def test_open_store_is_checked_against_the_entry_after_the_build(live, monkeypatch, end):
+    _build(live)
+    stores = live.server.store_registry
+    store = stores.get(live.repo_id)
+    current, _result = _read_while_a_build_ends(
+        live,
+        monkeypatch,
+        None if end == "published" else RebuildShutdownRequested("synthetic"),
+        (importlib.import_module(type(stores).__module__), "serving_rebuild_owner"),
+        lambda: stores.is_current(live.repo_id, store),
+    )
+    # A published build made the store obsolete; a stopped one did not.
+    assert current is (end == "stopped")
+
+
+def test_request_that_began_before_the_commit_is_served_during_its_build(live, monkeypatch):
+    """One request reuses its git reading, which can be older than the running build."""
+    _build(live)
+    request = readiness_snapshot_context()
+    classify = live.server.repo_resolver.classify
+    assert request.run(classify, live.repo).ready
+    live.commit("newest.py", "newest_marker = 1\n")
+    seen = []
+    _rebuild(live, monkeypatch, lambda: seen.append(request.run(classify, live.repo)))
+    assert [(each.state, each.queryable) for each in seen] == [(STALE, True)]
+
+
+def test_index_after_a_failure_serves_until_the_next_build_is_marked(live, monkeypatch):
+    """A build writes its record first, and only then marks the registry entry."""
+    _build(live)
+    _rebuild(live, monkeypatch, _raising(ValueError("synthetic parser fault")))
+    registry = live.server.registry
+    begin = registry.begin_generation_mutation
+    seen = []
+
+    def read_then_begin(*args, **kwargs):
+        assert live.info().staleness_reason == "partial_index_failure"
+        seen.append((live.state(), live.search("stable_3")))
+        return begin(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(registry, "begin_generation_mutation", read_then_begin)
+        _rebuild(live, monkeypatch, lambda: None)
+    assert seen == [(READY, {"stable3.py"})]
+
+
+def test_readiness_looks_again_only_before_a_refusal_and_only_once(live, monkeypatch):
+    _build(live)
+    observe = readiness_module._observe_git_state
+    calls = []
+
+    def counted(path):
+        calls.append(path)
+        return observe(path)
+
+    monkeypatch.setattr(readiness_module, "_observe_git_state", counted)
+    classify = live.server.repo_resolver.classify
+    assert classify(live.repo).ready and len(calls) == 1
+
+    _kill_a_build(live, monkeypatch)
+    (live.repo / ".mcp-index" / "rebuild-owner.json").unlink()
+    calls.clear()
+    assert classify(live.repo).state == MISSING and len(calls) == 2
