@@ -23,7 +23,7 @@ from mcp_server.indexing.lock_registry import (
     lock_registry,
 )
 from mcp_server.storage.repository_registry import RepositoryRegistry
-from mcp_server.storage.store_registry import StoreRegistry
+from mcp_server.storage.store_registry import IndexChangedWhileOpening, StoreRegistry
 
 if TYPE_CHECKING:
     from mcp_server.storage.git_index_manager import GitAwareIndexManager, IndexSyncResult
@@ -171,7 +171,10 @@ class RepoResolver:
         readiness = self.classify(selector)
         if not readiness.queryable:
             return None
-        ctx = self._context_from_readiness(readiness)
+        try:
+            ctx = self._context_from_readiness(readiness)
+        except IndexChangedWhileOpening:
+            return None
         return ctx if ctx is not None and self.is_current(ctx) else None
 
     def is_current(self, ctx: RepoContext) -> bool:

@@ -2,6 +2,9 @@
 
 import asyncio
 import json
+import os
+import shutil
+import threading
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +16,7 @@ from fastapi import HTTPException
 from starlette.requests import Request
 
 from mcp_server import ClientSearchOptions, gateway, open_client
+from mcp_server.cli.tool_handlers import handle_search_code
 from mcp_server.storage.git_index_manager import GitAwareIndexManager
 from mcp_server.storage.sqlite_store import SQLiteStore
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo, git, git_head
@@ -220,6 +224,61 @@ def test_a_query_that_called_a_ranking_model_is_not_repeated(live, monkeypatch):
     assert not files and len(read) == len(ranked) == 1
     assert refusal["code"] == "index_unavailable"
     assert refusal["readiness"]["state"] == "ready"
+
+
+@pytest.mark.parametrize("tool", ["search_code", "symbol_lookup"])
+def test_an_index_file_replaced_from_outside_is_refused_with_its_state(live, monkeypatch, tool):
+    def replace_file(live):
+        database = live.server.registry.get(live.repo_id).index_path
+        shutil.copy(database, f"{database}.copy")
+        os.replace(f"{database}.copy", database)
+
+    read = _overtake(live, monkeypatch, tool, replace_file)
+    for _query in range(2):
+        files, refusal = _ask(live, tool)
+        assert not files and refusal["readiness"]["state"] == "missing_provenance"
+    assert len(read) == 1
+
+
+@pytest.mark.parametrize("live", ["stdio"], indirect=True)
+@pytest.mark.parametrize("error", [RuntimeError("defect"), KeyError("defect")])
+def test_a_defect_while_opening_an_index_is_not_a_refusal(live, monkeypatch, error):
+    monkeypatch.setattr(live.server.store_registry, "get", MagicMock(side_effect=error))
+    with pytest.raises(type(error), match="defect"):
+        live.server.repo_resolver.resolve_ready(live.path)
+
+
+@pytest.mark.parametrize("live", ["stdio"], indirect=True)
+@pytest.mark.parametrize("cancel", [True, False])
+def test_a_cancelled_search_is_not_repeated(live, monkeypatch, cancel):
+    reading, resume = threading.Event(), threading.Event()
+
+    def hold(live):
+        _publish(live)
+        reading.set()
+        assert resume.wait(10)
+
+    read = _overtake(live, monkeypatch, "search_code", hold)
+
+    async def ask():
+        query = asyncio.create_task(
+            handle_search_code(
+                arguments={"query": "shared_token", "repository": str(live.path)},
+                dispatcher=live.dispatcher,
+                repo_resolver=live.server.repo_resolver,
+            )
+        )
+        assert await asyncio.to_thread(reading.wait, 10)
+        if cancel:
+            query.cancel()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        resume.set()
+        await asyncio.wait([query])
+        assert query.cancelled() == cancel
+
+    asyncio.run(ask())  # This also waits for the thread of the search.
+    assert len(read) == (1 if cancel else 2)
 
 
 @pytest.mark.parametrize("live", ["python"], indirect=True)

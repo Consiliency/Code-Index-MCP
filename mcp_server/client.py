@@ -163,7 +163,10 @@ def current_readiness(repo_resolver: Any, selector: str) -> RepositoryReadiness 
 
 
 def _answer_from_current_generation[Answer: (ClientSearchResult, ClientSymbolResult)](
-    run: Callable[[], Answer], repo_resolver: Any, selector: str
+    run: Callable[[], Answer],
+    repo_resolver: Any,
+    selector: str,
+    cancelled: Callable[[], bool] | None = None,
 ) -> Answer:
     """Run a read-only query, and once more if its index or checkout changed meanwhile.
 
@@ -174,6 +177,8 @@ def _answer_from_current_generation[Answer: (ClientSearchResult, ClientSymbolRes
     with track_model_use() as use:
         with readiness_snapshot():
             answer = run()
+        if cancelled is not None and cancelled():
+            return answer
         if query_was_overtaken(answer.index_unavailable) and use.repeatable:
             with renewed_readiness_snapshot():
                 answer = run()
@@ -341,7 +346,9 @@ def execute_search_service(
     workspace_root: Path | None = None,
     ctx: RepoContext | None = None,
     role_request: RoleRequest | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> ClientSearchResult:
+    """Search one repository; ``cancelled`` says that nobody waits for a second run."""
     if options.role is not None:
         if type(options.role) is not str or options.role not in ROLES:
             raise ClientValidationError("Invalid query", "Invalid search role")
@@ -383,7 +390,10 @@ def execute_search_service(
         with readiness_snapshot():
             return run()
     return _answer_from_current_generation(
-        run, repo_resolver, options.repository or str(workspace_root or Path.cwd())
+        run,
+        repo_resolver,
+        options.repository or str(workspace_root or Path.cwd()),
+        cancelled,
     )
 
 

@@ -22,6 +22,10 @@ from mcp_server.storage.sqlite_store import SQLiteStore
 logger = logging.getLogger(__name__)
 
 
+class IndexChangedWhileOpening(RuntimeError):
+    """The index file or generation is no longer the registered one."""
+
+
 class StoreRegistry:
     """Thread-safe registry of SQLiteStore instances keyed by repo_id.
 
@@ -134,7 +138,7 @@ class StoreRegistry:
                 finally:
                     retired.close()
                 if replaced:
-                    raise RuntimeError(
+                    raise IndexChangedWhileOpening(
                         "Index file replaced outside generation publication; rebuild required"
                     )
             if info is None:
@@ -155,7 +159,9 @@ class StoreRegistry:
                     or actual[:-1] != expected[:-1]
                     or (expected[-1] is not None and expected[-1] != actual[-1])
                 ):
-                    raise RuntimeError("Repository generation changed while opening its index")
+                    raise IndexChangedWhileOpening(
+                        "Repository generation changed while opening its index"
+                    )
                 store.registry_binding = actual
             except BaseException:
                 pool.close_all()
