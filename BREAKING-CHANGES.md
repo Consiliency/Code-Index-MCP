@@ -10,6 +10,29 @@ and make the same change for `SummarizeChunkAlone`. Synchronous callers must
 use the `_sync` suffix on functions and spec methods, for example
 `SummarizeChunkAlone_spec_sync(...).build_request_sync()`.
 
+## Unreleased: chunk ids move to `treesitter_chunk_id_v8`
+
+treesitter-chunker 8 moves the chunk-identity scheme with its major. Indexes
+built with chunker 7.x (`treesitter_chunk_id_v7`) or older report
+`scheme_mismatch` and fail closed; semantic profiles read as
+profile-incompatible, and published index archives built with an older chunker
+are refused. The chunk ids themselves are unchanged for the text the indexer
+passes, so the rebuild is required by the scheme guard. It keeps summaries
+written with chunker 6 or 7 if their file, the semantic profile and the summary
+endpoint and model are unchanged. All vectors are made again.
+
+`mcp-index grammars prefetch` now verifies and caches the pinned parser bundle
+before extracting grammars, and fails when it cannot. It refuses a cache root
+below a directory that another user can write (sticky directories excepted).
+
+**Migration**: Run `mcp-index grammars prefetch`, then `mcp-index repository
+sync` in each repository. With semantic search on, that run embeds every file
+again, so set the same semantic settings as before first; with
+`SEMANTIC_SEARCH_ENABLED=false` it rebuilds only the text index. A running server
+or watch does the same rebuild at the next commit. Publish index archives again
+from the upgraded version. The rebuild also repairs symbol names in files with
+non-ASCII characters.
+
 ## 1.5.0 (2026-11-08): chunk ids move to `treesitter_chunk_id_v6`
 
 treesitter-chunker 6 (Code-Index-MCP#115) changes chunk identity. Indexes built

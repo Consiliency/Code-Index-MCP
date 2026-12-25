@@ -26,10 +26,12 @@ RUN mkdir -p /home/mcp && \
     pip install --no-cache-dir uv && \
     uv sync --locked --extra production --no-editable
 
-# tree-sitter-language-pack 1.20 downloads grammars on first use. Prefetch every
-# registry grammar at build time and export the parser libraries to a shared
-# read-only directory (Consiliency/Code-Index-MCP#115). The pack only accepts a
-# cache owned by the running uid, so the non-root runtime user loads these via
+# tree-sitter-language-pack 1.20 downloads grammars on first use. At build time,
+# cache the checksum-verified parser bundle (treesitter-chunker 8 prewarm, run
+# by the prefetch command below), extract every registry grammar from it and
+# export the parser libraries to a shared read-only directory
+# (Consiliency/Code-Index-MCP#115). The pack only accepts a cache owned by the
+# running uid, so the non-root runtime user loads these via
 # TREE_SITTER_LANGUAGE_PACK_LIBS_DIR instead of a root-built cache.
 RUN /home/mcp/.venv/bin/mcp-index grammars prefetch --cache-dir /tmp/ts-grammar-cache \
         --export-libs /opt/tree-sitter-language-pack/libs && \

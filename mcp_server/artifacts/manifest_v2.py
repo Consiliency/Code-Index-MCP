@@ -115,7 +115,9 @@ class ArtifactManifestV2:
             current_chunk_id_scheme(),
         }:
             raise ValueError(
-                f"Unsupported chunk identity algorithm: {self.chunk_identity_algorithm}"
+                f"Unsupported chunk identity algorithm: {self.chunk_identity_algorithm}. "
+                f"This version reads {current_chunk_id_scheme()}; publish the archive again "
+                "with it, or run `mcp-index repository sync` to build the index here"
             )
         if not self.repo_id:
             raise ValueError("Manifest v2 requires repo_id")
