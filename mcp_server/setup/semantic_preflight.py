@@ -5,7 +5,6 @@ from __future__ import annotations
 import http.client
 import json
 import os
-import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
@@ -22,6 +21,7 @@ from mcp_server.config.settings import (
     commercial_egress_allowed,
     endpoint_api_key,
     endpoint_egress_allowed,
+    is_key_variable,
     learned_models_allowed,
     permitted_api_key,
     profile_endpoint_setting,
@@ -166,6 +166,10 @@ class CollectionBootstrapResult:
         }
 
 
+class _UnusableAnswer(ValueError):
+    """The server's answer has the wrong shape. The text is ours and quotes none of it."""
+
+
 def _http_request_json(
     url: str,
     *,
@@ -187,7 +191,7 @@ def _http_request_json(
         content = response.read().decode("utf-8")
     answer = json.loads(content) if content else {}
     if not isinstance(answer, dict):
-        raise json.JSONDecodeError("The answer is not a JSON object", content, 0)
+        raise _UnusableAnswer("The answer is not a JSON object")
     return answer
 
 
@@ -246,6 +250,11 @@ def _without_key(text: str, key: Optional[str]) -> str:
     return text.replace(key, "[redacted]") if len(key) >= 8 else text
 
 
+def _shown_variable(name: str) -> str:
+    """Return the configured name of a key's variable, unless it may be a key itself."""
+    return name if is_key_variable(name) else "(not shown: not the name of a key variable)"
+
+
 def _unreachable(address: str, exc: Exception) -> str:
     """Say why the server at *address*, as :func:`shown_address` gave it, did not answer.
 
@@ -253,7 +262,7 @@ def _unreachable(address: str, exc: Exception) -> str:
     can quote the address, a header or whatever the server sent. So can any error if the
     address itself is not fit to be shown.
     """
-    known = isinstance(exc, (OSError, json.JSONDecodeError, UnicodeDecodeError))
+    known = isinstance(exc, (OSError, _UnusableAnswer, json.JSONDecodeError, UnicodeDecodeError))
     return str(exc) if known and address != HIDDEN_ADDRESS else type(exc).__name__
 
 
@@ -321,15 +330,15 @@ def _detect_model_failure(body: str) -> Optional[str]:
 
 
 def _extract_model_ids(payload: Any) -> List[str]:
-    """Return served model IDs. Raise ValueError when the payload is not a model list."""
+    """Return served model IDs. Raise _UnusableAnswer when the payload is not a model list."""
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, list):
-        raise ValueError("Model list response is malformed")
+        raise _UnusableAnswer("Model list response is malformed")
     model_ids = []
     for item in data:
         model_id = item.get("id") if isinstance(item, dict) else None
         if not isinstance(model_id, str) or not model_id.strip():
-            raise ValueError("Model list response contains an invalid model ID")
+            raise _UnusableAnswer("Model list response contains an invalid model ID")
         model_ids.append(model_id.strip())
     return model_ids
 
@@ -385,22 +394,18 @@ def resolve_enrichment_model(
             models_probe_verified=False,
             probe_failure=f"http_{status_code}:{body}",
         )
-    except (
-        ModelEndpointRefused,
-        error.URLError,
-        TimeoutError,
-        ValueError,
-        OSError,
-        http.client.HTTPException,
-        RecursionError,
-    ) as exc:
+    except (ModelEndpointRefused, *_PROBE_ERRORS) as exc:
         return EnrichmentModelResolution(
             configured_model=configured_model,
             effective_model=configured_model,
             resolution_strategy="models_probe_unavailable",
             available_models=[],
             models_probe_verified=False,
-            probe_failure=str(exc) or type(exc).__name__,
+            probe_failure=(
+                str(exc)
+                if isinstance(exc, ModelEndpointRefused)
+                else _unreachable(shown_address(base_url), exc)
+            ),
             probe_redirected=isinstance(exc, ModelEndpointRefused),
         )
 
@@ -661,13 +666,14 @@ def check_enrichment_chat(
 ) -> CheckResult:
     """Send a minimal chat smoke to the enrichment endpoint, if policy permits it."""
     address = shown_address(base_url)
+    key_variable = _shown_variable(api_key_env)
 
     def denied(reason: str) -> CheckResult:
         return _build_unavailable_result(
             name="enrichment_chat",
             message=reason,
             failure_class="deployment_policy",
-            details={"base_url": address, "model": model, "api_key_env": api_key_env},
+            details={"base_url": address, "model": model, "api_key_env": key_variable},
             fixes=[
                 "Point the profile's summarization endpoint at a private server, "
                 "under a deployment profile which permits learned models",
@@ -686,7 +692,7 @@ def check_enrichment_chat(
         return _refused_result(
             "enrichment_chat",
             str(exc),
-            {"base_url": address, "model": model, "api_key_env": api_key_env},
+            {"base_url": address, "model": model, "api_key_env": key_variable},
         )
     key_present = bool((os.getenv(api_key_env) or "").strip())
 
@@ -723,7 +729,7 @@ def check_enrichment_chat(
                     "model": effective_model,
                     "configured_model": model,
                     "effective_model": effective_model,
-                    "api_key_env": api_key_env,
+                    "api_key_env": key_variable,
                     "api_key_present": key_present,
                     "resolution_strategy": resolution.resolution_strategy,
                     "considered_model_ids": resolution.available_models,
@@ -743,7 +749,7 @@ def check_enrichment_chat(
                 "model": effective_model,
                 "configured_model": model,
                 "effective_model": effective_model,
-                "api_key_env": api_key_env,
+                "api_key_env": key_variable,
                 "api_key_present": key_present,
                 "response_model": payload.get("model"),
                 "resolution_strategy": resolution.resolution_strategy,
@@ -757,7 +763,7 @@ def check_enrichment_chat(
         return _refused_result(
             "enrichment_chat",
             str(exc),
-            {"base_url": address, "model": effective_model, "api_key_env": api_key_env},
+            {"base_url": address, "model": effective_model, "api_key_env": key_variable},
         )
     except error.HTTPError as exc:
         status_code, body = _read_http_error(exc, api_key)
@@ -776,7 +782,7 @@ def check_enrichment_chat(
                 "model": effective_model,
                 "configured_model": model,
                 "effective_model": effective_model,
-                "api_key_env": api_key_env,
+                "api_key_env": key_variable,
                 "api_key_present": key_present,
                 "http_status": status_code,
                 "error": body,
@@ -802,7 +808,7 @@ def check_enrichment_chat(
                 "model": effective_model,
                 "configured_model": model,
                 "effective_model": effective_model,
-                "api_key_env": api_key_env,
+                "api_key_env": key_variable,
                 "api_key_present": key_present,
                 "error": reason,
                 "resolution_strategy": resolution.resolution_strategy,
@@ -828,7 +834,8 @@ def check_embedding_smoke(
 ) -> CheckResult:
     """Send an embedding smoke and verify vector length."""
     address = shown_address(base_url)
-    details = {"base_url": address, "model": model, "api_key_env": api_key_env}
+    key_variable = _shown_variable(api_key_env)
+    details = {"base_url": address, "model": model, "api_key_env": key_variable}
     setting = profile_endpoint_setting("SEMANTIC_EMBEDDING_BASE_URL", "the embedding address")
     if not learned_models_allowed():
         return _refused_result(
@@ -867,7 +874,7 @@ def check_embedding_smoke(
                 details={
                     "base_url": address,
                     "model": model,
-                    "api_key_env": api_key_env,
+                    "api_key_env": key_variable,
                     "api_key_present": key_present,
                     "expected_dimension": expected_dimension,
                 },
@@ -888,7 +895,7 @@ def check_embedding_smoke(
                 details={
                     "base_url": address,
                     "model": model,
-                    "api_key_env": api_key_env,
+                    "api_key_env": key_variable,
                     "api_key_present": key_present,
                     "expected_dimension": expected_dimension,
                     "actual_dimension": actual_dimension,
@@ -906,7 +913,7 @@ def check_embedding_smoke(
             details={
                 "base_url": address,
                 "model": model,
-                "api_key_env": api_key_env,
+                "api_key_env": key_variable,
                 "api_key_present": key_present,
                 "expected_dimension": expected_dimension,
                 "actual_dimension": actual_dimension,
@@ -924,7 +931,7 @@ def check_embedding_smoke(
             details={
                 "base_url": address,
                 "model": model,
-                "api_key_env": api_key_env,
+                "api_key_env": key_variable,
                 "api_key_present": key_present,
                 "expected_dimension": expected_dimension,
                 "http_status": status_code,
@@ -945,7 +952,7 @@ def check_embedding_smoke(
             details={
                 "base_url": address,
                 "model": model,
-                "api_key_env": api_key_env,
+                "api_key_env": key_variable,
                 "api_key_present": key_present,
                 "expected_dimension": expected_dimension,
                 "error": reason,
@@ -1527,7 +1534,7 @@ def run_semantic_preflight(
             "embedding": {
                 "base_url": shown_address(embedding_base),
                 "model": embedding_model,
-                "api_key_env": embedding_api_key_env,
+                "api_key_env": _shown_variable(embedding_api_key_env),
                 "api_key_present": bool(os.getenv(embedding_api_key_env)),
             },
             "enrichment": {
@@ -1544,7 +1551,7 @@ def run_semantic_preflight(
                 "models_probe_verified": enrichment_check.details.get(
                     "models_probe_verified", False
                 ),
-                "api_key_env": enrichment_api_key_env,
+                "api_key_env": _shown_variable(enrichment_api_key_env),
                 "api_key_present": bool(os.getenv(enrichment_api_key_env)),
             },
             "autostart_qdrant": settings.semantic_autostart_qdrant,

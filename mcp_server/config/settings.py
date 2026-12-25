@@ -1406,6 +1406,18 @@ def endpoint_is_self_hosted(url: str, env: Optional[Mapping[str, str]] = None) -
     return address.is_private or address in ipaddress.ip_network("100.64.0.0/10")
 
 
+def is_key_variable(name: str) -> bool:
+    """Return whether *name* can be shown as the name of a key's variable.
+
+    A key pasted where its variable's name belongs is no variable that is set, and does not
+    look like ``OPENAI_API_KEY``.
+    """
+    words = r"(KEY|TOKEN|SECRET|PASS|PASSWORD|AUTH|CREDENTIALS?)"
+    return name in os.environ or bool(
+        re.fullmatch(rf"(?=.*{words}(_|$))[A-Z][A-Z0-9]*(_[A-Z0-9]+)*", name)
+    )
+
+
 def endpoint_api_key(url: str, key: Optional[str], setting: str) -> str:
     """Return the key to send source text to *url* with. *setting* is its variable.
 
@@ -1422,6 +1434,8 @@ def endpoint_api_key(url: str, key: Optional[str], setting: str) -> str:
     else:
         remedy = "its key, or to any value that is not a placeholder if the server checks none"
         reason = f"{shown_host(url)} is not known to be private"
+    if not is_key_variable(setting):
+        setting = "the profile's api_key_env to the name of a key variable, and that variable"
     raise ModelEndpointRefused(
         f"Set {setting} to {remedy}. It is missing, blank or a placeholder, and {reason}, "
         "so nothing was sent to it."
