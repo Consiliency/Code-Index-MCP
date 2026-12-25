@@ -1173,6 +1173,8 @@ PEM_BEGIN, PEM_END = (f"-----{edge} PRIVATE KEY-----" for edge in ("BEGIN", "END
         (r'"secret": "private\\", "n": "kept"', '"secret": "[REDACTED]", "n": "kept"'),
         ("{b'api-key': b'private'}", "{b'api-key': b'[REDACTED]'}"),
         ('"Authorization": "Basic cHJp dmF0ZQ=="', '"Authorization": "[REDACTED]"'),
+        ("Authorization: Bearer my-secret-abc123 x", "[REDACTED] [REDACTED] x"),
+        ("authorization=Basic my/token+abc== x", "[REDACTED] [REDACTED] x"),
         ('"token": "private, cut', '"token": "[REDACTED]'),
         ("token: 'private, cut\nnext line", "token: '[REDACTED]\nnext line"),
         ('"QDRANT_REQUIRE_API_KEY": "false"', None),

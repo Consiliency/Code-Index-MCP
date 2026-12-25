@@ -533,6 +533,8 @@ def _redact_answer(value: Any) -> Any:
 
 
 def _hidden(value: Any) -> str:
+    if setting := _SETTING_VALUE.fullmatch(str(value)):
+        return f"{setting[1]}[REDACTED]"
     return "Bearer [REDACTED]" if re.search(r"Bearer\s", str(value)) else "[REDACTED]"
 
 
