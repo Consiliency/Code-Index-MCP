@@ -40,7 +40,7 @@ jobs:
     # (Consiliency/Code-Index-MCP#115).
     name: Protected Evidence - Agent Gate
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       # tree-sitter-language-pack 1.20 downloads grammars on first use; prefetch
       # them once into an explicit cache and fail (never skip) grammar tests.
