@@ -7,7 +7,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, call
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 from watchdog.events import (
@@ -22,6 +22,9 @@ from watchdog.events import (
 
 import mcp_server.watcher_multi_repo as watcher_module
 from mcp_server.core.repo_resolver import RepoResolver
+from mcp_server.health import repository_readiness
+from mcp_server.indexing.lock_registry import lock_registry
+from mcp_server.storage.git_index_manager import IndexSyncResult
 from mcp_server.storage.store_registry import StoreRegistry
 from mcp_server.watcher import sweeper as sweeper_module
 from mcp_server.watcher.file_watcher import _Handler
@@ -68,10 +71,13 @@ class _Stalled:
         resolver = RepoResolver(self.registry, self.manager.store_registry)
         self.manager.repo_resolver = resolver
         self.entered, self.release, self.syncs = threading.Event(), threading.Event(), 0
+        self.later_syncs_work = True
         real_sync = self.manager.sync_repository_index
 
         def stalled_sync(*args, **kwargs):
             self.syncs += 1
+            if self.syncs > 1 and not self.later_syncs_work:
+                return IndexSyncResult(action="refused", commit="")
             result = real_sync(*args, **kwargs)
             self.entered.set()
             assert self.release.wait(60)
@@ -139,6 +145,8 @@ def test_distinct_path_churn_stays_bounded_and_rows_end_up_correct(stalled, capl
     assert depth <= DEPTH_LIMIT
     assert stalled.syncs == 1, "churn must not start work while reconciliation is stalled"
 
+    # Only the rescan may index these: an event that arrives late must not hide its absence.
+    stalled.later_syncs_work = False
     # These events arrive while the backlog is already being discarded.
     (stalled.repo / "edited.py").write_text("after_edit_value = 2\n")
     (stalled.repo / "added.py").write_text("added_value = 3\n")
@@ -190,6 +198,246 @@ def test_changes_during_reconciliation_become_one_follow_up(stalled):
     assert _wait(lambda: stalled.syncs == 2)
     time.sleep(0.5)
     assert stalled.syncs == 2
+
+
+# ---------------------------------------------------------------------------
+# Recovery without a ref poller, as in ``repository watch``
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def idle(runtime, monkeypatch):  # noqa: F811
+    """An indexed repository and a watcher whose threads the test drives itself."""
+    repo, registry, repo_id, _store, manager = runtime
+    for index in range(8):  # keep later changes below the full-rebuild share
+        (repo / f"stable{index}.py").write_text(f"stable_{index} = {index}\n")
+    _commit(repo, "baseline")
+    assert manager.rebuild_repository_index(repo_id).action == "full_index"
+    manager.store_registry = StoreRegistry.for_registry(registry)
+    resolver = RepoResolver(registry, manager.store_registry)
+    manager.repo_resolver = resolver
+    watcher = MultiRepositoryWatcher(registry, manager.dispatcher, manager, repo_resolver=resolver)
+    real_full = manager._full_index
+    full = Mock(side_effect=AssertionError("recovery must not start a full rebuild"))
+    monkeypatch.setattr(manager, "_full_index", full)
+    live = SimpleNamespace(
+        repo=repo, registry=registry, repo_id=repo_id, manager=manager, watcher=watcher, full=full
+    )
+    live.info = lambda: registry.get(repo_id)
+    live.rescan = lambda: watcher.sweeper._run_due_rescans(float("inf"))
+    live.is_open = lambda: repo_id in watcher.sweeper._rescans
+    live.report = lambda commit: watcher._sync_admitted_repository(
+        repo_id, commit, registry.get(repo_id), threading.Event()
+    )
+    live.event = lambda name: MultiRepositoryHandler(
+        repo_id, repo, watcher, SimpleNamespace(registry_entry=registry.get(repo_id))
+    ).on_changes([FileModifiedEvent(str(repo / name))], lambda: True)
+    live.allow_full = lambda: full.configure_mock(side_effect=real_full)
+
+    def commit_file(name, text):
+        (repo / name).write_text(text)
+        _commit(repo, name)
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    live.commit_file = commit_file
+    try:
+        yield live
+    finally:
+        watcher.executor.shutdown(wait=True)
+
+
+@pytest.mark.parametrize("name", ["added.py", "picture.unindexed"])
+@pytest.mark.parametrize("raises", [False, True])
+def test_commit_whose_sync_failed_is_indexed_by_the_recovery_worker(
+    idle, monkeypatch, name, raises
+):
+    """The commit monitor reports a commit once; a row may not even differ."""
+    head = idle.commit_file(name, "added_value = 1\n")
+    failure = TimeoutError("synthetic") if raises else None
+    failed = IndexSyncResult(action="failed", commit=head, error="synthetic")
+    with monkeypatch.context() as patch:
+        sync = Mock(side_effect=failure, return_value=failed)
+        patch.setattr(idle.manager, "sync_repository_index", sync)
+        idle.report(head)
+        assert sync.call_count == 1
+    assert idle.info().last_indexed_commit != head
+    idle.rescan()
+    assert idle.info().last_indexed_commit == head
+    assert not idle.is_open()
+
+
+@pytest.mark.parametrize("action", ["failed", "refused"])
+def test_unindexed_commit_stays_open_until_it_is_synced(idle, monkeypatch, action):
+    head = idle.commit_file("picture.unindexed", "x\n")
+    unsynced = IndexSyncResult(action=action, commit=head, error="synthetic")
+    with monkeypatch.context() as patch:
+        patch.setattr(idle.manager, "sync_repository_index", Mock(return_value=unsynced))
+        idle.watcher.request_rescan(idle.repo_id)
+        idle.rescan()
+        assert idle.is_open()
+    idle.rescan()
+    assert idle.info().last_indexed_commit == head
+    assert not idle.is_open()
+
+
+@pytest.mark.parametrize("trigger", ["event", "report"])
+def test_change_seen_while_git_cannot_be_read_is_recovered(idle, monkeypatch, trigger):
+    """``git status`` failing or timing out looks like an unregistered repository."""
+    head = idle.commit_file("added.py", "added_value = 1\n")
+    with monkeypatch.context() as patch:
+        patch.setattr(repository_readiness, "_observe_git_state", lambda _path: (None, None, False))
+        if trigger == "event":
+            idle.event("added.py")
+        else:
+            idle.report(head)
+        assert idle.info().last_indexed_commit != head
+        assert idle.is_open()
+    idle.rescan()
+    assert idle.info().last_indexed_commit == head
+    assert not idle.is_open()
+
+
+@pytest.mark.parametrize("trigger", ["event", "report"])
+@pytest.mark.parametrize("name", ["later.py", "picture.unindexed"])
+def test_commit_made_during_a_build_is_built_after_that_build_fails(
+    idle, monkeypatch, name, trigger
+):
+    """HEAD moving makes the build fail, and the monitor reports the new commit only once."""
+    first = idle.commit_file("first.py", "first_value = 1\n")
+    idle.allow_full()
+    real_checkpoint, real_acquire = idle.manager._rebuild_checkpoint, lock_registry.acquire
+    later = []
+
+    def busy(*args, **kwargs):
+        return real_acquire(*args, **{**kwargs, "timeout": 0.2})
+
+    def checkpoint(stage):
+        real_checkpoint(stage)
+        if stage == "before_replacement" and not later:
+            later.append(idle.commit_file(name, "later_value = 1\n"))
+            if trigger == "event":
+                idle.event(name if name.endswith(".py") else "first.py")
+            else:
+                with monkeypatch.context() as patch:
+                    patch.setattr(lock_registry, "acquire", busy)
+                    reporter = threading.Thread(target=idle.report, args=(later[0],))
+                    reporter.start()
+                    reporter.join()
+            assert idle.is_open()
+            idle.rescan()  # waits: the build is still running
+            assert idle.is_open()
+
+    monkeypatch.setattr(idle.manager, "_rebuild_checkpoint", checkpoint)
+    idle.report(first)
+    assert idle.info().staleness_reason == "partial_index_failure"
+    idle.full.assert_not_called()
+
+    idle.rescan()
+    assert idle.full.call_count == 1
+    assert idle.info().last_indexed_commit == later[0]
+    assert idle.info().staleness_reason is None
+    assert not idle.is_open()
+
+
+def test_a_commit_that_does_not_build_is_rebuilt_by_no_later_trigger(idle, monkeypatch):
+    """One build per commit, however often its recovery is requested (Code-Index-MCP#145)."""
+    builds = []
+
+    def checkpoint(stage):
+        if stage == "before_replacement":
+            builds.append(stage)
+            raise RuntimeError("synthetic")
+
+    idle.allow_full()
+    monkeypatch.setattr(idle.manager, "_rebuild_checkpoint", checkpoint)
+    first = idle.commit_file("first.py", "first_value = 1\n")
+    idle.report(first)
+    assert len(builds) == 1
+    for _ in range(3):
+        idle.watcher.request_rescan(idle.repo_id)
+        idle.rescan()
+        assert not idle.is_open()
+    assert len(builds) == 1
+
+    # A new commit: the rescan happens to be earlier than the monitor's report.
+    second = idle.commit_file("second.py", "second_value = 1\n")
+    idle.watcher.request_rescan(idle.repo_id)
+    for _ in range(3):
+        idle.rescan()
+    idle.report(second)
+    assert len(builds) == 2
+    assert not idle.is_open()
+
+    idle.report(idle.commit_file("third.py", "third_value = 1\n"))
+    assert len(builds) == 3
+
+
+def _commit_after_a_failed_build(idle, monkeypatch):
+    """Leave the index failed at one commit, with a newer one waiting for a rescan."""
+
+    def checkpoint(stage):
+        if stage == "before_replacement":
+            raise RuntimeError("synthetic")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(idle.manager, "_rebuild_checkpoint", checkpoint)
+        idle.report(idle.commit_file("first.py", "first_value = 1\n"))
+    assert idle.info().staleness_reason == "partial_index_failure"
+    head = idle.commit_file("second.py", "second_value = 1\n")
+    idle.watcher.request_rescan(idle.repo_id)
+    return head
+
+
+@pytest.mark.parametrize("stopping", [None, "sweeper", "service"])
+def test_no_failed_index_is_rebuilt_after_stop_was_requested(idle, monkeypatch, stopping):
+    head = _commit_after_a_failed_build(idle, monkeypatch)
+
+    def read_head(_path):  # stop arrives while HEAD is being read
+        if stopping == "sweeper":
+            idle.watcher.sweeper._stop_event.set()
+        elif stopping == "service":
+            idle.manager.request_shutdown()
+        return head
+
+    sync = Mock(return_value=IndexSyncResult(action="failed", commit=head, error="synthetic"))
+    monkeypatch.setattr(idle.manager, "sync_repository_index", sync)
+    monkeypatch.setattr(idle.watcher.git_monitor, "_get_current_commit", read_head)
+    idle.rescan()
+    assert sync.called is (stopping is None)
+
+
+def test_a_hanging_head_read_keeps_the_rescan_open(idle, monkeypatch):
+    head = _commit_after_a_failed_build(idle, monkeypatch)
+    idle.allow_full()
+    real_run = subprocess.run
+
+    def hang(command, *args, **kwargs):
+        if command == ["git", "rev-parse", "HEAD"] and kwargs.get("timeout"):
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return real_run(command, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", hang)
+        idle.rescan()
+    idle.full.assert_not_called()
+    assert idle.is_open()
+
+    idle.rescan()
+    assert idle.info().last_indexed_commit == head
+    assert not idle.is_open()
+
+
+@pytest.mark.parametrize("stopping", [False, True])
+def test_no_rescan_is_requested_once_the_service_shuts_down(idle, monkeypatch, stopping):
+    """Shutdown cancels lock waits, which looks like any other failed sync."""
+    head = idle.commit_file("added.py", "added_value = 1\n")
+    if stopping:
+        idle.manager.request_shutdown()
+    cancelled = Mock(side_effect=TimeoutError("synthetic"))
+    monkeypatch.setattr(idle.manager, "sync_repository_index", cancelled)
+    idle.report(head)
+    cancelled.assert_called_once()
+    assert idle.is_open() is not stopping
 
 
 # ---------------------------------------------------------------------------
@@ -414,6 +662,93 @@ def test_reconciliation_that_raised_is_handed_to_the_recovery_worker(tmp_path):
     parent.mark_repository_changed.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("action", "code", "recovers"),
+    [
+        ("failed", None, True),
+        ("refused", "unregistered_repository", True),  # Git could not be read
+        ("refused", "index_locked", True),
+        ("refused", "stale_commit", False),  # uncommitted edits
+        ("refused", None, False),
+        ("wrong_branch", "wrong_branch", False),
+        ("up_to_date", None, False),
+    ],
+)
+def test_only_a_temporary_sync_failure_requests_a_rescan(tmp_path, action, code, recovers):
+    handler, parent = _managed_handler(tmp_path)
+    parent.index_manager.sync_repository_index.return_value = IndexSyncResult(
+        action=action, commit="", code=code
+    )
+    handler.on_changes([FileModifiedEvent(str(tmp_path / "a.py"))], lambda: True)
+    assert parent.request_rescan.called is recovers
+
+
+_WATCHED = {"registration_id": "r", "active": True, "auto_sync": True, "staleness_reason": None}
+
+
+def _resolving_handler(root):
+    parent = Mock()
+    parent.repo_resolver = Mock(spec=RepoResolver)
+    ctx = SimpleNamespace(repo_id="repo-1", registry_entry=SimpleNamespace(**_WATCHED))
+    return MultiRepositoryHandler("repo-1", root, parent, ctx=ctx), parent
+
+
+@pytest.mark.parametrize(
+    ("entry", "recovers"),
+    [
+        (OSError("synthetic"), True),
+        ({"staleness_reason": "index_publication_pending"}, True),
+        ({"staleness_reason": "partial_index_failure"}, False),
+        ({"staleness_reason": "index_publication_pending", "registration_id": "new"}, False),
+        ({"active": False}, False),
+        ({"auto_sync": False}, False),
+    ],
+)
+def test_only_a_temporary_context_failure_requests_a_rescan(tmp_path, entry, recovers):
+    handler, parent = _resolving_handler(tmp_path)
+    if isinstance(entry, Exception):
+        parent.repo_resolver.resolve.side_effect = entry
+    else:
+        parent.repo_resolver.resolve.return_value = SimpleNamespace(
+            repo_id="repo-1", registry_entry=SimpleNamespace(**{**_WATCHED, **entry})
+        )
+    handler.on_changes([FileModifiedEvent(str(tmp_path / "a.py"))], lambda: True)
+    parent.index_manager.sync_repository_index.assert_not_called()
+    assert parent.request_rescan.called is recovers
+
+
+@pytest.mark.parametrize(
+    ("registered", "recovers"),
+    [
+        ({}, True),  # registered as before: Git could not be read
+        (None, False),
+        ({"registration_id": "new"}, False),
+        ({"active": False}, False),
+        ({"auto_sync": False}, False),
+    ],
+)
+def test_an_unresolved_context_is_retried_only_while_registered(tmp_path, registered, recovers):
+    handler, parent = _resolving_handler(tmp_path)
+    parent.repo_resolver.resolve.return_value = None
+    parent.registry.get_repository.return_value = (
+        None if registered is None else SimpleNamespace(**{**_WATCHED, **registered})
+    )
+    handler.on_changes([FileModifiedEvent(str(tmp_path / "a.py"))], lambda: True)
+    parent.index_manager.sync_repository_index.assert_not_called()
+    assert parent.request_rescan.called is recovers
+
+
+def test_an_unresolved_context_is_not_retried_once_the_folder_is_gone(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    handler, parent = _resolving_handler(root)
+    parent.repo_resolver.resolve.return_value = None
+    parent.registry.get_repository.return_value = SimpleNamespace(**_WATCHED)
+    root.rmdir()
+    handler.on_changes([FileDeletedEvent(str(root / "a.py"))], lambda: True)
+    parent.request_rescan.assert_not_called()
+
+
 class _FakeIndex:
     """Dispatcher and store in one: rows by relative path."""
 
@@ -528,6 +863,164 @@ def test_file_watcher_rescan_keeps_rows_when_a_folder_is_unreadable(tmp_path, mo
     assert index.rows == {"away/a.py": "1"}
 
 
+def test_file_watcher_rescan_accepts_a_folder_that_vanishes(tmp_path, monkeypatch):
+    handler, index = _file_handler(tmp_path)
+    index.rows = {"away/a.py": "1"}
+
+    def vanished(root, onerror=None, followlinks=False):
+        onerror(FileNotFoundError(2, "synthetic", str(tmp_path / "away")))
+        return iter(())
+
+    monkeypatch.setattr("mcp_server.watcher.file_watcher.os.walk", vanished)
+    _overflow(handler, tmp_path)
+    handler.flush()
+    assert index.rows == {}
+
+
+def test_file_watcher_rescan_keeps_rows_when_the_root_is_missing(tmp_path):
+    root = tmp_path / "unmounted"
+    handler, index = _file_handler(root)
+    index.rows = {"a.py": "1"}
+    _overflow(handler, root)
+    handler.flush()
+    assert index.rows == {"a.py": "1"}
+
+
+@pytest.fixture
+def quick_retry(monkeypatch):
+    monkeypatch.setattr(_Handler, "DEBOUNCE_SECONDS", 0.01)
+    monkeypatch.setattr(_Handler, "RETRY_SECONDS", 0.05, raising=False)
+
+
+def test_file_watcher_rescan_is_repeated_until_the_ignore_file_is_usable(tmp_path, quick_retry):
+    (tmp_path / "policy").write_text("")
+    (tmp_path / ".gitignore").symlink_to(tmp_path / "policy")
+    (tmp_path / "added.py").write_text("added")
+    index = _FakeIndex(tmp_path)
+    handler = _Handler(
+        index, ctx=SimpleNamespace(workspace_root=tmp_path, sqlite_store=index, repo_id="r")
+    )
+    try:
+        handler.on_changes_lost(1)
+        time.sleep(0.2)
+        assert index.rows == {}
+        (tmp_path / ".gitignore").unlink()
+        assert _wait(lambda: index.rows == {"added.py": "added"}, timeout=5)
+    finally:
+        handler.stop()
+
+
+def _managed_file_handler(root, monkeypatch, **kwargs):
+    entry = SimpleNamespace(registration_id="r", staleness_reason=None)
+    ctx = SimpleNamespace(repo_id="r", workspace_root=root, registry_entry=entry)
+    manager = Mock()
+    manager._resolve_ctx.return_value = ctx
+    manager.registry.get_repository.return_value = entry
+    monkeypatch.setattr(_Handler, "_is_managed", lambda _self: True)
+    return _Handler(Mock(), ctx=ctx, index_manager=manager, **kwargs), manager, entry
+
+
+@pytest.mark.parametrize("failure", [TimeoutError("writer is busy"), Mock(action="failed")])
+def test_file_watcher_repeats_a_failed_sync_until_it_succeeds(
+    tmp_path, monkeypatch, quick_retry, failure
+):
+    handler, manager, _entry = _managed_file_handler(tmp_path, monkeypatch)
+    sync = manager.sync_repository_index
+    sync.side_effect = [failure, failure, Mock(action="incremental_update")]
+    try:
+        handler.on_any_event(FileModifiedEvent(str(tmp_path / "a.py")))
+        assert _wait(lambda: sync.call_count == 3, timeout=5)
+        time.sleep(0.3)
+        assert sync.call_count == 3
+    finally:
+        handler.stop()
+
+
+def test_file_watcher_does_not_retry_into_a_build_or_a_failed_generation(
+    tmp_path, monkeypatch, quick_retry
+):
+    handler, manager, entry = _managed_file_handler(tmp_path, monkeypatch)
+    sync = manager.sync_repository_index
+
+    def fail(*_args, **_kwargs):
+        entry.staleness_reason = "partial_index_failure"
+        return Mock(action="failed")
+
+    sync.side_effect = fail
+    try:
+        handler.on_any_event(FileModifiedEvent(str(tmp_path / "a.py")))
+        assert _wait(lambda: sync.call_count == 1, timeout=5)
+        time.sleep(0.4)
+        assert sync.call_count == 1
+        sync.side_effect = [Mock(action="up_to_date")]
+        entry.staleness_reason = None
+        assert _wait(lambda: sync.call_count == 2, timeout=5)
+    finally:
+        handler.stop()
+
+
+def test_file_watcher_keeps_its_retry_when_a_sync_is_refused(tmp_path, monkeypatch, quick_retry):
+    handler, manager, _entry = _managed_file_handler(tmp_path, monkeypatch)
+    sync = manager.sync_repository_index
+    refused = IndexSyncResult(action="refused", commit="", code="stale_commit")
+    sync.side_effect = [TimeoutError("writer is busy"), refused, refused, Mock(action="up_to_date")]
+    try:
+        handler.on_any_event(FileModifiedEvent(str(tmp_path / "a.py")))
+        assert _wait(lambda: sync.call_count == 4, timeout=5)
+        time.sleep(0.3)
+        assert sync.call_count == 4
+    finally:
+        handler.stop()
+
+
+def test_file_watcher_does_not_retry_an_ordinary_refusal(tmp_path, monkeypatch, quick_retry):
+    handler, manager, _entry = _managed_file_handler(tmp_path, monkeypatch)
+    sync = manager.sync_repository_index
+    sync.return_value = IndexSyncResult(action="refused", commit="", code="stale_commit")
+    try:
+        handler.on_any_event(FileModifiedEvent(str(tmp_path / "a.py")))
+        assert _wait(lambda: sync.call_count == 1, timeout=5)
+        time.sleep(0.3)
+        assert sync.call_count == 1
+    finally:
+        handler.stop()
+
+
+@pytest.mark.parametrize("registered", [True, False])
+def test_file_watcher_retries_an_unresolved_context_only_while_registered(
+    tmp_path, monkeypatch, quick_retry, registered
+):
+    handler, manager, _entry = _managed_file_handler(tmp_path, monkeypatch)
+    context = manager._resolve_ctx.return_value
+    resolve = manager._resolve_ctx
+    resolve.side_effect = [None, None, context]
+    if not registered:
+        manager.registry.get_repository.return_value = None
+    sync = manager.sync_repository_index
+    sync.return_value = Mock(action="up_to_date")
+    try:
+        handler.on_any_event(FileModifiedEvent(str(tmp_path / "a.py")))
+        assert _wait(lambda: resolve.call_count == (3 if registered else 1), timeout=5)
+        time.sleep(0.3)
+        assert resolve.call_count == (3 if registered else 1)
+        assert sync.call_count == int(registered)
+    finally:
+        handler.stop()
+
+
+def test_file_watcher_clears_every_cached_result_after_discarding_events(tmp_path, monkeypatch):
+    cache = Mock(clear_all=AsyncMock(), invalidate_file_queries=AsyncMock(return_value=0))
+    handler, manager, _entry = _managed_file_handler(tmp_path, monkeypatch, query_cache=cache)
+    handler.stop()
+    manager.sync_repository_index.return_value = Mock(action="incremental_update")
+    handler.on_any_event(FileModifiedEvent(str(tmp_path / "a.py")))
+    handler.flush()
+    cache.clear_all.assert_not_called()
+    _overflow(handler, tmp_path)
+    handler.flush()
+    cache.clear_all.assert_awaited_once_with()
+
+
 # ---------------------------------------------------------------------------
 # Recovery worker
 # ---------------------------------------------------------------------------
@@ -638,6 +1131,79 @@ def test_one_failing_repository_does_not_hold_back_another(tmp_path):
     sweeper._run_due_rescans(now[0])
     assert compared == ["broken", "healthy"]
     assert sweeper._rescans == {"broken": (cooldown, cooldown * 2)}
+
+
+def test_full_sweep_reaches_every_repository_and_still_reports_the_error(tmp_path):
+    compared = []
+    sweeper = _sweeper(tmp_path, lambda: 0.0)
+    sweeper._repo_roots_provider = lambda: {"broken": tmp_path, "healthy": tmp_path}
+    store = sweeper._store
+
+    def store_for(repo_id):
+        compared.append(repo_id)
+        if repo_id == "broken":
+            raise OSError("synthetic")
+        return store
+
+    sweeper._store_provider = store_for
+    with pytest.raises(OSError):
+        sweeper.sweep_once()
+    assert compared == ["broken", "healthy"]
+
+
+def test_no_repair_begins_after_stop_was_requested(tmp_path):
+    (tmp_path / "missed.py").write_text("x = 1\n")
+    repaired = []
+    sweeper = _sweeper(
+        tmp_path,
+        lambda: 0.0,
+        on_repository_drift=lambda repo: repaired.append(repo) or True,
+        # Stop arrives while the last folder is being read.
+        admission_reason=lambda *_args: sweeper._stop_event.set(),
+    )
+    sweeper.sweep_once()
+    assert repaired == []
+
+
+def test_no_repository_is_opened_after_stop_was_requested(tmp_path):
+    compared = []
+    sweeper = _sweeper(tmp_path, lambda: 0.0)
+    sweeper._repo_roots_provider = lambda: {"first": tmp_path, "second": tmp_path}
+    store = sweeper._store
+
+    def store_for(repo_id):
+        compared.append(repo_id)
+        sweeper._stop_event.set()
+        return store
+
+    sweeper._store_provider = store_for
+    sweeper.sweep_once()
+    assert compared == ["first"]
+
+
+@pytest.mark.parametrize("stopping", [True, False])
+def test_no_commit_is_indexed_after_stop_was_requested(tmp_path, stopping):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for key, value in (("user.name", "Test"), ("user.email", "test@example.invalid")):
+        subprocess.run(["git", "config", key, value], cwd=tmp_path, check=True)
+    (tmp_path / "notes.py").write_text("x = 1\n")
+    _commit(tmp_path, "baseline")
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+    current = []
+
+    def skip_file(*_args):
+        if stopping:  # stop arrives while the last folder is being read
+            sweeper._stop_event.set()
+        return "not stored"
+
+    sweeper = _sweeper(
+        tmp_path,
+        lambda: 0.0,
+        admission_reason=skip_file,
+        on_rows_current=lambda repo, commit: current.append((repo, commit)) or True,
+    )
+    sweeper.sweep_once()
+    assert current == ([] if stopping else [("repo", head)])
 
 
 def test_a_failed_repair_keeps_the_rescan_open(tmp_path):

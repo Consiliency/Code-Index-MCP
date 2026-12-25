@@ -20,14 +20,14 @@ from .core.lifecycle import retirement_watchdog
 from .core.repo_context import RepoContext
 from .core.repo_resolver import RepoResolver, run_repository_mutation
 from .dispatcher.dispatcher_enhanced import EnhancedDispatcher, IndexResult, IndexResultStatus
-from .indexing.lock_registry import lock_registry
+from .indexing.lock_registry import live_rebuild_owner, lock_registry
 from .plugins.language_registry import get_all_extensions
 from .storage.git_index_manager import GitAwareIndexManager, should_reindex_for_branch
 from .storage.repository_registry import RepositoryRegistry
 from .utils.subprocess_env import get_full_env
 from .watcher.event_queue import BoundedObserver as Observer
 from .watcher.event_queue import event_paths
-from .watcher.sweeper import WatcherSweeper
+from .watcher.sweeper import SYNCED_ACTIONS, WatcherSweeper, sync_needs_retry
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +105,7 @@ class GitMonitor:
                 logger.error(f"Error checking repository {repo_id}: {type(e).__name__}")
 
     def _get_current_commit(self, repo_path: str) -> Optional[str]:
-        """Get current git commit for a repository."""
+        """Get current git commit for a repository, or None if Git fails or hangs."""
         try:
             result = subprocess.run(
                 ["git", "rev-parse", "HEAD"],
@@ -113,6 +113,7 @@ class GitMonitor:
                 capture_output=True,
                 text=True,
                 check=True,
+                timeout=10,
                 env=get_full_env(),
             )
             return result.stdout.strip()
@@ -141,14 +142,11 @@ class MultiRepositoryHandler(FileSystemEventHandler):
 
         The staged index lives in ``<repo>/.mcp-index``, so a rebuild's SQLite
         writes and snapshot copies raise inotify events inside the watched
-        tree, often thousands per second. Watchdog delivers events through one
-        unbounded queue on one thread. Each event that reached
-        ``_refresh_context`` cost a full readiness classification, so the
-        queue held millions of pending events and server RSS grew by GBs
-        (Consiliency/Code-Index-MCP#145). These paths are dropped before any
-        registry, readiness or ignore-file work; the walk excludes them too.
-        They never enter the bounded queue either, where a rebuild's own
-        writes would use up the limit (#160).
+        tree, often thousands per second. These paths are dropped before any
+        registry, readiness or ignore-file work, which cost a full readiness
+        classification per event (Consiliency/Code-Index-MCP#145); the walk
+        excludes them too. ``admits`` keeps them out of the bounded queue,
+        where a rebuild's own writes would use up the limit (#160).
         """
         try:
             relative = Path(path).absolute().relative_to(self._root)
@@ -166,18 +164,22 @@ class MultiRepositoryHandler(FileSystemEventHandler):
             return True
         try:
             ctx = resolver.resolve(self.repo_path)
+            if ctx is None:
+                # Also the answer when Git could not be read just now.
+                if self._is_registered():
+                    self.parent_watcher.request_rescan(self.repo_id)
+                return False
             if (
-                ctx is None
-                or ctx.repo_id != self.repo_id
+                ctx.repo_id != self.repo_id
                 or not ctx.registry_entry.auto_sync
                 or not ctx.registry_entry.active
                 or ctx.registry_entry.registration_id != self.ctx.registry_entry.registration_id
-                or ctx.registry_entry.staleness_reason
-                in {
-                    "index_publication_pending",
-                    "partial_index_failure",
-                }
+                or ctx.registry_entry.staleness_reason == "partial_index_failure"
             ):
+                return False
+            if ctx.registry_entry.staleness_reason == "index_publication_pending":
+                # The build may have read Git before this change.
+                self.parent_watcher.request_rescan(self.repo_id)
                 return False
             self.ctx = ctx
             return True
@@ -185,7 +187,19 @@ class MultiRepositoryHandler(FileSystemEventHandler):
             logger.warning(
                 "Watcher context unavailable for %s: %s", self.repo_id, type(exc).__name__
             )
+            self.parent_watcher.request_rescan(self.repo_id)
             return False
+
+    def _is_registered(self) -> bool:
+        """Whether the registration this handler was started for is still watched."""
+        repo = self.parent_watcher.registry.get_repository(self.repo_id)
+        return (
+            repo is not None
+            and repo.auto_sync
+            and repo.active
+            and repo.registration_id == self.ctx.registry_entry.registration_id
+            and self.repo_path.exists()
+        )
 
     def _get_current_branch(self) -> Optional[str]:
         """Return the current branch name for this repo, or None on failure."""
@@ -399,6 +413,8 @@ class MultiRepositoryHandler(FileSystemEventHandler):
             # One attempt now stands for a whole batch, so it must be retried.
             self.parent_watcher.request_rescan(self.repo_id)
             return False
+        if sync_needs_retry(result):
+            self.parent_watcher.request_rescan(self.repo_id)
         return result.action in {"full_index", "incremental_update"}
 
     def admits(self, event: FileSystemEvent) -> bool:
@@ -565,15 +581,26 @@ class MultiRepositoryWatcher:
             drift = sweeper.current_drift(repo_id) if sweeper is not None else None
             return self._reconcile_repository_drift(repo_id, owner=owners.get(repo_id), drift=drift)
 
+        def store_to_compare(repo_id: str):
+            # A live build is about to replace these rows, and it holds the
+            # writer lock that a repair would wait for.
+            if self._generation_state(repo_id) == "building":
+                return None
+            return store_registry.get(repo_id)
+
         sweeper = WatcherSweeper(
             on_missed_path=None,
             repo_roots_provider=_repo_roots,
             store=None,
-            store_provider=store_registry.get,
+            store_provider=store_to_compare,
             on_missed_create=self._on_missed_create,
             on_missed_delete=self._on_missed_delete,
             on_missed_rename=self._on_missed_rename,
             on_repository_drift=reconcile,
+            on_rows_current=lambda repo_id, commit: self._index_unchanged_commit(
+                repo_id, commit, owner=owners.get(repo_id)
+            ),
+            recover_failed=self._recover_failed_generation,
             # One admission predicate for the indexer and the sweep (#114).
             admission_reason=self._sweep_admission_reason(),
         )
@@ -585,6 +612,93 @@ class MultiRepositoryWatcher:
         if isinstance(dispatcher, EnhancedDispatcher):
             return dispatcher.index_admission_reason
         return None
+
+    def _generation_state(self, repo_id: str) -> str:
+        """``building`` under a live build, ``broken`` when only a full rebuild helps."""
+        fenced = {"index_publication_pending", "partial_index_failure"}
+        repo = self.registry.get_repository(repo_id)
+        if repo is None or repo.staleness_reason not in fenced:
+            return "usable"
+        if live_rebuild_owner(
+            Path(repo.path),
+            registration_id=repo.registration_id,
+            published_generation=repo.index_generation,
+        ):
+            return "building"
+        # The build may have published between the two reads.
+        repo = self.registry.get_repository(repo_id)
+        return "broken" if repo is not None and repo.staleness_reason in fenced else "usable"
+
+    def _build_failed_at(self, repo_id: str, registration_id: str, commit: str) -> bool:
+        """Whether the index is broken because this very commit did not build."""
+        return (
+            self.index_manager.failed_builds.get(repo_id) == (registration_id, commit)
+            and self._generation_state(repo_id) == "broken"
+        )
+
+    def _shutting_down(self) -> bool:
+        return self.index_manager.shutdown_requested() is True
+
+    def _recover_failed_generation(self, repo_id: str) -> Optional[bool]:
+        """Rebuild a failed generation once per HEAD; see ``WatcherSweeper``.
+
+        A commit made during a build makes that build fail, and by then the
+        commit monitor may have reported the commit already. A build of the
+        same HEAD is not repeated (Consiliency/Code-Index-MCP#145).
+        """
+        if self._generation_state(repo_id) != "broken":
+            return None
+        repo = self.registry.get_repository(repo_id)
+        if repo is None or not repo.auto_sync or not repo.active:
+            return True
+        head = self.git_monitor._get_current_commit(repo.path)
+        if head is None:
+            return False
+        if self._build_failed_at(repo_id, repo.registration_id, head):
+            logger.warning(
+                "The index of %s did not build at %s; waiting for the next commit or a reindex",
+                repo_id,
+                head[:12],
+            )
+            return True
+        if self._shutting_down() or (self.sweeper is not None and self.sweeper.stop_requested()):
+            return False
+        result = self.index_manager.sync_repository_index(
+            repo_id,
+            expected_registration_id=repo.registration_id,
+            require_auto_sync=True,
+            reason="HEAD is not the commit whose build failed",
+        )
+        if result.action in {"full_index", "incremental_update"}:
+            self.mark_repository_changed(repo_id)
+        return result.action in SYNCED_ACTIONS
+
+    def _index_unchanged_commit(self, repo_id: str, commit: str, *, owner=None) -> bool:
+        """Index a commit that changed no stored row; False if that should be retried.
+
+        Without this a failed sync of such a commit leaves the index
+        ``stale_commit``, and a comparison of rows can never notice. A broken
+        or never indexed generation is left alone: its sync is a full rebuild.
+        """
+        repo = self.registry.get_repository(repo_id)
+        if (
+            repo is None
+            or not repo.auto_sync
+            or not repo.active
+            or (owner is not None and owner.registration_id != repo.registration_id)
+            or repo.staleness_reason
+            or repo.last_indexed_commit in {None, "", commit}
+        ):
+            return True
+        result = self.index_manager.sync_repository_index(
+            repo_id,
+            expected_registration_id=repo.registration_id,
+            require_auto_sync=True,
+            reason="watcher sweep found an unindexed commit",
+        )
+        if result.action in {"full_index", "incremental_update"}:
+            self.mark_repository_changed(repo_id)
+        return result.action in SYNCED_ACTIONS
 
     def _reconcile_repository_drift(self, repo_id: str, *, owner=None, drift=None) -> bool:
         """Repair sweep drift; return True only if a generation was published.
@@ -657,14 +771,18 @@ class MultiRepositoryWatcher:
     def request_rescan(self, repo_id: str) -> None:
         """Wake the sweep thread to compare one repository with its index.
 
-        Used when watcher events were discarded. That thread is the only
-        recovery worker, so repeated overflows cannot pile up rescans.
+        Used when events were discarded, or when the sync they caused failed.
+        That thread is the only recovery worker, so repeated requests cannot
+        pile up rescans. Ignored once the service is shutting down: a comparison
+        could outlast the grace period, and the process is about to exit.
         """
+        if self._shutting_down():
+            return
         if self.sweeper is not None:
             self.sweeper.request_rescan(repo_id)
         else:
             logger.warning(
-                "No sweep is available to recover discarded events in %s; "
+                "No sweep is available to recover missed changes in %s; "
                 "the index catches up at the next commit or file change",
                 repo_id,
             )
@@ -904,10 +1022,16 @@ class MultiRepositoryWatcher:
     def _sync_admitted_repository(self, repo_id, commit, owner, retired, *, force_full=False):
         try:
             with lock_registry.acquire(repo_id, repo_path=Path(owner.path)):
-                if not retired.is_set():
+                # A rescan may have tried this commit before the monitor reported it.
+                if not retired.is_set() and not self._build_failed_at(
+                    repo_id, owner.registration_id, commit
+                ):
                     self._sync_repository(repo_id, commit, owner=owner, force_full=force_full)
         except Exception as exc:
             logger.warning("Admitted sync failed for %s: %s", repo_id, type(exc).__name__)
+            # The commit monitor reports each commit once.
+            if not retired.is_set():
+                self.request_rescan(repo_id)
 
     def _sync_repository(self, repo_id: str, commit: str, *, owner=None, force_full=False):
         """Sync repository index with new commit.
@@ -927,6 +1051,8 @@ class MultiRepositoryWatcher:
                 kwargs["force_full"] = True
                 kwargs["reason"] = "full rescan enqueued (force-push or rewritten history)"
             result = self.index_manager.sync_repository_index(repo_id, **kwargs)
+            if sync_needs_retry(result):
+                self.request_rescan(repo_id)
 
             successful_mutation = result.action in {"full_index", "incremental_update"}
             if successful_mutation:
@@ -1007,6 +1133,7 @@ class MultiRepositoryWatcher:
 
         except Exception as e:
             logger.error(f"Failed to sync repository {repo_id}: {type(e).__name__}")
+            self.request_rescan(repo_id)
 
     def sync_all_repositories(self):
         """Manually trigger sync for all repositories."""

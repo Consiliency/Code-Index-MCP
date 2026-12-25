@@ -1011,7 +1011,9 @@ def test_background_admission_timeout_is_logged_and_does_not_escape(tmp_path, mo
         MagicMock(side_effect=TimeoutError("synthetic private path")),
     )
     watcher = MultiRepositoryWatcher.__new__(MultiRepositoryWatcher)
+    watcher.request_rescan = MagicMock()
     watcher._sync_admitted_repository("repo", "commit", owner, threading.Event())
+    watcher.request_rescan.assert_called_once_with("repo")
     assert "Admitted sync failed for repo: TimeoutError" in caplog.text
     assert "synthetic private path" not in caplog.text
 

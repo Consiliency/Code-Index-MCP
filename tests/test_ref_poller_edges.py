@@ -164,3 +164,90 @@ class TestBranchRename:
 
         gim.enqueue_full_rescan.assert_not_called()
         gim.sync_repository_index.assert_not_called()
+
+
+class TestFailedBuildBackoff:
+    """A failed generation is rebuilt in full by every retry (Code-Index-MCP#145)."""
+
+    BROKEN = "partial_index_failure"
+
+    def _polling(self, monkeypatch, *, ancestor=True, action="failed", breaks=True):
+        from mcp_server.watcher import ref_poller as module
+
+        now, tips, attempts = [1000.0], ["tip-1"], []
+        repo = _make_repo()
+        repo.staleness_reason = None
+        poller, gim = _make_poller([repo])
+        poller._interval = 30
+        poller._registry.get_repository.side_effect = lambda _repo_id: repo
+        poller._current_branch = lambda _path: "main"
+        poller._read_ref = lambda _path, _branch: tips[0]
+        poller._is_ancestor = lambda *_args: ancestor
+        # Not raising: without a clock the poller has no backoff, and must fail on that.
+        clock = SimpleNamespace(monotonic=lambda: now[0])
+        monkeypatch.setattr(module, "time", clock, raising=False)
+
+        def build(*_args, **_kwargs):
+            attempts.append(now[0])
+            if breaks:
+                repo.staleness_reason = self.BROKEN
+            return SimpleNamespace(action=action)
+
+        gim.sync_repository_index.side_effect = build
+        gim.enqueue_full_rescan.side_effect = build
+
+        def poll(seconds):
+            attempts.clear()
+            for _ in range(int(seconds // 30)):
+                poller._poll_one(repo)
+                now[0] += 30
+            return list(attempts)
+
+        return poll, repo, tips, gim
+
+    @pytest.mark.parametrize("ancestor", [True, False])
+    def test_failing_build_backs_off_to_a_bounded_wait(self, monkeypatch, ancestor):
+        poll, *_ = self._polling(monkeypatch, ancestor=ancestor)
+        attempts = poll(4 * 3600)
+        gaps = [later - earlier for earlier, later in zip(attempts, attempts[1:])]
+        assert gaps[:6] == [60, 120, 240, 480, 960, 1800]
+        assert set(gaps[6:]) == {1800}
+
+    def test_a_build_that_raises_backs_off_too(self, monkeypatch):
+        poll, repo, _tips, gim = self._polling(monkeypatch)
+        repo.staleness_reason = self.BROKEN
+        gim.sync_repository_index.side_effect = RuntimeError("synthetic")
+        with pytest.raises(RuntimeError):
+            poll(30)
+        poll(30)
+        assert gim.sync_repository_index.call_count == 1
+
+    def test_a_build_by_another_process_does_not_end_the_wait(self, monkeypatch):
+        poll, repo, _tips, _gim = self._polling(monkeypatch)
+        assert len(poll(300)) == 3  # at 0, 60 and 180 s; the next try is due at 420 s
+        repo.staleness_reason = "index_publication_pending"
+        assert poll(60) == []
+        repo.staleness_reason = self.BROKEN  # that build failed as well
+        assert poll(60) == []
+        assert len(poll(30)) == 1
+
+    def test_a_new_tip_is_built_on_the_next_poll(self, monkeypatch):
+        poll, _repo, tips, _gim = self._polling(monkeypatch)
+        poll(3600)
+        tips[0] = "tip-2"
+        assert len(poll(30)) == 1
+
+    def test_a_repaired_generation_ends_the_wait(self, monkeypatch):
+        poll, repo, tips, _gim = self._polling(monkeypatch)
+        poll(3600)
+        repo.staleness_reason, repo.last_indexed_commit = None, tips[0]
+        assert poll(30) == []
+        # The same tip fails again later: the delay starts over.
+        repo.last_indexed_commit = "older"
+        attempts = poll(300)
+        assert attempts[1] - attempts[0] == 60
+
+    @pytest.mark.parametrize("action", ["failed", "refused"])
+    def test_a_sync_that_started_no_build_is_retried_on_every_poll(self, monkeypatch, action):
+        poll, *_ = self._polling(monkeypatch, action=action, breaks=False)
+        assert len(poll(300)) == 10
