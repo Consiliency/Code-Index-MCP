@@ -15,6 +15,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import Counter
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -1008,21 +1009,41 @@ class SQLiteStore:
             same_ids = status in {"compatible", "compatible_legacy"} or (
                 status == "mismatch" and marker in SCHEMES_WITH_EQUAL_IDS.get(target, ())
             )
-            valid_summaries = {
-                row["chunk_hash"]
-                for row in conn.execute("SELECT * FROM chunk_summaries")
-                if retained_files.get(row["file_id"]) is False
-                or (
+            valid_summaries = set()
+            other_profiles: Counter[str] = Counter()
+            other_settings = 0
+            for row in conn.execute("SELECT * FROM chunk_summaries"):
+                if retained_files.get(row["file_id"]) is False:
+                    valid_summaries.add(row["chunk_hash"])
+                elif (
                     same_ids
-                    and prompt_fingerprint is not None
                     and bool(row["is_authoritative"])
-                    and row["profile_id"] == profile_id
-                    and row["prompt_fingerprint"] == prompt_fingerprint
                     and (file := files_by_id.get(row["file_id"])) is not None
                     and file["content_hash"] is not None
                     and committed_hashes.get(file["relative_path"]) == file["content_hash"]
+                ):
+                    if row["profile_id"] != profile_id:
+                        other_profiles[str(row["profile_id"])] += 1
+                    elif prompt_fingerprint is None or (
+                        row["prompt_fingerprint"] != prompt_fingerprint
+                    ):
+                        other_settings += 1
+                    else:
+                        valid_summaries.add(row["chunk_hash"])
+            if other_profiles or other_settings:
+                reasons = [
+                    f"{count} from semantic profile '{name}', not '{profile_id}'"
+                    for name, count in sorted(other_profiles.items())
+                ]
+                if other_settings:
+                    reasons.append(
+                        f"{other_settings} made with another summary model, endpoint or prompt"
+                    )
+                logger.warning(
+                    "This build drops %d saved summaries of unchanged files: %s",
+                    other_profiles.total() + other_settings,
+                    "; ".join(reasons),
                 )
-            }
             stale = self._collect_stale_chunk_artifacts(conn, profile_id)
             stale["summary_hashes"] = [
                 value for value in stale["summary_hashes"] if value not in valid_summaries

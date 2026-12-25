@@ -1368,7 +1368,7 @@ def test_hard_delete_records_vector_debt_and_clears_inbound_references(runtime):
 
 
 @pytest.mark.parametrize("drift", ["none", "content", "profile", "prompt", "non_authoritative"])
-def test_snapshot_retains_documents_and_only_valid_code_summaries(runtime, tmp_path, drift):
+def test_snapshot_retains_documents_and_only_valid_code_summaries(runtime, tmp_path, drift, caplog):
     repo, registry, repo_id, original, _manager = runtime
     document_id, _ = _seed_retained(original, repo)
     repo_row = original.ensure_repository_row(repo)
@@ -1412,6 +1412,14 @@ def test_snapshot_retains_documents_and_only_valid_code_summaries(runtime, tmp_p
             "other" if drift == "profile" else "fixture",
             "fingerprint-b" if drift == "prompt" else "fingerprint-a",
         )
+        reasons = {
+            "profile": "1 from semantic profile 'fixture', not 'other'",
+            "prompt": "1 made with another summary model, endpoint or prompt",
+        }
+        assert [r.getMessage() for r in caplog.records if "saved summaries" in r.getMessage()] == [
+            f"This build drops 1 saved summaries of unchanged files: {reasons[drift]}"
+            for _ in range(drift in reasons)
+        ]
         assert Path(original.db_path).read_bytes() == before
         assert bool(stage.get_chunk_summary("code:fixture")) is (drift == "none")
         assert stage.get_chunk_summary("document:fixture")["file_id"] == document_id
