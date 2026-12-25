@@ -10,6 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from mcp_server.cli.preflight_commands import run_preflight
+from mcp_server.health.repo_status import build_health_row
 from mcp_server.health.repository_readiness import ReadinessClassifier, RepositoryReadinessState
 from mcp_server.plugins.python_plugin.plugin import Plugin as PythonPlugin
 from mcp_server.storage.git_index_manager import (
@@ -357,6 +359,41 @@ def test_a_running_build_changes_nothing_for_a_healthy_or_a_missing_index(live, 
     assert _rebuild(live, monkeypatch, look).action == "full_index"
     first = (RepositoryReadinessState.MISSING_INDEX, True)
     assert seen == [first, (READY, True), {"stable3.py"}]
+
+
+@pytest.mark.parametrize("situation", ["first build", "after a failed reindex", "new commit"])
+def test_status_shows_the_running_build_and_advises_waiting(live, monkeypatch, situation):
+    if situation == "after a failed reindex":
+        _build(live)
+        with monkeypatch.context() as patch:
+            patch.setattr(live.manager, "_full_index", _raising(RuntimeError("synthetic")))
+            assert live.manager.rebuild_repository_index(live.repo_id).action == "failed"
+        before = build_health_row(live.info())
+        assert before["rebuild"] is None and "Run reindex" in before["remediation"]
+    elif situation == "new commit":
+        _build(live)
+        live.commit("newest.py", "newest_marker = 1\n")
+    monkeypatch.chdir(live.repo)
+    monkeypatch.setenv("MCP_REPO_REGISTRY", str(live.server.registry.registry_path))
+    seen = []
+
+    def look():
+        seen.append((build_health_row(live.info()), live.search("stable_3")))
+        checks = run_preflight().checks
+        seen.append([c.command for c in checks if "Registered repository" in c.message])
+
+    assert _rebuild(live, monkeypatch, look).action == "full_index"
+    (row, answer), commands = seen
+    assert row["rebuild"]["in_progress"] and row["rebuild"]["target_commit"]
+    for advice in (row["remediation"], row["rollout_remediation"], *commands):
+        assert "Wait for it to finish" in advice and "reindex" not in advice
+    assert commands
+    if situation == "new commit":
+        assert row["query_status"] == "serving_stale"
+    else:
+        assert row["query_status"] == answer["code"] == "index_unavailable"
+    assert build_health_row(live.info())["rebuild"] is None
+    assert live.state() == READY
 
 
 def test_index_file_has_to_name_its_generation(live):

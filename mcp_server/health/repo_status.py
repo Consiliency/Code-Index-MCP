@@ -86,6 +86,8 @@ def _rollout_remediation(
             "A required incremental mutation failed. Run a full reindex or hydrate a known-good artifact, "
             "then reconcile workspace status before trusting indexed results."
         )
+    if readiness.rebuild and rollout_status == readiness.state.value:
+        return readiness.remediation  # A second build would not help.
     if rollout_status == "missing_index":
         return "Run reindex or fetch the latest artifact, then reconcile workspace status."
     if rollout_status == "stale_commit":
