@@ -60,6 +60,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   live take `--qdrant-http-port` and `--qdrant-grpc-port`. Unset ports default
   to free ephemeral ports, so `--qdrant-network host` no longer binds the
   stock gRPC port 6334. A taken port refuses before any container starts.
+- **Startup index download.** The gateway's automatic download now makes the
+  same checks as `mcp-index artifact`. With strict compatibility, which is the
+  default, it then also requires an exact schema and embedding model match. It
+  only creates a first index and never changes an existing `.mcp-index` folder.
+  Unsigned artifacts are refused unless `MCP_ATTESTATION_MODE` allows them,
+  `origin` must be on `github.com`, and `ARTIFACT_PROVIDER` no longer applies to
+  this download. Known limit, not new: with the default `INDEX_SCHEMA_VERSION`
+  and strict compatibility, archives made by the current exporter are refused at
+  startup. For those, register the repository and run `mcp-index artifact pull
+  --latest --repository <name>`. The gateway also no longer fails to start when
+  a compatible index has no manifest file.
+- **Search maintenance results and messages.** `/search/optimize` and
+  `/search/rebuild` now also drop this gateway's cached `/search` and `/symbol`
+  results for the repository. A `409` is more specific: it can now return
+  `registry_unreadable`, or a readiness code such as `stale_commit`.
+  `generation_changed` can also mean that the repository was unregistered or
+  marked stale. A `503` from these two endpoints for an unavailable repository
+  includes `remediation`.
+- **`.env.native` no longer turns on cross-repository search.** Set
+  `MCP_ENABLE_MULTI_REPO=true` to get it back.
+- **No log file in the current folder.** STDIO servers, the gateway and the
+  Python client no longer create `mcp_server.log` there. They log to stderr, and
+  also to a file when `MCP_LOG_FILE` is set. That variable had no effect before;
+  now a path that cannot be written stops startup.
+- **`scripts/setup_environment.py` leaves tracked files alone.** `--native`
+  writes to the ignored `.env.local`, keeps an existing one, and leaves out keys
+  already set in `.env`. `--docker` no longer rewrites the tracked
+  `.env.docker`.
+- **Release preparation checks the changelog.** It refuses a release whose
+  version has no section, or that leaves entries under `[Unreleased]`.
 
 ### Removed
 
@@ -107,6 +137,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file into or out of an excluded folder is now reconciled. `watchdog` itself
   still keeps a small record of every rename until the watcher stops. The
   minimum `watchdog` version is 5.0.0.
+- **`repository sync` from a source checkout.** It no longer fails with
+  `Permission denied: '/workspaces'`. The tracked `.env.native` no longer sets
+  another machine's paths.
+- **SIGTERM during a wait for the index lock.** The STDIO server now exits
+  promptly with status 0 on SIGTERM while it waits for another process to finish
+  writing the index. Before, the wait went on after the signal, and if it lasted
+  longer than 3 seconds the server was ended with status 1.
+- **Full semantic builds say which limit stopped them**
+  (Consiliency/Code-Index-MCP#121). When a full build from the command line
+  reaches its summary-pass, summary-call or stage time limit, the message names
+  the setting that raises it. `repository summarize` does the same when a
+  summary call times out. When vector writes overrun the stage limit, the reason
+  is logged before the process can exit. The new
+  `SEMANTIC_STAGE_TIMEOUT_SECONDS` raises the stage limit without changing
+  health checks. The bundled `oss_high` profile allows 180 seconds per summary
+  call instead of 30. Prefilled summaries now survive a full text-only rebuild
+  when no profile file is installed.
+- **The watcher retries after a temporary failure**
+  (Consiliency/Code-Index-MCP#145) instead of dropping the change. A sync that
+  fails, a repository that cannot be read for a moment, or a change made while a
+  build is being published now leads to a retry, also in `repository watch`. A
+  commit that changes no indexed file is retried too. An index whose build
+  failed is rebuilt by these retries at most once per new commit, per server,
+  apart from a rare race with another build.
+- **Failing builds are retried less often** (Consiliency/Code-Index-MCP#145).
+  The branch check in servers retries a build that keeps failing after 1 minute,
+  then at growing intervals of up to 30 minutes, instead of on every 30-second
+  poll. A new commit is still built on the next poll.
+- **The periodic sweep checks every repository** even if one fails, and starts
+  no repair once the watcher has been told to stop.
+- **`repository init-hooks` keeps your Git hooks.** `mcp-index repository
+  init-hooks` no longer overwrites or deletes hooks it did not install. It
+  renames them to `<hook>.backup.<timestamp>`, and `--disable` restores the
+  newest one. A backed-up hook does not run while ours is installed. The command
+  now works in linked worktrees and with a `core.hooksPath` inside the worktree.
+  It refuses a hooks folder outside the worktree and its Git folder, because
+  other repositories may use it.
+- **`repository status` leaves the index alone.** `mcp-index repository status`
+  no longer creates, initializes or migrates an index, so running it first no
+  longer makes `artifact fetch-workspace` refuse a repository without one.
+  `artifact reconcile-workspace` records `ready` only for an index that is
+  ready.
+- **Old index generations are removed as configured.** Generations beyond
+  `MCP_INDEX_GENERATION_RETENTION` stayed on disk when a closed read-only
+  connection had left SQLite `-wal` and `-shm` files behind. Such leftover files
+  no longer protect a generation; a connection that is still reading it does.
+  The first publish or failed rebuild after upgrading may remove several
+  recorded generations at once, with their local semantic directories. To keep
+  one, create an empty `generations/<id>.keep` file before upgrading.
+- **`BenchmarkSuite` finishes when semantic search is off.** It no longer stops
+  at the semantic search step. The text reports show that step as `NOT RUN`.
 
 ## [1.6.0] - 2026-11-09
 
