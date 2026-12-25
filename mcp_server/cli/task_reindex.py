@@ -14,6 +14,7 @@ import mcp.types as types
 from mcp_server.cli.task_runtime import SafeTaskProtocolError, TaskContext
 from mcp_server.core.repo_resolver import (
     RepositoryMutationCancelled,
+    RepositoryMutationDisabled,
     RepositoryMutationNeedsRebuild,
     RepositoryMutationOwnerChanged,
     run_repository_mutation,
@@ -298,15 +299,19 @@ async def run_reindex_task(
             except RepositoryMutationCancelled as exc:
                 outcome = exc.outcome
                 effect = staged_reindex_failure_effect(exc.sync)
-            except (RepositoryMutationNeedsRebuild, RepositoryMutationOwnerChanged) as exc:
+            except (
+                RepositoryMutationDisabled,
+                RepositoryMutationNeedsRebuild,
+                RepositoryMutationOwnerChanged,
+            ) as exc:
                 # The ordinary dispatcher owns the public refusal envelopes.
                 from mcp_server.cli.stdio_runner import _to_call_tool_result
                 from mcp_server.cli.tool_handlers import _scoped_rebuild_required, _staged_rebuild_failure
 
                 refusal = (
-                    _staged_rebuild_failure(exc.sync)
-                    if isinstance(exc, RepositoryMutationOwnerChanged)
-                    else _scoped_rebuild_required()
+                    _scoped_rebuild_required()
+                    if isinstance(exc, RepositoryMutationNeedsRebuild)
+                    else _staged_rebuild_failure(exc.sync)
                 )
                 return _to_call_tool_result(refusal)
             else:

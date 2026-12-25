@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Tuple
 
+from ..config.index_config import skip_disabled_repository
 from ..health.repository_readiness import RepositoryReadinessState
 
 logger = logging.getLogger(__name__)
@@ -79,6 +80,8 @@ class RefPoller:
             logger.warning("ref_poller: skipping unbound registration for %s", repo_id)
             return
         repo_path = Path(repo_info.path)
+        if skip_disabled_repository(repo_path):
+            return
         if self._is_unsupported_worktree(repo_path):
             logger.warning("ref_poller: unsupported worktree for %s; skipping", repo_id)
             return

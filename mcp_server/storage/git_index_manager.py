@@ -32,6 +32,11 @@ from ..config.env_vars import (
     get_index_git_timeout_seconds,
     get_max_file_size_bytes,
 )
+from ..config.index_config import (
+    INDEXING_DISABLED,
+    indexing_disabled,
+    indexing_disabled_message,
+)
 from ..config.settings import ModelEndpointRefused
 from ..core.ignore_patterns import EXCLUDED_DIR_PARTS, build_walker_filter
 from ..core.path_resolver import PathResolver
@@ -652,6 +657,24 @@ class GitAwareIndexManager:
     def shutdown_requested(self) -> bool:
         return self._shutdown.is_set()
 
+    @staticmethod
+    def _disabled_refusal(repo_info: Any) -> Optional[IndexSyncResult]:
+        """Refuse a repository whose ``.mcp-index.json`` turns indexing off.
+
+        Checked before anything is written, so the registry, the force-full
+        trace and an existing index all stay as they are. Entry points check
+        before they take the writer lock, which would create a file in the
+        repository and can wait for a running build, and again under it.
+        """
+        if repo_info is None or not indexing_disabled(repo_info.path):
+            return None
+        return IndexSyncResult(
+            action="refused",
+            commit="",
+            code=INDEXING_DISABLED,
+            error=indexing_disabled_message(repo_info.path),
+        )
+
     def sync_repository_index(
         self,
         repo_id: str,
@@ -669,6 +692,9 @@ class GitAwareIndexManager:
         (Consiliency/Code-Index-MCP#145).
         """
         repo = self.registry.get_repository(repo_id)
+        refusal = self._disabled_refusal(repo)
+        if refusal is not None:
+            return refusal
         with lock_registry.acquire(repo_id, repo_path=repo.path if repo else None):
             return self._sync_repository_index_locked(
                 repo_id,
@@ -707,6 +733,9 @@ class GitAwareIndexManager:
         full rebuild whose reason is logged.
         """
         repo = self.registry.get_repository(repo_id)
+        refusal = self._disabled_refusal(repo)
+        if refusal is not None:
+            return refusal
         with lock_registry.acquire(repo_id, repo_path=repo.path if repo else None):
             return self._repair_repository_drift_locked(
                 repo_id,
@@ -750,6 +779,9 @@ class GitAwareIndexManager:
             )
         if require_auto_sync and (not repo_info.auto_sync or not repo_info.active):
             return IndexSyncResult(action="refused", commit="", error="Automatic sync disabled")
+        refusal = self._disabled_refusal(repo_info)
+        if refusal is not None:
+            return refusal
         git_state = self.registry.update_git_state(repo_id)
         current_commit = git_state.get("commit") if git_state else None
         current_branch = git_state.get("branch") if git_state else None
@@ -868,7 +900,11 @@ class GitAwareIndexManager:
             "require_auto_sync": require_auto_sync,
             "reason": reason,
         }
-        trace_repo = self.registry.get_repository(repo_id) if force_full else None
+        repo_info = self.registry.get_repository(repo_id)
+        refusal = self._disabled_refusal(repo_info)
+        if refusal is not None:
+            return refusal
+        trace_repo = repo_info if force_full else None
         # A queued job from an old registration (or one whose automatic sync
         # was turned off) is refused below without running; it must not reset
         # or close the trace that belongs to the current registration.
@@ -1256,6 +1292,9 @@ class GitAwareIndexManager:
     def rebuild_repository_index(self, repo_id: str) -> IndexSyncResult:
         """Build a full sibling index and publish it atomically for one repository."""
         repo = self.registry.get_repository(repo_id)
+        refusal = self._disabled_refusal(repo)
+        if refusal is not None:
+            return refusal
         with lock_registry.acquire(repo_id, repo_path=repo.path if repo else None):
             return self._rebuild_repository_index_locked(
                 repo_id, full_reason="explicit reindex request"
@@ -1268,6 +1307,9 @@ class GitAwareIndexManager:
         repo = self.registry.get_repository(repo_id)
         if repo is None:
             raise KeyError(repo_id)
+        refusal = self._disabled_refusal(repo)
+        if refusal is not None:
+            return refusal
         if expected_owner is None:
             expected_owner = repo
         database = extracted / "current.db"
@@ -1517,6 +1559,10 @@ class GitAwareIndexManager:
             )
         if require_auto_sync and (not repo_info.auto_sync or not repo_info.active):
             return IndexSyncResult(action="refused", commit="", error="Automatic sync disabled")
+        # Builds, scoped updates and restored artifacts all end up here.
+        refusal = self._disabled_refusal(repo_info)
+        if refusal is not None:
+            return refusal
 
         git_state = self.registry.update_git_state(repo_id)
         current_commit = git_state.get("commit") if git_state else None

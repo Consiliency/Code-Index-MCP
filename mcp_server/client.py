@@ -10,6 +10,7 @@ from typing import Any, Sequence
 
 from mcp_server.cli.bootstrap import initialize_stateless_services
 from mcp_server.config.env_vars import get_index_git_timeout_seconds
+from mcp_server.config.index_config import indexing_disabled, indexing_disabled_message
 from mcp_server.core.ignore_patterns import build_walker_filter
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.core.repo_resolver import RepoResolver, run_repository_mutation
@@ -770,6 +771,13 @@ class IndexItClient:
                 mode=None,
                 mutation_performed=False,
                 message="Repository context could not be resolved",
+            )
+        if indexing_disabled(ctx.workspace_root):
+            return ClientReindexResult(
+                path=str(path) if path is not None else scope,
+                mode=None,
+                mutation_performed=False,
+                message=indexing_disabled_message(ctx.workspace_root),
             )
         target_path = (
             _committed_target(ctx, requested) if requested is not None else ctx.workspace_root

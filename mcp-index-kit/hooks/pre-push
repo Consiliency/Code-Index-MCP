@@ -12,9 +12,14 @@ NC='\033[0m'
 
 # Check if index management is enabled
 if [ -f ".mcp-index.json" ]; then
-    ENABLED=$(jq -r '.enabled // true' .mcp-index.json 2>/dev/null || echo "true")
-    AUTO_UPLOAD=$(jq -r '.artifact_sync.auto_upload // true' .mcp-index.json 2>/dev/null || echo "true")
+    # jq's // also replaces false, so false is tested first.
+    ENABLED=$(jq -r 'if .enabled == false then false else .enabled // true end' .mcp-index.json 2>/dev/null || echo "true")
+    AUTO_UPLOAD=$(jq -r 'if .auto_upload == false or .artifact_sync.auto_upload == false then false else .artifact_sync.auto_upload // true end' .mcp-index.json 2>/dev/null || echo "true")
     
+    if [ "$ENABLED" = "false" ]; then
+        echo "MCP Index: skipped, disabled by \"enabled\": false in .mcp-index.json"
+        exit 0
+    fi
     if [ "$ENABLED" != "true" ] || [ "$AUTO_UPLOAD" != "true" ]; then
         exit 0
     fi

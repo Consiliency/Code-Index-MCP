@@ -74,9 +74,10 @@ if [ ! -f ".mcp-index.json" ]; then
     echo "   Run 'mcp-index init' to create configuration."
 else
     # Check configuration
-    ENABLED=$(jq -r '.enabled // true' .mcp-index.json 2>/dev/null || echo "true")
-    AUTO_UPLOAD=$(jq -r '.auto_upload // true' .mcp-index.json 2>/dev/null || echo "true")
-    AUTO_DOWNLOAD=$(jq -r '.auto_download // true' .mcp-index.json 2>/dev/null || echo "true")
+    # jq's // also replaces false, so false is tested first.
+    ENABLED=$(jq -r 'if .enabled == false then false else .enabled // true end' .mcp-index.json 2>/dev/null || echo "true")
+    AUTO_UPLOAD=$(jq -r 'if .auto_upload == false then false else .auto_upload // true end' .mcp-index.json 2>/dev/null || echo "true")
+    AUTO_DOWNLOAD=$(jq -r 'if .auto_download == false then false else .auto_download // true end' .mcp-index.json 2>/dev/null || echo "true")
     
     echo "Configuration status:"
     echo -e "  Index management: $([ "$ENABLED" = "true" ] && echo "${GREEN}enabled${NC}" || echo "${RED}disabled${NC}")"

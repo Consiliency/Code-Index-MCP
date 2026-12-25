@@ -13,6 +13,7 @@ from mcp_server.artifacts.artifact_download import IndexArtifactDownloader
 from mcp_server.artifacts.artifact_upload import IndexArtifactUploader
 from mcp_server.artifacts.manifest_v2 import WorkspaceArtifactManifest
 from mcp_server.artifacts.semantic_profiles import extract_semantic_profile_metadata
+from mcp_server.config.index_config import indexing_disabled, indexing_disabled_message
 from mcp_server.core.errors import record_handled_error
 from mcp_server.health.repo_status import build_health_row
 from mcp_server.health.repository_readiness import ReadinessClassifier
@@ -158,6 +159,21 @@ class MultiRepoArtifactCoordinator:
             },
         }
 
+    @staticmethod
+    def _skip_if_disabled(
+        repo: RepositoryInfo, *, action: str
+    ) -> RepoArtifactLifecycleResult | None:
+        """A repository that opted out of indexing is skipped, which is not a failure."""
+        if not indexing_disabled(repo.path):
+            return None
+        return RepoArtifactLifecycleResult(
+            repository_id=repo.repository_id,
+            repository_name=repo.name,
+            action=action,
+            success=True,
+            details={"skipped": indexing_disabled_message(repo.path)},
+        )
+
     def _refuse_if_not_ready(
         self,
         repo: RepositoryInfo,
@@ -199,6 +215,8 @@ class MultiRepoArtifactCoordinator:
                 "available_semantic_profiles": repo.available_semantic_profiles or [],
             }
             details.update(health_row)
+            if indexing_disabled(repo.path):
+                details["indexing"] = indexing_disabled_message(repo.path)
             details.update(self._build_validation_details(repo))
             results.append(
                 RepoArtifactLifecycleResult(
@@ -216,6 +234,10 @@ class MultiRepoArtifactCoordinator:
     ) -> List[RepoArtifactLifecycleResult]:
         results = []
         for repo in self._iter_repositories(repository_ids):
+            skipped = self._skip_if_disabled(repo, action="publish")
+            if skipped is not None:
+                results.append(skipped)
+                continue
             archive_path = None
             try:
                 refused = self._refuse_if_not_ready(
@@ -331,6 +353,10 @@ class MultiRepoArtifactCoordinator:
     ) -> List[RepoArtifactLifecycleResult]:
         results = []
         for repo in self._iter_repositories(repository_ids):
+            skipped = self._skip_if_disabled(repo, action="fetch")
+            if skipped is not None:
+                results.append(skipped)
+                continue
             try:
                 refused = self._refuse_if_not_ready(
                     repo,
@@ -431,6 +457,10 @@ class MultiRepoArtifactCoordinator:
     ) -> List[RepoArtifactLifecycleResult]:
         results = []
         for repo in self._iter_repositories(repository_ids):
+            skipped = self._skip_if_disabled(repo, action="reconcile")
+            if skipped is not None:
+                results.append(skipped)
+                continue
             has_local_index = Path(repo.index_path).exists()
             readiness = ReadinessClassifier.classify_registered(repo)
             # An index file proves nothing by itself: it may be empty or damaged.

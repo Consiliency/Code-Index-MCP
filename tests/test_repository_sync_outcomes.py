@@ -110,7 +110,7 @@ def test_artifact_sync_warns_about_unfinished_semantic_work(monkeypatch, tmp_pat
 
     index_path = tmp_path / "current.db"
     index_path.touch()
-    info = SimpleNamespace(repository_id="a", index_path=index_path)
+    info = SimpleNamespace(repository_id="a", path=tmp_path, index_path=index_path)
     manager = Mock()
     manager.sync_repository_index.return_value = IndexSyncResult(
         action="incremental_update",

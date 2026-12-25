@@ -27,9 +27,14 @@ fi
 
 # Check if index management is enabled
 if [ -f ".mcp-index.json" ]; then
-    ENABLED=$(jq -r '.enabled // true' .mcp-index.json 2>/dev/null || echo "true")
-    AUTO_DOWNLOAD=$(jq -r '.auto_download // true' .mcp-index.json 2>/dev/null || echo "true")
+    # jq's // also replaces false, so false is tested first.
+    ENABLED=$(jq -r 'if .enabled == false then false else .enabled // true end' .mcp-index.json 2>/dev/null || echo "true")
+    AUTO_DOWNLOAD=$(jq -r 'if .auto_download == false then false else .auto_download // true end' .mcp-index.json 2>/dev/null || echo "true")
     
+    if [ "$ENABLED" = "false" ]; then
+        echo "MCP Index: skipped, disabled by \"enabled\": false in .mcp-index.json"
+        exit 0
+    fi
     if [ "$ENABLED" != "true" ] || [ "$AUTO_DOWNLOAD" != "true" ]; then
         exit 0
     fi
