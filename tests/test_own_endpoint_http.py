@@ -141,6 +141,10 @@ async def _summary(url, tmp_path, monkeypatch):
     return text
 
 
+async def _summary_credential(url, tmp_path, monkeypatch):
+    return _writer(tmp_path, url)._profile_credential()
+
+
 async def _openai_route(url, tmp_path, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", KEY)
     monkeypatch.setenv("OPENAI_BASE_URL", f"{url}/v1")
@@ -244,6 +248,55 @@ async def test_redirect_to_another_host_is_refused(
     assert message.startswith(f"Set {setting} to ")
     assert "127.0.0.1 redirected a request to localhost" in message
     assert KEY not in message and len(message) < 300
+
+
+PROFILE_CLIENTS = pytest.mark.parametrize(
+    ("send", "json_name"),
+    [
+        (_summary, "enrichment_api_base"),
+        (_probe, "enrichment_api_base"),
+        (_chat_check, "enrichment_api_base"),
+        (_embedding, "openai_api_base"),
+        (_embedding_check, "the embedding address"),
+        (_models_check, "the embedding address"),
+    ],
+)
+
+
+@pytest.mark.asyncio
+@PROFILE_CLIENTS
+async def test_refusal_names_the_profile_json_that_sets_the_address(
+    serve, tmp_path, monkeypatch, send, json_name
+):
+    """The address variables have no effect on a profile from ``SEMANTIC_PROFILES_JSON``."""
+    monkeypatch.setenv("SEMANTIC_PROFILES_JSON", "{}")
+    own = serve(307, location="http://localhost:9")
+    with pytest.raises(ModelEndpointRefused) as refused:
+        await send(own.url, tmp_path, monkeypatch)
+    expected = f"Set {json_name} in SEMANTIC_PROFILES_JSON to the final address"
+    assert str(refused.value).startswith(expected)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profiles", ["{}", None])
+@pytest.mark.parametrize(
+    ("send", "json_name", "variable"),
+    [
+        (_summary_credential, "enrichment_api_base", "SEMANTIC_ENRICHMENT_BASE_URL"),
+        (_embedding, "openai_api_base", "SEMANTIC_EMBEDDING_BASE_URL"),
+        (_embedding_check, "the embedding address", "SEMANTIC_EMBEDDING_BASE_URL"),
+    ],
+)
+async def test_forbidden_address_names_the_setting_that_supplies_it(
+    tmp_path, monkeypatch, send, json_name, variable, profiles
+):
+    monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "fleet_local")
+    if profiles:
+        monkeypatch.setenv("SEMANTIC_PROFILES_JSON", profiles)
+        variable = f"{json_name} in SEMANTIC_PROFILES_JSON"
+    with pytest.raises(ModelEndpointRefused) as refused:
+        await send("https://api.openai.com", tmp_path, monkeypatch)
+    assert str(refused.value).startswith(f"Set {variable} to your own server")
 
 
 @pytest.mark.asyncio

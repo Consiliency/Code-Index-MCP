@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
 
 import click
 
-from mcp_server.health.repository_readiness import ReadinessClassifier
+from mcp_server.config.index_config import indexing_disabled, indexing_disabled_message
+from mcp_server.config.settings import get_settings
+from mcp_server.health.repository_readiness import ReadinessClassifier, RepositoryReadinessState
 from mcp_server.storage.repository_registry import RepositoryRegistry
+from mcp_server.storage.sqlite_store import SQLiteStore
+from mcp_server.utils.index_discovery import IndexDiscovery
 from mcp_server.utils.subprocess_env import get_full_env
 
 from .artifact_commands import (
@@ -21,6 +27,17 @@ from .artifact_commands import (
     _get_local_drift,
     _verify_local_index_restored,
 )
+
+# The states that a full rebuild repairs. The shared advice names the MCP tool ``reindex``,
+# which is not a shell command.
+_REBUILD_STATES = {
+    RepositoryReadinessState.MISSING_INDEX,
+    RepositoryReadinessState.INDEX_EMPTY,
+    RepositoryReadinessState.CORRUPT_SQLITE,
+    RepositoryReadinessState.MISSING_SCHEMA,
+    RepositoryReadinessState.MISSING_PROVENANCE,
+    RepositoryReadinessState.SCHEME_MISMATCH,
+}
 
 
 @dataclass
@@ -63,6 +80,57 @@ def _get_ahead_behind(upstream_ref: str) -> tuple[int, int]:
         return int(ahead_str), int(behind_str)
     except Exception:
         return 0, 0
+
+
+def _index_schema(path: Path) -> Optional[str]:
+    """Return the schema of an index without changing it, or None if *path* is not an index."""
+    # ``immutable`` also keeps SQLite from adding files, but it would ignore pending writes.
+    mode = "mode=ro" if Path(f"{path}-wal").exists() else "mode=ro&immutable=1"
+    try:
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?{mode}", uri=True)) as conn:
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
+            if "files" not in tables:
+                return None
+            if "schema_version" not in tables:
+                return "unknown"
+            version = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+    except sqlite3.Error:
+        return None
+    return "unknown" if version is None else str(version)
+
+
+def _startup_schema_check() -> Optional[PreflightCheck]:
+    """Report the unregistered index of this checkout if the gateway refuses its schema."""
+    settings = get_settings()
+    discovery = IndexDiscovery(Path.cwd())
+    if not settings.strict_index_compatibility or not discovery.is_index_enabled():
+        return None
+    required = settings.index_schema_version
+    refused = None
+    for path in (Path(".mcp-index") / "code_index.db", Path(".mcp-index") / "current.db"):
+        found = _index_schema(path)
+        if found is None:
+            continue
+        manifest = discovery.read_index_manifest(path)
+        found = manifest.schema_version if manifest else found
+        if found == required:
+            return None  # The gateway uses this one.
+        refused = refused or (path, found)
+    if refused is None:
+        return None
+    command = "mcp-index repository register . && mcp-index repository sync --force-full"
+    reason = ""
+    if required != str(SQLiteStore.SCHEMA_VERSION):
+        command = "unset INDEX_SCHEMA_VERSION"
+        reason = " No rebuild can produce the schema that INDEX_SCHEMA_VERSION names."
+    return PreflightCheck(
+        level="warning",
+        message=(
+            f"The gateway refuses {refused[0]} at startup: it has index schema {refused[1]}, "
+            f"and schema {required} is required.{reason}"
+        ),
+        command=command,
+    )
 
 
 def run_preflight() -> PreflightResult:
@@ -143,21 +211,43 @@ def run_preflight() -> PreflightResult:
 
     try:
         registry = RepositoryRegistry()
-        repo_info = registry.get_repository_by_path(Path.cwd())
-        if repo_info is not None:
+        repo_info = registry.get_repository_by_path(str(Path.cwd()))
+        if repo_info is None:
+            # A registered index is upgraded when it is opened, so only this one is refused.
+            if schema_check := _startup_schema_check():
+                checks.append(schema_check)
+        else:
             readiness = ReadinessClassifier.classify_registered(
                 repo_info, requested_path=Path.cwd()
             )
             if not readiness.ready:
+                # The other stale case is tracked edits, which a rebuild does not repair.
+                rebuild = readiness.state in _REBUILD_STATES or (
+                    readiness.state is RepositoryReadinessState.STALE_COMMIT
+                    and readiness.current_commit != readiness.last_indexed_commit
+                )
+                command = readiness.remediation
+                if rebuild:
+                    root = getattr(repo_info, "path", ".")
+                    command = (
+                        indexing_disabled_message(root)
+                        if indexing_disabled(root)
+                        else "mcp-index repository sync --force-full"
+                    )
                 checks.append(
                     PreflightCheck(
                         level="warning",
                         message=f"Registered repository readiness is {readiness.state.value}.",
-                        command=readiness.remediation,
+                        command=command,
                     )
                 )
-    except Exception:
-        pass
+    except Exception as exc:
+        checks.append(
+            PreflightCheck(
+                level="warning",
+                message=f"Index readiness could not be checked ({type(exc).__name__}).",
+            )
+        )
 
     status = "ready"
     if any(check.level == "warning" for check in checks):

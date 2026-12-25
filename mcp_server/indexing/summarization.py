@@ -50,6 +50,7 @@ from ..config.settings import (
     is_known_hosted_endpoint,
     learned_models_allowed,
     permitted_api_key,
+    profile_endpoint_setting,
 )
 from ..indexing.lock_registry import WriteGate
 from ..setup.semantic_preflight import (
@@ -974,7 +975,10 @@ class ChunkWriter:
         api_key_env = str(self.summarization_config.get("api_key_env") or "OPENAI_API_KEY")
         base_url = str(self.summarization_config["base_url"])
         return permitted_api_key(
-            base_url, os.environ.get(api_key_env), api_key_env, "SEMANTIC_ENRICHMENT_BASE_URL"
+            base_url,
+            os.environ.get(api_key_env),
+            api_key_env,
+            profile_endpoint_setting("SEMANTIC_ENRICHMENT_BASE_URL", "enrichment_api_base"),
         )
 
     def profile_refusal(self) -> str | None:
@@ -1022,7 +1026,11 @@ class ChunkWriter:
             api_key=api_key,
             base_url=base_url,
             timeout=request_timeout,
-            **openai_client_options(base_url, "SEMANTIC_ENRICHMENT_BASE_URL", asynchronous=True),
+            **openai_client_options(
+                base_url,
+                profile_endpoint_setting("SEMANTIC_ENRICHMENT_BASE_URL", "enrichment_api_base"),
+                asynchronous=True,
+            ),
         )
         try:
             with _provider_request(stopped, batch_size):

@@ -11,6 +11,7 @@ from typing import Any, Sequence
 from mcp_server.cli.bootstrap import initialize_stateless_services
 from mcp_server.config.env_vars import get_index_git_timeout_seconds
 from mcp_server.config.index_config import indexing_disabled, indexing_disabled_message
+from mcp_server.config.settings import refusal_reason
 from mcp_server.core.ignore_patterns import build_walker_filter
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.core.repo_resolver import RepoResolver, run_repository_mutation
@@ -447,6 +448,7 @@ def _search_in_generation(
             return ClientSearchResult(
                 query=options.query,
                 message="Semantic search failed at runtime; lexical fallback was not used.",
+                details=refusal_reason(exc),
                 code="semantic_search_failed",
                 semantic_requested=True,
                 rerank=role_request.diagnostics if role_request else None,

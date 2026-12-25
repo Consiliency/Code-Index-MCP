@@ -359,6 +359,7 @@ agent-gate-local: agent-fast-local
 		tests/test_index_management.py tests/test_semantic_registry_routing.py \
 		tests/test_preflight_commands.py tests/docs/test_readme_cli_commands.py \
 		tests/docs/test_shipped_names.py tests/test_lexical_profile.py tests/test_repo_context.py \
+		tests/test_retrieval_contract.py tests/test_gateway_search_contract.py \
 		-q --no-cov
 	SEMANTIC_SEARCH_ENABLED=false $(UV_RUN) --extra dev pytest \
 		tests/test_grammar_registry.py tests/test_chunker_v7_contract.py \

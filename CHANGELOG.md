@@ -134,13 +134,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Requests for your own model server stay on it.** Summary, embedding and
   preflight requests for an endpoint treated as your own now go only to the host
   you configured. A redirect to another host is an error that names the setting
-  to change, and no other provider receives the text instead. A search whose query
-  is refused still shows only a general error. Model requests also connect
-  directly, without `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`. Hosted endpoints
-  keep proxy support. The Qdrant checks refuse a redirect to another
+  to change, and no other provider receives the text instead. Model requests also
+  connect directly, without `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`. Hosted
+  endpoints keep proxy support. The Qdrant checks refuse a redirect to another
   host in the same way, and still use the proxy variables. **When upgrading:** if
   your own server is reachable only through a proxy, give this machine a direct
   route first.
+- **Refusals say why.** When a semantic search is refused because of a redirect
+  or a missing key, `search_code`, gateway `/search` and the Python client now
+  return the reason in `details`, with the setting to change. Other failures
+  keep the general message. A failed semantic repair does the same for a redirect
+  or a missing model key. If `SEMANTIC_PROFILES_JSON` sets the model address,
+  refusals name it instead of variables that have no effect there.
+- **`mcp-index preflight` checks the index it reports on.** It now warns when a
+  registered repository is not ready, and when the gateway would refuse an
+  unregistered index at startup because of its schema. Where a rebuild
+  repairs the index, it names the command. It does not change the index itself.
 
 ### Removed
 

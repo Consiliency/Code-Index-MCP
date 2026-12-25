@@ -15,7 +15,11 @@ from abc import ABC, abstractmethod
 from typing import List, Optional, Sequence, cast
 
 from mcp_server.config.model_http import openai_client_options, refused_redirect
-from mcp_server.config.settings import permitted_api_key, voyage_api_key
+from mcp_server.config.settings import (
+    permitted_api_key,
+    profile_endpoint_setting,
+    voyage_api_key,
+)
 from mcp_server.interfaces.inference_contracts import (
     EmbeddingItem,
     EmbeddingItemStatus,
@@ -232,19 +236,20 @@ class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):
             or os.environ.get("OPENAI_BASE_URL")
             or "http://localhost:8001/v1"
         )
+        address_setting = profile_endpoint_setting("SEMANTIC_EMBEDDING_BASE_URL", "openai_api_base")
         # One client embeds both documents and queries, so this covers every request.
         from_profile = bool(api_key and api_key.strip())
         resolved_api_key = permitted_api_key(
             resolved_base_url,
             api_key if from_profile else os.environ.get("OPENAI_API_KEY"),
             (api_key_env if from_profile else None) or "OPENAI_API_KEY",
-            "SEMANTIC_EMBEDDING_BASE_URL",
+            address_setting,
         )
 
         self.client = OpenAI(
             api_key=resolved_api_key,
             base_url=resolved_base_url,
-            **openai_client_options(resolved_base_url, "SEMANTIC_EMBEDDING_BASE_URL"),
+            **openai_client_options(resolved_base_url, address_setting),
         )
         self.model_name = model_name
         self.vector_dimension = vector_dimension
