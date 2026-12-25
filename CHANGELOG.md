@@ -544,6 +544,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was replaced from outside before or during such a build is refused, also while
   the build runs. After a failed `reindex` call, queries stay refused until a
   build succeeds, also while the next one runs.
+- **A file that cannot be indexed no longer costs embeddings again and again.**
+  With semantic search on, every automatic retry of a commit with such a file
+  embedded the whole repository and then threw the result away. A build now
+  starts no further summaries or embeddings once a file has failed. The first
+  successful build after such a failure embeds all files once.
 - **The support matrix describes staged builds with semantic work.** It says what
   readiness reports and what queries get when only semantic work fails, when such
   a build is killed or stopped, and when a server tries again by itself. It also
