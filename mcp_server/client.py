@@ -187,6 +187,8 @@ def _answer_from_current_generation[Answer: (ClientSearchResult, ClientSymbolRes
     # A state of ``ready`` needs no repair, only another try.
     remediation = (not current.ready and current.remediation) or unavailable.remediation
     unavailable = replace(unavailable, readiness=state, remediation=remediation)
+    if isinstance(answer, ClientSearchResult):
+        answer = replace(answer, remediation=remediation)
     return replace(answer, readiness=state, index_unavailable=unavailable)
 
 

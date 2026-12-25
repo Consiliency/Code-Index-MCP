@@ -715,10 +715,13 @@ def _build_semantic_fixture(runtime, monkeypatch):
     monkeypatch.setenv("SEMANTIC_SEARCH_ENABLED", "true")
     # Building the profile caches settings from this environment, so save the old ones first.
     monkeypatch.setattr("mcp_server.config.settings._settings", None)
+    # Like a written configuration: loading it gives every profile its own creation time.
+    profile = _profile().to_dict()
+    del profile["build_metadata"]["created_at"]
     settings = Settings(
         semantic_search_enabled=True,
         semantic_default_profile="fixture",
-        semantic_profiles_json=json.dumps({"fixture": _profile().to_dict()}),
+        semantic_profiles_json=json.dumps({"fixture": profile}),
     )
     # Code under test can cache settings from this environment. Restore the cache afterwards.
     monkeypatch.setattr("mcp_server.config.settings._settings", None)

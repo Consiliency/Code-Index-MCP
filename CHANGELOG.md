@@ -332,6 +332,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A search or symbol lookup overtaken by a new commit or a finished build is
   run once more** (Consiliency/Code-Index-MCP#145) and answered from the new
   index, or refused with the current state, unless a reranking model was asked.
+  Over HTTP the refusal now names the state in `readiness`.
 - **Failing builds are retried less often** (Consiliency/Code-Index-MCP#145).
   The branch check in servers retries a build that keeps failing after 1 minute,
   then at growing intervals of up to 30 minutes, instead of on every 30-second

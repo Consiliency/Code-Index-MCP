@@ -196,8 +196,8 @@ def test_an_undisturbed_query_and_an_ordinary_refusal_run_once(live, monkeypatch
     assert len(seen) == looks.get((live.surface, tool), 1)
 
 
-@pytest.mark.parametrize("live", ["stdio", "http"], indirect=True)
-def test_a_query_that_called_a_ranking_model_is_not_repeated(live, monkeypatch):
+def _add_ranking_model(live, monkeypatch):
+    """Give the search a ranking model; return the queries it is asked."""
     ranked = []
 
     class Ranker:
@@ -208,6 +208,11 @@ def test_a_query_that_called_a_ranking_model_is_not_repeated(live, monkeypatch):
     monkeypatch.setattr(live.dispatcher, "_reranker", Ranker())
     # A plain symbol name does not reach the ranking model.
     monkeypatch.setattr(live.dispatcher, "_symbol_route", lambda *args, **kwargs: [])
+    return ranked
+
+
+def test_a_query_that_called_a_ranking_model_is_not_repeated(live, monkeypatch):
+    ranked = _add_ranking_model(live, monkeypatch)
     read = _overtake(live, monkeypatch, "search_code", _publish)
 
     files, refusal = _ask(live, "search_code")
@@ -215,6 +220,18 @@ def test_a_query_that_called_a_ranking_model_is_not_repeated(live, monkeypatch):
     assert not files and len(read) == len(ranked) == 1
     assert refusal["code"] == "index_unavailable"
     assert refusal["readiness"]["state"] == "ready"
+
+
+@pytest.mark.parametrize("live", ["python"], indirect=True)
+def test_the_python_client_names_one_remedy(live, monkeypatch):
+    _add_ranking_model(live, monkeypatch)
+    _overtake(live, monkeypatch, "search_code", _commit)
+
+    answer = live.client.search_code(ClientSearchOptions(query="shared_token"))
+
+    assert answer.readiness["state"] == "stale_commit" and answer.readiness["remediation"]
+    assert answer.remediation == answer.readiness["remediation"]
+    assert answer.remediation == answer.index_unavailable.remediation
 
 
 @pytest.mark.parametrize("live", ["http"], indirect=True)
