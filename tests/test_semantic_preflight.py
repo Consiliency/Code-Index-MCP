@@ -5,7 +5,7 @@ import io
 import socketserver
 import threading
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib import error
 
 import pytest
@@ -1065,3 +1065,48 @@ def test_a_voyage_key_that_cannot_be_sent_is_not_configured(monkeypatch, tmp_pat
     assert "SECRET" not in repr(result)
     # Surrounding white space is no part of a key, and is not sent.
     assert set_key("SECRET-KEY\n").ok and voyage_api_key() == "SECRET-KEY"
+
+
+@pytest.mark.parametrize(
+    "pasted", ["sk-proj-SECRET", "SECRETAAAA0000", "AKIAEXAMPLE00000", "gsk_secret_key"]
+)
+def test_a_key_in_the_place_of_a_variable_name_is_not_shown(monkeypatch, pasted):
+    options = {"model": "m", "api_key_env": pasted, "timeout_s": 1}
+    monkeypatch.setattr(semantic_preflight, "open_request", Mock(side_effect=OSError("away")))
+    for url in ("https://llm.example.com/v1", "https://api.openai.com/v1", "http://ai:8002/v1"):
+        chat = check_enrichment_chat(base_url=url, **options)
+        vector = check_embedding_smoke(base_url=url, expected_dimension=4, **options)
+        for result in (chat, vector):
+            assert not result.ok and pasted not in repr(result)
+            assert url.startswith("http:") or result.message.startswith(
+                "Set the profile's api_key_env to the name of a key variable"
+            )
+    settings = _semantic_settings()
+    for name in ("EMBEDDING_KEY", "ENRICHMENT_KEY"):
+        settings.semantic_profiles_json = settings.semantic_profiles_json.replace(name, pasted)
+    assert pasted not in str(run_semantic_preflight(settings=settings).to_dict())
+
+
+@pytest.mark.parametrize("name", ["OPENAI_API_KEY", "HF_TOKEN", "CUSTOM"])
+def test_the_name_of_a_key_variable_is_still_shown(monkeypatch, name):
+    monkeypatch.setenv("CUSTOM", " ")  # Any name of a variable that is set.
+    result = check_enrichment_chat(
+        base_url="https://llm.example.com/v1", model="m", api_key_env=name, timeout_s=1
+    )
+    assert result.message.startswith(f"Set {name} to ")
+    assert result.details["api_key_env"] == name
+
+
+@pytest.mark.parametrize(
+    "url, key",
+    [("http://ai:8002/v1", "SECRET\nKEY"), ("http://hid/den@ai:8002/v1", "SECRET-KEY")],
+)
+def test_a_failed_model_probe_shows_neither_key_nor_address(monkeypatch, url, key):
+    """No connection is made: http.client refuses the key, and urllib the address."""
+    monkeypatch.setenv("PREFLIGHT_KEY", key)
+    monkeypatch.setattr("socket.create_connection", Mock(side_effect=OSError("no server")))
+    result = semantic_preflight.resolve_enrichment_model(
+        base_url=url, configured_model="chat", api_key_env="PREFLIGHT_KEY", timeout_s=1
+    )
+    assert not result.models_probe_verified and result.probe_failure
+    assert "SECRET" not in result.probe_failure and "hid" not in result.probe_failure
