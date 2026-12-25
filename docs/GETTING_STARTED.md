@@ -95,15 +95,18 @@ The cache root is `TREE_SITTER_LANGUAGE_PACK_CACHE_DIR`, else `$XDG_CACHE_HOME`,
 else `~/.cache`; parser libraries land in
 `<root>/tree-sitter-language-pack/v1.20.0/libs` (about 93 MB). When you prefetch
 with `--cache-dir`, set `TREE_SITTER_LANGUAGE_PACK_CACHE_DIR` to the same path
-for the service. The command refuses a cache folder if that folder or any
-folder above it is group- or world-writable (mode 775 or 777); sticky folders
-above it, such as `/tmp`, are fine. Remove that permission with `chmod go-w FOLDER` or choose another folder. The
-pack only uses a cache directory owned by the running user
-and not group- or other-writable; when the service runs as another user, export
-the libraries with `--export-libs` and set `TREE_SITTER_LANGUAGE_PACK_LIBS_DIR`
-instead. For offline hosts, prefetch on a connected machine with the same
-package versions and copy the exported libraries (or the user's cache root)
-across; both load read-only. The Linux wheels need glibc 2.34 or newer. See
+for the service. The command refuses a cache folder if that folder or any folder
+above it is group- or world-writable (mode 775 or 777); sticky folders above it,
+such as `/tmp`, are fine. Remove that permission with `chmod go-w FOLDER` or
+choose another folder. The pack only uses a cache directory owned by the running
+user and not group- or other-writable; when the service runs as another user,
+export the libraries with `--export-libs` and set
+`TREE_SITTER_LANGUAGE_PACK_LIBS_DIR` instead. For offline hosts, prefetch on a
+connected machine with the same package versions and copy the exported libraries
+(or the user's cache root) across; both load read-only. On that host run
+`mcp-index grammars check` first: if it reports `0 missing`, skip the prefetch,
+which fails there if only the libraries were copied. The Linux wheels need glibc
+2.34 or newer. See
 [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md#parser-stack-and-grammar-cache).
 
 If a Windows checkout still hits path-length limits after you use the cleaned
