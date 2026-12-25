@@ -26,6 +26,7 @@ from mcp_server.artifacts.multi_repo_artifact_coordinator import (
     MultiRepoArtifactCoordinator,
 )
 from mcp_server.artifacts.semantic_profiles import extract_semantic_profile_metadata
+from mcp_server.config.index_config import indexing_disabled, indexing_disabled_message
 from mcp_server.config.settings import get_settings
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
 from mcp_server.indexing.change_detector import ChangeDetector, FileChange
@@ -43,6 +44,12 @@ def _canonical_index_path(repo_info: RepositoryInfo | None = None) -> Path:
     if repo_info is not None:
         return Path(repo_info.index_path)
     return Path(".mcp-index") / "current.db"
+
+
+def _refuse_disabled(repo_info: RepositoryInfo | None) -> None:
+    """Refuse to restore or build an index the repository opted out of, before any download."""
+    if repo_info is not None and indexing_disabled(repo_info.path):
+        raise click.ClickException(indexing_disabled_message(repo_info.path))
 
 
 def _resolve_repository(repository: Optional[str]) -> RepositoryInfo | None:
@@ -472,6 +479,7 @@ def pull(
             return
 
         repo_info = _resolve_repository(repository)
+        _refuse_disabled(repo_info)
         downloader = IndexArtifactDownloader(repo_path=repo_info.path if repo_info else None)
         download_workspace = tempfile.TemporaryDirectory(prefix="mcp-artifact-")
         output_dir = Path(download_workspace.name)
@@ -559,6 +567,7 @@ def sync(repository: Optional[str]):
     try:
         click.echo("🔄 Checking index synchronization status...")
         repo_info = _resolve_repository(repository)
+        _refuse_disabled(repo_info)
         if repo_info is not None:
             if not repo_info.index_path.exists():
                 click.get_current_context().invoke(
@@ -726,6 +735,7 @@ def recover(
             raise click.Abort()
 
         repo_info = _resolve_repository(repository)
+        _refuse_disabled(repo_info)
         downloader = IndexArtifactDownloader(repo_path=repo_info.path if repo_info else None)
         download_workspace = tempfile.TemporaryDirectory(prefix="mcp-artifact-")
         output_dir = Path(download_workspace.name)

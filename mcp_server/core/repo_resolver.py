@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, ContextManager, Iterator, Optional, TypeVar
 
+from mcp_server.config.index_config import INDEXING_DISABLED
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
@@ -48,6 +49,14 @@ class RepositoryMutationOwnerChanged(RuntimeError):
 
     def __init__(self, sync: IndexSyncResult):
         super().__init__("The repository registration or generation changed during reindex.")
+        self.sync = sync
+
+
+class RepositoryMutationDisabled(RuntimeError):
+    """The repository's ``.mcp-index.json`` turns indexing off; nothing was written."""
+
+    def __init__(self, sync: IndexSyncResult):
+        super().__init__(sync.error or "Indexing is disabled for this repository")
         self.sync = sync
 
 
@@ -96,6 +105,13 @@ def run_repository_mutation(resolver, ctx, operation: Callable):
     """Share writer admission across synchronous and task-backed entrypoints."""
     if ctx is None:
         return operation(ctx)
+    if isinstance(resolver, RepoResolver):
+        from mcp_server.storage.git_index_manager import GitAwareIndexManager
+
+        # Before the lock, for the reasons in _disabled_refusal; mutate checks again.
+        refusal = GitAwareIndexManager._disabled_refusal(ctx.registry_entry)
+        if refusal is not None:
+            raise RepositoryMutationDisabled(refusal)
     with lock_registry.acquire(ctx.repo_id, repo_path=ctx.workspace_root):
         if isinstance(resolver, RepoResolver):
             return resolver.mutate(ctx, operation)
@@ -400,6 +416,8 @@ class RepoResolver:
                 ctx.repo_id, stage_operation=staged_operation, expected_owner=ctx.registry_entry
             )
             if sync.action != "full_index":
+                if sync.code == INDEXING_DISABLED:
+                    raise RepositoryMutationDisabled(sync)
                 if outcome and isinstance(outcome[0], dict) and outcome[0].get("cancelled"):
                     raise RepositoryMutationCancelled(outcome[0], sync=sync)
                 if sync.failure_recorded:

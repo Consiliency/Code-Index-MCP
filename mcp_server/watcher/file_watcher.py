@@ -14,6 +14,7 @@ from watchdog.events import (
     FileSystemEventHandler,
 )
 
+from ..config.index_config import skip_disabled_repository
 from ..core.ignore_patterns import build_walker_filter
 from ..core.path_resolver import PathResolver
 from ..core.repo_context import RepoContext
@@ -352,6 +353,10 @@ class _Handler(FileSystemEventHandler):
             logger.warning("Watcher reconciliation owner changed")
             return True
         self.ctx = ctx
+        if skip_disabled_repository(ctx.workspace_root):
+            # Not a failure; an earlier one needs no retry either.
+            self._recovered()
+            return True
         result = self.index_manager.sync_repository_index(
             ctx.repo_id,
             expected_registration_id=owner.registration_id,

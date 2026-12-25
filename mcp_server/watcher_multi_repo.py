@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Optional
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 
 from .artifacts.commit_artifacts import CommitArtifactManager
+from .config.index_config import skip_disabled_repository
 from .core.ignore_patterns import EXCLUDED_DIR_PARTS, build_walker_filter
 from .core.lifecycle import retirement_watchdog
 from .core.repo_context import RepoContext
@@ -162,6 +163,8 @@ class MultiRepositoryHandler(FileSystemEventHandler):
         resolver = getattr(self.parent_watcher, "repo_resolver", None)
         if not isinstance(resolver, RepoResolver):
             return True
+        if skip_disabled_repository(self.repo_path):
+            return False
         try:
             ctx = resolver.resolve(self.repo_path)
             if ctx is None:
@@ -570,7 +573,9 @@ class MultiRepositoryWatcher:
                 {
                     repo_id: repo
                     for repo_id, repo in self.registry.get_all_repositories().items()
-                    if repo.auto_sync and getattr(repo, "active", True)
+                    if repo.auto_sync
+                    and getattr(repo, "active", True)
+                    and not skip_disabled_repository(repo.path)
                 }
             )
             return {repo_id: Path(repo.path) for repo_id, repo in owners.items()}
@@ -649,7 +654,12 @@ class MultiRepositoryWatcher:
         if self._generation_state(repo_id) != "broken":
             return None
         repo = self.registry.get_repository(repo_id)
-        if repo is None or not repo.auto_sync or not repo.active:
+        if (
+            repo is None
+            or not repo.auto_sync
+            or not repo.active
+            or skip_disabled_repository(repo.path)
+        ):
             return True
         head = self.git_monitor._get_current_commit(repo.path)
         if head is None:
@@ -979,6 +989,8 @@ class MultiRepositoryWatcher:
                 self.watchers[repo_id] = handler
 
                 logger.info("Started watching repository: %s at %s", repo_id, repo_path)
+                # Still watched, so enabling it again needs no restart.
+                skip_disabled_repository(repo_root)
 
             except Exception as e:
                 logger.error("Failed to start watcher for %s: %s", repo_id, type(e).__name__)
@@ -1007,6 +1019,8 @@ class MultiRepositoryWatcher:
             if not self.running or repo_id not in self.watchers:
                 return
             owner = self.watchers[repo_id].ctx.registry_entry
+            if skip_disabled_repository(owner.path):
+                return
             retired = threading.Event()
             pending = self._pending_syncs.setdefault(repo_id, [])
             pending[:] = [(future, token) for future, token in pending if not future.done()]
@@ -1142,7 +1156,11 @@ class MultiRepositoryWatcher:
         futures = []
 
         for repo_id, repo_info in self.registry.get_all_repositories().items():
-            if repo_info.auto_sync and repo_info.active:
+            if (
+                repo_info.auto_sync
+                and repo_info.active
+                and not skip_disabled_repository(repo_info.path)
+            ):
 
                 def _locked_sync(rid=repo_id):
                     return self.index_manager.sync_repository_index(rid)

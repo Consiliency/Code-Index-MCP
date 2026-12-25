@@ -12,9 +12,14 @@ NC='\033[0m'
 
 # Check if index management is enabled
 if [ -f ".mcp-index.json" ]; then
-    ENABLED=$(jq -r '.enabled // true' .mcp-index.json 2>/dev/null || echo "true")
-    AUTO_INDEX=$(jq -r '.repository_tracking.auto_sync_on_commit // true' .mcp-index.json 2>/dev/null || echo "true")
+    # jq's // also replaces false, so false is tested first.
+    ENABLED=$(jq -r 'if .enabled == false then false else .enabled // true end' .mcp-index.json 2>/dev/null || echo "true")
+    AUTO_INDEX=$(jq -r 'if .repository_tracking.auto_sync_on_commit == false then false else .repository_tracking.auto_sync_on_commit // true end' .mcp-index.json 2>/dev/null || echo "true")
     
+    if [ "$ENABLED" = "false" ]; then
+        echo "MCP Index: skipped, disabled by \"enabled\": false in .mcp-index.json"
+        exit 0
+    fi
     if [ "$ENABLED" != "true" ] || [ "$AUTO_INDEX" != "true" ]; then
         exit 0
     fi
@@ -36,11 +41,14 @@ if command -v mcp-index &> /dev/null; then
     mcp-index repository sync 2>&1 | while read line; do
         echo -e "${GREEN}   $line${NC}"
     done
+    # The status of the sync, not of the loop that prints its output.
+    SYNC_STATUS=${PIPESTATUS[0]}
 elif [ -f "mcp_cli.py" ]; then
     # Use local mcp_cli.py
     python mcp_cli.py index update --incremental 2>&1 | while read line; do
         echo -e "${GREEN}   $line${NC}"
     done
+    SYNC_STATUS=${PIPESTATUS[0]}
 else
     echo -e "${YELLOW}⚠️  MCP Index: CLI not found${NC}"
     echo -e "${YELLOW}   Install with: pip install index-it-mcp${NC}"
@@ -48,8 +56,8 @@ else
 fi
 
 # Check if artifact sync is enabled
-if [ -f ".mcp-index.json" ]; then
-    ARTIFACT_ENABLED=$(jq -r '.artifact_sync.enabled // true' .mcp-index.json 2>/dev/null || echo "true")
+if [ "$SYNC_STATUS" -eq 0 ] && [ -f ".mcp-index.json" ]; then
+    ARTIFACT_ENABLED=$(jq -r 'if .artifact_sync.enabled == false then false else .artifact_sync.enabled // true end' .mcp-index.json 2>/dev/null || echo "true")
     
     if [ "$ARTIFACT_ENABLED" = "true" ]; then
         echo -e "${GREEN}✓ MCP Index: Index updated for commit ${COMMIT:0:7}${NC}"

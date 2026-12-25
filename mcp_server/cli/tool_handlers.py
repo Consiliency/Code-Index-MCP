@@ -36,9 +36,11 @@ from mcp_server.cli.task_write_summaries import (
 )
 from mcp_server.client import ClientValidationError, build_search_options, execute_search_service
 from mcp_server.client_types import SEARCH_ERROR_LABELS
+from mcp_server.config.index_config import INDEXING_DISABLED
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.core.repo_resolver import (
     RepoResolver,
+    RepositoryMutationDisabled,
     RepositoryMutationNeedsRebuild,
     RepositoryMutationOwnerChanged,
     run_repository_mutation,
@@ -1265,6 +1267,15 @@ def _scoped_rebuild_required() -> list[types.TextContent]:
 
 
 def _staged_rebuild_failure(sync_result: IndexSyncResult) -> list[types.TextContent]:
+    if sync_result.code == INDEXING_DISABLED:
+        return _json_text_response(
+            {
+                "error": "Reindex failed",
+                "code": INDEXING_DISABLED,
+                "message": sync_result.error,
+                "mutation_performed": False,
+            }
+        )
     only_semantic = (
         getattr(sync_result, "previous_generation_serving", False) is True
         and getattr(sync_result, "semantic_incomplete", None) is not None
@@ -1569,7 +1580,7 @@ async def handle_reindex(
             )
         except RepositoryMutationNeedsRebuild:
             return _scoped_rebuild_required()
-        except RepositoryMutationOwnerChanged as exc:
+        except (RepositoryMutationDisabled, RepositoryMutationOwnerChanged) as exc:
             return _staged_rebuild_failure(exc.sync)
         except Exception:
             return _file_reindex_failure(target_path, path)
@@ -1610,7 +1621,7 @@ async def handle_reindex(
             )
         except RepositoryMutationNeedsRebuild:
             return _scoped_rebuild_required()
-        except RepositoryMutationOwnerChanged as exc:
+        except (RepositoryMutationDisabled, RepositoryMutationOwnerChanged) as exc:
             return _staged_rebuild_failure(exc.sync)
         durable_files = stats["durable_files"]
         lexical_rows = stats["lexical_rows"]

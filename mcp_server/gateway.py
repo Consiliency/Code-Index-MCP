@@ -31,6 +31,7 @@ from .client import (
 )
 from .client_types import ClientSearchResult, SearchRequestError
 from .config.environment import is_production as _is_production
+from .config.index_config import INDEXING_DISABLED
 from .config.settings import get_settings
 from .config.validation import (
     WEAK_CREDENTIAL_BLOCKLIST,
@@ -40,6 +41,7 @@ from .config.validation import (
 from .core import RepoContext, RepoResolver
 from .core.logging import setup_logging
 from .core.repo_resolver import (
+    RepositoryMutationDisabled,
     RepositoryWriteRefused,
     WriteTarget,
     _only_semantic_work_failed,
@@ -2328,6 +2330,11 @@ async def reindex(
                         "error": "Reindex failed",
                         "code": sync_result.code or "reindex_failed",
                         "mutation_performed": False,
+                        **(
+                            {"message": sync_result.error}
+                            if sync_result.code == INDEXING_DISABLED
+                            else {}
+                        ),
                     },
                 )
             return {
@@ -2443,6 +2450,16 @@ async def reindex(
             }
     except HTTPException:
         raise
+    except RepositoryMutationDisabled as exc:
+        raise HTTPException(
+            409,
+            detail={
+                "error": "Reindex failed",
+                "code": INDEXING_DISABLED,
+                "message": str(exc),
+                "mutation_performed": False,
+            },
+        ) from exc
     except Exception as e:
         logger.error(f"Reindexing failed: {type(e).__name__}")
         raise HTTPException(500, "Reindexing failed")

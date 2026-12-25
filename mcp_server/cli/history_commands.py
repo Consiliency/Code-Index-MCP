@@ -9,7 +9,9 @@ from pathlib import Path
 
 import click
 
+from mcp_server.config.index_config import indexing_disabled, indexing_disabled_message
 from mcp_server.core.repo_context import RepoContext
+from mcp_server.core.repo_resolver import RepositoryMutationDisabled
 from mcp_server.health.repository_readiness import ReadinessClassifier, RepositoryReadinessState
 from mcp_server.indexing.github_issues import (
     GitHubIssueFetchOptions,
@@ -60,12 +62,14 @@ def _import_history(options: GitHubIssueFetchOptions) -> dict:
         target.state == RepositoryReadinessState.UNREGISTERED_REPOSITORY
         and target.repository_id is None
     )
+    owner = registry.get(target.repository_id) if target.repository_id else None
+    if owner is not None and indexing_disabled(owner.path):
+        raise click.ClickException(indexing_disabled_message(owner.path))
     if not local and not target.ready:
         raise click.ClickException(
             f"History requires a ready registered checkout ({target.state.value}). "
             "Check the tracked branch and sync first."
         )
-    owner = registry.get(target.repository_id) if target.repository_id else None
     if not local and (owner is None or not cwd.is_relative_to(Path(owner.path).resolve())):
         raise click.ClickException("Could not identify the registered checkout.")
 
@@ -189,6 +193,8 @@ def ingest_history(
         write_summary = _import_history(options)
     except click.ClickException:
         raise
+    except RepositoryMutationDisabled as exc:
+        raise click.ClickException(str(exc)) from None
     except Exception:
         raise click.ClickException(
             "History import could not be confirmed. Check repository status and rebuild if needed."

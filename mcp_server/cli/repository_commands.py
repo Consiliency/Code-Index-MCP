@@ -27,6 +27,7 @@ from mcp_server.config.env_vars import (  # noqa: E402
     get_index_git_timeout_seconds,
     get_index_snapshot_stall_seconds,
 )
+from mcp_server.config.index_config import INDEXING_DISABLED, indexing_disabled  # noqa: E402
 from mcp_server.config.settings import reload_settings, summary_call_limit_hint  # noqa: E402
 from mcp_server.core.repo_resolver import RepoResolver  # noqa: E402
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher  # noqa: E402
@@ -42,6 +43,8 @@ from mcp_server.storage.repository_registry import (  # noqa: E402
 from mcp_server.storage.sqlite_store import SQLiteStore  # noqa: E402
 from mcp_server.storage.store_registry import StoreRegistry  # noqa: E402
 from mcp_server.watcher_multi_repo import MultiRepositoryWatcher  # noqa: E402
+
+_DISABLED_LABEL = 'disabled by "enabled": false in .mcp-index.json'
 
 
 @click.group()
@@ -973,6 +976,8 @@ def list(verbose: bool):
 
             click.echo(f"{status_icon} {repo_info.name} [{repo_id[:8]}...]")
             click.echo(f"  Path: {repo_info.path}")
+            if indexing_disabled(repo_info.path):
+                click.echo(click.style(f"  Indexing: {_DISABLED_LABEL}", fg="yellow"))
 
             if verbose:
                 click.echo(f"  Remote: {repo_info.url or 'None'}")
@@ -1165,15 +1170,20 @@ def sync(repo_id: Optional[str], force_full: bool, sync_all: bool):
         if sync_all:
             click.echo("Synchronizing all active auto-sync repositories...")
             failed = False
+            disabled = 0
             attempted = 0
             for key, name, result in index_manager.iter_repository_sync(force_full=force_full):
                 if result is None:
                     click.echo(f"Skipped {name} (inactive or auto-sync disabled)")
                     continue
+                if result.code == INDEXING_DISABLED:
+                    click.echo(f"Skipped {name}: {result.error}")
+                    disabled += 1
+                    continue
                 attempted += 1
                 if not _show_sync_outcome(result, key, name=name):
                     failed = True
-            if not attempted:
+            if not attempted and not disabled:
                 click.echo("No active auto-sync repositories.")
             if failed:
                 sys.exit(1)
@@ -1257,6 +1267,8 @@ def status(repo_id: Optional[str]):
         click.echo(f"Repository: {status['name']}")
         click.echo(f"Path: {status['path']}")
         click.echo(f"ID: {status['repo_id']}")
+        if indexing_disabled(status["path"]):
+            click.echo(click.style(f"Indexing: {_DISABLED_LABEL}", fg="yellow"))
         click.echo()
 
         # Git status
