@@ -45,7 +45,7 @@ rows):
 | A sync, update or automatic rebuild failed (`partial_index_failure`), published index untouched | `missing_provenance` | Judged by its own commit: `ready` if it matches HEAD and the tracked tree is clean, otherwise `stale_commit` | Served when `ready`, otherwise `index_unavailable` |
 | The `reindex` tool failed on text (a path or the whole repository), or the index file was replaced from outside | `missing_provenance` | `missing_provenance` | `index_unavailable` |
 
-After such a failed sync, `.mcp-index/failed-build.json` names the
+After such a failed sync, the build's own record stays behind and names the
 published generation and its file, which that build never modified. Status keeps
 showing `partial_index_failure` until a build succeeds, and that build is again
 a full rebuild. Without a matching record the index is refused.

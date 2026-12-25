@@ -305,7 +305,18 @@ def test_head_moving_away_from_the_rebuild_target_fails_closed(tmp_path, monkeyp
         # The build itself refuses to publish the moved source.
         assert result.action == "failed"
         assert "changed" in (result.error or "")
-        assert not _owner_file(path).exists()
+        # Its record stays for the next build, but never passes for a live owner.
+        assert json.loads(_owner_file(path).read_text())["ended"] is True
+        info = server.registry.get(repo_id)
+        with locks.lock_registry.acquire(repo_id, repo_path=path):
+            assert (
+                locks.live_rebuild_owner(
+                    path,
+                    registration_id=info.registration_id,
+                    published_generation=info.index_generation,
+                )
+                is None
+            )
 
 
 @pytest.mark.parametrize("scenario", ["same_commit", "newer_commit"])

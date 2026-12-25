@@ -67,10 +67,13 @@ from ..indexing.admission import BOUNDED_PATH_POLICY
 from ..indexing.change_detector import ChangeDetector, nul_fields, read_git_inventory
 from ..indexing.lock_registry import (
     clear_rebuild_owner,
-    interrupted_build,
+    end_rebuild_owner,
+    index_identity,
+    kept_index,
     lock_registry,
-    note_failed_build,
     record_rebuild_owner,
+    semantic_work_is_risky,
+    unpublished_build,
 )
 from ..plugins.language_registry import get_language_by_extension
 from ..utils import grammar_cache
@@ -921,6 +924,14 @@ class GitAwareIndexManager:
             changes_commit=current_commit,
             expected_registration_id=repo_info.registration_id,
             require_auto_sync=require_auto_sync,
+            text_only=require_auto_sync
+            and semantic_work_is_risky(
+                unpublished_build(
+                    Path(repo_info.path),
+                    registration_id=repo_info.registration_id,
+                    published_generation=repo_info.index_generation,
+                )
+            ),
         )
         if result.action in {"incremental_update", "refused"}:
             return result
@@ -1199,6 +1210,19 @@ class GitAwareIndexManager:
                 duration_seconds=(datetime.now() - start_time).total_seconds(),
             )
 
+        # If semantic work may have ended the process of an earlier build, publish
+        # text first unless the operator forces a full build: repeating that work
+        # could end this process too. The warning stands until a build publishes,
+        # so it outlives a text build that fails or is stopped. An automatic
+        # full build, after a force-push, would repeat the work on every restart.
+        last_build = unpublished_build(
+            repo_path,
+            registration_id=repo_info.registration_id,
+            published_generation=repo_info.index_generation,
+        )
+        text_only = semantic_work_is_risky(last_build) and not (
+            force_full and (operator_request or not require_auto_sync)
+        )
         readiness = ReadinessClassifier.classify_registered(repo_info)
         if readiness.state not in {
             RepositoryReadinessState.READY,
@@ -1214,23 +1238,19 @@ class GitAwareIndexManager:
                     f"readiness is {readiness.state.value}"
                     + (f"; forced: {reason}" if force_full and reason else "")
                 ),
+                text_only=text_only,
             )
 
         # A build or restore that died left the published generation intact, so
-        # only the changes since then are indexed. If semantic work may have ended it,
-        # publish text first unless the operator forces a full build: repeating
-        # the same semantic work could end the process again.
-        dead_build = (
-            interrupted_build(
-                repo_path,
-                registration_id=repo_info.registration_id,
-                published_generation=repo_info.index_generation,
-            )
-            if repo_info.staleness_reason == "index_publication_pending"
-            else None
+        # only the changes since then are indexed, unless it followed a failed
+        # build: that failure stands until a full build succeeds.
+        interrupted = (
+            repo_info.staleness_reason == "index_publication_pending"
+            and kept_index(repo_info) is not None
         )
-        interrupted = dead_build is not None
-        skip_semantics = dead_build is not None and dead_build.get("semantic") is True
+        if interrupted and last_build is not None and last_build.get("after_failure") is True:
+            repo_info.staleness_reason = "partial_index_failure"
+            interrupted = False
         semantic_incomplete = (
             self._published_semantic_incomplete(repo_info)
             if getattr(self.dispatcher, "_semantic_enabled", False) is True
@@ -1276,6 +1296,7 @@ class GitAwareIndexManager:
                     changes_commit=current_commit,
                     expected_registration_id=repo_info.registration_id,
                     require_auto_sync=require_auto_sync,
+                    text_only=text_only,
                 )
             if (
                 semantic_incomplete
@@ -1364,10 +1385,7 @@ class GitAwareIndexManager:
             expected_registration_id=repo_info.registration_id,
             require_auto_sync=require_auto_sync,
             full_reason=full_reason,
-            # Only an operator's force-full skips this. The automatic one, after
-            # a force-push, would repeat the same semantic work on every restart.
-            text_only=skip_semantics
-            and not (force_full and (operator_request or not require_auto_sync)),
+            text_only=text_only,
         )
 
     def rebuild_repository_index(self, repo_id: str) -> IndexSyncResult:
@@ -1694,6 +1712,9 @@ class GitAwareIndexManager:
         repo_info.current_commit = current_commit
         if current_branch:
             repo_info.current_branch = current_branch
+        # Before the check of its health, so that a file which replaces it later,
+        # or one that is not the published generation, is never vouched for.
+        index_file = index_identity(repo_info.index_path, repo_info.index_generation)
         readiness = ReadinessClassifier.classify_registered(repo_info)
         repo_path = Path(repo_info.path).resolve()
         source_unchanged = True
@@ -1759,10 +1780,47 @@ class GitAwareIndexManager:
         # Restores verify their vectors as part of the artifact: no partial result.
         semantic_optional = semantic_enabled and stage_operation is None
         # In these states the staged build never touches the published files.
-        published_intact = readiness.state in {
+        if readiness.state not in {
             RepositoryReadinessState.READY,
             RepositoryReadinessState.STALE_COMMIT,
-        }
+        }:
+            index_file = None
+        published_intact = index_file is not None
+        last_build = unpublished_build(
+            repo_path,
+            registration_id=repo_info.registration_id,
+            published_generation=repo_info.index_generation,
+        )
+        # A build that does not publish passes both on: that semantic work never
+        # finished, and that failure was never settled.
+        semantic_risk = semantic_work_is_risky(last_build)
+        after_failure = repo_info.staleness_reason == "partial_index_failure" or (
+            repo_info.staleness_reason == "index_publication_pending"
+            and (last_build or {}).get("after_failure") is True
+        )
+
+        def end_build(*, index_kept: bool, failed: bool) -> bool:
+            nonlocal build_owner
+            if build_owner is None:
+                return False
+            token, build_owner = build_owner["token"], None
+            return end_rebuild_owner(
+                repo_path,
+                token,
+                index_kept=index_kept,
+                semantic=semantic_risk,
+                after_failure=failed,
+            )
+
+        def index_untouched() -> bool:
+            """Whether the admitted index file is still there and nobody objected."""
+            current = self.registry.get_repository(repo_id)
+            return (
+                published_intact
+                and getattr(current, "staleness_reason", None) == "index_publication_pending"
+                and index_identity(repo_info.index_path, repo_info.index_generation) == index_file
+            )
+
         semantic_retry = semantic_retry and semantic_optional and published_intact
         semantic_problem: Optional[Dict[str, Any]] = None
         previous_marker = (
@@ -1775,24 +1833,14 @@ class GitAwareIndexManager:
             # alive; cleared in ``finally`` (#145). If it cannot be written,
             # readers stay fail-closed exactly as before. If this process is
             # killed, the record says what the next build can rely on.
-            dead_build = interrupted_build(
-                repo_path,
-                registration_id=repo_info.registration_id,
-                published_generation=repo_info.index_generation,
-            )
             build_owner = record_rebuild_owner(
                 repo_path,
                 registration_id=repo_info.registration_id,
                 published_generation=repo_info.index_generation,
                 target_commit=current_commit,
-                # A text-only build or a restore that follows a killed semantic
-                # build passes the warning on: that work never finished.
-                semantic=published_intact
-                and (
-                    (semantic_enabled and not replace_derived)
-                    or (dead_build or {}).get("semantic") is True
-                ),
-                published_intact=published_intact,
+                semantic=(semantic_enabled and not replace_derived) or semantic_risk,
+                index_file=index_file,
+                after_failure=after_failure,
             )
             if semantic_retry and build_owner is None:
                 # Without the record readers could not use the index meanwhile.
@@ -2384,33 +2432,38 @@ class GitAwareIndexManager:
             failed_database_retained = False
             failed_history_recorded = False
             previous_generation_serving = False
-            if mutation_admitted:
+            if not mutation_admitted:
+                # Our record took the place of one that the index may still need.
+                end_build(
+                    index_kept=published_intact and bool(repo_info.staleness_reason),
+                    failed=after_failure,
+                )
+            else:
+                untouched = index_untouched()
                 # Text work did not fail and nothing touched the published
                 # generation, so put it back into service as it was. An archive
                 # that cannot be restored says nothing about that generation.
-                if published_intact and (
+                if untouched and (
                     replace_derived
                     or semantic_retry
                     or isinstance(exc, SemanticStageError)
                     or isinstance(exc, RebuildShutdownRequested)
                 ):
+                    end_build(index_kept=after_failure, failed=after_failure)
                     previous_generation_serving = self.registry.release_generation_mutation(
                         repo_id,
                         error=error,
                         expected_registration_id=repo_info.registration_id,
                         expected_generation=repo_info.index_generation,
+                        **({"after_failure": True} if after_failure else {}),
                     )
                 if not previous_generation_serving:
                     # The failure stays recorded, so nothing repeats this build
                     # at once, but it does not take the untouched index out of
                     # service. The ``reindex`` tool promises that its failure
                     # does, for a path as well as for the whole repository.
-                    index_kept = note_failed_build(
-                        repo_path,
-                        registration_id=repo_info.registration_id,
-                        published_generation=repo_info.index_generation,
-                        index_path=repo_info.index_path,
-                        index_kept=published_intact and keep_index_on_failure,
+                    index_kept = end_build(
+                        index_kept=untouched and keep_index_on_failure, failed=True
                     )
                     failure_recorded = self.registry.fail_generation_mutation(
                         repo_id,
@@ -2488,12 +2541,15 @@ class GitAwareIndexManager:
         except (KeyboardInterrupt, SystemExit) as exc:
             # Ctrl+C is a shutdown request. The owner record is about to go,
             # and without it readers would refuse the untouched generation.
-            if mutation_admitted and published_intact:
+            untouched = mutation_admitted and index_untouched()
+            end_build(index_kept=untouched and after_failure, failed=after_failure)
+            if untouched:
                 self.registry.release_generation_mutation(
                     repo_id,
                     error=f"The update was interrupted ({type(exc).__name__})",
                     expected_registration_id=repo_info.registration_id,
                     expected_generation=repo_info.index_generation,
+                    **({"after_failure": True} if after_failure else {}),
                 )
             raise
         finally:
@@ -2672,15 +2728,16 @@ class GitAwareIndexManager:
         if repo_info.staleness_reason:
             return False  # Its sync could be a full rebuild.
         problem = self._published_semantic_incomplete(repo_info)
-        dead_build = interrupted_build(
-            Path(repo_info.path),
-            registration_id=repo_info.registration_id,
-            published_generation=repo_info.index_generation,
-        )
         return (
             problem is not None
             and problem.get("stage") != "interrupted"
-            and (dead_build or {}).get("semantic") is not True
+            and not semantic_work_is_risky(
+                unpublished_build(
+                    Path(repo_info.path),
+                    registration_id=repo_info.registration_id,
+                    published_generation=repo_info.index_generation,
+                )
+            )
         )
 
     @staticmethod

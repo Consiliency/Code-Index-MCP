@@ -46,6 +46,7 @@ from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadinessState,
 )
+from mcp_server.storage.git_index_manager import RebuildShutdownRequested
 from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.utils.semantic_indexer import SemanticIndexer
 from mcp_server.watcher import ref_poller
@@ -1268,6 +1269,11 @@ def _die_during_build(index, monkeypatch, *, semantic):
         published_generation=info.index_generation,
         target_commit=info.last_indexed_commit,
         semantic=semantic,
+        index_file=(
+            owner_records.index_identity(info.index_path, info.index_generation)
+            if semantic
+            else None
+        ),
     )
     index.registry.begin_generation_mutation(
         index.repo_id,
@@ -1326,6 +1332,56 @@ def test_forced_build_after_a_hard_exit_runs_semantics_only_for_an_operator(
         assert "zebra.py" in index.written
 
 
+@pytest.mark.parametrize("end", ["fails", "is stopped"])
+def test_warning_outlives_a_text_first_build_that_does_not_publish(index, monkeypatch, end):
+    """Otherwise the next automatic build repeats the work that ended a process."""
+    _die_during_build(index, monkeypatch, semantic=True)
+    _add(index, "zebra")
+    _git(index.repo, "commit", "--amend", "-m", "rewritten")
+    index.written.clear()
+
+    def stop(stage):
+        if stage == "before_replacement":
+            if end == "fails":
+                raise ValueError("synthetic parser fault")
+            raise RebuildShutdownRequested("synthetic shutdown")
+
+    for _start in range(2):
+        with monkeypatch.context() as patch:
+            patch.setattr(index.manager, "_rebuild_checkpoint", stop)
+            failed = index.manager.enqueue_full_rescan(index.repo_id, require_auto_sync=True)
+        assert failed.action == "failed" and failed.previous_generation_serving
+        assert index.registry.get(index.repo_id).staleness_reason == (
+            "partial_index_failure" if end == "fails" else None
+        )
+    result = index.manager.enqueue_full_rescan(index.repo_id, require_auto_sync=True)
+    assert result.action == "full_index", result.error
+    assert result.semantic_incomplete["stage"] == "interrupted"
+    assert index.written == []
+    assert _finds(index, "zebra")
+
+    # Publishing settled it, and an operator still gets everything.
+    assert not (index.repo / ".mcp-index" / "rebuild-owner.json").exists()
+    assert index.manager.sync_repository_index(index.repo_id).semantic_incomplete is None
+    assert "zebra.py" in index.written
+
+
+def test_first_build_that_semantic_work_ended_publishes_text_next(index, monkeypatch):
+    index.manager.store_registry.close(index.repo_id)
+    index.registry.unregister_repository(index.repo_id)
+    index.repo_id = index.registry.register_repository(str(index.repo))
+    _die_while_embedding(index)
+    assert index.registry.get(index.repo_id).last_indexed_commit is None
+
+    result = index.manager.sync_repository_index(index.repo_id, require_auto_sync=True)
+    assert result.action == "full_index", result.error
+    assert result.semantic_incomplete["stage"] == "interrupted"
+    assert index.written == []
+    assert _finds(index, "pad1", query="pad1")
+    assert index.manager.sync_repository_index(index.repo_id).semantic_incomplete is None
+    assert _semantic(index).ready
+
+
 def test_unusable_settings_do_not_hide_that_semantic_work_ended_a_process(
     index, monkeypatch, tmp_path
 ):
@@ -1379,9 +1435,8 @@ def test_killed_restore_passes_on_the_warning_of_a_killed_build(
         assert index.written == ["zebra.py"]
 
 
-def test_process_killed_while_embedding_leaves_text_usable(index):
-    before = index.registry.get(index.repo_id)
-    _add(index, "zebra")
+def _die_while_embedding(index):
+    """Sync in a process of its own that ends in its first embedding call."""
     # The child must open its own handles, not share the parent's.
     index.manager.dispatcher._semantic_registry.evict(index.repo_id)
     index.manager.store_registry.close(index.repo_id)
@@ -1403,6 +1458,12 @@ def test_process_killed_while_embedding_leaves_text_usable(index):
         os.waitpid(pid, 0)
         pytest.fail("The child process did not reach the embedding step in 120 seconds")
     assert os.waitstatus_to_exitcode(status) == 41
+
+
+def test_process_killed_while_embedding_leaves_text_usable(index):
+    before = index.registry.get(index.repo_id)
+    _add(index, "zebra")
+    _die_while_embedding(index)
 
     info = index.registry.get(index.repo_id)
     assert info.index_generation == before.index_generation

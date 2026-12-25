@@ -10,9 +10,10 @@ from typing import Dict
 
 from mcp_server.core.path_resolver import PathResolver
 from mcp_server.indexing.lock_registry import (
+    distrust_index,
     failed_build_kept_index,
-    interrupted_build,
-    live_rebuild_owner,
+    kept_index,
+    serving_rebuild_owner,
 )
 from mcp_server.storage.connection_pool import ConnectionPool
 from mcp_server.storage.repository_registry import RepositoryRegistry
@@ -94,15 +95,8 @@ class StoreRegistry:
 
         So does one whose rebuild or restore died: neither touches the published files.
         """
-        if info.staleness_reason != "index_publication_pending":
-            return False
-        owner = {
-            "registration_id": getattr(info, "registration_id", None),
-            "published_generation": getattr(info, "index_generation", None),
-        }
-        return (
-            live_rebuild_owner(Path(info.path), **owner) is not None
-            or interrupted_build(Path(info.path), **owner) is not None
+        return info.staleness_reason == "index_publication_pending" and (
+            serving_rebuild_owner(info) is not None or kept_index(info) is not None
         )
 
     def get(self, repo_id: str) -> SQLiteStore:
@@ -126,8 +120,15 @@ class StoreRegistry:
                 )
                 try:
                     if replaced:
+                        assert info is not None
                         self._registry.update_staleness_reason(
                             repo_id, "partial_index_failure", expected_owner=info
+                        )
+                        # Putting the old file back later proves nothing.
+                        distrust_index(
+                            Path(info.path),
+                            registration_id=info.registration_id,
+                            published_generation=info.index_generation,
                         )
                 finally:
                     retired.close()

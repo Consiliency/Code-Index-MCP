@@ -18,8 +18,8 @@ from typing import Any, Optional
 
 from mcp_server.indexing.lock_registry import (
     failed_build_kept_index,
-    interrupted_build,
-    live_rebuild_owner,
+    kept_index,
+    serving_rebuild_owner,
 )
 from mcp_server.storage.repo_identity import compute_repo_id
 from mcp_server.storage.sqlite_store import (
@@ -463,11 +463,7 @@ class ReadinessClassifier:
             # commit and the tracked tree is clean. A dead owner, a HEAD that
             # moved away from the target, or tracked edits leave the
             # fail-closed missing_provenance below.
-            owner = live_rebuild_owner(
-                registered_path,
-                registration_id=getattr(repo_info, "registration_id", None),
-                published_generation=getattr(repo_info, "index_generation", None),
-            )
+            owner = serving_rebuild_owner(repo_info)
             if (
                 owner is not None
                 and current_commit
@@ -480,11 +476,7 @@ class ReadinessClassifier:
                     "target_commit": owner.get("target_commit"),
                     "started_at": owner.get("started_at"),
                 }
-            elif owner is None and interrupted_build(
-                registered_path,
-                registration_id=getattr(repo_info, "registration_id", None),
-                published_generation=getattr(repo_info, "index_generation", None),
-            ):
+            elif owner is None and kept_index(repo_info):
                 # The dead build never touched the published generation, so it
                 # is judged by its own commit: current text stays in service.
                 staleness_reason = None
