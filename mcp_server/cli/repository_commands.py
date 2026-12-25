@@ -4,11 +4,17 @@ This module provides commands for managing the repository registry,
 tracking repositories, and syncing indexes with git.
 """
 
+import fcntl
 import os
+import re
+import shutil
+import stat
+import subprocess
 import sys
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional, cast
+from typing import Any, Iterator, Optional, cast
 
 import click
 
@@ -33,7 +39,7 @@ from mcp_server.storage.repository_registry import (  # noqa: E402
     MultipleWorktreesUnsupportedError,
     RepositoryRegistry,
 )
-from mcp_server.storage.sqlite_store import SQLiteStore  # noqa: E402,F401
+from mcp_server.storage.sqlite_store import SQLiteStore  # noqa: E402
 from mcp_server.storage.store_registry import StoreRegistry  # noqa: E402
 from mcp_server.watcher_multi_repo import MultiRepositoryWatcher  # noqa: E402
 
@@ -1194,13 +1200,13 @@ def status(repo_id: Optional[str]):
             profile=settings.get_semantic_default_profile(),
             strict=settings.semantic_strict_mode,
         ).to_dict()
-        repo_ctx = None
-        if hasattr(repo_resolver, "resolve"):
-            repo_ctx = repo_resolver.resolve(Path(status["path"]))
-        if repo_ctx is not None:
+        # Resolving a context would create a missing index, and create or migrate
+        # the schema of an existing one. Status only looks.
+        if status["index_exists"] and hasattr(repo_resolver, "resolve"):
+            registered = cast(Any, registry.get_repository(repo_id))
             semantic_readiness = ReadinessClassifier.classify_semantic_registered(
-                repo_ctx.registry_entry,
-                repo_ctx.sqlite_store,
+                registered,
+                SQLiteStore(str(registered.index_path), read_only=True),
             )
             status["semantic_readiness"] = semantic_readiness.state.value
             status["semantic_ready"] = semantic_readiness.ready
@@ -2064,46 +2070,243 @@ def watch(watch_all: bool, daemon: bool):
         sys.exit(1)
 
 
+_GIT_HOOKS = ("post-commit", "pre-push", "post-checkout", "post-merge")
+_HOOK_SOURCES = Path(__file__).parent.parent.parent / "mcp-index-kit" / "hooks"
+# The suffix install-hooks.sh gives a backup, plus a counter for the same second.
+_HOOK_BACKUP_SUFFIX = re.compile(r"\.backup\.\d{8}_\d{6}(_\d+)?")
+
+
+def _hooks_path_setting() -> Optional[tuple[str, str]]:
+    """Return the scope and value of core.hooksPath, or None when it is not set."""
+    result = subprocess.run(
+        ["git", "config", "--show-scope", "--get", "core.hooksPath"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if result.returncode != 0:
+        return None
+    scope, _, value = result.stdout.removesuffix("\n").partition("\t")
+    return scope, value
+
+
+def _unset_hooks_path_command(scope: str) -> str:
+    # Without a flag git changes only the repository's own setting.
+    flag = f"--{scope} " if scope in {"global", "system", "worktree"} else ""
+    return f"git config {flag}--unset core.hooksPath"
+
+
+def _git_hooks_dir() -> tuple[Path, bool]:
+    """Return the hooks folder git uses here, and whether it is in the worktree.
+
+    Refuse a folder outside this repository, such as a global core.hooksPath: a
+    change there would also stop the user's hooks in other repositories.
+    """
+
+    def rev_parse(*args: str, cwd: Optional[Path] = None) -> str:
+        result = subprocess.run(
+            ["git", "rev-parse", *args], cwd=cwd, capture_output=True, text=True, timeout=10
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"Not in a git repository: {result.stderr.strip()}")
+        return result.stdout.removesuffix("\n")
+
+    top_level = Path(rev_parse("--show-toplevel"))
+    setting = _hooks_path_setting()
+    if setting is not None and not setting[1]:
+        raise RuntimeError(
+            "core.hooksPath is empty, so git runs no hooks. Nothing was changed. Run "
+            f"`{_unset_hooks_path_command(setting[0])}` first"
+        )
+    # A relative core.hooksPath is relative to the top of the worktree.
+    hooks_dir = top_level / rev_parse("--git-path", "hooks", cwd=top_level)
+    common_dir = top_level / rev_parse("--git-common-dir", cwd=top_level)
+    resolved = hooks_dir.resolve()
+    in_git_dir = resolved.is_relative_to(common_dir.resolve())
+    if (
+        not in_git_dir
+        and not resolved.is_relative_to(top_level.resolve())
+        and not _is_hook_source_dir(hooks_dir)
+    ):
+        raise RuntimeError(
+            f"git uses the hooks folder {hooks_dir}, which is outside this worktree and its git "
+            "folder. Other repositories may use it too, so nothing was changed. Check "
+            "core.hooksPath with `git config --show-origin core.hooksPath`"
+        )
+    return hooks_dir, not in_git_dir
+
+
+def _is_hook_source_dir(hooks_dir: Path) -> bool:
+    """True when git runs the shipped hook files themselves, from this or another checkout."""
+    return hooks_dir.is_dir() and (
+        hooks_dir.resolve().parts[-2:] == ("mcp-index-kit", "hooks")
+        or (_HOOK_SOURCES.is_dir() and hooks_dir.samefile(_HOOK_SOURCES))
+    )
+
+
+@contextmanager
+def _hooks_dir_lock(hooks_dir: Path) -> Iterator[None]:
+    """Let one init-hooks run at a time change the folder. This creates no lock file."""
+    fd = os.open(hooks_dir, os.O_RDONLY)
+    try:
+        # Some network filesystems cannot lock a folder.
+        with suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _is_mcp_index_hook(path: Path) -> bool:
+    """Recognise a hook we installed by its header, which every version has on line 2."""
+    try:
+        with path.open("rb") as hook:
+            hook.readline()
+            return hook.readline().startswith(b"# MCP Index ")
+    except OSError:
+        return False
+
+
+def _set_hook_aside(target: Path) -> Path:
+    """Move a hook to a new backup. A move also keeps a symlink and its target intact."""
+    base = f"{target.name}.backup.{datetime.now():%Y%m%d_%H%M%S}"
+    backup = target.with_name(base)
+    count = 0
+    while True:
+        try:
+            # Claim the name first: a move alone would replace a backup made meanwhile.
+            backup.touch(exist_ok=False)
+            break
+        except FileExistsError:
+            count += 1
+            backup = target.with_name(f"{base}_{count}")
+    # Never delete the backup on an error: the move may have happened already, and
+    # _newest_hook_backup ignores a name that was only claimed.
+    target.replace(backup)
+    return backup
+
+
+def _newest_hook_backup(target: Path) -> Optional[Path]:
+    """Return the user's latest backed-up hook, ignoring our own and names only claimed."""
+    backups = [
+        path
+        for path in target.parent.glob(f"{target.name}.backup.*")
+        if _HOOK_BACKUP_SUFFIX.fullmatch(path.name.removeprefix(target.name))
+        and path.lstat().st_size > 0
+        and not _is_mcp_index_hook(path)
+    ]
+    # Date, time and counter as numbers.
+    return max(
+        backups,
+        key=lambda path: [
+            int(number) for number in re.findall(r"\d+", path.name.removeprefix(target.name))
+        ],
+        default=None,
+    )
+
+
+def _is_unmodified_hook(source: Path, target: Path) -> bool:
+    return (
+        source.is_file()
+        and _is_mcp_index_hook(target)
+        and target.read_bytes() == source.read_bytes()
+    )
+
+
+def _install_hook(source: Path, target: Path) -> None:
+    # Prepare the copy first, so a failed copy leaves the existing hook in place.
+    staged = target.with_name(f".{target.name}.mcp-index-{os.getpid()}")
+    try:
+        shutil.copy2(source, staged)
+        staged.chmod(staged.stat().st_mode | stat.S_IEXEC)
+        if os.path.lexists(target) and not _is_unmodified_hook(source, target):
+            ours = _is_mcp_index_hook(target)
+            backup = _set_hook_aside(target)
+            if ours:
+                note = (
+                    f"your copy differs from this version and no longer runs; kept as {backup.name}, "
+                    "and --disable does not restore it"
+                )
+            else:
+                note = (
+                    f"your existing hook no longer runs and was backed up to {backup.name}; "
+                    "--disable restores it"
+                )
+            click.echo(click.style(f"  ⚠ {target.name}: {note}", fg="yellow"))
+        staged.replace(target)
+    finally:
+        staged.unlink(missing_ok=True)
+    click.echo(click.style(f"  ✓ Installed {target.name}", fg="green"))
+
+
+def _remove_hook(source: Path, target: Path) -> None:
+    restored = _newest_hook_backup(target)
+    if not os.path.lexists(target):
+        if restored is not None:
+            click.echo(
+                click.style(
+                    f"  ⚠ {target.name}: no hook is installed, but your backup {restored.name} "
+                    f"exists. Rename it to {target.name} to use it again",
+                    fg="yellow",
+                )
+            )
+        return
+    if not _is_mcp_index_hook(target):
+        click.echo(f"  {target.name}: not an MCP Index hook, left unchanged")
+        return
+    if _is_unmodified_hook(source, target):
+        target.unlink()
+        click.echo(click.style(f"  ✓ Removed {target.name}", fg="green"))
+    else:
+        # It may hold the user's own edits, so keep it.
+        backup = _set_hook_aside(target)
+        click.echo(click.style(f"  ✓ Disabled {target.name}, kept as {backup.name}", fg="green"))
+    if restored is not None:
+        restored.rename(target)
+        click.echo(click.style(f"  ✓ Restored your {target.name} from {restored.name}", fg="green"))
+
+
 @repository.command()
 @click.option("--enable/--disable", "enable", default=True, help="Enable or disable git hooks")
 def init_hooks(enable: bool):
-    """Install git hooks for automatic index synchronization."""
+    """Install git hooks for automatic index synchronization.
+
+    Hooks from other tools are backed up on install and restored by --disable.
+    """
     try:
-        # Check if in a git repository
-        if not Path(".git").exists():
-            click.echo(click.style("✗ Not in a git repository", fg="red"), err=True)
-            sys.exit(1)
-
-        hooks_dir = Path(".git/hooks")
-        hooks_dir.mkdir(exist_ok=True)
-
-        # Source hooks directory
-        source_hooks = Path(__file__).parent.parent.parent / "mcp-index-kit" / "hooks"
-
-        hooks_to_install = ["post-commit", "pre-push", "post-checkout", "post-merge"]
+        hooks_dir, in_worktree = _git_hooks_dir()
+        if _is_hook_source_dir(hooks_dir):
+            setting = _hooks_path_setting()
+            turn_off = (
+                f"run `{_unset_hooks_path_command(setting[0])}`"
+                if setting is not None
+                else f"remove the link {hooks_dir}"
+            )
+            click.echo(
+                f"Git runs the MCP Index hooks straight from the checkout: {hooks_dir}\n"
+                f"Nothing was changed. To turn them off, {turn_off}.",
+                err=not enable,
+            )
+            # The hooks are active: that is what --enable asks for, but not --disable.
+            sys.exit(0 if enable else 1)
 
         if enable:
-            click.echo("Installing git hooks...")
+            missing = [name for name in _GIT_HOOKS if not (_HOOK_SOURCES / name).is_file()]
+            if missing:
+                raise RuntimeError(
+                    f"this installation does not include the hook files ({', '.join(missing)}); "
+                    "nothing was changed. Run the command from a source checkout"
+                )
+            click.echo(f"Installing git hooks in {hooks_dir}...")
+            hooks_dir.mkdir(parents=True, exist_ok=True)
+            with _hooks_dir_lock(hooks_dir):
+                for hook_name in _GIT_HOOKS:
+                    _install_hook(_HOOK_SOURCES / hook_name, hooks_dir / hook_name)
 
-            for hook_name in hooks_to_install:
-                source = source_hooks / hook_name
-                target = hooks_dir / hook_name
-
-                if source.exists():
-                    # Copy hook
-                    import shutil
-
-                    shutil.copy2(source, target)
-
-                    # Make executable
-                    import stat
-
-                    st = target.stat()
-                    target.chmod(st.st_mode | stat.S_IEXEC)
-
-                    click.echo(click.style(f"  ✓ Installed {hook_name}", fg="green"))
-                else:
-                    click.echo(click.style(f"  ⚠ Source hook not found: {hook_name}", fg="yellow"))
+            if in_worktree:
+                click.echo(
+                    "  This folder is in your worktree: do not commit these files by accident."
+                )
 
             click.echo("\nGit hooks installed. Index will now sync automatically on:")
             click.echo("  - commit: Update index incrementally")
@@ -2111,16 +2314,15 @@ def init_hooks(enable: bool):
             click.echo("  - checkout/merge: Check for index updates")
 
         else:
-            click.echo("Removing git hooks...")
+            click.echo(f"Removing MCP Index git hooks from {hooks_dir}...")
+            if hooks_dir.is_dir():
+                with _hooks_dir_lock(hooks_dir):
+                    for hook_name in _GIT_HOOKS:
+                        _remove_hook(_HOOK_SOURCES / hook_name, hooks_dir / hook_name)
 
-            for hook_name in hooks_to_install:
-                target = hooks_dir / hook_name
-                if target.exists():
-                    target.unlink()
-                    click.echo(click.style(f"  ✓ Removed {hook_name}", fg="green"))
-
-            click.echo("\nGit hooks removed. Manual index management required.")
+            click.echo("\nMCP Index git hooks removed. Manual index management required.")
 
     except Exception as e:
-        click.echo(click.style(f"✗ Hook installation failed: {e}", fg="red"), err=True)
+        action = "installation" if enable else "removal"
+        click.echo(click.style(f"✗ Hook {action} failed: {e}", fg="red"), err=True)
         sys.exit(1)
