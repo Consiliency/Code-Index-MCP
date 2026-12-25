@@ -29,6 +29,22 @@ def test_makefile_exposes_required_agent_targets() -> None:
         assert target in makefile
 
 
+def test_agent_gate_checks_style_and_new_type_findings() -> None:
+    makefile = _read("Makefile")
+    assert "agent-gate-local: agent-fast-local agent-lint-local\n" in makefile
+    recipe = makefile.split("\nagent-lint-local:", 1)[1].split("\n\n", 1)[0]
+    for command in (
+        "black --check -W 2 $(LINT_PATHS)",
+        "isort --check-only -j 2 $(LINT_PATHS)",
+        "flake8 -j 2 $(LINT_PATHS)",
+        "python scripts/check_mypy_baseline.py",
+        "exit $$status",
+    ):
+        assert command in recipe
+    paths = makefile.split("LINT_PATHS :=", 1)[1].split("\n\n", 1)[0].split()
+    assert paths[:2] == ["mcp_server", "tests"]
+
+
 def test_docs_only_changes_route_to_agent_fast() -> None:
     target = agent_validation.classify_changed_paths(
         [

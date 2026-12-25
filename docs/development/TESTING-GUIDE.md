@@ -36,7 +36,8 @@ not invoked by ordinary pull-request workflows.
 `make alpha-mypy-ratchet` runs full-project mypy and compares the result with
 `config/mypy_baseline.json`. That committed artifact is keyed by module and
 mypy error code: lower counts pass, while growth, new failing modules, new
-error codes, malformed output, and `ignore_errors` switches fail. Release
+error codes, malformed output, and `ignore_errors` switches fail. `make agent-gate`
+runs the same comparison and also checks black, isort and flake8. Release
 critical modules are separately required to type-check at zero.
 
 Default tests are hermetic. `tests/conftest.py` rejects unmarked TCP
