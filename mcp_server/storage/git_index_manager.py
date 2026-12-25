@@ -1248,6 +1248,7 @@ class GitAwareIndexManager:
         # A build or restore that died left the published generation intact, so
         # only the changes since then are indexed, unless it followed a failed
         # build: that failure stands until a full build succeeds.
+        index_file = index_identity(repo_info.index_path, repo_info.index_generation)
         interrupted = (
             repo_info.staleness_reason == "index_publication_pending"
             and kept_index(repo_info) is not None
@@ -1265,16 +1266,16 @@ class GitAwareIndexManager:
             and not force_full
             and readiness.ready
             and current_commit == last_indexed_commit
-            and self.registry.release_generation_mutation(
-                repo_id,
-                error="The previous update did not finish",
-                expected_registration_id=repo_info.registration_id,
-                expected_generation=repo_info.index_generation,
-            )
         ):
             # Nothing is left to index, so the published generation simply
             # goes back into service. The next request may retry semantics.
-            repo_info.staleness_reason = None
+            if self._release_generation(
+                repo_info, index_file, error="The previous update did not finish"
+            ):
+                repo_info.staleness_reason = None
+            else:  # It is not the index that build left behind any more.
+                repo_info.staleness_reason = "partial_index_failure"
+                interrupted = False
 
         # Matching provenance is insufficient when the database is not ready.
         if (
@@ -1830,12 +1831,8 @@ class GitAwareIndexManager:
             is killed in between, the next one finds the same.
             """
             end_build(index_kept=True, failed=after_failure)
-            released = self.registry.release_generation_mutation(
-                repo_id,
-                error=error,
-                expected_registration_id=repo_info.registration_id,
-                expected_generation=repo_info.index_generation,
-                **({"after_failure": True} if after_failure else {}),
+            released = self._release_generation(
+                repo_info, index_file, error=error, after_failure=after_failure
             )
             # If somebody objected to the index meanwhile, nothing vouches for it.
             end_build(index_kept=released and after_failure, failed=after_failure)
@@ -2595,6 +2592,39 @@ class GitAwareIndexManager:
                 clear_rebuild_owner(repo_path, build_owner["token"])
             if mutation_admitted:
                 release_rebuild_memory(repo_id)
+
+    def _release_generation(
+        self,
+        repo_info: Any,
+        index_file: Optional[int],
+        *,
+        error: str,
+        after_failure: bool = False,
+    ) -> bool:
+        """Put the published index back into service if it still is ``index_file``.
+
+        The last look has to come after the registry's write: before it, the file
+        could still change unnoticed. An untouched index is served throughout.
+        """
+        owner: Dict[str, Any] = {
+            "expected_registration_id": repo_info.registration_id,
+            "expected_generation": repo_info.index_generation,
+        }
+        if not self.registry.release_generation_mutation(
+            repo_info.repository_id,
+            error=error,
+            after_failure=after_failure,
+            **owner,
+        ):
+            return False
+        if index_identity(repo_info.index_path, repo_info.index_generation) == index_file:
+            return True
+        self.registry.fail_generation_mutation(
+            repo_info.repository_id,
+            error="Index file replaced outside generation publication; rebuild required",
+            **owner,
+        )
+        return False
 
     @staticmethod
     def _removable_source_paths(store: SQLiteStore) -> set[str]:
