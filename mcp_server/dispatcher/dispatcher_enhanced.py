@@ -302,14 +302,25 @@ _COMMERCIAL_RERANKER_TYPES = frozenset({"voyage", "cohere"})
 
 # Redact bearer tokens, api keys, and token-like substrings before any exception
 # text enters rerank diagnostics or logs. Kept deliberately small and defensive.
+# Keep every part linear in the length of the text: no part may scan again what an
+# earlier start position has already scanned.
+_CREDENTIAL_NAME = r"(?:api[_-]?key|token|secret|passw(?:or)?d|authorization|credential)"
+#: What follows ``-----BEGIN`` in a PEM private key, to the end of the text when truncated.
+_PEM_KEY_REST = r" [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"
 _SECRET_REDACTION_PATTERN = re.compile(
     r"(?i:bearer\s+[A-Za-z0-9._\-]+)"
     # key=value / key: value where the key names a credential (api_key, token,
-    # aws_secret_access_key, password, ...).
-    r"|(?i:[A-Za-z0-9_.\-]*(?:api[_-]?key|apikey|token|secret|passw(?:or)?d|authorization|"
-    r"credential)[A-Za-z0-9_.\-]*\s*[=:]\s*"
+    # aws_secret_access_key, password, ...). Only the start of a name is tried, which is
+    # also where a PEM block ends; the name is looked through once and never given back.
+    r"|(?i:(?:(?<![A-Za-z0-9_.\-])|(?<=PRIVATE KEY-----))"
+    r"(?=[A-Za-z0-9_.\-]*?" + _CREDENTIAL_NAME + r")[A-Za-z0-9_.\-]*+\s*+[=:]\s*+"
     # A switch such as QDRANT_REQUIRE_API_KEY=false is advice, not a credential.
-    r"(?!(?:true|false)(?:[\s,;'\"]|\.?$|\.\s))[^\s,;'\"]+)"
+    r"(?!(?:true|false)(?:[\s,;'\"]|\.?$|\.\s))"
+    # "Authorization: Basic <credential>", unless that word may begin another match.
+    r"(?:(?:bearer|basic)\s++(?!\S*?(?:bearer|-----BEGIN|" + _CREDENTIAL_NAME + r"))"
+    r"[A-Za-z0-9._~+/\-]+=*(?=[\s,;'\"]|\Z)"
+    # Any other value, which can be a PEM block.
+    r"|[^\s,;'\"]+(?-i:(?<=-----BEGIN)" + _PEM_KEY_REST + r")?))"
     r"|(?:sk-[A-Za-z0-9_\-]{6,})"
     r"|(?:\bpa-[A-Za-z0-9._\-]{8,})"
     # GitHub tokens: classic (ghp_/gho_/ghu_/ghs_/ghr_) and fine-grained PATs.
@@ -319,8 +330,7 @@ _SECRET_REDACTION_PATTERN = re.compile(
     r"|(?:\b(?:AKIA|ASIA)[0-9A-Z]{16}\b)"
     # Slack tokens.
     r"|(?:\bxox[abprs]-[A-Za-z0-9\-]{10,})"
-    # PEM private key blocks (or their header when truncated).
-    r"|(?:-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)?)"
+    r"|(?:-----BEGIN" + _PEM_KEY_REST + r")"
     # Credentials embedded in URLs (scheme://user:password@host).
     r"|(?:(?<=://)[^/\s:@]+:[^/\s@]+@)"
 )
