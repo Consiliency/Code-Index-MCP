@@ -12,17 +12,18 @@ from typing import Any, Optional
 from urllib import request
 from urllib.parse import urlsplit
 
-from .settings import ModelEndpointRefused, endpoint_is_self_hosted
+from .settings import ModelEndpointRefused, endpoint_is_self_hosted, shown_host
 
 _REFUSAL = "refused_redirect"
 
 
-def _redirect_refusal(
-    setting: str, host: Optional[str], target: Optional[str]
-) -> ModelEndpointRefused:
-    """Explain a refusal. A missing *target* means an address that is absent or unreadable."""
+def _redirect_refusal(setting: str, own: str, target: Optional[str]) -> ModelEndpointRefused:
+    """Explain a refusal. A missing *target* means an address that is absent or unreadable.
+
+    *own* is the :func:`shown_host` of the configured address.
+    """
     # Bounded, and never with credentials: the message is safe to log.
-    own, other = (re.sub(r"[^\w.:-]", "?", h or "", flags=re.ASCII)[:80] for h in (host, target))
+    own, other = (re.sub(r"[^\w.: -]", "?", h or "", flags=re.ASCII)[:80] for h in (own, target))
     return ModelEndpointRefused(
         f"Set {setting} to the final address of your own server. {own} redirected a request to "
         f"{other or 'a missing or unreadable address'}, and only the configured host may "
@@ -65,7 +66,7 @@ def openai_client_options(url: str, setting: str, *, asynchronous: bool = False)
             target = None  # The client escaped what it could not read as a host name.
         refusal = _redirect_refusal(
             setting,
-            own.decode("ascii"),
+            shown_host(url),
             target.raw_host.decode("ascii") if target else None,
         )
         # Raising here, or a body that breaks while it is read, would look like a lost
@@ -124,8 +125,9 @@ def refused_redirect(exc: BaseException) -> Optional[ModelEndpointRefused]:
 
 
 class _SameHostRedirects(request.HTTPRedirectHandler):
-    def __init__(self, setting: str) -> None:
+    def __init__(self, setting: str, own: str) -> None:
         self._setting = setting
+        self._own = own  # For messages only.
 
     def http_error_302(
         self, req: request.Request, fp: Any, code: int, msg: str, headers: Any
@@ -141,7 +143,7 @@ class _SameHostRedirects(request.HTTPRedirectHandler):
             readable = False
         if not readable:
             fp.close()
-            raise _redirect_refusal(self._setting, urlsplit(req.full_url).hostname, None)
+            raise _redirect_refusal(self._setting, self._own, None)
         return super().http_error_302(req, fp, code, msg, headers)
 
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
@@ -160,7 +162,7 @@ class _SameHostRedirects(request.HTTPRedirectHandler):
             pass
         if target != own:
             fp.close()
-            raise _redirect_refusal(self._setting, own, target)
+            raise _redirect_refusal(self._setting, self._own, target)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -171,7 +173,7 @@ def open_request(req: request.Request, setting: str, *, timeout: float, proxy: b
     """
     if not endpoint_is_self_hosted(req.full_url):
         return request.urlopen(req, timeout=timeout)
-    handlers: list[request.BaseHandler] = [_SameHostRedirects(setting)]
+    handlers: list[request.BaseHandler] = [_SameHostRedirects(setting, shown_host(req.full_url))]
     if not proxy:
         handlers.append(request.ProxyHandler({}))
     return request.build_opener(*handlers).open(req, timeout=timeout)

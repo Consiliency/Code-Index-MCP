@@ -10,7 +10,7 @@ from urllib import error
 
 import pytest
 
-from mcp_server.config.settings import Settings
+from mcp_server.config.settings import HIDDEN_ADDRESS, Settings, shown_address
 from mcp_server.setup import semantic_preflight
 from mcp_server.setup.semantic_preflight import (
     ServiceStatus,
@@ -918,3 +918,76 @@ def test_a_malformed_address_does_not_show_its_credentials(monkeypatch, check, b
     result = check(base_url=base_url, model="m", api_key_env="OPENAI_API_KEY", timeout_s=1, **more)
     assert result.ok is False
     assert "hid" not in f"{result.message} {result.details.get('error', '')} {result.fixes}"
+
+
+_CREDENTIALS = [
+    ("http://user:hidden@localhost:9/v1?token=hidden", "http://localhost:9/v1"),
+    ("http://hid/den@localhost:9/v1", HIDDEN_ADDRESS),
+    ("http://user:hid/den@localhost:9/v1", HIDDEN_ADDRESS),
+    ("http://hid#den@localhost:9/v1", HIDDEN_ADDRESS),
+]
+
+
+@pytest.mark.parametrize(
+    "url, shown",
+    [
+        *_CREDENTIALS,
+        ("http://user:hid@den@[::1]:9/v1", "http://[::1]:9/v1"),
+        ("http://user:hid/den", HIDDEN_ADDRESS),
+        ("user:hidden@localhost:9", HIDDEN_ADDRESS),
+        ("localhost:6333", "localhost:6333"),
+        ("http://ai:8002/v1/", "http://ai:8002/v1/"),
+        ("", ""),
+    ],
+)
+def test_an_address_is_shown_without_its_credentials(url, shown):
+    assert shown_address(url) == shown
+
+
+@pytest.mark.parametrize("url, shown", _CREDENTIALS)
+def test_a_full_report_names_addresses_without_credentials(monkeypatch, url, shown):
+    monkeypatch.delenv("SEMANTIC_PROFILES_JSON", raising=False)
+    monkeypatch.setenv("QDRANT_URL", url)
+
+    def refuse(req, *args, **kwargs):
+        raise error.URLError("refused")
+
+    monkeypatch.setattr(semantic_preflight, "open_request", refuse)
+    settings = _semantic_settings()
+    raw = settings.semantic_profiles_json
+    for address in ("http://profile-embed:8001/v1", "http://profile-enrich:8002/v1"):
+        raw = raw.replace(address, url)
+    settings.semantic_profiles_json = raw
+
+    report = run_semantic_preflight(settings=settings).to_dict()
+    bootstrap = bootstrap_active_profile_collection(settings=settings).to_dict()
+    text = f"{report} {bootstrap}"
+    assert "hid/" not in text and "hid#" not in text and "hidden" not in text and "den@" not in text
+    config = report["effective_config"]
+    assert config["qdrant_url"] == bootstrap["qdrant_url"] == shown
+    assert config["embedding"]["base_url"] == config["enrichment"]["base_url"] == shown
+
+
+@pytest.mark.parametrize("rest", ["hid/den@localhost", "hid\u2100den@localhost"])
+def test_an_unreadable_address_in_a_profile_is_reported_without_its_text(rest):
+    settings = _semantic_settings()
+    settings.semantic_profiles_json = settings.semantic_profiles_json.replace(
+        '"enrichment_model_name"',
+        f'"enrichment_base_url": "http://user:{rest}:9/v1", "enrichment_model_name"',
+    )
+    result = semantic_preflight.check_profile_registry(settings)
+    assert not result.ok and "address cannot be read" in result.message
+    assert "hid" not in repr(result) and "localhost" not in repr(result)
+
+
+@pytest.mark.parametrize("check", [check_embedding_smoke, check_enrichment_chat])
+def test_a_refusal_does_not_take_credentials_for_a_host(monkeypatch, check):
+    monkeypatch.delenv("PREFLIGHT_KEY", raising=False)
+    more = {"expected_dimension": 4} if check is check_embedding_smoke else {}
+    options = {"model": "m", "api_key_env": "PREFLIGHT_KEY", "timeout_s": 1, **more}
+    result = check(base_url="https://hid.den/x@llm.example.com/v1", **options)
+    assert "the configured host is not known to be private" in result.message
+    assert "hid.den" not in repr(result)
+    result = check(base_url="https://user:hid.den@llm.example.com/v1", **options)
+    assert "llm.example.com is not known to be private" in result.message
+    assert "hid.den" not in repr(result)

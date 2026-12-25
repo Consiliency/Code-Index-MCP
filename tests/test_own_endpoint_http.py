@@ -250,6 +250,20 @@ async def test_redirect_to_another_host_is_refused(
     assert KEY not in message and len(message) < 300
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("send", "setting"), MODEL_CLIENTS + QDRANT_CLIENTS)
+async def test_a_redirect_is_reported_without_a_misread_host(
+    serve, tmp_path, monkeypatch, send, setting
+):
+    """With an unescaped "/" in the credentials, what looks like the host is a part of them."""
+    own = serve(307, location=serve().url.replace("127.0.0.1", "localhost"))
+    with pytest.raises(ModelEndpointRefused) as refused:
+        await send(f"{own.url}/rest@model-server", tmp_path, monkeypatch)
+    message = str(refused.value)
+    assert "the configured host redirected a request to localhost" in message
+    assert "127.0.0.1" not in message and "rest" not in message
+
+
 PROFILE_CLIENTS = pytest.mark.parametrize(
     ("send", "json_name"),
     [
