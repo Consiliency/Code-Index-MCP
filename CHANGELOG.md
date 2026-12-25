@@ -219,6 +219,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hid a key in the checkout's `.env`. In an existing file, remove the line. If
   your client does not pass exported variables to servers, put the key in `.env`
   or in the `env` block.
+- **Error answers in JSON stay valid JSON** when the gateway shortens them, and
+  logs of the cache and the GitHub commands follow the same rules. Summaries
+  made through a model address that contains a user name, password or query are
+  written once more.
 
 ### Removed
 
