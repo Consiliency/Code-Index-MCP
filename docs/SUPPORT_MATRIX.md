@@ -33,7 +33,8 @@ the checkout as it is now (HEAD equals the build's `target_commit` and the
 tracked tree is clean), readiness classifies the published generation and adds
 a `rebuild` object, `{"in_progress": true, "target_commit": "...",
 "started_at": "..."}` (`null` otherwise; also on `get_status` repository
-rows):
+rows). A build that starts without a healthy index also shows it; queries then
+stay refused:
 
 | Situation during a staged build | Readiness before | Readiness now | `search_code` / `symbol_lookup` |
 |---|---|---|---|
@@ -41,18 +42,19 @@ rows):
 | Live owner, indexing a newer commit | `missing_provenance` | `stale_commit` + `rebuild` | Served from the published generation; the response carries `readiness` (`state: "stale_commit"`, `last_indexed_commit`, `current_commit`, `rebuild`) and a `note`, and `search_code` returns its envelope instead of the bare list |
 | Build process killed, its record shows that the published index was healthy and untouched | `missing_provenance` | Judged by its own commit: `ready` if it matches HEAD and the tracked tree is clean, otherwise `stale_commit` | Served when `ready`, otherwise `index_unavailable` |
 | Owner unprovable (no record, other host, lock not held, no readable start time), or killed while the published index was not healthy | `missing_provenance` | `missing_provenance` | `index_unavailable`, `safe_fallback: "native_search"` until recovery rebuilds |
-| Live owner, but HEAD moved away from the build's target, tracked files are edited, or the published index was not healthy when the build began | `missing_provenance` | `missing_provenance` | `index_unavailable` |
-| A sync, update or automatic rebuild failed (`partial_index_failure`), published index untouched | `missing_provenance` | Judged by its own commit: `ready` if it matches HEAD and the tracked tree is clean, otherwise `stale_commit` | Served when `ready`, otherwise `index_unavailable` |
+| Live owner, but HEAD moved away from the build's target, or tracked files are edited | `missing_provenance` | `missing_provenance` | `index_unavailable` |
+| Live owner, but the published index was not healthy when the build began, for example after a failed `reindex` | `missing_provenance` | `missing_provenance` + `rebuild` | `index_unavailable`; the advice is to wait |
+| A sync or an automatic update or rebuild failed (`partial_index_failure`), published index untouched | `missing_provenance` | Judged by its own commit: `ready` if it matches HEAD and the tracked tree is clean, otherwise `stale_commit` | Served when `ready`, otherwise `index_unavailable` |
 | The `reindex` tool failed on text (a path or the whole repository), or the index file was replaced from outside | `missing_provenance` | `missing_provenance` | `index_unavailable` |
 | Only semantic work failed in a full build or a commit update | `missing_provenance` | `ready` on the new generation | Text results are served from the new generation; semantic requests are refused |
 | Only semantic work failed in an update of one file or folder | `missing_provenance` | That of the published commit | Served when `ready`, otherwise `index_unavailable` |
 
-After such a failed sync, update or automatic rebuild, the build's own record
+After such a failed sync or automatic update or rebuild, the build's own record
 stays behind and names the published generation and its file, which that build
 never modified. Status keeps showing `partial_index_failure` until a build
-succeeds. The next sync is a full rebuild; a `reindex` of one path that succeeds
-also clears the failure, without one. Without a matching record the index is
-refused.
+succeeds. The next sync is a full rebuild. While the index is `ready`, a
+successful `reindex` of one path also clears the failure, without a full
+rebuild. Without a matching record the index is refused.
 
 **Builds with semantic work.** When semantic search is enabled, a staged build
 also writes summaries and vectors. If only that work fails, or the semantic
@@ -85,9 +87,9 @@ publishes text only. The warning stands until a build publishes, also if a build
 in between fails, is stopped or is killed. If the killed build's commit was
 already the published one, an incremental update to the next commit does its
 semantic work as usual and keeps the vectors. `mcp-index repository sync
---force-full`, also with `--all`, and a whole-repository `reindex` skip the
-precaution; the automatic full rebuild after a force-push does not. After a kill
-at any other time, builds work as usual. With shared artifacts enabled, a sync
+--force-full`, also with `--all`, and any `reindex` skip the precaution; the
+automatic full rebuild after a force-push does not. After a kill at any other
+time, builds work as usual. With shared artifacts enabled, a sync
 may first install an archive for the commit.
 
 **Stopped builds.** A service shutdown or Ctrl+C during a build, and a restore
@@ -109,11 +111,13 @@ recheck, so the caller retries against the new generation. Mutating tools
 (`reindex`, `write_summaries`, `summarize_sample`) still require `ready`, except
 that a `reindex` of the whole repository, not of a path in it, also runs in the
 states a rebuild repairs, such as `stale_commit`, `missing_provenance` and
-`scheme_mismatch`. While `rebuild` is set the summary writers
-(`write_summaries`, including task mode,
-and `summarize_sample` with `persist: true`) return `code:
-"rebuild_in_progress"` instead of writing into the generation about to be
-replaced (retry after it publishes). Every summary write is also fenced at the
+`scheme_mismatch`, unless tracked files are edited. The Python client's
+`reindex` always requires `ready`. While `rebuild` is set and the index is
+`ready`, the summary writers (`write_summaries`, including task mode, and
+`summarize_sample` with `persist: true`) return `code: "rebuild_in_progress"`
+instead of writing into the generation about to be replaced (retry after it
+publishes). In any other state they are refused with that state.
+Every summary write is also fenced at the
 write itself, after the provider call: the writer takes the repository writer
 lock without waiting and stores nothing for that batch unless it gets the lock
 and the generation is unchanged. If a staged rebuild owns the generation (a

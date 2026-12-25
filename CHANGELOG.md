@@ -506,9 +506,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ended during the semantic work of a new commit, the next automatic build
   publishes the text first, also for a first index, and also if a build in
   between fails or is stopped. If that commit was already indexed, the vectors
-  stay: the next commit embeds only new and missing files. Only a full build
-  without `--force-full`, or an automatic repair of the same commit, then
-  publishes the text first.
+  stay: the next commit embeds only new and missing files. Only an automatic
+  full build, for example after a force-push, an automatic repair of the same
+  commit, or a plain sync that has to rebuild everything then publishes the text
+  first. `mcp-index repository sync --force-full` and a `reindex` of the whole
+  repository do all the work at once.
 - **Semantic problems say what to do.** If the semantic settings cannot be read,
   the text index is still published and the result names the setting to check. A
   changed embedding model, a missing vector collection and a missing

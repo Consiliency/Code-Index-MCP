@@ -167,8 +167,8 @@ def test_mismatch_says_what_to_do_and_the_new_digest_is_accepted(
 
 
 def test_digest_command_prints_the_current_digests() -> None:
-    program, flag, code = shlex.split(r.CLAIMS_MATRIX_DIGEST_COMMAND)
-    assert (program, flag) == ("python", "-c")
+    *program, flag, code = shlex.split(r.CLAIMS_MATRIX_DIGEST_COMMAND)
+    assert (program, flag) == (["uv", "run", "--extra", "dev", "python"], "-c")
     printed = subprocess.run(
         [sys.executable, flag, code], cwd=fx.CHECKOUT, capture_output=True, text=True, check=True
     ).stdout

@@ -7610,7 +7610,8 @@ def admit_claims(manifest_path: Path, root: Path, mode: str) -> dict:
         "claims_signed_roadmap",
     )
     verify_checkout(checkout, manifest["verifier_revision"], "CLAIMS")
-    require(not claims_git("diff", "HEAD", "--", "docs"), "claims_dirty_verifier")
+    require(not claims_git("diff", "HEAD", "--", "docs"),
+            "claims_dirty_verifier: commit or undo the changes under docs/ first")
     return manifest
 
 
@@ -7663,16 +7664,24 @@ CLAIMS_MATRIX_CORRECTIONS = (
     # The old text said that `reindex` always needs `ready`. A `reindex` of the whole
     # repository is how the states in _RECOVERABLE_REINDEX_STATES (cli/tool_handlers.py)
     # are repaired. Only a file or folder in it is refused with `full_rebuild_required`.
+    # The summary writers check readiness first, so they name `rebuild_in_progress` only
+    # while the index is `ready`.
     (
         b'(`reindex`, `write_summaries`, `summarize_sample`) still require `ready`, and\n'
         b'while `rebuild` is set the summary writers (`write_summaries`, including task\n'
-        b'mode, and `summarize_sample` with',
+        b'mode, and `summarize_sample` with `persist: true`) return `code:\n'
+        b'"rebuild_in_progress"` instead of writing into the generation about to be\n'
+        b'replaced (retry after it publishes). Every',
         b'(`reindex`, `write_summaries`, `summarize_sample`) still require `ready`, except\n'
         b'that a `reindex` of the whole repository, not of a path in it, also runs in the\n'
         b'states a rebuild repairs, such as `stale_commit`, `missing_provenance` and\n'
-        b'`scheme_mismatch`. While `rebuild` is set the summary writers\n'
-        b'(`write_summaries`, including task mode,\n'
-        b'and `summarize_sample` with',
+        b"`scheme_mismatch`, unless tracked files are edited. The Python client's\n"
+        b'`reindex` always requires `ready`. While `rebuild` is set and the index is\n'
+        b'`ready`, the summary writers (`write_summaries`, including task mode, and\n'
+        b'`summarize_sample` with `persist: true`) return `code: "rebuild_in_progress"`\n'
+        b'instead of writing into the generation about to be replaced (retry after it\n'
+        b'publishes). In any other state they are refused with that state.\n'
+        b'Every',
     ),
     # Parser stack and grammar cache: treesitter-chunker 8 (#166).
     (
@@ -7723,7 +7732,7 @@ CLAIMS_MATRIX_REVIEWED_TEXT = (
     (
         "staged builds",
         b"\nDuring a staged rebuild or incremental update ", b" Mutating tools\n(`reindex`, ",
-        "1a515fdac2772991f3a78867ebd8cdb1bb5ed8eaee64f79de8780804960627ea",
+        "58ab809185fdc0cd46a805a75afb00497bca78eef7b7cbd1ed81185022af2459",
     ),
     (
         "summarization runtime",
@@ -7732,7 +7741,8 @@ CLAIMS_MATRIX_REVIEWED_TEXT = (
     ),
 )
 CLAIMS_MATRIX_DIGEST_COMMAND = (
-    'python -c "from scripts import protocol_receipts as r; r.print_reviewed_text_digests()"'
+    'uv run --extra dev python -c "from scripts import protocol_receipts as r; '
+    'r.print_reviewed_text_digests()"'
 )
 
 
