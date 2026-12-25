@@ -566,8 +566,23 @@ class IndexDiscovery:
         except Exception as exc:
             logger.error("Index download was not installed: %s: %s", type(exc).__name__, exc)
             return False
-        logger.info("Successfully downloaded and verified index")
+        metadata = self._read_artifact_metadata(self.index_dir)
+        logger.info(
+            "Installed the verified index archive %s: branch %s, commit %s",
+            (result.artifact or {}).get("name"),
+            metadata.get("tracked_branch") or metadata.get("branch"),
+            metadata.get("commit"),
+        )
         return True
+
+    @staticmethod
+    def _read_artifact_metadata(folder: Path) -> Dict[str, Any]:
+        """Return the verified metadata installed with a downloaded index, or nothing."""
+        try:
+            metadata = json.loads((folder / "artifact-metadata.json").read_text(encoding="utf-8"))
+        except OSError, ValueError:
+            return {}
+        return metadata if isinstance(metadata, dict) else {}
 
     def _load_required_compatibility(
         self,
