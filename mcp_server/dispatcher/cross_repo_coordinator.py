@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from mcp_server.config.settings import resolve_inference_policy
 from mcp_server.core.errors import MCPError, record_handled_error
+from mcp_server.core.redaction import redact_secrets
 from mcp_server.dependency_graph.aggregator import DependencyGraphAnalyzer
 from mcp_server.health.repository_readiness import ReadinessClassifier
 from mcp_server.indexer.reranker import IReranker as Reranker
@@ -37,24 +38,6 @@ from mcp_server.storage.sqlite_store import (  # noqa: F401  (patched by tests; 
 from mcp_server.storage.store_registry import StoreRegistry
 
 logger = logging.getLogger(__name__)
-
-
-# Redact bearer/api-key/token-like substrings from exception text before it is
-# stored in rerank diagnostics or written to logs. Kept small and local to avoid
-# a circular import back into the dispatcher module.
-_SECRET_REDACTION_PATTERN = re.compile(
-    r"(?i)"
-    r"(?:bearer\s+[A-Za-z0-9._\-]+)"
-    r"|(?:(?:api[_-]?key|apikey|token|secret|password|authorization)\s*[=:]\s*[^\s,;'\"]+)"
-    r"|(?:sk-[A-Za-z0-9]{6,})"
-)
-
-
-def _redact_secrets(text: Optional[str]) -> Optional[str]:
-    """Strip credential-like substrings from *text* before diagnostics/logging."""
-    if not text:
-        return text
-    return _SECRET_REDACTION_PATTERN.sub("[REDACTED]", str(text))
 
 
 def _merge_scope_results(results: List[CrossRepoSearchResult]) -> List[CrossRepoSearchResult]:
@@ -497,7 +480,7 @@ class CrossRepositoryCoordinator:
             ):
                 init_result = await self.reranker.initialize({})
                 if not init_result.is_success:
-                    _err = _redact_secrets(str(init_result.error))
+                    _err = redact_secrets(str(init_result.error), strict=True)
                     logger.warning("Reranker initialization failed: %s", _err)
                     self.last_rerank_diagnostics = RerankDiagnostics(
                         outcome=RerankOutcome.FAILED,
@@ -511,7 +494,7 @@ class CrossRepositoryCoordinator:
             rerank_result = await self.reranker.rerank(context.query, candidates, top_k)
         except Exception as exc:
             record_handled_error(__name__, exc)
-            _err = _redact_secrets(str(exc))
+            _err = redact_secrets(str(exc), strict=True)
             logger.warning("Reranking failed, returning scored order: %s", _err)
             self.last_rerank_diagnostics = RerankDiagnostics(
                 outcome=RerankOutcome.FAILED,
@@ -524,7 +507,7 @@ class CrossRepositoryCoordinator:
         if not getattr(rerank_result, "is_success", False) or not getattr(
             rerank_result, "data", None
         ):
-            _err = _redact_secrets(str(getattr(rerank_result, "error", "no data")))
+            _err = redact_secrets(str(getattr(rerank_result, "error", "no data")), strict=True)
             logger.warning("Reranking returned no data: %s", _err)
             self.last_rerank_diagnostics = RerankDiagnostics(
                 outcome=RerankOutcome.FAILED,
