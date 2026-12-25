@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import List, Mapping, Optional, Tuple
 
 from mcp_server.core.errors import TerminalArtifactError, TransientArtifactError
+from mcp_server.core.redaction import redact_secrets
 
 from .base import ArtifactRecord
 
@@ -230,7 +231,7 @@ def delete_releases_older_than(
         text=True,
     )
     if result.returncode != 0:
-        stderr = result.stderr or ""
+        stderr = redact_secrets(result.stderr) or ""
         if "403" in stderr:
             raise TerminalArtifactError(f"gh release list failed (403): {stderr}")
         if "429" in stderr:
@@ -285,7 +286,7 @@ def delete_releases_older_than(
             text=True,
         )
         if del_result.returncode != 0:
-            stderr = del_result.stderr or ""
+            stderr = redact_secrets(del_result.stderr) or ""
             if "403" in stderr:
                 raise TerminalArtifactError(
                     f"gh release delete {ref.tag_name} failed (403): {stderr}"
