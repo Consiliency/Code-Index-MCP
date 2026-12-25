@@ -1,7 +1,7 @@
 """List and retire vector collections on the configured Qdrant server.
 
 A Qdrant server can hold collections of other projects and other machines. So a
-collection counts as retired only with local proof, everything else that no index
+collection counts as retired only with proof that it was created here, everything else that no index
 here refers to is reported as unknown, and nothing is deleted without its exact name.
 """
 
@@ -13,14 +13,12 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
-from urllib.parse import urlsplit
 
 import click
 
-from mcp_server.artifacts.semantic_namespace import SemanticNamespaceResolver
+from mcp_server.artifacts.semantic_namespace import SemanticNamespaceResolver, vector_creator
 from mcp_server.config.env_vars import QdrantAuthConfigError, resolve_qdrant_server_api_key
-from mcp_server.config.settings import get_settings
-from mcp_server.plugins.language_registry import LANGUAGE_CONFIGS
+from mcp_server.config.settings import get_settings, shown_address
 from mcp_server.storage.git_index_manager import (
     _GENERATION_PIN_SUFFIX,
     read_retired_vector_namespaces,
@@ -29,11 +27,13 @@ from mcp_server.storage.git_index_manager import (
 KEEP, CANDIDATE, UNKNOWN = "keep", "candidate", "unknown"
 _TIMEOUT_SECONDS = 30
 _GENERATED_NAME = re.compile(r"ci__([0-9a-f]{12})__.+__([a-z0-9-]+)")
-#: ``PluginWithSemanticSearch`` wrote ``code-embeddings-<language>`` and the TypeScript
-#: plugin ``typescript-<object id>``, both with 1024-dimensional Voyage vectors.
-_OLD_PLUGIN_NAME = re.compile(r"code-embeddings-(\w+)|typescript-\d{9,}")
-_OLD_PLUGIN_VECTOR_SIZE = "1024"
-_OLD_PLUGIN_LANGUAGES = {*LANGUAGE_CONFIGS, "js", "html_css", "cpp", "csharp", "markdown"}
+#: Names an old plugin wrote: ``code-embeddings-<language>`` and ``typescript-<object id>``.
+_OLD_PLUGIN_NAME = re.compile(r"code-embeddings-\w+|typescript-\d{9,}")
+_SHARED_WARNING = (
+    "Warning: other machines and projects may share this server, and this machine sees only "
+    "its own indexes. 'unknown' does not mean unused. A 'candidate' was created here, but a "
+    "copy of this index on another machine, or a clone of this machine, may still use it."
+)
 
 
 @dataclass
@@ -44,12 +44,14 @@ class _LocalUse:
     names: Dict[str, Tuple[int, str]] = field(default_factory=dict)
     #: The same for the last part of a ``ci__`` name, known before any vector is written.
     namespaces: Dict[str, Tuple[int, str]] = field(default_factory=dict)
-    retired: Set[str] = field(default_factory=set)
+    #: (namespace, creator) of removed generations, and the creators registered here.
+    retired: Set[Tuple[str, str]] = field(default_factory=set)
+    creators: Set[str] = field(default_factory=set)
     repositories: Dict[str, str] = field(default_factory=dict)
     #: Anything that could not be read. Deletion is refused while this is not empty.
     problems: List[str] = field(default_factory=list)
 
-    def classify(self, name: str, vector_size: str) -> Tuple[str, str]:
+    def classify(self, name: str) -> Tuple[str, str]:
         generated = _GENERATED_NAME.fullmatch(name)
         namespace = generated.group(2) if generated else None
         claims = [
@@ -60,8 +62,8 @@ class _LocalUse:
         if claims:
             return KEEP, min(claims)[1]
         if generated:
-            if namespace in self.retired:
-                return CANDIDATE, "its index generation was built and later removed here"
+            if any((namespace, creator) in self.retired for creator in self.creators):
+                return CANDIDATE, "created on this machine; its index generation was removed"
             owner = self.repositories.get(generated.group(1))
             if owner:
                 return UNKNOWN, (
@@ -69,13 +71,11 @@ class _LocalUse:
                     "container with the same path may use it"
                 )
             return UNKNOWN, "written for a repository that is not registered here"
-        old = _OLD_PLUGIN_NAME.fullmatch(name)
-        if (
-            old
-            and vector_size == _OLD_PLUGIN_VECTOR_SIZE
-            and (old.group(1) is None or old.group(1) in _OLD_PLUGIN_LANGUAGES)
-        ):
-            return CANDIDATE, "written by an old plugin; the current code does not read it"
+        if _OLD_PLUGIN_NAME.fullmatch(name):
+            return UNKNOWN, (
+                "named like an old plugin's collection; any machine or project may have "
+                "written it and may still use it"
+            )
         return UNKNOWN, "not a name the current code writes; another program may use it"
 
 
@@ -182,6 +182,9 @@ def _local_use(registries: Tuple[str, ...]) -> _LocalUse:
                 name = str(row.get("name") or repo_id)
                 index_path = Path(row["index_path"])
                 use.repositories[resolver.derive_repo_hash(repo_id)] = name
+                creator = vector_creator(row.get("registration_id"))
+                if creator:
+                    use.creators.add(creator)
                 if not Path(row["path"]).exists():
                     use.problems.append(f"the folder of repository {name} is missing")
                 elif not index_path.exists() and (
@@ -231,8 +234,6 @@ def _connect() -> Tuple[Any, str]:
             "server, vectors are files inside the index folder and are removed with it."
         )
     try:
-        parts = urlsplit(url)
-        address = f"{parts.scheme}://{parts.hostname}" + (f":{parts.port}" if parts.port else "")
         from qdrant_client import QdrantClient
 
         client = QdrantClient(
@@ -242,7 +243,7 @@ def _connect() -> Tuple[Any, str]:
         raise click.ClickException(str(exc)) from None
     except Exception as exc:
         raise click.ClickException(f"Qdrant cannot be opened ({_failure(exc)})") from None
-    return client, address
+    return client, shown_address(url)
 
 
 def _collection_names(client: Any) -> List[str]:
@@ -274,7 +275,7 @@ def _read_collections(client: Any, use: _LocalUse) -> Dict[str, _Collection]:
     found = {}
     for name in names:
         size = _vector_size(client, name)
-        found[name] = _Collection(name, _count(client, name), size, *use.classify(name, size))
+        found[name] = _Collection(name, _count(client, name), size, *use.classify(name))
     return found
 
 
@@ -318,10 +319,7 @@ def list_collections(registries: Tuple[str, ...]) -> None:
         for item in found.values():
             if item.status == status:
                 click.echo("\n" + item.lines())
-    click.echo(
-        "\n'unknown' does not mean unused: this machine cannot see the indexes of other "
-        "machines or projects that share the server."
-    )
+    click.echo("\n" + _SHARED_WARNING)
     _show_problems(use)
 
 
@@ -346,7 +344,7 @@ def _changed_since_shown(
     if use.problems:
         return use.problems[0]
     size, points = _vector_size(client, item.name), _count(client, item.name)
-    now = _Collection(item.name, points, size, *use.classify(item.name, size))
+    now = _Collection(item.name, points, size, *use.classify(item.name))
     if points != item.points:
         return f"{_printable(item.name)} no longer has {item.points} points"
     return _refusal(now, include_unknown)
@@ -396,6 +394,7 @@ def delete_collections(
         click.echo(f"To delete, in this order ({len(wanted)}):")
         for name in wanted:
             click.echo("\n" + before[name].lines())
+        click.echo("\n" + _SHARED_WARNING)
         if not yes:
             raise click.ClickException(
                 "Nothing was deleted. Run the same command with --yes to delete these collections."
