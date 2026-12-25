@@ -18,7 +18,6 @@
         "PYTHONPATH": "/path/to/Code-Index-MCP",
         "MCP_WORKSPACE_ROOT": "/path/to/Code-Index-MCP",
         "MCP_INDEX_STORAGE_PATH": "/path/to/Code-Index-MCP/.indexes",
-        "MCP_REPO_REGISTRY": "/path/to/Code-Index-MCP/.indexes/repository_registry.json",
         "MCP_ENABLE_MULTI_REPO": "true",
         "MCP_ENABLE_MULTI_PATH": "true",
         "SEMANTIC_SEARCH_ENABLED": "true",

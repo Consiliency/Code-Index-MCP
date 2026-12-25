@@ -158,8 +158,9 @@ logs/
 .claude/user-*.json
 .mcp.local.json
 .mcp.json
-# scripts/setup-mcp-json.* copies the previous .mcp.json here
+# The setup scripts copy the previous .mcp.json here
 .mcp.json.backup
+.mcp.json.backup.*
 !.mcp.json.example
 
 # Personal IDE configuration (user-specific - DO IGNORE)
