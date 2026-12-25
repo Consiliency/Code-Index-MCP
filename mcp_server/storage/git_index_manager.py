@@ -66,13 +66,15 @@ from ..health.repository_readiness import (
 from ..indexing.admission import BOUNDED_PATH_POLICY
 from ..indexing.change_detector import ChangeDetector, nul_fields, read_git_inventory
 from ..indexing.lock_registry import (
+    begin_semantic_work,
     clear_rebuild_owner,
     end_rebuild_owner,
+    end_semantic_work,
     index_identity,
     kept_index,
     lock_registry,
     record_rebuild_owner,
-    semantic_work_is_risky,
+    risky_semantic_commit,
     unpublished_build,
 )
 from ..plugins.language_registry import get_language_by_extension
@@ -925,13 +927,14 @@ class GitAwareIndexManager:
             expected_registration_id=repo_info.registration_id,
             require_auto_sync=require_auto_sync,
             text_only=require_auto_sync
-            and semantic_work_is_risky(
+            and risky_semantic_commit(
                 unpublished_build(
                     Path(repo_info.path),
                     registration_id=repo_info.registration_id,
                     published_generation=repo_info.index_generation,
                 )
-            ),
+            )
+            is not None,
         )
         if result.action in {"incremental_update", "refused"}:
             return result
@@ -1220,7 +1223,8 @@ class GitAwareIndexManager:
             registration_id=repo_info.registration_id,
             published_generation=repo_info.index_generation,
         )
-        text_only = semantic_work_is_risky(last_build) and not (
+        risky_commit = risky_semantic_commit(last_build)
+        text_only = risky_commit is not None and not (
             force_full and (operator_request or not require_auto_sync)
         )
         readiness = ReadinessClassifier.classify_registered(repo_info)
@@ -1376,6 +1380,11 @@ class GitAwareIndexManager:
                 )
             except OSError, subprocess.SubprocessError:
                 full_reason = "change inventory unavailable"
+        if changes is not None and risky_commit == last_indexed_commit != current_commit:
+            # That build's commit was already published, so the changes since then
+            # are new work. Text first would drop all vectors to avoid nothing. If
+            # this ends the process as well, the record names the new commit.
+            text_only = False
         return self._rebuild_repository_index_locked(
             repo_id,
             keep_index_on_failure=True,
@@ -1793,7 +1802,7 @@ class GitAwareIndexManager:
         )
         # A build that does not publish passes both on: that semantic work never
         # finished, and that failure was never settled.
-        semantic_risk = semantic_work_is_risky(last_build)
+        risky_commit = risky_semantic_commit(last_build)
         after_failure = repo_info.staleness_reason == "partial_index_failure" or (
             repo_info.staleness_reason == "index_publication_pending"
             and (last_build or {}).get("after_failure") is True
@@ -1808,7 +1817,7 @@ class GitAwareIndexManager:
                 repo_path,
                 token,
                 index_kept=index_kept,
-                semantic=semantic_risk,
+                semantic_commit=risky_commit,
                 after_failure=failed,
             )
 
@@ -1838,7 +1847,7 @@ class GitAwareIndexManager:
                 registration_id=repo_info.registration_id,
                 published_generation=repo_info.index_generation,
                 target_commit=current_commit,
-                semantic=(semantic_enabled and not replace_derived) or semantic_risk,
+                semantic_commit=risky_commit,
                 index_file=index_file,
                 after_failure=after_failure,
             )
@@ -2020,6 +2029,8 @@ class GitAwareIndexManager:
                             "The previous update did not finish, so this one updated text only",
                             stage="interrupted",
                         )
+                    if not replace_derived:  # The next build does not repeat a restore.
+                        begin_semantic_work(repo_path)
                     self._copy_retained_vectors(repo_id, stage_ctx)
                     if not replace_derived:
                         # Prove the vector store opens before indexing relies on it.
@@ -2061,6 +2072,8 @@ class GitAwareIndexManager:
                         semantic_problem = problem
                         self._drop_vector_links(stage_store, profile)
                         stage_ctx = replace(stage_ctx, text_only=True)
+                # The text comes next; a process killed there met no semantic work.
+                end_semantic_work(repo_path, risky_commit)
             # Per-language degradation is opt-in for staged full and incremental
             # builds only; gateway and subdirectory stage operations stay fail-
             # closed. Availability is decided once, here (#117).
@@ -2243,6 +2256,8 @@ class GitAwareIndexManager:
             if full_call_completed and result.indexed < len(admitted_hashes):
                 raise StagedRebuildError("Full walk did not index every admitted source file")
             if semantic_enabled and not stage_ctx.text_only:
+                if not replace_derived:
+                    begin_semantic_work(repo_path)
                 try:
                     if semantic_problem is not None:
                         self._discard_unowned_vectors(repo_id, stage_ctx)
@@ -2734,13 +2749,14 @@ class GitAwareIndexManager:
             problem is not None
             and problem.get("stage") != "interrupted"
             and "SEMANTIC_SUMMARY_PASS_BUDGET" not in str(problem.get("error"))
-            and not semantic_work_is_risky(
+            and risky_semantic_commit(
                 unpublished_build(
                     Path(repo_info.path),
                     registration_id=repo_info.registration_id,
                     published_generation=repo_info.index_generation,
                 )
             )
+            is None
         )
 
     @staticmethod

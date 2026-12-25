@@ -56,6 +56,7 @@ from ..indexing.admission import index_admission_reason as _index_admission_reas
 from ..indexing.admission import is_plugin_admission_reason
 from ..indexing.admission import plugin_admission_reason as _plugin_admission_reason
 from ..indexing.decision_policy import Role, RoleFixture
+from ..indexing.lock_registry import begin_semantic_work
 from ..indexing.source_metadata import extract_matching_source_metadata
 from ..indexing.summary_decisions import Predecessor, SummaryWork, capture_predecessor, generation
 from ..plugin_base import IPlugin, SearchResult, SymbolDef
@@ -3308,6 +3309,8 @@ class EnhancedDispatcher:
             stats["semantic_stage"] = "skipped"
             stats["semantic_skipped"] = len(normalized_paths)
             return stats
+        if ctx.staging is True:
+            begin_semantic_work(Path(ctx.registry_entry.path))
 
         from ..indexing.summarization import ComprehensiveChunkWriter
         from ..setup.semantic_preflight import (
