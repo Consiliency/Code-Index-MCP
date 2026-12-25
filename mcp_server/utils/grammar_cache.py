@@ -521,7 +521,7 @@ def prewarm_bundle(
             detail = _URL.sub(lambda match: _safe_url(match.group(0)) or "<url>", str(exc))
             detail = detail or type(exc).__name__
         if not _prewarm_failure_is_transient(detail):
-            if "untrusted parent directory" in detail:
+            if re.search("untrusted parent directory|protected from other writers", detail):
                 detail += (
                     ". It must belong to you or root and not be group- or world-writable: "
                     "use `chmod go-w` on it, or choose another folder with --cache-dir"
