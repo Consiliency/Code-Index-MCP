@@ -172,7 +172,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   variables win. `MCP_REPO_REGISTRY` in one of them now applies to every
   command, and a relative path starts at the checkout root. If your repositories
   look unregistered after upgrading, look for it in all three files:
-  `setup_environment.py --native` in 1.6.0 wrote it to `.env.native`.
+  `setup_environment.py --native` in 1.6.0 wrote it to `.env.native`. If the
+  pull stops at that file, move your own lines to `.env.local`, without
+  `MCP_REPO_REGISTRY`, and run `git checkout .env.native`.
 - **The STDIO server no longer reads a `.env` in or above the folder it is
   installed in.** Only the files in the root of a source checkout count; no
   setting in any other `.env` applies any more. Check `MCP_CLIENT_SECRET` first:
@@ -197,7 +199,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of up to 30 minutes, and builds registered repositories that have no index
   yet. With semantic search on, those builds use the configured models; set
   `SEMANTIC_SEARCH_ENABLED=false` for the watch to avoid that. Ctrl+C stops a
-  running build.
+  running build and keeps the published index, so the next sync indexes only the
+  changes. If the stopped build was for a new commit, searches are refused until
+  that commit is indexed.
 - **Qdrant autostart no longer starts a container that cannot help.** With a
   missing or unusable key, or a server that refuses the key, it says so at once.
 
@@ -306,17 +310,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   index without a model provider now gives working text search. `repository
   sync` and `artifact sync` exit 0 with a warning in this case; they failed
   before. With `SEMANTIC_STRICT_MODE=true` they still exit 1, although the text
-  is published. A whole-repository `reindex` succeeds too and reports the gap. If
-  semantic work fails in an update of a single file or folder, or a shutdown
-  stops a build with semantic search enabled, the previous index stays in
-  service. Files that have vectors are normally not embedded again. The whole
-  repository is embedded again if some stored vectors are lost, if the update
-  could not reach the embedding provider or the vector store at its start, or if
-  its process was killed. If the whole vector collection is gone, or the
-  embedding model or its settings changed, run `mcp-index repository sync
-  --force-full`. An index with missing vectors cannot be uploaded as an artifact
-  while semantic search is enabled; with semantic search off, it is shared as
-  text only.
+  is published. A whole-repository `reindex` succeeds too and reports the gap.
+  If semantic work fails in an update of a single file or folder, the previous
+  index stays in service. A shutdown that stops a build keeps the previous index
+  too, but after a new commit searches are refused until that commit is indexed.
+  Files that have vectors are normally not embedded again. The whole repository
+  is embedded again if some stored vectors are lost, if the update could not
+  reach the embedding provider or the vector store at its start, or if its
+  process was killed. If the whole vector collection is gone, or the embedding
+  model or its settings changed, run `mcp-index repository sync --force-full`.
+  An index with missing vectors cannot be uploaded as an artifact while semantic
+  search is enabled; with semantic search off, it is shared as text only.
 - **`mcp-index index` commands no longer destroy a working index.** `index
   rebuild` used to delete `code_index.db` and then always fail. It now changes
   nothing, exits 1 and points to `mcp-index repository sync --force-full`, as
