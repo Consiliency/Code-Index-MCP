@@ -31,6 +31,7 @@ from .client import (
 )
 from .client_types import ClientSearchResult, SearchRequestError
 from .config.environment import is_production as _is_production
+from .config.environment import load_local_env_files
 from .config.index_config import INDEXING_DISABLED
 from .config.settings import get_settings
 from .config.validation import (
@@ -93,6 +94,9 @@ from .utils.index_discovery import IndexDiscovery
 from .utils.language_detector import detect_repository_languages
 from .watcher.ref_poller import RefPoller
 from .watcher_multi_repo import MultiRepositoryWatcher
+
+# `mcp-index serve` has done this already; uvicorn and gunicorn import this module directly.
+load_local_env_files()
 
 # Set up logging
 setup_logging(log_level="INFO")

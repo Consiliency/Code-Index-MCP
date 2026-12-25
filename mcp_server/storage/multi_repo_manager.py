@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from mcp_server.config.environment import repo_registry_path
 from mcp_server.storage.repo_identity import compute_repo_id
 from mcp_server.storage.repository_registry import RepositoryRegistry
 from mcp_server.storage.sqlite_store import SQLiteStore
@@ -144,17 +145,7 @@ class MultiRepositoryManager:
 
     def _get_default_registry_path(self) -> Path:
         """Get default path for repository registry."""
-        # Check environment variable
-        env_path = os.environ.get("MCP_REPO_REGISTRY")
-        if env_path:
-            return Path(env_path)
-
-        # Default to ~/.mcp/repository_registry.json
-        home = Path.home()
-        mcp_dir = home / ".mcp"
-        mcp_dir.mkdir(exist_ok=True)
-
-        return mcp_dir / "repository_registry.json"
+        return repo_registry_path()
 
     def register_repository(
         self, repository_path: Path, name: Optional[str] = None, priority: int = 0

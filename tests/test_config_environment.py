@@ -5,12 +5,15 @@ call loaded the tracked .env.native into os.environ for the rest of the test
 process.
 """
 
+import asyncio
 import os
 from unittest.mock import patch
 
 import pytest
 
 from mcp_server.config import environment
+from mcp_server.utils import grammar_cache
+from tests.fixtures.multi_repo import build_temp_repo
 
 SENTINEL = "MCP_DOTENV_REGRESSION_SENTINEL"
 
@@ -82,3 +85,104 @@ def test_process_environment_wins_over_checkout_env_files(fake_checkout, monkeyp
     monkeypatch.setenv(SENTINEL, "from-process")
 
     assert environment.get_env_var(SENTINEL) == "from-process"
+
+
+@pytest.fixture
+def loading_checkout(fake_checkout, monkeypatch):
+    """The stand-in checkout with loading on, as in a user's shell, and an empty home."""
+    home = fake_checkout / "home"
+    home.mkdir()
+    # Found through the home folder; tests must not download grammars.
+    monkeypatch.setenv(grammar_cache.CACHE_DIR_ENV, str(grammar_cache.resolve_cache_root()))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED")
+    monkeypatch.delenv("MCP_REPO_REGISTRY", raising=False)
+    return fake_checkout
+
+
+def test_first_file_wins_and_exported_values_beat_them_all(loading_checkout, monkeypatch):
+    monkeypatch.setenv("MCP_ORDER_A", "exported")
+    for name in ("MCP_ORDER_B", "MCP_ORDER_C", "MCP_ORDER_D"):
+        monkeypatch.delenv(name, raising=False)
+    (loading_checkout / ".env.local").write_text("MCP_ORDER_A=local\nMCP_ORDER_B=local\n")
+    (loading_checkout / ".env").write_text("MCP_ORDER_B=env\nMCP_ORDER_C=env\n")
+    (loading_checkout / ".env.native").write_text("MCP_ORDER_C=native\nMCP_ORDER_D=native\n")
+
+    environment.load_local_env_files()
+
+    values = [os.environ[f"MCP_ORDER_{letter}"] for letter in "ABCD"]
+    assert values == ["exported", "local", "env", "native"]
+
+
+def test_register_and_sync_use_the_registry_from_the_checkouts_env_file(
+    loading_checkout, monkeypatch, capsys, caplog
+):
+    from mcp_server.cli import cli
+
+    monkeypatch.setenv("SEMANTIC_SEARCH_ENABLED", "false")
+
+    (loading_checkout / ".env").write_text("MCP_REPO_REGISTRY=state/registry.json\n")
+    registry = loading_checkout / "state" / "registry.json"
+    repo, _ = build_temp_repo(loading_checkout, "sample", seed_files={"a.py": "x = 1\n"})
+    # The repository being indexed may have its own .env; it has no say.
+    (repo / ".env").write_text("MCP_REPO_REGISTRY=elsewhere.json\n")
+    monkeypatch.chdir(repo)
+
+    cli.main(["repository", "register", "."], standalone_mode=False)
+
+    assert str(repo) in registry.read_text()
+    assert f"{registry}, set in {loading_checkout / '.env'}" in caplog.text
+
+    # A new process: nothing loaded yet.
+    monkeypatch.setattr(environment, "_DOTENV_LOADED", False)
+    monkeypatch.delenv("MCP_REPO_REGISTRY")
+    capsys.readouterr()
+    cli.main(["repository", "sync"], standalone_mode=False)
+    assert "Indexed" in capsys.readouterr().out
+    assert not (repo / "elsewhere.json").exists()
+    assert not (loading_checkout / "home" / ".mcp" / "repository_registry.json").exists()
+
+
+def test_exported_registry_beats_the_env_file(loading_checkout, monkeypatch):
+    (loading_checkout / ".env").write_text("MCP_REPO_REGISTRY=state/registry.json\n")
+    monkeypatch.setenv("MCP_REPO_REGISTRY", str(loading_checkout / "mine.json"))
+    assert environment.repo_registry_path() == loading_checkout / "mine.json"
+
+
+@pytest.mark.parametrize("args", [["stdio"], ["serve"]])
+def test_both_servers_start_with_the_same_files(loading_checkout, monkeypatch, args):
+    from mcp_server.cli import cli, stdio_runner
+
+    (loading_checkout / ".env.local").write_text("MCP_SERVER_PORT=8123\n")
+    (loading_checkout / ".env").write_text("MCP_SERVER_PORT=9999\nMCP_REPO_REGISTRY=r.json\n")
+    monkeypatch.delenv("MCP_SERVER_PORT", raising=False)
+    seen = {}
+
+    def started(*_args, **kwargs):
+        seen.update(port=os.environ.get("MCP_SERVER_PORT"), given=kwargs.get("port"))
+        seen["registry"] = os.environ.get("MCP_REPO_REGISTRY")
+
+    monkeypatch.setattr("uvicorn.run", started)
+    monkeypatch.setattr(stdio_runner, "run", started)
+    cli.main(args, standalone_mode=False)
+
+    assert (seen["port"], seen["registry"]) == ("8123", str(loading_checkout / "r.json"))
+    if args == ["serve"]:
+        assert seen["given"] == 8123
+
+
+def test_embedded_stdio_server_loads_the_same_files(loading_checkout, monkeypatch):
+    """scripts/cli/mcp_server_cli.py and embedders reach the server without the CLI group."""
+    from mcp_server.cli import stdio_runner
+
+    (loading_checkout / ".env.local").write_text("MCP_REPO_REGISTRY=r.json\n")
+
+    class Stop(Exception):
+        pass
+
+    def started(**_kwargs):
+        raise Stop(os.environ.get("MCP_REPO_REGISTRY"))
+
+    monkeypatch.setattr(stdio_runner, "initialize_stateless_services", started)
+    with pytest.raises(Stop, match="r.json"):
+        asyncio.run(stdio_runner._serve())

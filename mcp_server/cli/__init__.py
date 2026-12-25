@@ -8,6 +8,7 @@ including index management, diagnostics, and maintenance operations.
 import click
 
 from .. import __version__
+from ..config.environment import load_local_env_files
 from .grammar_commands import grammars
 from .server_commands import serve, stdio
 
@@ -16,6 +17,7 @@ from .server_commands import serve, stdio
 @click.version_option(version=__version__, prog_name="code-index-mcp")
 def cli():
     """MCP Server CLI utilities."""
+    load_local_env_files()
 
 
 # Lightweight commands registered eagerly
