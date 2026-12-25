@@ -675,6 +675,70 @@ def test_one_rejected_file_does_not_hold_up_the_others(index, monkeypatch):
     assert index.written == ["okapi.py", "zebra.py", "aardvark.py"]
 
 
+def _reject(patch, *names):
+    embed = SemanticIndexer._embed_texts
+
+    def reject(self, texts, *args, **kwargs):
+        if any(name in text for text in texts for name in names):
+            raise RuntimeError("stand-in provider rejects this input")
+        return embed(self, texts, *args, **kwargs)
+
+    patch.setattr(SemanticIndexer, "_embed_texts", reject)
+
+
+REJECTED = ("aardvark", "abacus", "abalone")
+
+
+def test_adjacent_rejected_files_do_not_hold_up_the_others(index, monkeypatch):
+    _publish_with_a_gap(index, monkeypatch, *REJECTED, "okapi", "zebra")
+    index.written.clear()
+    with monkeypatch.context() as patch:
+        _reject(patch, *REJECTED)
+        result = index.manager.sync_repository_index(index.repo_id)
+    assert result.action == "incremental_update", result.error
+    assert result.semantic_incomplete
+    assert sorted(index.written) == ["okapi.py", "zebra.py"]
+
+
+def test_rejected_files_do_not_hold_up_files_without_summaries(index, monkeypatch):
+    _publish_with_a_gap(index, monkeypatch, *REJECTED)
+    _add(index, "zebra")
+    with monkeypatch.context() as patch:
+        _break_semantics(patch, "summaries")
+        index.manager.sync_repository_index(index.repo_id)
+    index.written.clear()
+    with monkeypatch.context() as patch:
+        _reject(patch, *REJECTED)
+        result = index.manager.sync_repository_index(index.repo_id)
+    assert result.action == "incremental_update", result.error
+    assert result.semantic_incomplete
+    assert index.written == ["zebra.py"]
+
+
+def test_files_stored_just_before_a_time_limit_are_kept(index, monkeypatch):
+    _publish_with_a_gap(index, monkeypatch, "okapi", "zebra")
+    store_batch = SemanticIndexer.index_files_batch
+
+    def run_out_of_time(self, paths, *args, **kwargs):
+        first = [path for path in paths if Path(path).name == "okapi.py"]
+        if first:
+            store_batch(self, first, *args, **kwargs)
+        raise TimeoutError("stand-in deadline")
+
+    index.written.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(SemanticIndexer, "index_files_batch", run_out_of_time)
+        result = index.manager.sync_repository_index(index.repo_id)
+    assert result.action == "incremental_update", result.error
+    assert "timeout" in result.semantic_incomplete["stage"]
+    assert index.written == ["okapi.py"]
+
+    index.written.clear()
+    repaired = index.manager.sync_repository_index(index.repo_id)
+    assert repaired.semantic_incomplete is None, repaired.error
+    assert index.written == ["zebra.py"]
+
+
 def test_releasing_a_build_keeps_a_failure_someone_else_recorded(index):
     info = index.registry.get(index.repo_id)
     owner = {
