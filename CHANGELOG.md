@@ -92,7 +92,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first, because they would rebuild the index in their own format. A summary
   written with chunker 6 or 7 (1.5.0 and later) is kept if its file, the
   semantic profile, and the summary endpoint and model are unchanged. Export the
-  same settings for a text-only rebuild too, or the summaries are dropped. Older
+  same settings for a text-only rebuild too, or the summaries are dropped; a
+  warning then says how many, and why. Older
   archives are refused; publish them again. Chunk ids, spans and lines are
   unchanged for the text the indexer passes (it reads sources with universal
   newlines). Recorded calls change: a Python decorator call is listed once

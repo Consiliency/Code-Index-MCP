@@ -471,8 +471,31 @@ def test_text_only_sync_keeps_summaries_without_a_profile_file(tmp_path):
 
     succeed("sync")
     assert summaries() == prefilled
-    succeed("sync", "--force-full")
+    kept = command("sync", "--force-full")
     assert summaries() == prefilled
+    assert kept.returncode == 0 and "saved summaries" not in kept.stderr
+
+    # With other settings they are dropped, and the command says so.
+    other = {
+        "provider": "voyage",
+        "model_name": "fixture",
+        "model_version": "1",
+        "vector_dimension": 1024,
+        "distance_metric": "cosine",
+        "normalization_policy": "provider-default",
+        "chunk_schema_version": "2.0",
+        "chunker_version": "fixture",
+    }
+    dropped = command(
+        "sync",
+        "--force-full",
+        SEMANTIC_PROFILES_JSON=json.dumps({"other": other}),
+        SEMANTIC_DEFAULT_PROFILE="other",
+    )
+    assert dropped.returncode == 0, dropped.stdout + dropped.stderr
+    assert summaries() == set()
+    assert f"drops {len(prefilled)} saved summaries of unchanged files" in dropped.stderr
+    assert "from semantic profile 'legacy-default', not 'other'" in dropped.stderr
 
 
 def test_broken_profile_file_does_not_stop_an_incremental_text_only_sync(prefill, caplog):
