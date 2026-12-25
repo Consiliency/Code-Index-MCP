@@ -350,6 +350,18 @@ def test_a_writer_that_starts_during_the_download_is_respected(checkout, monkeyp
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("recover", [False, True])
+def test_the_log_names_the_installed_archive(checkout, caplog, recover):
+    with caplog.at_level(logging.INFO):
+        if recover:
+            assert IndexDiscovery(checkout).download_recovery_index(branch="main")
+        else:
+            assert _download(checkout)
+    commit = git_head(checkout)
+    expected = f"verified index archive index-main: branch main, commit {commit}"
+    assert expected in caplog.text
+
+
 def test_a_verified_artifact_becomes_the_first_index(checkout):
     assert _download(checkout)
     assert _marker(checkout / ".mcp-index" / "code_index.db") == "downloaded"
