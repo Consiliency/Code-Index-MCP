@@ -28,7 +28,7 @@ flowchart TD
   kit --> templates[templates/]
   bin --> cli[mcp-index]
   scripts --> cli_py[cli.py]
-  templates --> wf[github-workflow.yml]
+  install --> wf[.github/workflows/mcp-index.yml]
   templates --> cfg[mcp-index.json]
   templates --> ignore[mcp-index-ignore]
   templates --> dl[download-index.sh]

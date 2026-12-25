@@ -255,7 +255,7 @@ jobs:
           cd ..
       
       # These archives are unsigned. A name that starts with index- or mcp-index- would make
-      # 'mcp-index artifact pull --latest' stop at one instead of reaching a signed release.
+      # 'mcp-index artifact pull --latest' try them before it reaches a signed release.
       - name: Upload index artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4

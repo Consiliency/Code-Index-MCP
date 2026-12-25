@@ -7,7 +7,7 @@ a Code-Index-MCP source checkout.
 |---|---|
 | `install.sh` | Adds `.mcp-index.json`, `.mcp-index-ignore` and a GitHub workflow to the current repository |
 | `hooks/` | Optional Git hooks; see [Git hooks](../docs/GIT_HOOKS_DOCUMENTATION.md) |
-| `templates/` | Example configuration, ignore file and workflow |
+| `templates/` | Example configuration and ignore file, and a script that downloads the published index |
 
 ## Install
 
