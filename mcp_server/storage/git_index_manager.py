@@ -522,6 +522,8 @@ class GitAwareIndexManager:
         # Wired post-construction by MultiRepositoryWatcher to avoid circular import.
         # Signature: (repo_id: str, current_branch: str, tracked_branch: str) -> None
         self.on_branch_drift: _DriftCallback = None
+        # repo_id -> (registration, commit) of this manager's last failed build.
+        self.failed_builds: Dict[str, Tuple[Optional[str], str]] = {}
         self._shutdown_event = threading.Event()
 
     @property
@@ -1920,6 +1922,8 @@ class GitAwareIndexManager:
                     expected_registration_id=repo_info.registration_id,
                     expected_generation=repo_info.index_generation,
                 )
+                if failure_recorded:
+                    self.failed_builds[repo_id] = (repo_info.registration_id, current_commit)
                 if generation_path.exists():
                     # Keep the newest failed generation as evidence; older
                     # recorded failures are removed (#114 review N6).

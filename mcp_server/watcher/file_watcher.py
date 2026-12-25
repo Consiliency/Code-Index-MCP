@@ -5,7 +5,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Callable, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, List, Optional
 
 from watchdog.events import (
     FileDeletedEvent,
@@ -20,6 +20,7 @@ from ..core.repo_context import RepoContext
 from ..dispatcher.dispatcher_enhanced import EnhancedDispatcher
 from ..plugins.language_registry import get_all_extensions
 from .event_queue import BoundedObserver, ChangeBuffer, Changes, event_paths
+from .sweeper import SYNCED_ACTIONS, sync_needs_retry
 
 if TYPE_CHECKING:
     from ..storage.git_index_manager import GitAwareIndexManager
@@ -90,6 +91,9 @@ class _Handler(FileSystemEventHandler):
     # Continuous churn must not postpone the backlog forever.
     MAX_DELAY_SECONDS = 2.0
     DRAIN_TICK_SECONDS = 0.1
+    # First wait before a failed batch is tried again; doubles up to the limit.
+    RETRY_SECONDS = 30.0
+    MAX_RETRY_SECONDS = 3600.0
 
     def __init__(
         self,
@@ -121,6 +125,8 @@ class _Handler(FileSystemEventHandler):
         self._pending = ChangeBuffer()
         self._first_pending_at = 0.0
         self._last_pending_at = 0.0
+        self._retry_at: Optional[float] = None
+        self._retry_delay = self.RETRY_SECONDS
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._worker = threading.Thread(
@@ -138,14 +144,27 @@ class _Handler(FileSystemEventHandler):
             self._first_pending_at = now
         self._last_pending_at = now
 
+    def _retry_later(self) -> None:
+        """Repeat a failed batch as one rescan. New events are still handled at once."""
+        self._retry_at = time.monotonic() + self._retry_delay
+        self._retry_delay = min(self._retry_delay * 2, self.MAX_RETRY_SECONDS)
+
+    def _recovered(self) -> None:
+        self._retry_at = None
+        self._retry_delay = self.RETRY_SECONDS
+
     def _take_due(self) -> Optional[Changes]:
+        """The backlog once it is due, or an empty batch when a retry is."""
         now = time.monotonic()
         with self._lock:
             if not len(self._pending) or (
                 now < self._last_pending_at + self.DEBOUNCE_SECONDS
                 and now < self._first_pending_at + self.MAX_DELAY_SECONDS
             ):
-                return None
+                if self._retry_at is None or now < self._retry_at:
+                    return None
+                self._retry_at = None
+                return Changes([])
             return self._pending.take()
 
     def _drain_loop(self) -> None:
@@ -158,16 +177,23 @@ class _Handler(FileSystemEventHandler):
     def _apply_changes(self, changes: Changes, keep_running: Callable[[], bool]) -> None:
         try:
             if self._is_managed():
+                if not changes.events and not changes.shed and self._is_fenced():
+                    # A sync now would wait for a build or start a full one.
+                    self._retry_later()
+                    return
                 # Git decides what is indexed, so one reconciliation covers
                 # every event, including any that were discarded.
-                paths = [path for event in changes.events for path in event_paths(event)]
-                self._reconcile_if_managed(*(paths or [self.ctx.workspace_root]))
+                self._reconcile_if_managed(
+                    *(path for event in changes.events for path in event_paths(event))
+                )
                 return
-            if changes.shed:
+            if not changes.events:
                 self._rescan(keep_running)
+                self._recovered()
                 return
         except Exception as exc:
             logger.error("watcher drain failed (%s)", type(exc).__name__)
+            self._retry_later()
             return
         for event in changes.events:
             if not keep_running():
@@ -198,10 +224,8 @@ class _Handler(FileSystemEventHandler):
         root = self.ctx.workspace_root
         logger.warning("Watcher rescanning %s because events were discarded", root)
         ignored = build_walker_filter(root)
-        unreadable: List[OSError] = []
-        for directory, children, names in os.walk(
-            root, onerror=unreadable.append, followlinks=False
-        ):
+        errors: List[OSError] = []
+        for directory, children, names in os.walk(root, onerror=errors.append, followlinks=False):
             children[:] = [name for name in children if not ignored(Path(directory) / name)]
             for name in names:
                 if not keep_running():
@@ -212,8 +236,14 @@ class _Handler(FileSystemEventHandler):
                         self._trigger_reindex(path)
                     except Exception as exc:
                         logger.error("rescan failed for %s (%s)", path, type(exc).__name__)
+        # A folder deleted during the walk took its files with it. One that cannot
+        # be read, or a missing root, says nothing about which files are gone.
+        unreadable = [
+            error
+            for error in errors
+            if not isinstance(error, (FileNotFoundError, NotADirectoryError)) or not root.is_dir()
+        ]
         if unreadable:
-            # A folder that cannot be read says nothing about which files are gone.
             logger.warning(
                 "Watcher could not read %d folder(s); keeping every indexed row", len(unreadable)
             )
@@ -252,17 +282,21 @@ class _Handler(FileSystemEventHandler):
     # ------------------------------------------------------------------
     # Dispatcher-side actions (run on the worker thread)
 
-    async def _invalidate_cache_for_file(self, path: Path) -> None:
+    async def _invalidate_cache_for_file(self, path: Optional[Path]) -> None:
         if not self.query_cache:
             return
         try:
+            if path is None:
+                await self.query_cache.clear_all()
+                return
             count = await self.query_cache.invalidate_file_queries(str(path))
             if count > 0:
                 logger.debug("Invalidated %d cache entries for %s", count, path)
         except Exception as exc:
             logger.error("Cache invalidation failed for %s (%s)", path, type(exc).__name__)
 
-    def _kick_cache_invalidation(self, path: Path) -> None:
+    def _kick_cache_invalidation(self, path: Optional[Path]) -> None:
+        """Drop the cached results of one file, or all of them for ``None``."""
         if not self.query_cache:
             return
         try:
@@ -283,7 +317,20 @@ class _Handler(FileSystemEventHandler):
     def _is_managed(self) -> bool:
         return isinstance(self.dispatcher, EnhancedDispatcher)
 
+    def _registered(self) -> Optional[Any]:
+        """The registry entry this handler was started for, unless it is gone."""
+        if self.index_manager is None or not self.ctx.workspace_root.is_dir():
+            return None
+        repo = self.index_manager.registry.get_repository(self.ctx.repo_id)
+        owner = getattr(self.ctx.registry_entry, "registration_id", None)
+        return repo if repo is not None and repo.registration_id == owner else None
+
+    def _is_fenced(self) -> bool:
+        repo = self._registered()
+        return repo is not None and bool(repo.staleness_reason)
+
     def _reconcile_if_managed(self, *paths: Path) -> bool:
+        """Sync a managed repository. No paths means the changed files are unknown."""
         if not self._is_managed():
             return False
         if self.index_manager is None:
@@ -292,6 +339,9 @@ class _Handler(FileSystemEventHandler):
         ctx = self.index_manager._resolve_ctx(self.ctx.repo_id)
         if ctx is None:
             logger.warning("Watcher reconciliation requires a registered repository context")
+            # Also the answer when Git could not be read just now.
+            if self._registered() is not None:
+                self._retry_later()
             return True
         owner = self.ctx.registry_entry
         if (
@@ -307,8 +357,16 @@ class _Handler(FileSystemEventHandler):
             expected_registration_id=owner.registration_id,
             require_auto_sync=True,
         )
+        if result.action in SYNCED_ACTIONS:
+            self._recovered()
+        elif sync_needs_retry(result) or (
+            # A refusal does not make up for an earlier failure.
+            self._retry_at is None
+            and self._retry_delay > self.RETRY_SECONDS
+        ):
+            self._retry_later()
         if result.action in {"full_index", "incremental_update"}:
-            for path in paths:
+            for path in paths or (None,):
                 self._kick_cache_invalidation(path)
         return True
 

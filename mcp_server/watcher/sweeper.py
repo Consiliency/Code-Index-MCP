@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, Collection, Dict, Iterable, List, Optional, Tuple
 
 from ..core.ignore_patterns import build_walker_filter
+from ..health.repository_readiness import RepositoryReadinessState
 from ..indexing.admission import index_admission_reason
 from ..metrics.prometheus_exporter import mcp_watcher_sweep_errors_total
 from ..plugins.language_registry import get_all_extensions, get_language_by_extension
@@ -38,6 +39,23 @@ _MAX_DRIFT_RETRY_SKIPS = 15
 #: retry delay while it cannot be compared. The delay doubles up to the interval.
 RESCAN_COOLDOWN_SECONDS = 30.0
 
+#: Sync outcomes after which the index matches the commit.
+SYNCED_ACTIONS = frozenset({"full_index", "incremental_update", "up_to_date", "downloaded"})
+#: Refusals that pass on their own: Git or the index could not be read just then.
+_TEMPORARY_REFUSALS = frozenset(
+    {
+        RepositoryReadinessState.UNREGISTERED_REPOSITORY.value,
+        RepositoryReadinessState.INDEX_LOCKED.value,
+    }
+)
+
+
+def sync_needs_retry(result: Any) -> bool:
+    """Whether a sync failed for now. Refusing uncommitted edits is a normal answer."""
+    return result.action == "failed" or (
+        result.action == "refused" and getattr(result, "code", None) in _TEMPORARY_REFUSALS
+    )
+
 
 def _default_admission_reason(
     _repo_id: str,
@@ -62,8 +80,16 @@ class WatcherSweeper:
     every interval.
 
     ``request_rescan`` wakes the same thread early for one repository, for a
-    watcher that had to discard events. The request stays open until that
-    repository has been compared and its drift reconciled.
+    watcher that discarded events or whose sync failed. The request stays open
+    until that repository has been compared and its drift reconciled. An index
+    whose build failed goes to ``recover_failed(repo_id)`` instead, since every
+    sync of it is a full rebuild (Consiliency/Code-Index-MCP#145). That returns
+    None if the index is usable, True to close the request and False to be
+    asked again. A full sweep repairs such an index only if a stored row
+    differs from the tree.
+
+    ``on_rows_current(repo_id, commit)`` is told which commit the rows match
+    when nothing is left to repair, and returns False to be asked again.
 
     Thread model: single daemon thread using Event.wait() for clean stop.
     """
@@ -81,6 +107,8 @@ class WatcherSweeper:
         clock: Callable[[], float] = time.monotonic,
         on_repository_drift: Optional[Callable[[str], None]] = None,
         admission_reason: Optional[AdmissionReason] = None,
+        on_rows_current: Optional[Callable[[str, str], bool]] = None,
+        recover_failed: Optional[Callable[[str], Optional[bool]]] = None,
     ) -> None:
         self._on_missed_create = on_missed_create or on_missed_path or (lambda _r, _p: None)
         self._on_missed_delete = on_missed_delete or (lambda _r, _p: None)
@@ -90,6 +118,8 @@ class WatcherSweeper:
         self._store_provider = store_provider
         self._clock = clock
         self._on_repository_drift = on_repository_drift
+        self._on_rows_current = on_rows_current
+        self._recover_failed = recover_failed
         self._admission_reason: AdmissionReason = admission_reason or _default_admission_reason
         # repo_id -> signature of the drift the sweep last acted on.
         self._acted_drift: Dict[str, str] = {}
@@ -133,6 +163,9 @@ class WatcherSweeper:
         self._wake.set()
         if self._thread is not None and self._thread is not threading.current_thread():
             self._thread.join()
+
+    def stop_requested(self) -> bool:
+        return self._stop_event.is_set()
 
     def request_rescan(self, repo_id: str) -> None:
         """Ask the sweep thread to compare one repository soon; returns at once.
@@ -192,7 +225,11 @@ class WatcherSweeper:
             self._last_rescan[repo_id] = self._clock()
         self._settled.discard(repo_id)
         try:
-            self.sweep_once(frozenset({repo_id}))
+            recovered = self._recover_failed(repo_id) if self._recover_failed else None
+            if recovered is None:
+                self.sweep_once(frozenset({repo_id}))
+            elif recovered:
+                self._settled.add(repo_id)
         except Exception as e:
             self._note_sweep_error(e)
         limit = max(RESCAN_COOLDOWN_SECONDS, self.interval_minutes * 60)
@@ -229,10 +266,15 @@ class WatcherSweeper:
             # An unregistered repository needs no recovery.
             for repo_id in set(only) - set(repos):
                 self._settled.add(repo_id)
-                self._last_rescan.pop(repo_id, None)
+                with self._rescan_lock:
+                    self._last_rescan.pop(repo_id, None)
             repos = {repo_id: root for repo_id, root in repos.items() if repo_id in only}
+        elif len(repos) > 1:
+            return self._sweep_each(list(repos))
 
         for repo_id, repo_root in repos.items():
+            if self._stop_event.is_set():
+                return drifted
             repo_root = Path(repo_root)
             if not repo_root.exists():
                 continue
@@ -388,16 +430,18 @@ class WatcherSweeper:
                 self._acted_drift.pop(repo_id, None)
                 self._suppressed_drift_logged.pop(repo_id, None)
                 self._failed_drift.pop(repo_id, None)
-                self._settled.add(repo_id)
+                self._settle(repo_id, observed_commit)
                 continue
             signature = self._drift_signature(
                 tree_digest, created, modified, deleted, fs_by_path, known_by_path
             )
             if self._acted_drift.get(repo_id) == signature:
                 self._log_suppressed_drift(repo_id, signature, created, modified, deleted)
-                self._settled.add(repo_id)
+                self._settle(repo_id, observed_commit)
                 continue
             self._suppressed_drift_logged.pop(repo_id, None)
+            if self._stop_event.is_set():
+                return drifted
 
             if self._on_repository_drift is not None:
                 failure = self._failed_drift.get(repo_id)
@@ -461,6 +505,28 @@ class WatcherSweeper:
                 drifted.append(repo_id)
 
         return drifted
+
+    def _sweep_each(self, repo_ids: List[str]) -> List[str]:
+        """Sweep every repository even if one raises; the last error is raised at the end."""
+        drifted: List[str] = []
+        failure: Optional[Exception] = None
+        for repo_id in repo_ids:
+            try:
+                drifted.extend(self.sweep_once(frozenset({repo_id})))
+            except Exception as exc:
+                if failure is not None:
+                    self._note_sweep_error(failure)
+                failure = exc
+        if failure is not None:
+            raise failure
+        return drifted
+
+    def _settle(self, repo_id: str, commit: Optional[str]) -> None:
+        """Close the comparison, unless its commit still has to be indexed."""
+        if self._on_rows_current is not None and commit is not None:
+            if self._stop_event.is_set() or not self._on_rows_current(repo_id, commit):
+                return
+        self._settled.add(repo_id)
 
     def current_drift(self, repo_id: str) -> Optional[Dict[str, Any]]:
         """Drift of the reconciliation now running for ``repo_id``.

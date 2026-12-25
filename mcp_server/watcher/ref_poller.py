@@ -3,8 +3,9 @@
 import logging
 import subprocess
 import threading
+import time
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Callable, Dict, Tuple
 
 from ..health.repository_readiness import RepositoryReadinessState
 
@@ -14,6 +15,9 @@ logger = logging.getLogger(__name__)
 # Keyed by repository_id.  Module-level to survive poller restarts, but the
 # poller is single-writer per loop iteration so no lock is needed.
 _FALLBACK_BRANCHES = ("main", "master", "HEAD")
+
+#: Longest wait before a build that keeps failing is tried again.
+MAX_RETRY_SECONDS = 1800.0
 
 
 class RefPoller:
@@ -36,6 +40,8 @@ class RefPoller:
         self._thread: threading.Thread | None = None
         # "attached" | "detached" per repo_id; unknown treated as "attached"
         self._last_branch_state: Dict[str, str] = {}
+        # repo_id -> (registration and tip that failed to build, failures, next try)
+        self._failed_builds: Dict[str, Tuple[Tuple[str, str], int, float]] = {}
 
     def start(self) -> None:
         self._stop_event.clear()
@@ -122,6 +128,7 @@ class RefPoller:
 
         last = getattr(repo_info, "last_indexed_commit", None)
         if tip_sha == last:
+            self._failed_builds.pop(repo_id, None)
             if self._coverage_recoverable(repo_info):
                 # Grammars for languages the published generation left out
                 # now load; sync indexes only their files (#117).
@@ -130,6 +137,10 @@ class RefPoller:
                     repo_id, expected_registration_id=owner, require_auto_sync=True
                 )
             return  # nothing changed
+
+        if self._backed_off(repo_info, tip_sha):
+            logger.debug("ref_poller: retry of the failed build of %s backed off", repo_id)
+            return
 
         # --- Force-push detection ---
         if last:
@@ -141,14 +152,59 @@ class RefPoller:
                     last,
                     tip_sha,
                 )
-                self._git_index_manager.enqueue_full_rescan(
-                    repo_id, expected_registration_id=owner, require_auto_sync=True
-                )
+                self._build(self._git_index_manager.enqueue_full_rescan, repo_id, owner, tip_sha)
                 return
 
         # Normal fast-forward advance
-        self._git_index_manager.sync_repository_index(
-            repo_id, expected_registration_id=owner, require_auto_sync=True
+        self._build(self._git_index_manager.sync_repository_index, repo_id, owner, tip_sha)
+
+    def _backed_off(self, repo_info: Any, tip_sha: str) -> bool:
+        """Whether this tip failed to build and its next try is not due.
+
+        A new tip, a new registration or a repaired generation ends the wait.
+        Another process building it does not: if that build succeeds the tip is
+        indexed, and if it fails, trying at once would most likely fail too.
+        """
+        failed = self._failed_builds.get(repo_info.repository_id)
+        return (
+            failed is not None
+            and failed[0] == (repo_info.registration_id, tip_sha)
+            and getattr(repo_info, "staleness_reason", None)
+            in {"partial_index_failure", "index_publication_pending"}
+            and time.monotonic() < failed[2]
+        )
+
+    def _build(self, sync: Callable[..., Any], repo_id: str, owner: str, tip_sha: str) -> None:
+        """Sync one repository and back off if that left a failed generation.
+
+        The next sync of a failed generation is a full rebuild, so repeating it
+        on every poll rebuilds without end (Consiliency/Code-Index-MCP#145).
+        While the generation is usable, a failure before a build began, such as
+        a busy writer lock, is cheap and is retried on the next poll. Once the
+        generation has failed, such failures lengthen the wait too.
+        """
+        failed = True
+        try:
+            result = sync(repo_id, expected_registration_id=owner, require_auto_sync=True)
+            failed = getattr(result, "action", None) == "failed"
+        finally:
+            if failed:
+                self._note_failure(repo_id, (owner, tip_sha))
+
+    def _note_failure(self, repo_id: str, build: Tuple[str, str]) -> None:
+        info = self._registry.get_repository(repo_id)
+        if getattr(info, "staleness_reason", None) != "partial_index_failure":
+            return
+        previous = self._failed_builds.get(repo_id)
+        failures = previous[1] + 1 if previous is not None and previous[0] == build else 1
+        delay = min(self._interval * 2.0 ** min(failures, 16), MAX_RETRY_SECONDS)
+        self._failed_builds[repo_id] = (build, failures, time.monotonic() + delay)
+        logger.warning(
+            "ref_poller: build of %s at %s failed (attempt %d); next try in %.0f s",
+            repo_id,
+            build[1][:12],
+            failures,
+            delay,
         )
 
     def _coverage_recoverable(self, repo_info: Any) -> bool:
