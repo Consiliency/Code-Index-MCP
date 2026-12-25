@@ -207,6 +207,19 @@ class IndexDiscovery:
             creation_commit=commit,
         )
 
+    def get_index_candidates(self) -> List[Path]:
+        """Return the files that get_local_index_path tries, in its order, without a look at them."""
+        candidates: List[Optional[Path]] = []
+        if self.storage_strategy == "centralized":
+            candidates.append(self.index_manager.get_current_index_path(self.workspace_root))
+        if self.path_config:
+            repo_id = self._get_repository_identifier()
+            for folder in self.path_config.get_search_paths(repo_id):
+                candidates += [folder / "code_index.db", folder / "current.db"]
+                candidates.append(folder / f"{repo_id}.db" if repo_id else None)
+        candidates.append(self.index_dir / "code_index.db")
+        return [path for path in candidates if path]
+
     def get_local_index_path(
         self,
         requested_schema_version: Optional[str] = None,
