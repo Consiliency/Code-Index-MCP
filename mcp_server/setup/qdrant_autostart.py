@@ -113,6 +113,20 @@ def ensure_qdrant_running(settings: Settings) -> QdrantStartResult:
             message="Qdrant already running",
         )
 
+    # A new container would not help: the key or address setting is wrong, or the server
+    # that answered refuses the key.
+    if current.status == ServiceStatus.MISCONFIGURED or current.details.get("http_status") in (
+        401,
+        403,
+    ):
+        return QdrantStartResult(
+            started=False,
+            already_running=False,
+            attempted=False,
+            command=[],
+            message=current.message,
+        )
+
     if not is_docker_available():
         return QdrantStartResult(
             started=False,
