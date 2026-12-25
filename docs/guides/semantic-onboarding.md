@@ -65,8 +65,8 @@ Configuration precedence:
 
 1. CLI flags (`setup semantic --qdrant-url ...`)
 2. Environment variables (`.env`)
-3. `code-index-mcp.profiles.yaml`
-4. `SEMANTIC_PROFILES_JSON`
+3. `SEMANTIC_PROFILES_JSON`
+4. `code-index-mcp.profiles.yaml` (not read when `SEMANTIC_PROFILES_JSON` is set)
 5. Built-in defaults
 
 > **Tip**: Keep profile-local endpoints in `code-index-mcp.profiles.yaml`. Global
@@ -171,7 +171,8 @@ and vectors:
   `semantic_source`, `semantic_profile_id`, and `semantic_collection_name`.
 - Semantic runtime failures are explicit: `semantic=true` returns
   `code="semantic_search_failed"` with `semantic_fallback_status=failed_runtime`
-  instead of silently degrading to lexical or plugin results.
+  instead of silently degrading to lexical or plugin results. If the cause is a
+  refused redirect or a missing key, `details` names the setting to change.
 - Explicit lexical queries keep the existing lexical response shape.
 - Semantic search remains experimental and provider-aware; do not treat a
   lexically ready repository as semantically query-ready unless the semantic

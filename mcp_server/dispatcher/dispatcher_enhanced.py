@@ -28,6 +28,7 @@ from ..config.env_vars import (
 from ..config.settings import (
     DecisionMode,
     loggable_failure,
+    own_refusal,
     reload_settings,
     resolve_inference_policy,
     role_decision_mode,
@@ -2051,7 +2052,7 @@ class EnhancedDispatcher:
             yield borrowed[2]
             return
         with ExitStack() as resources:
-            indexer = None
+            indexer = failure = None
             if (
                 getattr(self, "_semantic_enabled", False)
                 and getattr(ctx, "text_only", False) is not True
@@ -2069,7 +2070,9 @@ class EnhancedDispatcher:
                     if getattr(ctx, "staging", False):
                         raise
                     logger.warning("Semantic generation unavailable (%s)", loggable_failure(exc))
-            token = _semantic_borrower.set((id(self), id(ctx), indexer))
+                    # Only our own text, and no frames that keep a half-built index alive.
+                    failure = own_refusal(exc)
+            token = _semantic_borrower.set((id(self), id(ctx), indexer, failure))
             try:
                 yield indexer
             finally:
@@ -2449,7 +2452,11 @@ class EnhancedDispatcher:
                         self._operation_stats["total_time"] += time.time() - start_time
                         return
                     if filtered or sqlite_store or self._is_registered_context(ctx):
-                        raise SemanticSearchFailure("Semantic search indexer is unavailable")
+                        borrowed = _semantic_borrower.get()
+                        cause = borrowed[3] if borrowed else None
+                        raise SemanticSearchFailure(
+                            "Semantic search indexer is unavailable"
+                        ) from cause
 
             if (filtered or fuzzy) and not sqlite_store:
                 raise RuntimeError("SQLite search store is unavailable")
@@ -2685,7 +2692,7 @@ class EnhancedDispatcher:
 
         except Exception as e:
             logger.error(
-                "Search failed (query_chars=%d, error_type=%s)", len(query or ""), type(e).__name__
+                "Search failed (query_chars=%d, error=%s)", len(query or ""), loggable_failure(e)
             )
             raise
         finally:

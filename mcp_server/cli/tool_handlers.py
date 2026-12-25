@@ -45,7 +45,6 @@ from mcp_server.core.repo_resolver import (
     RepositoryMutationOwnerChanged,
     run_repository_mutation,
 )
-from mcp_server.dispatcher.dispatcher_enhanced import SemanticSearchFailure
 from mcp_server.dispatcher.protocol import DispatcherProtocol, RoleRequest
 from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
@@ -388,34 +387,6 @@ def _semantic_not_ready_response(
         "semantic_readiness": semantic_readiness.to_dict(),
         "message": "Semantic search requested, but enriched semantic vectors are not ready.",
         "remediation": semantic_readiness.remediation,
-    }
-    return _json_text_response(response)
-
-
-def _semantic_failure_response(
-    *,
-    query: str,
-    semantic_readiness: Any | None,
-    error: Exception,
-) -> list[types.TextContent]:
-    profile_id = getattr(semantic_readiness, "profile_id", None)
-    collection_name = getattr(semantic_readiness, "collection_name", None)
-    if isinstance(error, SemanticSearchFailure):
-        profile_id = error.profile_id or profile_id
-        collection_name = error.collection_name or collection_name
-
-    response: dict[str, Any] = {
-        "results": [],
-        "code": "semantic_search_failed",
-        "query": query,
-        "semantic_requested": True,
-        "semantic_source": "semantic",
-        "semantic_profile_id": profile_id,
-        "semantic_collection_name": collection_name,
-        "semantic_fallback_status": "failed_runtime",
-        "semantic_readiness": semantic_readiness.to_dict() if semantic_readiness else None,
-        "message": "Semantic search failed at runtime; lexical fallback was not used.",
-        "details": str(error),
     }
     return _json_text_response(response)
 
@@ -788,6 +759,7 @@ async def handle_search_code(
             }
         )
     if result.code == "semantic_search_failed":
+        details = getattr(result, "details", None)
         return search_response_text(
             {
                 "results": [],
@@ -801,6 +773,7 @@ async def handle_search_code(
                 "semantic_fallback_status": "failed_runtime",
                 "semantic_readiness": semantic_readiness,
                 "message": result.message,
+                **({"details": details} if details else {}),
             }
         )
 

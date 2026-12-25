@@ -146,6 +146,8 @@ class ClientSearchResult:
     #: out (Consiliency/Code-Index-MCP#117); None while coverage is complete.
     coverage: dict[str, Any] | None = None
     rerank: dict[str, Any] | None = None
+    #: Why a semantic search was refused, if this project wrote the reason.
+    details: str | None = None
 
 
 @dataclass(frozen=True)

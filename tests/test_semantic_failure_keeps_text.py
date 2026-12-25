@@ -366,6 +366,25 @@ def test_failed_retry_keeps_the_published_index(index, monkeypatch, caplog, faul
     assert _semantic(index).ready
 
 
+@pytest.mark.parametrize(
+    "failure, shown",
+    [
+        (ModelEndpointRefused("Set PROFILE_KEY to a real key."), "Set PROFILE_KEY to a real key."),
+        (RuntimeError("private detail"), "RuntimeError"),
+    ],
+)
+def test_failed_repair_explains_only_our_own_refusal(index, monkeypatch, failure, shown):
+    """The provider opens, and refuses only when it gets the text."""
+    _publish_with_a_gap(index, monkeypatch, "zebra")
+
+    def refuse(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(SemanticIndexer, "_embed_texts", refuse)
+    result = index.manager.sync_repository_index(index.repo_id)
+    assert result.semantic_incomplete["error"] == f"Semantic repair failed ({shown})"
+
+
 def test_refused_key_names_the_setting_to_change(index, monkeypatch):
     advice = "Set OPENAI_API_KEY to a real key."
 

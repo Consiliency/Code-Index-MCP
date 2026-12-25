@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, Field, model_validator, validator
 
+from .env_vars import QdrantAuthConfigError
 from .environment import (
     ACTIVE_PROFILE_ENV,
     LEXICAL_ONLY_PROFILE,
@@ -1313,9 +1314,39 @@ class ModelEndpointRefused(RuntimeError):
     """
 
 
+def own_refusal(exc: BaseException) -> Optional[RuntimeError]:
+    """Return a copy of *exc*, or of the error it was raised from, if it is a refusal of ours.
+
+    Only these types are safe to show: this project writes their whole text, and it names
+    the setting to change. Any other error can quote the query, source text, credentials
+    or a server's answer, so it gives ``None``. The copy has no frames and no chained error.
+    """
+    for error in (exc, exc.__cause__):
+        if isinstance(error, (ModelEndpointRefused, QdrantAuthConfigError)):
+            return type(error)(str(error))
+    return None
+
+
+def refusal_reason(exc: BaseException) -> Optional[str]:
+    """Return the text of :func:`own_refusal`, or ``None``."""
+    refusal = own_refusal(exc)
+    return str(refusal) if refusal else None
+
+
 def loggable_failure(exc: BaseException) -> str:
     """Name a failure. Only a refusal keeps its text: it names the setting that fixes it."""
-    return str(exc) if isinstance(exc, ModelEndpointRefused) else type(exc).__name__
+    return refusal_reason(exc) or type(exc).__name__
+
+
+def profile_endpoint_setting(variable: str, json_name: str) -> str:
+    """Name the setting that decides a semantic profile's address, for a refusal.
+
+    *variable* has no effect on profiles from ``SEMANTIC_PROFILES_JSON``. *json_name* is
+    what sets the address there.
+    """
+    if get_env_var("SEMANTIC_PROFILES_JSON"):
+        return f"{json_name} in SEMANTIC_PROFILES_JSON"
+    return variable
 
 
 def hosted_api_key(key: Optional[str]) -> Optional[str]:

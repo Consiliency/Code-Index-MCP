@@ -19,6 +19,7 @@ def route(monkeypatch, tmp_path):
     monkeypatch.setattr(gateway, "get_repo_ctx", lambda request: ctx)
     monkeypatch.setattr(gateway, "_require_current_generation", lambda ctx: None)
     monkeypatch.setattr(gateway, "dispatcher", Mock())
+    monkeypatch.setattr(gateway, "repo_resolver", None)
     monkeypatch.setattr(gateway, "_search_backends_for_repo", lambda ctx: (None, None, None))
     monkeypatch.setattr(gateway, "query_cache", None)
     request = Request({"type": "http", "query_string": b""})
@@ -82,6 +83,23 @@ async def test_incompatible_scope_rejected_before_cache(route, mode, filters, mo
     assert err.value.status_code == 400
     assert err.value.detail["code"] == "unsupported_search_filters"
     cache.get_cached_result.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("details", ["Set PROFILE_KEY to a real key.", None])
+async def test_failed_semantic_search_returns_the_reason_when_there_is_one(
+    route, monkeypatch, details
+):
+    failed = ClientSearchResult(
+        query="TargetName", code="semantic_search_failed", message="General.", details=details
+    )
+    monkeypatch.setattr(gateway, "execute_search_service", lambda **kwargs: failed)
+    with pytest.raises(HTTPException) as err:
+        await route[1](mode="semantic")
+    assert err.value.status_code == 500
+    assert err.value.detail["message"] == "General."
+    assert err.value.detail.get("details") == details
+    assert ("details" in err.value.detail) is (details is not None)
 
 
 @pytest.mark.asyncio

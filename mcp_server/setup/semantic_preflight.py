@@ -22,6 +22,7 @@ from mcp_server.config.settings import (
     endpoint_egress_allowed,
     learned_models_allowed,
     permitted_api_key,
+    profile_endpoint_setting,
     voyage_api_key,
 )
 
@@ -351,7 +352,7 @@ def resolve_enrichment_model(
     try:
         payload = _http_request_json(
             probe_url,
-            setting="SEMANTIC_ENRICHMENT_BASE_URL",
+            setting=profile_endpoint_setting("SEMANTIC_ENRICHMENT_BASE_URL", "enrichment_api_base"),
             timeout_s=timeout_s,
             headers=_redacted_auth_headers(api_key_env),
         )
@@ -477,7 +478,13 @@ def check_openai_compatible(base_url: str, timeout_s: float = 5.0) -> CheckResul
     """Check OpenAI-compatible embeddings endpoint reachability."""
     probe = base_url.rstrip("/") + "/models"
     try:
-        payload = _http_get_json(probe, timeout_s=timeout_s, setting="SEMANTIC_EMBEDDING_BASE_URL")
+        payload = _http_get_json(
+            probe,
+            timeout_s=timeout_s,
+            setting=profile_endpoint_setting(
+                "SEMANTIC_EMBEDDING_BASE_URL", "the embedding address"
+            ),
+        )
         data = payload.get("data") or []
         model_ids = [item.get("id") for item in data if isinstance(item, dict)]
         return CheckResult(
@@ -642,6 +649,7 @@ def check_enrichment_chat(
             ],
         )
 
+    setting = profile_endpoint_setting("SEMANTIC_ENRICHMENT_BASE_URL", "enrichment_api_base")
     if denial := _enrichment_denied(base_url):
         return denied(denial)
     try:
@@ -679,7 +687,7 @@ def check_enrichment_chat(
                 "messages": [{"role": "user", "content": "semantic preflight smoke"}],
                 **chat_token_limit(base_url, 1),
             },
-            setting="SEMANTIC_ENRICHMENT_BASE_URL",
+            setting=setting,
             timeout_s=timeout_s,
             headers=_redacted_auth_headers(api_key_env),
         )
@@ -783,7 +791,7 @@ def check_enrichment_chat(
             },
             fixes=[
                 "Start the enrichment proxy or repair its route",
-                "Verify SEMANTIC_ENRICHMENT_BASE_URL points at the active OpenAI-compatible chat endpoint",
+                f"Verify {setting} points at the active OpenAI-compatible chat endpoint",
             ],
         )
 
@@ -798,13 +806,17 @@ def check_embedding_smoke(
 ) -> CheckResult:
     """Send an embedding smoke and verify vector length."""
     details = {"base_url": base_url, "model": model, "api_key_env": api_key_env}
+    setting = profile_endpoint_setting("SEMANTIC_EMBEDDING_BASE_URL", "the embedding address")
     if not learned_models_allowed():
         return _refused_result(
             "embedding_vector", "Deployment profile forbids learned models", details
         )
     try:
         permitted_api_key(
-            base_url, os.getenv(api_key_env), api_key_env, "SEMANTIC_EMBEDDING_BASE_URL"
+            base_url,
+            os.getenv(api_key_env),
+            api_key_env,
+            setting,
         )
     except ModelEndpointRefused as exc:
         return _refused_result("embedding_vector", str(exc), details)
@@ -824,7 +836,7 @@ def check_embedding_smoke(
                 "model": model,
                 "input": ["semantic preflight smoke"],
             },
-            setting="SEMANTIC_EMBEDDING_BASE_URL",
+            setting=setting,
             timeout_s=timeout_s,
             headers=_redacted_auth_headers(api_key_env),
         )
@@ -922,7 +934,7 @@ def check_embedding_smoke(
             },
             fixes=[
                 "Start the embedding endpoint or repair its route",
-                "Verify SEMANTIC_EMBEDDING_BASE_URL points at the active embeddings endpoint",
+                f"Verify {setting} points at the active embeddings endpoint",
             ],
         )
 

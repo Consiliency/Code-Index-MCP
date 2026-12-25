@@ -37,7 +37,7 @@ from ..config.index_config import (
     indexing_disabled,
     indexing_disabled_message,
 )
-from ..config.settings import ModelEndpointRefused
+from ..config.settings import ModelEndpointRefused, loggable_failure
 from ..core.ignore_patterns import EXCLUDED_DIR_PARTS, build_walker_filter
 from ..core.path_resolver import PathResolver
 from ..core.repo_context import RepoContext
@@ -2928,7 +2928,7 @@ class GitAwareIndexManager:
                 semantic = {
                     "semantic_failed": len(batch),
                     "semantic_stage": getattr(exc, "semantic_stage", "failed"),
-                    "semantic_error": f"Semantic repair failed ({type(exc).__name__})",
+                    "semantic_error": f"Semantic repair failed ({loggable_failure(exc)})",
                 }
             self._merge_semantic_result(result, semantic)
             if not (semantic.get("semantic_failed") or semantic.get("semantic_blocked")):

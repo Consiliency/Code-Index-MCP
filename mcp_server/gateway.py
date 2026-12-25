@@ -1915,6 +1915,7 @@ async def search(
                                 "code": result.code,
                                 "semantic_readiness": result.semantic_readiness,
                                 "message": result.message,
+                                **({"details": result.details} if result.details else {}),
                             },
                         )
                     results = _gateway_search_rows(result)

@@ -28,7 +28,11 @@ from mcp_server.config.env_vars import (  # noqa: E402
     get_index_snapshot_stall_seconds,
 )
 from mcp_server.config.index_config import INDEXING_DISABLED, indexing_disabled  # noqa: E402
-from mcp_server.config.settings import reload_settings, summary_call_limit_hint  # noqa: E402
+from mcp_server.config.settings import (  # noqa: E402
+    profile_endpoint_setting,
+    reload_settings,
+    summary_call_limit_hint,
+)
 from mcp_server.core.repo_resolver import RepoResolver  # noqa: E402
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher  # noqa: E402
 from mcp_server.health.repo_status import build_health_row  # noqa: E402
@@ -1550,7 +1554,8 @@ def _build_prefill_writer(
             "(no summarization endpoint or permitted provider key).",
             writer.refusal()
             or "Configure the profile's summarization endpoint (for oss_high, "
-            "SEMANTIC_ENRICHMENT_BASE_URL) or a permitted provider key, then retry.",
+            f"{profile_endpoint_setting('SEMANTIC_ENRICHMENT_BASE_URL', 'enrichment_api_base')}) "
+            "or a permitted provider key, then retry.",
         )
     contract = {
         "profile_id": profile_id,

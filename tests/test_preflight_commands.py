@@ -1,6 +1,24 @@
+import sqlite3
+import subprocess
+from contextlib import closing
+
+import pytest
 from click.testing import CliRunner
 
 from mcp_server.cli.preflight_commands import PreflightResult, preflight, run_preflight
+from mcp_server.config.index_config import INDEX_CONFIG_NAME, indexing_disabled_message
+from mcp_server.config.settings import get_settings
+from mcp_server.health.repository_readiness import (
+    ReadinessClassifier,
+    RepositoryReadiness,
+    RepositoryReadinessState,
+)
+from mcp_server.storage.repository_registry import RepositoryRegistry
+from mcp_server.storage.sqlite_store import SQLiteStore
+from mcp_server.utils.index_discovery import IndexDiscovery
+
+SCHEMA = str(SQLiteStore.SCHEMA_VERSION)
+SYNC = "mcp-index repository sync --force-full"
 
 
 class _NoRegisteredRepo:
@@ -214,3 +232,166 @@ def test_preflight_warns_when_registered_repo_index_is_empty(monkeypatch):
 
     assert result.status == "warning"
     assert any("readiness is index_empty" in check.message for check in result.checks)
+
+
+def _printed(capsys):
+    """Run the command. CliRunner misses the output when pytest's live logging is on."""
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exited:
+        preflight.main([], prog_name="preflight")
+    assert exited.value.code == 0
+    return capsys.readouterr().out
+
+
+@pytest.fixture
+def checkout(tmp_path, monkeypatch):
+    """A Git checkout with its own registry, as the current folder."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for args in (
+        ["init", "-qb", "main"],
+        ["config", "user.email", "t@example.com"],
+        ["config", "user.name", "Test"],
+        ["commit", "-q", "--allow-empty", "-m", "first"],
+    ):
+        subprocess.run(["git", *args], cwd=repo, check=True)
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("MCP_REPO_REGISTRY", str(tmp_path / "registry.json"))
+    monkeypatch.setenv("MCP_INDEX_PATHS", ".mcp-index")
+    monkeypatch.delenv("INDEX_SCHEMA_VERSION", raising=False)
+    monkeypatch.setattr("mcp_server.config.settings._settings", None)
+    return repo
+
+
+def _index(repo, schema, name="current.db"):
+    path = repo / ".mcp-index" / name
+    path.parent.mkdir(exist_ok=True)
+    SQLiteStore(str(path)).close()
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("DELETE FROM schema_version")
+        conn.execute("INSERT INTO schema_version (version, description) VALUES (?, 'x')", (schema,))
+        conn.commit()
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    return path
+
+
+def _files(repo):
+    return {path.name: path.read_bytes() for path in (repo / ".mcp-index").iterdir()}
+
+
+def _startup_accepts(repo):
+    settings = get_settings()
+    return bool(
+        IndexDiscovery(repo).get_local_index_path(
+            requested_schema_version=settings.index_schema_version,
+            strict_compatibility=settings.strict_index_compatibility,
+        )
+    )
+
+
+@pytest.mark.parametrize("name", ["current.db", "code_index.db"])
+@pytest.mark.parametrize("schema", ["2", "5", "99"])
+def test_preflight_reports_an_index_that_startup_refuses(checkout, schema, name, capsys):
+    _index(checkout, schema, name)
+    before = _files(checkout)
+
+    output = _printed(capsys)
+
+    assert "Preflight status: warning" in output
+    assert f"{name} at startup: it has index schema {schema}, and schema {SCHEMA}" in output
+    assert f"mcp-index repository register . && {SYNC}" in output
+    assert _files(checkout) == before, "Preflight only reads"
+    assert not _startup_accepts(checkout)
+
+
+@pytest.mark.parametrize("other", [None, "5"])
+def test_preflight_accepts_an_index_that_startup_accepts(checkout, other):
+    _index(checkout, SCHEMA)
+    if other:
+        _index(checkout, other, "code_index.db")
+    result = run_preflight()
+    assert result.status == "ready", result.checks
+    assert _startup_accepts(checkout)
+
+
+def test_preflight_uses_the_schema_that_is_configured_for_startup(checkout, monkeypatch, capsys):
+    _index(checkout, SCHEMA)
+    monkeypatch.setenv("INDEX_SCHEMA_VERSION", "2")
+    output = _printed(capsys)
+    assert f"it has index schema {SCHEMA}, and schema 2 is required" in output
+    assert "\n   Next: unset INDEX_SCHEMA_VERSION\n" in output and SYNC not in output
+    assert not _startup_accepts(checkout)
+
+
+def test_preflight_reports_a_registered_repository_that_is_not_ready(checkout, capsys):
+    RepositoryRegistry().register_repository(str(checkout))
+    advice = f"\n   Next: {SYNC}\n"
+    assert f"Registered repository readiness is missing_index.{advice}" in _printed(capsys)
+
+    path = _index(checkout, SCHEMA)
+    assert f"Registered repository readiness is index_empty.{advice}" in _printed(capsys)
+
+    path.write_bytes(b"not a database" * 100)
+    assert f"Registered repository readiness is corrupt_sqlite.{advice}" in _printed(capsys)
+
+    path.unlink()
+    _index(checkout, "2")
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("DROP TABLE chunk_summaries")
+        conn.commit()
+    output = _printed(capsys)
+    assert f"Registered repository readiness is missing_schema.{advice}" in output
+    assert "at startup" not in output
+
+
+def test_preflight_does_not_call_an_upgradable_registered_index_refused(checkout, capsys):
+    """The server upgrades a registered index when it opens it."""
+    RepositoryRegistry().register_repository(str(checkout))
+    path = _index(checkout, "5")
+    assert "at startup" not in _printed(capsys)
+    SQLiteStore(str(path)).close()
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone() == (int(SCHEMA),)
+
+
+@pytest.mark.parametrize(
+    "state, indexed, rebuild",
+    [
+        ("missing_provenance", None, True),
+        ("scheme_mismatch", "old", True),
+        ("stale_commit", "old", True),
+        ("stale_commit", "head", False),  # tracked edits
+        ("wrong_branch", "head", False),
+        ("index_locked", "head", False),
+        ("index_rebuilding", "old", False),
+    ],
+)
+def test_preflight_advises_a_rebuild_only_where_it_helps(
+    checkout, monkeypatch, state, indexed, rebuild
+):
+    RepositoryRegistry().register_repository(str(checkout))
+    readiness = RepositoryReadiness(
+        state=RepositoryReadinessState(state),
+        current_commit="head",
+        last_indexed_commit=indexed,
+        remediation="The shared advice.",
+    )
+    monkeypatch.setattr(
+        ReadinessClassifier, "classify_registered", lambda *args, **kwargs: readiness
+    )
+    checks = [c for c in run_preflight().checks if f"readiness is {state}." in c.message]
+    assert [c.command for c in checks] == [SYNC if rebuild else "The shared advice."]
+
+
+def test_preflight_does_not_advise_a_rebuild_while_indexing_is_disabled(checkout):
+    RepositoryRegistry().register_repository(str(checkout))
+    (checkout / INDEX_CONFIG_NAME).write_text('{"enabled": false}')
+    checks = [c for c in run_preflight().checks if "readiness is missing_index." in c.message]
+    assert [c.command for c in checks] == [indexing_disabled_message(checkout)]
+
+
+def test_preflight_says_when_it_could_not_check_the_index(checkout, monkeypatch):
+    (checkout.parent / "registry.json").write_text("not json")
+    result = run_preflight()
+    assert result.status == "warning"
+    assert any("could not be checked (JSONDecodeError)" in c.message for c in result.checks)

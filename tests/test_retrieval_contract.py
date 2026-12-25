@@ -17,9 +17,11 @@ from mcp_server.artifacts.semantic_profiles import SemanticProfileRegistry
 from mcp_server.cli import stdio_runner
 from mcp_server.client import search_result_for_gateway
 from mcp_server.client_types import SearchRequestError
+from mcp_server.config.env_vars import QdrantAuthConfigError
 from mcp_server.config.settings import ModelEndpointRefused
 from mcp_server.core.path_resolver import PathResolver
 from mcp_server.dispatcher import EnhancedDispatcher, SimpleDispatcher
+from mcp_server.dispatcher.dispatcher_enhanced import _semantic_borrower
 from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadiness,
@@ -160,6 +162,75 @@ def test_unavailable_semantic_index_logs_only_a_refusal_in_full(
         assert indexer is None
     assert f"Semantic generation unavailable ({logged})" in caplog.text
     assert "private detail" not in caplog.text
+
+
+@pytest.mark.parametrize("refused", [True, False])
+def test_failed_lease_keeps_only_our_own_refusal(
+    dispatcher: EnhancedDispatcher,
+    ctx: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    refused: bool,
+) -> None:
+    """Later errors chain what the lease keeps, so it must hold no other text and no frames."""
+
+    def lease(*args: Any, **kwargs: Any) -> None:
+        try:
+            raise RuntimeError("private detail")
+        except RuntimeError as exc:
+            if not refused:
+                raise
+            refusal = ModelEndpointRefused("Set PROFILE_KEY to a real key.")
+            raise RuntimeError(f"outer {exc}") from refusal
+
+    monkeypatch.setattr(dispatcher, "_semantic_enabled", True)
+    monkeypatch.setattr(dispatcher, "_semantic_registry", SimpleNamespace(lease=lease))
+    with dispatcher._semantic_lease(ctx):
+        kept = _semantic_borrower.get()[3]
+    if refused:
+        assert repr(kept) == "ModelEndpointRefused('Set PROFILE_KEY to a real key.')"
+        assert kept.__traceback__ is kept.__context__ is kept.__cause__ is None
+    else:
+        assert kept is None
+
+
+@pytest.mark.parametrize("stage", ["open", "query"])
+@pytest.mark.parametrize(
+    "failure, reason",
+    [
+        (ModelEndpointRefused("Set PROFILE_KEY to a real key."), "Set PROFILE_KEY to a real key."),
+        (QdrantAuthConfigError("Set QDRANT_API_KEY."), "Set QDRANT_API_KEY."),
+        (RuntimeError("private query at http://user:private@host"), None),
+    ],
+)
+async def test_failed_semantic_search_explains_only_our_own_refusal(
+    client: IndexItClient,
+    inventory: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: Exception,
+    reason: str | None,
+    stage: str,
+) -> None:
+    fails = Mock(side_effect=failure)
+    if stage == "open":
+        monkeypatch.setattr(client.dispatcher, "_semantic_enabled", True)
+        registry = SimpleNamespace(lease=fails)
+        monkeypatch.setattr(client.dispatcher, "_semantic_registry", registry)
+    else:
+        indexer = SimpleNamespace(search=fails)
+        monkeypatch.setattr(client.dispatcher, "_get_semantic_indexer", lambda _: indexer)
+
+    reply = await _call(query="mint", semantic=True, error=True)
+    result = client.search_code(ClientSearchOptions(query="mint", semantic=True))
+
+    assert fails.call_count == 2
+    assert reply["code"] == result.code == "semantic_search_failed"
+    assert reply["message"] == result.message
+    assert result.details == reply.get("details") == reason
+    assert ("details" in reply) is (reason is not None)
+    assert "private" not in json.dumps(reply) + str(result) + caplog.text
+    searched = [r.getMessage() for r in caplog.records if "Search failed (" in r.getMessage()]
+    assert len(searched) == 2 and all((reason or "SemanticSearchFailure") in m for m in searched)
 
 
 @pytest.mark.parametrize(
