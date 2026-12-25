@@ -479,5 +479,10 @@ abandon a stuck mutating worker while it owns the repository fence. Failed or
 timed-out retirement keeps dependencies alive while draining; a five-second
 process watchdog exits unsuccessfully if drainage cannot finish. A supervisor
 must restart that process; readiness still refuses incomplete generations.
+Ending one repository's watch (unregistering it, or turning off its automatic sync)
+does not start that watchdog. The service keeps running and closes that repository's
+storage once the syncs started by that watch finish. The time limits on single files
+and vector batches still apply. If a sync never finishes, the log has one warning and
+the repository is not watched again until the service restarts.
 STDIO also uses bounded shutdown. Neither surface promises in-process recovery
 from arbitrary stuck native plugin code.

@@ -177,6 +177,8 @@ def test_stop_and_unregister_are_clean_while_saturated(stalled, action):
         stalled.watcher.stop_watching_all()
     else:
         stalled.watcher.remove_repository(stalled.repo_id)
+        # The call itself waits only briefly for a slow writer.
+        stalled.watcher._retirements[stalled.repo_id].join(20)
     assert time.monotonic() - started < 20
     releaser.join()
     assert not stalled.observer.is_alive()

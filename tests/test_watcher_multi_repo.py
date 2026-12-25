@@ -1,5 +1,9 @@
 """Tests for MultiRepositoryWatcher and handler-level branch/gitignore filters."""
 
+import fcntl
+import os
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -11,6 +15,7 @@ from watchdog.observers import Observer
 
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.dispatcher.dispatcher_enhanced import IndexResult, IndexResultStatus
+from mcp_server.utils import grammar_cache
 from mcp_server.watcher.sweeper import WatcherSweeper
 from mcp_server.watcher_multi_repo import MultiRepositoryHandler, MultiRepositoryWatcher
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
@@ -23,6 +28,7 @@ from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
 def _make_repo_context(workspace_root: Path, tracked_branch: str = "main") -> RepoContext:
     store = Mock()
     info = Mock()
+    info.path = str(workspace_root)
     info.tracked_branch = tracked_branch
     info.registration_id = None
     return RepoContext(
@@ -916,3 +922,292 @@ class TestArtifactPublishTriggers:
             assert "repo-2" not in watcher.observers
         finally:
             watcher.stop_watching_all()
+
+
+_END_ONE_WATCH_PROBE = r"""
+import os, subprocess, sys, time
+from pathlib import Path
+
+def fail(*error):
+    # Python's own status for an error is 1, the same as a server that ends itself.
+    sys.__excepthook__(*error)
+    sys.stderr.flush()
+    os._exit(3)
+
+sys.excepthook = fail
+import psutil
+from mcp_server.core import lifecycle
+from mcp_server.core.repo_resolver import RepoResolver
+from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
+from mcp_server.storage.git_index_manager import GitAwareIndexManager
+from mcp_server.storage.repository_registry import RepositoryRegistry
+from mcp_server.storage.store_registry import StoreRegistry
+from mcp_server.watcher_multi_repo import MultiRepositoryWatcher
+
+waiter, change, first, second = sys.argv[1:]
+lifecycle._RETIREMENT_GRACE_SECONDS = 1  # A stuck retirement used to end the process.
+
+def git(repo, *args):
+    done = subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
+    return done.stdout.strip()
+
+def meet(point):
+    print(point, flush=True)
+    assert sys.stdin.readline(), "the test has gone"
+
+registry = RepositoryRegistry(Path("registry.json").resolve())
+stores = StoreRegistry.for_registry(registry)
+dispatcher = EnhancedDispatcher(
+    plugins=[], use_plugin_factory=False, enable_advanced_features=False,
+    semantic_search_enabled=False, memory_aware=False, multi_repo_enabled=False,
+)
+resolver = RepoResolver(registry, stores)
+manager = GitAwareIndexManager(registry, dispatcher, resolver, stores)
+ids = {repo: registry.register_repository(repo, artifact_enabled=False) for repo in (first, second)}
+for repo_id in ids.values():
+    assert manager.rebuild_repository_index(repo_id).action == "full_index"
+watcher = MultiRepositoryWatcher(registry, dispatcher, manager, repo_resolver=resolver)
+watcher.running = True
+
+def reconcile():
+    # What the commit monitor does with every registry change.
+    watcher._reconcile_registry(registry.get_all_repositories())
+    return set(watcher.watchers)
+
+def wait_until_watching(expected):
+    # Shorter than the 30 s a writer waits for the lock when nothing calls it off.
+    deadline = time.monotonic() + 15
+    while reconcile() != expected:
+        assert time.monotonic() < deadline, f"watching {set(watcher.watchers)}"
+        time.sleep(0.05)
+
+def start_sync(repo):
+    watcher.on_git_commit(ids[repo], git(repo, "rev-parse", "HEAD"))
+    return watcher._pending_syncs[ids[repo]][-1][0]
+
+def is_indexed(repo):
+    return registry.get(ids[repo]).last_indexed_commit == git(repo, "rev-parse", "HEAD")
+
+def set_auto_sync(value):
+    with registry._transaction(write=True):
+        registry._registry[ids[first]]["auto_sync"] = value
+
+wait_until_watching(set(ids.values()))
+meet("ready")  # From here on the test holds the first repository's writer lock.
+if waiter == "commit":
+    git(first, "commit", "--allow-empty", "-m", "next")
+    start_sync(first)
+else:
+    Path(first, "hello.py").write_text("print('changed')\n")
+    git(first, "commit", "-am", "next")
+lock = str(Path(first, ".mcp-index", "writer.lock"))
+deadline = time.monotonic() + 30
+while not any(file.path == lock for file in psutil.Process().open_files()):
+    assert time.monotonic() < deadline, "nothing waits for the lock"
+    time.sleep(0.05)
+
+if change == "unregister":
+    assert registry.unregister_repository(ids[first])
+else:
+    set_auto_sync(False)
+assert reconcile() == {ids[second]}
+if change == "unregister":
+    ids[first] = registry.register_repository(first, artifact_enabled=False)
+else:
+    assert not is_indexed(first)
+    set_auto_sync(True)
+wait_until_watching(set(ids.values()))
+time.sleep(1.5)  # Outlast the old limit.
+
+git(second, "commit", "--allow-empty", "-m", "next")
+start_sync(second).result(timeout=30)
+assert is_indexed(second) and watcher.observers[ids[second]].is_alive()
+again = start_sync(first)
+meet("others unaffected")  # The test releases the lock.
+again.result(timeout=30)
+assert is_indexed(first)
+watcher.stop_watching_all()
+dispatcher.shutdown()
+stores.shutdown()
+print("done", flush=True)
+"""
+
+
+@pytest.mark.parametrize(
+    "waiter, change", [("commit", "unregister"), ("file event", "auto sync off")]
+)
+def test_ending_one_watch_calls_off_only_its_writer_wait(tmp_path, waiter, change):
+    """This test is the other process that holds one repository's writer lock."""
+    first, _ = build_temp_repo(tmp_path, "first", seed_files={"hello.py": "print('one')\n"})
+    second, _ = build_temp_repo(tmp_path, "second", seed_files={"hello.py": "print('two')\n"})
+    for repo in (first, second):
+        (repo / ".git" / "info" / "exclude").write_text("/.mcp-index/\n")
+        (repo / ".mcp-index").mkdir(exist_ok=True)
+    home = tmp_path / "home"
+    home.mkdir()
+    # The empty home hides the prefetched grammars.
+    grammars = {
+        grammar_cache.CACHE_DIR_ENV: grammar_cache.resolve_cache_root(),
+        grammar_cache.LIBS_DIR_ENV: grammar_cache.libs_dir(),
+    }
+    with (tmp_path / "stderr.log").open("w+") as log:
+        probe = subprocess.Popen(
+            [sys.executable, "-c", _END_ONE_WATCH_PROBE, waiter, change, str(first), str(second)],
+            cwd=tmp_path,
+            env={
+                "PATH": os.environ.get("PATH", os.defpath),
+                "HOME": str(home),
+                "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+                "PYTHON_DOTENV_DISABLED": "1",
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+                "MCP_INDEX_STORAGE_PATH": str(tmp_path / "indexes"),
+                "MCP_ALLOWED_ROOTS": str(tmp_path),
+                "SEMANTIC_SEARCH_ENABLED": "false",
+                **{name: str(path) for name, path in grammars.items() if path is not None},
+            },
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=log,
+            text=True,
+        )
+        limit = threading.Timer(120, probe.kill)
+        limit.start()
+
+        reached = []
+
+        def outcome():
+            status = probe.wait(timeout=10)
+            log.seek(0)
+            if "ready" not in reached:
+                cause = "the probe failed in its setup"
+            elif status == 1:
+                cause = "the server ended itself"
+            else:
+                cause = "the probe failed"
+            return f"{cause}: status {status} after {reached}\n{log.read()}"
+
+        def meet(point):
+            for line in probe.stdout:
+                if line.strip() == point:
+                    reached.append(point)
+                    return
+            pytest.fail(outcome())
+
+        def go_on():
+            probe.stdin.write("\n")
+            probe.stdin.flush()
+
+        try:
+            meet("ready")
+            with (first / ".mcp-index" / "writer.lock").open("w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                go_on()
+                meet("others unaffected")
+            go_on()
+            meet("done")
+            assert probe.wait(timeout=20) == 0, outcome()
+        finally:
+            limit.cancel()
+            if probe.poll() is None:
+                probe.kill()
+            probe.wait(timeout=5)
+            probe.stdin.close()
+            probe.stdout.close()
+
+
+@pytest.mark.parametrize("afterwards", ["watch again", "stop all"])
+def test_a_running_writer_is_waited_for_after_its_watch_ends(tmp_path, monkeypatch, afterwards):
+    """It holds the lock, so its storage stays open and nothing replaces it yet."""
+    roots = {name: tmp_path / name for name in ("repo-1", "repo-2")}
+    for root in roots.values():
+        root.mkdir()
+    contexts = {root: _make_repo_context(root) for root in roots.values()}
+    writing, finish = threading.Event(), threading.Event()
+
+    def sync(*_args, **_kwargs):
+        writing.set()
+        assert finish.wait(30)
+        return Mock(action="up_to_date")
+
+    store_registry = Mock()
+    watcher = MultiRepositoryWatcher(
+        _make_registry({name: _make_repo_info(str(root)) for name, root in roots.items()}),
+        _make_dispatcher(),
+        Mock(sync_repository_index=Mock(side_effect=sync)),
+        repo_resolver=_make_repo_resolver(contexts),
+        store_registry=store_registry,
+        sweeper=Mock(),
+    )
+    monkeypatch.setattr("mcp_server.watcher_multi_repo._RETIREMENT_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(watcher.git_monitor, "start", lambda: None)
+    watcher.start_watching_all()
+    try:
+        watcher.on_git_commit("repo-1", "c" * 40)
+        assert writing.wait(10)
+        watcher._stop_repo_watcher("repo-1")
+        watcher._start_repo_watcher("repo-1", str(roots["repo-1"]))
+        assert set(watcher.watchers) == {"repo-2"}
+        assert watcher.observers["repo-2"].is_alive()
+        store_registry.close.assert_not_called()
+        if afterwards == "watch again":
+            finish.set()
+            watcher._retirements["repo-1"].join(10)
+            store_registry.close.assert_called_once_with(
+                "repo-1", expected_owner=contexts[roots["repo-1"]].registry_entry
+            )
+            watcher._start_repo_watcher("repo-1", str(roots["repo-1"]))
+            assert set(watcher.watchers) == {"repo-1", "repo-2"}
+            watcher.sweeper.request_rescan.assert_called_once_with("repo-1")
+        else:
+            stopping = threading.Thread(target=watcher.stop_watching_all, daemon=True)
+            stopping.start()
+            stopping.join(0.3)
+            assert stopping.is_alive(), "the service stopped without its writer"
+            finish.set()
+            stopping.join(10)
+            assert not stopping.is_alive()
+            store_registry.close.assert_called_once()
+    finally:
+        finish.set()
+        watcher.stop_watching_all()
+
+
+def test_ending_many_watches_at_once_shares_one_wait(tmp_path, monkeypatch):
+    names = [f"repo-{index}" for index in range(4)]
+    contexts = {}
+    for name in names:
+        (tmp_path / name).mkdir()
+        contexts[tmp_path / name] = _make_repo_context(tmp_path / name)
+    writing, finish = threading.Semaphore(0), threading.Event()
+
+    def sync(*_args, **_kwargs):
+        writing.release()
+        assert finish.wait(30)
+        return Mock(action="up_to_date")
+
+    watcher = MultiRepositoryWatcher(
+        _make_registry({name: _make_repo_info(str(tmp_path / name)) for name in names}),
+        _make_dispatcher(),
+        Mock(sync_repository_index=Mock(side_effect=sync)),
+        repo_resolver=_make_repo_resolver(contexts),
+        sweeper=Mock(),
+    )
+    monkeypatch.setattr("mcp_server.watcher_multi_repo._RETIREMENT_WAIT_SECONDS", 1.0)
+    monkeypatch.setattr(watcher.git_monitor, "start", lambda: None)
+    watcher.start_watching_all()
+    try:
+        for name in names:
+            watcher.on_git_commit(name, "c" * 40)
+            assert writing.acquire(timeout=10)
+        started = time.monotonic()
+        watcher._reconcile_registry({})
+        assert time.monotonic() - started < 3, "the waits were added up"
+        assert not watcher.watchers
+        assert all(watcher._retirements[name].is_alive() for name in names)
+    finally:
+        finish.set()
+        watcher.stop_watching_all()

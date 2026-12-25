@@ -8,6 +8,7 @@ import hashlib
 import logging
 import subprocess
 import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -17,11 +18,10 @@ from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from .artifacts.commit_artifacts import CommitArtifactManager
 from .config.index_config import skip_disabled_repository
 from .core.ignore_patterns import EXCLUDED_DIR_PARTS, build_walker_filter
-from .core.lifecycle import retirement_watchdog
 from .core.repo_context import RepoContext
 from .core.repo_resolver import RepoResolver, run_repository_mutation
 from .dispatcher.dispatcher_enhanced import EnhancedDispatcher, IndexResult, IndexResultStatus
-from .indexing.lock_registry import live_rebuild_owner, lock_registry
+from .indexing.lock_registry import WriterWaitCancelled, live_rebuild_owner, lock_registry
 from .plugins.language_registry import get_all_extensions
 from .storage.git_index_manager import GitAwareIndexManager, should_reindex_for_branch
 from .storage.repository_registry import RepositoryRegistry
@@ -31,6 +31,10 @@ from .watcher.event_queue import event_paths
 from .watcher.sweeper import SYNCED_ACTIONS, WatcherSweeper, sync_needs_retry
 
 logger = logging.getLogger(__name__)
+
+#: How long ending watches waits for their writers, in total, before it leaves the
+#: rest to the retirement threads. Below the shutdown grace period.
+_RETIREMENT_WAIT_SECONDS = 1.0
 
 
 class GitMonitor:
@@ -411,6 +415,8 @@ class MultiRepositoryHandler(FileSystemEventHandler):
                 expected_registration_id=self.ctx.registry_entry.registration_id,
                 require_auto_sync=True,
             )
+        except WriterWaitCancelled:
+            return False  # The watch ended; a rescan would be for nobody.
         except Exception as exc:
             logger.warning("Committed event reconciliation deferred (%s)", type(exc).__name__)
             # One attempt now stands for a whole batch, so it must be retried.
@@ -513,6 +519,8 @@ class MultiRepositoryWatcher:
         self.git_monitor = GitMonitor(registry, self.on_git_commit, self._reconcile_registry)
         self._watch_lock = threading.RLock()
         self._pending_syncs: Dict[str, list[tuple[Future, threading.Event]]] = {}
+        # repo_id -> thread that ends its last watch; joined by stop_watching_all.
+        self._retirements: Dict[str, threading.Thread] = {}
 
         self.query_cache = None
         self.path_resolver = None
@@ -545,6 +553,7 @@ class MultiRepositoryWatcher:
             if info.auto_sync and info.active
         }
         with self._watch_lock:
+            retirements = {}
             for repo_id, handler in list(self.watchers.items()):
                 info = desired.get(repo_id)
                 if (
@@ -555,7 +564,8 @@ class MultiRepositoryWatcher:
                         != getattr(handler.ctx.registry_entry, "registration_id", None)
                     )
                 ):
-                    self._stop_repo_watcher(repo_id)
+                    retirements[repo_id] = self._begin_retirement(repo_id)
+            self._await_retirements(retirements)
             for repo_id, info in desired.items():
                 self._start_repo_watcher(repo_id, info.path)
 
@@ -874,6 +884,10 @@ class MultiRepositoryWatcher:
 
         self.executor.shutdown(wait=True, cancel_futures=True)
 
+        # A writer that outlived its watch must end before its storage is released.
+        for retirement in list(self._retirements.values()):
+            retirement.join()
+
         self.watchers.clear()
         self.observers.clear()
 
@@ -909,10 +923,18 @@ class MultiRepositoryWatcher:
             self.registry.unregister_repository(repo_id, expected_owner=repo_info)
 
     def _stop_repo_watcher(self, repo_id: str, repo_info=None) -> None:
-        with retirement_watchdog():
-            MultiRepositoryWatcher._retire_repo_watcher(self, repo_id, repo_info)
+        """End one repository's watch without ending the service.
 
-    def _retire_repo_watcher(self, repo_id: str, repo_info=None) -> None:
+        Writers of this repository that wait for the writer lock give up. One
+        that holds it cannot be interrupted safely, so a thread waits for it and
+        only then closes the storage. Until that is done the repository is not
+        watched again, and ``stop_watching_all`` waits for the thread.
+        """
+        retirement = MultiRepositoryWatcher._begin_retirement(self, repo_id, repo_info)
+        MultiRepositoryWatcher._await_retirements({repo_id: retirement})
+
+    def _begin_retirement(self, repo_id: str, repo_info=None) -> threading.Thread:
+        """Stop one repository's watch; the returned thread releases what it used."""
         with self._watch_lock:
             observer = self.observers.pop(repo_id, None)
             handler = self.watchers.pop(repo_id, None)
@@ -922,8 +944,52 @@ class MultiRepositoryWatcher:
                 future.cancel()
             if observer is not None:
                 observer.stop()
+            retirement = threading.Thread(
+                target=MultiRepositoryWatcher._finish_retirement,
+                args=(
+                    self,
+                    repo_id,
+                    observer,
+                    [future for future, _retired in pending],
+                    self._retirements.get(repo_id),
+                    handler,
+                    repo_info,
+                ),
+                daemon=True,
+                name="watcher-retirement",
+            )
+            # Started first: a thread that failed to start could never be joined.
+            retirement.start()
+            self._retirements[repo_id] = retirement
+            return retirement
+
+    @staticmethod
+    def _await_retirements(retirements: Dict[str, threading.Thread]) -> None:
+        """Give the writers of ended watches one short, shared time to finish."""
+        deadline = time.monotonic() + _RETIREMENT_WAIT_SECONDS
+        for repo_id, retirement in retirements.items():
+            retirement.join(max(0.0, deadline - time.monotonic()))
+            if retirement.is_alive():
+                logger.warning(
+                    "A writer of %s is still running after its watch ended; "
+                    "its storage stays open until it finishes",
+                    repo_id,
+                )
+
+    def _finish_retirement(
+        self, repo_id: str, observer, futures, previous, handler, repo_info
+    ) -> None:
+        """Wait for every writer of an ended watch, then release what it used."""
+        try:
+            if previous is not None:
+                previous.join()
+            if observer is not None:
                 observer.join()
-        for future, _retired in pending:
+        except Exception as exc:
+            # Never close storage under a writer that may still be running.
+            logger.error("Could not drain the watch of %s: %s", repo_id, type(exc).__name__)
+            return
+        for future in futures:
             if not future.cancelled():
                 try:
                     future.result()
@@ -937,23 +1003,29 @@ class MultiRepositoryWatcher:
         owner = handler.ctx.registry_entry if handler is not None else repo_info
         if owner is None:
             return
-        if self.store_registry is not None and hasattr(self.store_registry, "close"):
-            self.store_registry.close(repo_id, expected_owner=owner)
         # Plugins are shared by repo ID, not registration; their lifecycle manager owns eviction.
-        if self.semantic_indexer_registry is not None and hasattr(
-            self.semantic_indexer_registry, "evict"
+        for resource, method, arguments in (
+            (self.store_registry, "close", {}),
+            (self.semantic_indexer_registry, "evict", {}),
+            (self.dispatcher, "evict_repository_state", {"repo_root": repo_root}),
         ):
-            self.semantic_indexer_registry.evict(repo_id, expected_owner=owner)
-        if hasattr(self.dispatcher, "evict_repository_state"):
-            self.dispatcher.evict_repository_state(
-                repo_id, repo_root=repo_root, expected_owner=owner
-            )
+            release = getattr(resource, method, None)
+            if release is None:
+                continue
+            try:
+                release(repo_id, **arguments, expected_owner=owner)
+            except Exception as exc:
+                logger.error("%s failed for retired %s: %s", method, repo_id, type(exc).__name__)
 
     def _start_repo_watcher(self, repo_id: str, repo_path: str):
         """Start watching a specific repository."""
         with self._watch_lock:
             if repo_id in self.observers:
                 return
+            retirement = self._retirements.get(repo_id)
+            if retirement is not None and retirement.is_alive():
+                logger.info("Not watching %s yet: its previous watch is still ending", repo_id)
+                return  # The commit monitor tries again.
 
             try:
                 repo_root = Path(repo_path)
@@ -989,6 +1061,9 @@ class MultiRepositoryWatcher:
                 self.watchers[repo_id] = handler
 
                 logger.info("Started watching repository: %s at %s", repo_id, repo_path)
+                if self._retirements.pop(repo_id, None) is not None:
+                    # Changes made, or syncs dropped, while it was not watched.
+                    self.request_rescan(repo_id)
                 # Still watched, so enabling it again needs no restart.
                 skip_disabled_repository(repo_root)
 
@@ -1035,7 +1110,10 @@ class MultiRepositoryWatcher:
 
     def _sync_admitted_repository(self, repo_id, commit, owner, retired, *, force_full=False):
         try:
-            with lock_registry.acquire(repo_id, repo_path=Path(owner.path)):
+            with (
+                lock_registry.waits_end_with(retired),
+                lock_registry.acquire(repo_id, repo_path=Path(owner.path)),
+            ):
                 # A rescan may have tried this commit before the monitor reported it.
                 if not retired.is_set() and not self._build_failed_at(
                     repo_id, owner.registration_id, commit

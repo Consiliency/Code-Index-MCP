@@ -26,6 +26,8 @@ from watchdog.events import (
 from watchdog.observers import Observer
 from watchdog.observers.api import EventDispatcher
 
+from ..indexing.lock_registry import WriterWaitCancelled, lock_registry
+
 logger = logging.getLogger(__name__)
 
 #: The only events that can change an index. Passed to ``schedule`` so that
@@ -192,8 +194,12 @@ class BoundedObserver(Observer):  # type: ignore[misc, valid-type]
             )
         else:
             try:
-                self._change_handler.on_changes(changes.events, self.should_keep_running)
+                # Stopping this observer must not wait out another process's build.
+                with lock_registry.waits_end_with(self.stopped_event):
+                    self._change_handler.on_changes(changes.events, self.should_keep_running)
                 return
+            except WriterWaitCancelled:
+                return  # The watch ended, so there is nothing left to recover.
             except Exception as exc:
                 lost = len(changes.events)
                 logger.warning(
