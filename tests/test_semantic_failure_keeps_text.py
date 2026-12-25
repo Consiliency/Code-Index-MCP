@@ -1054,6 +1054,9 @@ def test_missing_vector_store_key_is_explained_everywhere(index, monkeypatch):
     assert reason in _reindex_tool(index, index.repo / "hello.py")["details"]
 
 
+PEM_BEGIN, PEM_END = (f"-----{edge} PRIVATE KEY-----" for edge in ("BEGIN", "END"))
+
+
 @pytest.mark.parametrize(
     "text, shown",
     [
@@ -1064,10 +1067,51 @@ def test_missing_vector_store_key_is_explained_everywhere(index, monkeypatch):
         ("QDRANT_API_KEY=falsehood", "[REDACTED]"),
         ("QDRANT_API_KEY = private-value", "[REDACTED]"),
         ("password: private-value; next", "[REDACTED]; next"),
+        ("x.my-api_key.name\t=\tprivate-value, next", "[REDACTED], next"),
+        ("sk-abcdef.token=private-value", "[REDACTED]"),
+        ("Authorization: Bearer private-value", "[REDACTED]"),
+        ("Authorization: Basic cHJpdmF0ZQ== next", "[REDACTED] next"),
+        ("token: bearer password = private-value", "[REDACTED] [REDACTED]"),
+        (f"{PEM_BEGIN}\nprivate\n{PEM_END}token=private", "[REDACTED][REDACTED]"),
+        (f"key {PEM_BEGIN}\nprivate", "key [REDACTED]"),
+        (f"secret: {PEM_BEGIN}\nprivate\n{PEM_END} next", "[REDACTED] next"),
+        ("https://user:private@host/path", "https://[REDACTED]host/path"),
+        ("no token here, only words: see docs", None),
     ],
 )
 def test_redaction_keeps_switches_but_no_values(text, shown):
     assert _redact_secrets(text) == (shown or text)
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "token",
+        "a",
+        "token ",
+        "token:basic ",
+        "bearer ",
+        " ",
+        "://a:",
+        PEM_BEGIN,
+        PEM_END,
+        "KEY-----",
+    ],
+)
+def test_redaction_time_grows_with_the_text_only(unit):
+    """The cost follows the length of the text."""
+
+    def cost(count):
+        text, best = "token" + unit * count, float("inf")
+        for _ in range(3):
+            runs, start = 0, time.process_time()
+            while (spent := time.process_time() - start) < 0.005:
+                _redact_secrets(text)
+                runs += 1
+            best = min(best, spent / runs)
+        return best
+
+    assert cost(400) < 24 * cost(50)
 
 
 @pytest.mark.parametrize("text_failed", [False, True])
