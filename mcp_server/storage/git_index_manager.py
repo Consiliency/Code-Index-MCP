@@ -4183,7 +4183,7 @@ class GitAwareIndexManager:
                 # is repository-wide, so a stale stage whose registration or
                 # generation was replaced must leave the replacement's workers.
                 release_workers = getattr(self.dispatcher, "release_staged_plugin_workers", None)
-                if callable(release_workers) and self._stage_owner_is_current(repo_id, repo_info):
+                if callable(release_workers) and self._stage_owns_workers(repo_id, repo_info):
                     release_workers(repo_id)
 
     def _deletions_present_in_tree(
@@ -4220,16 +4220,20 @@ class GitAwareIndexManager:
         reason = admission(repo_id, root / relative, root, is_excluded)
         return reason if isinstance(reason, str) else None
 
-    def _stage_owner_is_current(self, repo_id: str, owner: Any) -> bool:
-        """Return True while the registry still names the stage's admitted owner."""
+    def _stage_owns_workers(self, repo_id: str, owner: Any) -> bool:
+        """Return True unless the repository's workers may belong to a newer owner.
+
+        They are the stage's own while the registry names its admitted owner,
+        and also once the repository is unregistered: nobody else is left to
+        release them then.
+        """
         try:
             current = self.registry.get_repository(repo_id)
         except Exception as exc:
             logger.debug("Stage owner lookup failed: %s", type(exc).__name__)
             return False
-        return (
-            current is not None
-            and getattr(current, "registration_id", None) == getattr(owner, "registration_id", None)
+        return current is None or (
+            getattr(current, "registration_id", None) == getattr(owner, "registration_id", None)
             and getattr(current, "index_generation", None)
             == getattr(owner, "index_generation", None)
         )
