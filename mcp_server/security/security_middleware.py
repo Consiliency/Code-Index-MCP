@@ -497,20 +497,23 @@ def require_auth(
     return require_permission(permission)
 
 
-# Settings whose name stays readable. Line breaks count as part of a value, because a JSON
-# answer has them in escaped form.
-_BEARER_VALUE = re.compile(r"(Bearer\s+)(?:Bearer\s++|[\S\x00-\x1f])++")
+# "Bearer" and the names of these settings stay readable. Line breaks count as part of a
+# value, because a JSON answer has them in escaped form.
+_BEARER_VALUE = re.compile(r"Bearer\s+(?:Bearer\s++|[\S\x00-\x1f])++")
 _SETTING_VALUE = re.compile(
     r"((?:JWT_SECRET_KEY|GITHUB_TOKEN|MCP_CLIENT_SECRET)=)(?=[\S\x00-\x1f])"
     r"(?:([\"'])(?:(?!\2)[\s\S])*\2)?[\S\x00-\x1f]*"
 )
+#: Marks a removed bearer value. The shared redaction leaves it alone, because it looks like
+#: a switch, unless it is part of something that is hidden as a whole.
+_BEARER_MARK = "\x1e\x1d"
 
 
 def _redact_answer_text(text: str) -> str:
-    text = _BEARER_VALUE.sub(r"\1[REDACTED]", text)
-    # The shared redaction would hide the name as well, but it leaves switches alone.
+    text = _BEARER_VALUE.sub("false" + _BEARER_MARK, text)
     text = redact_secrets(_SETTING_VALUE.sub(r"\1false", text)) or ""
-    return _SETTING_VALUE.sub(r"\1[REDACTED]", text)
+    text = _SETTING_VALUE.sub(r"\1[REDACTED]", text)
+    return text.replace("false" + _BEARER_MARK, "Bearer [REDACTED]").replace(_BEARER_MARK, "")
 
 
 def _redact_answer(value: Any) -> Any:
@@ -522,18 +525,27 @@ def _redact_answer(value: Any) -> Any:
     if isinstance(value, dict):
         return {
             _redact_answer_text(name): (
-                "[REDACTED]" if _names_credential(name, item) else _redact_answer(item)
+                _hidden(item) if _is_credential(name, item) else _redact_answer(item)
             )
             for name, item in value.items()
         }
     return value
 
 
-def _names_credential(name: str, value: Any) -> bool:
-    if not isinstance(value, str):
+def _hidden(value: Any) -> str:
+    return "Bearer [REDACTED]" if re.search(r"Bearer\s", str(value)) else "[REDACTED]"
+
+
+def _is_credential(name: str, value: Any) -> bool:
+    """Whether all of *value* is a credential, and not a switch or a count."""
+    if isinstance(value, str):
+        # Also under a neutral name: a redaction inside the name must not hide the answer. Quotes
+        # inside the value are escaped, so the pattern finds the one that opens it.
+        shown = (redact_secrets(f"{label}={json.dumps(value)}") or "" for label in (name, "x"))
+        return any(re.search(r'(?<!\\)"\[REDACTED\]"?\Z', text) for text in shown)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
-    shown = redact_secrets(f"{name}={json.dumps(value)}")
-    return shown in (f'{name}="[REDACTED]"', f'{name}="[REDACTED]')
+    return (redact_secrets(f'"{name}": {json.dumps(value)}') or "").endswith(": [REDACTED]")
 
 
 class SecretRedactionResponseMiddleware(BaseHTTPMiddleware):
@@ -556,9 +568,16 @@ class SecretRedactionResponseMiddleware(BaseHTTPMiddleware):
         body: str | bytes = b"".join(chunks)
         text = body.decode("utf-8", errors="replace")
         try:
-            answer = json.loads(text)
+            # With a name given twice, only the last value counts and is sent.
+            repeated: list[bool] = []
+
+            def read(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+                repeated.append(len(dict(pairs)) < len(pairs))
+                return dict(pairs)
+
+            answer = json.loads(text, object_pairs_hook=read)
             redacted = _redact_answer(answer)
-            if redacted != answer:
+            if redacted != answer or any(repeated):
                 body = json.dumps(redacted, separators=(",", ":"))
         except ValueError, RecursionError:
             body = _redact_answer_text(text)

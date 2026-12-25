@@ -56,6 +56,26 @@ _QUOTED_VALUE_PATTERN = re.compile(
     r"(?P<value>(?:\\(?P=esc)(?:\\(?P=esc)|(?P=esc)['\"])|(?!(?P=esc)(?P=quote))[^\n])++)"
 )
 
+# More forms, each on its own. Only ``value`` is hidden.
+_MORE_VALUE_PATTERNS = (
+    # name = """value""", over several lines. Without closing quotes it ends with the text.
+    re.compile(
+        r"(?i:(?<![A-Za-z0-9_.\-])(?=[A-Za-z0-9_.\-]*?" + _CREDENTIAL_NAME + r")[A-Za-z0-9_.\-]*+"
+        r"['\"]?+\s*+[=:]\s*+[bfru]{0,2}+)(?P<quotes>\"{3}|'{3})"
+        r"(?P<value>(?:(?!(?P=quotes))[\s\S])++)"
+    ),
+    # "password": 12345. Names with "token" are left out, because those numbers are counts.
+    re.compile(
+        r"(?i:(?:api[_-]?key|passw(?:or)?d|secret|credential)\\{0,7}+['\"]\s*+:\s*+)"
+        r"(?P<value>-?[0-9][0-9.]*+)"
+    ),
+    # scheme://token@host and scheme://:password@host; "git" is the usual SSH user, no secret.
+    re.compile(r"(?<=://)(?!git@)(?P<value>[^/\s@?#'\"<>]++@)"),
+    re.compile(r"(?i:[?&]key=)(?P<value>[^\s&#'\"<>]++)"),
+    # Google API keys.
+    re.compile(r"(?P<value>AIza[A-Za-z0-9_\-]{16,})"),
+)
+
 # What reranker errors hide on top of that: switches, and everything attached to a value.
 # Each rule runs on its own and continues through another start of itself, so no match can
 # end between a credential and what announces it.
@@ -83,7 +103,8 @@ def redact_secrets(text: Optional[str], *, strict: bool = False) -> Optional[str
     text = str(text)
     # All patterns read the original text, so none can uncover what another one hides.
     spans = [match.span() for match in _SECRET_REDACTION_PATTERN.finditer(text)]
-    spans += [match.span("value") for match in _QUOTED_VALUE_PATTERN.finditer(text)]
+    for pattern in (_QUOTED_VALUE_PATTERN, *_MORE_VALUE_PATTERNS):
+        spans += [match.span("value") for match in pattern.finditer(text)]
     if strict:
         spans += [match.span() for p in _ATTACHED_VALUE_PATTERNS for match in p.finditer(text)]
     shown, position = [], 0

@@ -287,3 +287,42 @@ def test_github_command_errors_are_redacted(monkeypatch):
             call()
         assert "[REDACTED]" in str(error.value)
         assert "private" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "content, shown",
+    [
+        # The word Bearer stays readable, whatever announces the value.
+        ('{"query": "Bearer private"}', {"query": "Bearer [REDACTED]"}),
+        ('{"authorization": "Bearer private private"}', {"authorization": "Bearer [REDACTED]"}),
+        ('{"d": "Authorization: Bearer private no"}', {"d": "Authorization: Bearer [REDACTED] no"}),
+        ('{"d": "password=\'Bearer private x\' no"}', {"d": "password='[REDACTED]' no"}),
+        ('{"d": "password=x\\t&private"}', {"d": "[REDACTED]"}),
+        (
+            '{"password": 1234, "total_tokens": 512}',
+            {"password": "[REDACTED]", "total_tokens": 512},
+        ),
+        ('{"token": true, "secret": "false"}', {"token": True, "secret": "false"}),
+        ('{"?key=private": "token=x\\t&private"}', {"?key=[REDACTED]": "[REDACTED]"}),
+        ('{"token=\'\'\'": "token=x\\t&private"}', {"token='''": "[REDACTED]"}),
+        # The same name twice: only the last value is an answer.
+        ('{"d": "Bearer private", "d": "x"}', {"d": "x"}),
+        ('[{"a": {"d": "Bearer private", "d": "x"}}]', [{"a": {"d": "x"}}]),
+    ],
+)
+def test_error_answers_show_names_but_no_values(content, shown):
+    answer = _error_answer(content)
+    assert "private" not in answer.text
+    assert answer.json() == shown
+
+
+def test_plugin_errors_are_redacted(caplog):
+    from mcp_server.plugin_base_enhanced import PluginWithSemanticSearch
+
+    plugin = Mock(_enable_semantic=True, _semantic_indexer=Mock(search=_fail, index_symbol=_fail))
+    symbols = [{"symbol": "f", "kind": "function", "line": 1}]
+    PluginWithSemanticSearch.index_with_embeddings(plugin, "a.py", "def f(): ...", symbols)
+    assert PluginWithSemanticSearch.semantic_search(plugin, "query") == []
+    assert "Failed to create embeddings for a.py: " in caplog.text
+    assert "Semantic search failed: " in caplog.text
+    assert "private" not in caplog.text
