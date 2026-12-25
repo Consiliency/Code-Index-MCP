@@ -338,8 +338,8 @@ search works, and semantic search reports that it is not ready and why. The next
 with the missing summaries and vectors. A running server also tries again by
 itself, after 5 minutes, then 15 minutes, 1, 4 and 12 hours later, and stops
 after the fifth try. A restart starts the count again, and each running server
-counts for itself. It does not try again if the semantic work ended its process,
-or if the summary passes ran out (`SEMANTIC_SUMMARY_PASS_BUDGET`).
+counts for itself. It does not try again if a process ended during the semantic
+work, or if the summary passes ran out (`SEMANTIC_SUMMARY_PASS_BUDGET`).
 `repository sync --all` only reports the gap. If a repeated sync makes no
 progress, the published index stays in use unchanged. If the process is stopped,
 the staged generation is discarded with every summary written in it.
@@ -361,13 +361,18 @@ without them are not reused. Profiles defined with
 `SEMANTIC_PROFILES_JSON` cannot set it and use the 30-second limit.
 
 Existing vectors are not always kept. If an update to a new commit cannot reach
-the embedding provider or the vector store when it starts, or if the process is
-killed while it works, the next repair embeds the whole repository again. So
-does a repair that finds some stored vectors missing from the vector store. That
-costs as many embedding calls as a full rebuild. That also happens if the whole
-collection is gone, or if the embedding model or its settings changed and a new
-commit was indexed since. Without a new commit, run
-`mcp-index repository sync --force-full` after such a change.
+the embedding provider or the vector store when it starts, or if its process is
+killed during the semantic work, the next repair embeds the whole repository
+again. So does a repair that finds some stored vectors missing from the vector
+store. That costs as many embedding calls as a full rebuild. That also happens
+if the whole collection is gone, or if the embedding model or its settings
+changed and a new commit was indexed since. It does not happen if the process
+was killed before the semantic work began, or while it built an already indexed
+commit again: the next commit with a few changed files then embeds only what is
+new or missing.
+
+If the embedding model or its settings changed and there is no new commit, run
+`mcp-index repository sync --force-full`.
 
 Finishing a large repository with repeated syncs can take many of them.
 `mcp-index repository summarize` fills in the summaries first and keeps its work
