@@ -455,9 +455,10 @@ def risky_semantic_commit(owner: Optional[dict]) -> Optional[str]:
     if owner is None:
         return None
     if "semantic_commit" in owner:
-        return owner["semantic_commit"]
-    # Earlier versions warned from the first second of a build.
-    return owner.get("target_commit") if owner.get("semantic") is True else None
+        commit = owner["semantic_commit"]
+    else:  # Earlier versions warned from the first second of a build.
+        commit = owner.get("target_commit") if owner.get("semantic") is True else None
+    return commit if isinstance(commit, str) else None
 
 
 def names_index_file(owner: dict, info: Any) -> bool:
