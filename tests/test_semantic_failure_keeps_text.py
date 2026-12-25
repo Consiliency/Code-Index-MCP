@@ -46,6 +46,7 @@ from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadinessState,
 )
+from mcp_server.plugins.python_plugin.plugin import Plugin as PythonPlugin
 from mcp_server.storage.git_index_manager import RebuildShutdownRequested
 from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.utils.semantic_indexer import SemanticIndexer
@@ -1758,3 +1759,34 @@ def test_vector_store_outage_does_not_hide_that_semantic_work_ended_a_process(in
     assert result.action == "incremental_update", result.error
     assert result.semantic_incomplete["stage"] == "interrupted"
     assert not index.manager.semantic_retry_wanted(index.registry.get(index.repo_id))
+
+
+def test_a_build_with_a_failed_file_starts_no_semantic_work(index, monkeypatch):
+    """Such a stage is never published, and each automatic try would pay for it again."""
+    parse = PythonPlugin.indexFile
+
+    def raising(self, path, content):
+        if "BOOM" in content:
+            raise ValueError("synthetic parser fault")
+        return parse(self, path, content)
+
+    monkeypatch.setenv("MCP_PLUGIN_SANDBOX_DISABLE", "1")
+    monkeypatch.setattr(PythonPlugin, "indexFile", raising)
+    (index.repo / "bad.py").write_text("BOOM = 1\n")
+    _add(index, "zebra")  # Indexed after the failed file.
+    actions = []
+    for _try in range(3):
+        result = index.manager.sync_repository_index(index.repo_id, require_auto_sync=True)
+        actions.append((result.action, "synthetic parser fault" in str(result.error)))
+    assert actions == [("failed", True)] * 3
+    assert index.written == []
+
+    (index.repo / "bad.py").write_text("def repaired_marker():\n    return 1\n")
+    _commit_all(index.repo, "repair")
+    result = index.manager.sync_repository_index(index.repo_id, require_auto_sync=True)
+    assert result.action == "full_index", result.error
+    assert result.semantic_incomplete is None
+    assert {"bad.py", "zebra.py", "pad1.py"} <= set(index.written)
+    assert len(index.written) == len(set(index.written))
+    assert _semantic(index).ready
+    assert _finds(index, "bad", query="repaired_marker")

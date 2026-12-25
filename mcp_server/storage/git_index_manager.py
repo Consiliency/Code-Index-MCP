@@ -3955,6 +3955,9 @@ class GitAwareIndexManager:
 
             # Handle modifications and additions
             for path in changes.modified + changes.added:
+                if ctx.staging is True and not ctx.text_only and not result.text_clean:
+                    # This stage will not be published. Only look for more failures.
+                    ctx = replace(ctx, text_only=True)
                 try:
                     full_path = repo_path / path
                     if full_path.exists() and full_path.is_file():

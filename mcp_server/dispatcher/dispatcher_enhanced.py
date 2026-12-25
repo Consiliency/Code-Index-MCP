@@ -4517,6 +4517,8 @@ class EnhancedDispatcher:
             and not stats.get("cancelled")
             and _sem
             and semantically_indexed_paths
+            # A stage with a failed file is never published, nor would its vectors be.
+            and not (ctx.staging is True and stats["failed_files"])
         ):
             try:
                 stats.update(
