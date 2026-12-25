@@ -351,8 +351,19 @@ def test_pilot_fingerprint_includes_configured_enrichment_identity():
     )
 
 
+@pytest.fixture
+def pmcp_on_path(tmp_path, monkeypatch):
+    """A stand-in ``pmcp``: prepare() must find and digest one, but never runs it here."""
+    launcher = tmp_path / "pmcp-bin" / "pmcp"
+    launcher.parent.mkdir()
+    launcher.write_text("#!/bin/sh\nexit 97\n")
+    launcher.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{launcher.parent}{os.pathsep}{os.environ['PATH']}")
+    return launcher
+
+
 @pytest.mark.parametrize("valid", [True, False])
-def test_prepare_delivered_wheel_never_builds(tmp_path, monkeypatch, valid):
+def test_prepare_delivered_wheel_never_builds(tmp_path, monkeypatch, pmcp_on_path, valid):
     from scripts import release_smoke
     from scripts import v13_pmcp_pilot as pilot
 
@@ -390,6 +401,8 @@ def test_prepare_delivered_wheel_never_builds(tmp_path, monkeypatch, valid):
         assert result["wheel_sha256"] == digest
         assert (root / "dist" / wheel.name).read_bytes() == wheel.read_bytes()
         assert (root / "dist" / wheel.name).as_uri() in " ".join(result["uvx_prefix"])
+        assert result["pmcp_path"] == str(pmcp_on_path.resolve())
+        assert result["pmcp_sha256"] == pilot.digest_file(pmcp_on_path)
 
 
 CONSTRAINTS = "dependency==1\ntreesitter-chunker==7.0.0 \\\n    --hash=sha256:00\n"
@@ -805,7 +818,7 @@ def test_pmcp3_wrapper_naming_another_release_is_refused(tmp_path):
 
 
 @pytest.mark.parametrize("version", ["2.7.3", "3.0.2", "3.1.0"])
-def test_prepare_refuses_a_pmcp_other_than_the_pin(tmp_path, monkeypatch, version):
+def test_prepare_refuses_a_pmcp_other_than_the_pin(tmp_path, monkeypatch, pmcp_on_path, version):
     from scripts import v13_pmcp_pilot as pilot
 
     calls = []
@@ -1905,7 +1918,9 @@ def _prepare_fakes(monkeypatch, pilot, calls):
 
 
 @pytest.mark.parametrize("source", ["default", "argument", "environment"])
-def test_prepare_prefetches_grammars_into_an_explicit_cache(tmp_path, monkeypatch, source):
+def test_prepare_prefetches_grammars_into_an_explicit_cache(
+    tmp_path, monkeypatch, pmcp_on_path, source
+):
     from scripts import v13_pmcp_pilot as pilot
 
     wheel = tmp_path / "index_it_mcp-1.6.0-py3-none-any.whl"
