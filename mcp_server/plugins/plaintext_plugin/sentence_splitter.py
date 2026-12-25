@@ -3,6 +3,8 @@
 import re
 from typing import List, Tuple
 
+PLACEHOLDER = re.compile(r"<<KEEP_(\d+)>>")
+
 
 class SentenceSplitter:
     """Handles intelligent sentence boundary detection."""
@@ -75,18 +77,24 @@ class SentenceSplitter:
 
         # Replace these temporarily: their dots do not end a sentence.
         preserved_items: List[str] = []
-        for name, pattern in (
-            ("URL", self.url_pattern),
-            ("EMAIL", self.email_pattern),
-            ("DECIMAL", self.decimal_pattern),
-            ("ELLIPSIS", self.ellipsis_pattern),
+
+        def keep(item: str) -> str:
+            preserved_items.append(item)
+            return f"<<KEEP_{len(preserved_items) - 1}>>"
+
+        def restore(value: str) -> str:
+            return PLACEHOLDER.sub(lambda m: preserved_items[int(m.group(1))], value)
+
+        # The text itself may contain something that looks like a placeholder.
+        text = PLACEHOLDER.sub(lambda m: keep(m.group()), text)
+        for pattern in (
+            self.url_pattern,
+            self.email_pattern,
+            self.decimal_pattern,
+            self.ellipsis_pattern,
         ):
-
-            def preserve(match: "re.Match[str]", name: str = name) -> str:
-                preserved_items.append(match.group())
-                return f"<<{name}_{len(preserved_items) - 1}>>"
-
-            text = pattern.sub(preserve, text)
+            # A match can include an earlier placeholder: an email can touch a URL.
+            text = pattern.sub(lambda m: keep(restore(m.group())), text)
 
         sentences = []
         current_sentence = []
@@ -111,30 +119,12 @@ class SentenceSplitter:
                     continue
 
                 # This is likely a sentence boundary
-                sentence = " ".join(current_sentence)
-
-                # Restore preserved items
-                for j, item in enumerate(preserved_items):
-                    sentence = sentence.replace(f"<<URL_{j}>>", item)
-                    sentence = sentence.replace(f"<<EMAIL_{j}>>", item)
-                    sentence = sentence.replace(f"<<DECIMAL_{j}>>", item)
-                    sentence = sentence.replace(f"<<ELLIPSIS_{j}>>", item)
-
-                sentences.append(sentence.strip())
+                sentences.append(restore(" ".join(current_sentence)).strip())
                 current_sentence = []
 
         # Add remaining words as last sentence
         if current_sentence:
-            sentence = " ".join(current_sentence)
-
-            # Restore preserved items
-            for j, item in enumerate(preserved_items):
-                sentence = sentence.replace(f"<<URL_{j}>>", item)
-                sentence = sentence.replace(f"<<EMAIL_{j}>>", item)
-                sentence = sentence.replace(f"<<DECIMAL_{j}>>", item)
-                sentence = sentence.replace(f"<<ELLIPSIS_{j}>>", item)
-
-            sentences.append(sentence.strip())
+            sentences.append(restore(" ".join(current_sentence)).strip())
 
         return [s for s in sentences if s]
 
