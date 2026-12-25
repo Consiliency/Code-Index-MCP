@@ -24,9 +24,10 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 from ..artifacts.commit_artifacts import CommitArtifactManager
+from ..artifacts.semantic_namespace import VECTOR_CREATOR_FILE
 from ..config.env_vars import (
     get_index_generation_retention,
     get_index_git_timeout_seconds,
@@ -305,8 +306,9 @@ _GENERATION_HISTORY_FILE = "generation-history.json"
 _GENERATION_HISTORY_VERSION = 2
 _GENERATION_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 _GENERATION_SIDECARS = ("-wal", "-shm", "-journal")
-#: Vector namespaces of generations removed here, one per line. Their Qdrant server
-#: collections still exist; this is the only local proof of who wrote them.
+#: Vector namespaces of generations removed here, one per line with the creator recorded
+#: when the namespace was made. Their Qdrant server collections still exist. The removal
+#: alone proves nothing: this index folder may be a copy of another machine's.
 _RETIRED_VECTORS_FILE = "retired-vector-namespaces.txt"
 #: An operator pin: ``generations/<id>.keep`` keeps that generation forever.
 _GENERATION_PIN_SUFFIX = ".keep"
@@ -462,33 +464,34 @@ def _generations_held_open(databases: List[Path]) -> set:
 
 
 def _record_retired_vector_namespaces(database: Path) -> None:
-    """Remember which vector namespaces a generation used before it is removed.
+    """Remember a generation's vector namespaces and their creators before it is removed.
 
-    A failure only means that its collections are later reported as unknown.
+    A failure or a missing creator only means that its collections are later reported
+    as unknown.
     """
-    namespaces = sorted(
-        path.name
-        for path in database.with_suffix(".semantic").glob("*/*")
-        if path.is_dir() and _is_generation_id(path.name)
-    )
-    if not namespaces:
-        return
     try:
+        lines = [
+            f"{path.parent.name} {path.read_text(encoding='utf-8').strip()}\n"
+            for path in sorted(database.with_suffix(".semantic").glob(f"*/*/{VECTOR_CREATOR_FILE}"))
+        ]
+        if not lines:
+            return
         with (database.parent / _RETIRED_VECTORS_FILE).open("a", encoding="utf-8") as handle:
-            handle.writelines(f"{namespace}\n" for namespace in namespaces)
+            handle.writelines(lines)
             handle.flush()
             os.fsync(handle.fileno())
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         logger.warning("Retired vector namespaces not recorded (%s)", type(exc).__name__)
 
 
-def read_retired_vector_namespaces(directory: Path) -> set:
-    """Return the vector namespaces of generations removed from this directory."""
+def read_retired_vector_namespaces(directory: Path) -> Set[Tuple[str, str]]:
+    """Return (namespace, creator) of the generations removed from this directory."""
     try:
         lines = (directory / _RETIRED_VECTORS_FILE).read_text(encoding="utf-8").splitlines()
     except FileNotFoundError, UnicodeDecodeError:
         return set()
-    return {line for line in lines if _is_generation_id(line)}
+    pairs = (line.partition(" ") for line in lines)
+    return {(name, creator) for name, _, creator in pairs if _is_generation_id(name) and creator}
 
 
 def _remove_generation_files(database: Path) -> Optional[int]:

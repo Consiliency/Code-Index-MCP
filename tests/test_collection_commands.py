@@ -6,22 +6,33 @@ The Qdrant client is a stand-in; no test contacts a server.
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
-from mcp_server.artifacts.semantic_namespace import SemanticNamespaceResolver
+from mcp_server.artifacts.semantic_namespace import (
+    VECTOR_CREATOR_FILE,
+    SemanticNamespaceResolver,
+    vector_creator,
+)
 from mcp_server.cli import cli
+from mcp_server.core.repo_context import RepoContext
 from mcp_server.storage.git_index_manager import GitAwareIndexManager
+from mcp_server.storage.repository_registry import RepositoryRegistry
+from mcp_server.storage.sqlite_store import SQLiteStore
+from mcp_server.utils.semantic_indexer_registry import SemanticIndexerRegistry
 
 REPO_ID = "0123456789abcdef"
 KEY = "synthetic-key-value"
 LIVE, OLD, PINNED = "a" * 32, "b" * 32, "c" * 32
 LIVE_NS, OLD_NS, PINNED_NS, RETIRED_NS = "1" * 32, "2" * 32, "3" * 32, "4" * 32
+RETIRED_2_NS, COPIED_NS, REGISTRATION = "8" * 32, "9" * 32, "f" * 32
 
 
 def _name(namespace: str, repo_id: str = REPO_ID) -> str:
@@ -29,6 +40,7 @@ def _name(namespace: str, repo_id: str = REPO_ID) -> str:
 
 
 IN_SERVICE, SUPERSEDED, PIN, RETIRED = map(_name, (LIVE_NS, OLD_NS, PINNED_NS, RETIRED_NS))
+RETIRED_2, COPIED = _name(RETIRED_2_NS), _name(COPIED_NS)
 SAME_PATH_ELSEWHERE = _name("5" * 32)
 OTHER_REPOSITORY = _name("6" * 32, "another-repository")
 
@@ -79,6 +91,12 @@ def _index(path: Path, *collections: str) -> None:
         connection.commit()
 
 
+def _set_machine(monkeypatch, tmp_path: Path, machine_id: str) -> None:
+    path = tmp_path / "machine-id"
+    path.write_text(machine_id + "\n")
+    monkeypatch.setattr("mcp_server.artifacts.semantic_namespace._MACHINE_ID_FILES", (path,))
+
+
 @pytest.fixture
 def machine(tmp_path, monkeypatch):
     home = tmp_path / "home"
@@ -91,7 +109,11 @@ def machine(tmp_path, monkeypatch):
     _index(generations / f"{PINNED}.db")
     (generations / f"{PINNED}.semantic" / PINNED / PINNED_NS).mkdir(parents=True)
     (generations / f"{PINNED}.keep").touch()
-    (generations / "retired-vector-namespaces.txt").write_text(RETIRED_NS + "\n")
+    _set_machine(monkeypatch, tmp_path, "0" * 32)
+    here, elsewhere = vector_creator(REGISTRATION), vector_creator("a-registration-elsewhere")
+    (generations / "retired-vector-namespaces.txt").write_text(
+        f"{RETIRED_NS} {here}\n{RETIRED_2_NS} {here}\n{COPIED_NS} {elsewhere}\n"
+    )
     registry = tmp_path / "registry.json"
     row = {
         "name": "demo",
@@ -99,6 +121,7 @@ def machine(tmp_path, monkeypatch):
         "index_path": str(generations / f"{LIVE}.db"),
         "index_location": str(repo / ".mcp-index"),
         "index_generation": LIVE,
+        "registration_id": REGISTRATION,
     }
     registry.write_text(json.dumps({REPO_ID: row}))
     monkeypatch.setenv("HOME", str(home))
@@ -119,11 +142,12 @@ def machine(tmp_path, monkeypatch):
             SUPERSEDED: (20, 4096),
             PIN: (30, 4096),
             RETIRED: (40, 4096),
+            RETIRED_2: (70, 4096),
+            COPIED: (75, 4096),
             SAME_PATH_ELSEWHERE: (50, 4096),
             OTHER_REPOSITORY: (60, 4096),
             "configured": (0, 4096),
-            "code-embeddings-python": (70, 1024),
-            "code-embeddings-go": (80, 768),
+            "code-embeddings-python": (80, 1024),
             "someone-elses": (90, 3),
         }
     )
@@ -175,12 +199,14 @@ def test_list_explains_every_collection_and_changes_nothing(machine, run):
     assert status[PIN].startswith("keep: ") and "pinned" in status[PIN]
     assert status["configured"] == "keep: named by the semantic profile oss_high"
     assert status[RETIRED].startswith("candidate: ")
-    assert status["code-embeddings-python"].startswith("candidate: written by an old plugin")
-    # The right name with another vector size is not evidence enough.
-    for name in (SAME_PATH_ELSEWHERE, OTHER_REPOSITORY, "code-embeddings-go", "someone-elses"):
+    assert status[RETIRED_2].startswith("candidate: ")
+    # A record that names another creator, or a telling name alone, is no proof.
+    old_plugin = "code-embeddings-python"
+    for name in (COPIED, SAME_PATH_ELSEWHERE, OTHER_REPOSITORY, old_plugin, "someone-elses"):
         assert status[name].startswith("unknown: ")
-    assert "10 collections, 450 points" in text and "10 points, vector size 4096" in text
-    assert "'unknown' does not mean unused" in text
+    assert "named like an old plugin" in status[old_plugin]
+    assert "11 collections, 525 points" in text and "10 points, vector size 4096" in text
+    assert "Warning: other machines and projects may share this server" in text
     assert machine.server.stored == before and machine.server.deleted == []
     assert sorted(machine.generations.rglob("*")) == files
     assert machine.opened[0]["api_key"] == KEY
@@ -190,14 +216,15 @@ def test_delete_shows_the_plan_and_needs_yes(machine, run):
     code, text = run("delete", RETIRED)
     assert code == 1 and machine.server.deleted == []
     assert RETIRED in text and "40 points" in text and "--yes" in text
+    assert "Warning: other machines" in text
 
 
 def test_delete_removes_only_the_named_collections_and_reads_back(machine, run):
-    code, text = run("delete", RETIRED, "code-embeddings-python", "--yes")
+    code, text = run("delete", RETIRED, RETIRED_2, "--yes")
     assert code == 0
-    assert machine.server.deleted == [RETIRED, "code-embeddings-python"]
+    assert machine.server.deleted == [RETIRED, RETIRED_2]
     assert f"- {RETIRED}: deleted (40 points)" in text
-    assert "Remaining: 8 collections, 340 points" in text
+    assert "Remaining: 9 collections, 415 points" in text
 
 
 @pytest.mark.parametrize("name", [IN_SERVICE, SUPERSEDED, PIN, "configured"])
@@ -207,7 +234,9 @@ def test_a_collection_in_use_is_refused_even_with_every_flag(machine, run, name)
     assert f"{name} is in use" in text
 
 
-@pytest.mark.parametrize("name", [SAME_PATH_ELSEWHERE, OTHER_REPOSITORY, "someone-elses"])
+@pytest.mark.parametrize(
+    "name", [COPIED, OTHER_REPOSITORY, "code-embeddings-python", "someone-elses"]
+)
 def test_an_unknown_collection_needs_its_own_flag(machine, run, name):
     code, text = run("delete", name, "--yes")
     assert code == 1 and machine.server.deleted == []
@@ -263,37 +292,33 @@ def test_a_second_registry_protects_its_collections(machine, run, tmp_path):
 
 def test_a_collection_taken_into_use_meanwhile_is_not_deleted(machine, run):
     def publish():
-        _index(machine.generations / f"{'d' * 32}.db", "code-embeddings-python")
+        _index(machine.generations / f"{'d' * 32}.db", RETIRED_2)
 
     machine.server.on_delete = publish
-    code, text = run(
-        "delete", RETIRED, "code-embeddings-python", "someone-elses", "--yes", "--include-unknown"
-    )
+    code, text = run("delete", RETIRED, RETIRED_2, "someone-elses", "--yes", "--include-unknown")
     assert code == 1 and machine.server.deleted == [RETIRED]
-    assert "Stopped early: code-embeddings-python is in use" in text
-    assert "- code-embeddings-python: not attempted (70 points)" in text
+    assert f"Stopped early: {RETIRED_2} is in use" in text
+    assert f"- {RETIRED_2}: not attempted (70 points)" in text
     assert "- someone-elses: not attempted (90 points)" in text
 
 
 def test_a_collection_that_is_still_written_is_not_deleted(machine, run):
     def write():
-        machine.server.stored["code-embeddings-python"][0] += 1
+        machine.server.stored[RETIRED_2][0] += 1
 
     machine.server.on_delete = write
-    code, text = run("delete", RETIRED, "code-embeddings-python", "--yes")
+    code, text = run("delete", RETIRED, RETIRED_2, "--yes")
     assert code == 1 and machine.server.deleted == [RETIRED]
     assert "no longer has 70 points" in text and "not attempted (71 points)" in text
 
 
 def test_a_failure_half_way_stops_and_reports_what_the_server_holds(machine, run):
     error = RuntimeError(f"http://someone:url-password@qdrant.invalid {KEY}")
-    machine.server.fail_on["code-embeddings-python"] = error
-    code, text = run(
-        "delete", RETIRED, "code-embeddings-python", "someone-elses", "--yes", "--include-unknown"
-    )
+    machine.server.fail_on[RETIRED_2] = error
+    code, text = run("delete", RETIRED, RETIRED_2, "someone-elses", "--yes", "--include-unknown")
     assert code == 1 and machine.server.deleted == [RETIRED]
     assert f"- {RETIRED}: deleted (40 points)" in text
-    assert "- code-embeddings-python: still there (70 points)" in text
+    assert f"- {RETIRED_2}: still there (70 points)" in text
     assert "- someone-elses: not attempted (90 points)" in text
     assert "Not every named collection was deleted" in text
 
@@ -324,24 +349,106 @@ def test_an_incomplete_server_setup_opens_no_client(
     assert code == 1 and message in text and machine.opened == []
 
 
-def test_a_pruned_generation_makes_its_collection_a_candidate(machine, run, monkeypatch):
-    """Retention removes the only local reference, so it must leave the proof of origin."""
+def _build(registry_path: Path, generation: str) -> str:
+    """Stage and publish one generation as the indexer does; return its collection."""
+    registry = RepositoryRegistry(registry_path)
+    [active] = registry.get_all_repositories().values()
+    repo_id = active.repository_id
+    folder = Path(active.index_location) / "generations"
+    folder.mkdir(parents=True, exist_ok=True)
+    store = SQLiteStore(str(folder / f"{generation}.db"))
+    try:
+        staged = replace(active, index_path=Path(store.db_path), index_generation=generation)
+        ctx = RepoContext(repo_id, store, active.path, "main", staged, staging=True)
+        with patch("mcp_server.utils.semantic_indexer.SemanticIndexer") as indexer:
+            indexers = SemanticIndexerRegistry(registry)
+            with indexers.lease(repo_id, ctx=ctx):
+                collection = _name(indexer.call_args.kwargs["lineage_id"], repo_id)
+            indexers.shutdown()
+        with store._get_connection() as connection:
+            connection.execute(
+                "INSERT INTO semantic_points (profile_id, chunk_id, point_id, collection) "
+                "VALUES ('oss_high', 'chunk', 1, ?)",
+                (collection,),
+            )
+    finally:
+        store.close()
+    registry.publish_generation(
+        repo_id,
+        generation=generation,
+        index_path=staged.index_path,
+        commit="commit",
+        branch="main",
+        profile=active.index_profile,
+        expected_registration_id=active.registration_id,
+        expected_generation=active.index_generation,
+    )
+    GitAwareIndexManager(registry, MagicMock())._prune_superseded_generations(
+        folder, live_generation=generation, previous_index_path=active.index_path
+    )
+    return collection
+
+
+@pytest.mark.parametrize(
+    "copied, expected",
+    [
+        ("nothing", "candidate: created on this machine"),
+        ("checkout", "unknown: "),
+        ("checkout and registry", "unknown: "),
+        # The documented limit: nothing is left that differs.
+        ("the whole disk", "candidate: created on this machine"),
+    ],
+)
+def test_only_the_machine_that_built_a_collection_calls_it_a_candidate(
+    machine, run, monkeypatch, tmp_path, copied, expected
+):
+    """A copy prunes the copied generation too, while the original may still serve it."""
     monkeypatch.setenv("MCP_INDEX_GENERATION_RETENTION", "1")
-    folder = machine.generations
-    removed, namespace = "e" * 32, "7" * 32
-    _index(folder / f"{removed}.db", _name(namespace))
-    (folder / f"{removed}.semantic" / removed / namespace).mkdir(parents=True)
-    machine.server.stored[_name(namespace)] = [5, 4096]
-    entry = {"state": "published", "recorded_at": 1.0, "last_live_at": 1.0}
-    history = {"version": 2, "generations": {removed: entry, OLD: {**entry, "last_live_at": 2.0}}}
-    (folder / "generation-history.json").write_text(json.dumps(history))
-    assert _statuses(run("list")[1])[_name(namespace)].startswith("keep: ")
+    original, registry = tmp_path / "a" / "demo", tmp_path / "a" / "registry.json"
+    original.mkdir(parents=True)
+    RepositoryRegistry(registry).register_repository(str(original))
+    collection = _build(registry, "1" * 32)
+    machine.server.stored[collection] = [5, 4096]
+    monkeypatch.setenv("MCP_REPO_REGISTRY", str(registry))
+    assert _statuses(run("list")[1])[collection] == "keep: in service for demo"
 
-    registry = MagicMock()
-    registry.get_all_repositories.return_value = {
-        REPO_ID: MagicMock(index_path=machine.row["index_path"])
-    }
-    manager = GitAwareIndexManager(registry, MagicMock())
-    assert manager._prune_superseded_generations(folder, live_generation=LIVE) == [removed]
+    if copied != "nothing":
+        copy, registry = tmp_path / "b" / "demo", tmp_path / "b" / "registry.json"
+        shutil.copytree(original, copy)
+        if copied == "checkout":
+            RepositoryRegistry(registry).register_repository(str(copy))
+        else:
+            text = (tmp_path / "a" / "registry.json").read_text()
+            registry.write_text(text.replace(str(original), str(copy)))
+        if copied != "the whole disk":
+            _set_machine(monkeypatch, tmp_path, "b" * 32)
+        monkeypatch.setenv("MCP_REPO_REGISTRY", str(registry))
+    for generation in ("2" * 32, "3" * 32):
+        _build(registry, generation)
 
-    assert _statuses(run("list")[1])[_name(namespace)].startswith("candidate: ")
+    generations = registry.parent / "demo" / ".mcp-index" / "generations"
+    assert not (generations / f"{'1' * 32}.db").exists()
+    assert _statuses(run("list")[1])[collection].startswith(expected)
+    code, _text = run("delete", collection, "--yes")
+    assert (code == 0) == expected.startswith("candidate")
+    assert machine.server.deleted == ([collection] if code == 0 else [])
+
+
+def test_the_creator_is_recorded_only_for_a_new_staged_namespace(tmp_path, monkeypatch):
+    info = SimpleNamespace(registration_id=REGISTRATION)
+    create = SemanticIndexerRegistry._create_root
+    _set_machine(monkeypatch, tmp_path, "0" * 32)
+    create(tmp_path / "staged", info, staging=True)
+    record = tmp_path / "staged" / VECTOR_CREATOR_FILE
+    assert record.read_text().strip() == vector_creator(REGISTRATION)
+    assert "0" * 32 not in record.read_text()
+
+    # Opened again, or first made for reading: the vectors may come from elsewhere.
+    record.unlink()
+    create(tmp_path / "staged", info, staging=True)
+    create(tmp_path / "live", info, staging=False)
+    _set_machine(monkeypatch, tmp_path, "uninitialized")
+    create(tmp_path / "no-machine-id", info, staging=True)
+    assert vector_creator(REGISTRATION) is None
+    assert sorted(path.name for path in tmp_path.rglob(VECTOR_CREATOR_FILE)) == []
+    assert (tmp_path / "live").is_dir() and (tmp_path / "no-machine-id").is_dir()

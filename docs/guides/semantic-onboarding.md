@@ -517,15 +517,28 @@ collection, and one of these states:
 | State | Meaning | Can be deleted |
 |---|---|---|
 | `keep` | An index generation on this machine refers to it (live, pinned with `<id>.keep`, or still on disk), or a semantic profile names it | No |
-| `candidate` | Its generation was built and later removed on this machine, or an old plugin wrote it (`code-embeddings-<language>`) | Yes |
+| `candidate` | It was created on this machine under a repository registration that still exists, and its generation was removed | Yes |
 | `unknown` | This machine cannot tell who uses it | Only with `--include-unknown` |
 
 `unknown` does not mean unused. The server may be shared, and this machine sees
 only its own indexes. Check the other machines and projects first. Collections
-of generations removed before this command existed are `unknown` too. So are
-those of a repository that was unregistered. An index folder copied from another
-machine brings that machine's records with it, so check there as well, also for
-a `candidate`.
+of generations built or removed before this command existed are `unknown` too.
+So are those of a repository that was unregistered, and those named like an old
+plugin's collections (`code-embeddings-<language>`), because any machine or
+project may have written them.
+
+The proof for a `candidate` is a mark that a build leaves next to its vectors:
+a hash of the machine ID (`/etc/machine-id`) and the registration of the
+repository. A checkout copied to another machine therefore proves nothing
+there, even if the registry was copied too. Where there is no machine ID, as on
+macOS and in many containers, retired collections stay `unknown`. Two cases
+cannot be told apart, so check the other machine before you delete a
+`candidate`:
+
+- a cloned disk or a container image that keeps its machine ID, if the registry
+  was cloned too
+- a copy of this index, with its registry, that still searches a collection
+  after this machine has retired it
 
 - Names must be exact. Patterns are not accepted, and one refused name stops the
   whole command before anything is deleted.

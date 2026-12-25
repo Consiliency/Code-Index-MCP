@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import threading
@@ -12,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, Iterator
 
+from ..artifacts.semantic_namespace import VECTOR_CREATOR_FILE, vector_creator
 from ..config.settings import get_settings
 
 if TYPE_CHECKING:
@@ -19,6 +21,8 @@ if TYPE_CHECKING:
     from ..storage.multi_repo_manager import RepositoryInfo
     from ..storage.repository_registry import RepositoryRegistry
     from .semantic_indexer import SemanticIndexer
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -112,6 +116,26 @@ class SemanticIndexerRegistry:
         ).hexdigest()[:32]
         return database.parent / (database.stem + ".semantic") / generation / namespace
 
+    @staticmethod
+    def _create_root(root: Path, info: "RepositoryInfo", *, staging: bool) -> None:
+        """Create the namespace folder and, if it is certainly new, record its creator.
+
+        Only a staged generation has a fresh random ID, so only its namespace cannot
+        exist elsewhere. A folder that is already there may be a copy and stays as it is.
+        """
+        try:
+            root.mkdir(parents=True)
+        except FileExistsError:
+            return
+        creator = vector_creator(info.registration_id) if staging else None
+        if creator is None:
+            return
+        try:
+            (root / VECTOR_CREATOR_FILE).write_text(creator + "\n", encoding="utf-8")
+        except OSError as exc:
+            # Its collection is then reported as unknown, never as retired.
+            logger.warning("Vector namespace creator not recorded (%s)", type(exc).__name__)
+
     def _construct(
         self, repo_id: str, info: "RepositoryInfo", binding: tuple, ctx: "RepoContext | None"
     ) -> "SemanticIndexer":
@@ -126,7 +150,7 @@ class SemanticIndexerRegistry:
         branch = info.tracked_branch or info.current_branch or "unknown"
         commit = info.last_indexed_commit or info.current_commit
         root = self.generation_root(info, binding)
-        root.mkdir(parents=True, exist_ok=True)
+        self._create_root(root, info, staging=bool(ctx is not None and ctx.staging))
         server = os.environ.get("QDRANT_URL")
         use_server = os.environ.get("QDRANT_USE_SERVER", "true").lower() not in {"0", "false", "no"}
         # Everything but opening the vector store concerns the embedding provider.
