@@ -1,8 +1,9 @@
 """List and retire vector collections on the configured Qdrant server.
 
 A Qdrant server can hold collections of other projects and other machines. So a
-collection counts as retired only with proof that it was created here, everything else that no index
-here refers to is reported as unknown, and nothing is deleted without its exact name.
+collection counts as retired only with proof that it was created here,
+everything else that no index here refers to is reported as unknown, and nothing
+is deleted without its exact name.
 """
 
 import json
@@ -32,7 +33,7 @@ _OLD_PLUGIN_NAME = re.compile(r"code-embeddings-\w+|typescript-\d{9,}")
 _SHARED_WARNING = (
     "Warning: other machines and projects may share this server, and this machine sees only "
     "its own indexes. 'unknown' does not mean unused. A 'candidate' was created here, but a "
-    "copy of this index on another machine, or a clone of this machine, may still use it."
+    "copy of this index and its registry, here or on another machine, may still use it."
 )
 
 
