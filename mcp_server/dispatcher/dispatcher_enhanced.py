@@ -335,6 +335,22 @@ _SECRET_REDACTION_PATTERN = re.compile(
     r"|(?:(?<=://)[^/\s:@]+:[^/\s@]+@)"
 )
 
+# The value of name="value" or "name": "value"; the name stays readable. A quote may be
+# escaped, as in JSON inside JSON: the closing quote has as many backslashes (``esc``) as
+# the opening one, and one backslash more is an escaping backslash at that level. Without
+# a closing quote the value ends with the line. Linear, like the pattern above.
+_QUOTED_VALUE_PATTERN = re.compile(
+    r"(?i:(?<![A-Za-z0-9_.\-])(?=[A-Za-z0-9_.\-]*?" + _CREDENTIAL_NAME + r")[A-Za-z0-9_.\-]*+"
+    r"(?:\\{0,7}+['\"])?+\s*+[=:]{1,2}+>?+\s*+[bfru]{0,2}+)"
+    r"(?P<esc>\\{0,7}+)(?P<quote>['\"])"
+    # Nothing, one character, a switch, or the name of a setting such as OPENAI_API_KEY.
+    r"(?!(?:(?i:true|false|none|null)|[A-Z][A-Z0-9_]*_(?:KEY|TOKEN|SECRET|PASSWORD)|[^\\\n])?"
+    r"(?P=esc)(?P=quote))"
+    # The quote that ends a text such as "Missing token:", and the punctuation after it.
+    r"(?![ ,:;)\]}]{1,3}(?:(?P=esc)(?P=quote)|$|\n))"
+    r"(?P<value>(?:\\(?P=esc)(?:\\(?P=esc)|(?P=esc)['\"])|(?!(?P=esc)(?P=quote))[^\n])++)"
+)
+
 
 def _redact_secrets(text: Optional[str]) -> Optional[str]:
     """Strip bearer/api-key/token-like substrings from *text*.
@@ -344,7 +360,16 @@ def _redact_secrets(text: Optional[str]) -> Optional[str]:
     """
     if not text:
         return text
-    return _SECRET_REDACTION_PATTERN.sub("[REDACTED]", str(text))
+    text = str(text)
+    # Both patterns read the original text, so neither can uncover what the other hides.
+    spans = [match.span() for match in _SECRET_REDACTION_PATTERN.finditer(text)]
+    spans += [match.span("value") for match in _QUOTED_VALUE_PATTERN.finditer(text)]
+    shown, position = [], 0
+    for start, end in sorted(spans):
+        if start >= position:
+            shown += [text[position:start], "[REDACTED]"]
+        position = max(position, end)
+    return "".join(shown) + text[position:]
 
 
 def _active_profile_permits_commercial() -> bool:
