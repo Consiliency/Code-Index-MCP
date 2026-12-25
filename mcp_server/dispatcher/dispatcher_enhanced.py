@@ -21,12 +21,16 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 
 from ..client_types import SearchRequestError, validate_search_mode
-from ..config.env_vars import get_semantic_summary_pass_budget
+from ..config.env_vars import (
+    get_semantic_stage_timeout_seconds,
+    get_semantic_summary_pass_budget,
+)
 from ..config.settings import (
     DecisionMode,
     reload_settings,
     resolve_inference_policy,
     role_decision_mode,
+    summary_call_limit_hint,
 )
 from ..core.errors import IndexingError, TransientArtifactError, record_handled_error
 from ..core.ignore_patterns import EXCLUDED_DIR_PARTS as _INDEX_EXCLUDED_DIRS
@@ -469,8 +473,14 @@ def _run_coro_blocking(coro: Any) -> Any:
     return value
 
 
-def _run_blocking_with_timeout(func: Any, *, timeout_seconds: float) -> Any:
-    """Report deadline failure only after the worker releases mutation ownership."""
+def _run_blocking_with_timeout(
+    func: Any, *, timeout_seconds: float, timeout_message: Optional[str] = None
+) -> Any:
+    """Report deadline failure only after the worker releases mutation ownership.
+
+    ``timeout_message`` is logged as soon as the deadline passes, because the
+    process may exit before this call can raise.
+    """
     from mcp_server.core.lifecycle import retirement_watchdog
 
     result: dict[str, Any] = {}
@@ -488,6 +498,9 @@ def _run_blocking_with_timeout(func: Any, *, timeout_seconds: float) -> Any:
     if thread.is_alive():
         # Keep the writer fence until the worker stops, or retire the whole service.
         with retirement_watchdog():
+            # Only under the running timer: a full stderr pipe can block this call.
+            if timeout_message:
+                logger.error(timeout_message)
             thread.join()
         raise TimeoutError(f"Operation exceeded {timeout_seconds:.0f} seconds; worker drained")
     if "value" in error:
@@ -3380,8 +3393,14 @@ class EnhancedDispatcher:
         if guarded:
             writer.generation_current = generation_current
             writer.predecessor = predecessor
-        semantic_stage_timeout_seconds = max(60, settings.semantic_preflight_timeout_seconds * 12)
+        semantic_stage_timeout_seconds = get_semantic_stage_timeout_seconds() or max(
+            60, settings.semantic_preflight_timeout_seconds * 12
+        )
         deadline = time.monotonic() + semantic_stage_timeout_seconds
+        stage_limit_message = (
+            f"Semantic stage reached its {semantic_stage_timeout_seconds:g}-second time limit; "
+            "set SEMANTIC_STAGE_TIMEOUT_SECONDS to a higher value and run the build again"
+        )
         # Passes and recovery share one budget, including time outside the writer.
         summary_limit = min(512, max(64, len(normalized_paths)))
         min_summary_limit = 1
@@ -3413,7 +3432,12 @@ class EnhancedDispatcher:
                 summary_call_timeout_seconds=semantic_stage_timeout_seconds,
                 semantic_stage="blocked_summary_timeout",
                 semantic_blocked=len(normalized_paths),
-                semantic_error="Summary deadline expired before strict semantic indexing",
+                semantic_error=(
+                    stage_limit_message
+                    + (f". {missing} chunks still require summaries" if missing else "")
+                    if expired()
+                    else "Summary call timed out before strict semantic indexing"
+                ),
             )
             if summary_missing_ids:
                 stats["summary_missing_chunk_ids"] = sorted(set(summary_missing_ids))
@@ -3521,11 +3545,17 @@ class EnhancedDispatcher:
                     else ""
                 )
                 timed_out_path = getattr(summary_result, "blocked_call_file_path", None)
+                # The stage deadline also cuts a call short; name the limit that did.
+                # It comes before the path because sync output truncates long errors.
+                limit_message = (
+                    stage_limit_message
+                    if expired()
+                    else summary_call_limit_hint(settings, profile_id)
+                )
                 stats["semantic_error"] = (
-                    "Authoritative summary call timed out"
-                    f"{timeout_detail} before any summary was written for "
-                    f"{timed_out_path or 'unknown file'}; "
-                    f"{remaining_missing} chunks still require summaries"
+                    f"Authoritative summary call timed out{timeout_detail}: {limit_message}. "
+                    f"{remaining_missing} chunks still require summaries, "
+                    f"starting with {timed_out_path or 'unknown file'}"
                 )
                 if summary_missing_ids:
                     stats["summary_missing_chunk_ids"] = sorted(set(summary_missing_ids))
@@ -3578,7 +3608,10 @@ class EnhancedDispatcher:
                 stats["semantic_error"] = (
                     "Missing authoritative summaries blocked strict semantic indexing "
                     f"after {stats['summary_passes']} bounded summary passes; "
-                    f"{remaining_missing} chunks still require summaries"
+                    f"{remaining_missing} chunks still require summaries. "
+                    "Set SEMANTIC_SUMMARY_PASS_BUDGET=0 to remove this limit, or sync with "
+                    "SEMANTIC_SEARCH_ENABLED=false, run `mcp-index repository summarize REPO`, "
+                    "and build again"
                 )
                 if summary_missing_ids:
                     stats["summary_missing_chunk_ids"] = sorted(set(summary_missing_ids))
@@ -3745,7 +3778,12 @@ class EnhancedDispatcher:
 
         try:
             sem_stats = _run_blocking_with_timeout(
-                index_batch, timeout_seconds=max(0.0, deadline - time.monotonic())
+                index_batch,
+                timeout_seconds=max(0.0, deadline - time.monotonic()),
+                timeout_message=(
+                    f"{stage_limit_message}. Vector writes were still running; "
+                    "this process exits if they do not stop within a few seconds"
+                ),
             )
             if not generation_current():
                 return fenced()
@@ -3755,7 +3793,7 @@ class EnhancedDispatcher:
             stats["semantic_stage"] = "blocked_semantic_batch_timeout"
             stats["semantic_blocked"] = len(normalized_paths)
             stats["semantic_error"] = (
-                "Semantic batch writes timed out after summaries were generated"
+                f"{stage_limit_message}. Vector writes timed out after summaries were generated"
             )
             emit_progress(
                 "blocked_semantic_batch_timeout",

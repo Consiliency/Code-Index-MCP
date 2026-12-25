@@ -79,6 +79,7 @@ Configuration precedence:
 - `SEMANTIC_AUTOSTART_QDRANT=true`
 - `SEMANTIC_STRICT_MODE=false`
 - `SEMANTIC_PREFLIGHT_TIMEOUT_SECONDS=10`
+- `SEMANTIC_STAGE_TIMEOUT_SECONDS=`  # time limit for one build's semantic stage; default 120, see "Large First Semantic Build"
 - `QDRANT_URL=http://localhost:6333`
 - `QDRANT_API_KEY=`  # required for server-mode Qdrant; must match the server's `QDRANT__SERVICE__API_KEY` (see `docs/operations/qdrant-authentication.md`)
 - `QDRANT_COMPOSE_FILE=docker-compose.qdrant.yml`
@@ -318,13 +319,29 @@ verified evidence.
 ## Large First Semantic Build
 
 A full semantic build summarizes every chunk before it writes any vector, and
-it does that inside a staged generation. If the build stops first (the
-`SEMANTIC_SUMMARY_PASS_BUDGET` runs out, the endpoint fails, the process is
-stopped), the staged generation is discarded with every summary written in
-it, and the next `--force-full` starts again from the published index. On a
-large repository the first build may never finish that way.
+it does that inside a staged generation. If the build stops first (it reaches
+a limit, the endpoint fails, the process is stopped), the staged generation is
+discarded with every summary written in it, and the next `--force-full` starts
+again from the published index. On a large repository the first build may never
+finish that way.
 
-`mcp-index repository summarize` makes that work durable. It writes
+Three limits can stop a build. The error names the one that was reached:
+
+| Limit | Default | Setting that raises it |
+|---|---|---|
+| Summary passes in one build (one file, or one Markdown chunk, per pass) | 8 | `SEMANTIC_SUMMARY_PASS_BUDGET` (`0` removes the limit) |
+| Time for one summary call (one pass over a file, with its model check, requests and fallbacks) | 180 seconds for the bundled `oss_high` profile, otherwise 30 seconds | `timeout_s` under the profile's `summarization` section in `code-index-mcp.profiles.yaml`. The limit is three times that value and at least 15 seconds |
+| Time for the whole semantic stage: summaries, embedding and vector writes | 120 seconds | `SEMANTIC_STAGE_TIMEOUT_SECONDS` |
+
+To change `timeout_s`, copy `code-index-mcp.profiles.yaml` from the
+Code-Index-MCP repository, edit the copy and set `MCP_PROFILES_PATH` to it. An
+installed package does not include this file. If you had no profile file, do this
+before step 2 below and select a profile with `SEMANTIC_DEFAULT_PROFILE`: the
+profiles in the file name their own models and endpoints, and summaries made
+without them are not reused. Profiles defined with
+`SEMANTIC_PROFILES_JSON` cannot set it and use the 30-second limit.
+
+`mcp-index repository summarize` makes the summaries durable. It writes
 authoritative chunk summaries straight into the repository's ready, published
 index, in bounded windows, so each window keeps what it wrote:
 
@@ -394,10 +411,21 @@ later) until the window ends. Keep windows bounded with `--max-seconds`.
 Procedure for a large first build (for example `oss_high` with self-hosted
 inference):
 
-1. Bring the repository to lexical `ready` with
-   `mcp-index repository sync`, then check `mcp-index repository status`.
+1. Register the repository if needed (`mcp-index repository register PATH`).
+   From inside it, bring it to lexical `ready` with a text-only sync, then check
+   `mcp-index repository status`:
+
+   ```bash
+   SEMANTIC_SEARCH_ENABLED=false mcp-index repository sync
+   ```
+
+   With semantic search enabled, this first sync would itself be a full
+   semantic build and could stop at the limits above.
 2. Export the same semantic settings the final build will use
-   (`SEMANTIC_DEFAULT_PROFILE`, the summarization endpoint and model).
+   (`SEMANTIC_DEFAULT_PROFILE`, the summarization endpoint and model). For
+   self-hosted inference, also export `MCP_DEPLOYMENT_PROFILE=fleet_local`.
+   Without it, a failed summary can fall back to a commercial provider whose
+   key is set.
 3. Prefill in windows until nothing remains, for example two-hour windows:
 
    ```bash
@@ -405,20 +433,35 @@ inference):
    ```
 
    Repeat (or schedule) the command until it reports `"remaining": 0`. Each
-   window resumes where the last one stopped.
-4. Run the build with semantic search enabled:
+   window resumes where the last one stopped. Commits between windows are
+   fine: repeat the text-only sync from step 1 before the next window, and only
+   chunks of changed files need new summaries.
+4. Run the build with semantic search enabled and enough time to embed every
+   chunk, for example four hours:
 
    ```bash
-   SEMANTIC_SEARCH_ENABLED=true mcp-index repository sync --force-full
+   SEMANTIC_SEARCH_ENABLED=true SEMANTIC_STAGE_TIMEOUT_SECONDS=14400 \
+     mcp-index repository sync --force-full
    ```
 
-   It reuses the prefilled summaries and only embeds. If the repository moved
-   to a new commit in between, only chunks of changed files need new
-   summaries; to drain those too, sync, prefill again and rebuild.
-5. Confirm `Semantic readiness: ready` in `mcp-index repository status`.
+   It reuses the prefilled summaries and only embeds. The longer limit applies
+   to this command only. A later update that has to rebuild every vector needs
+   it too.
+5. Confirm `Semantic readiness: ready`:
+
+   ```bash
+   SEMANTIC_SEARCH_ENABLED=true mcp-index repository status
+   ```
+
+If the build in step 4 stops, the prefilled summaries are kept. Repeat the
+text-only sync from step 1, with the settings from step 2 still exported, so that
+text search and `summarize` work again. Then raise the limit named in the error
+and continue from step 3.
 
 `SEMANTIC_SUMMARY_PASS_BUDGET=0` is the alternative when one uninterrupted
-build is acceptable; the prefill is the resumable option.
+build is acceptable. Raise `SEMANTIC_STAGE_TIMEOUT_SECONDS` with it, because the
+summaries then count against the same time limit. The prefill is the resumable
+option.
 
 ## Incremental Mutation Contract
 

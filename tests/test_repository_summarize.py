@@ -212,7 +212,7 @@ def _summaries(ctx) -> dict[str, tuple]:
         }
 
 
-def _summarize(ctx, *args: str, selector: str | None = None):
+def _summarize(ctx, *args: str, selector: str | None = None, as_json: bool = True):
     """Run the command in-process.
 
     pytest.ini enables ``log_cli``, whose live logging resets ``sys.stdout``
@@ -223,7 +223,7 @@ def _summarize(ctx, *args: str, selector: str | None = None):
     capsys.readouterr()
     with pytest.raises(SystemExit) as exited:
         repository.main(
-            ["summarize", selector or str(ctx["repo"]), "--json", *args],
+            ["summarize", selector or str(ctx["repo"]), *(["--json"] if as_json else []), *args],
             prog_name="repository",
         )
     out, err = capsys.readouterr()
@@ -234,7 +234,7 @@ def _summarize(ctx, *args: str, selector: str | None = None):
         stderr=err,
         output=out + err,
     )
-    payload = json.loads(out) if out.strip() else None
+    payload = json.loads(out) if as_json and out.strip() else None
     return result, payload
 
 
@@ -324,6 +324,182 @@ def test_prefilled_summaries_are_reused_by_the_next_staged_rebuild(prefill):
         published.registry_entry, published.sqlite_store
     )
     assert semantic.ready, semantic.to_dict()
+
+
+def test_documented_first_build_survives_a_commit_and_a_stopped_build(prefill, monkeypatch):
+    """The steps of "Large First Semantic Build" in docs/guides/semantic-onboarding.md."""
+    ctx = prefill
+    manager, summarizer = ctx["manager"], ctx["summarizer"]
+
+    def text_only_sync():
+        manager.dispatcher._semantic_enabled = False
+        ctx["settings"].semantic_search_enabled = False
+        synced = manager.sync_repository_index(ctx["repo_id"])
+        ctx["settings"].semantic_search_enabled = True
+        ReadinessClassifier.clear_index_inspection_cache()
+        assert synced.action != "failed", synced.error
+
+    # Step 3, window one: everything is summarized. Then a commit changes one file.
+    result, payload = _summarize(ctx)
+    assert payload["remaining"] == 0, result.output
+    (ctx["repo"] / "gamma.py").write_text("def gamma(value):\n    return 'changed'\n")
+    subprocess.run(["git", "commit", "-qam", "between windows"], cwd=ctx["repo"], check=True)
+    text_only_sync()
+
+    # Window two only needs the changed file.
+    summarizer.calls.clear()
+    result, payload = _summarize(ctx)
+    assert payload["remaining"] == 0, result.output
+    prefilled = _summaries(ctx)
+    assert set(prefilled) == _chunk_ids(ctx)
+    assert summarizer.requested
+    with closing(sqlite3.connect(_index_path(ctx))) as conn:
+        changed = {
+            row[0]
+            for row in conn.execute(
+                "SELECT c.chunk_id FROM code_chunks c JOIN files f ON c.file_id = f.id "
+                "WHERE f.relative_path = 'gamma.py'"
+            )
+        }
+    assert set(summarizer.requested) <= changed
+
+    # Step 4 stops at the stage limit and says which setting to raise.
+    summarizer.calls.clear()
+    monkeypatch.setenv("SEMANTIC_STAGE_TIMEOUT_SECONDS", "0.000001")
+    stopped, _provider = _semantic_force_full(ctx)
+    assert stopped.action == "failed"
+    assert "SEMANTIC_STAGE_TIMEOUT_SECONDS" in stopped.error
+
+    # Recovery keeps the summaries, and the build then finishes with more time.
+    text_only_sync()
+    result, payload = _summarize(ctx)
+    assert payload["remaining"] == 0, result.output
+    assert _summaries(ctx) == prefilled
+    monkeypatch.setenv("SEMANTIC_STAGE_TIMEOUT_SECONDS", "14400")
+    rebuilt, provider = _semantic_force_full(ctx)
+    assert rebuilt.action == "full_index", (rebuilt.error, rebuilt.semantic)
+    assert provider.calls
+    assert summarizer.calls == []
+
+
+_INSTALLED_CLI = """
+from mcp_server.config import settings
+from mcp_server.indexing import summarization
+from mcp_server.utils import semantic_indexer
+from tests.test_embedding_provenance import _FakeProvenanceProvider, _openai_response
+
+settings._find_profiles_yaml = lambda: None  # a wheel contains no profile file
+
+
+async def generate(self, file_id, file_path, file_content, chunks, *_args):
+    return tuple(
+        summarization.GeneratedSummary(c["chunk_id"], "Synthetic summary.", "fixture", "fixture")
+        for c in chunks
+    )
+
+
+summarization.FileBatchSummarizer._generate = generate
+summarization.ChunkWriter.can_summarize = lambda self: True
+semantic_indexer.create_embedding_provider = lambda **kw: _FakeProvenanceProvider(_openai_response)
+
+from mcp_server.cli import cli
+
+cli()
+"""
+
+
+def test_text_only_sync_keeps_summaries_without_a_profile_file(tmp_path):
+    """The documented recovery through the real commands and environment variables.
+
+    With no profile file and no SEMANTIC_DEFAULT_PROFILE, the default ``oss_high``
+    resolves to ``legacy-default``. A text-only build has to resolve it as well.
+    """
+    repo = _make_git_repo(tmp_path)
+    (repo / ".git" / "info" / "exclude").write_text("/.mcp-index/\n")
+    for name, text in _SOURCES.items():
+        (repo / name).write_text(text)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "sources"], cwd=repo, check=True)
+    registry = tmp_path / "registry.json"
+    unset = {
+        "MCP_DEPLOYMENT_PROFILE",
+        "MCP_PROFILES_PATH",
+        "QDRANT_URL",
+        "SEMANTIC_DEFAULT_PROFILE",
+        "SEMANTIC_PROFILES_JSON",
+        "SEMANTIC_SUMMARY_PASS_BUDGET",
+    }
+    env = {key: value for key, value in os.environ.items() if key not in unset}
+    env.update(
+        PYTHONPATH=str(Path(__file__).resolve().parents[1]),
+        MCP_REPO_REGISTRY=str(registry),
+        MCP_INDEX_STORAGE_PATH=str(tmp_path / "indexes"),
+        MCP_ALLOWED_ROOTS=str(tmp_path),
+        QDRANT_USE_SERVER="false",
+        SEMANTIC_AUTOSTART_QDRANT="false",
+    )
+
+    def command(*args, semantic="false", **extra):
+        return subprocess.run(
+            [sys.executable, "-c", _INSTALLED_CLI, "repository", *args],
+            cwd=repo,
+            env={**env, "SEMANTIC_SEARCH_ENABLED": semantic, **extra},
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+    def succeed(*args):
+        done = command(*args)
+        assert done.returncode == 0, done.stdout + done.stderr
+
+    def summaries():
+        (info,) = json.loads(registry.read_text()).values()
+        with closing(sqlite3.connect(info["index_path"])) as conn:
+            return set(conn.execute("SELECT chunk_hash, profile_id FROM chunk_summaries"))
+
+    succeed("register", str(repo))
+    succeed("sync")
+    succeed("summarize", str(repo))
+    prefilled = summaries()
+    assert {profile for _chunk, profile in prefilled} == {"legacy-default"}
+
+    stopped = command(
+        "sync", "--force-full", semantic="true", SEMANTIC_STAGE_TIMEOUT_SECONDS="0.000001"
+    )
+    assert "SEMANTIC_STAGE_TIMEOUT_SECONDS" in stopped.stderr, stopped.stdout + stopped.stderr
+
+    succeed("sync")
+    assert summaries() == prefilled
+    succeed("sync", "--force-full")
+    assert summaries() == prefilled
+
+
+def test_broken_profile_file_does_not_stop_an_incremental_text_only_sync(prefill, caplog):
+    ctx = prefill
+    broken = ctx["tmp_path"] / "broken-profiles.yaml"
+    broken.write_text("profiles: [unclosed\n")
+    ctx["monkeypatch"].setenv("MCP_PROFILES_PATH", str(broken))
+    ctx["settings"].semantic_profiles_json = None
+    ctx["settings"].semantic_search_enabled = False
+    (ctx["repo"] / "gamma.py").write_text("def gamma(value):\n    return 'changed'\n")
+    subprocess.run(["git", "commit", "-qam", "small change"], cwd=ctx["repo"], check=True)
+
+    synced = ctx["manager"].sync_repository_index(ctx["repo_id"])
+
+    assert synced.action == "incremental_update", synced.error
+    ReadinessClassifier.clear_index_inspection_cache()
+    published = ctx["registry"].get(ctx["repo_id"])
+    assert ReadinessClassifier.classify_registered(published).ready
+    assert f"(ParserError); check {broken}" in caplog.text
+
+    # A semantic build must still refuse the file instead of guessing a profile.
+    caplog.clear()
+    ctx["settings"].semantic_search_enabled = True
+    refused, _provider = _semantic_force_full(ctx)
+    assert refused.action == "failed"
+    assert "ParserError" in refused.error
+    assert "Continuing with text only" not in caplog.text
 
 
 def test_limit_windows_resume_with_only_the_missing_chunks(prefill):
@@ -572,6 +748,28 @@ def test_unknown_chunk_ids_are_not_counted_as_written(prefill):
     assert limited_payload["status"] == "stalled"
     assert limited_payload["written"] == 0
     assert _summaries(ctx) == {}
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_call_time_limit_names_the_setting(prefill, as_json):
+    ctx = prefill
+    ctx["summarizer"].delay_seconds = 5
+    ctx["monkeypatch"].setattr(
+        summarization.FileBatchSummarizer, "_repo_scope_call_timeout_seconds", lambda self: 0.05
+    )
+
+    result, payload = _summarize(ctx, as_json=as_json)
+
+    assert result.exit_code == 1, result.output
+    if as_json:
+        assert payload["blocked_call_reason"] == "timeout"
+        message = payload["remediation"]
+    else:
+        message = result.output
+    assert "Check the summarization endpoint" in message
+    assert "`timeout_s` under profiles.fixture.summarization" in message
+    # This fixture's profile comes from the variable, where the limit cannot be set.
+    assert "instead of SEMANTIC_PROFILES_JSON" in message
 
 
 def test_written_counts_only_stored_summaries(prefill):

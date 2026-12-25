@@ -108,6 +108,15 @@ This document provides a comprehensive reference of all environment variables su
   export SEMANTIC_SUMMARY_PASS_BUDGET=0  # Summarize the whole repository before embedding
   ```
 
+### `SEMANTIC_STAGE_TIMEOUT_SECONDS`
+- **Description**: Time limit for semantic work: summaries, embedding and vector writes together. A full build has one limit for the whole repository. An incremental update has one for each changed file. When the limit runs out, a full build reports an error that names this setting. A staged build, such as `mcp-index repository sync`, then publishes nothing. An update written directly to the current index has already stored that file's text. If vector writes are still running 5 seconds later, the process exits with code 1. Changing it does not affect `SEMANTIC_PREFLIGHT_TIMEOUT_SECONDS`, which also controls health checks. Unset and blank values use the default. Zero, negative and non-numeric values also use it and log a warning; there is no unlimited value.
+- **Type**: Number (seconds)
+- **Default**: 12 times `SEMANTIC_PREFLIGHT_TIMEOUT_SECONDS`, at least `60` (`120` with default settings)
+- **Example**:
+  ```bash
+  export SEMANTIC_STAGE_TIMEOUT_SECONDS=14400  # Allow four hours for a large first build
+  ```
+
 ## Database Configuration
 
 ### `MCP_QDRANT_PATH`

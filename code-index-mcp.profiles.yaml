@@ -94,6 +94,8 @@ profiles:
     summarization:
       enabled: true
       mode: lazy
+      # A summary call may run for 3 x timeout_s (180 seconds).
+      timeout_s: 60
       provider: openai_compatible
       model_name: "${SEMANTIC_ENRICHMENT_MODEL:chat}"
       base_url: "${SEMANTIC_ENRICHMENT_BASE_URL:http://ai:8002/v1}"

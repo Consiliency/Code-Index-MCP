@@ -4,13 +4,20 @@ C1: plugin-level semantic search is off by default everywhere and never enabled 
 the dispatcher, plugin managers, loaders or the sandbox worker, so no language plugin
 builds its own legacy ``SemanticIndexer``.
 C3: ``SEMANTIC_SUMMARY_PASS_BUDGET`` bounds (or unbounds) the repo-scope summary passes.
+C4: the semantic stage has its own time limit, and every limit names its setting.
 
 No network, no Qdrant: the summarizer, preflight and semantic indexer are test doubles.
 """
 
 from __future__ import annotations
 
+import asyncio
 import inspect
+import logging
+import subprocess
+import sys
+import threading
+import time
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,12 +25,17 @@ from typing import Iterable, List
 
 import pytest
 
+from mcp_server.config import env_vars
+from mcp_server.config import settings as settings_module
 from mcp_server.config.env_vars import (
     DEFAULT_SEMANTIC_SUMMARY_PASS_BUDGET,
     get_semantic_summary_pass_budget,
 )
+from mcp_server.config.settings import Settings
 from mcp_server.core.repo_context import RepoContext
+from mcp_server.dispatcher import dispatcher_enhanced
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher as Dispatcher
+from mcp_server.indexing import summarization
 from mcp_server.indexing.summarization import ComprehensiveChunkWriter, SummaryGenerationResult
 from mcp_server.indexing.summary_decisions import SummaryWork
 from mcp_server.plugin_base import IPlugin, SearchOpts, SearchResult, construct_plugin
@@ -31,6 +43,7 @@ from mcp_server.plugin_base_enhanced import PluginWithSemanticSearch
 from mcp_server.plugins import plugin_factory
 from mcp_server.plugins.memory_aware_manager import MemoryAwarePluginManager
 from mcp_server.plugins.plugin_factory import PluginFactory
+from mcp_server.storage.git_index_manager import _safe_error_text
 from mcp_server.storage.sqlite_store import SQLiteStore
 
 PROBE_LANG = "probe_semantic_lang"
@@ -462,6 +475,277 @@ class TestSummaryPassBudgetRebuild:
         assert result["semantic_stage"] == "blocked_missing_summaries"
         assert result["summary_remaining_chunks"] == FIXTURE_FILES
         assert loopback_semantic.indexer.batches == []
+
+
+# ---------------------------------------------------------------------------
+# C4: semantic stage time limit, summary call limit, and messages naming them
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def two_file_repo(tmp_path, monkeypatch, loopback_semantic):
+    """Two files, so a repository-wide rebuild stays inside the default pass budget."""
+    monkeypatch.delenv("SEMANTIC_SUMMARY_PASS_BUDGET", raising=False)
+    monkeypatch.delenv("SEMANTIC_STAGE_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.setenv("SEMANTIC_PREFLIGHT_TIMEOUT_SECONDS", "10")
+    monkeypatch.delenv("SEMANTIC_PROFILES_JSON", raising=False)
+    monkeypatch.delenv("MCP_PROFILES_PATH", raising=False)
+    monkeypatch.setenv("SEMANTIC_DEFAULT_PROFILE", "oss_high")
+    ctx, store, paths = _build_fixture_repo(tmp_path)
+    yield SimpleNamespace(
+        rebuild=lambda: Dispatcher([]).rebuild_semantic_for_paths(ctx, paths[:2]),
+        indexer=loopback_semantic.indexer,
+    )
+    store.close()
+
+
+async def _wait_for(deadline: float) -> None:
+    """Outlast the stage deadline, but never the 120-second default."""
+    until = min(deadline, time.monotonic() + 10)
+    while time.monotonic() < until:
+        await asyncio.sleep(0.05)
+
+
+class TestSemanticStageTimeout:
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            (None, None),
+            ("", None),
+            ("  ", None),
+            ("0", None),
+            ("-5", None),
+            ("abc", None),
+            ("nan", None),
+            ("inf", None),
+            ("14400", 14400),
+            (" 90.5 ", 90.5),
+            ("1e30", threading.TIMEOUT_MAX),
+        ],
+    )
+    def test_parsing(self, monkeypatch, raw, expected):
+        if raw is None:
+            monkeypatch.delenv("SEMANTIC_STAGE_TIMEOUT_SECONDS", raising=False)
+        else:
+            monkeypatch.setenv("SEMANTIC_STAGE_TIMEOUT_SECONDS", raw)
+        assert env_vars.get_semantic_stage_timeout_seconds() == expected
+
+    def test_unusable_value_warns_once(self, monkeypatch, caplog):
+        monkeypatch.setenv("SEMANTIC_STAGE_TIMEOUT_SECONDS", " ")
+        assert env_vars.get_semantic_stage_timeout_seconds() is None
+        assert "SEMANTIC_STAGE_TIMEOUT_SECONDS" not in caplog.text
+
+        env_vars._warn_unusable_stage_timeout.cache_clear()
+        monkeypatch.setenv("SEMANTIC_STAGE_TIMEOUT_SECONDS", "4h")
+        for _ in range(3):
+            assert env_vars.get_semantic_stage_timeout_seconds() is None
+        assert caplog.text.count("not a positive number of seconds") == 1
+
+    @pytest.mark.parametrize(
+        ("preflight", "stage", "expected"),
+        [("10", None, 120), ("1", None, 60), ("20", "junk", 240), ("10", "9000", 9000)],
+    )
+    def test_stage_limit(self, two_file_repo, monkeypatch, preflight, stage, expected):
+        monkeypatch.setenv("SEMANTIC_PREFLIGHT_TIMEOUT_SECONDS", preflight)
+        if stage is not None:
+            monkeypatch.setenv("SEMANTIC_STAGE_TIMEOUT_SECONDS", stage)
+        remaining = []
+
+        async def process_scope(self, **kwargs):
+            remaining.append(kwargs["deadline"] - time.monotonic())
+            return SummaryGenerationResult(blocked_call_reason="incomplete_attempt")
+
+        monkeypatch.setattr(ComprehensiveChunkWriter, "process_scope", process_scope)
+        two_file_repo.rebuild()
+        assert expected - 30 < remaining[0] <= expected
+
+    def test_expiry_during_vector_writes_names_the_setting(
+        self, two_file_repo, monkeypatch, caplog
+    ):
+        # Shorten only the wait for vector writes, so a slow host cannot reach the
+        # stage limit earlier, while the summaries are still being written.
+        run = dispatcher_enhanced._run_blocking_with_timeout
+        monkeypatch.setattr(
+            dispatcher_enhanced,
+            "_run_blocking_with_timeout",
+            lambda func, **kwargs: run(func, **{**kwargs, "timeout_seconds": 0.2}),
+        )
+        monkeypatch.setattr("mcp_server.core.lifecycle._RETIREMENT_GRACE_SECONDS", 60)
+        logged_while_writing = []
+
+        def slow_batch(paths, **_kwargs):
+            limit = time.monotonic() + 10
+            while time.monotonic() < limit:
+                if "SEMANTIC_STAGE_TIMEOUT_SECONDS" in caplog.text:
+                    logged_while_writing.append(True)
+                    break
+                time.sleep(0.02)
+            return {"files_indexed": len(paths)}
+
+        monkeypatch.setattr(two_file_repo.indexer, "index_files_batch", slow_batch)
+        with caplog.at_level(logging.ERROR):
+            result = two_file_repo.rebuild()
+
+        assert result["semantic_stage"] == "blocked_semantic_batch_timeout"
+        assert "120-second time limit" in result["semantic_error"]
+        assert "SEMANTIC_STAGE_TIMEOUT_SECONDS" in result["semantic_error"]
+        # Logged before the exit timer can end the process, not after the drain.
+        assert logged_while_writing == [True]
+
+    def test_process_exit_is_not_silent(self):
+        program = """
+import threading
+from mcp_server.core import lifecycle
+from mcp_server.dispatcher.dispatcher_enhanced import _run_blocking_with_timeout
+lifecycle._RETIREMENT_GRACE_SECONDS = 1.0
+_run_blocking_with_timeout(
+    threading.Event().wait, timeout_seconds=0.01, timeout_message="limit and setting"
+)
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", program], capture_output=True, text=True, timeout=60
+        )
+        assert result.returncode == 1
+        assert "Traceback" not in result.stderr  # a traceback would quote the program
+        assert "limit and setting" in result.stderr
+
+    def test_blocked_log_handler_cannot_stop_the_exit_timer(self):
+        """A client that stops reading stderr can block the message forever."""
+        program = """
+import logging
+import threading
+from mcp_server.core import lifecycle
+from mcp_server.dispatcher import dispatcher_enhanced
+
+class Blocked(logging.Handler):
+    def emit(self, record):
+        print("emit entered", flush=True)
+        threading.Event().wait()
+
+dispatcher_enhanced.logger.addHandler(Blocked())
+lifecycle._RETIREMENT_GRACE_SECONDS = 1.0
+dispatcher_enhanced._run_blocking_with_timeout(
+    threading.Event().wait, timeout_seconds=0.01, timeout_message="limit and setting"
+)
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", program], capture_output=True, text=True, timeout=60
+        )
+        assert result.returncode == 1
+        assert "emit entered" in result.stdout
+
+    @pytest.mark.parametrize("stage_expired", [False, True])
+    def test_timed_out_call_names_the_limit_that_stopped_it(
+        self, two_file_repo, monkeypatch, stage_expired
+    ):
+        if stage_expired:
+            monkeypatch.setenv("SEMANTIC_STAGE_TIMEOUT_SECONDS", "4")
+
+        async def process_scope(self, **kwargs):
+            if stage_expired:
+                await _wait_for(kwargs["deadline"])
+            return SummaryGenerationResult(
+                blocked_call_reason="timeout",
+                blocked_call_file_path="nested/" * 60 + "module.py",
+                blocked_call_timeout_seconds=30.0,
+            )
+
+        monkeypatch.setattr(ComprehensiveChunkWriter, "process_scope", process_scope)
+        result = two_file_repo.rebuild()
+
+        assert result["semantic_stage"] == "blocked_summary_call_timeout"
+        shown = _safe_error_text(result["semantic_error"], [])
+        assert ("SEMANTIC_STAGE_TIMEOUT_SECONDS" in shown) is stage_expired
+        assert ("`timeout_s` under profiles.oss_high.summarization" in shown) is not stage_expired
+
+    def test_stage_expiry_between_passes_names_the_setting(self, two_file_repo, monkeypatch):
+        monkeypatch.setenv("SEMANTIC_STAGE_TIMEOUT_SECONDS", "0.5")
+
+        async def process_scope(self, **kwargs):
+            await _wait_for(kwargs["deadline"])
+            return SummaryGenerationResult(chunks_attempted=1)
+
+        monkeypatch.setattr(ComprehensiveChunkWriter, "process_scope", process_scope)
+        result = two_file_repo.rebuild()
+
+        assert result["semantic_stage"] == "blocked_summary_timeout"
+        assert "SEMANTIC_STAGE_TIMEOUT_SECONDS" in result["semantic_error"]
+
+    def test_exhausted_pass_budget_names_both_ways_forward(
+        self, tmp_path, monkeypatch, loopback_semantic
+    ):
+        monkeypatch.delenv("SEMANTIC_SUMMARY_PASS_BUDGET", raising=False)
+        ctx, store, paths = _build_fixture_repo(tmp_path)
+        try:
+            result = Dispatcher([]).rebuild_semantic_for_paths(ctx, paths)
+        finally:
+            store.close()
+
+        # Sync output truncates each error, so the advice has to fit.
+        shown = _safe_error_text(result["semantic_error"], [])
+        assert "SEMANTIC_SUMMARY_PASS_BUDGET=0" in shown
+        assert "mcp-index repository summarize" in shown
+        assert not shown.endswith("...")
+
+
+class TestSummaryCallLimit:
+    @staticmethod
+    def _writer(config):
+        return ComprehensiveChunkWriter(
+            db_path=":memory:", qdrant_client=None, summarization_config=config
+        )
+
+    @staticmethod
+    def _bundled(monkeypatch, profile_id):
+        bundled = Path(__file__).resolve().parents[1] / "code-index-mcp.profiles.yaml"
+        monkeypatch.setenv("MCP_PROFILES_PATH", str(bundled))
+        settings = Settings(semantic_profiles_json=None)
+        return settings.get_profile_summarization_config(profile_id)
+
+    @pytest.mark.parametrize(
+        ("profile_id", "expected"), [("oss_high", 180), ("commercial_high", 30)]
+    )
+    def test_only_the_bundled_oss_high_profile_is_raised(self, monkeypatch, profile_id, expected):
+        writer = self._writer(self._bundled(monkeypatch, profile_id))
+        assert writer._repo_scope_call_timeout_seconds() == expected
+
+    def test_model_probe_still_ends_before_the_exit_alarm(self, monkeypatch):
+        """Interpreter exit joins a running probe; SIGALRM ends the process after 15 s."""
+        from mcp_server.cli.stdio_runner import _EXIT_GRACE_SECONDS
+
+        probes = []
+        monkeypatch.setattr(
+            summarization, "resolve_enrichment_model", lambda **kw: probes.append(kw["timeout_s"])
+        )
+        config = self._bundled(monkeypatch, "oss_high")
+        assert config["timeout_s"] > _EXIT_GRACE_SECONDS  # the raised limit would outlast it
+        self._writer(config)._resolve_effective_profile_model()
+        self._writer({**config, "timeout_s": 3})._resolve_effective_profile_model()
+
+        assert probes == [10, 3]
+        assert max(probes) < _EXIT_GRACE_SECONDS
+
+    def test_hint_names_the_key_in_effect(self):
+        def hint(config, profiles_json=None):
+            settings = SimpleNamespace(
+                semantic_profiles_json=profiles_json,
+                get_profile_summarization_config=lambda _profile: config,
+            )
+            return settings_module.summary_call_limit_hint(settings, "custom")
+
+        assert "`timeout_s` under profiles.custom.summarization" in hint({})
+        assert "both `call_timeout_s` and `timeout_s`" in hint({"call_timeout_s": 20})
+        assert "in a profile file instead of SEMANTIC_PROFILES_JSON" in hint({}, "{}")
+
+    def test_hint_without_a_profile_file_says_where_to_get_one(self, monkeypatch):
+        monkeypatch.setattr(settings_module, "_find_profiles_yaml", lambda: None)
+        settings = SimpleNamespace(semantic_profiles_json=None)
+        hint = settings_module.summary_call_limit_hint(settings, "legacy-default")
+
+        assert "copy code-index-mcp.profiles.yaml from" in hint
+        assert "MCP_PROFILES_PATH" in hint and "`timeout_s`" in hint
+        # Sync output truncates each error, after about 60 characters of introduction.
+        assert len(hint) < 240
 
 
 # ---------------------------------------------------------------------------

@@ -21,7 +21,7 @@ from mcp_server.config.env_vars import (  # noqa: E402
     get_index_git_timeout_seconds,
     get_index_snapshot_stall_seconds,
 )
-from mcp_server.config.settings import reload_settings  # noqa: E402
+from mcp_server.config.settings import reload_settings, summary_call_limit_hint  # noqa: E402
 from mcp_server.core.repo_resolver import RepoResolver  # noqa: E402
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher  # noqa: E402
 from mcp_server.health.repo_status import build_health_row  # noqa: E402
@@ -1402,8 +1402,8 @@ def _check_prefill_readiness(repo_info: Any) -> Any:
             "A staged rebuild owns this repository's generation transition "
             f"(staleness_reason={repo_info.staleness_reason}); summaries are only "
             "prefilled into a published, ready index.",
-            "Wait for the rebuild to finish, or rerun `mcp-index repository sync "
-            "--force-full` to replace an interrupted one, then retry.",
+            "Wait for the rebuild to finish. If it was interrupted, run `mcp-index repository "
+            "sync` with SEMANTIC_SEARCH_ENABLED=false to replace it. Then retry.",
         )
     readiness = ReadinessClassifier.classify_registered(repo_info)
     if readiness.state.value == "index_building":
@@ -1499,6 +1499,7 @@ def _build_prefill_writer(
         )
     contract = {
         "profile_id": profile_id,
+        "call_limit_hint": summary_call_limit_hint(settings, profile_id),
         "prompt_fingerprint": writer._prompt_fingerprint(),
         "semantic_search_enabled": bool(settings.semantic_search_enabled),
     }
@@ -1880,6 +1881,11 @@ def summarize(repo: str, limit: int, max_seconds: float, as_json: bool):
     }
     if outcome.get("blocked_call_reason"):
         summary["blocked_call_reason"] = outcome["blocked_call_reason"]
+        if outcome["blocked_call_reason"] == "timeout":
+            summary["remediation"] = (
+                "A summary call reached its time limit. Check the summarization endpoint. "
+                f"If it works but is slow, {contract['call_limit_hint']}. Then rerun."
+            )
     if outcome.get("detail"):
         summary["detail"] = outcome["detail"]
     if as_json:
@@ -1902,8 +1908,11 @@ def summarize(repo: str, limit: int, max_seconds: float, as_json: bool):
             )
         elif status_value == "stalled":
             click.echo(
-                "  No summary was stored in the last pass; check the summarization "
-                "endpoint, then rerun to continue."
+                "  No summary was stored in the last pass. "
+                + summary.get(
+                    "remediation",
+                    "Check the summarization endpoint, then rerun to continue.",
+                )
             )
         elif status_value == "aborted":
             click.echo(

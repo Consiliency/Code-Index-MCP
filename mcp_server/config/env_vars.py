@@ -1,8 +1,13 @@
 """Lazy env-var getters — each reads os.getenv on every call; no module-scope caching."""
 
+import logging
 import math
 import os
+import threading
+from functools import lru_cache
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 
 def get_max_file_size_bytes() -> int:
@@ -142,3 +147,31 @@ def get_semantic_summary_pass_budget() -> Optional[int]:
     if value < 0:
         value = DEFAULT_SEMANTIC_SUMMARY_PASS_BUDGET
     return value or None
+
+
+@lru_cache(maxsize=8)
+def _warn_unusable_stage_timeout(raw: str) -> None:
+    """Warn once per value; an incremental update reads the setting for every file."""
+    logger.warning(
+        "SEMANTIC_STAGE_TIMEOUT_SECONDS is not a positive number of seconds; "
+        "using the default limit"
+    )
+
+
+def get_semantic_stage_timeout_seconds() -> Optional[float]:
+    """Return the time limit for one semantic stage, or None to use the default.
+
+    Reads SEMANTIC_STAGE_TIMEOUT_SECONDS. Unset, blank, non-numeric, non-finite,
+    zero and negative values mean None; there is no unlimited setting.
+    """
+    raw = (os.getenv("SEMANTIC_STAGE_TIMEOUT_SECONDS") or "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        value = 0.0
+    if not math.isfinite(value) or value <= 0:
+        _warn_unusable_stage_timeout(raw)
+        return None
+    return min(value, threading.TIMEOUT_MAX)  # a longer thread wait would overflow

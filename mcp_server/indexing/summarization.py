@@ -109,6 +109,9 @@ _PROFILE_BATCH_CHUNK_COUNT = 64
 _PROBE_WORKERS = 2
 _PROBE_POOL = ThreadPoolExecutor(max_workers=_PROBE_WORKERS, thread_name_prefix="summary-probe")
 _PROBE_SLOTS = threading.BoundedSemaphore(_PROBE_WORKERS)
+# The interpreter joins a running probe at exit, so ``timeout_s`` may only shorten
+# this. It must stay below ``_EXIT_GRACE_SECONDS`` in ``stdio_runner``.
+_PROBE_TIMEOUT_SECONDS = 10.0
 
 
 class _ProbeTimeout(TimeoutError):
@@ -658,7 +661,7 @@ class ChunkWriter:
     ) -> EnrichmentModelResolution:
         """Probe only. The background worker never publishes a cache entry."""
         cfg = self.summarization_config
-        timeout = float(cfg.get("timeout_s", 10.0))
+        timeout = min(_PROBE_TIMEOUT_SECONDS, float(cfg.get("timeout_s", 10.0)))
         if deadline is not None:
             timeout = min(timeout, deadline - time.monotonic())
             if timeout <= 0:
