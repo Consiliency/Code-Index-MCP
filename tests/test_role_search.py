@@ -944,6 +944,9 @@ def test_python_bootstrap_and_generation_swap(
         stale = client.search_code(options)
         assert stale.code == "index_unavailable" and stale.safe_fallback == "native_search"
         assert not stale.results and stale.rerank is None
+        # The role model was asked, so the query is not repeated; it names the state.
+        assert len(search.calls) == 4
+        assert stale.readiness["state"] == "ready"
 
 
 async def test_stdio_bootstrap(

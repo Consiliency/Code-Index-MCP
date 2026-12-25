@@ -104,10 +104,18 @@ generation. The HTTP gateway endpoints, whose bodies are bare result lists,
 serve during a same-commit rebuild but keep refusing `stale_commit`. The admin
 endpoints `/search/optimize` and `/search/rebuild` change only the selected
 repository's published index. They write nothing and return `409` during a
-same-commit rebuild, or `503` when the repository is not ready. A query
-whose generation is published mid-flight finishes on its open connection to
-the old file (retention keeps that file) and is then refused by the generation
-recheck, so the caller retries against the new generation. Mutating tools
+same-commit rebuild, or `503` when the repository is not ready.
+If a new generation is published, HEAD moves or tracked files are edited while
+a query runs, the query finishes on its open connection to the old file
+(retention keeps that file) and the recheck discards the result. `search_code`,
+`symbol_lookup`, the Python client's methods of the same names and the HTTP
+`/search` and `/symbol` then resolve the repository again and run the query
+once more. The caller gets a result from one generation, or a refusal with the
+current state. A semantic query reuses its query vector. If embedding the query
+failed, or a reranking model was asked, the query is not repeated. A query that
+is not repeated, or that is overtaken twice, gets `index_unavailable` with the
+current readiness if it can be read; if that is `ready`, retry. The graph
+endpoints refuse at once and leave the retry to the caller. Mutating tools
 (`reindex`, `write_summaries`, `summarize_sample`) still require `ready`, except
 that a `reindex` of the whole repository, not of a path in it, also runs in the
 states a rebuild repairs, such as `stale_commit`, `missing_provenance` and

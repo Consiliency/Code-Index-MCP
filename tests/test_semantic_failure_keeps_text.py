@@ -51,7 +51,7 @@ from mcp_server.storage.git_index_manager import RebuildShutdownRequested
 from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.utils.semantic_indexer import SemanticIndexer
 from mcp_server.watcher import ref_poller
-from tests.test_embedding_provenance import _openai_response
+from tests.test_embedding_provenance import _FakeProvenanceProvider, _openai_response
 from tests.test_issue_145_rebuild_decisions import _commit_all
 from tests.test_v13_data_storage import _build_semantic_fixture, runtime  # noqa: F401
 
@@ -193,6 +193,44 @@ def test_update_publishes_text_and_the_next_sync_repairs_only_the_gap(index, mon
     assert index.written == ["zebra.py"]
     assert _semantic(index).ready
     assert index.manager.sync_repository_index(index.repo_id).action == "up_to_date"
+
+
+@pytest.mark.parametrize("fault", [None, "embedding"])
+def test_overtaken_semantic_query_embeds_its_text_once(index, monkeypatch, fault):
+    """The second run asks the new collection with the vector of the first one."""
+    dispatcher = index.manager.dispatcher
+    search, embed = dispatcher.search, _FakeProvenanceProvider.embed_with_provenance
+    first_collection = _semantic(index).collection_name
+    embedded = []
+
+    def count(self, texts, input_type="document"):
+        if input_type == "query":
+            embedded.append(list(texts))
+            if fault:
+                raise RuntimeError("stand-in provider is down")
+        return embed(self, texts, input_type)
+
+    def overtaken(ctx, *args, **kwargs):
+        try:
+            yield from list(search(ctx, *args, **kwargs))
+        finally:
+            if not (index.repo / "zebra.py").exists():
+                _add(index, "zebra")
+                result = index.manager.sync_repository_index(index.repo_id)
+                assert result.action == "incremental_update", result.error
+
+    monkeypatch.setattr(_FakeProvenanceProvider, "embed_with_provenance", count)
+    monkeypatch.setattr(dispatcher, "search", overtaken)
+    answer = _search(index, "zebra", semantic=True)
+
+    assert len(embedded) == 1
+    if fault:  # The call may have been paid for, and there is no vector to keep.
+        assert answer["code"] == "index_unavailable"
+        assert answer["readiness"]["state"] == "ready"
+        return
+    assert "zebra.py" in json.dumps(answer["results"])
+    current = _semantic(index).collection_name
+    assert answer["semantic_collection_name"] == current != first_collection
 
 
 def test_quiet_repository_is_repaired_by_the_ref_poller(index, monkeypatch):

@@ -1012,6 +1012,13 @@ def fresh_readiness():
         _GIT_STATE_SNAPSHOT.reset(token)
 
 
+@contextmanager
+def renewed_readiness_snapshot():
+    """Start a new request snapshot, for a query that is run a second time."""
+    with fresh_readiness(), readiness_snapshot():
+        yield
+
+
 def readiness_snapshot_context() -> contextvars.Context:
     """Return a copied context holding a new request snapshot.
 

@@ -483,7 +483,7 @@ def test_failed_or_aborted_build_clears_the_owner_and_stays_fail_closed(tmp_path
 # ---------------------------------------------------------------------------
 
 
-def test_publish_swap_mid_query_finishes_on_the_old_file_then_fails_closed(tmp_path, monkeypatch):
+def test_publish_swap_mid_query_finishes_on_the_old_file_then_asks_the_new(tmp_path, monkeypatch):
     path, repo_id = build_temp_repo(tmp_path, "swap", seed_files=SEED)
     with boot_test_server(tmp_path, [path]) as server:
         resolver = server.repo_resolver
@@ -493,8 +493,13 @@ def test_publish_swap_mid_query_finishes_on_the_old_file_then_fails_closed(tmp_p
         original_search = server.dispatcher.search
         observed: dict = {}
 
+        read: list[Path] = []
+
         def search(ctx, query, **kwargs):
-            assert Path(ctx.sqlite_store.db_path) == old_file
+            read.append(Path(ctx.sqlite_store.db_path))
+            if len(read) > 1:
+                return original_search(ctx, query, **kwargs)
+            assert read == [old_file]
             with ctx.sqlite_store._get_connection() as connection:
                 observed["before"] = connection.execute("SELECT COUNT(*) FROM files").fetchone()[0]
                 # The rebuild publishes a new generation while this reader
@@ -513,13 +518,10 @@ def test_publish_swap_mid_query_finishes_on_the_old_file_then_fails_closed(tmp_p
         assert observed["old_file_kept"]
         assert old_file.exists()
         assert server.registry.get(repo_id).index_path != before.index_path
-        # The generation recheck refuses results that straddled the swap.
-        assert response["code"] == "index_unavailable"
-        assert response["safe_fallback"] == "native_search"
-
-        monkeypatch.setattr(server.dispatcher, "search", original_search)
-        retry = _search(server, path, "alpha_token")
-        assert "alpha.py" in _result_files(retry)
+        # The recheck discards results that straddled the swap; the query is run once
+        # more and is answered from the new generation alone.
+        assert "alpha.py" in _result_files(response), response
+        assert read == [old_file, Path(server.registry.get(repo_id).index_path)]
 
 
 # ---------------------------------------------------------------------------
@@ -792,6 +794,8 @@ def test_post_query_recheck_catches_source_changes_during_the_query(tmp_path, mo
         monkeypatch.setattr(server.dispatcher, "search", search)
         response = _search(server, path, "alpha_token")
         assert response["code"] == "index_unavailable", response
+        # The repeated query is refused at admission, with the state that caused it.
+        assert response["readiness"]["state"] == "stale_commit", response
 
         if change == "tree_dirtied":
             git(path, "checkout", "--", "alpha.py")
@@ -800,6 +804,7 @@ def test_post_query_recheck_catches_source_changes_during_the_query(tmp_path, mo
         monkeypatch.setattr(server.dispatcher, "lookup", lookup)
         symbol = _symbol(server, path, "AlphaSymbol")
         assert symbol["code"] == "index_unavailable", symbol
+        assert symbol["readiness"]["state"] == "stale_commit", symbol
 
 
 # ---------------------------------------------------------------------------

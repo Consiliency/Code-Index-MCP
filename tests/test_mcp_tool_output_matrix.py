@@ -383,12 +383,15 @@ async def test_tool_scope_and_sqlite_refusals(tmp_path, monkeypatch, era):
                             "search_code": {"query": "fixture"},
                         }.get(name, {}),
                     }
+                    resolution_calls.clear()
                     result = await refusal(name, arguments, "generation_unavailable")
                     assert (
                         result["code"] == "index_unavailable"
                         and result["safe_fallback"] == "native_search"
                     )
-            assert resolution_calls == [str(repo)] * 5
+                    # Only the read-only queries resolve the repository once more.
+                    runs = 2 if name in {"symbol_lookup", "search_code"} else 1
+                    assert resolution_calls == [str(repo)] * runs, name
 
             monkeypatch.setattr(stdio_runner, "_repo_resolver", None)
             monkeypatch.setattr(stdio_runner, "sqlite_store", None)

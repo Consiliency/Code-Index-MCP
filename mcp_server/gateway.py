@@ -1,4 +1,5 @@
 import dataclasses
+import functools
 import hashlib
 import json
 import logging
@@ -26,7 +27,9 @@ from .cli.preflight_commands import format_preflight_report, run_startup_preflig
 from .client import (
     ClientValidationError,
     build_search_options,
+    current_readiness,
     execute_search_service,
+    query_was_overtaken,
     search_result_for_gateway,
 )
 from .client_types import ClientSearchResult, SearchRequestError
@@ -93,6 +96,7 @@ from .storage.store_registry import StoreRegistry
 from .utils.fuzzy_indexer import FuzzyIndexer
 from .utils.index_discovery import IndexDiscovery
 from .utils.language_detector import detect_repository_languages
+from .utils.query_model_use import track_model_use
 from .watcher.ref_poller import RefPoller
 from .watcher_multi_repo import MultiRepositoryWatcher
 
@@ -506,6 +510,14 @@ def _search_backends_for_repo(
         return repo_bm25, repo_fuzzy, repo_hybrid
 
 
+class _QueryOvertaken(HTTPException):
+    """The index or the checkout changed under this request, so it has no answer."""
+
+    def __init__(self, selector: str, detail: dict[str, Any]) -> None:
+        super().__init__(503, detail=detail)
+        self.selector = selector
+
+
 def get_repo_ctx(request: Request) -> RepoContext:
     """Resolve a RepoContext for the current request.
 
@@ -551,7 +563,9 @@ def get_repo_ctx(request: Request) -> RepoContext:
         )
         if resolved is not None:
             return resolved
-        raise HTTPException(503, detail=_repository_unavailable_detail(candidate_selector))
+        raise _QueryOvertaken(
+            candidate_selector, _repository_unavailable_detail(candidate_selector)
+        )
 
     if repo_resolver is not None:
         cwd_selector = str(Path.cwd())
@@ -577,7 +591,7 @@ def get_repo_ctx(request: Request) -> RepoContext:
         if resolved is not None:
             return resolved
         if isinstance(repo_resolver, RepoResolver):
-            raise HTTPException(503, detail=_repository_unavailable_detail(cwd_selector))
+            raise _QueryOvertaken(cwd_selector, _repository_unavailable_detail(cwd_selector))
 
     if sqlite_store is None:
         raise HTTPException(503, detail="Repository resolver and fallback store are unavailable")
@@ -1570,9 +1584,9 @@ def _require_current_generation(ctx: RepoContext) -> None:
         # remains queryable through Python or STDIO during a rebuild.
         current = repo_resolver.fresh_query_readiness(ctx)
         if current is None or not current.ready:
-            raise HTTPException(
-                503,
-                detail={
+            raise _QueryOvertaken(
+                ctx.repo_id,
+                {
                     "code": "index_unavailable",
                     "safe_fallback": "native_search",
                     "remediation": "Repository generation changed; re-check readiness and retry.",
@@ -1580,7 +1594,47 @@ def _require_current_generation(ctx: RepoContext) -> None:
             )
 
 
+def _require_answer(ctx: RepoContext, result: ClientSearchResult) -> None:
+    unavailable = result.index_unavailable
+    if unavailable is None:
+        return
+    detail = {"error": "Index unavailable", **dataclasses.asdict(unavailable)}
+    if query_was_overtaken(unavailable):
+        raise _QueryOvertaken(ctx.repo_id, detail)
+    raise HTTPException(503, detail=detail)
+
+
+def _from_current_generation(route):
+    """Run a read-only query route, and once more if its index or checkout changed.
+
+    Each run resolves the repository itself, so an answer never mixes generations.
+    """
+
+    @functools.wraps(route)
+    async def wrapper(*args, **kwargs):
+        with track_model_use() as use:
+            try:
+                return await route(*args, **kwargs)
+            except _QueryOvertaken as exc:
+                selector, detail = exc.selector, exc.detail
+            if use.repeatable:
+                try:
+                    return await route(*args, **kwargs)
+                except _QueryOvertaken as exc:
+                    selector, detail = exc.selector, exc.detail
+        detail = {**detail, "code": "index_unavailable"}
+        current = current_readiness(repo_resolver, selector)
+        if current is not None:
+            detail["readiness"] = current.to_dict()
+            if not current.ready and current.remediation:
+                detail["remediation"] = current.remediation
+        raise HTTPException(503, detail=detail)
+
+    return wrapper
+
+
 @app.get("/symbol", response_model=SymbolDef | None)
+@_from_current_generation
 async def symbol(
     request: Request,
     symbol: str,
@@ -1676,6 +1730,7 @@ def _gateway_search_rows(result: ClientSearchResult) -> list[dict[str, Any]]:
 
 
 @app.get("/search", response_model=list[dict[str, Any]])
+@_from_current_generation
 async def search(
     request: Request,
     q: str,
@@ -1911,18 +1966,7 @@ async def search(
                         workspace_root=ctx.workspace_root,
                         ctx=ctx,
                     )
-                    if result.index_unavailable is not None:
-                        raise HTTPException(
-                            503,
-                            detail={
-                                "error": "Index unavailable",
-                                "code": result.index_unavailable.code,
-                                "safe_fallback": result.index_unavailable.safe_fallback,
-                                "readiness": result.index_unavailable.readiness,
-                                "message": result.index_unavailable.message,
-                                "remediation": result.index_unavailable.remediation,
-                            },
-                        )
+                    _require_answer(ctx, result)
                     if result.code == "semantic_not_ready":
                         raise HTTPException(
                             503,
@@ -2001,18 +2045,7 @@ async def search(
                         workspace_root=ctx.workspace_root,
                         ctx=ctx,
                     )
-                    if result.index_unavailable is not None:
-                        raise HTTPException(
-                            503,
-                            detail={
-                                "error": "Index unavailable",
-                                "code": result.index_unavailable.code,
-                                "safe_fallback": result.index_unavailable.safe_fallback,
-                                "readiness": result.index_unavailable.readiness,
-                                "message": result.index_unavailable.message,
-                                "remediation": result.index_unavailable.remediation,
-                            },
-                        )
+                    _require_answer(ctx, result)
                     results = _gateway_search_rows(result)
             else:
                 raise HTTPException(503, "Classic search not available")

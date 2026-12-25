@@ -34,7 +34,12 @@ from mcp_server.cli.task_write_summaries import (
     run_write_summaries_task,
     summary_write_refusal,
 )
-from mcp_server.client import ClientValidationError, build_search_options, execute_search_service
+from mcp_server.client import (
+    ClientValidationError,
+    build_search_options,
+    current_readiness,
+    execute_search_service,
+)
 from mcp_server.client_types import SEARCH_ERROR_LABELS
 from mcp_server.config.index_config import INDEXING_DISABLED
 from mcp_server.core.repo_context import RepoContext
@@ -54,6 +59,7 @@ from mcp_server.health.repository_readiness import (
     readiness_serving_stale,
     readiness_snapshot,
     readiness_snapshot_context,
+    renewed_readiness_snapshot,
 )
 from mcp_server.indexing.source_metadata import normalize_friction_category
 from mcp_server.indexing.summary_decisions import SummaryWork
@@ -182,6 +188,10 @@ def _normalize_string_list_argument(value: Any, name: str) -> list[str]:
     return sorted(set(raw_items), key=str.lower)
 
 
+def _query_target(path_arg: Optional[str]) -> str:
+    return path_arg or os.environ.get("MCP_WORKSPACE_ROOT", "") or str(Path.cwd())
+
+
 def _resolve_ctx(
     repo_resolver: RepoResolver,
     path_arg: Optional[str],
@@ -195,12 +205,7 @@ def _resolve_ctx(
     if readiness is not None and not readiness_queryable(readiness):
         return None
 
-    if path_arg:
-        target = path_arg
-    else:
-        target = os.environ.get("MCP_WORKSPACE_ROOT", "")
-        if not target:
-            target = str(Path.cwd())
+    target = _query_target(path_arg)
     try:
         return (
             repo_resolver.resolve_ready(target)
@@ -217,12 +222,7 @@ def _classify_ctx(
     path_arg: Optional[str],
 ) -> Optional[RepositoryReadiness]:
     """Classify a tool repository/path target when the resolver supports it."""
-    if path_arg:
-        target = path_arg
-    else:
-        target = os.environ.get("MCP_WORKSPACE_ROOT", "")
-        if not target:
-            target = str(Path.cwd())
+    target = _query_target(path_arg)
     classifier = getattr(repo_resolver, "classify", None)
     if not callable(classifier):
         return None
@@ -336,7 +336,13 @@ def _write_blocked(repo_resolver: Any, ctx: Optional[RepoContext]) -> bool:
     return isinstance(repo_resolver, RepoResolver) and not repo_resolver.accepts_writes(ctx)
 
 
-def _resolution_transition_response(tool: str) -> list[types.TextContent]:
+def _resolution_transition_response(
+    tool: str, current: Optional[RepositoryReadiness] = None
+) -> list[types.TextContent]:
+    """Refuse because the repository changed under the request, naming its state if known."""
+    remediation = "Re-check repository readiness and rebuild or refresh the index."
+    if current is not None:
+        remediation = "Retry the request." if current.ready else current.remediation or remediation
     return _json_text_response(
         {
             "error": "Index unavailable",
@@ -344,9 +350,9 @@ def _resolution_transition_response(tool: str) -> list[types.TextContent]:
             "tool": tool,
             "safe_fallback": "native_search",
             "mutation_performed": False,
-            "readiness": {"ready": False},
+            "readiness": current.to_dict() if current is not None else {"ready": False},
             "message": "Repository context changed during this request; re-check readiness.",
-            "remediation": "Re-check repository readiness and rebuild or refresh the index.",
+            "remediation": remediation,
         }
     )
 
@@ -391,29 +397,40 @@ def _semantic_not_ready_response(
     return _json_text_response(response)
 
 
-def _with_readiness_snapshot(handler):
-    """Run a query handler inside one request readiness snapshot (#145).
+def _from_current_generation(tool: str):
+    """Run a read-only query handler, and once more if its index or checkout changed.
 
-    One git observation per checkout admits the query and builds its context;
-    only the post-query recheck observes git again.
+    The handler then returns None. One git observation per checkout admits a run
+    and builds its context; only the post-query recheck observes git again (#145).
     """
 
-    @functools.wraps(handler)
-    async def wrapper(**kwargs):
-        with readiness_snapshot():
-            return await handler(**kwargs)
+    def decorate(handler):
+        @functools.wraps(handler)
+        async def wrapper(**kwargs):
+            with readiness_snapshot():
+                response = await handler(**kwargs)
+            if response is None:
+                with renewed_readiness_snapshot():
+                    response = await handler(**kwargs)
+            if response is None:
+                target = _query_target((kwargs["arguments"] or {}).get("repository"))
+                current = current_readiness(kwargs["repo_resolver"], target)
+                response = _resolution_transition_response(tool, current)
+            return response
 
-    return wrapper
+        return wrapper
+
+    return decorate
 
 
-@_with_readiness_snapshot
+@_from_current_generation("symbol_lookup")
 async def handle_symbol_lookup(
     *,
     arguments: dict,
     dispatcher: DispatcherProtocol,
     repo_resolver: RepoResolver,
     sqlite_store: Any = None,
-) -> Sequence[types.TextContent]:
+) -> Optional[Sequence[types.TextContent]]:
     symbol = (arguments or {}).get("symbol")
     if not symbol:
         return [
@@ -446,7 +463,7 @@ async def handle_symbol_lookup(
 
     ctx = _resolve_ctx(repo_resolver, repository)
     if ctx is None and isinstance(repo_resolver, RepoResolver):
-        return _resolution_transition_response("symbol_lookup")
+        return None
 
     try:
         if ctx is not None:
@@ -460,13 +477,13 @@ async def handle_symbol_lookup(
             and ctx is not None
             and repo_resolver.fresh_query_readiness(ctx, readiness) is None
         ):
-            return _resolution_transition_response("symbol_lookup")
+            return None
         raise
 
     if isinstance(repo_resolver, RepoResolver) and ctx is not None:
         readiness = repo_resolver.fresh_query_readiness(ctx, readiness)
         if readiness is None:
-            return _resolution_transition_response("symbol_lookup")
+            return None
 
     if result:
         defined_in = (
