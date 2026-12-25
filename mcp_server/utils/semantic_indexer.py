@@ -33,6 +33,7 @@ except Exception:  # pragma: no cover - defensive: client layout drift
 from ..artifacts.semantic_namespace import SemanticNamespaceResolver
 from ..artifacts.semantic_profiles import (
     REINDEX_REMEDIATION,
+    EmbeddingProfileMismatch,
     ProfileAttestation,
     SemanticProfile,
     SemanticProfileRegistry,
@@ -1407,7 +1408,7 @@ class SemanticIndexer:
             attestation = self._attest_active_profile()
             if not attestation.ok:
                 # Fail closed, naming the remediation (INFERSAFE blocked-path parity).
-                raise RuntimeError(
+                raise EmbeddingProfileMismatch(
                     attestation.failure_reason(subject=f"collection '{self.collection}'")
                 )
 
@@ -1482,7 +1483,7 @@ class SemanticIndexer:
         indexed_dim = record.get("model_dimension")
         query_dim = attestation.derived.get("dimension", {}).get("value")
         if isinstance(indexed_dim, int) and isinstance(query_dim, int) and indexed_dim != query_dim:
-            raise RuntimeError(
+            raise EmbeddingProfileMismatch(
                 "Query embedding provenance is incompatible with the indexed "
                 f"vectors: index was built at dimension {indexed_dim} but the query "
                 f"model reports dimension {query_dim}. Refusing to search across "
@@ -1497,7 +1498,7 @@ class SemanticIndexer:
             and isinstance(query_model.get("value"), str)
             and indexed_model != query_model["value"]
         ):
-            raise RuntimeError(
+            raise EmbeddingProfileMismatch(
                 "Query embedding provenance is incompatible with the indexed "
                 f"vectors: index was built with model {indexed_model!r} but the "
                 f"query endpoint reports served model {query_model['value']!r}. "
@@ -1518,7 +1519,7 @@ class SemanticIndexer:
             and isinstance(query_revision, str)
             and indexed_revision != query_revision
         ):
-            raise RuntimeError(
+            raise EmbeddingProfileMismatch(
                 "Query embedding provenance is incompatible with the indexed "
                 f"vectors: index was built at model revision {indexed_revision!r} but "
                 f"the query model reports revision {query_revision!r}. Refusing to "
@@ -1532,7 +1533,7 @@ class SemanticIndexer:
             and isinstance(query_norm, str)
             and indexed_norm != query_norm
         ):
-            raise RuntimeError(
+            raise EmbeddingProfileMismatch(
                 "Query embedding provenance is incompatible with the indexed "
                 f"vectors: index was built under normalization {indexed_norm!r} but "
                 f"the query model reports normalization {query_norm!r}. Refusing to "
@@ -1546,7 +1547,7 @@ class SemanticIndexer:
             and isinstance(query_fingerprint, str)
             and indexed_fingerprint != query_fingerprint
         ):
-            raise RuntimeError(
+            raise EmbeddingProfileMismatch(
                 "Query embedding provenance is incompatible with the indexed "
                 f"vectors: index compatibility fingerprint {indexed_fingerprint!r} "
                 f"does not match the active query profile fingerprint "

@@ -28,6 +28,7 @@ from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 from ..artifacts.commit_artifacts import CommitArtifactManager
 from ..artifacts.semantic_namespace import VECTOR_CREATOR_FILE
+from ..artifacts.semantic_profiles import EmbeddingProfileMismatch
 from ..config.env_vars import (
     get_index_generation_retention,
     get_index_git_timeout_seconds,
@@ -586,8 +587,12 @@ class SemanticStageError(StagedRebuildError):
         self.stage = stage
 
 
-class RetainedVectorsLost(RuntimeError):
+class RetainedVectorsLost(StagedRebuildError):
     """The vector store answered, but no longer holds vectors the index refers to."""
+
+
+class RetainedVectorsUnmatched(StagedRebuildError):
+    """The stored vectors were written under other semantic settings."""
 
 
 #: How often a running git subprocess is checked for shutdown and its deadline.
@@ -2932,6 +2937,17 @@ class GitAwareIndexManager:
         if isinstance(exc, _DESCRIBED_REBUILD_ERRORS):
             stage = exc.stage if isinstance(exc, SemanticStageError) else stage
             return {"stage": stage, "error": _safe_error_text(exc, [str(repo_path)])}
+        if isinstance(exc, EmbeddingProfileMismatch):
+            # Its own text quotes what the server reported.
+            return {
+                "stage": "embedding",
+                "error": (
+                    "The embedding server's model, vector size or normalization does not match "
+                    "the semantic profile or the stored vectors. Correct the profile or the "
+                    "server, or embed all files again with "
+                    "`mcp-index repository sync --force-full`"
+                ),
+            }
         what = "The embedding provider" if stage == "embedding" else "The vector store"
         return {"stage": stage, "error": f"{what} could not be used ({type(exc).__name__})"}
 
@@ -3230,7 +3246,19 @@ class GitAwareIndexManager:
         with registry.lease(repo_id, ctx=published) as original:
             with registry.lease(repo_id, ctx=ctx) as staged:
                 if any(row["collection"] != original.collection for row in records):
-                    raise RuntimeError("Retained vectors have no matching generation owner")
+                    # The name covers every semantic setting, so one of them changed.
+                    raise RetainedVectorsUnmatched(
+                        "The embedding model, another semantic profile setting or the vector "
+                        "store address changed since the stored vectors were written. Undo the "
+                        "change, or embed all files again with "
+                        "`mcp-index repository sync --force-full`"
+                    )
+                collections = original.qdrant.get_collections().collections
+                if all(entry.name != original.collection for entry in collections):
+                    raise RetainedVectorsLost(
+                        "The vector store no longer has the collection with this index's vectors. "
+                        "The next `mcp-index repository sync` embeds all files again"
+                    )
                 attested = original._indexed_profile_record()
                 if not attested or not attested.get("attested"):
                     raise RuntimeError("Retained vectors lack attested provenance")
