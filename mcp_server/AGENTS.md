@@ -114,6 +114,7 @@ curl "http://localhost:8000/search?query=def%20parse&limit=10"
 
 # Debugging
 mcp-index stdio 2>stderr.log  # Server logs go to stderr
+tail -f "$MCP_LOG_FILE"  # Only if MCP_LOG_FILE is set
 ```
 
 ## CODE_STYLE_PREFERENCES

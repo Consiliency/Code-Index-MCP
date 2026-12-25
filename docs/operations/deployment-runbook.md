@@ -36,7 +36,7 @@ workspace.
 | `wrong_branch` | The checkout is not on the tracked/default branch. | Switch to the tracked branch or register the intended repo path. |
 | `stale_commit` | The index is behind `HEAD`. | Reindex or fetch the matching artifact, then reconcile workspace state. |
 | `missing_index` | No durable local index exists. | Reindex or fetch workspace state before querying. |
-| `partial_index_failure` | A required incremental mutation failed and persisted a fail-closed marker. | Run a full reindex or hydrate a known-good artifact, then reconcile workspace state. |
+| `partial_index_failure` | Text indexing failed during an update and persisted a fail-closed marker. A semantic-only failure normally does not set this state. | Run a full reindex or hydrate a known-good artifact, then reconcile workspace state. |
 
 Status surfaces are not query results. Query tools still return
 `index_unavailable` with `safe_fallback: "native_search"` for non-ready cases.

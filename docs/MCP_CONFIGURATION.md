@@ -262,7 +262,7 @@ Then register and index each one:
 
 ```bash
 cd /home/me/projects/repo-a
-export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
+export SEMANTIC_SEARCH_ENABLED=false   # optional: skip semantic work
 mcp-index repository register .
 mcp-index repository sync
 

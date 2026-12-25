@@ -46,7 +46,7 @@ MCP_PYTHON_PATH        # Python executable path
 2. **Configuration Templates**: Created `.mcp.json.template` with variable substitution
 3. **Setup Script**: Created `setup_environment.py` for easy environment configuration
 4. **Path Migration**: Fixed 211 out of 237 files with hardcoded paths
-5. **Environment Files**: `.env.docker` and `.env.native` hold the defaults for each environment
+5. **Environment Files**: `.env.docker` and `.env.native` are tracked and hold no machine-specific paths. Local paths go in the ignored `.env.local`
 
 ### 📊 Results
 - **Before**: 237 files with hardcoded paths
@@ -69,10 +69,10 @@ cd Code-Index-MCP
 # 2. Run setup script
 python scripts/setup_environment.py
 
-# 3. Prepare the Docker environment file
+# 3. Show the tracked Docker environment file
 python scripts/setup_environment.py --docker
 
-# 4. Prepare the environment file for this machine
+# 4. Write this machine's paths to .env.local (an existing file is kept)
 python scripts/setup_environment.py --native
 ```
 

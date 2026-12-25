@@ -16,7 +16,7 @@ block the Git operation because of an index problem.
 | `post-merge` | Checks for an index after a merge and may download one |
 
 `post-commit` uses the environment of the shell or tool that runs Git. Without a
-semantic provider, set `SEMANTIC_SEARCH_ENABLED=false` there.
+semantic provider, set `SEMANTIC_SEARCH_ENABLED=false` there to skip semantic work.
 
 With the default `MCP_ATTESTATION_MODE=enforce`, `artifact push` publishes only a
 signed, prepared artifact, so `pre-push` cannot publish by itself; with
@@ -28,18 +28,22 @@ To download a published index, run
 
 ## Installation
 
-From the root of the Code-Index-MCP source checkout, install all four hooks into
-that checkout. Back up any hooks of your own with these names first:
+From a source install of Code-Index-MCP, run this inside the repository that should
+get all four hooks. They go into the folder Git uses. A `core.hooksPath` folder
+outside the worktree and its Git folder is refused, because other repositories may use
+it. An existing hook of yours is renamed to `<hook>.backup.<timestamp>` and **stops
+running** while ours is installed. Git LFS is one example: its `pre-push` hook uploads
+files.
 
 ```bash
 mcp-index repository init-hooks
 
-# Remove them again
+# Remove them and put your own hooks back
 mcp-index repository init-hooks --disable
 ```
 
-For another repository, run the installer script from that repository. It
-installs every hook except `post-commit` and backs up existing ones:
+The installer script is an alternative. It installs every hook except
+`post-commit` and backs up existing ones:
 
 ```bash
 bash /path/to/Code-Index-MCP/mcp-index-kit/hooks/install-hooks.sh

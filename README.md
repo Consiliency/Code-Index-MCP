@@ -409,18 +409,18 @@ is `ready`.
 
 **Options:**
 - Set `MCP_AUTO_INDEX=false` in the server environment to skip background auto-indexing and call the `reindex` MCP tool manually (recommended for very large repos).
-- `{"enabled": false}` in a repository's `.mcp-index.json` only stops a server started in that repository from loading its index. `mcp-index repository sync` ignores it. To keep a repository out of the index, do not register it, or remove it with `mcp-index repository unregister <name>`.
+- `{"enabled": false}` in a repository's `.mcp-index.json` does not keep it out of the index: `mcp-index repository sync` ignores it, and a server still answers from an existing index. To keep a repository out of the index, do not register it, or remove it with `mcp-index repository unregister <name>`.
 - After a full reindex or code changes, call the `reindex` MCP tool to rebuild the index on demand.
 
 **Semantic profiles:** for semantic (vector) search, a source checkout loads its own `code-index-mcp.profiles.yaml`, so there is no need to copy it to each repo. The wheel does not contain this file: set `MCP_PROFILES_PATH=/abs/path/to/your-profiles.yaml` in the server environment, which also selects a custom profile file. To override individual endpoint URLs without editing the YAML, use the env vars referenced in the file (`SEMANTIC_EMBEDDING_BASE_URL`, `SEMANTIC_ENRICHMENT_BASE_URL`).
 
 ### ⚡ Enable Semantic Search
 
-Semantic search is on by default. For keyword (BM25) search only, without any provider, turn it off before the first index build:
+Text (BM25) search needs no provider. Semantic search is also on by default. If its provider is missing or fails, `mcp-index repository sync` still publishes the text index, exits 0 and warns that semantic search is not ready. To skip semantic work, set:
 ```bash
 export SEMANTIC_SEARCH_ENABLED=false
 ```
-With it on and no reachable provider, a first `mcp-index repository sync` can fail without publishing an index. To use vector (semantic) search, choose one path. Both need Qdrant; see [Easy Semantic Setup](#easy-semantic-setup-docker-first).
+To use vector (semantic) search, choose one path. Both need Qdrant; see [Easy Semantic Setup](#easy-semantic-setup-docker-first).
 
 Both options use profiles from `code-index-mcp.profiles.yaml`. A source checkout
 finds that file by itself. On a wheel install, first set `MCP_PROFILES_PATH` to a
@@ -455,8 +455,7 @@ install target.
 ### Costs & Optional Features
 
 The documented container package is `ghcr.io/consiliency/code-index-mcp`.
-BM25 code search works without provider credentials when
-`SEMANTIC_SEARCH_ENABLED=false`. Semantic search, reranking,
+BM25 code search works without provider credentials. Semantic search, reranking,
 artifact sync, and monitoring depend on extras, environment variables, and
 service configuration. See [docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md)
 for language/runtime support details.
@@ -519,7 +518,7 @@ source /path/to/Code-Index-MCP/.venv/bin/activate
 
 cd /path/to/your/repo
 
-# Keyword search only; leave this out once a semantic provider is configured
+# Optional: text search only, with no semantic work and no warning about it
 export SEMANTIC_SEARCH_ENABLED=false
 
 # Register the repository and build its index from the committed files
@@ -528,7 +527,7 @@ mcp-index repository sync
 
 # Or, if the repository publishes index artifacts, restore one instead of building
 gh auth login
-mcp-index preflight   # is this checkout behind its remote or missing index files?
+git fetch && mcp-index preflight   # is this checkout behind its remote or missing index files?
 mcp-index artifact pull --latest --repository <name>
 mcp-index artifact sync --repository <name>
 
@@ -539,7 +538,8 @@ mcp-index repository list -v
 mcp-index stdio
 
 # Or start the FastAPI admin REST gateway (secondary, for diagnostics only;
-# this is not the repo's MCP Streamable HTTP transport); it needs both settings
+# this is not the repo's MCP Streamable HTTP transport); it needs both settings.
+# Replace the password: at least 8 characters, with three of upper case, lower case, digit, symbol
 export JWT_SECRET_KEY="$(openssl rand -base64 32)"
 export DEFAULT_ADMIN_PASSWORD='<strong-password>'
 mcp-index serve
@@ -682,7 +682,9 @@ MRREADY freezes the rollout-facing interpretation of those commands:
   serving the published generation: readiness stays `ready` for a same-commit
   rebuild, or reports `stale_commit` with an additive `rebuild` object while a
   newer commit is indexed, and those responses carry that readiness. A crashed
-  build stays `missing_provenance` and fail-closed (see
+  build without semantic work stays `missing_provenance` and fail-closed. After a
+  crashed build with semantic work, the previous index serves again if its commit
+  is still current, and otherwise reads as `stale_commit` (see
   [`docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md)).
 - The current multi-repo verdict remains `controlled rollout only` while the
   multi-repo and STDIO surfaces are still beta.
@@ -713,8 +715,13 @@ Controls for publishing:
   of automatic and workspace publishing. `mcp-index artifact push` still works
   for it.
 
-The FastAPI gateway (`mcp-index serve`) can download an index at startup when its
-workspace has none. Turn that off in the workspace's `.mcp-index.json`:
+If a workspace has a `.mcp-index.json` and no `.mcp-index/` folder, the FastAPI
+gateway (`mcp-index serve`) tries to download a first index at startup. By default it installs
+only a signed artifact that matches `INDEX_SCHEMA_VERSION` and the configured
+embedding model, and it never changes an existing `.mcp-index/`. To restore
+an index for a registered repository, use
+`mcp-index artifact pull --latest --repository <name>`. To turn the download off, set
+in `.mcp-index.json`:
 
 ```json
 {
@@ -819,7 +826,7 @@ Build the index of this checkout like any other, or restore a shared one if an
 index artifact is available:
 
 ```bash
-export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
+export SEMANTIC_SEARCH_ENABLED=false   # optional: skip semantic work
 mcp-index repository register .
 mcp-index artifact pull --latest --repository <name>
 
@@ -844,7 +851,7 @@ Register it and build its index locally:
 
 ```bash
 cd /path/to/your-repo
-export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
+export SEMANTIC_SEARCH_ENABLED=false   # optional: skip semantic work
 mcp-index repository register .
 mcp-index repository sync
 ```
@@ -893,8 +900,8 @@ server ID, not the Python distribution name.
 ```
 
 `enabled` is described under [Using Against Many Repos](#using-against-many-repos).
-The other two control the gateway's download at startup; either one set to
-`false` turns it off.
+The other two control the gateway's first-index download at startup; either one
+set to `false` turns it off.
 
 #### Index Management
 ```bash
@@ -905,7 +912,7 @@ mcp-index repository status
 mcp-index index check-compatibility
 
 # Rebuild the index locally
-export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
+export SEMANTIC_SEARCH_ENABLED=false   # optional: skip semantic work
 mcp-index repository sync --force-full
 
 # Back up a legacy code_index.db in the current folder (not .mcp-index/)
@@ -914,6 +921,10 @@ mcp-index index backup my_backup
 # Restore that backup
 mcp-index index restore my_backup
 ```
+
+`restore` checks the backup first and keeps the current index if the backup cannot
+be used. Stop any server first; an idle one is not always detected. Both commands
+handle only a `code_index.db` in the current folder.
 
 ### GitHub Actions Integration
 
@@ -935,7 +946,7 @@ gh workflow run index-artifact-management.yml -f action=validate -f artifact_nam
 
 2. **Build the Index**
    ```bash
-   export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
+   export SEMANTIC_SEARCH_ENABLED=false   # optional: skip semantic work
    mcp-index repository register .
    mcp-index repository sync
    ```
@@ -1016,7 +1027,7 @@ Set `MCP_AUTO_DETECT_LANGUAGES=false` to force `plugins.yaml` language selection
 For a dual-profile setup (Voyage + local vLLM/Qwen), set:
 - `VOYAGE_API_KEY`
 - `SEMANTIC_EMBEDDING_BASE_URL` (for example `http://127.0.0.1:8000/v1`)
-- `OPENAI_API_KEY` (placeholder accepted for local vLLM setups)
+- `OPENAI_API_KEY` (indexing needs none for an endpoint assumed to be your own, such as one on a private address; anywhere else a missing or placeholder key is refused. `mcp-index setup semantic` and `mcp-index index check-semantic` still ask for any value)
 
 If you use a different embedding model, the system will detect incompatibility and rebuild locally with your configuration.
 

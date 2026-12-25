@@ -54,7 +54,7 @@ This document lists the main environment variables Code-Index-MCP reads, with th
   ```
 
 ### `SEMANTIC_STAGE_TIMEOUT_SECONDS`
-- **Description**: Time limit for semantic work: summaries, embedding and vector writes together. A full build has one limit for the whole repository. An incremental update has one for each changed file. When the limit runs out, a full build reports an error that names this setting. A staged build, such as `mcp-index repository sync`, then publishes nothing. An update written directly to the current index has already stored that file's text. If vector writes are still running 5 seconds later, the process exits with code 1. Changing it does not affect `SEMANTIC_PREFLIGHT_TIMEOUT_SECONDS`, which also controls health checks. Unset and blank values use the default. Zero, negative and non-numeric values also use it and log a warning; there is no unlimited value.
+- **Description**: Time limit for semantic work: summaries, embedding and vector writes together. A full build has one limit for the whole repository. An incremental update has one for each changed file. When the limit runs out, semantic work stops and the build names this setting. A staged build, such as `mcp-index repository sync`, still publishes its text and reports semantic search as not ready. An update written directly to the current index has already stored that file's text. If vector writes are still running 5 seconds later, the process exits with code 1. Changing it does not affect `SEMANTIC_PREFLIGHT_TIMEOUT_SECONDS`, which also controls health checks. Unset and blank values use the default. Zero, negative and non-numeric values also use it and log a warning; there is no unlimited value.
 - **Type**: Number (seconds)
 - **Default**: 12 times `SEMANTIC_PREFLIGHT_TIMEOUT_SECONDS`, at least `60` (`120` with default settings)
 - **Example**:
@@ -89,7 +89,7 @@ This document lists the main environment variables Code-Index-MCP reads, with th
 ### `OPENAI_API_KEY`
 - **Description**: Key for the OpenAI-compatible endpoints that write chunk summaries and, in the `oss_high` profile, embeddings
 - **Type**: String
-- **Default**: None
+- **Default**: None. Indexing needs no key for an endpoint assumed to be your own, such as one on a private address. For any other endpoint, a missing, blank or placeholder key is refused, and nothing is sent to that endpoint. See `docs/guides/semantic-onboarding.md` for the rule
 - **Example**: 
   ```bash
   export OPENAI_API_KEY="sk-xxxxxxxxxxxxx"
@@ -239,6 +239,11 @@ being indexed. Set `PYTHON_DOTENV_DISABLED=1` to skip loading.
   ```
 - **Note**: When `MCP_ENVIRONMENT=production` or `MCP_LOG_FORMAT=json`, logs emit as JSON with fields: `timestamp`, `level`, `name`, `message`, and additional context fields.
 
+### `MCP_LOG_FILE`
+- **Description**: Also write server logs to this file. Set it in the process environment; a STDIO server also reads it from `.env`. The server does not start if the path cannot be written
+- **Type**: Path
+- **Default**: Unset (stderr only)
+
 ## P17 enforced (Durability & Multi-Instance Safety)
 
 ### `MCP_ENVIRONMENT`
@@ -250,12 +255,12 @@ being indexed. Set `PYTHON_DOTENV_DISABLED=1` to skip loading.
   ```bash
   export MCP_ENVIRONMENT=production
   ```
-- **Security**: In production, weak credentials (JWT, password, CORS wildcard, permissive rate-limit) are fatal and cause startup failure. In dev/test, the same errors log as WARN and startup continues.
+- **Security**: In production, weak credentials (JWT, password, CORS wildcard, permissive rate-limit) are fatal and cause startup failure. In other environments these checks only log warnings, but `mcp-index serve` always needs `JWT_SECRET_KEY` and a strong `DEFAULT_ADMIN_PASSWORD`.
 
 ### `JWT_SECRET_KEY`
 - **Description**: Secret key for JWT token signing
 - **Type**: String
-- **Default**: None (required in production)
+- **Default**: None (required by `mcp-index serve`, and in production)
 - **Example**:
   ```bash
   export JWT_SECRET_KEY=$(openssl rand -hex 32)
@@ -265,8 +270,8 @@ being indexed. Set `PYTHON_DOTENV_DISABLED=1` to skip loading.
 ### `DEFAULT_ADMIN_PASSWORD`
 - **Description**: Default admin account password
 - **Type**: String
-- **Default**: None (required in production)
-- **Security**: Weak values are fatal in production, warn in dev.
+- **Default**: None (required by `mcp-index serve`)
+- **Security**: Needs at least 8 characters (`PASSWORD_MIN_LENGTH`), with three of upper case, lower case, digit and symbol. `mcp-index serve` does not start with a weaker password.
 
 ### `MCP_ATTESTATION_MODE`
 - **Description**: Artifact attestation enforcement level

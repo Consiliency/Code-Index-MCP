@@ -352,6 +352,12 @@ agent-gate-local: agent-fast-local
 		tests/test_json_logs.py tests/test_repository_init_hooks.py \
 		tests/test_repository_status_read_only.py tests/test_repository_summarize.py \
 		tests/test_semantic_first_build.py tests/test_index_admission_parity.py \
+		tests/test_semantic_failure_keeps_text.py tests/test_deployment_profiles.py \
+		tests/test_embedding_provider_provenance.py tests/test_semantic_preflight.py \
+		tests/test_profile_aware_semantic_indexer.py tests/test_health_surface.py \
+		tests/test_index_management.py tests/test_semantic_registry_routing.py \
+		tests/test_preflight_commands.py tests/docs/test_readme_cli_commands.py \
+		tests/docs/test_shipped_names.py tests/test_lexical_profile.py tests/test_repo_context.py \
 		-q --no-cov
 	SEMANTIC_SEARCH_ENABLED=false $(UV_RUN) --extra dev pytest \
 		tests/test_grammar_registry.py tests/test_chunker_v7_contract.py \
