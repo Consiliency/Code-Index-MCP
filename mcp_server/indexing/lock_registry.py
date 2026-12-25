@@ -245,11 +245,13 @@ def record_rebuild_owner(
     published_generation: Optional[str],
     target_commit: str,
     semantic: bool = False,
+    published_intact: bool = False,
 ) -> Optional[dict]:
     """Record this process as the owner of a staged build; None if unwritable.
 
-    ``semantic`` says the build does semantic work beside a healthy published
-    generation it never modifies; see :func:`interrupted_semantic_build`.
+    ``published_intact`` says the build never modifies the published generation,
+    which was healthy; ``semantic`` says that, and that the build does semantic
+    work or replaces one that died doing it. See :func:`interrupted_build`.
     """
     owner = {
         "token": os.urandom(16).hex(),
@@ -261,6 +263,7 @@ def record_rebuild_owner(
         "target_commit": target_commit,
         "started_at": datetime.now(timezone.utc).isoformat(),
         "semantic": semantic,
+        "published_intact": published_intact or semantic,
     }
     directory = _index_lock_dir(repo_path)
     temporary = None
@@ -291,25 +294,28 @@ def clear_rebuild_owner(repo_path: Path, token: str) -> None:
         pass
 
 
-def interrupted_semantic_build(
+def interrupted_build(
     repo_path: Path,
     *,
     registration_id: Optional[str],
     published_generation: Optional[str],
-) -> bool:
-    """Whether a staged build with semantic work died before it could publish.
+) -> Optional[dict]:
+    """The record of a staged build that died before it could publish, else None.
 
-    An embedding call that outlives the semantic deadline ends the process, so
-    the build can neither publish nor report. Its record then proves that the
-    published generation it names is untouched. The process must be provably
-    gone; any doubt returns False, which keeps the caller fail-closed.
+    A killed process can neither publish nor report, and an embedding call that
+    outlives the semantic deadline ends its process. The record then proves that
+    the published generation it names is untouched. The process must be provably
+    gone; any doubt returns None, which keeps the caller fail-closed.
     """
     try:
         owner = json.loads((_index_lock_dir(repo_path) / _OWNER_FILE).read_text())
     except OSError, ValueError:
-        return False
-    if not isinstance(owner, dict) or owner.get("semantic") is not True:
-        return False
+        return None
+    # Records written by earlier versions have no ``published_intact``.
+    if not isinstance(owner, dict) or not (
+        owner.get("published_intact") is True or owner.get("semantic") is True
+    ):
+        return None
     pid = owner.get("pid")
     recorded_start = owner.get("process_start")
     if (
@@ -319,11 +325,12 @@ def interrupted_semantic_build(
         or owner.get("published_generation") != published_generation
         or owner.get("host") != socket.gethostname()
     ):
-        return False
+        return None
     if not _pid_alive(pid):
-        return True
+        return owner
     current_start = _process_start_time(pid)
-    return bool(recorded_start and current_start and current_start != recorded_start)
+    reused = recorded_start and current_start and current_start != recorded_start
+    return owner if reused else None
 
 
 def live_rebuild_owner(
