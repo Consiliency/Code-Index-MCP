@@ -284,6 +284,7 @@ def test_downloader_accepts_artifact_when_any_profile_matches(monkeypatch, tmp_p
         "get_settings",
         lambda: SimpleNamespace(
             app_version="test",
+            semantic_search_enabled=True,
             semantic_embedding_model="voyage-code-3",
             get_semantic_profiles_config=lambda: configured_profiles,
             get_semantic_default_profile=lambda: "oss_high",
@@ -318,6 +319,7 @@ def test_downloader_rejects_artifact_when_profile_fingerprints_mismatch(
         "get_settings",
         lambda: SimpleNamespace(
             app_version="test",
+            semantic_search_enabled=True,
             semantic_embedding_model="voyage-code-3",
             get_semantic_profiles_config=lambda: {"oss_high": configured_profiles["oss_high"]},
             get_semantic_default_profile=lambda: "oss_high",

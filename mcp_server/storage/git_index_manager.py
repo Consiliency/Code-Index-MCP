@@ -2253,9 +2253,11 @@ class GitAwareIndexManager:
             previous_generation_serving = False
             if mutation_admitted:
                 # Text work did not fail and nothing touched the published
-                # generation, so put it back into service as it was.
+                # generation, so put it back into service as it was. An archive
+                # that cannot be restored says nothing about that generation.
                 if published_intact and (
-                    semantic_retry
+                    replace_derived
+                    or semantic_retry
                     or isinstance(exc, SemanticStageError)
                     or (semantic_enabled and isinstance(exc, RebuildShutdownRequested))
                 ):
@@ -2341,7 +2343,7 @@ class GitAwareIndexManager:
         except (KeyboardInterrupt, SystemExit) as exc:
             # Ctrl+C is a shutdown request. The owner record is about to go,
             # and without it readers would refuse the untouched generation.
-            if mutation_admitted and published_intact and semantic_enabled:
+            if mutation_admitted and published_intact and (semantic_enabled or replace_derived):
                 self.registry.release_generation_mutation(
                     repo_id,
                     error=f"The update was interrupted ({type(exc).__name__})",

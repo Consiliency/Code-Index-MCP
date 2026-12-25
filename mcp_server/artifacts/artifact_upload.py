@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import shutil
@@ -43,6 +44,8 @@ from .semantic_profiles import (
     get_primary_semantic_profile_metadata,
 )
 
+logger = logging.getLogger(__name__)
+
 
 def _metadata_bytes(metadata: Dict[str, Any]) -> bytes:
     """Keep prepared and uploaded attestation subjects byte-identical."""
@@ -65,6 +68,7 @@ class IndexArtifactUploader:
             else self._detect_repository()
         )
         self.token = token or os.environ.get("GITHUB_TOKEN", "")
+        self._source_path = repo_path
         self.index_files = [
             "current.db",
             "vector_index.qdrant",
@@ -104,6 +108,25 @@ class IndexArtifactUploader:
                 f"git clone with origin configured ({type(exc).__name__})"
             ) from exc
 
+    def _source_repository(self) -> Optional[str]:
+        """Return ``owner/name`` in lower case when this checkout is the repository published to.
+
+        Repository IDs are hashes of a local path, so they mean nothing to another
+        clone. The origin URL itself can hold credentials and is never recorded.
+        """
+        try:
+            source = self._detect_repository(self._source_path)
+        except RuntimeError:
+            source = ""
+        if source.casefold() == self.repo.casefold():
+            return source.lower()
+        logger.warning(
+            "The origin of this checkout is not github.com/%s, so registered clones elsewhere "
+            "cannot use this artifact.",
+            self.repo,
+        )
+        return None
+
     def compress_indexes(
         self,
         output_path: Path = Path("index-archive.tar.gz"),
@@ -115,6 +138,7 @@ class IndexArtifactUploader:
         semantic_indexer=None,
     ) -> Tuple[Path, str, int]:
         repo_root = Path(repo_path)
+        self._source_path = repo_root
         index_root = (
             Path(index_location) if index_location is not None else repo_root / ".mcp-index"
         )
@@ -317,6 +341,9 @@ class IndexArtifactUploader:
             },
             "manifest_v2": manifest.to_dict(),
         }
+        source_repository = self._source_repository()
+        if source_repository:
+            meta["source_repository"] = source_repository
         if attestation is not None:
             meta["attestation_url"] = attestation.bundle_url
         return meta

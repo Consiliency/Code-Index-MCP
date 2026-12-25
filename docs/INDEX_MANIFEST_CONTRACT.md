@@ -26,6 +26,8 @@ Requests are provided via `IndexDiscovery.get_local_index_path(requested_schema_
 Artifact payloads published via CI or runtime direct publish must include
 `artifact-metadata.json` with:
 - `repo_id`: stable v3 repository identity
+- `source_repository`: `owner/name` of the GitHub repository in lower case; left
+  out if the checkout's `origin` is not the repository published to
 - `tracked_branch`: tracked/default branch represented by the artifact
 - `commit`: commit represented by artifact contents
 - `schema_version`: artifact/index schema version
@@ -56,8 +58,9 @@ Delta artifacts must also include a `delta-manifest.json` containing:
 - `checksums` for changed file payloads
 
 Consumers must fail closed when required metadata is missing, checksums do not match,
-the repo id or tracked branch differs, the schema version is unknown, the commit is
-stale, or the semantic profile hash is incompatible. Legacy release names such as
+the repository or tracked branch differs (`source_repository` when present,
+otherwise `repo_id`), the schema version is unknown, the commit is stale, or the
+semantic profile hash is incompatible. Legacy release names such as
 `index-latest`, `index-*`, `mcp-index-*`, and root-level `code_index.db` are only
 candidate discovery or compatibility inputs; they are never sufficient without
 metadata validation.

@@ -68,6 +68,25 @@ def _resolve_repository(repository: Optional[str]) -> RepositoryInfo | None:
     raise click.ClickException(f"Registered repository not found: {repository}")
 
 
+def _commit_to_restore(repo_info: RepositoryInfo) -> Optional[str]:
+    """Return HEAD of the registered checkout, before any download.
+
+    The registry has the commit of the last sync; `git pull` does not change it.
+    """
+    from mcp_server.health.repository_readiness import (
+        ReadinessClassifier,
+        RepositoryReadinessState,
+    )
+
+    readiness = ReadinessClassifier.classify_registered(repo_info)
+    if readiness.state in {
+        RepositoryReadinessState.WRONG_BRANCH,
+        RepositoryReadinessState.UNREGISTERED_REPOSITORY,
+    }:
+        raise click.ClickException(readiness.remediation or readiness.code)
+    return readiness.current_commit
+
+
 def _get_restored_index_paths() -> List[Path]:
     """Return restored index artifacts present in the working directory."""
     index_root = Path(".mcp-index")
@@ -480,6 +499,7 @@ def pull(
 
         repo_info = _resolve_repository(repository)
         _refuse_disabled(repo_info)
+        target_commit = _commit_to_restore(repo_info) if repo_info else None
         downloader = IndexArtifactDownloader(repo_path=repo_info.path if repo_info else None)
         download_workspace = tempfile.TemporaryDirectory(prefix="mcp-artifact-")
         output_dir = Path(download_workspace.name)
@@ -493,7 +513,7 @@ def pull(
                     expected_owner=repo_info,
                     repo_path=repo_info.path if repo_info else None,
                     tracked_branch=repo_info.tracked_branch if repo_info else None,
-                    target_commit=repo_info.current_commit if repo_info else None,
+                    target_commit=target_commit,
                     index_location=_canonical_index_location(repo_info),
                     index_path=_canonical_index_path(repo_info),
                 )
@@ -512,7 +532,7 @@ def pull(
                     expected_owner=repo_info,
                     repo_path=repo_info.path if repo_info else None,
                     tracked_branch=repo_info.tracked_branch if repo_info else None,
-                    target_commit=repo_info.current_commit if repo_info else None,
+                    target_commit=target_commit,
                     index_location=_canonical_index_location(repo_info),
                     index_path=_canonical_index_path(repo_info),
                 )
@@ -736,6 +756,7 @@ def recover(
 
         repo_info = _resolve_repository(repository)
         _refuse_disabled(repo_info)
+        target_commit = _commit_to_restore(repo_info) if repo_info else commit
         downloader = IndexArtifactDownloader(repo_path=repo_info.path if repo_info else None)
         download_workspace = tempfile.TemporaryDirectory(prefix="mcp-artifact-")
         output_dir = Path(download_workspace.name)
@@ -750,7 +771,7 @@ def recover(
                 expected_owner=repo_info,
                 repo_path=repo_info.path if repo_info else None,
                 tracked_branch=repo_info.tracked_branch if repo_info else branch,
-                target_commit=repo_info.current_commit if repo_info else commit,
+                target_commit=target_commit,
                 index_location=_canonical_index_location(repo_info),
                 index_path=_canonical_index_path(repo_info),
             )

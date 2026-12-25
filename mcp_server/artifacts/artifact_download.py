@@ -52,6 +52,10 @@ class ArtifactIdentityMismatch(ValueError):
     """Authenticated artifact metadata does not describe the requested target."""
 
 
+class ArtifactIncompatible(ValueError):
+    """An artifact of the requested target does not fit the local configuration."""
+
+
 def _download_bounded(command: List[str], target, limit: int, deadline: float) -> None:
     """Stream a CLI response within a shared deadline and reap it on every exit."""
     if deadline <= time.monotonic():
@@ -181,6 +185,11 @@ class IndexArtifactDownloader:
             if not line:
                 continue
             artifact = json.loads(line)
+            # Like releases, only what this repository's own workflow runs produced counts.
+            # GitHub gives both IDs; one alone (a deleted fork) or no run at all does not match.
+            run = artifact.get("workflow_run", {})
+            if run is None or run.get("head_repository_id") != run.get("repository_id"):
+                continue
             if not artifact.get("expired") and artifact["name"].startswith(
                 ("index-", "mcp-index-")
             ):
@@ -420,6 +429,7 @@ class IndexArtifactDownloader:
             tracked_branch=tracked_branch,
             target_commit=target_commit,
             semantic_profile_hash=semantic_profile_hash,
+            any_clone=True,
         )
         if identity_reasons and not allow_unsafe:
             raise ArtifactIdentityMismatch(
@@ -433,7 +443,9 @@ class IndexArtifactDownloader:
 
         compatible, issues = self.check_compatibility(metadata)
         if not compatible:
-            raise ValueError("Artifact compatibility validation failed: " + "; ".join(issues))
+            raise ArtifactIncompatible(
+                "Artifact compatibility validation failed: " + "; ".join(issues)
+            )
 
         print("📦 Extracting index files...")
         if output_dir.is_symlink():
@@ -533,7 +545,9 @@ class IndexArtifactDownloader:
             issues.append("Artifact schema is newer than the required SQLite schema")
         # Older database versions are upgraded by SQLiteStore on admission.
 
-        if artifact_profiles:
+        if artifact_profiles and not get_settings().semantic_search_enabled:
+            issues.append("The artifact contains embeddings, but semantic search is off here")
+        elif artifact_profiles:
             try:
                 requested_profiles = self._get_requested_semantic_profiles()
                 if requested_profiles:
@@ -659,8 +673,13 @@ class IndexArtifactDownloader:
         tracked_branch: Optional[str] = None,
         target_commit: Optional[str] = None,
         semantic_profile_hash: Optional[str] = None,
+        any_clone: bool = False,
     ) -> List[str]:
-        """Validate artifact identity metadata against expected repository state."""
+        """Validate artifact identity metadata against expected repository state.
+
+        ``repo_id`` names one local clone. With ``any_clone``, an artifact of the
+        same GitHub repository is also accepted when another clone published it.
+        """
         from mcp_server.storage.sqlite_store import SQLiteStore
 
         reasons = validate_required_metadata_fields(metadata)
@@ -672,6 +691,12 @@ class IndexArtifactDownloader:
         )
         actual_profile_hash = metadata.get("semantic_profile_hash")
 
+        if "source_repository" in metadata:
+            source = metadata["source_repository"]
+            if not isinstance(source, str) or source.casefold() != self.repo.casefold():
+                reasons.append(f"source_repository mismatch: expected={self.repo}")
+            elif any_clone:
+                repo_id = None  # The integrity gate binds the manifest to actual_repo_id.
         if repo_id and actual_repo_id != repo_id:
             reasons.append(f"repo_id mismatch: expected={repo_id}, actual={actual_repo_id}")
         if tracked_branch and actual_branch != tracked_branch:
@@ -920,6 +945,13 @@ class IndexArtifactDownloader:
                 raise ValueError(
                     "Mismatched artifacts cannot be admitted as registered generations"
                 )
+            if "source_repository" in meta:
+                # It can come from another clone, so check the destination's own origin too.
+                origin = self._detect_repository(expected_owner.path)
+                if origin.casefold() != self.repo.casefold():
+                    raise ArtifactIdentityMismatch(
+                        "The registered repository is not a clone of the artifact's repository"
+                    )
             installed_items = self._install_verified_generation(
                 repo_id, extracted_dir, head_commit, repo_path, expected_owner=expected_owner
             )
@@ -1011,13 +1043,16 @@ class IndexArtifactDownloader:
         candidates = [best, *[artifact for artifact in artifacts if artifact is not best]]
         commit = kwargs.get("target_commit")
         if commit:
+            # Newest first, so that an unusable older archive cannot hide a newer one.
             # Discovery hints affect priority only; authenticated metadata still gates install.
-            candidates.sort(
+            candidates = sorted(
+                artifacts,
                 key=lambda artifact: not (
                     artifact.get("workflow_run", {}).get("head_sha") == commit
                     or commit in artifact.get("name", "")
-                )
+                ),
             )
+        incompatible: Optional[ArtifactIncompatible] = None
         for candidate in candidates[:MAX_IDENTITY_CANDIDATES]:
             try:
                 return self.download_selected_artifact(
@@ -1025,9 +1060,15 @@ class IndexArtifactDownloader:
                 )
             except ArtifactIdentityMismatch:
                 continue
+            except ArtifactIncompatible as exc:
+                incompatible = incompatible or exc
+        if incompatible is not None:
+            raise incompatible
         raise ArtifactIdentityMismatch(
-            "No authenticated artifact matched the requested identity within the candidate limit; "
-            "select an explicit --artifact-id or recover --branch/--commit"
+            "No authenticated artifact matched the requested identity (repository, branch and "
+            "commit) within the candidate limit. An archive from another clone must be for the "
+            "commit that is checked out here; if an older version published it, publish it again. "
+            "To build the index here instead, run `mcp-index repository sync`"
         )
 
     def recover(

@@ -348,7 +348,8 @@ agent-gate-local: agent-fast-local
 		tests/test_mcp_sync_cancellation.py tests/test_v13_prep_repairs.py \
 		tests/test_mcp2_stdio_wire.py tests/test_mcptasks_reindex.py \
 		tests/test_fts_file_identity.py tests/test_release_notes.py \
-		tests/test_startup_index_download.py tests/test_source_install_first_run.py \
+		tests/test_startup_index_download.py tests/test_artifact_repository_identity.py \
+		tests/test_source_install_first_run.py \
 		tests/test_json_logs.py tests/test_repository_init_hooks.py \
 		tests/test_repository_status_read_only.py tests/test_repository_summarize.py \
 		tests/test_semantic_first_build.py tests/test_index_admission_parity.py \
