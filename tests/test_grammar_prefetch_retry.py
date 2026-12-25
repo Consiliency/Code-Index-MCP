@@ -426,8 +426,15 @@ def test_prewarm_tries_other_failures_once(monkeypatch, error):
     assert sleeps == []
 
 
-def test_prewarm_says_what_to_do_about_a_shared_cache_folder(monkeypatch):
-    error = _prewarm_error("Cache has an untrusted parent directory: /srv/shared")
+@pytest.mark.parametrize(
+    "detail",
+    [
+        "Cache has an untrusted parent directory: /srv/shared",
+        "Cache directory must be protected from other writers: /srv/shared",
+    ],
+)
+def test_prewarm_says_what_to_do_about_a_shared_cache_folder(monkeypatch, detail):
+    error = _prewarm_error(detail)
 
     result, deadlines, _sleeps = _prewarm_with(monkeypatch, error)
 

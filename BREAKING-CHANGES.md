@@ -25,8 +25,8 @@ semantic profile and the summary endpoint and model are unchanged.
 
 `mcp-index grammars prefetch` now verifies and caches the pinned parser bundle
 before extracting grammars, and fails when it cannot. It refuses a cache folder
-if any folder above it is group- or world-writable (mode 775 or 777), except
-sticky ones such as `/tmp`.
+if that folder or any folder above it is group- or world-writable (mode 775 or
+777); sticky folders above it, such as `/tmp`, are fine.
 
 **Migration**:
 
@@ -39,7 +39,8 @@ sticky ones such as `/tmp`.
    summaries are dropped without a message and must be paid for again.
 4. Run `mcp-index repository sync` in each repository. With semantic search on,
    it embeds every file again; with `SEMANTIC_SEARCH_ENABLED=false` it rebuilds
-   only the text index.
+   only the text index, and `mcp-index repository sync --force-full` with
+   semantic search on makes the vectors later.
 5. Start the servers again, and publish index archives again.
 
 A server or watch that runs the new version does the same rebuild by itself, at

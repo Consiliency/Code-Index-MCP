@@ -77,9 +77,10 @@ of shipping them in its wheel, and sandboxed plugin workers never download.
 Prefetching is therefore **mandatory**: without it every file whose plugin needs
 a grammar fails with `grammar_unavailable`, and a reindex does not publish.
 Prefetch once per install, and again after every language-pack upgrade. From the
-next release after 1.6.0, the command first downloads the platform parser bundle and checks its size and
-SHA-256 against the release pinned in treesitter-chunker 8, then extracts the
-grammars from it; it fails rather than use a bundle it cannot verify:
+next release after 1.6.0, the command first downloads the platform parser bundle
+and checks its size and SHA-256 against the release pinned in treesitter-chunker
+8, then extracts the grammars from it; it fails rather than use a bundle it
+cannot verify:
 
 ```bash
 mcp-index grammars prefetch                      # default cache root
@@ -94,9 +95,9 @@ The cache root is `TREE_SITTER_LANGUAGE_PACK_CACHE_DIR`, else `$XDG_CACHE_HOME`,
 else `~/.cache`; parser libraries land in
 `<root>/tree-sitter-language-pack/v1.20.0/libs` (about 93 MB). When you prefetch
 with `--cache-dir`, set `TREE_SITTER_LANGUAGE_PACK_CACHE_DIR` to the same path
-for the service. The command refuses a cache folder if any folder above it is
-group- or world-writable (mode 775 or 777), except sticky ones such as `/tmp`;
-remove that permission with `chmod go-w FOLDER` or choose another folder. The
+for the service. The command refuses a cache folder if that folder or any
+folder above it is group- or world-writable (mode 775 or 777); sticky folders
+above it, such as `/tmp`, are fine. Remove that permission with `chmod go-w FOLDER` or choose another folder. The
 pack only uses a cache directory owned by the running user
 and not group- or other-writable; when the service runs as another user, export
 the libraries with `--export-libs` and set `TREE_SITTER_LANGUAGE_PACK_LIBS_DIR`
