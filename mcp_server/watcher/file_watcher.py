@@ -197,6 +197,12 @@ class _Handler(FileSystemEventHandler):
                 self._rescan(keep_running)
                 self._recovered()
                 return
+            # An ignore file that cannot be used fails the batch before it changes a row.
+            root = Path(self.ctx.workspace_root).absolute()
+            rules = build_walker_filter(root)
+            paths = {path for event in changes.events for path in event_paths(event)}
+            # The rules cover the root only.
+            ignored = {p for p in paths if p.absolute().is_relative_to(root) and rules(p)}
         except Exception as exc:
             logger.error("watcher drain failed (%s)", type(exc).__name__)
             self._retry_later()
@@ -207,8 +213,14 @@ class _Handler(FileSystemEventHandler):
             path = Path(str(event.src_path))
             try:
                 if event.event_type == "moved":
-                    self._handle_file_move(path, Path(str(event.dest_path)))
-                elif event.event_type == "deleted":
+                    dest = Path(str(event.dest_path))
+                    if not {path, dest} & ignored:
+                        self._handle_file_move(path, dest)
+                        continue
+                    # Without the other end it is a plain removal or addition.
+                    self._remove_file_from_index(path)
+                    path = dest
+                if event.event_type == "deleted" or path in ignored:
                     self._remove_file_from_index(path)
                 else:
                     self._trigger_reindex(path)

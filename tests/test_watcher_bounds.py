@@ -996,6 +996,52 @@ def test_file_watcher_rescan_is_repeated_until_the_ignore_file_is_usable(tmp_pat
         handler.stop()
 
 
+@pytest.mark.parametrize("relative", [False, True])
+def test_file_watcher_events_follow_the_ignore_rules(tmp_path, monkeypatch, relative):
+    root = tmp_path / "root"
+    (root / "gen").mkdir(parents=True)
+    (tmp_path / "elsewhere").mkdir()
+    (root / ".gitignore").write_text("/gen/\n")
+    if relative:
+        monkeypatch.chdir(tmp_path / "elsewhere")
+        root = Path("../root")
+    for name in ("plain.py", "gen/made.py", "shown.py", "gen/hidden.py", "target.py"):
+        (root / name).write_text(name)
+    (root / "link.py").symlink_to("target.py")
+    handler, index = _file_handler(root)
+    # Rows from before a rule was added, or before a file became a link.
+    index.rows = {"gen/shown.py": "old", "hidden.py": "old", "gen/made.py": "old", "link.py": "old"}
+    for event in (
+        FileModifiedEvent(str(root / "plain.py")),
+        FileModifiedEvent(str(root / "gen/made.py")),
+        FileModifiedEvent(str(root / "link.py")),
+        FileMovedEvent(str(root / "gen/shown.py"), str(root / "shown.py")),
+        FileMovedEvent(str(root / "hidden.py"), str(root / "gen/hidden.py")),
+    ):
+        handler.on_any_event(event)
+    handler.flush()
+    assert index.rows == {"plain.py": "plain.py", "shown.py": "shown.py"}
+
+
+def test_file_watcher_repeats_a_batch_whose_ignore_file_was_unusable(tmp_path, quick_retry):
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "policy").write_text("")
+    (tmp_path / "nested" / ".gitignore").symlink_to(tmp_path / "policy")
+    (tmp_path / "nested" / "added.py").write_text("added")
+    index = _FakeIndex(tmp_path)
+    handler = _Handler(
+        index, ctx=SimpleNamespace(workspace_root=tmp_path, sqlite_store=index, repo_id="r")
+    )
+    try:
+        handler.on_any_event(FileModifiedEvent(str(tmp_path / "nested" / "added.py")))
+        time.sleep(0.2)
+        assert index.rows == {}
+        (tmp_path / "nested" / ".gitignore").unlink()
+        assert _wait(lambda: index.rows == {"nested/added.py": "added"}, timeout=5)
+    finally:
+        handler.stop()
+
+
 def _managed_file_handler(root, monkeypatch, **kwargs):
     entry = SimpleNamespace(registration_id="r", staleness_reason=None)
     ctx = SimpleNamespace(repo_id="r", workspace_root=root, registry_entry=entry)

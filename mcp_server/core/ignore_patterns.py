@@ -107,8 +107,9 @@ def build_walker_filter(root: Path) -> Callable[[Path], bool]:
     ignore_mgr = IgnorePatternManager(root)
 
     def filter_fn(path: Path) -> bool:
+        path = path.absolute()  # should_ignore would join a relative path to the root
         try:
-            relative = path.absolute().relative_to(ignore_mgr.root_path)
+            relative = path.relative_to(ignore_mgr.root_path)
         except ValueError:
             return True
         if any(part in EXCLUDED_DIR_PARTS for part in relative.parts):
