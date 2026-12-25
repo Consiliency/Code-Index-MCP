@@ -192,7 +192,10 @@ class RepoResolver:
                 and not info.staleness_reason
                 and self._store_registry.binding(info) == self._store_registry.binding(expected)
             )
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "Could not check the registration of %s: %s", repo_id, type(exc).__name__
+            )
             return False
 
     def write_fence(self, ctx: RepoContext) -> Callable[[], ContextManager[bool]]:
@@ -262,12 +265,17 @@ class RepoResolver:
         return WriteTarget(repo_id, info, self._store_registry.binding(info))
 
     def _still_targets(self, target: WriteTarget) -> bool:
+        """Return whether ``target`` is still the published generation, file included."""
         info = self._registry.get(target.repo_id)
         return (
             info is not None
             and not info.staleness_reason
             and self._store_registry.binding(info) == target.binding
         )
+
+    def generation_changed(self, target: WriteTarget) -> bool:
+        """Return whether ``target`` was superseded. Raises if the registry is unreadable."""
+        return not self._still_targets(target)
 
     @contextmanager
     def published_write(self, target: WriteTarget) -> Iterator[RepoContext]:
@@ -304,9 +312,11 @@ class RepoResolver:
                     raise RepositoryWriteRefused(WriteGate.FENCED)
             try:
                 current = self._still_targets(target)
-            except Exception:
+            except Exception as exc:
                 # The change is committed, so a plain error would hide it.
-                logger.warning("Could not recheck %s after its commit", target.repo_id)
+                logger.warning(
+                    "Could not recheck %s after its commit: %s", target.repo_id, type(exc).__name__
+                )
                 current = False
             if not current:
                 raise RepositoryWriteRefused(WriteGate.FENCED, committed=True)

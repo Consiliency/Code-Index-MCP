@@ -180,9 +180,12 @@ class HybridSearch:
 
         # Check cache if enabled
         cache_key = self._get_cache_key(query, filters, limit, query_type)
-        if self.config.cache_results and cache_key in self._result_cache:
+        # clear_cache() replaces this dict, so a search that is already running
+        # cannot put an old result into the new one.
+        result_cache = self._result_cache
+        if self.config.cache_results and cache_key in result_cache:
             self._search_stats["cache_hits"] += 1
-            cached_results = self._result_cache[cache_key]
+            cached_results = result_cache[cache_key]
             return self._format_results(cached_results[:limit])
 
         complete = True
@@ -205,7 +208,7 @@ class HybridSearch:
 
         # Cache results if enabled
         if complete and self.config.cache_results:
-            self._result_cache[cache_key] = final_results
+            result_cache[cache_key] = final_results
             self._cleanup_cache()
 
         # Update statistics
@@ -1091,7 +1094,7 @@ class HybridSearch:
 
     def clear_cache(self):
         """Clear the result cache."""
-        self._result_cache.clear()
+        self._result_cache = {}
         logger.info("Hybrid search cache cleared")
 
 

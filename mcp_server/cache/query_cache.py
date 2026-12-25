@@ -152,6 +152,9 @@ class QueryResultCache:
         if "language" in params:
             tags.add(f"language:{params['language']}")
 
+        if "repo_id" in params:
+            tags.add(f"repo_id:{params['repo_id']}")
+
         if "file_path" in params:
             # Extract file extension for tagging
             file_path = params["file_path"]
@@ -269,6 +272,17 @@ class QueryResultCache:
 
         except Exception as e:
             logger.error(f"Error invalidating query type: {e}")
+            return 0
+
+    async def invalidate_repository_queries(self, repo_id: str) -> int:
+        """Invalidate all cached queries of one repository."""
+        if not self.config.enabled:
+            return 0
+
+        try:
+            return await self.cache_manager.invalidate_by_tags({f"repo_id:{repo_id}"})
+        except Exception as e:
+            logger.error(f"Error invalidating repository queries: {e}")
             return 0
 
     async def invalidate_semantic_queries(self) -> int:

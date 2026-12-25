@@ -4,11 +4,9 @@ Automatically detects and uses indexes created by mcp-index-kit
 Enhanced with multi-path discovery to fix test environment issues
 """
 
-import hashlib
 import json
 import logging
 import os
-import shutil
 import sqlite3
 import subprocess
 import tarfile
@@ -16,8 +14,9 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+from mcp_server.artifacts.artifact_download import IndexArtifactDownloader
 from mcp_server.artifacts.profile_hydration import ProfileHydrationCoordinator
-from mcp_server.artifacts.provider_factory import ArtifactProviderFactory
+from mcp_server.storage.repo_identity import compute_repo_id, resolve_tracked_branch
 from mcp_server.storage.schema_errors import SchemaMismatchError
 
 if TYPE_CHECKING:
@@ -282,21 +281,29 @@ class IndexDiscovery:
 
         if require_selection and candidates:
             if strict_compatibility:
-                compatible_candidates = []
-                for candidate in candidates:
+                compatible_candidates = [
+                    c
+                    for c in candidates
                     if self._validate_runtime_compatibility(
-                        candidate["path"],
+                        c["path"],
                         requested_schema_version=requested_schema_version,
                         requested_embedding_model=requested_embedding_model,
                         strict=True,
-                    ):
-                        compatible_candidates.append(candidate)
+                    )
+                ]
 
                 if not compatible_candidates:
                     logger.warning("No compatible local index candidates found in strict mode")
                     return None
 
-                candidates = compatible_candidates
+                # Each one passed the exact check above, which reads the index itself when
+                # it has no manifest. Downloaded and locally built indexes have none, and
+                # select_best_index would refuse them for that.
+                selected: Path = next(
+                    (c["path"] for c in compatible_candidates if c["manifest"]),
+                    compatible_candidates[0]["path"],
+                )
+                return selected
 
             try:
                 return self.index_manager.select_best_index(
@@ -443,44 +450,11 @@ class IndexDiscovery:
         ):
             return False
 
-        # Check if gh CLI is available
-        if not self._is_gh_cli_available():
-            logger.info("GitHub CLI not available, skipping index download")
-            return False
-
-        try:
-            # Get repository info
-            repo = self._get_repository_info()
-            if not repo:
-                return False
-
-            required_schema, required_model = self._load_required_compatibility(
-                requested_schema_version=requested_schema_version,
-                requested_embedding_model=requested_embedding_model,
-            )
-
-            # Find latest artifact
-            artifact = self._find_latest_artifact(repo)
-            if not artifact:
-                logger.info("No index artifacts found")
-                return False
-
-            # Download and extract
-            logger.info(f"Downloading index artifact: {artifact['name']}")
-            if self._download_and_extract_artifact(
-                repo,
-                artifact["id"],
-                requested_schema_version=required_schema,
-                requested_embedding_model=required_model,
-                strict_compatibility=strict_compatibility,
-            ):
-                logger.info("Successfully downloaded and extracted index")
-                return True
-
-        except Exception as e:
-            logger.error(f"Failed to download index: {e}")
-
-        return False
+        return self._download_verified_index(
+            requested_schema_version=requested_schema_version,
+            requested_embedding_model=requested_embedding_model,
+            strict_compatibility=strict_compatibility,
+        )
 
     def _is_gh_cli_available(self) -> bool:
         """Check if GitHub CLI is available"""
@@ -489,152 +463,6 @@ class IndexDiscovery:
             return result.returncode == 0
         except FileNotFoundError:
             return False
-
-    def _get_repository_info(self) -> Optional[str]:
-        """Get the repository name in owner/repo format"""
-        try:
-            result = subprocess.run(
-                [
-                    "gh",
-                    "repo",
-                    "view",
-                    "--json",
-                    "nameWithOwner",
-                    "-q",
-                    ".nameWithOwner",
-                ],
-                capture_output=True,
-                text=True,
-                cwd=str(self.workspace_root),
-                check=True,
-            )
-            return result.stdout.strip()
-        except subprocess.CalledProcessError:
-            return None
-
-    def _find_latest_artifact(self, repo: str) -> Optional[Dict[str, Any]]:
-        """Find the most recent index artifact"""
-        try:
-            provider = ArtifactProviderFactory.create(repo)
-            records = provider.list_artifacts(("mcp-index-", "index-"))
-            if records:
-                return records[0].to_dict()
-        except Exception as exc:
-            logger.debug("Artifact provider list failed, using gh fallback: %s", exc)
-
-        try:
-            result = subprocess.run(
-                [
-                    "gh",
-                    "api",
-                    "-H",
-                    "Accept: application/vnd.github+json",
-                    f"/repos/{repo}/actions/artifacts",
-                ],
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-
-            if not result.stdout:
-                return None
-
-            payload = json.loads(result.stdout)
-            raw_artifacts = payload.get("artifacts", [])
-            artifacts = [
-                artifact
-                for artifact in raw_artifacts
-                if artifact.get("name", "").startswith(("mcp-index-", "index-"))
-            ]
-
-            if not artifacts:
-                return None
-
-            # Sort by creation date and return most recent
-            artifacts.sort(key=lambda x: x["created_at"], reverse=True)
-            return artifacts[0]
-
-        except subprocess.CalledProcessError, json.JSONDecodeError:
-            return None
-
-    def _find_recovery_artifact(
-        self,
-        repo: str,
-        branch: Optional[str],
-        commit: Optional[str],
-    ) -> Optional[Dict[str, Any]]:
-        """Find artifact by branch/commit criteria for recovery."""
-        try:
-            provider = ArtifactProviderFactory.create(repo)
-            artifacts = [r.to_dict() for r in provider.list_artifacts(("mcp-index-", "index-"))]
-
-            if branch:
-                artifacts = [a for a in artifacts if branch in a.get("name", "")]
-
-            if commit:
-                short_commit = commit[:8]
-                artifacts = [
-                    a
-                    for a in artifacts
-                    if commit in a.get("name", "") or short_commit in a.get("name", "")
-                ]
-
-            if artifacts:
-                promoted = [a for a in artifacts if "-promoted" in a.get("name", "")]
-                return promoted[0] if promoted else artifacts[0]
-        except Exception as exc:
-            logger.debug("Artifact provider recovery lookup failed, using gh fallback: %s", exc)
-
-        try:
-            result = subprocess.run(
-                [
-                    "gh",
-                    "api",
-                    "-H",
-                    "Accept: application/vnd.github+json",
-                    f"/repos/{repo}/actions/artifacts",
-                ],
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-        except subprocess.CalledProcessError:
-            return None
-
-        if not result.stdout:
-            return None
-
-        try:
-            payload = json.loads(result.stdout)
-        except json.JSONDecodeError:
-            return None
-
-        artifacts = [
-            artifact
-            for artifact in payload.get("artifacts", [])
-            if artifact.get("name", "").startswith(("mcp-index-", "index-"))
-        ]
-
-        if branch:
-            artifacts = [a for a in artifacts if branch in a.get("name", "")]
-
-        if commit:
-            short_commit = commit[:8]
-            artifacts = [
-                a
-                for a in artifacts
-                if commit in a.get("name", "") or short_commit in a.get("name", "")
-            ]
-
-        if not artifacts:
-            return None
-
-        artifacts.sort(key=lambda x: x.get("created_at", ""), reverse=True)
-        promoted = [a for a in artifacts if "-promoted" in a.get("name", "")]
-        if promoted:
-            return promoted[0]
-
-        return artifacts[0]
 
     def download_recovery_index(
         self,
@@ -649,204 +477,93 @@ class IndexDiscovery:
             logger.error("Recovery download requires branch or commit")
             return False
 
-        if not self._is_gh_cli_available():
-            logger.info("GitHub CLI not available, skipping recovery download")
-            return False
-
-        repo = self._get_repository_info()
-        if not repo:
-            return False
-
-        required_schema, required_model = self._load_required_compatibility(
+        return self._download_verified_index(
+            branch=branch,
+            commit=commit,
             requested_schema_version=requested_schema_version,
             requested_embedding_model=requested_embedding_model,
-        )
-
-        artifact = self._find_recovery_artifact(repo, branch, commit)
-        if not artifact:
-            logger.error("No recovery artifact found for branch=%s commit=%s", branch, commit)
-            return False
-
-        logger.info("Recovering index from artifact: %s", artifact.get("name"))
-        return self._download_and_extract_artifact(
-            repo,
-            artifact["id"],
-            requested_schema_version=required_schema,
-            requested_embedding_model=required_model,
             strict_compatibility=strict_compatibility,
         )
 
-    def _download_and_extract_artifact(
+    def _download_verified_index(
         self,
-        repo: str,
-        artifact_id: Any,
+        *,
+        branch: Optional[str] = None,
+        commit: Optional[str] = None,
         requested_schema_version: Optional[str] = None,
         requested_embedding_model: Optional[str] = None,
         strict_compatibility: bool = True,
     ) -> bool:
-        """Download and extract an artifact"""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            try:
-                # Download artifact
-                zip_path = Path(tmpdir) / "artifact.zip"
-                downloaded = False
-                try:
-                    provider = ArtifactProviderFactory.create(repo)
-                    provider_zip_path = provider.download_artifact(str(artifact_id), Path(tmpdir))
-                    if provider_zip_path != zip_path:
-                        shutil.copy2(provider_zip_path, zip_path)
-                    downloaded = True
-                except Exception as exc:
-                    logger.debug("Artifact provider download failed, using gh fallback: %s", exc)
+        """Install a verified artifact as this workspace's first local index.
 
-                if not downloaded:
-                    result = subprocess.run(
-                        [
-                            "gh",
-                            "api",
-                            "-H",
-                            "Accept: application/vnd.github+json",
-                            f"/repos/{repo}/actions/artifacts/{artifact_id}/zip",
-                        ],
-                        capture_output=True,
-                        check=True,
-                    )
+        Uses the same signature, identity, freshness and install checks as
+        ``mcp-index artifact``, then the runtime schema and model check. An existing
+        ``.mcp-index`` is never changed: it can hold registered generations and the
+        writer lock.
+        """
+        required_schema, required_model = self._load_required_compatibility(
+            requested_schema_version=requested_schema_version,
+            requested_embedding_model=requested_embedding_model,
+        )
+        if os.path.lexists(self.index_dir):
+            logger.warning(
+                "Not downloading an index: %s already exists and the download never changes it. "
+                "An index in it can be healthy and still not match the configured schema (%s) or "
+                "embedding model (%s): check INDEX_SCHEMA_VERSION and the model setting before "
+                "you rebuild it. If the index is missing or outdated, run reindex, or "
+                "`mcp-index artifact pull --latest --repository <id or name>` for a registered "
+                "repository.",
+                self.index_dir,
+                required_schema,
+                required_model,
+            )
+            return False
+        if not self._is_gh_cli_available():
+            logger.info("GitHub CLI not available, skipping index download")
+            return False
 
-                    with open(zip_path, "wb") as f:
-                        f.write(result.stdout)
-
-                # Extract zip
-                subprocess.run(["unzip", "-q", str(zip_path)], cwd=tmpdir, check=True)
-
-                # Find and extract tar.gz
-                tar_path = Path(tmpdir) / "mcp-index-archive.tar.gz"
-                if not tar_path.exists():
-                    logger.error("Archive not found in artifact")
-                    return False
-
-                metadata_path = Path(tmpdir) / "artifact-metadata.json"
-                if not metadata_path.exists():
-                    logger.error("Artifact metadata not found in artifact")
-                    return False
-
-                try:
-                    metadata = json.loads(metadata_path.read_text())
-                except json.JSONDecodeError as exc:
-                    logger.error("Artifact metadata is invalid JSON: %s", exc)
-                    return False
-
-                metadata_error = self._validate_artifact_metadata(metadata)
-                if metadata_error:
-                    logger.error("Artifact metadata validation failed: %s", metadata_error)
-                    return False
-
-                # Verify checksum (required)
-                checksum_path = Path(tmpdir) / "mcp-index-archive.tar.gz.sha256"
-                if checksum_path.exists():
-                    if not self._verify_checksum(tar_path, checksum_path):
-                        logger.error("Checksum verification failed")
-                        return False
-                else:
-                    expected_checksum = metadata.get("checksum")
-                    if not expected_checksum:
-                        logger.error("Artifact checksum is required but missing")
-                        return False
-                    if not self._verify_checksum_value(tar_path, expected_checksum):
-                        logger.error("Checksum verification failed")
-                        return False
-
-                compatibility_error = self._validate_artifact_compatibility_metadata(
-                    metadata,
-                    requested_schema_version=requested_schema_version,
-                    requested_embedding_model=requested_embedding_model,
-                    strict=strict_compatibility,
+        recovery = bool(branch or commit)
+        try:
+            if not commit:
+                branch = branch or resolve_tracked_branch(
+                    compute_repo_id(self.workspace_root).git_common_dir
                 )
-                if compatibility_error:
-                    logger.error(
-                        "Artifact compatibility validation failed: %s",
-                        compatibility_error,
-                    )
+            downloader = IndexArtifactDownloader(repo_path=self.workspace_root)
+            with tempfile.TemporaryDirectory(prefix="mcp-artifact-") as tmpdir:
+                staged = Path(tmpdir) / "index"
+                options: Dict[str, Any] = {
+                    "output_dir": Path(tmpdir) / "download",
+                    "repo_path": self.workspace_root,
+                    "tracked_branch": branch or None,
+                    "target_commit": commit,
+                    "index_location": staged,
+                    "index_path": staged / "code_index.db",
+                }
+                if recovery:
+                    result = downloader.recover(branch=branch, commit=commit, **options)
+                else:
+                    result = downloader.download_latest(**options)
+                if not result.installed_items:
                     return False
-
-                staging_dir = Path(tmpdir) / "staging_extract"
-                staging_dir.mkdir(parents=True, exist_ok=True)
-
-                # Extract to staging directory
-                with tarfile.open(tar_path, "r:gz") as tar:
-                    members = tar.getmembers()
-                    for member in members:
-                        if not _validate_tar_member(member, staging_dir):
-                            return False
-
-                    tar.extractall(staging_dir, members=members)
-
-                staged_index_path = staging_dir / "code_index.db"
-                if not staged_index_path.exists():
-                    logger.error("Extracted artifact missing code_index.db")
-                    return False
-
                 if not self._validate_runtime_compatibility(
-                    staged_index_path,
-                    requested_schema_version=requested_schema_version,
-                    requested_embedding_model=requested_embedding_model,
+                    staged / "code_index.db",
+                    requested_schema_version=required_schema,
+                    requested_embedding_model=required_model,
                     strict=strict_compatibility,
                 ):
-                    logger.error("Extracted artifact index failed runtime compatibility checks")
+                    logger.error("Downloaded index failed runtime compatibility checks")
                     return False
-
-                # Replace index directory atomically from staged files
-                self.index_dir.mkdir(parents=True, exist_ok=True)
-
-                for item in self.index_dir.iterdir():
-                    if item.is_dir():
-                        shutil.rmtree(item)
-                    else:
-                        item.unlink()
-
-                for item in staging_dir.iterdir():
-                    destination = self.index_dir / item.name
-                    if item.is_dir():
-                        shutil.copytree(item, destination)
-                    else:
-                        shutil.copy2(item, destination)
-
-                return True
-
-            except Exception as e:
-                logger.error(f"Failed to download/extract artifact: {e}")
-                return False
-
-    def _verify_checksum(self, file_path: Path, checksum_path: Path) -> bool:
-        """Verify SHA256 checksum"""
-        try:
-            with open(checksum_path) as f:
-                expected_checksum = f.read().split()[0]
-
-            sha256 = hashlib.sha256()
-            with open(file_path, "rb") as f:
-                for chunk in iter(lambda: f.read(65536), b""):
-                    sha256.update(chunk)
-
-            actual_checksum = sha256.hexdigest()
-            return actual_checksum == expected_checksum
-
-        except Exception as e:
-            logger.warning(f"Checksum verification failed: {e}")
+                # Refuses if another process created the folder in the meantime.
+                downloader.install_indexes(
+                    staged,
+                    index_location=self.index_dir,
+                    index_path=self.index_dir / "code_index.db",
+                )
+        except Exception as exc:
+            logger.error("Index download was not installed: %s: %s", type(exc).__name__, exc)
             return False
-
-    def _verify_checksum_value(self, file_path: Path, expected_checksum: str) -> bool:
-        """Verify SHA256 checksum against an expected checksum value."""
-        try:
-            sha256 = hashlib.sha256()
-            with open(file_path, "rb") as f:
-                for chunk in iter(lambda: f.read(65536), b""):
-                    sha256.update(chunk)
-
-            actual_checksum = sha256.hexdigest()
-            return actual_checksum == expected_checksum
-        except Exception as e:
-            logger.warning(f"Checksum verification failed: {e}")
-            return False
+        logger.info("Successfully downloaded and verified index")
+        return True
 
     def _load_required_compatibility(
         self,
@@ -886,35 +603,6 @@ class IndexDiscovery:
         for key in ["schema_version", "embedding_model"]:
             if key not in compatibility:
                 return f"Missing compatibility metadata field: {key}"
-
-        return None
-
-    def _validate_artifact_compatibility_metadata(
-        self,
-        metadata: Dict[str, Any],
-        requested_schema_version: Optional[str],
-        requested_embedding_model: Optional[str],
-        strict: bool,
-    ) -> Optional[str]:
-        """Validate artifact metadata compatibility against required schema/model."""
-        if not strict:
-            return None
-
-        compatibility = metadata.get("compatibility", {})
-        artifact_schema = compatibility.get("schema_version")
-        artifact_model = compatibility.get("embedding_model")
-
-        if requested_schema_version and artifact_schema != requested_schema_version:
-            return (
-                "schema mismatch: "
-                f"required={requested_schema_version}, artifact={artifact_schema}"
-            )
-
-        if requested_embedding_model and artifact_model != requested_embedding_model:
-            return (
-                "embedding model mismatch: "
-                f"required={requested_embedding_model}, artifact={artifact_model}"
-            )
 
         return None
 

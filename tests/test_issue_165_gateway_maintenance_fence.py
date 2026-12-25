@@ -7,6 +7,7 @@ rebuild could snapshot before the maintenance commit and drop the write.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import os
 import shutil
@@ -15,17 +16,20 @@ import threading
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import mcp_server.gateway as gateway
+from mcp_server.cache import CacheManagerFactory, QueryCacheConfig, QueryResultCache
 from mcp_server.core.repo_resolver import RepoResolver
 from mcp_server.indexer.bm25_indexer import BM25Indexer
 from mcp_server.indexer.hybrid_search import HybridSearch, HybridSearchConfig
 from mcp_server.indexing import lock_registry
 from mcp_server.indexing.lock_registry import writer_lock_held
+from mcp_server.storage.search_readers import GenerationBM25
 from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.utils.fuzzy_indexer import FuzzyIndexer
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo, git
@@ -65,13 +69,15 @@ def _maintained(state: dict, endpoint: str) -> bool:
 
 
 def _client() -> TestClient:
-    """Mount only the two routes, with their admin check satisfied."""
+    """Mount the maintenance and query routes, with their access check satisfied."""
     app = FastAPI()
-    for path, route in (
-        (OPTIMIZE, gateway.optimize_search_indexes),
-        (REBUILD, gateway.rebuild_search_indexes),
+    for path, route, method in (
+        (OPTIMIZE, gateway.optimize_search_indexes, "POST"),
+        (REBUILD, gateway.rebuild_search_indexes, "POST"),
+        ("/search", gateway.search, "GET"),
+        ("/symbol", gateway.symbol, "GET"),
     ):
-        app.add_api_route(path, route, methods=["POST"])
+        app.add_api_route(path, route, methods=[method])
         user = inspect.signature(route).parameters["current_user"].default
         app.dependency_overrides[user.dependency] = lambda: SimpleNamespace(username="admin")
     return TestClient(app)
@@ -247,13 +253,35 @@ def test_an_unresolved_selector_never_falls_back_to_the_global_store(
     assert response.json()["detail"]["code"] == "unregistered_repository"
     # No selector outside every registered checkout: /search refuses this too.
     monkeypatch.chdir(tmp_path)
-    assert repos.client.post(endpoint).status_code == 503
+    response = repos.client.post(endpoint)
+    assert response.status_code == 503
+    assert "X-Repo-Id" in response.json()["detail"]["remediation"]
     # A registry that failed to load is not an empty one, so nothing is changed
     # with or without a selector.
     monkeypatch.setattr(gateway, "repo_resolver", None)
     for selected in (_select(repos), {}):
-        assert repos.client.post(endpoint, **selected).status_code == 503
+        response = repos.client.post(endpoint, **selected)
+        assert response.status_code == 503
+        remediation = response.json()["detail"]["remediation"]
+        assert "MCP_REPO_REGISTRY" in remediation and "restart the gateway" in remediation
     assert _state(repos.global_index) == unrelated
+
+
+@pytest.mark.parametrize("endpoint", [OPTIMIZE, REBUILD])
+def test_a_detached_head_keeps_the_readiness_advice(two_repos, monkeypatch, endpoint):
+    """The gateway runs in a registered repository, so selecting one would not help."""
+    repos = two_repos
+    git(repos.path, "checkout", "-q", "--detach")
+    monkeypatch.chdir(repos.path)
+    before = _state(repos.index)
+    response = repos.client.post(endpoint)
+    assert response.status_code == 503, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "unregistered_repository"
+    assert detail["readiness"]["repository_id"] == repos.id
+    assert detail["remediation"] == detail["readiness"]["remediation"]
+    assert "Restore the registered Git checkout" in detail["remediation"]
+    assert _state(repos.index) == before
 
 
 @pytest.mark.parametrize("endpoint", [OPTIMIZE, REBUILD])
@@ -485,12 +513,17 @@ def test_a_committed_change_is_never_reported_as_not_performed(two_repos, monkey
     repos = two_repos
     original = RepoResolver._still_targets
     checks = []
+    committed = []
+    ctx = repos.server.repo_resolver.resolve_ready(repos.id)
+    engine = gateway._search_backends_for_repo(ctx)[2]
+    engine._result_cache["q"] = []
 
     def check(self, target):
         checks.append(writer_lock_held(repos.path))
-        if len(checks) < 3:
+        if len(checks) != 3:
             return original(self, target)
-        assert _maintained(_state(repos.index), OPTIMIZE)
+        # Recorded here and asserted below: the caller catches what this raises.
+        committed.append(_state(repos.index))
         if fault == "unreadable":
             raise OSError("synthetic registry failure")
         os.replace(_copy_index(repos.index), repos.index)
@@ -499,8 +532,143 @@ def test_a_committed_change_is_never_reported_as_not_performed(two_repos, monkey
     monkeypatch.setattr(RepoResolver, "_still_targets", check)
     response = repos.client.post(OPTIMIZE, **_select(repos))
     assert response.status_code == 409, response.text
-    assert response.json()["detail"]["mutation_performed"] is True
-    assert checks == [True, True, True]
+    detail = response.json()["detail"]
+    assert detail["mutation_performed"] is True
+    assert "The change was committed" in detail["message"]
+    assert [_maintained(state, OPTIMIZE) for state in committed] == [True]
+    # Three checks under the lock; the last one only explains the refusal.
+    assert checks == [True, True, True, False]
+    assert engine._result_cache == {}
+
+
+@pytest.mark.parametrize("endpoint", [OPTIMIZE, REBUILD])
+def test_a_refusal_names_a_moved_head(two_repos, monkeypatch, endpoint):
+    """The generation is unchanged, but the checkout moved past it."""
+    repos = two_repos
+    original = RepoResolver.generation_write_fence
+
+    def fence_after_commit(self, *args):
+        (repos.path / "first_0.py").write_text("def changed():\n    pass\n")
+        git(repos.path, "commit", "-qam", "move HEAD past the index")
+        return original(self, *args)
+
+    before = _state(repos.index)
+    monkeypatch.setattr(RepoResolver, "generation_write_fence", fence_after_commit)
+    response = repos.client.post(endpoint, **_select(repos))
+    detail = _refused(response, "stale_commit", retryable=False)
+    assert "Run reindex" in detail["message"]
+    assert _state(repos.index) == before
+
+
+@pytest.mark.parametrize("endpoint", [OPTIMIZE, REBUILD])
+def test_a_refusal_names_an_unreadable_registry(two_repos, monkeypatch, endpoint, caplog):
+    repos = two_repos
+    registry = repos.server.registry.registry_path
+    content = registry.read_bytes()
+    original = RepoResolver.generation_write_fence
+
+    def fence_after_damage(self, *args):
+        registry.write_text("{damaged")
+        return original(self, *args)
+
+    before = _state(repos.index)
+    monkeypatch.setattr(RepoResolver, "generation_write_fence", fence_after_damage)
+    try:
+        response = repos.client.post(endpoint, **_select(repos))
+    finally:
+        registry.write_bytes(content)
+    detail = _refused(response, "registry_unreadable", retryable=False)
+    assert "MCP_REPO_REGISTRY" in detail["message"]
+    assert "JSONDecodeError" in caplog.text
+    assert _state(repos.index) == before
+
+
+# ---------------------------------------------------------------------------
+# Cached results
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def changing_results(two_repos, monkeypatch):
+    """Cache real queries whose answer changes when maintenance runs."""
+    repos = two_repos
+    backend = CacheManagerFactory.create_memory_cache()
+    asyncio.run(backend.initialize())
+    monkeypatch.setattr(gateway, "query_cache", QueryResultCache(backend, QueryCacheConfig()))
+    monkeypatch.setattr(gateway, "_maintenance_marks", {}, raising=False)
+    answer = {"name": "before.py"}
+    paused, resume = threading.Event(), threading.Event()
+    resume.set()
+
+    def rows(self, query, limit=20, **filters):
+        found = answer["name"]
+        paused.set()
+        assert resume.wait(WAIT)
+        return [{"filepath": found, "score": 1.0, "snippet": "x", "line": 1}]
+
+    def lookup(ctx, symbol):
+        return {
+            "symbol": symbol,
+            "kind": "function",
+            "language": "python",
+            "signature": "",
+            "doc": None,
+            "defined_in": answer["name"],
+            "line": 1,
+            "span": [1, 1],
+        }
+
+    monkeypatch.setattr(GenerationBM25, "search", rows)
+    monkeypatch.setattr(gateway, "dispatcher", SimpleNamespace(lookup=lookup))
+    monkeypatch.setattr(gateway, "metrics_collector", MagicMock())
+    monkeypatch.setattr(gateway, "business_metrics", MagicMock())
+    original = SQLiteStore.optimize_fts_tables
+
+    def optimize(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        answer["name"] = "after.py"
+
+    monkeypatch.setattr(SQLiteStore, "optimize_fts_tables", optimize)
+
+    def query(mode, repo_id=repos.id):
+        headers = {"X-Repo-Id": repo_id}
+        if mode == "symbol":
+            response = _client().get("/symbol", params={"symbol": "token"}, headers=headers)
+            assert response.status_code == 200, response.text
+            return Path(response.json()["defined_in"]).name
+        response = _client().get("/search", params={"q": "zzqx", "mode": mode}, headers=headers)
+        assert response.status_code == 200, response.text
+        return Path(response.json()[0]["file"]).name
+
+    return SimpleNamespace(repos=repos, query=query, answer=answer, paused=paused, resume=resume)
+
+
+@pytest.mark.parametrize("mode", ["bm25", "hybrid", "symbol"])
+def test_queries_after_maintenance_do_not_return_cached_results(changing_results, mode):
+    case = changing_results
+    assert case.query(mode) == "before.py"
+    assert case.query(mode, case.repos.other_id) == "before.py"
+    assert case.repos.client.post(OPTIMIZE, **_select(case.repos)).status_code == 200
+    assert case.query(mode) == "after.py"
+    # The other repository was not maintained, so its results stay cached.
+    assert case.query(mode, case.repos.other_id) == "before.py"
+
+
+@pytest.mark.parametrize("mode", ["bm25", "hybrid"])
+def test_a_search_that_spans_maintenance_does_not_cache_its_old_result(changing_results, mode):
+    case = changing_results
+    case.resume.clear()
+    seen = []
+    running = threading.Thread(target=lambda: seen.append(case.query(mode)))
+    running.start()
+    try:
+        assert case.paused.wait(WAIT)
+        assert case.repos.client.post(OPTIMIZE, **_select(case.repos)).status_code == 200
+    finally:
+        case.resume.set()
+        running.join(WAIT)
+    assert seen == ["before.py"]
+    assert case.query(mode) == "after.py"
 
 
 def test_bm25_rebuild_repairs_only_the_text_index(two_repos):
@@ -585,7 +753,9 @@ def test_single_store_mode_is_unchanged(tmp_path, monkeypatch, global_store):
         }
         assert gateway.hybrid_search._result_cache == {}
         assert _state(global_store.db_path)["segments"] == 1
+        gateway.hybrid_search._result_cache["q"] = []
         body = client.post(REBUILD).json()
+        assert gateway.hybrid_search._result_cache == {}
     assert body["status"] == "success"
     assert (body["results"]["bm25"], body["results"]["fuzzy"]) == ("rebuilt", "rebuilt")
     # This mode still re-reads the files on disk.
