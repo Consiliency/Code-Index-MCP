@@ -14,6 +14,7 @@ import time
 from abc import ABC, abstractmethod
 from typing import List, Optional, Sequence, cast
 
+from mcp_server.config.model_http import openai_client_options, refused_redirect
 from mcp_server.config.settings import permitted_api_key, voyage_api_key
 from mcp_server.interfaces.inference_contracts import (
     EmbeddingItem,
@@ -240,7 +241,11 @@ class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):
             "SEMANTIC_EMBEDDING_BASE_URL",
         )
 
-        self.client = OpenAI(api_key=resolved_api_key, base_url=resolved_base_url)
+        self.client = OpenAI(
+            api_key=resolved_api_key,
+            base_url=resolved_base_url,
+            **openai_client_options(resolved_base_url, "SEMANTIC_EMBEDDING_BASE_URL"),
+        )
         self.model_name = model_name
         self.vector_dimension = vector_dimension
         self.normalization = normalization
@@ -279,7 +284,12 @@ class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):
         request_size = len(texts_list)
 
         started = time.perf_counter()
-        response = self.client.embeddings.create(model=self.model_name, input=texts_list)
+        try:
+            response = self.client.embeddings.create(model=self.model_name, input=texts_list)
+        except Exception as exc:
+            if refusal := refused_redirect(exc):
+                raise refusal from None
+            raise
         latency_ms = (time.perf_counter() - started) * 1000.0
 
         # Fail closed on the request<->response index mapping. Each response item

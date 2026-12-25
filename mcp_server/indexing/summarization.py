@@ -39,6 +39,7 @@ from mcp.shared.exceptions import MCPDeprecationWarning
 from mcp.types.version import HANDSHAKE_PROTOCOL_VERSIONS
 
 from ..config import settings
+from ..config.model_http import openai_client_options, refused_redirect
 from ..config.settings import (
     ModelEndpointRefused,
     commercial_egress_allowed,
@@ -318,6 +319,8 @@ class _WriteTally:
     #: Failed transports as (endpoint, credential identity, model). No identity
     #: or model means the whole endpoint is out. Never holds a credential value.
     outages: set[tuple[str, str | None, str | None]] = field(default_factory=set)
+    #: The operator's own server redirected a request. No other provider may get its text.
+    redirected: bool = False
     batch_send_check: Callable[[], bool] | None = None
     #: Makes credential identities meaningless outside this operation.
     credential_salt: bytes = field(default_factory=lambda: os.urandom(32), repr=False)
@@ -479,6 +482,14 @@ async def _dispatch_provider(
     except Exception as exc:
         if transport:
             _record_outage(*transport, exc, batch=batch_size is not None)
+        if refusal := refused_redirect(exc):
+            # Callers log only the type of a failure, so give the reason here, once.
+            logger.warning("Summary request refused. %s", refusal)
+            if tally := _CALL_TALLY.get():
+                tally.redirected = True
+                if transport:
+                    tally.outages.add((_endpoint(transport[0]), None, None))
+            raise refusal from None
         raise
 
 
@@ -574,7 +585,8 @@ class ChunkWriter:
     4. MCP ``sampling/createMessage`` — if the connected client declares
        sampling capability (e.g. Cursor).
 
-    If the operator's own server is refused for its key, no other path is tried.
+    If the operator's own server is refused, for its key or for redirecting a request to
+    another host, no other path is tried.
 
     A busy or timed-out model probe stops the attempt. A batch timeout or
     server error still permits a smaller single-chunk request.
@@ -582,6 +594,8 @@ class ChunkWriter:
 
     finish_in_flight = False
     finish_started_transaction = False
+    #: The operator's own server redirected the model probe. No other provider may get text.
+    _probe_redirected = False
 
     def __init__(
         self,
@@ -721,6 +735,9 @@ class ChunkWriter:
         if deadline is not None and time.monotonic() >= deadline:
             raise _ProbeTimeout
         self._profile_model_resolution = resolution
+        if resolution and resolution.probe_redirected:
+            self._probe_redirected = True
+            logger.warning("Profile model probe failed. %s", resolution.probe_failure)
         return resolution
 
     def _build_summary_audit_metadata(
@@ -785,6 +802,9 @@ class ChunkWriter:
         move on, or the refusal itself would send the text to somebody else. A known hosted
         API without a key could never answer, so its text may still go to the next provider.
         """
+        tally = _CALL_TALLY.get()
+        if self._probe_redirected or (tally and tally.redirected):
+            return False
         base_url = str(self.summarization_config.get("base_url") or "")
         return _commercial_allowed() and (
             not base_url or is_known_hosted_endpoint(base_url) or not self.profile_refusal()
@@ -914,7 +934,9 @@ class ChunkWriter:
         api_key = os.environ["OPENAI_API_KEY"]
         url = os.getenv("OPENAI_BASE_URL", _OPENAI_URL)
         model = self.summarization_config.get("openai_model", "gpt-5.4-nano")
-        client = AsyncOpenAI(api_key=api_key)
+        client = AsyncOpenAI(
+            api_key=api_key, **openai_client_options(url, "OPENAI_BASE_URL", asynchronous=True)
+        )
         try:
             response = await _dispatch_provider(
                 client.chat.completions.create,
@@ -996,7 +1018,12 @@ class ChunkWriter:
             # Client construction can outlive the permission it started with.
             return _stop_requested(check) or not self._profile_allowed()
 
-        client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=request_timeout)
+        client = AsyncOpenAI(
+            api_key=api_key,
+            base_url=base_url,
+            timeout=request_timeout,
+            **openai_client_options(base_url, "SEMANTIC_ENRICHMENT_BASE_URL", asynchronous=True),
+        )
         try:
             with _provider_request(stopped, batch_size):
                 response = await _dispatch_provider(

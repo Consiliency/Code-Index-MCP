@@ -2579,8 +2579,10 @@ async def test_profile_dispatch_after_constructor(offline, monkeypatch, mode, ac
             closed.append(True)
 
     monkeypatch.setattr(openai, "AsyncOpenAI", Client)
+    # Only the delay may use up its time. Building the HTTP client also takes some.
+    timeout = 0.03 if action == "delay" else 5
     result = await writer.summarize_file_chunks(
-        **args, max_chunks=1, call_timeout_seconds=0.03, cancel_check=lambda: stopped
+        **args, max_chunks=1, call_timeout_seconds=timeout, cancel_check=lambda: stopped
     )
     assert closed == [True]
     assert (

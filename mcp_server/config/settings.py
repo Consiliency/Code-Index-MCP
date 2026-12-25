@@ -1300,6 +1300,11 @@ class ModelEndpointRefused(RuntimeError):
     """
 
 
+def loggable_failure(exc: BaseException) -> str:
+    """Name a failure. Only a refusal keeps its text: it names the setting that fixes it."""
+    return str(exc) if isinstance(exc, ModelEndpointRefused) else type(exc).__name__
+
+
 def hosted_api_key(key: Optional[str]) -> Optional[str]:
     """Return *key* if a hosted API could accept it: a blank or placeholder key is missing."""
     text = (key or "").strip().lower()
