@@ -355,17 +355,38 @@ def _generation_paths(database: Path) -> List[Path]:
     return [database, *(Path(f"{database}{suffix}") for suffix in _GENERATION_SIDECARS)]
 
 
+def _discard_idle_sidecars(database: Path) -> None:
+    """Let SQLite remove the WAL sidecars that a closed read-only reader left behind.
+
+    A ``mode=ro`` connection creates ``-wal``/``-shm`` but cannot remove them on
+    close, so their presence alone does not prove a reader. Closing a read-write
+    connection removes them only when no other connection has the database open.
+    """
+    if not any(path.exists() for path in _generation_paths(database)[1:]):
+        return
+    uri = database.resolve().as_uri() + "?mode=rw"
+    try:
+        with closing(sqlite3.connect(uri, uri=True, timeout=0)) as connection:
+            connection.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+    except sqlite3.Error as exc:
+        # The sidecars stay, so the generation still counts as held.
+        logger.debug("Sidecars of %s kept (%s)", database.name, type(exc).__name__)
+
+
 def _generations_held_open(databases: List[Path]) -> set:
     """Return the databases an active reader may still hold.
 
-    A database counts as held when any of its SQLite sidecars exists (an open
-    WAL connection keeps ``-wal``/``-shm``; a clean last close removes them), or,
+    A database counts as held when any of its SQLite sidecars remains after
+    :func:`_discard_idle_sidecars` (an open WAL connection keeps them), or,
     where ``/proc`` is available, when any process this user can inspect has the
     database or a sidecar open. On POSIX an unlinked file stays readable to an
-    existing descriptor, and the previous generation is always retained, so a
+    existing descriptor, and the previous generation is always retained. A
     reader the scan cannot see (another user's process, or a platform without
-    ``/proc``) is still protected by the retention window.
+    ``/proc``) is protected by SQLite's locks once it has read. If it has only
+    opened a generation outside the retention window, its first read can fail.
     """
+    for candidate in databases:
+        _discard_idle_sidecars(candidate)
     held = {
         database
         for database in databases

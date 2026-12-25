@@ -2121,6 +2121,10 @@ def test_offline_fixture_env_reindexes_with_network_denied_only_from_a_prefetche
         # The network-denied worker could not download the grammar, so since #117
         # the rebuild refuses as grammar-unavailable instead of publishing nothing.
         assert payload["code"] == "grammar_unavailable", payload
-        assert payload["mutation_performed"] is False
-        assert "GrammarUnavailableRebuildError" in payload["details"]
+        # The admitted rebuild recorded its failure and kept the failed stage, but
+        # published nothing; the public details omit the exception (#172).
+        assert payload["mutation_performed"] is True
+        assert payload["generation_published"] is False
+        assert payload["cause"] == "partial_index_failure"
+        assert payload["details"] == "The staged repository rebuild did not publish an index."
         assert not any(Path(cache).iterdir()), "a network-denied run wrote the cold cache"

@@ -337,6 +337,8 @@ class BenchmarkRunner(IBenchmarkRunner):
                         )
                     elif "search" in metric_name:
                         status = "PASS" if p95_ms <= BenchmarkSuite.SEARCH_TARGET_MS else "FAIL"
+                        if metric_data.get("count") == 0:
+                            status = "NOT RUN"
 
                     report_lines.append(f"{metric_name:<30} P95: {p95_ms:>8.2f}ms [{status}]")
 
@@ -374,6 +376,8 @@ class BenchmarkRunner(IBenchmarkRunner):
                 if "metrics" in latest_result and "metrics" in previous_result:
                     for metric_name in latest_result["metrics"]:
                         if metric_name in previous_result["metrics"]:
+                            if latest_result["metrics"][metric_name].get("count") == 0:
+                                continue  # nothing measured, so no change to report
                             current_p95 = latest_result["metrics"][metric_name].get("p95", 0)
                             previous_p95 = previous_result["metrics"][metric_name].get("p95", 0)
 
@@ -643,7 +647,7 @@ class BenchmarkRunner(IBenchmarkRunner):
         lines.append("-" * 70)
 
         for name, metric in result.metrics.items():
-            status = "OK"
+            status = "NOT RUN" if "search" in name and metric.count == 0 else "OK"
             if hasattr(result, "validations"):
                 if f"{name}_slo" in result.validations:
                     status = "PASS" if result.validations[f"{name}_slo"] else "FAIL"

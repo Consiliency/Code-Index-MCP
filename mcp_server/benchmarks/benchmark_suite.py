@@ -276,6 +276,13 @@ void test_method_{idx}(TestStruct{idx}* s) {{
 
         for test_name, search_params in search_tests:
             metric = PerformanceMetrics(test_name)
+            metrics[test_name] = metric
+
+            if search_params["semantic"] and not self.dispatcher._semantic_enabled:
+                # The dispatcher refuses semantic queries instead of answering
+                # them lexically, so there is nothing to time.
+                logger.warning("%s not measured: semantic search is disabled", test_name)
+                continue
 
             # Warm up
             for _ in range(5):
@@ -290,7 +297,6 @@ void test_method_{idx}(TestStruct{idx}* s) {{
 
             metric.memory_usage_mb = self._measure_memory()
             metric.cpu_percent = self._measure_cpu()
-            metrics[test_name] = metric
 
         return metrics
 

@@ -12,6 +12,7 @@ import json
 import os
 import sqlite3
 import subprocess
+import sys
 import time
 from contextlib import closing
 from pathlib import Path
@@ -790,6 +791,102 @@ def test_generations_an_active_reader_holds_are_never_pruned(tmp_path, monkeypat
     if Path("/proc/self/fd").is_dir():
         assert fd_reader not in pruned and fd_path.exists()
     assert previous_path.exists() and live_path.exists()
+
+
+@pytest.mark.parametrize("reader_open", [False, True], ids=["closed", "open"])
+def test_read_only_reader_blocks_pruning_only_while_open(tmp_path, monkeypatch, reader_open):
+    """A closed ``mode=ro`` reader leaves WAL sidecars that must not keep a generation."""
+    from mcp_server.storage import git_index_manager as gim
+
+    monkeypatch.setenv("MCP_INDEX_GENERATION_RETENTION", "1")
+    # Hide /proc descriptors, so only SQLite's own locks can report the reader.
+    monkeypatch.setattr(gim.os, "listdir", MagicMock(side_effect=OSError))
+    generations = tmp_path / "generations"
+    generations.mkdir()
+    now = time.time()
+    old, previous, live = "a" * 32, "b" * 32, "c" * 32
+    old_path = generations / f"{old}.db"
+    with closing(sqlite3.connect(old_path)) as setup:
+        setup.execute("PRAGMA journal_mode=WAL")
+        setup.execute("CREATE TABLE t (x)")
+        setup.commit()
+    previous_path = _fake_generation(generations, previous, now - 200)
+    live_path = _fake_generation(generations, live, now - 100)
+    _write_history(generations, {old: _published(now - 300), previous: _published(now - 200)})
+    manager = _retention_manager([live_path])
+    with closing(sqlite3.connect(old_path.as_uri() + "?mode=ro", uri=True)) as reader:
+        reader.execute("SELECT * FROM t").fetchall()
+        if not reader_open:
+            reader.close()
+        assert Path(f"{old_path}-wal").exists()
+        pruned = manager._prune_superseded_generations(
+            generations, live_generation=live, previous_index_path=previous_path
+        )
+        if reader_open:
+            assert reader.execute("SELECT COUNT(*) FROM t").fetchone() == (0,)
+    assert pruned == ([] if reader_open else [old])
+    assert old_path.exists() is reader_open
+    if not reader_open:
+        assert not list(generations.glob(f"{old}*"))
+    assert previous_path.exists() and live_path.exists()
+
+
+def test_reader_in_another_process_keeps_rows_that_are_only_in_the_wal(tmp_path, monkeypatch):
+    """SQLite's locks alone protect a reader process and an uncheckpointed WAL."""
+    from mcp_server.storage import git_index_manager as gim
+
+    monkeypatch.setenv("MCP_INDEX_GENERATION_RETENTION", "1")
+    generations = tmp_path / "generations"
+    generations.mkdir()
+    now = time.time()
+    old, previous, live = "a" * 32, "b" * 32, "c" * 32
+    old_path = generations / f"{old}.db"
+    # Exit without closing, as a crash does, so the rows stay in the WAL.
+    crashed_writer = (
+        "import os, sqlite3, sys\n"
+        "conn = sqlite3.connect(sys.argv[1])\n"
+        "conn.execute('PRAGMA journal_mode=WAL')\n"
+        "conn.execute('CREATE TABLE t (x)')\n"
+        "conn.executemany('INSERT INTO t VALUES (?)', [(n,) for n in range(200)])\n"
+        "conn.commit()\n"
+        "os._exit(0)\n"
+    )
+    subprocess.run([sys.executable, "-c", crashed_writer, str(old_path)], check=True)
+    wal_path = Path(f"{old_path}-wal")
+    wal = wal_path.read_bytes()
+    assert wal
+    previous_path = _fake_generation(generations, previous, now - 200)
+    live_path = _fake_generation(generations, live, now - 100)
+    _write_history(generations, {old: _published(now - 300), previous: _published(now - 200)})
+    manager = _retention_manager([live_path])
+    reader_code = (
+        "import sqlite3, sys\n"
+        "conn = sqlite3.connect(sys.argv[1], uri=True)\n"
+        "for _ in range(2):\n"
+        "    print(conn.execute('SELECT COUNT(*) FROM t').fetchone()[0], flush=True)\n"
+        "    sys.stdin.readline()\n"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-c", reader_code, old_path.as_uri() + "?mode=ro"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as reader:
+        assert reader.stdout.readline() == "200\n"
+        # Hide /proc descriptors, so only SQLite's own locks can report the reader.
+        monkeypatch.setattr(gim.os, "listdir", MagicMock(side_effect=OSError))
+        pruned = manager._prune_superseded_generations(
+            generations, live_generation=live, previous_index_path=previous_path
+        )
+        assert pruned == []
+        assert wal_path.read_bytes() == wal
+        reader.stdin.write("\n")
+        reader.stdin.flush()
+        assert reader.stdout.readline() == "200\n"
+    assert reader.returncode == 0
+    # Once the reader is gone, the next prune removes the generation.
+    assert manager._prune_superseded_generations(generations) == [old]
+    assert not list(generations.glob(f"{old}*"))
 
 
 def test_interrupted_removal_keeps_the_record_and_is_retried(tmp_path, monkeypatch):

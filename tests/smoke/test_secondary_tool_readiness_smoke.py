@@ -41,7 +41,7 @@ def test_ready_registered_repository_reindexes_searches_and_persists_rows(tmp_pa
 
         lazy_summarizer = MagicMock()
         lazy_summarizer.can_summarize.return_value = True
-        lazy_summarizer._get_model_name.return_value = "test-model"
+        lazy_summarizer._get_model_name.return_value = "configured-model"
         batch_summarizer = MagicMock()
         batch_summarizer.summarize_file_chunks = AsyncMock(
             return_value=SummaryGenerationResult(
@@ -54,6 +54,8 @@ def test_ready_registered_repository_reindexes_searches_and_persists_rows(tmp_pa
                     GeneratedSummary(
                         chunk_id="fresh.py:1-2:function",
                         summary="Fresh repo smoke summary",
+                        provider_name="test-provider",
+                        llm_model="test-model",
                     ),
                 ),
             )
