@@ -106,13 +106,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the pinned release manifest and the platform archive are checked by size and
   SHA-256 under one deadline (`--prewarm-deadline`, 300 seconds by default).
   HTTP 5xx, 408 and 429 and lost connections are retried within it, as before; a
-  wrong checksum is not. Then the grammars are extracted from that archive with
-  no further download. A bundle that cannot be verified fails the command
-  instead of falling back to the pack's first-use download. A cache that already
-  holds the bundle verifies offline. No folder above the cache may be group- or
-  world-writable, except sticky ones such as `/tmp`. `--no-prewarm` restores the
-  old behaviour for a platform without a verified bundle. Image builds, CI, the
-  release smoke and the pilot all go through this command.
+  wrong checksum is not, nor a transfer that ends early without an error. Then
+  the grammars are extracted from that archive with no further download. A
+  bundle that cannot be verified fails the command instead of falling back to
+  the pack's first-use download. A cache that already holds the bundle verifies
+  offline. Neither the cache folder nor a folder above it may be group- or
+  world-writable, except sticky ones above it such as `/tmp`. `--no-prewarm`
+  restores the old behaviour for a platform without a verified bundle. Image
+  builds, CI, the release smoke and the pilot all go through this command.
 - **Per-language degradation when a tree-sitter grammar is unavailable**
   (Consiliency/Code-Index-MCP#117). Staged full and incremental builds leave a
   language whose grammar cannot load offline out of the generation whole and
@@ -504,9 +505,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ended during the semantic work of a new commit, the next automatic build
   publishes the text first, also for a first index, and also if a build in
   between fails or is stopped. If that commit was already indexed, the vectors
-  stay: the next commit embeds only new and missing files. Only an automatic
-  full build, or an automatic repair of the same commit, then publishes the text
-  first.
+  stay: the next commit embeds only new and missing files. Only a full build
+  without `--force-full`, or an automatic repair of the same commit, then
+  publishes the text first.
 - **Semantic problems say what to do.** If the semantic settings cannot be read,
   the text index is still published and the result names the setting to check. A
   changed embedding model, a missing vector collection and a missing
@@ -518,7 +519,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`QDRANT_URL` may be written with capitals or surrounding spaces.** Such an
   address was taken for a folder name.
 - **`GET /search/term/{term}/stats` reads the index that `/search` would use**
-  and answers `503` when there is none. It read the startup index before.
+  and answers `503` when there is none. It read the startup index before. For a
+  registered repository the answer has only the `fts5` part.
 - **`mcp-index history ingest` works while the vector store is down** if the
   index has no vectors. Otherwise it says why nothing was imported.
 - **Restoring an archive tries the next one.** When an archive of the requested
@@ -540,7 +542,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one file, search keeps working if the previous index matches the current
   commit. The failure stays visible until a build succeeds. An index file that
   was replaced from outside before or during such a build is refused, also while
-  the build runs.
+  the build runs. After a failed `reindex` call, queries stay refused until a
+  build succeeds, also while the next one runs.
 - **The support matrix describes staged builds with semantic work.** It says what
   readiness reports and what queries get when only semantic work fails, when such
   a build is killed or stopped, and when a server tries again by itself. It also

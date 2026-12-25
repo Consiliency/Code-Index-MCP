@@ -314,9 +314,10 @@ tiers above are unchanged by the upgrade.
   network access is available. It first caches the platform parser bundle
   after checking it against the release manifest, size and SHA-256 pinned in
   treesitter-chunker 8, then extracts every registry grammar from that bundle,
-  and fails if the bundle cannot be verified. No folder above the cache may be
-  group- or world-writable (mode 775 or 777), sticky directories excepted.
-  `mcp-index grammars check` verifies every grammar loads offline. A cold cache with no network fails with
+  and fails if the bundle cannot be verified. Neither the cache folder nor a
+  folder above it may be group- or world-writable (mode 775 or 777); sticky
+  folders above it, such as `/tmp`, are fine. `mcp-index grammars check` verifies
+  every grammar loads offline. A cold cache with no network fails with
   `DownloadError`/`LanguageNotFoundError`. A warm cache works offline and
   read-only. The pack refuses a cache directory that is not owned by the
   running user or is group- or other-writable, so the cache is per user. For
@@ -497,21 +498,21 @@ permission for anything else. Generation for unresolved targets and the
 configured profile's model probe, which reuse requires, keep their existing
 gates. A file window or lazy entry which ordinary generation would refuse
 returns no local result either. When a lazy entry is left to generation, a
-direct API prompt can include the verified file, cut to a size limit. Each window still covers at most four groups,
-of four targets then singletons. One target without verified evidence sends its
-whole group to ordinary generation. Turning the mode off applies from the next
-group.
+direct API prompt can include the verified file, cut to a size limit. Each
+window still covers at most four groups, of four targets then singletons. One
+target without verified evidence sends its whole group to ordinary generation.
+Turning the mode off applies from the next group.
 
 **Shadow sends source.** It is observational only and requires an explicitly
 selected `MCP_DEPLOYMENT_PROFILE=commercial`, `MCP_ALLOW_COMMERCIAL_EGRESS=1`,
 permission for both commercial egress and learned models, the approved
-`typesafeai` decision provider and a configured `TYPESAFE_API_KEY`. An eligible request can send the whole
-verified Python file, symbol spans and previous chunk text to Typesafe AI.
-Allow up to four requests per selected file window, in groups of four real
-targets followed by singletons. Each request is limited to 64 KiB of encoded
-state and at most two seconds within the available window. Shadow leaves
-generation unchanged, even with an injected offline fixture. A mixed generation
-batch may still include the whole file and save no calls.
+`typesafeai` decision provider and a configured `TYPESAFE_API_KEY`. An eligible
+request can send the whole verified Python file, symbol spans and previous chunk
+text to Typesafe AI. Allow up to four requests per selected file window, in
+groups of four real targets followed by singletons. Each request is limited to
+64 KiB of encoded state and at most two seconds within the available window.
+Shadow leaves generation unchanged, even with an injected offline fixture. A
+mixed generation batch may still include the whole file and save no calls.
 
 - A verified field getter or setter, explicit re-export, literal constant or
   generated identity wrapper can yield a preview-only `local_descriptions`

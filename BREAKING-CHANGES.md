@@ -33,7 +33,9 @@ if that folder or any folder above it is group- or world-writable (mode 775 or
 1. Stop every server and watch of the old version, also the ones that editors
    started. One that keeps running rebuilds the index in its own format at the
    next change, and that deletes the summaries.
-2. Run `mcp-index grammars prefetch`.
+2. Run `mcp-index grammars prefetch`. On a computer without network, run
+   `mcp-index grammars check` first: if it reports `0 missing`, skip the
+   prefetch. It fails there if only the parser libraries were copied.
 3. If you use semantic search, export the same profile, summary endpoint and
    summary model as before, also for a text-only run. Otherwise the saved
    summaries are dropped without a message and must be paid for again.

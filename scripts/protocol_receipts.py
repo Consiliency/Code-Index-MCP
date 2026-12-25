@@ -7688,9 +7688,10 @@ CLAIMS_MATRIX_CORRECTIONS = (
         b'  network access is available. It first caches the platform parser bundle\n'
         b'  after checking it against the release manifest, size and SHA-256 pinned in\n'
         b'  treesitter-chunker 8, then extracts every registry grammar from that bundle,\n'
-        b'  and fails if the bundle cannot be verified. No folder above the cache may be\n'
-        b'  group- or world-writable (mode 775 or 777), sticky directories excepted.\n'
-        b'  `mcp-index grammars check` verifies every grammar loads offline. A cold cache with no network fails with\n',
+        b'  and fails if the bundle cannot be verified. Neither the cache folder nor a\n'
+        b'  folder above it may be group- or world-writable (mode 775 or 777); sticky\n'
+        b'  folders above it, such as `/tmp`, are fine. `mcp-index grammars check` verifies\n'
+        b'  every grammar loads offline. A cold cache with no network fails with\n',
     ),
     (
         b'  7.x indexes are stamped `treesitter_chunk_id_v7`. An index built with 6.x\n'
@@ -7727,7 +7728,7 @@ CLAIMS_MATRIX_REVIEWED_TEXT = (
     (
         "summarization runtime",
         b"\n## Summarization runtime (BAML)\n", b"\n## V13 Verification Boundary\n",
-        "e53939903c3c3c0c2823541dd65aa9452a27859c16c9be440b6a24abe204fe5f",
+        "c31d2c0bbf2034fa7f2e2f5b1fb4342ba75fd83f893dfa508c930058b43f2b4d",
     ),
 )
 CLAIMS_MATRIX_DIGEST_COMMAND = (
