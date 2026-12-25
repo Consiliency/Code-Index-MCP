@@ -11,6 +11,8 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Set
 
+from ..core.redaction import redact_secrets
+
 try:
     import redis.asyncio as aioredis
     from redis.asyncio import Redis as AsyncRedis
@@ -145,7 +147,7 @@ class MemoryCacheBackend(CacheBackend):
                 except asyncio.CancelledError:
                     break
                 except Exception as e:
-                    logger.error(f"Error in cleanup task: {e}")
+                    logger.error(f"Error in cleanup task: {redact_secrets(str(e))}")
 
         self._cleanup_task = asyncio.create_task(cleanup_loop())
 
@@ -427,7 +429,7 @@ class RedisCacheBackend(CacheBackend):
             return entry
 
         except Exception as e:
-            logger.error(f"Redis get error for key {key}: {e}")
+            logger.error(f"Redis get error for key {key}: {redact_secrets(str(e))}")
             self._misses += 1
             return None
 
@@ -467,7 +469,7 @@ class RedisCacheBackend(CacheBackend):
             return bool(success)
 
         except Exception as e:
-            logger.error(f"Redis set error for key {key}: {e}")
+            logger.error(f"Redis set error for key {key}: {redact_secrets(str(e))}")
             return False
 
     async def delete(self, key: str) -> bool:
@@ -493,7 +495,7 @@ class RedisCacheBackend(CacheBackend):
                 return count > 0
 
         except Exception as e:
-            logger.error(f"Redis delete error for key {key}: {e}")
+            logger.error(f"Redis delete error for key {key}: {redact_secrets(str(e))}")
             return False
 
     async def exists(self, key: str) -> bool:
@@ -503,7 +505,7 @@ class RedisCacheBackend(CacheBackend):
         try:
             return bool(await redis.exists(redis_key))
         except Exception as e:
-            logger.error(f"Redis exists error for key {key}: {e}")
+            logger.error(f"Redis exists error for key {key}: {redact_secrets(str(e))}")
             return False
 
     async def clear(self) -> int:
@@ -515,7 +517,7 @@ class RedisCacheBackend(CacheBackend):
                 return await redis.delete(*keys)
             return 0
         except Exception as e:
-            logger.error(f"Redis clear error: {e}")
+            logger.error(f"Redis clear error: {redact_secrets(str(e))}")
             return 0
 
     async def keys(self, pattern: str = "*") -> List[str]:
@@ -527,7 +529,7 @@ class RedisCacheBackend(CacheBackend):
             # Remove prefix from keys
             return [key.decode("utf-8")[len(self.prefix) :] for key in keys]
         except Exception as e:
-            logger.error(f"Redis keys error: {e}")
+            logger.error(f"Redis keys error: {redact_secrets(str(e))}")
             return []
 
     async def invalidate_by_tags(self, tags: Set[str]) -> int:
@@ -558,7 +560,7 @@ class RedisCacheBackend(CacheBackend):
             return sum(1 for result in results[: len(keys_to_remove)] if result)
 
         except Exception as e:
-            logger.error(f"Redis invalidate by tags error: {e}")
+            logger.error(f"Redis invalidate by tags error: {redact_secrets(str(e))}")
             return 0
 
     async def get_stats(self) -> Dict[str, Any]:
@@ -582,8 +584,8 @@ class RedisCacheBackend(CacheBackend):
                 "connected_clients": info.get("connected_clients", 0),
             }
         except Exception as e:
-            logger.error(f"Redis stats error: {e}")
-            return {"backend_type": "redis", "entries": 0, "error": str(e)}
+            logger.error(f"Redis stats error: {redact_secrets(str(e))}")
+            return {"backend_type": "redis", "entries": 0, "error": redact_secrets(str(e))}
 
     async def cleanup_expired(self) -> int:
         # Redis handles expiration automatically

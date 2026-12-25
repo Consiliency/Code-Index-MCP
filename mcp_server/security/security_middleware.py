@@ -1,10 +1,11 @@
 """FastAPI security middleware for authentication and authorization."""
 
+import json
 import logging
 import os
 import re
 from ipaddress import ip_address, ip_network
-from typing import Awaitable, Callable, Dict, List, Literal, Optional, cast
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, cast
 from urllib.parse import unquote
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, Security, status
@@ -14,6 +15,7 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.responses import JSONResponse
 from starlette.routing import Match
 
+from ..core.redaction import redact_secrets
 from .auth_manager import (
     AuthManager,
 )
@@ -495,12 +497,43 @@ def require_auth(
     return require_permission(permission)
 
 
-_REDACTION_PATTERNS = [
-    (re.compile(r"(Bearer\s+)\S+"), r"\1[REDACTED]"),
-    (re.compile(r"(JWT_SECRET_KEY=)\S+"), r"\1[REDACTED]"),
-    (re.compile(r"(GITHUB_TOKEN=)\S+"), r"\1[REDACTED]"),
-    (re.compile(r"(MCP_CLIENT_SECRET=)\S+"), r"\1[REDACTED]"),
-]
+# Settings whose name stays readable. Line breaks count as part of a value, because a JSON
+# answer has them in escaped form.
+_BEARER_VALUE = re.compile(r"(Bearer\s+)(?:Bearer\s++|[\S\x00-\x1f])++")
+_SETTING_VALUE = re.compile(
+    r"((?:JWT_SECRET_KEY|GITHUB_TOKEN|MCP_CLIENT_SECRET)=)(?=[\S\x00-\x1f])"
+    r"(?:([\"'])(?:(?!\2)[\s\S])*\2)?[\S\x00-\x1f]*"
+)
+
+
+def _redact_answer_text(text: str) -> str:
+    text = _BEARER_VALUE.sub(r"\1[REDACTED]", text)
+    # The shared redaction would hide the name as well, but it leaves switches alone.
+    text = redact_secrets(_SETTING_VALUE.sub(r"\1false", text)) or ""
+    return _SETTING_VALUE.sub(r"\1[REDACTED]", text)
+
+
+def _redact_answer(value: Any) -> Any:
+    """Redact every text in a decoded JSON answer, and the value of a credential's name."""
+    if isinstance(value, str):
+        return _redact_answer_text(value)
+    if isinstance(value, list):
+        return [_redact_answer(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            _redact_answer_text(name): (
+                "[REDACTED]" if _names_credential(name, item) else _redact_answer(item)
+            )
+            for name, item in value.items()
+        }
+    return value
+
+
+def _names_credential(name: str, value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    shown = redact_secrets(f"{name}={json.dumps(value)}")
+    return shown in (f'{name}="[REDACTED]"', f'{name}="[REDACTED]')
 
 
 class SecretRedactionResponseMiddleware(BaseHTTPMiddleware):
@@ -520,9 +553,15 @@ class SecretRedactionResponseMiddleware(BaseHTTPMiddleware):
         except Exception:
             return response
 
-        body = b"".join(chunks).decode("utf-8", errors="replace")
-        for pattern, replacement in _REDACTION_PATTERNS:
-            body = pattern.sub(replacement, body)
+        body: str | bytes = b"".join(chunks)
+        text = body.decode("utf-8", errors="replace")
+        try:
+            answer = json.loads(text)
+            redacted = _redact_answer(answer)
+            if redacted != answer:
+                body = json.dumps(redacted, separators=(",", ":"))
+        except ValueError, RecursionError:
+            body = _redact_answer_text(text)
 
         headers = dict(response.headers)
         headers.pop("content-length", None)

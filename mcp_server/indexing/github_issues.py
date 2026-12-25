@@ -7,6 +7,7 @@ import subprocess
 from dataclasses import dataclass
 from typing import Any
 
+from mcp_server.core.redaction import redact_secrets
 from mcp_server.indexing.source_metadata import HistoryIssueRecord
 from mcp_server.utils.subprocess_env import get_command_availability, get_full_env
 
@@ -152,7 +153,7 @@ def fetch_github_issues(options: GitHubIssueFetchOptions) -> list[dict[str, Any]
     )
     if completed.returncode != 0:
         stderr = completed.stderr.strip() or completed.stdout.strip() or "gh issue list failed"
-        raise RuntimeError(stderr)
+        raise RuntimeError(redact_secrets(stderr))
 
     payload = json.loads(completed.stdout or "[]")
     if not isinstance(payload, list):
