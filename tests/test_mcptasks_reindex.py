@@ -66,7 +66,9 @@ def _checkpoint_observation(snapshot: tuple[bytes | None, bytes | None]) -> dict
     state = json.loads(saved) if saved is not None else {}
     return {
         "state_sha256": hashlib.sha256(saved).hexdigest() if saved is not None else None,
-        "temporary_sha256": hashlib.sha256(temporary).hexdigest() if temporary is not None else None,
+        "temporary_sha256": (
+            hashlib.sha256(temporary).hexdigest() if temporary is not None else None
+        ),
         "last_completed_path": state.get("last_completed_path"),
         "remaining_paths": sorted(state.get("remaining_paths", [])),
     }
@@ -128,17 +130,26 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
         return entry.index_generation, readiness.state.value, entry.staleness_reason, markers
 
     with boot_test_server(tmp_path, [repo]) as server:
-        for scope in progress:
-            for name in ("left", "right"):
-                marker = repo / scope / name / "marker.py"
-                marker.parent.mkdir(parents=True)
-                marker.write_text(f"{scope}_{name} = 1\n")
-        # Admit the fixture's deliberately incomplete G0 for this commit.
-        # The production stage reads the committed snapshot, not untracked files.
-        git(repo, "add", "first", "second")
-        git(repo, "commit", "-m", "Add scoped writer fixtures")
-        server.registry.update_git_state(repo_id)
-        server.registry.update_indexed_commit(repo_id, git_head(repo), branch="main")
+
+        def admit(*scopes: str) -> None:
+            """Commit scopes and register the index as current without their rows.
+
+            A staged build reads the committed snapshot, not untracked files, and
+            publishes only when every committed source is indexed.
+            """
+            for scope in scopes:
+                for name in ("left", "right"):
+                    marker = repo / scope / name / "marker.py"
+                    marker.parent.mkdir(parents=True)
+                    marker.write_text(f"{scope}_{name} = 1\n")
+            git(repo, "add", *scopes)
+            git(repo, "commit", "-m", "Add scoped writer fixtures")
+            server.registry.update_git_state(repo_id)
+            server.registry.update_indexed_commit(repo_id, git_head(repo), branch="main")
+
+        # The waiting-writer case never publishes, so both scopes start uncovered.
+        # Otherwise the first writer must publish before the second scope exists.
+        admit(*(progress if cancel_owner else ("first",)))
         initial_generation, readiness, _, markers = await asyncio.to_thread(observe_generation)
         assert readiness == "ready"
         assert not markers
@@ -294,22 +305,27 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
                 ), "waiting writer changed checkpoint files"
                 settled_checkpoint = await asyncio.to_thread(_checkpoint_snapshot, repo)
                 assert settled_checkpoint == first_checkpoint
-                record_property("tasks_observation", {
-                    "observation_ids": {
-                        "writer": "waiting-writer:first-progress",
-                        "reader": "waiting-writer:final-checkpoint-and-generation",
-                        "contender": "waiting-writer:second-refusal",
-                        "retrieval": "waiting-writer:first-worker-return",
+                record_property(
+                    "tasks_observation",
+                    {
+                        "observation_ids": {
+                            "writer": "waiting-writer:first-progress",
+                            "reader": "waiting-writer:final-checkpoint-and-generation",
+                            "contender": "waiting-writer:second-refusal",
+                            "retrieval": "waiting-writer:first-worker-return",
+                        },
+                        "contender_disposition": "refused",
+                        "checkpoints": [
+                            _checkpoint_observation(snapshot)
+                            for snapshot in (first_checkpoint, held_checkpoint, settled_checkpoint)
+                        ],
+                        "generations": [initial_generation, final_generation],
+                        "checkpoint_unchanged": held_checkpoint == first_checkpoint,
+                        "generation_unchanged": generation == initial_generation,
+                        "unpublished_marker_absent": "first/left/marker.py" not in markers,
+                        "fence_reacquired": reacquired == "acquired",
                     },
-                    "contender_disposition": "refused",
-                    "checkpoints": [_checkpoint_observation(snapshot) for snapshot in
-                                    (first_checkpoint, held_checkpoint, settled_checkpoint)],
-                    "generations": [initial_generation, final_generation],
-                    "checkpoint_unchanged": held_checkpoint == first_checkpoint,
-                    "generation_unchanged": generation == initial_generation,
-                    "unpublished_marker_absent": "first/left/marker.py" not in markers,
-                    "fence_reacquired": reacquired == "acquired",
-                })
+                )
             else:
                 release["first"].set()
                 await wait_for_writer(first_published, jobs[0])
@@ -317,6 +333,9 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
                 assert g1 != initial_generation and state == "ready"
                 assert markers == {"first/left/marker.py", "first/right/marker.py"}
                 assert await asyncio.to_thread(_checkpoint_snapshot, repo) == (None, None)
+                await asyncio.to_thread(admit, "second")
+                admitted, state, _, unchanged = await asyncio.to_thread(observe_generation)
+                assert state == "ready" and unchanged == markers
                 await start("second")
                 await wait_for_writer(progress["second"], jobs[1])
                 assert await asyncio.to_thread(_probe_writer_lock, repo) == "busy"
@@ -328,34 +347,42 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
                 release["second"].set()
                 assert (await asyncio.wait_for(jobs[1], 8)).structured_content["mutation_performed"]
                 g2, state, _, markers = await asyncio.to_thread(observe_generation)
-                assert g2 != g1 and state == "ready"
+                assert g2 not in (g1, admitted) and state == "ready"
                 final_checkpoint = await asyncio.to_thread(_checkpoint_snapshot, repo)
                 assert final_checkpoint == (None, None)
                 assert markers == {
                     f"{scope}/{part}/marker.py"
-                    for scope in ("first", "second") for part in ("left", "right")
+                    for scope in ("first", "second")
+                    for part in ("left", "right")
                 }
                 reacquired = await asyncio.to_thread(_probe_writer_lock, repo)
                 assert reacquired == "acquired"
                 assert after == before, "first finalizer changed second writer's checkpoint files"
                 assert events.index(("first", "clear")) < events.index(("second", "lock"))
-                record_property("tasks_observation", {
-                    "observation_ids": {
-                        "writer": "late-finalizer:second-progress",
-                        "reader": "late-finalizer:final-checkpoint-and-generation",
-                        "contender": "late-finalizer:second-lock-after-clear",
-                        "retrieval": "late-finalizer:first-worker-return",
+                record_property(
+                    "tasks_observation",
+                    {
+                        "observation_ids": {
+                            "writer": "late-finalizer:second-progress",
+                            "reader": "late-finalizer:final-checkpoint-and-generation",
+                            "contender": "late-finalizer:second-lock-after-clear",
+                            "retrieval": "late-finalizer:first-worker-return",
+                        },
+                        "checkpoints": [
+                            _checkpoint_observation(snapshot)
+                            for snapshot in (before, after, final_checkpoint)
+                        ],
+                        "generations": [initial_generation, g1, g2],
+                        "checkpoint_unchanged": after == before,
+                        "owner_clear_preceded_next_lock": (
+                            events.index(("first", "clear")) < events.index(("second", "lock"))
+                        ),
+                        "generation_published": (
+                            g2 not in (g1, admitted) and "second/left/marker.py" in markers
+                        ),
+                        "fence_reacquired": reacquired == "acquired",
                     },
-                    "checkpoints": [_checkpoint_observation(snapshot) for snapshot in
-                                    (before, after, final_checkpoint)],
-                    "generations": [initial_generation, g1, g2],
-                    "checkpoint_unchanged": after == before,
-                    "owner_clear_preceded_next_lock": (
-                        events.index(("first", "clear")) < events.index(("second", "lock"))
-                    ),
-                    "generation_published": g2 != g1 and "second/left/marker.py" in markers,
-                    "fence_reacquired": reacquired == "acquired",
-                })
+                )
         finally:
             release_contender.set()
             for gate in release.values():
@@ -610,7 +637,9 @@ async def test_checkpoint_cleanup_failure_after_file_publication(
     def read_published() -> tuple[str, bool]:
         entry = RepositoryRegistry(tmp_path / "registry.json").get(repo_id)
         with closing(sqlite3.connect(Path(entry.index_path).as_uri() + "?mode=ro", uri=True)) as db:
-            match = db.execute("SELECT 1 FROM files WHERE relative_path = ?", (target.name,)).fetchone()
+            match = db.execute(
+                "SELECT 1 FROM files WHERE relative_path = ?", (target.name,)
+            ).fetchone()
         return entry.index_generation, bool(match)
 
     at_cleanup = []
@@ -633,15 +662,23 @@ async def test_checkpoint_cleanup_failure_after_file_publication(
 
         monkeypatch.setattr(Path, "unlink", unlink)
         for name, value in {
-            "dispatcher": server.dispatcher, "_repo_resolver": server.repo_resolver,
-            "sqlite_store": None, "_gate": HandshakeGate(secret=""), "_task_registry": registry,
+            "dispatcher": server.dispatcher,
+            "_repo_resolver": server.repo_resolver,
+            "sqlite_store": None,
+            "_gate": HandshakeGate(secret=""),
+            "_task_registry": registry,
         }.items():
             monkeypatch.setattr(stdio_runner, name, value)
 
         async with _connected(registry=registry, raw_stdio=True) as (wire, _):
-            admission = await wire.request("tools/call", {
-                "name": "reindex", "arguments": {"path": str(target)}, "task": {},
-            })
+            admission = await wire.request(
+                "tools/call",
+                {
+                    "name": "reindex",
+                    "arguments": {"path": str(target)},
+                    "task": {},
+                },
+            )
             task_id = admission["result"]["task"]["taskId"]
             retrieval = await wire.request("tasks/result", {"taskId": task_id})
             terminal = await wire.request("tasks/get", {"taskId": task_id})
@@ -658,12 +695,20 @@ async def test_checkpoint_cleanup_failure_after_file_publication(
         "details": "The server could not complete the tool call.",
         "tool": "reindex",
     }
-    record_property("tasks_observation", {
-        "request_ids": [frame["id"] for frame in (admission, retrieval, terminal)],
-        "observation_ids": {
-            "writer": "cleanup:checkpoint-unlink", "reader": "cleanup:fresh-registry-and-sqlite",
-            "retrieval": "cleanup:tasks-result",
+    record_property(
+        "tasks_observation",
+        {
+            "request_ids": [frame["id"] for frame in (admission, retrieval, terminal)],
+            "observation_ids": {
+                "writer": "cleanup:checkpoint-unlink",
+                "reader": "cleanup:fresh-registry-and-sqlite",
+                "retrieval": "cleanup:tasks-result",
+            },
+            "before": list(before),
+            "at_cleanup": list(at_cleanup[0]),
+            "after": list(after),
+            "related_task": True,
+            "terminal": "failed",
+            "generic_error": True,
         },
-        "before": list(before), "at_cleanup": list(at_cleanup[0]), "after": list(after),
-        "related_task": True, "terminal": "failed", "generic_error": True,
-    })
+    )

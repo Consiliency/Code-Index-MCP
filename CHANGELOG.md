@@ -82,14 +82,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`search_code` lists a complete output schema.** The branch that describes
   search errors now states that it is an object, as every other branch does.
   Accepted payloads are unchanged.
+- **`search_code` names its path refusal again.** Its description says that a
+  repository path outside `MCP_ALLOWED_ROOTS` returns
+  `path_outside_allowed_roots`. The behavior is unchanged.
 - **Batch summaries need a Cerebras key.** The BAML batch path now refuses
   before building a request when `CEREBRAS_API_KEY` is missing or blank, then
   falls back to summarizing chunk by chunk. Previously a host with only another
   provider configured sent file content to Cerebras with an empty credential.
 - **Tests never use inherited provider keys.** The suite removes them before
-  collection and fails any test whose own process attempts an external request,
-  including native BAML sends. Child processes lose the keys but are not
-  checked. Live provider tests need the `live_provider` marker and
+  collection. An unmarked test fails if its own process attempts an external
+  connection through Python's `socket` module, or calls a project or `ai` BAML
+  function that is not known to be offline. Other native clients, such as the
+  tree-sitter grammar downloader, are not seen. Child processes lose the keys
+  but are not checked. Live provider tests need the `live_provider` marker and
   `RUN_REAL_WORLD_TESTS=1`.
 - **The file watcher's queue is bounded** (Consiliency/Code-Index-MCP#160). Each
   repository's watcher holds at most 4,096 pending changes, one per path, and

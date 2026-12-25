@@ -85,10 +85,12 @@ def test_client(monkeypatch):
 
 
 @pytest.fixture
-def startup_test_client():
+def startup_test_client(monkeypatch):
     """Client that keeps the gateway startup/shutdown lifecycle intact."""
     import mcp_server.gateway as gateway
 
+    # Startup assigns this global and shutdown keeps it; restore it for later tests.
+    monkeypatch.setattr(gateway, "repo_resolver", None)
     client = TestClient(gateway.app)
     try:
         yield client

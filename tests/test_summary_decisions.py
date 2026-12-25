@@ -2172,13 +2172,27 @@ def test_single_path_stage_stop(
         finally:
             timing["returned"] = time.monotonic()
 
+    # Hold the clock until the provider starts, so a slow host cannot spend the
+    # 30 ms budget or the closeout limit on setup. It then runs in real time, or
+    # after 5 s regardless.
+    real_clock = time.monotonic
+    begun = real_clock()
+    resume = begun + 5
+
+    def stage_clock():
+        return begun + max(0.0, real_clock() - resume)
+
+    monkeypatch.setattr(time, "monotonic", stage_clock)
     if outcome != "replace":
         # Reduce only the actual dispatcher stage timer, leaving file budgets intact.
         monkeypatch.setattr(dispatcher_enhanced, "max", stage_budget, raising=False)
         monkeypatch.setattr(dispatcher_enhanced, "_run_coro_blocking", measure_stage)
     settled = threading.Event()
+    closed = threading.Event()
 
     async def provider(system, prompt, **kwargs):
+        nonlocal resume
+        resume = min(resume, real_clock())
         calls.append(prompt)
         if "chunk_id:" not in prompt:
             return "Late fallback.", "fixture"
@@ -2192,7 +2206,11 @@ def test_single_path_stage_stop(
                 except asyncio.CancelledError:
                     if outcome == "cancel":
                         raise
-                    await asyncio.sleep(0.055)
+                    # Outlive the closeout. Waiting for this cleanup would time out.
+                    for _ in range(200):
+                        if closed.is_set():
+                            break
+                        await asyncio.sleep(0.005)
                     if outcome == "error":
                         raise RuntimeError("late error")
             return json.dumps({"summaries": [{"chunk_id": cid, "summary": "Late."}]}), "fixture"
@@ -2217,6 +2235,7 @@ def test_single_path_stage_stop(
         assert stage >= 0.03
     if outcome in ("answer", "error"):
         assert not settled.is_set(), "closeout waited for provider cleanup"
+    closed.set()
     assert settled.wait(1)
     with closing(sqlite3.connect(ctx.sqlite_store.db_path)) as reader:
         rows = reader.execute("SELECT count(*) FROM chunk_summaries").fetchone()[0]

@@ -118,6 +118,21 @@ jobs:
           grep -Fxq "version = \"$VERSION_NO_V\"" pyproject.toml
           grep -Fxq "__version__ = \"$VERSION_NO_V\"" mcp_server/__init__.py
 
+      - name: Validate release notes
+        run: |
+          VERSION_NO_V=${RELEASE_VERSION#v}
+          if ! grep -Eq "^## \[${VERSION_NO_V//./\\.}\] " CHANGELOG.md; then
+            echo "::error file=CHANGELOG.md::No section for release $VERSION_NO_V"
+            exit 1
+          fi
+          # The release section takes every entry. Only the link definition may stay.
+          LEFTOVER=$(awk '/^## \[/ {open = /^## \[Unreleased\]/; next}
+            open && NF && !/^\[Unreleased\]: / {print FNR; exit}' CHANGELOG.md)
+          if [ -n "$LEFTOVER" ]; then
+            echo "::error file=CHANGELOG.md,line=$LEFTOVER::[Unreleased] is not empty; move its entries to $VERSION_NO_V"
+            exit 1
+          fi
+
       - name: Run release preparation gates
         env:
           BAML_TOOLCHAIN: ${{ runner.temp }}/baml-0.28.0/bin/baml-cli
