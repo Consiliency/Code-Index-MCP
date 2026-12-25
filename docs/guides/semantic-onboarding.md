@@ -369,9 +369,11 @@ if the whole collection is gone, or if the embedding model or its settings
 changed and a new commit was indexed since. It does not happen if the process
 was killed before the semantic work began, or while it built an already indexed
 commit again: the next commit with a few changed files then embeds only what is
-new or missing. In that last case, a full build without `--force-full`, or an
-automatic repair of the same commit, publishes only the text, and the commit
-after it embeds the whole repository.
+new or missing. In that last case, an automatic full build, for example after a
+force-push, an automatic repair of the same commit, or a plain sync that has to
+rebuild everything publishes only the text, and the commit after it embeds the
+whole repository. `mcp-index repository sync --force-full` and a `reindex` of the
+whole repository embed everything at once.
 
 If the embedding model or its settings changed and there is no new commit, run
 `mcp-index repository sync --force-full`.

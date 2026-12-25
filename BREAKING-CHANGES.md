@@ -38,7 +38,8 @@ if that folder or any folder above it is group- or world-writable (mode 775 or
    prefetch. It fails there if only the parser libraries were copied.
 3. If you use semantic search, export the same profile, summary endpoint and
    summary model as before, also for a text-only run. Otherwise the saved
-   summaries are dropped without a message and must be paid for again.
+   summaries are dropped, with a warning that says how many and why, and must be
+   paid for again.
 4. Run `mcp-index repository sync` in each repository. With semantic search on,
    it embeds every file again; with `SEMANTIC_SEARCH_ENABLED=false` it rebuilds
    only the text index, and `mcp-index repository sync --force-full` with
