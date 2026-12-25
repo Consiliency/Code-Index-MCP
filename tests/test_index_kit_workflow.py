@@ -73,7 +73,7 @@ def test_build_step_produces_a_shareable_index(tmp_path, checkout):
     wanted = {None, f"github.event_name {'==' if event != 'push' else '!='} 'pull_request'"}
     uploads = [step for step in steps if "upload-artifact" in step.get("uses", "")]
     (upload,) = [step for step in uploads if step.get("if") in wanted]
-    # The downloader takes these prefixes for candidates, and an unsigned one ends its search.
+    # The downloader takes these prefixes for candidates, and it tries only a few of them.
     assert not upload["with"]["name"].startswith(("index-", "mcp-index-"))
     archive, metadata = (repo / name for name in upload["with"]["path"].split())
     with tarfile.open(archive) as packed:
@@ -104,6 +104,16 @@ def test_download_script_leaves_the_work_to_the_command(tmp_path, status):
     assert result.returncode == status
     assert calls.read_text().splitlines() == ["mcp-index artifact pull --latest"]
     assert not (repo / ".mcp-index").exists()
+
+
+def test_the_installer_is_the_only_source_of_the_workflow():
+    kit = ROOT / "mcp-index-kit"
+    sources = [
+        path.relative_to(kit).as_posix()
+        for path in kit.rglob("*")
+        if path.is_file() and "actions/checkout@" in path.read_text(encoding="utf-8")
+    ]
+    assert sources == ["install.sh"]
 
 
 def test_workflow_token_and_cleanup(tmp_path):
