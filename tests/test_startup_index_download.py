@@ -32,7 +32,10 @@ from fastapi.testclient import TestClient
 import mcp_server.artifacts.artifact_download as artifact_download
 import mcp_server.gateway as gateway
 from mcp_server.artifacts.artifact_download import IndexArtifactDownloader
+from mcp_server.artifacts.artifact_upload import IndexArtifactUploader
+from mcp_server.config import settings as settings_module
 from mcp_server.config.settings import get_settings
+from mcp_server.health.repository_readiness import ReadinessClassifier
 from mcp_server.indexing import lock_registry
 from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.utils.index_discovery import IndexDiscovery
@@ -135,6 +138,9 @@ def github(tmp_path, monkeypatch):
                 "compatibility": {"schema_version": SCHEMA, "embedding_model": model},
             }
         )
+        offer(repo, archive, metadata, signed=signed, branch=branch)
+
+    def offer(repo: Path, archive: Path, metadata: str, *, signed=True, branch="main") -> None:
         with zipfile.ZipFile(root / "artifact.zip", "w") as bundle:
             bundle.write(archive, archive.name)
             bundle.writestr("artifact-metadata.json", metadata)
@@ -151,7 +157,7 @@ def github(tmp_path, monkeypatch):
         }
         (root / "item.json").write_text(json.dumps(item))
 
-    return SimpleNamespace(publish=publish, calls=root / "calls", root=root)
+    return SimpleNamespace(publish=publish, offer=offer, calls=root / "calls", root=root)
 
 
 def _new_repo(tmp_path: Path, name: str) -> tuple[Path, str]:
@@ -471,3 +477,102 @@ def test_a_failed_copy_changes_nothing(checkout, monkeypatch):
     monkeypatch.setattr(Path, "rename", full_disk)
     assert not _download(checkout)
     assert sorted(p.name for p in checkout.iterdir()) == before
+
+
+# ---------------------------------------------------------------------------
+# With default settings, an archive from the current exporter is usable
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def exported(tmp_path, monkeypatch, github):
+    """A clone whose repository offers a text-only archive from the real exporter."""
+    source, repo_id = build_temp_repo(
+        tmp_path, "source", seed_files={**FILES, "hello.py": "def unusual_greeting():\n    pass\n"}
+    )
+    with boot_test_server(tmp_path, [source]) as server:
+        result = server.repo_resolver._index_manager.rebuild_repository_index(repo_id)
+        assert result.action == "full_index", result
+        server.store_registry.shutdown()
+        index = Path(server.registry.get(repo_id).index_path)
+        uploader = IndexArtifactUploader(repo="owner/repo")
+        archive, checksum, size = uploader.compress_indexes(
+            github.root / "mcp-index-export.tar.gz", repo_path=source, index_path=index
+        )
+        metadata = uploader.create_metadata(
+            checksum, size, tracked_branch="main", commit=git_head(source), index_path=index
+        )
+    with tarfile.open(archive) as tar:
+        assert tar.getnames() == ["current.db"]
+    github.offer(source, archive, json.dumps(metadata))
+
+    clone = tmp_path / "clone"
+    git(tmp_path, "clone", "-q", str(source), str(clone))
+    git(clone, "remote", "set-url", "origin", "https://github.com/owner/repo.git")
+    monkeypatch.chdir(clone)
+    for name in ("INDEX_SCHEMA_VERSION", "STRICT_INDEX_COMPATIBILITY", "SEMANTIC_EMBEDDING_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    # Read the settings from the environment again, and restore them afterwards.
+    monkeypatch.setattr(settings_module, "_settings", None)
+    return clone
+
+
+def test_gateway_startup_uses_a_text_only_export_with_default_settings(
+    exported, startup, monkeypatch, caplog
+):
+    monkeypatch.setattr(gateway, "SQLiteStore", SQLiteStore)
+    index = exported / ".mcp-index" / "code_index.db"
+    with caplog.at_level(logging.INFO), TestClient(gateway.app) as client:
+        store = gateway.sqlite_store
+        assert Path(store.db_path).resolve() == index.resolve()
+        assert store.search_bm25("unusual_greeting", table="fts_code")
+        profiles = client.app.state.profile_hydration["profiles"]
+        assert profiles and {p["status"] for p in profiles.values()} == {"missing"}
+        entry = SimpleNamespace(path=exported, index_generation=None)
+        assert not ReadinessClassifier.classify_semantic_registered(entry, store).ready
+    assert "semantic search is not ready" in caplog.text
+
+    # The next start finds the same index without another download.
+    settings = get_settings()
+    assert IndexDiscovery(exported).get_local_index_path(
+        requested_schema_version=settings.index_schema_version,
+        requested_embedding_model=settings.semantic_embedding_model,
+        strict_compatibility=settings.strict_index_compatibility,
+    )
+
+
+def test_an_explicit_schema_version_still_decides(exported, monkeypatch):
+    monkeypatch.setenv("INDEX_SCHEMA_VERSION", "2")
+    settings = get_settings()
+    assert settings.index_schema_version == "2"
+    assert not IndexDiscovery(exported).download_latest_index_for_runtime(
+        requested_schema_version=settings.index_schema_version,
+        requested_embedding_model=settings.semantic_embedding_model,
+    )
+    assert not (exported / ".mcp-index").exists()
+
+
+def test_without_a_tracked_branch_nothing_is_downloaded(checkout, github, caplog):
+    git(checkout, "checkout", "-q", "--detach")
+    git(checkout, "branch", "-q", "-D", "main")
+    assert not _download(checkout)
+    assert "git remote set-head origin" in caplog.text
+    assert not (checkout / ".mcp-index").exists()
+    calls = github.calls.read_text() if github.calls.exists() else ""
+    assert "api" not in calls
+
+
+def test_an_install_in_progress_is_not_visible_to_git(checkout, monkeypatch):
+    """A killed install leaves its staging folder behind."""
+    original = Path.rename
+    staged = []
+
+    def observe(self, target):
+        if Path(target) == checkout / ".mcp-index":
+            staged.extend(checkout.glob(".mcp-restore-*"))
+            assert git(checkout, "status", "--porcelain") == ""
+        return original(self, target)
+
+    monkeypatch.setattr(Path, "rename", observe)
+    assert _download(checkout)
+    assert len(staged) == 1 and not staged[0].exists()

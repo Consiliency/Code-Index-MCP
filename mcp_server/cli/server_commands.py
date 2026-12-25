@@ -18,6 +18,16 @@ def _default_port() -> int:
         return 8765
 
 
+def _warn_rebuild_flag(ctx: click.Context, param: click.Parameter, value: bool) -> None:
+    """Accept the flag, so existing client configurations still start."""
+    if value:
+        click.echo(
+            "--rebuild-on-schema-mismatch has no effect. To rebuild a registered repository, "
+            "run `mcp-index repository sync --force-full`.",
+            err=True,
+        )
+
+
 @click.command("serve")
 @click.option("--host", default=_default_host, show_default="env MCP_SERVER_HOST or 127.0.0.1")
 @click.option(
@@ -31,9 +41,11 @@ def _default_port() -> int:
     "--rebuild-on-schema-mismatch",
     is_flag=True,
     default=False,
-    help="On schema mismatch, rebuild the index and retry the load.",
+    hidden=True,
+    expose_value=False,
+    callback=_warn_rebuild_flag,
 )
-def serve(host: str, port: int, reload: bool, rebuild_on_schema_mismatch: bool) -> None:
+def serve(host: str, port: int, reload: bool) -> None:
     """Start the FastAPI admin/debug HTTP gateway, not the MCP Streamable HTTP transport."""
     from pathlib import Path
 
@@ -41,8 +53,6 @@ def serve(host: str, port: int, reload: bool, rebuild_on_schema_mismatch: bool) 
 
     os.environ.setdefault("MCP_INDEX_STORAGE_PATH", str(Path.home() / ".mcp" / "indexes"))
     os.environ.setdefault("MCP_SKIP_PLUGIN_PREINDEX", "true")
-    if rebuild_on_schema_mismatch:
-        os.environ["MCP_REBUILD_ON_SCHEMA_MISMATCH"] = "1"
 
     click.echo(
         f"Starting FastAPI admin/debug gateway on http://{host}:{port} "
@@ -57,15 +67,14 @@ def serve(host: str, port: int, reload: bool, rebuild_on_schema_mismatch: bool) 
     "--rebuild-on-schema-mismatch",
     is_flag=True,
     default=False,
-    help="On schema mismatch, rebuild the index and retry the load.",
+    hidden=True,
+    expose_value=False,
+    callback=_warn_rebuild_flag,
 )
-def stdio(rebuild_on_schema_mismatch: bool) -> None:
+def stdio() -> None:
     """Start the primary MCP client transport over STDIO (JSON-RPC over stdin/stdout)."""
     # This owns the process: SIGTERM ends it, even if a caller tries to carry on
     # afterwards. Embedding code should call run() instead.
     from mcp_server.cli.stdio_runner import run
-
-    if rebuild_on_schema_mismatch:
-        os.environ["MCP_REBUILD_ON_SCHEMA_MISMATCH"] = "1"
 
     run(owns_process=True)

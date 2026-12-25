@@ -441,3 +441,37 @@ def test_json_summarization_uses_only_explicit_profile_metadata(
         assert summary["api_key_env"] == metadata["enrichment_api_key_env"]
     else:
         assert "base_url" not in summary
+
+
+@pytest.mark.parametrize("explicit", [None, "5"])
+def test_required_schema_follows_the_code_but_profile_fingerprints_do_not(
+    monkeypatch, tmp_path, explicit
+):
+    """Existing vectors keep their fingerprint when the SQLite schema moves on."""
+    from mcp_server.storage.sqlite_store import SQLiteStore
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("INDEX_SCHEMA_VERSION", raising=False)
+    monkeypatch.delenv("SEMANTIC_PROFILES_JSON", raising=False)
+    if explicit:
+        monkeypatch.setenv("INDEX_SCHEMA_VERSION", explicit)
+    monkeypatch.delenv("MCP_PROFILES_PATH", raising=False)
+    settings = Settings.from_environment()
+    assert settings.index_schema_version == (explicit or str(SQLiteStore.SCHEMA_VERSION))
+
+    # A profile file that names no chunk schema.
+    (tmp_path / "code-index-mcp.profiles.yaml").write_text("""
+profiles:
+  own:
+    provider: voyage
+    model:
+      name: voyage-code-3
+      output_dimension: 1024
+""")
+    from_file = settings.get_semantic_profiles_config()
+    # The built-in profile, used without a profile file.
+    monkeypatch.setattr("mcp_server.config.settings._find_profiles_yaml", lambda: None)
+    built_in = settings.get_semantic_profiles_config()
+    for profiles in (from_file, built_in):
+        assert {p["chunk_schema_version"] for p in profiles.values()} == {explicit or "2"}
+    assert set(from_file) == {"own"}

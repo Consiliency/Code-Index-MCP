@@ -40,9 +40,9 @@ login exists.
 `IndexManager.select_best_index` now raises `SchemaMismatchError` by default
 when the on-disk index schema version does not match the expected current version.
 
-**Migration**: Re-index affected repositories, or pass
-`--rebuild-on-schema-mismatch` to `mcp-server stdio` / `serve` to rebuild
-automatically on load.
+**Migration**: Re-index affected repositories with
+`mcp-index repository sync --force-full`. The `--rebuild-on-schema-mismatch`
+flag of `mcp-server stdio` / `serve` is still accepted but has no effect.
 
 ## Schema migration history
 

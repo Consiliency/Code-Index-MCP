@@ -717,10 +717,11 @@ Controls for publishing:
 
 If a workspace has a `.mcp-index.json` and no `.mcp-index/` folder, the FastAPI
 gateway (`mcp-index serve`) tries to download a first index at startup. By default it installs
-only a signed artifact that matches `INDEX_SCHEMA_VERSION` and the configured
-embedding model, and it never changes an existing `.mcp-index/`. To restore
-an index for a registered repository, use
-`mcp-index artifact pull --latest --repository <name>`. To turn the download off, set
+only a signed artifact without embeddings that names no other embedding model than
+the configured one and has the index schema this version uses (or the one set in
+`INDEX_SCHEMA_VERSION`). It never changes an existing `.mcp-index/`. `/search`
+answers `503` until the repository is registered: run
+`mcp-index repository register .` and `mcp-index repository sync`. To turn the download off, set
 in `.mcp-index.json`:
 
 ```json

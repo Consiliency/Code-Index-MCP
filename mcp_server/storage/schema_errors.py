@@ -12,7 +12,6 @@ class SchemaMismatchError(Exception):
         return (
             f"Index schema mismatch at {self.index_path}: "
             f"expected version {self.expected}, found {self.found}. "
-            f"Rebuild with: mcp-server stdio --rebuild-on-schema-mismatch "
-            f"(or serve --rebuild-on-schema-mismatch). "
+            f"Rebuild with: mcp-index repository sync --force-full. "
             f"See BREAKING-CHANGES.md for migration notes."
         )
