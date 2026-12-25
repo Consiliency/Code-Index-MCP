@@ -43,6 +43,7 @@ from mcp_server.health.repository_readiness import (
 from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.utils.semantic_indexer import SemanticIndexer
 from mcp_server.watcher import ref_poller
+from tests.test_embedding_provenance import _openai_response
 from tests.test_issue_145_rebuild_decisions import _commit_all
 from tests.test_v13_data_storage import _build_semantic_fixture, runtime  # noqa: F401
 
@@ -583,6 +584,67 @@ def test_retry_embeds_again_what_the_store_has_lost(index, monkeypatch, caplog):
     assert {"pad3.py", "zebra.py"} <= set(index.written)
     assert _semantic(index).ready
     assert index.manager.sync_repository_index(index.repo_id).action == "up_to_date"
+
+
+def _change_model(index, patch, *, served):
+    """Use another embedding model: the profile names it, or only the server returns it."""
+    with _published_indexer(index) as published:
+        provider = published.embedding_client
+    if not served:
+        settings = settings_module.get_settings()
+        profiles = json.loads(settings.semantic_profiles_json)
+        profiles["fixture"]["model_name"] = "another-model"
+        patch.setattr(settings, "semantic_profiles_json", json.dumps(profiles))
+    patch.setattr(
+        provider,
+        "_factory",
+        lambda texts, role: _openai_response(texts, role, served_model="another-model"),
+    )
+
+
+@pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize("served", [False, True])
+def test_changed_embedding_model_is_named(index, monkeypatch, served, retry):
+    _publish_with_a_gap(index, monkeypatch, "zebra")
+    if not retry:
+        _add(index, "okapi")
+    with monkeypatch.context() as patch:
+        _change_model(index, patch, served=served)
+        result = index.manager.sync_repository_index(index.repo_id)
+        assert result.action == ("up_to_date" if retry else "incremental_update"), result.error
+        problem = result.semantic_incomplete
+        assert "model" in problem["error"]
+        assert "--force-full" in problem["error"]
+        assert "RuntimeError" not in problem["error"]
+        assert "another-model" not in problem["error"]
+        assert not problem["error"].endswith("...")
+        assert _finds(index, "zebra")
+        if not served:
+            # The advice works: the new model embeds everything again.
+            rebuilt = index.manager.rebuild_repository_index(index.repo_id)
+            assert rebuilt.semantic_incomplete is None, rebuilt.error
+            assert _semantic(index).ready
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_missing_collection_is_named_and_embedded_again(index, monkeypatch, caplog, retry):
+    _publish_with_a_gap(index, monkeypatch, "zebra")
+    with _published_indexer(index) as published:
+        published.qdrant.delete_collection(published.collection)
+    index.written.clear()
+    if not retry:
+        _add(index, "okapi")
+        result = index.manager.sync_repository_index(index.repo_id)
+        assert result.action == "incremental_update", result.error
+        assert "no longer has the collection" in result.semantic_incomplete["error"]
+        assert "Error" not in result.semantic_incomplete["error"]
+        assert _finds(index, "okapi")
+    repaired = index.manager.sync_repository_index(index.repo_id)
+    assert repaired.semantic_incomplete is None, repaired.error
+    assert {"hello.py", "pad3.py", "zebra.py"} <= set(index.written)
+    assert _semantic(index).ready
+    if retry:
+        assert "no longer has the collection" in caplog.text
 
 
 def test_one_rejected_file_does_not_hold_up_the_others(index, monkeypatch):

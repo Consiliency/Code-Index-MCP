@@ -465,6 +465,13 @@ class ProfileAttestation:
         )
 
 
+class EmbeddingProfileMismatch(RuntimeError):
+    """The embedding server's answers do not fit the semantic profile or the stored vectors.
+
+    The text can quote what the server reported, so it is not for users of a build.
+    """
+
+
 def build_expected_profile(
     profile: Any, *, role: Optional[EmbeddingRole] = None
 ) -> ExpectedProfile:
