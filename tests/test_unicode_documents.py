@@ -6,16 +6,16 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.skip(
-    reason="DocumentMetadata fields (has_emoji, encoding_info, etc.) not yet implemented"
-)
-
 from mcp_server.plugins.language_registry import LANGUAGE_CONFIGS
 from mcp_server.plugins.markdown_plugin.plugin import MarkdownPlugin
 from mcp_server.plugins.plaintext_plugin.plugin import PlainTextPlugin
+from mcp_server.plugins.python_plugin.plugin import Plugin as PythonPlugin
 from mcp_server.storage.sqlite_store import SQLiteStore
 
 
+@pytest.mark.skip(
+    reason="DocumentMetadata fields (has_emoji, encoding_info, etc.) not yet implemented"
+)
 class TestUnicodeDocuments:
     """Test suite for handling documents with various Unicode features."""
 
@@ -311,3 +311,69 @@ Composite characters:
 
         # Metadata about normalization
         assert result["metadata"].get("unicode_normalized", False)
+
+
+class TestUnicodeSymbols:
+    """Unicode text and names still give the expected symbols."""
+
+    def test_basic_unicode_characters(self):
+        """Test handling of common Unicode characters."""
+        plugin = MarkdownPlugin(enable_semantic=False)
+
+        # Common Unicode content
+        content = """# Unicode Test 🚀
+
+## Mathematics: ∑ ∏ ∫ ∂ ∇ ∆ ∞
+
+### Greek Letters: α β γ δ ε ζ η θ
+
+Content with emojis: 😀 😎 🎉 🔥 💯
+
+Accented characters: café, naïve, résumé, piñata
+
+Asian characters:
+- Japanese: こんにちは (Hello)
+- Chinese: 你好 (Hello)
+- Korean: 안녕하세요 (Hello)
+
+Symbols: ™ © ® € £ ¥ ¢"""
+
+        result = plugin.indexFile("unicode.md", content)
+        # The title is a symbol; chunk text starts below it.
+        assert "Unicode Test 🚀" in {sym["symbol"] for sym in result["symbols"]}
+
+        # Verify chunks preserve Unicode
+        chunks = plugin.chunk_document(content, Path("unicode.md"))
+        assert any("💯" in chunk.content for chunk in chunks)
+        assert any("∑" in chunk.content for chunk in chunks)
+
+    def test_unicode_in_identifiers(self):
+        """Test Unicode in identifiers (where supported)."""
+        plugin = PythonPlugin()
+
+        # Python 3 supports Unicode identifiers
+        content = '''# Unicode identifiers
+
+def 计算总和(数字列表):
+    """Calculate sum in Chinese."""
+    return sum(数字列表)
+
+class ΜαθηματικέςΣυναρτήσεις:
+    """Mathematical functions in Greek."""
+    
+    @staticmethod
+    def υπολογισμός_π():
+        return 3.14159
+
+# Variables with Unicode
+π = 3.14159
+е = 2.71828  # Euler's number
+φ = 1.618   # Golden ratio
+'''
+
+        result = plugin.indexFile("unicode_ids.py", content)
+        assert [sym["symbol"] for sym in result["symbols"]] == [
+            "计算总和",
+            "ΜαθηματικέςΣυναρτήσεις",
+            "υπολογισμός_π",
+        ]
