@@ -33,7 +33,7 @@ class MCPDiagnostics:
         """
         logger.info("Running MCP diagnostics...")
 
-        results = {
+        results: Dict[str, Any] = {
             "timestamp": datetime.now().isoformat(),
             "diagnostics": {},
             "issues_found": [],
@@ -65,7 +65,7 @@ class MCPDiagnostics:
 
     async def _diagnose_tool_availability(self) -> Dict[str, Any]:
         """Diagnose MCP tool availability issues."""
-        result = {"status": "checking", "details": {}, "issues": []}
+        result: Dict[str, Any] = {"status": "checking", "details": {}, "issues": []}
 
         try:
             # Check environment variables
@@ -115,7 +115,7 @@ class MCPDiagnostics:
 
     async def _diagnose_configuration(self) -> Dict[str, Any]:
         """Diagnose MCP configuration issues."""
-        result = {"status": "checking", "details": {}, "issues": []}
+        result: Dict[str, Any] = {"status": "checking", "details": {}, "issues": []}
 
         try:
             # Find .mcp.json
@@ -179,7 +179,7 @@ class MCPDiagnostics:
 
     async def _diagnose_index_access(self) -> Dict[str, Any]:
         """Diagnose index access issues."""
-        result = {"status": "checking", "details": {}, "issues": []}
+        result: Dict[str, Any] = {"status": "checking", "details": {}, "issues": []}
 
         try:
             from mcp_server.config.index_paths import IndexPathConfig
@@ -234,7 +234,7 @@ class MCPDiagnostics:
 
     async def _diagnose_sub_agent_setup(self) -> Dict[str, Any]:
         """Diagnose sub-agent specific issues."""
-        result = {"status": "checking", "details": {}, "issues": []}
+        result: Dict[str, Any] = {"status": "checking", "details": {}, "issues": []}
 
         try:
             is_sub_agent = os.environ.get("MCP_SUB_AGENT_ACCESS") == "true"
@@ -273,7 +273,7 @@ class MCPDiagnostics:
 
     async def _diagnose_environment(self) -> Dict[str, Any]:
         """Diagnose environment setup issues."""
-        result = {"status": "checking", "details": {}, "issues": []}
+        result: Dict[str, Any] = {"status": "checking", "details": {}, "issues": []}
 
         try:
             # Check Python version
