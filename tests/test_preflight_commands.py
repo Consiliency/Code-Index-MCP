@@ -6,6 +6,7 @@ import pytest
 from click.testing import CliRunner
 
 from mcp_server.cli.preflight_commands import PreflightResult, preflight, run_preflight
+from mcp_server.cli.repository_commands import repository as repository_cli
 from mcp_server.config.index_config import INDEX_CONFIG_NAME, indexing_disabled_message
 from mcp_server.config.settings import get_settings
 from mcp_server.health.repository_readiness import (
@@ -395,3 +396,61 @@ def test_preflight_says_when_it_could_not_check_the_index(checkout, monkeypatch)
     result = run_preflight()
     assert result.status == "warning"
     assert any("could not be checked (JSONDecodeError)" in c.message for c in result.checks)
+
+
+EDITS = "Commit or discard tracked edits, then run: "
+
+
+def _tracked_edit(repo):
+    (repo / "a.py").write_text("a = 1\n")
+    for args in (["add", "a.py"], ["commit", "-qm", "second"]):
+        subprocess.run(["git", *args], cwd=repo, check=True)
+    (repo / "a.py").write_text("a = 2\n")
+
+
+def test_preflight_names_tracked_edits_before_a_rebuild(checkout, monkeypatch, capsys):
+    """The rebuild is refused while there are any."""
+    _index(checkout, "2")
+    _tracked_edit(checkout)
+    assert f"\n   Next: {EDITS}mcp-index repository register . && {SYNC}\n" in _printed(capsys)
+
+    RepositoryRegistry().register_repository(str(checkout))
+    with pytest.raises(SystemExit) as refused:
+        repository_cli.main(["sync", "--force-full"], prog_name="repository")
+    captured = capsys.readouterr()
+    assert refused.value.code == 1 and "tracked edits" in captured.out + captured.err
+    output = _printed(capsys)
+    assert f"\n   Next: {EDITS}{SYNC}\n" in output and f"\n   Next: {SYNC}\n" not in output
+
+
+@pytest.mark.parametrize("strict", ["true", "false"])
+@pytest.mark.parametrize("content", [b"not a database" * 100, b""], ids=["damaged", "empty"])
+def test_preflight_reports_a_damaged_unregistered_index(
+    checkout, monkeypatch, capsys, content, strict
+):
+    monkeypatch.setenv("STRICT_INDEX_COMPATIBILITY", strict)
+    path = _index(checkout, SCHEMA)
+    path.write_bytes(content)
+    before = _files(checkout)
+    output = _printed(capsys)
+    assert "Preflight status: warning" in output
+    assert "cannot use .mcp-index/current.db at startup: it is damaged or no index" in output
+    assert f"\n   Next: mcp-index repository register . && {SYNC}\n" in output
+    assert _files(checkout) == before, "Preflight only reads"
+    assert not _startup_accepts(checkout)
+
+    _index(checkout, SCHEMA, "code_index.db")
+    assert "at startup" not in _printed(capsys)
+
+
+@pytest.mark.parametrize("schema, reported", [(SCHEMA, False), ("2", True)])
+def test_preflight_looks_where_startup_looks(checkout, monkeypatch, capsys, schema, reported):
+    """A good index in another folder of MCP_INDEX_PATHS is used in place of an old one."""
+    _index(checkout, "2")
+    monkeypatch.setenv("MCP_INDEX_PATHS", ".mcp-index:alt")
+    (checkout / "alt").mkdir()
+    (checkout / ".mcp-index" / "../alt/code_index.db").write_bytes(
+        _index(checkout, schema, "other.db").read_bytes()
+    )
+    assert ("The gateway refuses .mcp-index/current.db" in _printed(capsys)) is reported
+    assert _startup_accepts(checkout) is not reported
