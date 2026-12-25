@@ -21,6 +21,7 @@ from watchdog.events import (
 )
 
 import mcp_server.watcher_multi_repo as watcher_module
+from mcp_server.cli import repository_commands
 from mcp_server.core.repo_resolver import RepoResolver
 from mcp_server.health import repository_readiness
 from mcp_server.indexing.lock_registry import lock_registry
@@ -504,6 +505,25 @@ def test_stop_ends_a_commit_sync_that_waits_for_the_writer_lock(idle, monkeypatc
     stopper.join()
     assert ended
     assert idle.info().last_indexed_commit != head
+
+
+def test_repository_watch_indexes_a_commit_made_before_it_started(idle, monkeypatch):
+    head = idle.commit_file("added.py", "added_value = 1\n")
+    monkeypatch.setattr(repository_commands, "RepositoryRegistry", lambda: idle.registry)
+    monkeypatch.setattr(repository_commands, "GitAwareIndexManager", lambda *_, **__: idle.manager)
+    deadline, real_sleep = time.monotonic() + 20, time.sleep
+
+    def sleep(seconds):  # Ctrl+C once the commit is indexed
+        if threading.current_thread() is threading.main_thread() and (
+            idle.info().last_indexed_commit == head or time.monotonic() > deadline
+        ):
+            raise KeyboardInterrupt
+        real_sleep(min(seconds, 0.05))
+
+    monkeypatch.setattr(time, "sleep", sleep)
+    repository_commands.watch.callback(watch_all=True, daemon=True)
+    assert idle.info().last_indexed_commit == head
+    assert not [thread for thread in threading.enumerate() if thread.name == "RefPoller"]
 
 
 # ---------------------------------------------------------------------------
