@@ -8,9 +8,9 @@ Audit date: 2026-07-06 UTC
 | --- | --- | --- |
 | `make agent-doctor` | Report local validation and offload readiness. | Metadata only; never prints secret values. |
 | `make agent-fast` | Cheap and offline by default validation gate. | Runs dependency sync, static checks, and focused docs/package truth. |
-| `make agent-gate` | pre-PR gate. | Matches the substantive suite protected CI consumes. |
+| `make agent-gate` | pre-PR gate. | Matches the substantive suite protected CI consumes. Also checks formatting, import order and flake8 in `mcp_server` and `tests`, and new mypy findings in `mcp_server`; `make agent-lint-local` runs only that part. |
 | `make agent-full` | Heavier validation gate. | Extends `agent-gate` with container smoke. |
-| `make agent-fix` | Deterministic local fixes. | Formatting only. |
+| `make agent-fix` | Deterministic local fixes. | Formatting and import order only, with the locked tool versions. |
 | `make agent-affected` | Diff-aware router. | Docs-only changes route to `agent-fast`; source, workflow, package, lockfile, or unknown changes route to `agent-gate`. |
 
 ## Offload Policy

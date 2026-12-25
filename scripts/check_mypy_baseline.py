@@ -19,6 +19,11 @@ ERROR_RE = re.compile(
 )
 SUMMARY_RE = re.compile(r"^Found (?P<count>\d+) errors? in ")
 SUCCESS_RE = re.compile(r"^Success: no issues found in ")
+REPAIR = (
+    "Correct the new findings. If one cannot be corrected, say why in the pull request and run\n"
+    "`uv run --extra dev python scripts/check_mypy_baseline.py --write-baseline`, after\n"
+    "`uv sync --locked --extra dev`: other installed packages change what mypy finds."
+)
 
 
 class BaselineError(ValueError):
@@ -125,6 +130,23 @@ def compare_counts(
     return violations
 
 
+def grown_findings(
+    output: str,
+    baseline_counts: dict[str, dict[str, int]],
+    current_counts: dict[str, dict[str, int]],
+) -> list[str]:
+    """Return the mypy lines of every module and code above the baseline."""
+    lines = []
+    for line in map(str.strip, output.splitlines()):
+        match = ERROR_RE.match(line)
+        if match:
+            module = Path(match.group("module")).as_posix().removeprefix("./")
+            code = match.group("code")
+            if current_counts[module][code] > baseline_counts.get(module, {}).get(code, 0):
+                lines.append(line)
+    return lines
+
+
 def find_ignore_errors(config_path: Path) -> list[str]:
     """Reject project-wide or override-based mypy ignore_errors switches."""
     try:
@@ -206,6 +228,10 @@ def main() -> int:
     if violations:
         for violation in violations:
             print(f"mypy baseline violation: {violation}", file=sys.stderr)
+        print("Findings of those modules and codes, old and new:", file=sys.stderr)
+        for line in grown_findings(output, baseline["counts"], counts):
+            print(f"  {line}", file=sys.stderr)
+        print(REPAIR, file=sys.stderr)
         return 1
 
     current_total = sum(sum(codes.values()) for codes in counts.values())

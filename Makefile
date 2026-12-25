@@ -1,13 +1,16 @@
 .PHONY: help install test test-unit test-integration test-all test-parallel test-interfaces test-plugins test-performance test-resilience lint format clean coverage coverage-baseline coverage-artifact-guard benchmark security docker release-smoke release-smoke-container
 .PHONY: alpha-dependency-sync alpha-format-lint alpha-mypy-ratchet alpha-unit-release-smoke alpha-integration-smoke alpha-docs-truth alpha-production-matrix alpha-release-gates
 .PHONY: agent-doctor agent-fast agent-gate agent-full agent-fix agent-affected
-.PHONY: agent-fast-local agent-gate-local agent-full-local agent-fix-local
+.PHONY: agent-fast-local agent-lint-local agent-gate-local agent-full-local agent-fix-local
 .PHONY: docker-up docker-down docker-dev docker-prod docker-test docker-logs docker-health
 .PHONY: test-dormant test-real-world test-semantic test-redis test-advanced test-cross-lang
 .PHONY: setup-env setup-dev-env setup-prod-env backup restore clean-docker check-diagrams
 .PHONY: semantic-up semantic-down semantic-preflight semantic-setup
 
 UV_RUN := UV_LINK_MODE=copy uv run
+# Checked by agent-lint-local and formatted by agent-fix-local.
+LINT_PATHS := mcp_server tests scripts/agent_validation.py \
+	scripts/check_coverage_artifacts.py scripts/check_mypy_baseline.py
 COVERAGE_PYTEST_ADDOPTS := --override-ini=addopts="--verbose --strict-markers --tb=short --benchmark-disable -p no:warnings -m 'not integration and not slow'"
 COVERAGE_BASELINE_TESTS := \
 	tests/test_coverage_artifact_guard.py \
@@ -329,7 +332,20 @@ agent-fast-local: alpha-dependency-sync coverage-artifact-guard
 		tests/docs/test_localci_validation_contract.py \
 		-q --no-cov
 
-agent-gate-local: agent-fast-local
+# Runs all four tools before it fails, so that one run shows every finding.
+agent-lint-local: alpha-dependency-sync
+	@status=0; style=0; \
+	$(UV_RUN) --extra dev black --check -W 2 $(LINT_PATHS) || style=1; \
+	$(UV_RUN) --extra dev isort --check-only -j 2 $(LINT_PATHS) || style=1; \
+	if [ $$style = 1 ]; then \
+		status=1; echo "Formatting or import order: run 'make agent-fix' and commit the result."; \
+	fi; \
+	$(UV_RUN) --extra dev flake8 -j 2 $(LINT_PATHS) || \
+		{ status=1; echo "flake8: correct the lines listed above by hand."; }; \
+	$(UV_RUN) --extra dev python scripts/check_mypy_baseline.py || status=1; \
+	exit $$status
+
+agent-gate-local: agent-fast-local agent-lint-local
 	BAML_REQUIRE_REGEN=1 $(UV_RUN) --extra dev pytest \
 		tests/test_sqlite_migrations.py tests/test_baml_contract.py \
 		tests/test_offline_providers.py tests/test_own_endpoint_http.py tests/test_summarization.py \
@@ -337,7 +353,7 @@ agent-gate-local: agent-fast-local
 		tests/test_dispatcher.py::TestEnhancedDispatcherProtocolConformance::test_direct_symbol_response_satisfies_http_contract \
 		tests/test_dispatcher.py::TestEnhancedDispatcherProtocolConformance::test_skip_cache_does_not_suppress_writes_to_another_store \
 		tests/docs/test_p8_historical_sweep.py tests/test_workflow_action_pins.py \
-		tests/test_semantic_canary.py \
+		tests/test_semantic_canary.py tests/test_mypy_baseline.py \
 		-q --no-cov
 	SEMANTIC_SEARCH_ENABLED=false $(UV_RUN) --extra dev pytest \
 		tests/test_v13_state.py tests/test_registry_concurrency.py \
@@ -397,18 +413,8 @@ agent-gate-local: agent-fast-local
 agent-full-local: agent-gate-local coverage release-smoke-container
 
 agent-fix-local:
-	$(UV_RUN) --extra dev black \
-		scripts/agent_validation.py \
-		tests/test_agent_validation.py \
-		tests/test_localci_workflow_posture.py \
-		tests/docs/test_localci_agent_validation_docs.py \
-		tests/docs/test_localci_validation_contract.py
-	$(UV_RUN) --extra dev isort \
-		scripts/agent_validation.py \
-		tests/test_agent_validation.py \
-		tests/test_localci_workflow_posture.py \
-		tests/docs/test_localci_agent_validation_docs.py \
-		tests/docs/test_localci_validation_contract.py
+	$(UV_RUN) --extra dev isort $(LINT_PATHS)
+	$(UV_RUN) --extra dev black -W 2 $(LINT_PATHS)
 
 # Docker operations
 docker-up:
