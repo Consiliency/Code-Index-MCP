@@ -85,10 +85,11 @@ match; failed or ambiguous remote mutations are not overwritten or deleted.
 An `index-latest` pointer is updated only after successful asset verification.
 This is an advisory discovery pointer, not a remote compare-and-swap primitive;
 acceptance always validates the authenticated target identity. Latest selection
-examines at most ten full candidates and stops on authentication, integrity,
-age or installation errors. An archive with another identity, or one that does
-not fit the local index schema or embedding settings, is skipped and the next
-candidate is tried. Archives from workflow runs of forks are not considered.
+examines at most ten full candidates and starts none after ten minutes. A
+candidate that fails any check is never installed. For a registered repository,
+or a named branch or commit, the next candidate is then tried, and the output
+says why one was not used. If none fits, the first such reason is reported.
+Archives from workflow runs of forks are not considered.
 Temporary workspace-publish archives are cleaned up after the attempt.
 
 GitHub Actions artifact downloads remain a compatibility transport, not an

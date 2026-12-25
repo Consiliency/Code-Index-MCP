@@ -46,6 +46,7 @@ MAX_ACTIONS_PAYLOAD_BYTES = 2 * 1024**3
 MAX_EXTRACTED_INDEX_BYTES = 2 * 1024**3
 MAX_INDEX_MEMBERS = 100_000
 MAX_IDENTITY_CANDIDATES = 10
+CANDIDATE_SEARCH_SECONDS = 600
 
 
 class ArtifactIdentityMismatch(ValueError):
@@ -54,6 +55,10 @@ class ArtifactIdentityMismatch(ValueError):
 
 class ArtifactIncompatible(ValueError):
     """An artifact of the requested target does not fit the local configuration."""
+
+
+class ArtifactSuperseded(ValueError):
+    """The archive was installed, and another writer has already replaced it."""
 
 
 def _download_bounded(command: List[str], target, limit: int, deadline: float) -> None:
@@ -643,6 +648,15 @@ class IndexArtifactDownloader:
         branch: Optional[str],
         commit: Optional[str],
     ) -> Optional[Dict[str, Any]]:
+        return next(iter(self._recovery_candidates(artifacts, branch, commit)), None)
+
+    def _recovery_candidates(
+        self,
+        artifacts: List[Dict[str, Any]],
+        branch: Optional[str],
+        commit: Optional[str],
+    ) -> List[Dict[str, Any]]:
+        """Return every artifact whose name or run matches, in the order to try them."""
         selected = artifacts
         if branch:
             selected = [
@@ -660,10 +674,7 @@ class IndexArtifactDownloader:
                 or short_commit in artifact.get("name", "")
                 or artifact.get("workflow_run", {}).get("head_sha", "") == commit
             ]
-        if not selected:
-            return None
-        promoted = [artifact for artifact in selected if "-promoted" in artifact["name"]]
-        return promoted[0] if promoted else selected[0]
+        return sorted(selected, key=lambda artifact: "-promoted" not in artifact["name"])
 
     def validate_artifact_identity(
         self,
@@ -1008,7 +1019,7 @@ class IndexArtifactDownloader:
                 or current.index_generation != published["index_generation"]
                 or str(current.index_path) != published["index_path"]
             ):
-                raise ValueError("Artifact generation was superseded after publication")
+                raise ArtifactSuperseded("Artifact generation was superseded after publication")
             return [published["index_path"]]
         finally:
             if owned:
@@ -1052,18 +1063,48 @@ class IndexArtifactDownloader:
                     or commit in artifact.get("name", "")
                 ),
             )
-        incompatible: Optional[ArtifactIncompatible] = None
+        return self._install_first_usable(
+            candidates, output_dir=output_dir, backup=backup, **kwargs
+        )
+
+    def _install_first_usable(
+        self, candidates: List[Dict[str, Any]], **kwargs: Any
+    ) -> ArtifactDownloadResult:
+        """Install the first candidate that passes every check; no check is relaxed.
+
+        A candidate that cannot be used never ends the search, or it would hide a good one.
+        If none is usable, the reason why the first one of the requested target was refused
+        is reported.
+        """
+        failure: Optional[Exception] = None
+        outage: Optional[ArtifactDownloadResult] = None
+        deadline = time.monotonic() + CANDIDATE_SEARCH_SECONDS
         for candidate in candidates[:MAX_IDENTITY_CANDIDATES]:
+            if time.monotonic() > deadline:
+                logger.warning("Stopped looking for a usable index archive: time limit reached")
+                break
             try:
-                return self.download_selected_artifact(
-                    candidate, output_dir=output_dir, backup=backup, **kwargs
-                )
+                result = self.download_selected_artifact(candidate, **kwargs)
             except ArtifactIdentityMismatch:
                 continue
-            except ArtifactIncompatible as exc:
-                incompatible = incompatible or exc
-        if incompatible is not None:
-            raise incompatible
+            except ArtifactSuperseded:
+                raise  # A newer index is in service; an older archive must not replace it.
+            except Exception as exc:
+                failure = failure or exc
+                reason = f"{type(exc).__name__}: {exc}"
+            else:
+                if getattr(result, "installed_items", None) != []:
+                    return result
+                outage = outage or result
+                reason = "the download failed"
+            for unpacked in Path(kwargs["output_dir"]).glob("verified-*"):
+                shutil.rmtree(unpacked, ignore_errors=True)  # Each can take up to 2 GiB.
+            print(f"⚠️  Archive {candidate.get('name')} was not used: {reason}")
+            logger.info("Index archive %s was not used: %s", candidate.get("name"), reason)
+        if failure is not None:
+            raise failure
+        if outage is not None:
+            return outage
         raise ArtifactIdentityMismatch(
             "No authenticated artifact matched the requested identity (repository, branch and "
             "commit) within the candidate limit. An archive from another clone must be for the "
@@ -1083,8 +1124,8 @@ class IndexArtifactDownloader:
         if kwargs.get("repo_id") is not None and kwargs.get("expected_owner") is None:
             kwargs["expected_owner"] = self._registered_owner(kwargs["repo_id"])
         artifacts = self.list_artifacts()
-        selected = self.find_recovery_artifact(artifacts, branch=branch, commit=commit)
-        if not selected:
+        candidates = self._recovery_candidates(artifacts, branch=branch, commit=commit)
+        if not candidates:
             details = []
             if branch:
                 details.append(f"branch={branch}")
@@ -1094,9 +1135,13 @@ class IndexArtifactDownloader:
                 "No matching artifact found for recovery criteria"
                 + (f" ({', '.join(details)})" if details else "")
             )
-        print(f"\n✅ Recovery artifact selected: {selected['name']}")
-        return self.download_selected_artifact(
-            selected, output_dir=output_dir, backup=backup, **kwargs
+        print(f"\n✅ Recovery artifact selected: {candidates[0]['name']}")
+        if len(candidates) == 1 or kwargs.get("allow_unsafe"):
+            return self.download_selected_artifact(
+                candidates[0], output_dir=output_dir, backup=backup, **kwargs
+            )
+        return self._install_first_usable(
+            candidates, output_dir=output_dir, backup=backup, **kwargs
         )
 
 
