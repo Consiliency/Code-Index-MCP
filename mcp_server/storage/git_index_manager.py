@@ -1945,12 +1945,6 @@ class GitAwareIndexManager:
                 if semantic_enabled:
                     settings_unusable = True
                     semantic_problem = problem
-                    if text_only:
-                        # The poller must not retry this once the settings work again.
-                        semantic_problem = {
-                            "stage": "interrupted",
-                            "error": f"The previous update did not finish. {problem['error']}",
-                        }
                     # The rows to keep or drop belong to the profile that wrote them.
                     profile = published_profile
             stage_info = replace(
@@ -2303,6 +2297,8 @@ class GitAwareIndexManager:
                     raise SemanticStageError(
                         semantic_problem["error"], stage=semantic_problem["stage"]
                     )
+                if semantic_problem is not None and risky_commit and stage_ctx.text_only:
+                    semantic_problem = self._not_retried(semantic_problem)
                 if semantic_problem is not None:
                     self._merge_semantic_result(
                         result,
@@ -2321,6 +2317,8 @@ class GitAwareIndexManager:
             elif previous_marker and not self._semantics_missing(stage_ctx, profile):
                 # A scoped update or a restored artifact filled the gap.
                 stage_store.set_semantic_incomplete(None)
+            elif risky_commit and (marker := stage_store.get_semantic_incomplete()):
+                stage_store.set_semantic_incomplete(self._not_retried(marker))
             stage_store.rebuild_generation_indexes(admitted_hashes=admitted_hashes)
             # Parser inputs are disposable; all published paths remain canonical.
             with stage_store._get_connection() as connection:
@@ -3090,6 +3088,20 @@ class GitAwareIndexManager:
                 f"Semantic profile settings are unusable ({type(exc).__name__}); "
                 f"check {' and '.join(settings_to_check)}"
             ),
+        }
+
+    @staticmethod
+    def _not_retried(problem: Dict[str, Any]) -> Dict[str, Any]:
+        """Name a gap so that no automatic retry repeats the work behind it.
+
+        Publishing removes the build record. If that warned of semantic work
+        this build did not do either, the published index has to pass it on.
+        """
+        if problem["stage"] == "interrupted":
+            return problem
+        return {
+            "stage": "interrupted",
+            "error": f"The previous update did not finish. {problem['error']}",
         }
 
     @staticmethod

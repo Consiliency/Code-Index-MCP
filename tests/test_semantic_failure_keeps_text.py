@@ -1645,3 +1645,53 @@ def test_only_semantic_work_makes_a_killed_build_text_first(index, phase):
     else:
         assert result.semantic_incomplete["stage"] == "interrupted"
         assert index.written == []
+
+
+@pytest.mark.parametrize("update", [None, "scoped", "scoped, semantic search off"])
+def test_scoped_update_keeps_the_warning_for_the_next_server(index, monkeypatch, update):
+    """Publishing removes the build record, so the published gap has to carry it."""
+    _publish_with_a_gap(index, monkeypatch, "gap")
+
+    def server_start():
+        SemanticIndexer._embed_texts = _die
+        now = [1000.0]
+        ref_poller.time = SimpleNamespace(monotonic=lambda: now[0])
+        resolver = SimpleNamespace(classify=lambda _path: None)
+        poller = ref_poller.RefPoller(index.registry, index.manager, None, resolver)
+        index.manager.sync_repository_index(index.repo_id, require_auto_sync=True)
+        for _poll in range(3):
+            poller._poll_one(index.registry.get(index.repo_id))
+            now[0] += 300
+
+    assert _in_another_process(index, server_start) == 41
+    assert _in_another_process(index, server_start) == 0
+    if update:  # What `history ingest` does.
+        with monkeypatch.context() as patch:
+            if "off" in update:
+                patch.setattr(index.manager.dispatcher, "_semantic_enabled", False)
+            resolver = RepoResolver(index.registry, index.manager.store_registry)
+            resolver._index_manager = index.manager
+            ctx = resolver.resolve_ready(index.repo)
+            resolver.mutate(ctx, lambda _stage: {"stored": 1}, writes_vectors=False)
+        assert not (index.repo / ".mcp-index" / "rebuild-owner.json").exists()
+    assert _in_another_process(index, server_start) == 0
+
+    if update and "off" in update:
+        return  # The vectors then no longer match a profile, whatever happened before.
+    # The next commit still repairs only what is missing.
+    index.written.clear()
+    _add(index, "zebra")
+    result = index.manager.sync_repository_index(index.repo_id, require_auto_sync=True)
+    assert result.semantic_incomplete is None, result.error
+    assert sorted(index.written) == ["gap.py", "zebra.py"]
+
+
+def test_vector_store_outage_does_not_hide_that_semantic_work_ended_a_process(index, monkeypatch):
+    _die_while_embedding(index, force_full=True)
+    _add(index, "zebra")
+    with monkeypatch.context() as patch:
+        patch.setattr(index.manager, "_copy_retained_vectors", _stand_in_down)
+        result = index.manager.sync_repository_index(index.repo_id, require_auto_sync=True)
+    assert result.action == "incremental_update", result.error
+    assert result.semantic_incomplete["stage"] == "interrupted"
+    assert not index.manager.semantic_retry_wanted(index.registry.get(index.repo_id))
