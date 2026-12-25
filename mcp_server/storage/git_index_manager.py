@@ -30,6 +30,7 @@ from ..artifacts.commit_artifacts import CommitArtifactManager
 from ..artifacts.semantic_namespace import VECTOR_CREATOR_FILE
 from ..artifacts.semantic_profiles import EmbeddingProfileMismatch
 from ..config.env_vars import (
+    QdrantAuthConfigError,
     get_index_generation_retention,
     get_index_git_timeout_seconds,
     get_max_file_size_bytes,
@@ -573,6 +574,7 @@ class ArtifactIncompleteError(StagedRebuildError):
 #: only their type is reported; per-file detail comes from ``UpdateResult.errors``.
 _DESCRIBED_REBUILD_ERRORS = (
     ModelEndpointRefused,
+    QdrantAuthConfigError,
     RebuildShutdownRequested,
     SnapshotStalledError,
     StagedRebuildError,

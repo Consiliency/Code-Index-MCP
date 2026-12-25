@@ -307,7 +307,9 @@ _SECRET_REDACTION_PATTERN = re.compile(
     # key=value / key: value where the key names a credential (api_key, token,
     # aws_secret_access_key, password, ...).
     r"|(?i:[A-Za-z0-9_.\-]*(?:api[_-]?key|apikey|token|secret|passw(?:or)?d|authorization|"
-    r"credential)[A-Za-z0-9_.\-]*\s*[=:]\s*[^\s,;'\"]+)"
+    r"credential)[A-Za-z0-9_.\-]*\s*[=:]\s*"
+    # A switch such as QDRANT_REQUIRE_API_KEY=false is advice, not a credential.
+    r"(?!(?:true|false)(?:[\s,;'\"]|\.?$|\.\s))[^\s,;'\"]+)"
     r"|(?:sk-[A-Za-z0-9_\-]{6,})"
     r"|(?:\bpa-[A-Za-z0-9._\-]{8,})"
     # GitHub tokens: classic (ghp_/gho_/ghu_/ghs_/ghr_) and fine-grained PATs.

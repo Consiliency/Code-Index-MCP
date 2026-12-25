@@ -27,6 +27,7 @@ from mcp_server.artifacts.manifest_v2 import LEXICAL_ONLY_SEMANTIC_PROFILE_HASH
 from mcp_server.cli.stdio_runner import _build_tool_list
 from mcp_server.cli.tool_handlers import handle_reindex, handle_search_code
 from mcp_server.config import settings as settings_module
+from mcp_server.config.env_vars import QdrantAuthConfigError, resolve_qdrant_server_api_key
 from mcp_server.config.settings import ModelEndpointRefused
 from mcp_server.core.path_resolver import PathResolver
 from mcp_server.core.repo_resolver import (
@@ -35,7 +36,11 @@ from mcp_server.core.repo_resolver import (
     RepositoryMutationOwnerChanged,
     run_repository_mutation,
 )
-from mcp_server.dispatcher.dispatcher_enhanced import IndexResult, IndexResultStatus
+from mcp_server.dispatcher.dispatcher_enhanced import (
+    IndexResult,
+    IndexResultStatus,
+    _redact_secrets,
+)
 from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadinessState,
@@ -887,6 +892,61 @@ def test_scoped_http_reindex_survives_a_vector_store_outage(index, monkeypatch, 
     assert (info.index_generation, info.staleness_reason) == (before, None)
     assert _state(index) == RepositoryReadinessState.READY
     assert _finds(index, "zebra")
+
+
+def _reindex_tool(index, path):
+    resolver = RepoResolver(index.registry, index.manager.store_registry)
+    resolver._index_manager = index.manager
+    blocks = asyncio.run(
+        handle_reindex(
+            arguments={"path": str(path)},
+            dispatcher=index.manager.dispatcher,
+            repo_resolver=resolver,
+        )
+    )
+    payload = json.loads(blocks[0].text)
+    schema = next(tool.output_schema for tool in _build_tool_list() if tool.name == "reindex")
+    jsonschema.validate(payload, schema)
+    return payload
+
+
+def test_missing_vector_store_key_is_explained_everywhere(index, monkeypatch):
+    monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:9")
+    for name in ("QDRANT_API_KEY", "QDRANT_REQUIRE_API_KEY", "QDRANT_USE_SERVER"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(QdrantAuthConfigError) as error:
+        resolve_qdrant_server_api_key()
+    reason = str(error.value)
+    assert "QDRANT_REQUIRE_API_KEY=false" in reason
+    index.manager.dispatcher._semantic_registry.evict(index.repo_id)
+    _add(index, "zebra")
+
+    # First the update of a new commit, then a retry that finds only the gap.
+    for action in ("incremental_update", "up_to_date"):
+        result = index.manager.sync_repository_index(index.repo_id)
+        assert result.action == action, result.error
+        assert result.semantic_incomplete == {"stage": "vector_store", "error": reason}
+        assert _finds(index, "zebra")
+    refused = _refused_http_reindex(index, monkeypatch, "hello.py")
+    assert refused.status_code == 409
+    assert refused.detail["semantic"]["error"] == reason
+    assert reason in _reindex_tool(index, index.repo / "hello.py")["details"]
+
+
+@pytest.mark.parametrize(
+    "text, shown",
+    [
+        ("Set QDRANT_REQUIRE_API_KEY=false only for tests", None),
+        ("QDRANT_REQUIRE_API_KEY=true.", None),
+        ("QDRANT_API_KEY=false-but-secret", "[REDACTED]"),
+        ("QDRANT_API_KEY=true.secret", "[REDACTED]"),
+        ("QDRANT_API_KEY=falsehood", "[REDACTED]"),
+        ("QDRANT_API_KEY = private-value", "[REDACTED]"),
+        ("password: private-value; next", "[REDACTED]; next"),
+    ],
+)
+def test_redaction_keeps_switches_but_no_values(text, shown):
+    assert _redact_secrets(text) == (shown or text)
 
 
 @pytest.mark.parametrize("text_failed", [False, True])
