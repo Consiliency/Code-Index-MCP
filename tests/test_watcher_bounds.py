@@ -558,6 +558,31 @@ def test_repository_watch_indexes_a_commit_made_before_it_started(idle, monkeypa
     assert not [thread for thread in threading.enumerate() if thread.name == "RefPoller"]
 
 
+def test_stopping_repository_watch_stops_a_running_build(idle, monkeypatch):
+    head = idle.commit_file("added.py", "added_value = 1\n")
+    monkeypatch.setattr(repository_commands, "RepositoryRegistry", lambda: idle.registry)
+    monkeypatch.setattr(repository_commands, "GitAwareIndexManager", lambda *_, **__: idle.manager)
+    building, asked = threading.Event(), []
+
+    def build(*_args, **_kwargs):  # runs until the shutdown request, as a large build does
+        building.set()
+        asked.append(idle.manager._shutdown.wait(20))
+        raise RuntimeError("synthetic: stopped")
+
+    monkeypatch.setattr(idle.manager, "sync_repository_index", build)
+    real_sleep = time.sleep
+
+    def sleep(seconds):  # Ctrl+C as soon as the build runs
+        if threading.current_thread() is threading.main_thread() and building.wait(20):
+            raise KeyboardInterrupt
+        real_sleep(min(seconds, 0.05))
+
+    monkeypatch.setattr(time, "sleep", sleep)
+    repository_commands.watch.callback(watch_all=True, daemon=True)
+    assert asked == [True]
+    assert idle.info().last_indexed_commit != head
+
+
 # ---------------------------------------------------------------------------
 # Kernel-side filter and backlog
 # ---------------------------------------------------------------------------
