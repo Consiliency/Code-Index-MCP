@@ -347,7 +347,12 @@ agent-gate-local: agent-fast-local
 		tests/test_issue_165_gateway_maintenance_fence.py \
 		tests/test_mcp_sync_cancellation.py tests/test_v13_prep_repairs.py \
 		tests/test_mcp2_stdio_wire.py tests/test_mcptasks_reindex.py \
-		tests/test_fts_file_identity.py tests/test_release_notes.py -q --no-cov
+		tests/test_fts_file_identity.py tests/test_release_notes.py \
+		tests/test_startup_index_download.py tests/test_source_install_first_run.py \
+		tests/test_json_logs.py tests/test_repository_init_hooks.py \
+		tests/test_repository_status_read_only.py tests/test_repository_summarize.py \
+		tests/test_semantic_first_build.py tests/test_index_admission_parity.py \
+		-q --no-cov
 	SEMANTIC_SEARCH_ENABLED=false $(UV_RUN) --extra dev pytest \
 		tests/test_grammar_registry.py tests/test_chunker_v7_contract.py \
 		tests/test_chunker_scheme_recovery.py tests/test_chunker_identity_migration.py \
