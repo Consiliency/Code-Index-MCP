@@ -49,6 +49,7 @@ from mcp_server.health.repository_readiness import (
 from mcp_server.plugins.python_plugin.plugin import Plugin as PythonPlugin
 from mcp_server.storage.git_index_manager import RebuildShutdownRequested
 from mcp_server.storage.sqlite_store import SQLiteStore
+from mcp_server.utils import embedding_providers, semantic_indexer, semantic_indexer_registry
 from mcp_server.utils.semantic_indexer import SemanticIndexer
 from mcp_server.watcher import ref_poller
 from tests.test_embedding_provenance import _FakeProvenanceProvider, _openai_response
@@ -231,6 +232,61 @@ def test_overtaken_semantic_query_embeds_its_text_once(index, monkeypatch, fault
     assert "zebra.py" in json.dumps(answer["results"])
     current = _semantic(index).collection_name
     assert answer["semantic_collection_name"] == current != first_collection
+
+
+@pytest.mark.parametrize("change", [None, "address", "environment", "model"])
+def test_overtaken_semantic_query_embeds_again_only_for_another_model(index, monkeypatch, change):
+    """Loading the same configuration anew keeps the vector; another server or model does not."""
+    settings = semantic_indexer_registry.get_settings()
+    dispatcher = index.manager.dispatcher
+    search, asked = dispatcher.search, []
+
+    def configure(**metadata):
+        profiles = json.loads(settings.semantic_profiles_json)
+        profiles["fixture"]["model_name"] = metadata.pop("model", "srv-model")
+        profiles["fixture"]["build_metadata"].update(metadata)
+        settings.semantic_profiles_json = json.dumps(profiles)
+
+    def embed(self, texts, input_type="document"):
+        if input_type == "query":
+            asked.append((str(self.client.base_url), self.model_name))
+        return _openai_response(list(texts), input_type, served_model=self.model_name)
+
+    def overtaken(ctx, *args, **kwargs):
+        yield from list(search(ctx, *args, **kwargs))
+        if not (index.repo / "zebra.py").exists():
+            _add(index, "zebra")
+            if change == "address":
+                configure(openai_api_base="http://127.0.0.1:2/v1")
+            elif change == "environment":
+                monkeypatch.setenv("OPENAI_API_BASE", "http://127.0.0.1:2/v1")
+            elif change == "model":
+                configure(model="other-model")
+            result = index.manager.rebuild_repository_index(index.repo_id)
+            assert result.action == "full_index", result.error
+
+    # The real provider, which knows its address. Only its request is replaced.
+    monkeypatch.setattr(
+        semantic_indexer, "create_embedding_provider", embedding_providers.create_embedding_provider
+    )
+    provider = embedding_providers.OpenAICompatibleEmbeddingProvider
+    monkeypatch.setattr(provider, "embed_with_provenance", embed)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.setenv("OPENAI_API_BASE", "http://127.0.0.1:1/v1")
+    dispatcher._semantic_registry.evict(index.repo_id)
+    monkeypatch.setattr(dispatcher, "search", overtaken)
+
+    answer = _search(index, "zebra", semantic=True)
+
+    assert "zebra.py" in json.dumps(answer["results"])
+    first = ("http://127.0.0.1:1/v1/", "srv-model")
+    second = {
+        None: [],
+        "address": [("http://127.0.0.1:2/v1/", "srv-model")],
+        "environment": [("http://127.0.0.1:2/v1/", "srv-model")],
+        "model": [("http://127.0.0.1:1/v1/", "other-model")],
+    }
+    assert asked == [first, *second[change]]
 
 
 def test_quiet_repository_is_repaired_by_the_ref_poller(index, monkeypatch):

@@ -536,6 +536,19 @@ class SemanticIndexer:
         client = getattr(self, "embedding_client", None)
         return callable(getattr(client, "embed_with_provenance", None))
 
+    def _embedding_model_identity(self) -> tuple[Optional[str], str]:
+        """What decides a query vector, equal for each loading of one configuration.
+
+        The fingerprint covers the provider, the model and its version, but neither the
+        server address nor, on purpose, the profile's creation time.
+        """
+        profile = getattr(self, "semantic_profile", None)
+        client = getattr(getattr(self, "embedding_client", None), "client", None)
+        return (
+            getattr(profile, "compatibility_fingerprint", None),
+            str(getattr(client, "base_url", "")),
+        )
+
     def _validate_embedding_response(self, response: Any, expected_count: int) -> List[List[float]]:
         """Fail-closed request↔response index validation for a batch embed.
 
@@ -2791,7 +2804,7 @@ class SemanticIndexer:
         )
 
         # A repeated query reuses its vector, but checks it against the index it now reads.
-        vector_key = (repr(getattr(self, "semantic_profile", None)), text)
+        vector_key = (*self._embedding_model_identity(), text)
         if self._provider_supports_provenance():
             try:
                 response = kept_query_vector(

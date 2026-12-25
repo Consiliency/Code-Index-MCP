@@ -385,7 +385,7 @@ agent-gate-local: agent-fast-local agent-lint-local
 		tests/test_secret_redaction.py tests/test_history_issue_cli.py \
 		tests/integration/obs/test_obs_smoke.py \
 		tests/test_local_config_files.py tests/test_v13_safety.py \
-		tests/test_v13_data_storage.py \
+		tests/test_v13_data_storage.py tests/test_query_overtaken.py \
 		-q --no-cov
 	SEMANTIC_SEARCH_ENABLED=false $(UV_RUN) --extra dev pytest \
 		tests/test_grammar_registry.py tests/test_chunker_v8_contract.py \
