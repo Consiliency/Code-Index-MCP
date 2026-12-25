@@ -105,6 +105,7 @@ def setup_semantic(
             profile=profile,
             strict=bool(strict),
             timeout_s=timeout,
+            previous=report,
         )
 
     collection_bootstrap = summarize_collection_bootstrap(report.to_dict(), dry_run=dry_run)
@@ -124,6 +125,7 @@ def setup_semantic(
             profile=profile,
             strict=bool(strict),
             timeout_s=timeout,
+            previous=report,
         )
         if collection_bootstrap.status == "reused" and report.can_write_semantic_vectors:
             collection_bootstrap = summarize_collection_bootstrap(report.to_dict(), dry_run=False)

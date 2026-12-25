@@ -5,10 +5,12 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import time
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 from urllib import error, request
+from urllib.parse import urlsplit
 
 from mcp_server.artifacts.semantic_namespace import SemanticNamespaceResolver
 from mcp_server.artifacts.semantic_profiles import SemanticProfile, SemanticProfileRegistry
@@ -68,6 +70,8 @@ class EnrichmentModelResolution:
     probe_failure: Optional[str] = None
     #: The operator's own server redirected the probe, and the redirect was refused.
     probe_redirected: bool = False
+    #: No connection to the server could be made, so another request would fail too.
+    probe_unconnected: bool = False
 
     @property
     def compatibility_considered(self) -> bool:
@@ -166,8 +170,30 @@ class CollectionBootstrapResult:
         }
 
 
+_MAX_ANSWER_BYTES = 16 * 1024 * 1024
+
+
 class _UnusableAnswer(ValueError):
     """The server's answer has the wrong shape. The text is ours and quotes none of it."""
+
+
+def _read_answer(response: Any, timeout_s: float) -> bytes:
+    """Read a whole answer within *timeout_s*.
+
+    The limit of the connection applies to each wait. A server that keeps sending a little
+    would otherwise hold the caller, such as the start of the gateway, without end.
+    """
+    deadline = time.monotonic() + timeout_s
+    body = bytearray()
+    while chunk := response.read1(65536):
+        body += chunk
+        if len(body) > _MAX_ANSWER_BYTES:
+            raise _UnusableAnswer("The answer is too long")
+        if time.monotonic() > deadline:
+            raise TimeoutError("The answer did not end within the time limit")
+    if getattr(response, "length", None):
+        raise http.client.IncompleteRead(bytes(body))
+    return bytes(body)
 
 
 def _http_request_json(
@@ -188,7 +214,7 @@ def _http_request_json(
     req = request.Request(url, data=body, headers=merged_headers, method=method)
     # The Qdrant client itself uses the proxy variables, so its probe must do the same.
     with open_request(req, setting, timeout=timeout_s, proxy=setting == "QDRANT_URL") as response:
-        content = response.read().decode("utf-8")
+        content = _read_answer(response, timeout_s).decode("utf-8")
     answer = json.loads(content) if content else {}
     if not isinstance(answer, dict):
         raise _UnusableAnswer("The answer is not a JSON object")
@@ -221,10 +247,12 @@ def _http_post_json(
     )
 
 
-def _read_http_error(exc: error.HTTPError, key: Optional[str] = None) -> Tuple[int, str]:
+def _read_http_error(
+    exc: error.HTTPError, key: Optional[str] = None, *, timeout_s: float
+) -> Tuple[int, str]:
     """Return the status and the body, without *key* if the server repeats it."""
     try:
-        body = exc.read().decode("utf-8", errors="replace")
+        body = _read_answer(exc, timeout_s).decode("utf-8", errors="replace")
     except Exception:
         body = str(exc)
     return exc.code, _without_key(body, key)
@@ -253,6 +281,22 @@ def _without_key(text: str, key: Optional[str]) -> str:
 def _shown_variable(name: str) -> str:
     """Return the configured name of a key's variable, unless it may be a key itself."""
     return name if is_key_variable(name) else "(not shown: not the name of a key variable)"
+
+
+def _not_connected(exc: Exception) -> bool:
+    """Return whether urllib failed before the server could answer anything."""
+    return isinstance(exc, error.URLError) and not isinstance(exc, error.HTTPError)
+
+
+def _same_server(url: str, other: str) -> bool:
+    try:
+        servers = [
+            (parts.scheme, parts.hostname, parts.port)
+            for parts in (urlsplit(address.strip()) for address in (url, other))
+        ]
+    except ValueError:
+        return False
+    return servers[0] == servers[1] and bool(servers[0][1])
 
 
 def _key_present(name: str) -> bool:
@@ -390,7 +434,7 @@ def resolve_enrichment_model(
         )
         model_ids = _extract_model_ids(payload)
     except error.HTTPError as exc:
-        status_code, body = _read_http_error(exc, os.getenv(api_key_env))
+        status_code, body = _read_http_error(exc, os.getenv(api_key_env), timeout_s=timeout_s)
         return EnrichmentModelResolution(
             configured_model=configured_model,
             effective_model=configured_model,
@@ -412,6 +456,7 @@ def resolve_enrichment_model(
                 else _unreachable(shown_address(base_url), exc)
             ),
             probe_redirected=isinstance(exc, ModelEndpointRefused),
+            probe_unconnected=_not_connected(exc),
         )
 
     if configured_model in model_ids:
@@ -473,7 +518,7 @@ def check_qdrant(qdrant_url: str, timeout_s: float = 5.0) -> CheckResult:
     except ModelEndpointRefused as exc:
         return _refused_result("qdrant", str(exc), {"url": address})
     except error.HTTPError as exc:
-        status_code, body = _read_http_error(exc, headers.get("api-key"))
+        status_code, body = _read_http_error(exc, headers.get("api-key"), timeout_s=timeout_s)
         fixes = [
             "Check the Qdrant server health and route",
             "Or set QDRANT_URL to a reachable server endpoint",
@@ -530,7 +575,7 @@ def check_openai_compatible(base_url: str, timeout_s: float = 5.0) -> CheckResul
     except ModelEndpointRefused as exc:
         return _refused_result("embedding_openai_compatible", str(exc), {"base_url": address})
     except error.HTTPError as exc:
-        status_code, body = _read_http_error(exc)
+        status_code, body = _read_http_error(exc, timeout_s=timeout_s)
         return CheckResult(
             name="embedding_openai_compatible",
             status=ServiceStatus.UNREACHABLE,
@@ -668,8 +713,13 @@ def check_enrichment_chat(
     model: str,
     api_key_env: str,
     timeout_s: float,
+    connection_error: Optional[str] = None,
 ) -> CheckResult:
-    """Send a minimal chat smoke to the enrichment endpoint, if policy permits it."""
+    """Send a minimal chat smoke to the enrichment endpoint, if policy permits it.
+
+    *connection_error* says why an earlier check could not connect to the same server.
+    Nothing is sent then, because each try can take the whole time limit.
+    """
     address = shown_address(base_url)
     key_variable = _shown_variable(api_key_env)
 
@@ -701,15 +751,52 @@ def check_enrichment_chat(
         )
     key_present = _key_present(api_key_env)
 
-    resolution = resolve_enrichment_model(
-        base_url=base_url,
-        configured_model=model,
-        api_key_env=api_key_env,
-        timeout_s=timeout_s,
-    )
+    if connection_error is None:
+        resolution = resolve_enrichment_model(
+            base_url=base_url,
+            configured_model=model,
+            api_key_env=api_key_env,
+            timeout_s=timeout_s,
+        )
+    else:
+        resolution = EnrichmentModelResolution(
+            configured_model=model,
+            effective_model=model,
+            resolution_strategy="models_probe_unavailable",
+            probe_failure=connection_error,
+            probe_unconnected=True,
+        )
     effective_model = resolution.effective_model
     if denial := _enrichment_denied(base_url):
         return denied(denial)
+
+    def unreachable(reason: str) -> CheckResult:
+        return CheckResult(
+            name="enrichment_chat",
+            status=ServiceStatus.UNREACHABLE,
+            message=f"Enrichment endpoint is not reachable at {address}: {reason}",
+            details={
+                "base_url": address,
+                "model": effective_model,
+                "configured_model": model,
+                "effective_model": effective_model,
+                "api_key_env": key_variable,
+                "api_key_present": key_present,
+                "error": reason,
+                "resolution_strategy": resolution.resolution_strategy,
+                "considered_model_ids": resolution.available_models,
+                "models_probe_verified": resolution.models_probe_verified,
+                "models_probe_failure": resolution.probe_failure,
+                "failure_class": "enrichment_endpoint_unreachable",
+            },
+            fixes=[
+                "Start the enrichment proxy or repair its route",
+                f"Verify {setting} points at the active OpenAI-compatible chat endpoint",
+            ],
+        )
+
+    if resolution.probe_unconnected:
+        return unreachable(str(resolution.probe_failure))
 
     try:
         payload = _http_post_json(
@@ -771,7 +858,7 @@ def check_enrichment_chat(
             {"base_url": address, "model": effective_model, "api_key_env": key_variable},
         )
     except error.HTTPError as exc:
-        status_code, body = _read_http_error(exc, api_key)
+        status_code, body = _read_http_error(exc, api_key, timeout_s=timeout_s)
         failure_class = _detect_model_failure(body) or "enrichment_request_rejected"
         message = (
             "Enrichment endpoint rejected the configured chat model"
@@ -803,30 +890,7 @@ def check_enrichment_chat(
             ],
         )
     except _PROBE_ERRORS as exc:
-        reason = _unreachable(address, exc)
-        return CheckResult(
-            name="enrichment_chat",
-            status=ServiceStatus.UNREACHABLE,
-            message=f"Enrichment endpoint is not reachable at {address}: {reason}",
-            details={
-                "base_url": address,
-                "model": effective_model,
-                "configured_model": model,
-                "effective_model": effective_model,
-                "api_key_env": key_variable,
-                "api_key_present": key_present,
-                "error": reason,
-                "resolution_strategy": resolution.resolution_strategy,
-                "considered_model_ids": resolution.available_models,
-                "models_probe_verified": resolution.models_probe_verified,
-                "models_probe_failure": resolution.probe_failure,
-                "failure_class": "enrichment_endpoint_unreachable",
-            },
-            fixes=[
-                "Start the enrichment proxy or repair its route",
-                f"Verify {setting} points at the active OpenAI-compatible chat endpoint",
-            ],
-        )
+        return unreachable(_unreachable(address, exc))
 
 
 def check_embedding_smoke(
@@ -928,7 +992,7 @@ def check_embedding_smoke(
     except ModelEndpointRefused as exc:
         return _refused_result("embedding_vector", str(exc), details)
     except error.HTTPError as exc:
-        status_code, body = _read_http_error(exc, api_key)
+        status_code, body = _read_http_error(exc, api_key, timeout_s=timeout_s)
         return CheckResult(
             name="embedding_vector",
             status=ServiceStatus.MISCONFIGURED,
@@ -961,6 +1025,7 @@ def check_embedding_smoke(
                 "api_key_present": key_present,
                 "expected_dimension": expected_dimension,
                 "error": reason,
+                "connection_failed": _not_connected(exc),
                 "failure_class": "embedding_endpoint_unreachable",
             },
             fixes=[
@@ -1068,7 +1133,7 @@ def check_qdrant_collection(
             {"qdrant_url": address, "collection_name": collection_name},
         )
     except error.HTTPError as exc:
-        status_code, body = _read_http_error(exc, headers.get("api-key"))
+        status_code, body = _read_http_error(exc, headers.get("api-key"), timeout_s=timeout_s)
         if status_code == 404:
             return CheckResult(
                 name="qdrant_collection",
@@ -1381,8 +1446,13 @@ def run_semantic_preflight(
     profile: Optional[str] = None,
     strict: bool = False,
     timeout_s: Optional[float] = None,
+    previous: Optional[SemanticPreflightReport] = None,
 ) -> SemanticPreflightReport:
-    """Run semantic preflight checks and return structured report."""
+    """Run semantic preflight checks and return structured report.
+
+    With *previous*, a report for the same settings, only Qdrant is asked again. The model
+    checks are taken from that report.
+    """
     timeout = float(
         timeout_s if timeout_s is not None else settings.semantic_preflight_timeout_seconds
     )
@@ -1455,23 +1525,32 @@ def run_semantic_preflight(
             fixes=["Repair semantic profile configuration before re-running preflight"],
         )
     else:
-        if provider in {"openai_compatible", "openai-compatible", "openai", "qwen", "vllm"}:
-            embedding_check = check_embedding_smoke(
-                base_url=embedding_base,
-                model=embedding_model,
-                api_key_env=embedding_api_key_env,
-                expected_dimension=int(vector_dimension or 0),
-                timeout_s=timeout,
-            )
+        if previous is not None:
+            embedding_check, enrichment_check = previous.embedding, previous.enrichment
         else:
-            embedding_check = check_voyage_key_present()
+            if provider in {"openai_compatible", "openai-compatible", "openai", "qwen", "vllm"}:
+                embedding_check = check_embedding_smoke(
+                    base_url=embedding_base,
+                    model=embedding_model,
+                    api_key_env=embedding_api_key_env,
+                    expected_dimension=int(vector_dimension or 0),
+                    timeout_s=timeout,
+                )
+            else:
+                embedding_check = check_voyage_key_present()
 
-        enrichment_check = check_enrichment_chat(
-            base_url=enrichment_base,
-            model=enrichment_model,
-            api_key_env=enrichment_api_key_env,
-            timeout_s=timeout,
-        )
+            connection_error = None
+            if embedding_check.details.get("connection_failed") and _same_server(
+                embedding_base, enrichment_base
+            ):
+                connection_error = str(embedding_check.details["error"])
+            enrichment_check = check_enrichment_chat(
+                base_url=enrichment_base,
+                model=enrichment_model,
+                api_key_env=enrichment_api_key_env,
+                timeout_s=timeout,
+                connection_error=connection_error,
+            )
         qdrant_check = check_qdrant(qdrant_url, timeout_s=timeout)
         if qdrant_check.ok:
             collection_check = check_qdrant_collection(

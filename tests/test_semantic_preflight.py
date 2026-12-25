@@ -151,6 +151,7 @@ def test_run_semantic_preflight_prefers_profile_embedding_endpoint_over_global_f
         model="chat",
         api_key_env="ENRICHMENT_KEY",
         timeout_s=10.0,
+        connection_error=None,
     )
     assert report.effective_config["embedding"]["base_url"] == "http://profile-embed:8001/v1"
     assert report.effective_config["enrichment"]["base_url"] == "http://profile-enrich:8002/v1"
@@ -1120,3 +1121,93 @@ def test_a_blank_key_is_reported_as_missing(monkeypatch, key, present):
     config = run_semantic_preflight(settings=_semantic_settings()).effective_config
     assert config["embedding"]["api_key_present"] is present
     assert config["enrichment"]["api_key_present"] is present
+
+
+def _same_address(settings):
+    settings.semantic_profiles_json = settings.semantic_profiles_json.replace(
+        "http://profile-enrich:8002/v1", "http://profile-embed:8001/chat/v1"
+    )
+    return settings
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_an_address_is_not_tried_again_after_a_failed_connection(monkeypatch, same):
+    """A host that drops packets costs the whole time limit on each try."""
+    tried = []
+
+    def refuse(req, setting, **options):
+        tried.append(req.full_url)
+        raise error.URLError("timed out")
+
+    monkeypatch.setattr(semantic_preflight, "open_request", refuse)
+    settings = _same_address(_semantic_settings()) if same else _semantic_settings()
+    report = run_semantic_preflight(settings=settings)
+    models = [url for url in tried if "profile-" in url]
+    assert models == ["http://profile-embed:8001/v1/embeddings"] + (
+        [] if same else ["http://profile-enrich:8002/v1/models"]
+    )
+    assert report.enrichment.status is ServiceStatus.UNREACHABLE
+    assert report.enrichment.message.endswith("timed out>")
+    assert report.enrichment.details["failure_class"] == "enrichment_endpoint_unreachable"
+
+
+def test_a_server_that_answered_is_still_asked_for_a_chat(monkeypatch):
+    """Only a failed connection ends the checks. A server may have no model list."""
+    tried = []
+
+    def answer(req, setting, **options):
+        tried.append(req.full_url.rpartition(":")[2])
+        if "/chat/v1/chat" in req.full_url:
+            return io.BytesIO(b'{"choices": [1]}')
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(semantic_preflight, "open_request", answer)
+    report = run_semantic_preflight(settings=_same_address(_semantic_settings()))
+    assert tried[:3] == [
+        "8001/v1/embeddings",
+        "8001/chat/v1/models",
+        "8001/chat/v1/chat/completions",
+    ]
+    assert report.enrichment.ok and not report.embedding.ok
+
+
+def test_a_repeated_preflight_asks_only_qdrant(monkeypatch):
+    tried = []
+
+    def refuse(req, setting, **options):
+        tried.append(setting)
+        raise error.URLError("refused")
+
+    monkeypatch.setattr(semantic_preflight, "open_request", refuse)
+    settings = _semantic_settings()
+    first = run_semantic_preflight(settings=settings)
+    tried.clear()
+    second = run_semantic_preflight(settings=settings, previous=first)
+    assert tried == ["QDRANT_URL"]
+    assert second.to_dict() == first.to_dict()
+
+
+@pytest.mark.requires_network
+@pytest.mark.parametrize("status", ["200 OK", "500 Broken"])
+def test_an_answer_that_does_not_end_is_given_up(status):
+    """The connection's limit applies to each wait, so it never ends this one."""
+    stop = threading.Event()
+
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.recv(65536)
+            self.request.sendall(f"HTTP/1.1 {status}\r\n\r\n".encode())
+            try:
+                while not stop.wait(0.05):
+                    self.request.sendall(b" ")
+            except OSError:
+                pass
+
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Timer(8, stop.set).start()  # Ends the test if the check does not.
+        result = check_qdrant(f"http://127.0.0.1:{server.server_address[1]}", timeout_s=0.5)
+        in_time = not stop.is_set()
+        stop.set()
+        server.shutdown()
+    assert in_time and result.status is ServiceStatus.UNREACHABLE
