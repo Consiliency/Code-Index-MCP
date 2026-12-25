@@ -96,7 +96,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It runs treesitter-chunker 8's prewarm before the language pack's own
   prefetch: the pinned release manifest and the platform archive are checked
   by size and SHA-256 under one deadline (`--prewarm-deadline`, 300 seconds by
-  default), then the grammars are extracted from that archive with no further
+  default). HTTP 5xx, 408 and 429 and lost connections are retried within it, as
+  before; a wrong checksum is not. Then the grammars are extracted from that archive with no further
   download. A bundle that cannot be verified fails the command instead of
   falling back to the pack's first-use download. A cache that already holds
   the bundle verifies offline. The cache root's parent directories must be

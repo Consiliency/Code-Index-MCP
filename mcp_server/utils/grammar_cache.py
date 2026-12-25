@@ -454,15 +454,40 @@ def _backoff_delay(attempt: int, jitter: Callable[[], float]) -> float:
     return ceiling / 2 + jitter() * ceiling / 2
 
 
-#: Wall-clock budget for the verified platform-bundle prewarm.
+#: Wall-clock budget for the verified platform-bundle prewarm, retries included.
 PREWARM_DEADLINE_SECONDS = 300.0
+
+#: How treesitter-chunker 8 words a failed request: the HTTP status, or only the
+#: name of the exception, because its text could carry a proxy's credentials.
+_PREWARM_HTTP_STATUS = re.compile(r"\bHTTP (\d{3}) obtaining release artifact")
+_PREWARM_TRANSIENT_TRANSPORT = re.compile(
+    r"Could not read release artifact \((?:URLError|RemoteDisconnected|IncompleteRead|"
+    r"ConnectionResetError|ConnectionAbortedError|ConnectionRefusedError|BrokenPipeError|"
+    r"TimeoutError|SSLEOFError)\)"
+)
 
 
 class GrammarPrewarmError(RuntimeError):
     """The verified parser-bundle prewarm failed; the message is safe to log."""
 
 
-def prewarm_bundle(deadline_seconds: float = PREWARM_DEADLINE_SECONDS) -> Path:
+def _prewarm_failure_is_transient(message: str) -> bool:
+    """Same policy as :func:`classify_download_error`, for chunker 8's messages."""
+    status = _PREWARM_HTTP_STATUS.search(message)
+    if status is not None:
+        code = int(status.group(1))
+        return code in _TRANSIENT_HTTP_STATUSES or 500 <= code <= 599
+    return _PREWARM_TRANSIENT_TRANSPORT.search(message) is not None
+
+
+def prewarm_bundle(
+    deadline_seconds: float = PREWARM_DEADLINE_SECONDS,
+    *,
+    attempts: int = PREFETCH_ATTEMPTS,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+    jitter: Callable[[], float] = random.random,
+) -> Path:
     """Cache the pinned, checksum-verified parser bundle for this platform.
 
     treesitter-chunker 8 checks the language-pack release manifest and the
@@ -471,22 +496,45 @@ def prewarm_bundle(deadline_seconds: float = PREWARM_DEADLINE_SECONDS) -> Path:
     grammars from that archive without another download. Call it after
     :func:`configure_cache_dir`. Returns the archive path.
 
-    Raises :class:`GrammarPrewarmError` on a timeout, an integrity failure, an
-    unsupported platform or pack version, or a cache path other users can
-    replace.
+    Chunker makes one attempt. HTTP 5xx, 408 and 429 and lost or refused
+    connections are retried here with the backoff of :func:`prefetch`, within
+    the same deadline (Consiliency/Code-Index-MCP#131).
+
+    Raises :class:`GrammarPrewarmError` on a timeout, a download that keeps
+    failing, an integrity failure, an unsupported platform or pack version, or
+    a cache path other users can replace.
     """
     try:
         from chunker.prewarm import prewarm
     except ImportError as exc:
         raise GrammarPrewarmError("verified prewarm needs treesitter-chunker 8 or newer") from exc
-    try:
-        return Path(prewarm(deadline=deadline_seconds))
-    except TimeoutError as exc:
-        raise GrammarPrewarmError(str(exc) or "prewarm deadline exceeded") from None
-    except (RuntimeError, ValueError, OSError) as exc:
-        # Mirror and proxy URLs can carry credentials; keep only scheme, host and path.
-        detail = _URL.sub(lambda match: _safe_url(match.group(0)) or "<url>", str(exc))
-        raise GrammarPrewarmError(detail or type(exc).__name__) from None
+    started = clock()
+    remaining = deadline_seconds
+    attempt = 1
+    while True:
+        try:
+            return Path(prewarm(deadline=remaining))
+        except TimeoutError as exc:
+            raise GrammarPrewarmError(str(exc) or "prewarm deadline exceeded") from None
+        except (RuntimeError, ValueError, OSError) as exc:
+            # Mirror and proxy URLs can carry credentials; keep only scheme, host and path.
+            detail = _URL.sub(lambda match: _safe_url(match.group(0)) or "<url>", str(exc))
+            detail = detail or type(exc).__name__
+        if not _prewarm_failure_is_transient(detail):
+            raise GrammarPrewarmError(detail)
+        delay = _backoff_delay(attempt, jitter)
+        remaining = deadline_seconds - (clock() - started) - delay
+        if attempt >= attempts or remaining <= 0:
+            raise GrammarPrewarmError(f"{detail} (attempt {attempt}, giving up)")
+        logger.warning(
+            "Grammar bundle attempt %d/%d failed (%s); retrying in %.1fs",
+            attempt,
+            attempts,
+            detail,
+            delay,
+        )
+        sleep(delay)
+        attempt += 1
 
 
 def prefetch(
