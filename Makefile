@@ -365,7 +365,8 @@ agent-gate-local: agent-fast-local
 		tests/test_markdown_incomplete_blocks.py tests/test_plaintext_sentence_splitter.py \
 		tests/test_document_edge_cases.py tests/test_malformed_documents.py \
 		tests/test_unicode_documents.py tests/test_config_environment.py \
-		tests/test_local_config_files.py \
+		tests/test_local_config_files.py tests/test_v13_safety.py \
+		tests/test_v13_data_storage.py \
 		-q --no-cov
 	SEMANTIC_SEARCH_ENABLED=false $(UV_RUN) --extra dev pytest \
 		tests/test_grammar_registry.py tests/test_chunker_v7_contract.py \
