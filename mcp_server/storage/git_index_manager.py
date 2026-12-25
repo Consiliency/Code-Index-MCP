@@ -720,12 +720,15 @@ class GitAwareIndexManager:
         expected_registration_id: Optional[str] = None,
         require_auto_sync: bool = False,
         reason: Optional[str] = None,
+        retry_semantics: bool = False,
     ) -> IndexSyncResult:
         """Serialize repository synchronization through the shared per-repo lock.
 
         ``reason`` says why the caller asked; it is logged, and recorded in the
         force-full trace, whenever the sync ends up choosing a full rebuild
-        (Consiliency/Code-Index-MCP#145).
+        (Consiliency/Code-Index-MCP#145). ``retry_semantics`` lets an automatic
+        sync retry unfinished semantic work of a current index, where
+        :meth:`semantic_retry_wanted` allows it.
         """
         repo = self.registry.get_repository(repo_id)
         refusal = self._disabled_refusal(repo)
@@ -739,6 +742,7 @@ class GitAwareIndexManager:
                 expected_registration_id=expected_registration_id,
                 require_auto_sync=require_auto_sync,
                 reason=reason,
+                **({"retry_semantics": True} if retry_semantics else {}),
             )
 
     def repair_repository_drift(
@@ -921,6 +925,7 @@ class GitAwareIndexManager:
         expected_registration_id: Optional[str] = None,
         require_auto_sync: bool = False,
         reason: Optional[str] = None,
+        retry_semantics: bool = False,
     ) -> IndexSyncResult:
         """Sync under the repository lock; a force-full run owns a fresh trace.
 
@@ -935,6 +940,7 @@ class GitAwareIndexManager:
             "expected_registration_id": expected_registration_id,
             "require_auto_sync": require_auto_sync,
             "reason": reason,
+            **({"retry_semantics": True} if retry_semantics else {}),
         }
         repo_info = self.registry.get_repository(repo_id)
         refusal = self._disabled_refusal(repo_info)
@@ -1081,6 +1087,7 @@ class GitAwareIndexManager:
         expected_registration_id: Optional[str] = None,
         require_auto_sync: bool = False,
         reason: Optional[str] = None,
+        retry_semantics: bool = False,
     ) -> IndexSyncResult:
         """Sync index with repository's current git state.
 
@@ -1245,16 +1252,25 @@ class GitAwareIndexManager:
                     expected_registration_id=repo_info.registration_id,
                     require_auto_sync=require_auto_sync,
                 )
-            if semantic_incomplete and not require_auto_sync and not interrupted:
-                # Automatic same-commit syncs (one per file event) only report
-                # it: retrying there would repeat provider calls and create a
-                # vector collection each time. The next commit retries too.
+            if (
+                semantic_incomplete
+                and not interrupted
+                and (
+                    not require_auto_sync
+                    or (retry_semantics and self.semantic_retry_wanted(repo_info))
+                )
+            ):
+                # Other automatic same-commit syncs (one per file event) only
+                # report it: retrying there would repeat provider calls and
+                # create a vector collection each time. The ref poller asks a
+                # limited number of times, and the next commit retries too.
                 logger.info("Retrying unfinished semantic work of %s", repo_id)
                 return self._rebuild_repository_index_locked(
                     repo_id,
                     changes=ChangeSet(added=[], modified=[], deleted=[], renamed=[]),
                     changes_commit=current_commit,
                     expected_registration_id=repo_info.registration_id,
+                    require_auto_sync=require_auto_sync,
                     semantic_retry=True,
                 )
             return IndexSyncResult(
@@ -2552,6 +2568,28 @@ class GitAwareIndexManager:
             logger.warning("Grammar availability check failed (%s)", type(exc).__name__)
             return frozenset()
         return frozenset(language for language in languages if language not in missing)
+
+    def semantic_retry_wanted(self, repo_info: Any) -> bool:
+        """Whether semantic work of a usable index may be retried automatically.
+
+        Not after a build that ended its process: the same work could end this
+        one too. The dead build's record says so, also after a restart, until
+        an operator's sync or the next commit replaces the generation.
+        """
+        if getattr(self.dispatcher, "_semantic_enabled", False) is not True:
+            return False
+        if repo_info.staleness_reason:
+            return False  # Its sync could be a full rebuild.
+        problem = self._published_semantic_incomplete(repo_info)
+        return (
+            problem is not None
+            and problem.get("stage") != "interrupted"
+            and not interrupted_semantic_build(
+                Path(repo_info.path),
+                registration_id=repo_info.registration_id,
+                published_generation=repo_info.index_generation,
+            )
+        )
 
     @staticmethod
     def _read_generation_degradation(path: Path) -> Optional[Dict[str, Any]]:

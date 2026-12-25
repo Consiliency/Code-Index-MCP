@@ -41,6 +41,7 @@ from mcp_server.health.repository_readiness import (
 )
 from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.utils.semantic_indexer import SemanticIndexer
+from mcp_server.watcher import ref_poller
 from tests.test_issue_145_rebuild_decisions import _commit_all
 from tests.test_v13_data_storage import _build_semantic_fixture, runtime  # noqa: F401
 
@@ -182,6 +183,51 @@ def test_update_publishes_text_and_the_next_sync_repairs_only_the_gap(index, mon
     assert index.written == ["zebra.py"]
     assert _semantic(index).ready
     assert index.manager.sync_repository_index(index.repo_id).action == "up_to_date"
+
+
+def test_quiet_repository_is_repaired_by_the_ref_poller(index, monkeypatch):
+    _add(index, "zebra")
+    with monkeypatch.context() as patch:
+        _break_semantics(patch, "embedding")
+        index.manager.sync_repository_index(index.repo_id)
+    now = [1000.0]
+    monkeypatch.setattr(ref_poller, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    resolver = SimpleNamespace(classify=lambda _path: None)
+    poller = ref_poller.RefPoller(index.registry, index.manager, None, resolver)
+
+    index.written.clear()
+    poller._poll_one(index.registry.get(index.repo_id))
+    assert index.written == []
+    now[0] += 300
+    poller._poll_one(index.registry.get(index.repo_id))
+
+    assert index.written == ["zebra.py"]
+    assert _semantic(index).ready
+
+
+def test_work_that_ended_a_process_is_not_retried_automatically(index, monkeypatch):
+    _add(index, "zebra")
+    with monkeypatch.context() as patch:
+        _break_semantics(patch, "embedding")
+        index.manager.sync_repository_index(index.repo_id)
+    assert index.manager.semantic_retry_wanted(index.registry.get(index.repo_id))
+
+    # An automatic retry hangs until the process ends; another process takes over.
+    _die_during_build(index, monkeypatch, semantic=True)
+    assert not index.manager.semantic_retry_wanted(index.registry.get(index.repo_id))
+    index.manager.sync_repository_index(index.repo_id, require_auto_sync=True)
+    info = index.registry.get(index.repo_id)
+    assert info.staleness_reason is None
+    assert not index.manager.semantic_retry_wanted(info)
+    index.written.clear()
+    automatic = index.manager.sync_repository_index(
+        index.repo_id, require_auto_sync=True, retry_semantics=True
+    )
+    assert automatic.action == "up_to_date" and index.written == []
+
+    # An operator still can.
+    index.manager.sync_repository_index(index.repo_id)
+    assert index.written == ["zebra.py"]
 
 
 def test_next_commit_also_repairs_the_gap(index, monkeypatch):
