@@ -377,6 +377,9 @@ agent-gate-local: agent-fast-local
 		tests/test_chunker_scheme_recovery.py tests/test_chunker_identity_migration.py \
 		tests/test_sandbox_default_on.py tests/integration/test_sigterm_shutdown.py \
 		tests/test_index_kit_workflow.py -q --no-cov
+	SEMANTIC_SEARCH_ENABLED=false $(UV_RUN) --extra dev pytest \
+		tests/test_claims_retained_identity.py tests/test_claims_successor.py \
+		tests/test_mcp_protocol_receipts.py -q --no-cov
 	$(MAKE) release-smoke
 	SEMANTIC_SEARCH_ENABLED=false $(UV_RUN) --extra dev pytest \
 		tests/test_multi_repo_production_matrix.py \
