@@ -29,6 +29,7 @@ from mcp_server.storage.git_index_manager import IndexSyncResult
 from mcp_server.storage.store_registry import StoreRegistry
 from mcp_server.watcher import sweeper as sweeper_module
 from mcp_server.watcher.file_watcher import _Handler
+from mcp_server.watcher.ref_poller import RefPoller
 from mcp_server.watcher.sweeper import WatcherSweeper
 from mcp_server.watcher_multi_repo import MultiRepositoryHandler, MultiRepositoryWatcher
 from tests.test_v13_data_storage import runtime  # noqa: F401 - fixture
@@ -204,7 +205,7 @@ def test_changes_during_reconciliation_become_one_follow_up(stalled):
 
 
 # ---------------------------------------------------------------------------
-# Recovery without a ref poller, as in ``repository watch``
+# Recovery by the rescans alone, without a ref poller
 # ---------------------------------------------------------------------------
 
 
@@ -505,6 +506,37 @@ def test_stop_ends_a_commit_sync_that_waits_for_the_writer_lock(idle, monkeypatc
     stopper.join()
     assert ended
     assert idle.info().last_indexed_commit != head
+
+
+@pytest.mark.parametrize("kind", ["RefPoller", "FileWatcher"])
+def test_stop_ends_a_sync_of_another_worker_that_waits_for_the_writer_lock(
+    idle, monkeypatch, caplog, kind
+):
+    head = idle.commit_file("added.py", "added_value = 1\n")
+    waiting = threading.Event()
+    check_wait = lock_registry._check_wait
+    monkeypatch.setattr(
+        lock_registry, "_check_wait", lambda *args: waiting.set() or check_wait(*args)
+    )
+    with lock_registry.acquire(idle.repo_id, repo_path=idle.repo):
+        if kind == "RefPoller":
+            worker = RefPoller(
+                idle.registry, idle.manager, idle.manager.dispatcher, idle.watcher.repo_resolver
+            )
+            worker.start()
+        else:
+            ctx = idle.watcher.repo_resolver.resolve(idle.repo)
+            worker = _Handler(idle.manager.dispatcher, ctx=ctx, index_manager=idle.manager)
+            worker.on_any_event(FileModifiedEvent(str(idle.repo / "added.py")))
+        assert waiting.wait(20)
+        stopper = threading.Thread(target=worker.stop)
+        stopper.start()
+        stopper.join(5)
+        ended = not stopper.is_alive()
+    stopper.join()
+    assert ended
+    assert idle.info().last_indexed_commit != head
+    assert "WriterWaitCancelled" not in caplog.text
 
 
 def test_repository_watch_indexes_a_commit_made_before_it_started(idle, monkeypatch):

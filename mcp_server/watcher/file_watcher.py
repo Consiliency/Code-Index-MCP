@@ -19,6 +19,7 @@ from ..core.ignore_patterns import build_walker_filter
 from ..core.path_resolver import PathResolver
 from ..core.repo_context import RepoContext
 from ..dispatcher.dispatcher_enhanced import EnhancedDispatcher
+from ..indexing.lock_registry import WriterWaitCancelled, lock_registry
 from ..plugins.language_registry import get_all_extensions
 from .event_queue import BoundedObserver, ChangeBuffer, Changes, event_paths
 from .sweeper import SYNCED_ACTIONS, sync_needs_retry
@@ -172,11 +173,13 @@ class _Handler(FileSystemEventHandler):
             return self._pending.take()
 
     def _drain_loop(self) -> None:
-        while not self._stop_event.is_set():
-            changes = self._take_due()
-            if changes is not None:
-                self._apply_changes(changes, lambda: not self._stop_event.is_set())
-            self._stop_event.wait(self.DRAIN_TICK_SECONDS)
+        # Stopping must not wait out another process's build.
+        with lock_registry.waits_end_with(self._stop_event):
+            while not self._stop_event.is_set():
+                changes = self._take_due()
+                if changes is not None:
+                    self._apply_changes(changes, lambda: not self._stop_event.is_set())
+                self._stop_event.wait(self.DRAIN_TICK_SECONDS)
 
     def _apply_changes(self, changes: Changes, keep_running: Callable[[], bool]) -> None:
         if changes.shed:
@@ -203,6 +206,8 @@ class _Handler(FileSystemEventHandler):
             paths = {path for event in changes.events for path in event_paths(event)}
             # The rules cover the root only.
             ignored = {p for p in paths if p.absolute().is_relative_to(root) and rules(p)}
+        except WriterWaitCancelled:
+            return  # The watch ended, or the process is shutting down.
         except Exception as exc:
             logger.error("watcher drain failed (%s)", type(exc).__name__)
             self._retry_later()

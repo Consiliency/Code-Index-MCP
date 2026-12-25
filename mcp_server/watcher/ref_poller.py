@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, Tuple
 
 from ..config.index_config import skip_disabled_repository
 from ..health.repository_readiness import RepositoryReadinessState
+from ..indexing.lock_registry import WriterWaitCancelled, lock_registry
 
 logger = logging.getLogger(__name__)
 
@@ -55,10 +56,19 @@ class RefPoller:
             self._thread.join()
 
     def _run(self) -> None:
+        # Stopping must not wait out another process's build.
+        with lock_registry.waits_end_with(self._stop_event):
+            self._poll_until_stopped()
+
+    def _poll_until_stopped(self) -> None:
         while not self._stop_event.is_set():
             for repo in self._registry.list_all():
+                if self._stop_event.is_set():
+                    return
                 try:
                     self._poll_one(repo)
+                except WriterWaitCancelled:
+                    return
                 except Exception as exc:
                     logger.error(
                         "Unhandled error polling repo %s (%s)",
