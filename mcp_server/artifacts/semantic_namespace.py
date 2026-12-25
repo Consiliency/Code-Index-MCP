@@ -89,7 +89,15 @@ class SemanticNamespaceResolver:
         raw = endpoint.strip()
         if not raw:
             return None
-        parsed = urlsplit(raw)
+        try:
+            parsed = urlsplit(raw)
+            _ = parsed.port
+        except ValueError:
+            # The standard text quotes the address, which can hold a password.
+            raise ValueError(
+                "A model server address cannot be read. Check its port, and write '/', '?', "
+                "'#' and '@' in a user name or password as %2F, %3F, %23 and %40."
+            ) from None
         scheme = parsed.scheme.lower() if parsed.scheme else "http"
         hostname = (parsed.hostname or "").lower()
         if not hostname:

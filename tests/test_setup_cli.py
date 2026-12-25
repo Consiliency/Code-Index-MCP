@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 
+import pytest
 from click.testing import CliRunner
 
 from mcp_server.cli.setup_commands import setup
@@ -160,3 +161,11 @@ def test_setup_semantic_bootstraps_missing_collection_when_not_dry_run(monkeypat
     assert result.exit_code == 0
     assert calls["count"] == 2
     assert "Collection bootstrap: created" in result.output
+
+
+def test_setup_semantic_names_a_bad_qdrant_port_without_the_address(capsys):
+    with pytest.raises(SystemExit) as refused:
+        setup.main(["semantic", "--qdrant-url", "http://user:hid/den@localhost"], "setup")
+    captured = capsys.readouterr()
+    assert refused.value.code == 1 and "must end in its port" in captured.err
+    assert "hid" not in captured.out + captured.err

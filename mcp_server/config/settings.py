@@ -13,7 +13,7 @@ from enum import Enum
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 import yaml
 from pydantic import BaseModel, Field, model_validator, validator
@@ -1244,6 +1244,32 @@ _COMMERCIAL_MODEL_DOMAINS = (
 )
 
 
+#: Stands for an address that cannot be shown safely.
+HIDDEN_ADDRESS = "the configured address"
+
+
+def shown_address(url: str) -> str:
+    """Return *url* as messages and reports may show it: no credentials, query or fragment.
+
+    An unescaped "/", "?" or "#" in a password moves its rest, and the "@", out of the host
+    part. The parts of such an address are not what they seem, so none of it is shown.
+    """
+    try:
+        parts = urlsplit(url.strip())
+        _ = parts.port  # Raises for a bad one, which can be a piece of a password.
+    except ValueError:
+        return HIDDEN_ADDRESS
+    if "@" in parts.path + parts.query + parts.fragment:
+        return HIDDEN_ADDRESS
+    host = parts.netloc.rpartition("@")[2]
+    return parts._replace(netloc=host, query="", fragment="").geturl()
+
+
+def shown_host(url: str) -> str:
+    """Return the host of *url* for a message, under the rules of :func:`shown_address`."""
+    return urlsplit(shown_address(url)).hostname or "the configured host"
+
+
 def is_known_hosted_endpoint(url: str) -> bool:
     """Return whether the address is readable and on the list of hosted model APIs."""
     try:
@@ -1395,7 +1421,7 @@ def endpoint_api_key(url: str, key: Optional[str], setting: str) -> str:
         reason = "the endpoint is a hosted API or has an unreadable address"
     else:
         remedy = "its key, or to any value that is not a placeholder if the server checks none"
-        reason = f"{urlparse(url.strip()).hostname} is not known to be private"
+        reason = f"{shown_host(url)} is not known to be private"
     raise ModelEndpointRefused(
         f"Set {setting} to {remedy}. It is missing, blank or a placeholder, and {reason}, "
         "so nothing was sent to it."

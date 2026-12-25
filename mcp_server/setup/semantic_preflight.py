@@ -10,13 +10,13 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 from urllib import error, request
-from urllib.parse import urlsplit
 
 from mcp_server.artifacts.semantic_namespace import SemanticNamespaceResolver
 from mcp_server.artifacts.semantic_profiles import SemanticProfile, SemanticProfileRegistry
 from mcp_server.config.env_vars import QdrantAuthConfigError, resolve_qdrant_server_api_key
 from mcp_server.config.model_http import open_request
 from mcp_server.config.settings import (
+    HIDDEN_ADDRESS,
     ModelEndpointRefused,
     Settings,
     commercial_egress_allowed,
@@ -25,6 +25,7 @@ from mcp_server.config.settings import (
     learned_models_allowed,
     permitted_api_key,
     profile_endpoint_setting,
+    shown_address,
     voyage_api_key,
 )
 
@@ -237,18 +238,15 @@ def _read_http_error(exc: error.HTTPError, key: Optional[str] = None) -> Tuple[i
     return exc.code, body.replace(key, "[redacted]") if len(key) >= 8 else body
 
 
-def _unreachable(base_url: str, exc: Exception) -> Tuple[str, str]:
-    """Return the address without credentials or query, and a reason that quotes neither."""
-    try:
-        parts = urlsplit(base_url)
-        if "@" in parts.path + parts.query + parts.fragment:
-            raise ValueError  # An unescaped "/", "?" or "#" in the credentials.
-        address = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}{parts.path}"
-    except ValueError:
-        address = "the configured address"
-    # Others, such as an HTTPException, can quote the address or whatever the server sent.
+def _unreachable(address: str, exc: Exception) -> str:
+    """Say why the server at *address*, as :func:`shown_address` gave it, did not answer.
+
+    Only system errors and decoding errors keep their text. Others, such as an HTTPException,
+    can quote the address, a header or whatever the server sent. So can any error if the
+    address itself is not fit to be shown.
+    """
     known = isinstance(exc, (OSError, json.JSONDecodeError, UnicodeDecodeError))
-    return address, str(exc) if known else type(exc).__name__
+    return str(exc) if known and address != HIDDEN_ADDRESS else type(exc).__name__
 
 
 def _redacted_auth_headers(api_key_env: str) -> Dict[str, str]:
@@ -423,6 +421,7 @@ def resolve_enrichment_model(
 def check_qdrant(qdrant_url: str, timeout_s: float = 5.0) -> CheckResult:
     """Check Qdrant API reachability."""
     probe = qdrant_url.rstrip("/") + "/collections"
+    address = shown_address(qdrant_url)
     try:
         headers = _qdrant_auth_headers()
     except QdrantAuthConfigError as exc:
@@ -430,7 +429,7 @@ def check_qdrant(qdrant_url: str, timeout_s: float = 5.0) -> CheckResult:
             name="qdrant",
             status=ServiceStatus.MISCONFIGURED,
             message=str(exc),
-            details={"url": qdrant_url, "failure_class": "qdrant_api_key_missing"},
+            details={"url": address, "failure_class": "qdrant_api_key_missing"},
             fixes=[_QDRANT_API_KEY_FIX],
         )
     try:
@@ -441,13 +440,13 @@ def check_qdrant(qdrant_url: str, timeout_s: float = 5.0) -> CheckResult:
             status=ServiceStatus.READY,
             message="Qdrant is reachable",
             details={
-                "url": qdrant_url,
+                "url": address,
                 "collections": len(collections),
                 "failure_class": None,
             },
         )
     except ModelEndpointRefused as exc:
-        return _refused_result("qdrant", str(exc), {"url": qdrant_url})
+        return _refused_result("qdrant", str(exc), {"url": address})
     except error.HTTPError as exc:
         status_code, body = _read_http_error(exc)
         fixes = [
@@ -459,9 +458,9 @@ def check_qdrant(qdrant_url: str, timeout_s: float = 5.0) -> CheckResult:
         return CheckResult(
             name="qdrant",
             status=ServiceStatus.UNREACHABLE,
-            message=f"Qdrant probe failed at {qdrant_url} with HTTP {status_code}",
+            message=f"Qdrant probe failed at {address} with HTTP {status_code}",
             details={
-                "url": qdrant_url,
+                "url": address,
                 "http_status": status_code,
                 "error": body,
                 "failure_class": "qdrant_unreachable",
@@ -469,11 +468,12 @@ def check_qdrant(qdrant_url: str, timeout_s: float = 5.0) -> CheckResult:
             fixes=fixes,
         )
     except (error.URLError, TimeoutError, ValueError, OSError) as exc:
+        reason = _unreachable(address, exc)
         return CheckResult(
             name="qdrant",
             status=ServiceStatus.UNREACHABLE,
-            message=f"Qdrant is not reachable at {qdrant_url}: {exc}",
-            details={"url": qdrant_url, "error": str(exc), "failure_class": "qdrant_unreachable"},
+            message=f"Qdrant is not reachable at {address}: {reason}",
+            details={"url": address, "error": reason, "failure_class": "qdrant_unreachable"},
             fixes=[
                 "Run setup semantic to auto-start local Qdrant via Docker",
                 "Or set QDRANT_URL to a reachable server endpoint",
@@ -484,6 +484,7 @@ def check_qdrant(qdrant_url: str, timeout_s: float = 5.0) -> CheckResult:
 def check_openai_compatible(base_url: str, timeout_s: float = 5.0) -> CheckResult:
     """Check OpenAI-compatible embeddings endpoint reachability."""
     probe = base_url.rstrip("/") + "/models"
+    address = shown_address(base_url)
     try:
         payload = _http_get_json(
             probe,
@@ -498,10 +499,10 @@ def check_openai_compatible(base_url: str, timeout_s: float = 5.0) -> CheckResul
             name="embedding_openai_compatible",
             status=ServiceStatus.READY,
             message="OpenAI-compatible embedding endpoint is reachable",
-            details={"base_url": base_url, "models": model_ids[:5], "failure_class": None},
+            details={"base_url": address, "models": model_ids[:5], "failure_class": None},
         )
     except ModelEndpointRefused as exc:
-        return _refused_result("embedding_openai_compatible", str(exc), {"base_url": base_url})
+        return _refused_result("embedding_openai_compatible", str(exc), {"base_url": address})
     except error.HTTPError as exc:
         status_code, body = _read_http_error(exc)
         return CheckResult(
@@ -509,7 +510,7 @@ def check_openai_compatible(base_url: str, timeout_s: float = 5.0) -> CheckResul
             status=ServiceStatus.UNREACHABLE,
             message=f"OpenAI-compatible endpoint probe failed with HTTP {status_code}",
             details={
-                "base_url": base_url,
+                "base_url": address,
                 "http_status": status_code,
                 "error": body,
                 "failure_class": "embedding_endpoint_unreachable",
@@ -520,13 +521,14 @@ def check_openai_compatible(base_url: str, timeout_s: float = 5.0) -> CheckResul
             ],
         )
     except (error.URLError, TimeoutError, ValueError, OSError) as exc:
+        reason = _unreachable(address, exc)
         return CheckResult(
             name="embedding_openai_compatible",
             status=ServiceStatus.UNREACHABLE,
-            message=f"OpenAI-compatible endpoint is not reachable at {base_url}: {exc}",
+            message=f"OpenAI-compatible endpoint is not reachable at {address}: {reason}",
             details={
-                "base_url": base_url,
-                "error": str(exc),
+                "base_url": address,
+                "error": reason,
                 "failure_class": "embedding_endpoint_unreachable",
             },
             fixes=[
@@ -642,13 +644,14 @@ def check_enrichment_chat(
     timeout_s: float,
 ) -> CheckResult:
     """Send a minimal chat smoke to the enrichment endpoint, if policy permits it."""
+    address = shown_address(base_url)
 
     def denied(reason: str) -> CheckResult:
         return _build_unavailable_result(
             name="enrichment_chat",
             message=reason,
             failure_class="deployment_policy",
-            details={"base_url": base_url, "model": model, "api_key_env": api_key_env},
+            details={"base_url": address, "model": model, "api_key_env": api_key_env},
             fixes=[
                 "Point the profile's summarization endpoint at a private server, "
                 "under a deployment profile which permits learned models",
@@ -667,7 +670,7 @@ def check_enrichment_chat(
         return _refused_result(
             "enrichment_chat",
             str(exc),
-            {"base_url": base_url, "model": model, "api_key_env": api_key_env},
+            {"base_url": address, "model": model, "api_key_env": api_key_env},
         )
     key_present = bool((os.getenv(api_key_env) or "").strip())
 
@@ -700,7 +703,7 @@ def check_enrichment_chat(
                 message="Enrichment endpoint returned no chat choices",
                 failure_class="chat_response_invalid",
                 details={
-                    "base_url": base_url,
+                    "base_url": address,
                     "model": effective_model,
                     "configured_model": model,
                     "effective_model": effective_model,
@@ -720,7 +723,7 @@ def check_enrichment_chat(
             status=ServiceStatus.READY,
             message="Enrichment chat smoke succeeded",
             details={
-                "base_url": base_url,
+                "base_url": address,
                 "model": effective_model,
                 "configured_model": model,
                 "effective_model": effective_model,
@@ -738,7 +741,7 @@ def check_enrichment_chat(
         return _refused_result(
             "enrichment_chat",
             str(exc),
-            {"base_url": base_url, "model": effective_model, "api_key_env": api_key_env},
+            {"base_url": address, "model": effective_model, "api_key_env": api_key_env},
         )
     except error.HTTPError as exc:
         status_code, body = _read_http_error(exc, api_key)
@@ -753,7 +756,7 @@ def check_enrichment_chat(
             status=ServiceStatus.MISCONFIGURED,
             message=message,
             details={
-                "base_url": base_url,
+                "base_url": address,
                 "model": effective_model,
                 "configured_model": model,
                 "effective_model": effective_model,
@@ -780,13 +783,13 @@ def check_enrichment_chat(
         http.client.HTTPException,
         RecursionError,
     ) as exc:
-        address, reason = _unreachable(base_url, exc)
+        reason = _unreachable(address, exc)
         return CheckResult(
             name="enrichment_chat",
             status=ServiceStatus.UNREACHABLE,
             message=f"Enrichment endpoint is not reachable at {address}: {reason}",
             details={
-                "base_url": base_url,
+                "base_url": address,
                 "model": effective_model,
                 "configured_model": model,
                 "effective_model": effective_model,
@@ -815,7 +818,8 @@ def check_embedding_smoke(
     timeout_s: float,
 ) -> CheckResult:
     """Send an embedding smoke and verify vector length."""
-    details = {"base_url": base_url, "model": model, "api_key_env": api_key_env}
+    address = shown_address(base_url)
+    details = {"base_url": address, "model": model, "api_key_env": api_key_env}
     setting = profile_endpoint_setting("SEMANTIC_EMBEDDING_BASE_URL", "the embedding address")
     if not learned_models_allowed():
         return _refused_result(
@@ -852,7 +856,7 @@ def check_embedding_smoke(
                 message="Embedding endpoint returned no vectors",
                 failure_class="embedding_response_invalid",
                 details={
-                    "base_url": base_url,
+                    "base_url": address,
                     "model": model,
                     "api_key_env": api_key_env,
                     "api_key_present": key_present,
@@ -873,7 +877,7 @@ def check_embedding_smoke(
                     f"expected {expected_dimension}, got {actual_dimension}"
                 ),
                 details={
-                    "base_url": base_url,
+                    "base_url": address,
                     "model": model,
                     "api_key_env": api_key_env,
                     "api_key_present": key_present,
@@ -891,7 +895,7 @@ def check_embedding_smoke(
             status=ServiceStatus.READY,
             message="Embedding smoke succeeded",
             details={
-                "base_url": base_url,
+                "base_url": address,
                 "model": model,
                 "api_key_env": api_key_env,
                 "api_key_present": key_present,
@@ -909,7 +913,7 @@ def check_embedding_smoke(
             status=ServiceStatus.MISCONFIGURED,
             message=f"Embedding endpoint rejected the smoke request with HTTP {status_code}",
             details={
-                "base_url": base_url,
+                "base_url": address,
                 "model": model,
                 "api_key_env": api_key_env,
                 "api_key_present": key_present,
@@ -931,13 +935,13 @@ def check_embedding_smoke(
         http.client.HTTPException,
         RecursionError,
     ) as exc:
-        address, reason = _unreachable(base_url, exc)
+        reason = _unreachable(address, exc)
         return CheckResult(
             name="embedding_vector",
             status=ServiceStatus.UNREACHABLE,
             message=f"Embedding endpoint is not reachable at {address}: {reason}",
             details={
-                "base_url": base_url,
+                "base_url": address,
                 "model": model,
                 "api_key_env": api_key_env,
                 "api_key_present": key_present,
@@ -962,6 +966,7 @@ def check_qdrant_collection(
     namespace_resolver: Optional[SemanticNamespaceResolver] = None,
 ) -> CheckResult:
     """Validate Qdrant collection identity and vector shape without mutating it."""
+    address = shown_address(qdrant_url)
     resolver = namespace_resolver or SemanticNamespaceResolver()
     normalized_collection = resolver.normalize_collection_name(collection_name)
     try:
@@ -972,7 +977,7 @@ def check_qdrant_collection(
             status=ServiceStatus.MISCONFIGURED,
             message=str(exc),
             details={
-                "qdrant_url": qdrant_url,
+                "qdrant_url": address,
                 "collection_name": collection_name,
                 "normalized_collection_name": normalized_collection,
                 "failure_class": "qdrant_api_key_missing",
@@ -1006,7 +1011,7 @@ def check_qdrant_collection(
                 status=ServiceStatus.MISCONFIGURED,
                 message="Qdrant collection shape does not match the active profile",
                 details={
-                    "qdrant_url": qdrant_url,
+                    "qdrant_url": address,
                     "collection_name": collection_name,
                     "normalized_collection_name": normalized_collection,
                     "expected_dimension": expected_dimension,
@@ -1027,7 +1032,7 @@ def check_qdrant_collection(
             status=ServiceStatus.READY,
             message="Qdrant collection matches the active profile",
             details={
-                "qdrant_url": qdrant_url,
+                "qdrant_url": address,
                 "collection_name": collection_name,
                 "normalized_collection_name": normalized_collection,
                 "expected_dimension": expected_dimension,
@@ -1041,7 +1046,7 @@ def check_qdrant_collection(
         return _refused_result(
             "qdrant_collection",
             str(exc),
-            {"qdrant_url": qdrant_url, "collection_name": collection_name},
+            {"qdrant_url": address, "collection_name": collection_name},
         )
     except error.HTTPError as exc:
         status_code, body = _read_http_error(exc)
@@ -1051,7 +1056,7 @@ def check_qdrant_collection(
                 status=ServiceStatus.MISCONFIGURED,
                 message="Qdrant collection is missing for the active semantic profile",
                 details={
-                    "qdrant_url": qdrant_url,
+                    "qdrant_url": address,
                     "collection_name": collection_name,
                     "normalized_collection_name": normalized_collection,
                     "expected_dimension": expected_dimension,
@@ -1072,7 +1077,7 @@ def check_qdrant_collection(
             status=ServiceStatus.UNREACHABLE,
             message=f"Qdrant collection probe failed with HTTP {status_code}",
             details={
-                "qdrant_url": qdrant_url,
+                "qdrant_url": address,
                 "collection_name": collection_name,
                 "normalized_collection_name": normalized_collection,
                 "http_status": status_code,
@@ -1085,15 +1090,16 @@ def check_qdrant_collection(
             ],
         )
     except (error.URLError, TimeoutError, ValueError, OSError) as exc:
+        reason = _unreachable(address, exc)
         return CheckResult(
             name="qdrant_collection",
             status=ServiceStatus.UNREACHABLE,
-            message=f"Qdrant collection is not reachable at {qdrant_url}: {exc}",
+            message=f"Qdrant collection is not reachable at {address}: {reason}",
             details={
-                "qdrant_url": qdrant_url,
+                "qdrant_url": address,
                 "collection_name": collection_name,
                 "normalized_collection_name": normalized_collection,
-                "error": str(exc),
+                "error": reason,
                 "failure_class": "qdrant_unreachable",
             },
             fixes=[
@@ -1245,6 +1251,7 @@ def bootstrap_active_profile_collection(
     profile_check, _, selected_profile = resolve_profile_registry(settings, profile=profile)
     selected_profile_id = profile or settings.get_semantic_default_profile()
     qdrant_url = os.getenv("QDRANT_URL", f"http://{settings.qdrant_host}:{settings.qdrant_port}")
+    address = shown_address(qdrant_url)
 
     if not profile_check.ok or selected_profile is None:
         blocker = _build_semantic_write_blocker([profile_check])
@@ -1254,7 +1261,7 @@ def bootstrap_active_profile_collection(
             profile_id=selected_profile_id,
             collection_name=None,
             normalized_collection_name=None,
-            qdrant_url=qdrant_url,
+            qdrant_url=address,
             expected_dimension=None,
             expected_distance_metric=None,
             blocker=None if blocker is None else blocker.to_dict(),
@@ -1277,7 +1284,7 @@ def bootstrap_active_profile_collection(
             profile_id=selected_profile.profile_id,
             collection_name=collection_name,
             normalized_collection_name=normalized_collection_name,
-            qdrant_url=qdrant_url,
+            qdrant_url=address,
             expected_dimension=vector_dimension,
             expected_distance_metric=distance_metric,
             blocker=None if blocker is None else blocker.to_dict(),
@@ -1305,7 +1312,7 @@ def bootstrap_active_profile_collection(
             profile_id=selected_profile.profile_id,
             collection_name=collection_name,
             normalized_collection_name=normalized_collection_name,
-            qdrant_url=qdrant_url,
+            qdrant_url=address,
             expected_dimension=vector_dimension,
             expected_distance_metric=distance_metric,
             blocker={
@@ -1321,7 +1328,7 @@ def bootstrap_active_profile_collection(
             profile_id=selected_profile.profile_id,
             collection_name=collection_name,
             normalized_collection_name=normalized_collection_name,
-            qdrant_url=qdrant_url,
+            qdrant_url=address,
             expected_dimension=vector_dimension,
             expected_distance_metric=distance_metric,
             blocker={
@@ -1342,7 +1349,7 @@ def bootstrap_active_profile_collection(
         profile_id=selected_profile.profile_id,
         collection_name=collection_name,
         normalized_collection_name=normalized_collection_name,
-        qdrant_url=qdrant_url,
+        qdrant_url=address,
         expected_dimension=vector_dimension,
         expected_distance_metric=distance_metric,
         blocker=None,
@@ -1365,6 +1372,8 @@ def run_semantic_preflight(
     profile_check, _, selected_profile = resolve_profile_registry(settings, profile=profile)
     namespace_resolver = SemanticNamespaceResolver()
 
+    qdrant_url = os.getenv("QDRANT_URL", f"http://{settings.qdrant_host}:{settings.qdrant_port}")
+    address = shown_address(qdrant_url)
     selected_profile_id = profile or settings.get_semantic_default_profile()
     provider = ""
     embedding_base = ""
@@ -1418,9 +1427,6 @@ def run_semantic_preflight(
             failure_class="profile_registry_invalid",
             fixes=["Repair semantic profile configuration before re-running preflight"],
         )
-        qdrant_url = os.getenv(
-            "QDRANT_URL", f"http://{settings.qdrant_host}:{settings.qdrant_port}"
-        )
         qdrant_check = check_qdrant(qdrant_url, timeout_s=timeout)
         collection_check = _build_unavailable_result(
             name="qdrant_collection",
@@ -1446,9 +1452,6 @@ def run_semantic_preflight(
             api_key_env=enrichment_api_key_env,
             timeout_s=timeout,
         )
-        qdrant_url = os.getenv(
-            "QDRANT_URL", f"http://{settings.qdrant_host}:{settings.qdrant_port}"
-        )
         qdrant_check = check_qdrant(qdrant_url, timeout_s=timeout)
         if qdrant_check.ok:
             collection_check = check_qdrant_collection(
@@ -1465,7 +1468,7 @@ def run_semantic_preflight(
                 status=ServiceStatus.UNREACHABLE,
                 message="Qdrant collection validation skipped because Qdrant is unreachable",
                 details={
-                    "qdrant_url": qdrant_url,
+                    "qdrant_url": address,
                     "collection_name": collection_name,
                     "normalized_collection_name": namespace_resolver.normalize_collection_name(
                         collection_name
@@ -1506,7 +1509,7 @@ def run_semantic_preflight(
             "semantic_enabled": settings.semantic_search_enabled,
             "selected_profile": selected_profile_id,
             "provider": provider,
-            "qdrant_url": qdrant_url,
+            "qdrant_url": address,
             "vector_dimension": vector_dimension,
             "distance_metric": namespace_resolver.normalize_distance_metric(distance_metric),
             "collection_name": collection_name,
@@ -1514,13 +1517,13 @@ def run_semantic_preflight(
                 collection_name
             ),
             "embedding": {
-                "base_url": embedding_base,
+                "base_url": shown_address(embedding_base),
                 "model": embedding_model,
                 "api_key_env": embedding_api_key_env,
                 "api_key_present": bool(os.getenv(embedding_api_key_env)),
             },
             "enrichment": {
-                "base_url": enrichment_base,
+                "base_url": shown_address(enrichment_base),
                 "model": enrichment_check.details.get("configured_model", enrichment_model),
                 "configured_model": enrichment_check.details.get(
                     "configured_model", enrichment_model

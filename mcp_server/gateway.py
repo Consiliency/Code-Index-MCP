@@ -33,7 +33,7 @@ from .client_types import ClientSearchResult, SearchRequestError
 from .config.environment import is_production as _is_production
 from .config.environment import load_local_env_files
 from .config.index_config import INDEXING_DISABLED
-from .config.settings import get_settings
+from .config.settings import get_settings, shown_address
 from .config.validation import (
     WEAK_CREDENTIAL_BLOCKLIST,
     render_validation_errors_to_stderr,
@@ -2068,7 +2068,7 @@ async def get_search_capabilities(
         "semantic_config": {
             "enabled": semantic_generation_scoped_ready,
             "api_key_configured": bool(voyage_key),
-            "openai_api_base": openai_base,
+            "openai_api_base": openai_base and shown_address(openai_base),
             "semantic_enabled_flag": semantic_enabled,
             "status": "ready" if semantic_generation_scoped_ready else "not_configured",
             # Semantic queries go through the dispatcher's generation-scoped
