@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from mcp_server.plugins.markdown_plugin.document_parser import MarkdownParser
+from mcp_server.plugins.markdown_plugin.plugin import MarkdownPlugin
 from mcp_server.storage.git_index_manager import GitAwareIndexManager
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo, git
 
@@ -66,3 +67,49 @@ def test_a_line_no_block_accepts_is_a_paragraph(line):
     tree = MarkdownParser().parse(f"before\n\n{line}\nafter")
     assert [node["type"] for node in tree["children"]] == ["paragraph", "paragraph"]
     assert tree["children"][1]["position"] == {"start": {"line": 3}, "end": {"line": 4}}
+
+
+FENCED = {
+    "longer-backticks": "````md\n```python\n# not a heading\n```\n````",
+    "longer-tildes": "~~~~\n~~~\n# not a heading\n~~~\n~~~~",
+    "backticks-in-tildes": "~~~\n```\n# not a heading\n~~~",
+    "tildes-in-backticks": "```\n~~~\n# not a heading\n```",
+    "longer-closing-fence": "```\n# not a heading\n`````  ",
+    "text-after-fence": "```\n``` python\n# not a heading\n```",
+    "starts-with-dashes": "```yaml\n---\ntitle: x\n---\n# not a heading\n```",
+}
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("block", FENCED.values(), ids=FENCED)
+def test_only_a_matching_fence_closes_a_block(block, newline):
+    source = f"# One\n\n{block}\n\n## Two\n\ntext\n"
+
+    shard = MarkdownPlugin().indexFile("a.md", source.replace("\n", newline))
+
+    headings = [(s["symbol"], s["line"]) for s in shard["symbols"] if s["kind"] == "heading"]
+    assert headings == [("One", 1), ("Two", source.split("\n").index("## Two") + 1)]
+
+
+@pytest.mark.parametrize("fence", ["````", "~~~"])
+def test_a_fence_interrupts_a_paragraph(fence):
+    ast = MarkdownParser().parse(f"text\n{fence}js\ncode\n{fence}\nmore")
+
+    assert [node["type"] for node in ast["children"]] == ["paragraph", "code", "paragraph"]
+    assert (ast["children"][1]["lang"], ast["children"][1]["value"]) == ("js", "code")
+
+
+def test_inline_code_in_three_backticks_opens_no_block():
+    ast = MarkdownParser().parse("```code```\n\n# After")
+
+    assert [node["type"] for node in ast["children"]] == ["paragraph", "heading"]
+
+
+def test_heading_scan_uses_the_same_fence_rule():
+    source = f"# One\n\n{FENCED['longer-backticks']}\n\n## Two\n"
+
+    symbols = MarkdownPlugin()._extract_lightweight_heading_symbols(
+        source, Path("ai_docs/README.md"), "ai_docs_readme_path"
+    )
+
+    assert [s["symbol"] for s in symbols] == ["One", "Two"]
