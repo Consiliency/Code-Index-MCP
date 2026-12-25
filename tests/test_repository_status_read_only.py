@@ -83,7 +83,7 @@ def _files(repo: SimpleNamespace) -> dict[str, bytes]:
 
 
 def _status(repo: SimpleNamespace) -> str:
-    # Not CliRunner: pytest.ini's live logging resets sys.stdout and loses its output.
+    # Not CliRunner: live logging (``-o log_cli=true``) resets sys.stdout and loses its output.
     repo.capsys.readouterr()
     with pytest.raises(SystemExit) as exited:
         repository.main(["status", "--repo-id", repo.id], prog_name="repository")

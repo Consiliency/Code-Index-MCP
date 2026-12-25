@@ -446,10 +446,10 @@ class TaskRuntime:
         try:
             task = await self.registry.request_cancellation(params.task_id)
         except ValueError as exc:
-            task = await self.registry.get_task(params.task_id)
+            current = await self.registry.get_task(params.task_id)
             message = (
-                f"Cannot cancel task in terminal state '{task.status}'"
-                if task is not None and is_terminal(task.status)
+                f"Cannot cancel task in terminal state '{current.status}'"
+                if current is not None and is_terminal(current.status)
                 else "Task not found"
             )
             raise MCPError(types.INVALID_PARAMS, message) from exc
