@@ -1110,3 +1110,13 @@ def test_a_failed_model_probe_shows_neither_key_nor_address(monkeypatch, url, ke
     )
     assert not result.models_probe_verified and result.probe_failure
     assert "SECRET" not in result.probe_failure and "hid" not in result.probe_failure
+
+
+@pytest.mark.parametrize("key, present", [(None, False), ("", False), (" \n", False), ("k", True)])
+def test_a_blank_key_is_reported_as_missing(monkeypatch, key, present):
+    monkeypatch.setattr(semantic_preflight, "open_request", Mock(side_effect=OSError("away")))
+    for name in ("EMBEDDING_KEY", "ENRICHMENT_KEY"):
+        monkeypatch.setenv(name, key) if key is not None else monkeypatch.delenv(name, False)
+    config = run_semantic_preflight(settings=_semantic_settings()).effective_config
+    assert config["embedding"]["api_key_present"] is present
+    assert config["enrichment"]["api_key_present"] is present

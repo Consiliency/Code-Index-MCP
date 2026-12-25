@@ -2067,7 +2067,7 @@ async def get_search_capabilities(
         },
         "semantic_config": {
             "enabled": semantic_generation_scoped_ready,
-            "api_key_configured": bool(voyage_key),
+            "api_key_configured": bool((voyage_key or "").strip()),
             "openai_api_base": openai_base and shown_address(openai_base),
             "semantic_enabled_flag": semantic_enabled,
             "status": "ready" if semantic_generation_scoped_ready else "not_configured",

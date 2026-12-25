@@ -255,6 +255,11 @@ def _shown_variable(name: str) -> str:
     return name if is_key_variable(name) else "(not shown: not the name of a key variable)"
 
 
+def _key_present(name: str) -> bool:
+    """Return whether the variable holds a key. A blank one counts as missing."""
+    return bool((os.getenv(name) or "").strip())
+
+
 def _unreachable(address: str, exc: Exception) -> str:
     """Say why the server at *address*, as :func:`shown_address` gave it, did not answer.
 
@@ -694,7 +699,7 @@ def check_enrichment_chat(
             str(exc),
             {"base_url": address, "model": model, "api_key_env": key_variable},
         )
-    key_present = bool((os.getenv(api_key_env) or "").strip())
+    key_present = _key_present(api_key_env)
 
     resolution = resolve_enrichment_model(
         base_url=base_url,
@@ -852,7 +857,7 @@ def check_embedding_smoke(
         require_sendable_key(api_key_env, api_key)
     except ModelEndpointRefused as exc:
         return _refused_result("embedding_vector", str(exc), details)
-    key_present = bool((os.getenv(api_key_env) or "").strip())
+    key_present = _key_present(api_key_env)
 
     try:
         payload = _http_post_json(
@@ -1535,7 +1540,7 @@ def run_semantic_preflight(
                 "base_url": shown_address(embedding_base),
                 "model": embedding_model,
                 "api_key_env": _shown_variable(embedding_api_key_env),
-                "api_key_present": bool(os.getenv(embedding_api_key_env)),
+                "api_key_present": _key_present(embedding_api_key_env),
             },
             "enrichment": {
                 "base_url": shown_address(enrichment_base),
@@ -1552,7 +1557,7 @@ def run_semantic_preflight(
                     "models_probe_verified", False
                 ),
                 "api_key_env": _shown_variable(enrichment_api_key_env),
-                "api_key_present": bool(os.getenv(enrichment_api_key_env)),
+                "api_key_present": _key_present(enrichment_api_key_env),
             },
             "autostart_qdrant": settings.semantic_autostart_qdrant,
             "strict_mode": strict,
