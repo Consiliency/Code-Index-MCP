@@ -2721,7 +2721,9 @@ class GitAwareIndexManager:
 
         Not after a build that ended its process: the same work could end this
         one too. The dead build's record says so, also after a restart, until
-        an operator's sync or the next commit replaces the generation.
+        an operator's sync or the next commit replaces the generation. Nor after
+        the summary budget ran out: that is a chosen limit on paid work, not a
+        fault that may pass.
         """
         if getattr(self.dispatcher, "_semantic_enabled", False) is not True:
             return False
@@ -2731,6 +2733,7 @@ class GitAwareIndexManager:
         return (
             problem is not None
             and problem.get("stage") != "interrupted"
+            and "SEMANTIC_SUMMARY_PASS_BUDGET" not in str(problem.get("error"))
             and not semantic_work_is_risky(
                 unpublished_build(
                     Path(repo_info.path),

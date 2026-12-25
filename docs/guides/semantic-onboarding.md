@@ -338,7 +338,8 @@ search works, and semantic search reports that it is not ready and why. The next
 with the missing summaries and vectors. A running server also tries again by
 itself, after 5 minutes, then 15 minutes, 1, 4 and 12 hours later, and stops
 after the fifth try. A restart starts the count again, and each running server
-counts for itself. It does not try again if the semantic work ended its process.
+counts for itself. It does not try again if the semantic work ended its process,
+or if the summary passes ran out (`SEMANTIC_SUMMARY_PASS_BUDGET`).
 `repository sync --all` only reports the gap. If a repeated sync makes no
 progress, the published index stays in use unchanged. If the process is stopped,
 the staged generation is discarded with every summary written in it.
