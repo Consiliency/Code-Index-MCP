@@ -54,6 +54,7 @@ from .health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadiness,
     RepositoryReadinessState,
+    _git_state,
 )
 from .indexer.bm25_indexer import BM25Indexer
 from .indexer.hybrid_search import HybridSearch, HybridSearchConfig
@@ -247,6 +248,9 @@ profile_hydration_status: Dict[str, Any] | None = None
 semantic_setup_status: Dict[str, Any] | None = None
 _repo_registry = None
 _store_registry: StoreRegistry | None = None
+# Set only if the registry could not be loaded at startup: the commit of the startup index,
+# or "" if nothing says which commit it was built from.
+_startup_index_commit: Optional[str] = None
 security_config, auth_manager = _build_boot_auth_manager()
 
 
@@ -578,6 +582,12 @@ def get_repo_ctx(request: Request) -> RepoContext:
     if sqlite_store is None:
         raise HTTPException(503, detail="Repository resolver and fallback store are unavailable")
 
+    if repo_resolver is None and _startup_index_commit is not None:
+        # Without a registry nothing else says that this index describes the checkout.
+        _branch, commit, clean = _git_state(Path.cwd())
+        if not commit or not clean or commit != _startup_index_commit:
+            raise HTTPException(503, detail=_repository_unavailable_detail(str(Path.cwd())))
+
     # Final fallback: wrap the gateway-global sqlite_store in a minimal context.
     from datetime import datetime
 
@@ -622,7 +632,7 @@ app.state.security_config = security_config
 @app.on_event("startup")
 async def startup_event():
     """Initialize the dispatcher and register plugins on startup."""
-    global dispatcher, repo_resolver, sqlite_store, multi_watcher, ref_poller, plugin_manager, plugin_loader, auth_manager, security_config, cache_manager, query_cache, bm25_indexer, hybrid_search, fuzzy_indexer, git_index_manager, semantic_generation_scoped_ready, profile_hydration_status, semantic_setup_status, language_detection_status, _store_registry
+    global dispatcher, repo_resolver, sqlite_store, multi_watcher, ref_poller, plugin_manager, plugin_loader, auth_manager, security_config, cache_manager, query_cache, bm25_indexer, hybrid_search, fuzzy_indexer, git_index_manager, semantic_generation_scoped_ready, profile_hydration_status, semantic_setup_status, language_detection_status, _store_registry, _startup_index_commit
 
     app.state.startup_time = time.monotonic()
     background_startup_complete = False
@@ -735,6 +745,7 @@ async def startup_event():
         # Check for portable index first
         workspace_root = Path(".")
         discovery = IndexDiscovery(workspace_root)
+        index_path: Optional[Path] = None
 
         if discovery.is_index_enabled():
             logger.info("MCP portable index detected")
@@ -809,6 +820,7 @@ async def startup_event():
 
         # Initialize RepoResolver for per-request repo context resolution.
         _local_repo_registry = None
+        _startup_index_commit = None
         try:
             from .storage.repository_registry import RepositoryRegistry
 
@@ -823,10 +835,14 @@ async def startup_event():
             logger.warning(
                 "The repository registry could not be loaded (%s). Requests that select a "
                 "repository, and all search index maintenance, are refused with 503. Repair the "
-                "registry file and restart the gateway. Other searches use the startup index.",
+                "registry file and restart the gateway. Other searches use the startup index "
+                "while it was downloaded for the commit that is checked out; if not, they are "
+                "refused too.",
                 type(_e).__name__,
             )
             repo_resolver = None
+            found_commit = discovery.downloaded_commit(index_path) if index_path else None
+            _startup_index_commit = found_commit or ""
 
         profile_registry = None
         requested_profiles: Dict[str, Optional[str]] = {}
