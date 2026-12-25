@@ -255,7 +255,7 @@ def run_preflight() -> PreflightResult:
                     and readiness.current_commit != readiness.last_indexed_commit
                 )
                 command = readiness.remediation
-                if rebuild:
+                if rebuild and not readiness.rebuild:
                     root = getattr(repo_info, "path", ".")
                     command = (
                         indexing_disabled_message(root)

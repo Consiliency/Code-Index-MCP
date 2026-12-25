@@ -19,7 +19,8 @@ from typing import Any, Optional
 from mcp_server.indexing.lock_registry import (
     failed_build_kept_index,
     kept_index,
-    serving_rebuild_owner,
+    live_rebuild_owner,
+    names_index_file,
 )
 from mcp_server.storage.repo_identity import compute_repo_id
 from mcp_server.storage.sqlite_store import (
@@ -50,6 +51,19 @@ class RepositoryReadinessState(str, Enum):
     MISSING_PROVENANCE = "missing_provenance"
     SCHEME_MISMATCH = "scheme_mismatch"
     INDEX_REBUILDING = "index_rebuilding"
+
+
+#: States that a successful build of the current commit ends.
+_SETTLED_BY_A_BUILD = {
+    RepositoryReadinessState.MISSING_INDEX,
+    RepositoryReadinessState.INDEX_EMPTY,
+    RepositoryReadinessState.STALE_COMMIT,
+    RepositoryReadinessState.CORRUPT_SQLITE,
+    RepositoryReadinessState.MISSING_SCHEMA,
+    RepositoryReadinessState.MISSING_PROVENANCE,
+    RepositoryReadinessState.SCHEME_MISMATCH,
+    RepositoryReadinessState.INDEX_REBUILDING,
+}
 
 
 class SemanticReadinessState(str, Enum):
@@ -84,7 +98,8 @@ class RepositoryReadiness:
     #: A staged rebuild whose owner is alive (Consiliency/Code-Index-MCP#145):
     #: ``{"in_progress": True, "target_commit": ..., "started_at": ...}``. The
     #: state above then describes the published generation, which keeps
-    #: serving queries until the build publishes. None when no live build runs.
+    #: serving queries until the build publishes, unless it was already refused
+    #: when the build began. None when no live build runs.
     rebuild: Optional[dict[str, Any]] = None
 
     @property
@@ -463,14 +478,20 @@ class ReadinessClassifier:
             # commit and the tracked tree is clean. A dead owner, a HEAD that
             # moved away from the target, or tracked edits leave the
             # fail-closed missing_provenance below.
-            owner = serving_rebuild_owner(repo_info)
+            owner = live_rebuild_owner(
+                registered_path,
+                registration_id=getattr(repo_info, "registration_id", None),
+                published_generation=getattr(repo_info, "index_generation", None),
+            )
             if (
                 owner is not None
                 and current_commit
                 and owner.get("target_commit") == current_commit
                 and tracked_tree_clean
             ):
-                staleness_reason = None
+                if names_index_file(owner, repo_info):
+                    staleness_reason = None
+                # Else the index was refused before the build, and stays refused.
                 rebuild = {
                     "in_progress": True,
                     "target_commit": owner.get("target_commit"),
@@ -547,6 +568,12 @@ class ReadinessClassifier:
             elif live_git_required and not tracked_tree_clean:
                 state = RepositoryReadinessState.STALE_COMMIT
                 remediation = "Commit or discard tracked edits before querying the committed index."
+
+        if rebuild and state in _SETTLED_BY_A_BUILD:
+            remediation = (
+                "An index build for the current commit is running. Wait for it to finish; "
+                "do not start another one."
+            )
 
         return RepositoryReadiness(
             state=state,

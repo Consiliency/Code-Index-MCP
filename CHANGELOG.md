@@ -545,6 +545,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the build runs. After a failed `reindex` call, queries stay refused until a
   build succeeds, also while the next one runs. A ready index is no longer
   refused for a moment while a build is being stopped.
+- **Status shows a running build also when queries are refused**, for example
+  after a failed `reindex` or while the first index is built. The `rebuild`
+  object is filled in, and the advice is to wait, not to run `reindex`.
 - **A file that cannot be indexed no longer costs embeddings again and again.**
   With semantic search on, every automatic retry of a commit with such a file
   embedded the whole repository and then threw the result away. A build now

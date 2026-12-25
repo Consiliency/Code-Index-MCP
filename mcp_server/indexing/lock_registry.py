@@ -460,7 +460,8 @@ def risky_semantic_commit(owner: Optional[dict]) -> Optional[str]:
     return owner.get("target_commit") if owner.get("semantic") is True else None
 
 
-def _names_this_file(owner: dict, info: Any) -> bool:
+def names_index_file(owner: dict, info: Any) -> bool:
+    """Whether ``info``'s index file is the healthy one that the build began with."""
     current = index_identity(
         getattr(info, "index_path", None), getattr(info, "index_generation", None)
     )
@@ -480,7 +481,7 @@ def kept_index(info: Any) -> Optional[dict]:
     )
     if owner is None or owner.get("published_intact", owner.get("semantic")) is not True:
         return None
-    return owner if _names_this_file(owner, info) else None
+    return owner if names_index_file(owner, info) else None
 
 
 def failed_build_kept_index(info: Any) -> bool:
@@ -502,11 +503,7 @@ def serving_rebuild_owner(info: Any) -> Optional[dict]:
         registration_id=getattr(info, "registration_id", None),
         published_generation=getattr(info, "index_generation", None),
     )
-    if owner is None or _names_this_file(owner, info):
-        return owner
-    # Without any index there is nothing to serve, only progress to report.
-    path = getattr(info, "index_path", None)
-    return None if path is not None and Path(path).exists() else owner
+    return owner if owner is not None and names_index_file(owner, info) else None
 
 
 def live_rebuild_owner(
