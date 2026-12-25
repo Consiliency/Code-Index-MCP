@@ -992,6 +992,28 @@ def test_each_staged_rebuild_releases_the_repository_plugin_workers(parity_runti
     assert released == [(repo_id, "index_publication_pending")] * 3
 
 
+@pytest.mark.parametrize("registered_again", [False, True])
+def test_unregistering_during_a_build_releases_its_plugin_workers(
+    parity_runtime, monkeypatch, registered_again
+):
+    repo, registry, repo_id, dispatcher, manager = parity_runtime
+    released = []
+    monkeypatch.setattr(dispatcher, "release_staged_plugin_workers", released.append)
+    checkpoint = manager._rebuild_checkpoint
+
+    def unregister(stage):
+        if stage == "before_replacement":
+            assert registry.unregister(repo_id)
+            if registered_again:
+                assert registry.register_repository(str(repo)) == repo_id
+        checkpoint(stage)
+
+    monkeypatch.setattr(manager, "_rebuild_checkpoint", unregister)
+    assert manager.sync_repository_index(repo_id, force_full=True).action == "failed"
+    # Workers of a new registration are not the old build's to close.
+    assert released == ([] if registered_again else [repo_id])
+
+
 def test_release_staged_plugin_workers_evicts_only_that_repository():
     plugin_sets = MagicMock()
     dispatcher = EnhancedDispatcher.__new__(EnhancedDispatcher)
