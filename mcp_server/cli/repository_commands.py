@@ -2131,6 +2131,8 @@ def watch(watch_all: bool, daemon: bool):
                     time.sleep(1)
             except KeyboardInterrupt:
                 click.echo("\nStopping watcher...")
+                # Without this, stop() waits until a running build is finished.
+                index_manager.request_shutdown()
                 ref_poller.stop()
                 watcher.stop_watching_all()
         else:

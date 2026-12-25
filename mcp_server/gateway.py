@@ -1214,6 +1214,10 @@ async def shutdown_event():
 
     with retirement_watchdog():
         cleanup_errors = []
+        # Without this, stopping the watchers waits until a running build is finished.
+        request_shutdown = getattr(git_index_manager, "request_shutdown", None)
+        if callable(request_shutdown):
+            request_shutdown()
         for owner, stop in ((ref_poller, "stop"), (multi_watcher, "stop_watching_all")):
             if owner is not None:
                 try:
