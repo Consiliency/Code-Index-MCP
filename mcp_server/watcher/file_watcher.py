@@ -128,6 +128,8 @@ class _Handler(FileSystemEventHandler):
         self._last_pending_at = 0.0
         self._retry_at: Optional[float] = None
         self._retry_delay = self.RETRY_SECONDS
+        # A batch was lost or failed, so the next sync may change any file.
+        self._any_file_changed = False
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._worker = threading.Thread(
@@ -147,6 +149,7 @@ class _Handler(FileSystemEventHandler):
 
     def _retry_later(self) -> None:
         """Repeat a failed batch as one rescan. New events are still handled at once."""
+        self._any_file_changed = True
         self._retry_at = time.monotonic() + self._retry_delay
         self._retry_delay = min(self._retry_delay * 2, self.MAX_RETRY_SECONDS)
 
@@ -176,6 +179,8 @@ class _Handler(FileSystemEventHandler):
             self._stop_event.wait(self.DRAIN_TICK_SECONDS)
 
     def _apply_changes(self, changes: Changes, keep_running: Callable[[], bool]) -> None:
+        if changes.shed:
+            self._any_file_changed = True
         try:
             if self._is_managed():
                 if not changes.events and not changes.shed and self._is_fenced():
@@ -370,7 +375,10 @@ class _Handler(FileSystemEventHandler):
             and self._retry_delay > self.RETRY_SECONDS
         ):
             self._retry_later()
-        if result.action in {"full_index", "incremental_update"}:
+        if self._any_file_changed and result.action in SYNCED_ACTIONS:
+            self._any_file_changed = False
+            self._kick_cache_invalidation(None)
+        elif result.action in {"full_index", "incremental_update"}:
             for path in paths or (None,):
                 self._kick_cache_invalidation(path)
         return True
