@@ -16,6 +16,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from mcp_server.artifacts.artifact_download import IndexArtifactDownloader
 from mcp_server.config.index_paths import IndexPathConfig
 from mcp_server.utils.index_discovery import (
     IndexDiscovery,
@@ -403,6 +404,35 @@ class TestIndexDiscovery:
             )
             assert rejected is None
 
+    def test_strict_mode_checks_an_index_without_a_manifest(
+        self, temp_workspace, create_test_index
+    ):
+        """Without a manifest, the schema and model come from the index itself."""
+        (temp_workspace / ".mcp-index.json").write_text(json.dumps({"enabled": True}))
+        index = temp_workspace / ".mcp-index" / "code_index.db"
+        create_test_index(index)
+        with sqlite3.connect(str(index)) as conn:
+            conn.execute("CREATE TABLE schema_version (version INTEGER)")
+            conn.execute("INSERT INTO schema_version (version) VALUES (7)")
+        conn.close()
+        metadata = index.with_name(".index_metadata.json")
+        metadata.write_text(json.dumps({"embedding_model": "model-a"}))
+        discovery = IndexDiscovery(temp_workspace)
+
+        def select(schema, model):
+            return discovery.get_local_index_path(
+                requested_schema_version=schema,
+                requested_embedding_model=model,
+                strict_compatibility=True,
+            )
+
+        with patch.object(IndexPathConfig, "get_search_paths", return_value=[index.parent]):
+            assert select("7", "model-a") == index
+            assert select("8", "model-a") is None
+            assert select("7", "model-b") is None
+            metadata.unlink()
+            assert select("7", "model-a") is None
+
     def test_validate_sqlite_index(self, temp_workspace, create_test_index):
         """Test SQLite index validation."""
         discovery = IndexDiscovery(temp_workspace)
@@ -622,56 +652,40 @@ class TestIntegration:
             assert index_path == last_index
             assert elapsed < 1.0  # Should complete within 1 second even with 20 paths
 
-    def test_find_latest_artifact_supports_both_name_prefixes(self, tmp_path):
+    def test_latest_artifact_supports_both_name_prefixes(self, monkeypatch):
         """Latest artifact discovery should include both index naming schemes."""
-        discovery = IndexDiscovery(tmp_path)
+        names = ["index-aaaa1111-main-20260101", "mcp-index-bbbb2222", "unrelated"]
 
-        payload = {
-            "artifacts": [
-                {
-                    "id": 1,
-                    "name": "index-aaaa1111-main-20260101",
-                    "created_at": "2026-01-01T00:00:00Z",
-                },
-                {
-                    "id": 2,
-                    "name": "mcp-index-bbbb2222",
-                    "created_at": "2026-01-02T00:00:00Z",
-                },
-            ]
-        }
+        def fetch(command, output, _limit, _deadline):
+            if "actions/artifacts" in command[2]:
+                for number, name in enumerate(names, 1):
+                    item = {"id": number, "name": name, "created_at": f"2026-01-0{number}"}
+                    output.write((json.dumps(item) + "\n").encode())
 
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = Mock(returncode=0, stdout=json.dumps(payload))
-            artifact = discovery._find_latest_artifact("owner/repo")
+        monkeypatch.setattr("mcp_server.artifacts.artifact_download._download_bounded", fetch)
+        downloader = IndexArtifactDownloader(repo="owner/repo")
+        artifacts = downloader.list_artifacts()
 
-        assert artifact is not None
-        assert artifact["id"] == 2
+        assert [artifact["id"] for artifact in artifacts] == [2, 1]
+        assert downloader.find_best_artifact(artifacts)["id"] == 2
 
-    def test_find_recovery_artifact_prefers_promoted_match(self, tmp_path):
+    def test_recovery_artifact_prefers_promoted_match(self):
         """Recovery selection should prefer promoted artifacts among matches."""
-        discovery = IndexDiscovery(tmp_path)
+        artifacts = [
+            {
+                "id": 11,
+                "name": "index-1234abcd-main-20260101",
+                "created_at": "2026-01-02T00:00:00Z",
+            },
+            {
+                "id": 12,
+                "name": "index-1234abcd-main-20260101-promoted",
+                "created_at": "2026-01-01T00:00:00Z",
+            },
+        ]
+        downloader = IndexArtifactDownloader(repo="owner/repo")
 
-        payload = {
-            "artifacts": [
-                {
-                    "id": 11,
-                    "name": "index-1234abcd-main-20260101",
-                    "created_at": "2026-01-02T00:00:00Z",
-                },
-                {
-                    "id": 12,
-                    "name": "index-1234abcd-main-20260101-promoted",
-                    "created_at": "2026-01-01T00:00:00Z",
-                },
-            ]
-        }
-
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = Mock(returncode=0, stdout=json.dumps(payload))
-            artifact = discovery._find_recovery_artifact(
-                "owner/repo", branch="main", commit="1234abcd"
-            )
+        artifact = downloader.find_recovery_artifact(artifacts, branch="main", commit="1234abcd")
 
         assert artifact is not None
         assert artifact["id"] == 12

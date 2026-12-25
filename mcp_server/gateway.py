@@ -6,6 +6,7 @@ import os
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -409,6 +410,13 @@ _repo_search_backends: dict[
     str, tuple[SQLiteStore, GenerationBM25, GenerationFuzzy, HybridSearch]
 ] = {}
 _repo_search_backends_lock = threading.Lock()
+# Maintenance changes a generation in place, so the generation key alone would
+# keep serving results cached before it. Each change gives the repository a new mark.
+_maintenance_marks: dict[str, str] = {}
+_REGISTRY_REMEDIATION = (
+    "The repository registry could not be read. Repair or restore the registry file "
+    "(MCP_REPO_REGISTRY, default ~/.mcp/repository_registry.json), then {next_step}."
+)
 _RECOVERABLE_REINDEX_STATES = frozenset(
     {
         RepositoryReadinessState.MISSING_INDEX,
@@ -426,16 +434,23 @@ _RECOVERABLE_REINDEX_STATES = frozenset(
 
 
 def _repository_unavailable_detail(selector: str) -> dict[str, Any]:
-    try:
-        readiness = repo_resolver.classify(selector) if repo_resolver is not None else None
-    except Exception:
-        readiness = None
+    readiness = None
+    if repo_resolver is None:
+        remediation: Optional[str] = _REGISTRY_REMEDIATION.format(next_step="restart the gateway")
+    else:
+        try:
+            readiness = repo_resolver.classify(selector)
+            remediation = getattr(readiness, "remediation", None)
+        except Exception as exc:
+            logger.warning("Could not read the repository registry: %s", type(exc).__name__)
+            remediation = _REGISTRY_REMEDIATION.format(next_step="retry")
     return {
         "error": "Index unavailable",
         "code": getattr(getattr(readiness, "state", None), "value", "repository_unavailable"),
         "safe_fallback": "native_search",
         "repository": selector,
         "readiness": readiness.to_dict() if readiness is not None else None,
+        "remediation": remediation,
     }
 
 
@@ -722,12 +737,16 @@ async def startup_event():
             recovery_branch = os.getenv("MCP_INDEX_RECOVERY_BRANCH")
             recovery_commit = os.getenv("MCP_INDEX_RECOVERY_COMMIT")
 
+            def find_index() -> Optional[Path]:
+                found: Optional[Path] = discovery.get_local_index_path(
+                    requested_schema_version=required_schema,
+                    requested_embedding_model=required_model,
+                    strict_compatibility=strict_compatibility,
+                )
+                return found
+
             # Try to use existing compatible index
-            index_path = discovery.get_local_index_path(
-                requested_schema_version=required_schema,
-                requested_embedding_model=required_model,
-                strict_compatibility=strict_compatibility,
-            )
+            index_path = find_index()
 
             # Optional branch/commit-targeted recovery path.
             if not index_path and (recovery_branch or recovery_commit):
@@ -736,18 +755,15 @@ async def startup_event():
                     recovery_branch,
                     recovery_commit,
                 )
-                if discovery.download_recovery_index(
+                discovery.download_recovery_index(
                     branch=recovery_branch,
                     commit=recovery_commit,
                     requested_schema_version=required_schema,
                     requested_embedding_model=required_model,
                     strict_compatibility=strict_compatibility,
-                ):
-                    index_path = discovery.get_local_index_path(
-                        requested_schema_version=required_schema,
-                        requested_embedding_model=required_model,
-                        strict_compatibility=strict_compatibility,
-                    )
+                )
+                # Look again either way: another process may have installed one meanwhile.
+                index_path = find_index()
 
             if not index_path and discovery.should_download_index(
                 requested_schema_version=required_schema,
@@ -760,14 +776,10 @@ async def startup_event():
                     requested_embedding_model=required_model,
                     strict_compatibility=strict_compatibility,
                 ):
-                    index_path = discovery.get_local_index_path(
-                        requested_schema_version=required_schema,
-                        requested_embedding_model=required_model,
-                        strict_compatibility=strict_compatibility,
-                    )
                     logger.info("Successfully downloaded index from artifacts")
                 else:
-                    logger.info("Could not download index, will use default")
+                    logger.info("Did not download an index")
+                index_path = find_index()
 
             if index_path:
                 logger.info(f"Using portable index: {index_path}")
@@ -801,7 +813,9 @@ async def startup_event():
             logger.info("RepoResolver initialized")
         except Exception as _e:
             logger.warning(
-                "RepoResolver init failed; falling back to global sqlite_store: %s",
+                "The repository registry could not be loaded (%s). Requests that select a "
+                "repository, and all search index maintenance, are refused with 503. Repair the "
+                "registry file and restart the gateway. Other searches use the startup index.",
                 type(_e).__name__,
             )
             repo_resolver = None
@@ -1554,6 +1568,7 @@ async def symbol(
         logger.debug("Looking up symbol")
 
         # Try cache first if query cache is available
+        maintenance_mark = _maintenance_marks.get(ctx.repo_id)
         cached_result = None
         if query_cache and query_cache.config.enabled:
             cached_result = await query_cache.get_cached_result(
@@ -1561,6 +1576,7 @@ async def symbol(
                 symbol=symbol,
                 repo_id=ctx.repo_id,
                 generation=ctx.generation_key,
+                maintenance=maintenance_mark,
             )
 
         if cached_result is not None:
@@ -1585,6 +1601,7 @@ async def symbol(
                 symbol=symbol,
                 repo_id=ctx.repo_id,
                 generation=ctx.generation_key,
+                maintenance=maintenance_mark,
             )
 
         # Record business metrics
@@ -1762,6 +1779,7 @@ async def search(
             "cache_route": 5,
             "repo_id": ctx.repo_id,
             "generation": ctx.generation_key,
+            "maintenance": _maintenance_marks.get(ctx.repo_id),
             "mode": effective_mode,
             "q": q,
             "semantic": effective_mode == "semantic",
@@ -2902,27 +2920,57 @@ def _maintenance_target(request: Request) -> Optional[WriteTarget]:
     except Exception as exc:
         raise HTTPException(503, detail=_repository_unavailable_detail(selected)) from exc
     if target is None:
-        raise HTTPException(503, detail=_repository_unavailable_detail(selected))
+        detail = _repository_unavailable_detail(selected)
+        if (
+            selector is None
+            and detail["code"] == "unregistered_repository"
+            # A registered checkout can report this too, for example on a detached HEAD.
+            and detail["readiness"]["repository_id"] is None
+        ):
+            detail["remediation"] = (
+                "The gateway was not started in a registered repository. Select one with the "
+                "X-Repo-Id header or ?repository=, or register this directory."
+            )
+        raise HTTPException(503, detail=detail)
     return target
 
 
 def _maintenance_refusal(target: WriteTarget, refusal: RepositoryWriteRefused) -> HTTPException:
     """Explain a refused maintenance write, and whether a retry can be admitted."""
-    try:
-        readiness = repo_resolver.classify(target.repo_id) if repo_resolver is not None else None
-    except Exception:
-        readiness = None
-    retryable = True
+    readiness = None
+    changed = False
+    readable = repo_resolver is not None
+    if repo_resolver is not None:
+        try:
+            readiness = repo_resolver.classify(target.repo_id)
+            changed = repo_resolver.generation_changed(target)
+        except Exception as exc:
+            logger.warning("Could not read the repository registry: %s", type(exc).__name__)
+            readable = False
+    retryable = readable and readiness is not None and readiness.ready
     if refusal.gate is WriteGate.BUSY:
         code = "writer_busy"
+        retryable = True
         message = "Another index writer holds the repository writer lock. Retry when it finishes."
+    elif not readable:
+        code = "registry_unreadable"
+        message = _REGISTRY_REMEDIATION.format(next_step="check readiness and retry")
     elif readiness is not None and readiness.rebuild:
         code = "rebuild_in_progress"
+        retryable = True
         message = "A staged rebuild would discard this change. Retry after it publishes."
-    else:
+    elif changed:
         code = "generation_changed"
-        retryable = readiness is not None and readiness.ready
         message = "The selected index generation changed. Check readiness and retry."
+    elif readiness is not None and not readiness.ready:
+        # The same generation is still published, but it is no longer current.
+        code = readiness.state.value
+        message = f"The repository is no longer ready. {readiness.remediation or ''}".strip()
+    else:
+        code = "repository_unavailable"
+        message = "The repository was briefly unavailable and is ready now. Retry."
+    if refusal.committed:
+        message = f"The change was committed, but its final check failed. {message}"
     return HTTPException(
         409,
         detail={
@@ -2942,28 +2990,57 @@ async def _maintain_generation(
 ) -> SQLiteStore:
     """Apply every operation to the target in one fenced transaction, or refuse."""
 
+    changed = False
+
     def run() -> Any:
         # The writer lock is owned by a thread, so admission, the change and the
         # commit all stay on this worker, off the event loop.
+        nonlocal changed
         assert repo_resolver is not None
-        with repo_resolver.published_write(target) as ctx:
-            for operation in operations:
-                operation(ctx.sqlite_store)
-            return ctx.sqlite_store
+        store: Optional[SQLiteStore] = None
+        try:
+            with repo_resolver.published_write(target) as ctx:
+                store = ctx.sqlite_store
+                for operation in operations:
+                    operation(store)
+                return store
+        finally:
+            # Also after a refusal or error: the change may have been committed.
+            if store is not None:
+                changed = True
+                _forget_cached_results(target.repo_id, store)
 
     try:
-        store: SQLiteStore = await anyio.to_thread.run_sync(run, abandon_on_cancel=False)
+        maintained: SQLiteStore = await anyio.to_thread.run_sync(run, abandon_on_cancel=False)
     except RepositoryWriteRefused as refusal:
         raise _maintenance_refusal(target, refusal) from refusal
-    return store
+    finally:
+        if changed and query_cache is not None:
+            # A shared cache outlives this process and its maintenance marks.
+            await query_cache.invalidate_repository_queries(target.repo_id)
+    return maintained
 
 
-def _clear_generation_search_cache(repo_id: str, store: SQLiteStore) -> None:
-    """Drop only this store's cached hybrid results; never build an engine for it."""
+def _forget_cached_results(repo_id: str, store: SQLiteStore) -> None:
+    """Stop serving results computed before a change; never build an engine for it.
+
+    The mark comes last: a query that reads the new mark must not find an old
+    hybrid result to store under it.
+    """
     with _repo_search_backends_lock:
         cached = _repo_search_backends.get(repo_id)
     if cached is not None and cached[0] is store:
         cached[3].clear_cache()
+    _maintenance_marks[repo_id] = uuid.uuid4().hex
+
+
+async def _forget_single_store_results() -> None:
+    """The same for single-store mode, which has one engine and no repository."""
+    if hybrid_search:
+        hybrid_search.clear_cache()
+    _maintenance_marks[_FALLBACK_REPO_ID] = uuid.uuid4().hex
+    if query_cache is not None:
+        await query_cache.invalidate_repository_queries(_FALLBACK_REPO_ID)
 
 
 @app.post("/search/optimize")
@@ -2979,8 +3056,7 @@ async def optimize_search_indexes(
         target = _maintenance_target(request)
         if target is not None:
             # A generation's BM25 search reads its own FTS5 tables.
-            store = await _maintain_generation(target, lambda s: s.optimize_fts_tables(strict=True))
-            _clear_generation_search_cache(target.repo_id, store)
+            await _maintain_generation(target, lambda s: s.optimize_fts_tables(strict=True))
             results.update(bm25="optimized", fts5="optimized", hybrid_cache="cleared")
         else:
             # Optimize BM25 indexes
@@ -2997,9 +3073,8 @@ async def optimize_search_indexes(
 
             # Clear hybrid search cache
             if hybrid_search:
-                hybrid_search.clear_cache()
                 results["hybrid_cache"] = "cleared"
-                logger.info("Hybrid search cache cleared")
+            await _forget_single_store_results()
 
         logger.info(f"Search indexes optimized by {current_user.username}")
 
@@ -3063,8 +3138,7 @@ async def rebuild_search_indexes(
             if index_type in ["all", "fuzzy"]:
                 operations.append(lambda s: s.rebuild_symbol_trigrams())
                 results["fuzzy"] = "rebuilt"
-            store = await _maintain_generation(target, *operations)
-            _clear_generation_search_cache(target.repo_id, store)
+            await _maintain_generation(target, *operations)
         elif index_type != "semantic":
             if index_type in ["all", "bm25"] and bm25_indexer:
                 bm25_indexer.rebuild()
@@ -3087,6 +3161,7 @@ async def rebuild_search_indexes(
                             )
                 results["fuzzy"] = "rebuilt"
                 logger.info("Fuzzy index rebuilt")
+            await _forget_single_store_results()
 
         if index_type in ["all", "semantic"]:
             # Semantic vectors are generation-scoped and built with the SQLite
