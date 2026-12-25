@@ -34,6 +34,7 @@ from ..artifacts.semantic_namespace import SemanticNamespaceResolver
 from ..artifacts.semantic_profiles import (
     REINDEX_REMEDIATION,
     EmbeddingProfileMismatch,
+    EmbeddingServerMismatch,
     ProfileAttestation,
     SemanticProfile,
     SemanticProfileRegistry,
@@ -1413,7 +1414,7 @@ class SemanticIndexer:
             attestation = self._attest_active_profile()
             if not attestation.ok:
                 # Fail closed, naming the remediation (INFERSAFE blocked-path parity).
-                raise EmbeddingProfileMismatch(
+                raise EmbeddingServerMismatch(
                     attestation.failure_reason(subject=f"collection '{self.collection}'")
                 )
 
