@@ -51,6 +51,18 @@ def _checkpoint_snapshot(repo: Path) -> tuple[bytes | None, bytes | None]:
     return read(".reindex-state"), read(".reindex-state.tmp")
 
 
+def _without_start_time(
+    snapshot: tuple[bytes | None, bytes | None],
+) -> tuple[bytes | None, bytes | None]:
+    """Drop the save time: the cancelled owner saves the same progress again, later."""
+    saved, temporary = snapshot
+    if saved is None:
+        return snapshot
+    state = json.loads(saved)
+    del state["started_at"]
+    return json.dumps(state).encode(), temporary
+
+
 def _assert_progress(snapshot: tuple[bytes | None, bytes | None], scope: str) -> None:
     saved, temporary = snapshot
     assert saved is not None, f"{scope} never saved progress"
@@ -274,9 +286,12 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
             first_checkpoint = await asyncio.to_thread(_checkpoint_snapshot, repo)
             _assert_progress(first_checkpoint, "first")
             if cancel_owner:
+                first_checkpoint = _without_start_time(first_checkpoint)
                 await start("second")
                 await wait_for_writer(contender_blocked, jobs[1])
-                held_checkpoint = await asyncio.to_thread(_checkpoint_snapshot, repo)
+                held_checkpoint = _without_start_time(
+                    await asyncio.to_thread(_checkpoint_snapshot, repo)
+                )
                 assert held_checkpoint == first_checkpoint
                 await tasks.request_cancellation(first.task_id)
                 first.request_cancellation()
@@ -303,7 +318,9 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
                 assert (
                     held_checkpoint == first_checkpoint
                 ), "waiting writer changed checkpoint files"
-                settled_checkpoint = await asyncio.to_thread(_checkpoint_snapshot, repo)
+                settled_checkpoint = _without_start_time(
+                    await asyncio.to_thread(_checkpoint_snapshot, repo)
+                )
                 assert settled_checkpoint == first_checkpoint
                 record_property(
                     "tasks_observation",

@@ -334,7 +334,7 @@ def test_bootstrap_collection_passes_api_key(monkeypatch, api_key):
 def _capture_get_json(monkeypatch, payload):
     calls = []
 
-    def _fake_get_json(url, timeout_s, headers=None):
+    def _fake_get_json(url, timeout_s, headers=None, **_):
         calls.append({"url": url, "headers": headers})
         return payload
 
@@ -373,7 +373,7 @@ def test_check_qdrant_collection_probe_sends_api_key_header(monkeypatch, api_key
 def test_check_qdrant_unauthorized_suggests_api_key(monkeypatch):
     monkeypatch.setenv("QDRANT_API_KEY", "wrong-key")
 
-    def _unauthorized(url, timeout_s, headers=None):
+    def _unauthorized(url, timeout_s, headers=None, **_):
         raise error.HTTPError(url, 401, "Unauthorized", {}, io.BytesIO(b"Must provide an API key"))
 
     monkeypatch.setattr(semantic_preflight, "_http_get_json", _unauthorized)

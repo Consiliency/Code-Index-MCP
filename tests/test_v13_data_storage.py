@@ -678,6 +678,8 @@ def _build_semantic_fixture(runtime, monkeypatch):
         semantic_default_profile="fixture",
         semantic_profiles_json=json.dumps({"fixture": _profile().to_dict()}),
     )
+    # Code under test can cache settings from this environment. Restore the cache afterwards.
+    monkeypatch.setattr("mcp_server.config.settings._settings", None)
     monkeypatch.setattr("mcp_server.config.settings.get_settings", lambda: settings)
     monkeypatch.setattr("mcp_server.utils.semantic_indexer_registry.get_settings", lambda: settings)
     monkeypatch.setattr(

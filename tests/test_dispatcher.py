@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
+from mcp_server.config.settings import ModelEndpointRefused
 from mcp_server.core.errors import TransientArtifactError
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.dispatcher import EnhancedDispatcher as Dispatcher
@@ -458,14 +459,21 @@ class TestSearch:
         assert results[0]["semantic_collection_name"] == "code_index__oss_high__v1"
         store.search_bm25.assert_not_called()
 
-    def test_search_registered_semantic_failure_does_not_fall_back_to_bm25(self):
+    @pytest.mark.parametrize(
+        ("error", "reason"),
+        [
+            (RuntimeError("qdrant offline"), "RuntimeError"),
+            (ModelEndpointRefused("Set SOME_URL to your own server."), "Set SOME_URL to your own"),
+        ],
+    )
+    def test_search_registered_semantic_failure_does_not_fall_back_to_bm25(self, error, reason):
         store = MagicMock()
         store.search_bm25.return_value = [
             {"filepath": "docs/guides/semantic-onboarding.md", "score": -1.0, "snippet": "docs"}
         ]
         ctx = _make_repo_ctx(store)
         semantic_indexer = MagicMock()
-        semantic_indexer.search.side_effect = RuntimeError("qdrant offline")
+        semantic_indexer.search.side_effect = error
         semantic_indexer.semantic_profile = SimpleNamespace(profile_id="oss_high")
         semantic_indexer.collection = "code_index__oss_high__v1"
 
@@ -473,7 +481,7 @@ class TestSearch:
         dispatcher._semantic_registry = MagicMock(get=MagicMock(return_value=semantic_indexer))
         dispatcher._semantic_registry.lease.return_value.__enter__.return_value = semantic_indexer
 
-        with pytest.raises(SemanticSearchFailure, match="Semantic search failed"):
+        with pytest.raises(SemanticSearchFailure, match=f"Semantic search failed: {reason}"):
             list(dispatcher.search(ctx, "class SemanticIndexer", semantic=True, limit=5))
 
         store.search_bm25.assert_not_called()

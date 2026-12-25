@@ -13,6 +13,7 @@ from urllib import error, request
 from mcp_server.artifacts.semantic_namespace import SemanticNamespaceResolver
 from mcp_server.artifacts.semantic_profiles import SemanticProfile, SemanticProfileRegistry
 from mcp_server.config.env_vars import QdrantAuthConfigError, resolve_qdrant_server_api_key
+from mcp_server.config.model_http import open_request
 from mcp_server.config.settings import (
     ModelEndpointRefused,
     Settings,
@@ -60,6 +61,8 @@ class EnrichmentModelResolution:
     available_models: List[str] = field(default_factory=list)
     models_probe_verified: bool = False
     probe_failure: Optional[str] = None
+    #: The operator's own server redirected the probe, and the redirect was refused.
+    probe_redirected: bool = False
 
     @property
     def compatibility_considered(self) -> bool:
@@ -161,37 +164,44 @@ class CollectionBootstrapResult:
 def _http_request_json(
     url: str,
     *,
+    setting: str,
     timeout_s: float,
     method: str = "GET",
     payload: Optional[Dict[str, Any]] = None,
     headers: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
+    """Send one probe. *setting* is the variable that holds the endpoint's address."""
     body = None
     merged_headers = dict(headers or {})
     if payload is not None:
         body = json.dumps(payload).encode("utf-8")
         merged_headers.setdefault("Content-Type", "application/json")
     req = request.Request(url, data=body, headers=merged_headers, method=method)
-    with request.urlopen(req, timeout=timeout_s) as response:
+    # The Qdrant client itself uses the proxy variables, so its probe must do the same.
+    with open_request(req, setting, timeout=timeout_s, proxy=setting == "QDRANT_URL") as response:
         content = response.read().decode("utf-8")
     return json.loads(content) if content else {}
 
 
 def _http_get_json(
-    url: str, timeout_s: float, headers: Optional[Dict[str, str]] = None
+    url: str, timeout_s: float, headers: Optional[Dict[str, str]] = None, *, setting: str
 ) -> Dict[str, Any]:
-    return _http_request_json(url, timeout_s=timeout_s, method="GET", headers=headers)
+    return _http_request_json(
+        url, setting=setting, timeout_s=timeout_s, method="GET", headers=headers
+    )
 
 
 def _http_post_json(
     url: str,
     payload: Dict[str, Any],
     *,
+    setting: str,
     timeout_s: float,
     headers: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     return _http_request_json(
         url,
+        setting=setting,
         timeout_s=timeout_s,
         method="POST",
         payload=payload,
@@ -341,6 +351,7 @@ def resolve_enrichment_model(
     try:
         payload = _http_request_json(
             probe_url,
+            setting="SEMANTIC_ENRICHMENT_BASE_URL",
             timeout_s=timeout_s,
             headers=_redacted_auth_headers(api_key_env),
         )
@@ -356,6 +367,7 @@ def resolve_enrichment_model(
             probe_failure=f"http_{status_code}:{body}",
         )
     except (
+        ModelEndpointRefused,
         error.URLError,
         TimeoutError,
         ValueError,
@@ -370,6 +382,7 @@ def resolve_enrichment_model(
             available_models=[],
             models_probe_verified=False,
             probe_failure=str(exc) or type(exc).__name__,
+            probe_redirected=isinstance(exc, ModelEndpointRefused),
         )
 
     if configured_model in model_ids:
@@ -413,7 +426,7 @@ def check_qdrant(qdrant_url: str, timeout_s: float = 5.0) -> CheckResult:
             fixes=[_QDRANT_API_KEY_FIX],
         )
     try:
-        payload = _http_get_json(probe, timeout_s=timeout_s, headers=headers)
+        payload = _http_get_json(probe, timeout_s=timeout_s, headers=headers, setting="QDRANT_URL")
         collections = payload.get("result", {}).get("collections", [])
         return CheckResult(
             name="qdrant",
@@ -425,6 +438,8 @@ def check_qdrant(qdrant_url: str, timeout_s: float = 5.0) -> CheckResult:
                 "failure_class": None,
             },
         )
+    except ModelEndpointRefused as exc:
+        return _refused_result("qdrant", str(exc), {"url": qdrant_url})
     except error.HTTPError as exc:
         status_code, body = _read_http_error(exc)
         fixes = [
@@ -462,7 +477,7 @@ def check_openai_compatible(base_url: str, timeout_s: float = 5.0) -> CheckResul
     """Check OpenAI-compatible embeddings endpoint reachability."""
     probe = base_url.rstrip("/") + "/models"
     try:
-        payload = _http_get_json(probe, timeout_s=timeout_s)
+        payload = _http_get_json(probe, timeout_s=timeout_s, setting="SEMANTIC_EMBEDDING_BASE_URL")
         data = payload.get("data") or []
         model_ids = [item.get("id") for item in data if isinstance(item, dict)]
         return CheckResult(
@@ -471,6 +486,8 @@ def check_openai_compatible(base_url: str, timeout_s: float = 5.0) -> CheckResul
             message="OpenAI-compatible embedding endpoint is reachable",
             details={"base_url": base_url, "models": model_ids[:5], "failure_class": None},
         )
+    except ModelEndpointRefused as exc:
+        return _refused_result("embedding_openai_compatible", str(exc), {"base_url": base_url})
     except error.HTTPError as exc:
         status_code, body = _read_http_error(exc)
         return CheckResult(
@@ -662,6 +679,7 @@ def check_enrichment_chat(
                 "messages": [{"role": "user", "content": "semantic preflight smoke"}],
                 **chat_token_limit(base_url, 1),
             },
+            setting="SEMANTIC_ENRICHMENT_BASE_URL",
             timeout_s=timeout_s,
             headers=_redacted_auth_headers(api_key_env),
         )
@@ -705,6 +723,12 @@ def check_enrichment_chat(
                 "models_probe_failure": resolution.probe_failure,
                 "failure_class": None,
             },
+        )
+    except ModelEndpointRefused as exc:
+        return _refused_result(
+            "enrichment_chat",
+            str(exc),
+            {"base_url": base_url, "model": effective_model, "api_key_env": api_key_env},
         )
     except error.HTTPError as exc:
         status_code, body = _read_http_error(exc)
@@ -800,6 +824,7 @@ def check_embedding_smoke(
                 "model": model,
                 "input": ["semantic preflight smoke"],
             },
+            setting="SEMANTIC_EMBEDDING_BASE_URL",
             timeout_s=timeout_s,
             headers=_redacted_auth_headers(api_key_env),
         )
@@ -858,6 +883,8 @@ def check_embedding_smoke(
                 "failure_class": None,
             },
         )
+    except ModelEndpointRefused as exc:
+        return _refused_result("embedding_vector", str(exc), details)
     except error.HTTPError as exc:
         status_code, body = _read_http_error(exc)
         return CheckResult(
@@ -932,6 +959,7 @@ def check_qdrant_collection(
             qdrant_url.rstrip("/") + f"/collections/{collection_name}",
             timeout_s=timeout_s,
             headers=headers,
+            setting="QDRANT_URL",
         )
         result = payload.get("result") or {}
         vectors = (((result.get("config") or {}).get("params") or {}).get("vectors")) or {}
@@ -983,6 +1011,12 @@ def check_qdrant_collection(
                 "actual_distance_metric": actual_distance,
                 "failure_class": None,
             },
+        )
+    except ModelEndpointRefused as exc:
+        return _refused_result(
+            "qdrant_collection",
+            str(exc),
+            {"qdrant_url": qdrant_url, "collection_name": collection_name},
         )
     except error.HTTPError as exc:
         status_code, body = _read_http_error(exc)

@@ -27,7 +27,7 @@ from ..config.env_vars import (
 )
 from ..config.settings import (
     DecisionMode,
-    ModelEndpointRefused,
+    loggable_failure,
     reload_settings,
     resolve_inference_policy,
     role_decision_mode,
@@ -332,11 +332,6 @@ def _redact_secrets(text: Optional[str]) -> Optional[str]:
     if not text:
         return text
     return _SECRET_REDACTION_PATTERN.sub("[REDACTED]", str(text))
-
-
-def _loggable_failure(exc: BaseException) -> str:
-    """Name a failure. Only a refusal keeps its text: it names the setting that fixes it."""
-    return str(exc) if isinstance(exc, ModelEndpointRefused) else type(exc).__name__
 
 
 def _active_profile_permits_commercial() -> bool:
@@ -777,7 +772,7 @@ class EnhancedDispatcher:
                     reranker_type, endpoint_rerank_transport=endpoint_rerank_transport
                 )
             except Exception as e:
-                logger.warning("Failed to initialize reranker: %s", _loggable_failure(e))
+                logger.warning("Failed to initialize reranker: %s", loggable_failure(e))
         # Skip text/lexical rerankers on the pure-vector semantic path. Expressed
         # as an explicit capability contract (see _reranker_skips_semantic_path):
         # a reranker may declare `skips_semantic_path`; otherwise the text-only
@@ -2073,7 +2068,7 @@ class EnhancedDispatcher:
                 except Exception as exc:
                     if getattr(ctx, "staging", False):
                         raise
-                    logger.warning("Semantic generation unavailable (%s)", _loggable_failure(exc))
+                    logger.warning("Semantic generation unavailable (%s)", loggable_failure(exc))
             token = _semantic_borrower.set((id(self), id(ctx), indexer))
             try:
                 yield indexer
@@ -2443,7 +2438,7 @@ class EnhancedDispatcher:
                             raise
                         except Exception as exc:
                             raise SemanticSearchFailure(
-                                f"Semantic search failed: {type(exc).__name__}",
+                                f"Semantic search failed: {loggable_failure(exc)}",
                                 profile_id=getattr(
                                     getattr(indexer, "semantic_profile", None), "profile_id", None
                                 ),
@@ -2866,14 +2861,14 @@ class EnhancedDispatcher:
                         ctx, [path], **({"predecessor": predecessor} if predecessor else {})
                     )
                 except Exception as e:
-                    logger.warning(f"Semantic indexing failed for {path}: {type(e).__name__}")
+                    logger.warning(f"Semantic indexing failed for {path}: {loggable_failure(e)}")
                     if ctx.staging and not isinstance(e, sqlite3.Error):
                         # The text rows are already stored: let the staged
                         # build tell this apart from a text failure.
                         semantic_stats = {
                             "semantic_failed": 1,
                             "semantic_stage": "failed",
-                            "semantic_error": f"Semantic indexing failed ({type(e).__name__})",
+                            "semantic_error": f"Semantic indexing failed ({loggable_failure(e)})",
                         }
                     else:
                         raise RuntimeError("Semantic indexing did not complete") from e
@@ -3219,7 +3214,7 @@ class EnhancedDispatcher:
                 try:
                     semantic_stats = self.rebuild_semantic_for_paths(ctx, [path])
                 except Exception as e:
-                    logger.warning(f"Semantic indexing failed for {path}: {type(e).__name__}")
+                    logger.warning(f"Semantic indexing failed for {path}: {loggable_failure(e)}")
                     raise RuntimeError("Semantic indexing did not complete") from e
 
             if semantic_stats and (
@@ -4554,7 +4549,7 @@ class EnhancedDispatcher:
                     )
                 )
             except Exception as e:
-                logger.error(f"Batch semantic indexing failed: {type(e).__name__}")
+                logger.error(f"Batch semantic indexing failed: {loggable_failure(e)}")
                 storage_failure = self._classify_storage_closeout_failure(ctx, e)
                 if storage_failure is not None:
                     stats["semantic_stage"] = "blocked_storage_error"

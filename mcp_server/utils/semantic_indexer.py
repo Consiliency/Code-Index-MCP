@@ -41,6 +41,7 @@ from ..artifacts.semantic_profiles import (
     get_primary_semantic_profile_metadata,
 )
 from ..config.env_vars import resolve_qdrant_server_api_key
+from ..config.settings import ModelEndpointRefused
 from ..core.path_resolver import PathResolver
 from ..interfaces.inference_contracts import EmbeddingRole
 from ..plugins.language_registry import get_language_by_extension
@@ -2776,6 +2777,8 @@ class SemanticIndexer:
             try:
                 response = self.embedding_client.embed_with_provenance([text], input_type="query")
                 embedding = self._validate_embedding_response(response, 1)[0]
+            except ModelEndpointRefused:
+                raise
             except Exception:
                 raise RuntimeError("Failed to generate query embedding") from None
             # Fail closed if the query model drifted from the indexed vectors.
@@ -2783,6 +2786,8 @@ class SemanticIndexer:
         else:
             try:
                 embedding = self._embed_texts([text], input_type="query")[0]
+            except ModelEndpointRefused:
+                raise
             except Exception:
                 raise RuntimeError("Failed to generate query embedding") from None
 

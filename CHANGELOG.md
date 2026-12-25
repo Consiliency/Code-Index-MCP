@@ -117,6 +117,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.env.docker`.
 - **Release preparation checks the changelog.** It refuses a release whose
   version has no section, or that leaves entries under `[Unreleased]`.
+- **Requests for your own model server stay on it.** Summary, embedding and
+  preflight requests for an endpoint treated as your own now go only to the host
+  you configured. A redirect to another host is an error that names the setting
+  to change, and no other provider receives the text instead. A search whose query
+  is refused still shows only a general error. Model requests also connect
+  directly, without `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`. Hosted endpoints
+  keep proxy support. The Qdrant checks refuse a redirect to another
+  host in the same way, and still use the proxy variables. **When upgrading:** if
+  your own server is reachable only through a proxy, give this machine a direct
+  route first.
 
 ### Removed
 

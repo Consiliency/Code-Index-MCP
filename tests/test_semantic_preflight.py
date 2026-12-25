@@ -304,7 +304,7 @@ def test_enrichment_chat_uses_configured_model_when_served(monkeypatch, url, mod
     monkeypatch.setenv("ENRICHMENT_KEY", "present")
     seen_payload = {}
 
-    def _fake_post(url, payload, *, timeout_s, headers=None):
+    def _fake_post(url, payload, *, timeout_s, headers=None, **_):
         del url, timeout_s, headers
         seen_payload.update(payload)
         return {"choices": [{"message": {"content": "ok"}}], "model": payload["model"]}
@@ -338,7 +338,7 @@ def test_enrichment_chat_resolves_default_chat_alias_to_single_served_model(monk
     seen_payload = {}
     served_model = "cyankiwi/gemma-4-26B-A4B-it-AWQ-4bit"
 
-    def _fake_post(url, payload, *, timeout_s, headers=None):
+    def _fake_post(url, payload, *, timeout_s, headers=None, **_):
         del url, timeout_s, headers
         seen_payload.update(payload)
         return {"choices": [{"message": {"content": "ok"}}], "model": payload["model"]}
