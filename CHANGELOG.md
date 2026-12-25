@@ -20,6 +20,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directory, on `PYTHONPATH` or in the user site can no longer replace the
   worker. Plugin modules reachable only through `PYTHONPATH` are no longer
   loaded.
+- **Source code and search queries need a real key to go to a hosted model.**
+  Summaries, embeddings, the Voyage and Cohere rerankers and TypeSafe decisions
+  now treat a missing, empty or recognizable placeholder key, such as an example
+  value from this repository, as no key, and send nothing to that model. Summary
+  and OpenAI-compatible embedding endpoints work without a key only when the
+  address is assumed to be your own: a loopback, private or Tailscale address, a
+  name without a dot such as `ai`, a private suffix such as `.internal` or
+  `.svc`, or any address not on the built-in list of hosted APIs under
+  `MCP_DEPLOYMENT_PROFILE=fleet_local` or `standalone_local`. Those two profiles
+  now also refuse embedding endpoints on that list, as they already did for
+  summaries. The message names the setting to change, and semantic preflight
+  reports the same refusal. **When upgrading:**
+  - If your own model server has a public name and checks no key, set its key
+    variable (`OPENAI_API_KEY` in the bundled `oss_high` profile) to any value
+    that is not a placeholder. Until then its summaries and semantic search are
+    off, and its summary requests are not passed to another provider.
+  - If you use a local deployment profile with a hosted embedding API, set
+    `SEMANTIC_EMBEDDING_BASE_URL` to your own server, or choose
+    `MCP_DEPLOYMENT_PROFILE=commercial` with `MCP_ALLOW_COMMERCIAL_EGRESS=1`.
+  - If you use Voyage, set a real `VOYAGE_API_KEY`, or point
+    `VOYAGE_API_KEY_PATH` to a file that holds one.
+  - If `CEREBRAS_API_KEY` or `ANTHROPIC_API_KEY` holds an example value, it now
+    counts as unset. When no summary endpoint of your own answers, summaries go
+    to the first of Cerebras, Anthropic and OpenAI with a real key, then to MCP
+    client sampling. To keep source code away from hosted providers, remove
+    their keys and set `MCP_DEPLOYMENT_PROFILE=fleet_local` or
+    `standalone_local`.
 
 ### Changed
 
@@ -121,10 +148,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   provider configured sent file content to Cerebras with an empty credential.
 - **Tests never use inherited provider keys.** The suite removes them before
   collection. An unmarked test fails if its own process attempts an external
-  connection through Python's `socket` module, or calls a project or `ai` BAML
-  function that is not known to be offline. Other native clients, such as the
-  tree-sitter grammar downloader, are not seen. Child processes lose the keys
-  but are not checked. Live provider tests need the `live_provider` marker and
+  connection through Python's `socket` module, or calls a native BAML function
+  that is not known to be offline. Other native clients, such as the tree-sitter
+  grammar downloader, are not seen. Child processes lose the keys but are not
+  checked. Live provider tests need the `live_provider` marker and
   `RUN_REAL_WORLD_TESTS=1`.
 - **The file watcher's queue is bounded** (Consiliency/Code-Index-MCP#160). Each
   repository's watcher holds at most 4,096 pending changes, one per path, and
@@ -144,16 +171,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   promptly with status 0 on SIGTERM while it waits for another process to finish
   writing the index. Before, the wait went on after the signal, and if it lasted
   longer than 3 seconds the server was ended with status 1.
-- **Full semantic builds say which limit stopped them**
-  (Consiliency/Code-Index-MCP#121). When a full build from the command line
-  reaches its summary-pass, summary-call or stage time limit, the message names
-  the setting that raises it. `repository summarize` does the same when a
-  summary call times out. When vector writes overrun the stage limit, the reason
-  is logged before the process can exit. The new
-  `SEMANTIC_STAGE_TIMEOUT_SECONDS` raises the stage limit without changing
-  health checks. The bundled `oss_high` profile allows 180 seconds per summary
-  call instead of 30. Prefilled summaries now survive a full text-only rebuild
-  when no profile file is installed.
+- **Semantic builds say which limit stopped them**
+  (Consiliency/Code-Index-MCP#121). When a sync from the command line reaches
+  its summary-pass, summary-call or stage time limit, the warning names the
+  setting that raises it. `repository summarize` does the same when a summary
+  call times out. When vector writes overrun the stage limit, the reason is
+  logged before the process can exit. The new `SEMANTIC_STAGE_TIMEOUT_SECONDS`
+  raises the stage limit without changing health checks. The bundled `oss_high`
+  profile allows 180 seconds per summary call instead of 30. Prefilled summaries
+  now survive a full text-only rebuild when no profile file is installed.
 - **The watcher retries after a temporary failure**
   (Consiliency/Code-Index-MCP#145) instead of dropping the change. A sync that
   fails, a repository that cannot be read for a moment, or a change made while a
@@ -188,6 +214,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one, create an empty `generations/<id>.keep` file before upgrading.
 - **`BenchmarkSuite` finishes when semantic search is off.** It no longer stops
   at the semantic search step. The text reports show that step as `NOT RUN`.
+- **Text search keeps working when only semantic indexing fails**
+  (Consiliency/Code-Index-MCP#121). If summaries, embeddings or vector writes
+  fail, the update now publishes its text, and semantic search reports that it
+  is not ready and why. The next commit, or `mcp-index repository sync` for that
+  repository (not `--all`), continues with the missing semantic work. A first
+  index without a model provider now gives working text search. `repository
+  sync` and `artifact sync` exit 0 with a warning in this case; they failed
+  before. With `SEMANTIC_STRICT_MODE=true` they still exit 1, although the text
+  is published. A whole-repository `reindex` succeeds too and reports the gap. If
+  semantic work fails in an update of a single file or folder, or a shutdown
+  stops a build with semantic search enabled, the previous index stays in
+  service. Files that have vectors are normally not embedded again. The whole
+  repository is embedded again if some stored vectors are lost, if the update
+  could not reach the embedding provider or the vector store at its start, or if
+  its process was killed. If the whole vector collection is gone, or the
+  embedding model or its settings changed, run `mcp-index repository sync
+  --force-full`. An index with missing vectors cannot be uploaded as an artifact
+  while semantic search is enabled; with semantic search off, it is shared as
+  text only.
+- **`mcp-index index` commands no longer destroy a working index.** `index
+  rebuild` used to delete `code_index.db` and then always fail. It now changes
+  nothing, exits 1 and points to `mcp-index repository sync --force-full`, as
+  does `mcp-index preflight`. `index restore` replaces the current index only
+  after a copy of the backup has passed its checks, and it accepts a read-only
+  backup. It exits 1 and keeps the current index if the backup is missing,
+  damaged or the same file as the current index, if the current index is
+  read-only, or if it finds that another process has the database open. Stop any
+  server first; an idle one is not always detected. `index backup` now includes
+  changes still held in SQLite's journal files and replaces an earlier backup
+  only with a checked copy. It exits 1 if there is no index, if the index is
+  damaged, if the index changes while it is copied, or if the backup folder
+  still holds SQLite journal files from an earlier one. It needs room for a
+  temporary local copy of the index, and it does not overwrite a read-only
+  earlier backup. Copies keep the permissions of the original files, plus write
+  access for the owner. `index status` reports a missing `QDRANT_API_KEY`
+  instead of ending in a traceback.
+- **README, the user guides and CLI hints** are corrected against the commands,
+  options, settings and paths in the product. The quick start registers and
+  syncs a repository. Docker templates use the published image, and the Docker
+  instructions for Linux and macOS run the installer from a downloaded file. The
+  security contact is updated. The README privacy section now says what semantic
+  search, a remote Qdrant and `artifact push` send. `mcp-index artifact cleanup`
+  now says that it deletes nothing and shows the pruning command with
+  `--dry-run`.
 
 ## [1.6.0] - 2026-11-09
 

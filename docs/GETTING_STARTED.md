@@ -117,7 +117,7 @@ source /path/to/Code-Index-MCP/.venv/bin/activate
 
 cd /path/to/your/project
 
-# Keyword search only; leave this out once a semantic provider is configured
+# Optional: text search only, with no semantic work and no warning about it
 export SEMANTIC_SEARCH_ENABLED=false
 
 mcp-index repository register .
@@ -131,7 +131,7 @@ If the repository publishes index artifacts, you can restore one instead of
 building it. Use the registered name shown by `repository list`:
 
 ```bash
-mcp-index preflight   # is this checkout behind its remote or missing index files?
+git fetch && mcp-index preflight   # is this checkout behind its remote or missing index files?
 mcp-index artifact pull --latest --repository <name>
 
 # Reconcile only your local changes after restore
@@ -145,7 +145,8 @@ mcp-index artifact sync --repository <name>
 mcp-index stdio
 
 # Or start the secondary FastAPI admin/debug gateway on a less crowded port;
-# it needs both settings
+# it needs both settings. Replace the password: at least 8 characters, with three of
+# upper case, lower case, digit, symbol
 export JWT_SECRET_KEY="$(openssl rand -base64 32)"
 export DEFAULT_ADMIN_PASSWORD='<strong-password>'
 mcp-index serve --port 9123
@@ -180,8 +181,7 @@ mcp-index artifact reconcile-workspace
 
 Newly registered repos usually start with `artifact_health: missing` until you
 restore local runtime files with `mcp-index artifact pull --latest` or build a
-local index with `mcp-index repository sync` (set `SEMANTIC_SEARCH_ENABLED=false`
-first unless a semantic provider is configured).
+local index with `mcp-index repository sync`.
 Use `mcp-index repository list -v` or the MCP `get_status` tool before trusting
 indexed results. If `search_code` or `symbol_lookup` returns
 `index_unavailable` with `safe_fallback: "native_search"`, use native search
@@ -326,7 +326,7 @@ mcp-index artifact sync             # Reconcile local drift after restore
 mcp-index artifact push --prepare-only  # Prepare an index for signing and publishing
 
 # Repository
-export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
+export SEMANTIC_SEARCH_ENABLED=false   # optional: skip semantic work
 mcp-index repository status     # Show repository info
 mcp-index repository sync       # Build or update the index
 mcp-index repository sync --force-full  # Rebuild it from scratch
@@ -346,7 +346,7 @@ mcp-index repository list -v
 # If the repository is not listed yet
 mcp-index repository register .
 
-export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
+export SEMANTIC_SEARCH_ENABLED=false   # optional: skip semantic work
 mcp-index repository sync
 ```
 

@@ -290,6 +290,17 @@ request. Private and local hosts still require permission to use learned models.
 Selecting `lexical_only` stops both the enrichment model probe and the chat
 check. Leaving the variable unset keeps the earlier unrestricted behavior.
 The check cannot detect unlisted providers or private forwarding proxies.
+The embedding endpoint follows the same rule for documents and queries.
+
+A summary or embedding endpoint gets source text without a key only if it is
+assumed to be your own: a loopback, private or Tailscale address, a name without
+a dot such as `ai`, a private suffix such as `.internal` or `.svc`, or any
+unlisted host when `MCP_DEPLOYMENT_PROFILE` is `fleet_local` or
+`standalone_local`. Anywhere else, a missing, blank or placeholder key (such as
+`vllm-local` or `your-key`) refuses the request, and the message names the
+variable to set. If your own server checks no key, any value that is not a
+placeholder works. If your own server is refused, its summary requests are not
+passed to another provider. Semantic preflight reports the same refusal.
 
 After a connection failure, that endpoint is skipped for the rest of the file
 call, or of the single-chunk call when a chunk is summarized on its own. This
@@ -433,8 +444,9 @@ inference):
    SEMANTIC_SEARCH_ENABLED=false mcp-index repository sync
    ```
 
-   With semantic search enabled, this first sync would itself be a full
-   semantic build and could stop at the limits above.
+   This step is recommended, not required. With semantic search enabled, this
+   first sync would itself be a full semantic build. It could stop at the limits
+   above, but would still publish its text.
 2. Export the same semantic settings the final build will use
    (`SEMANTIC_DEFAULT_PROFILE`, the summarization endpoint and model). For
    self-hosted inference, also export `MCP_DEPLOYMENT_PROFILE=fleet_local`.
@@ -467,10 +479,8 @@ inference):
    SEMANTIC_SEARCH_ENABLED=true mcp-index repository status
    ```
 
-If the build in step 4 stops, the prefilled summaries are kept. Repeat the
-text-only sync from step 1, with the settings from step 2 still exported, so that
-text search and `summarize` work again. Then raise the limit named in the error
-and continue from step 3.
+If step 4 reaches a limit, text search keeps working and the prefilled summaries
+are kept. Raise the limit named in the warning and continue from step 3.
 
 `SEMANTIC_SUMMARY_PASS_BUDGET=0` is the alternative when one uninterrupted
 build is acceptable. Raise `SEMANTIC_STAGE_TIMEOUT_SECONDS` with it, because the

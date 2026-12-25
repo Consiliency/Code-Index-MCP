@@ -147,9 +147,9 @@ def test_check_recognises_foreign_names():
 
 def test_check_recognises_foreign_installs():
     for text in (
-        "pip install mcp-server-client",
-        "npm install @mcp/client",
-        "go get github.com/mcp-server/go-client",
+        "pip install example-mcp-client",
+        "npm install @example/mcp-client",
+        "go get example.com/mcp-client",
         "uvx mcp-index",
         "npm install -g mcp-index-tools",
     ):

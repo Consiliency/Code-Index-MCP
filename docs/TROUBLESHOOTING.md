@@ -28,7 +28,7 @@ export MCP_PLUGIN_TIMEOUT=10
 mcp-index repository list -v
 
 # If not, register it and build its index
-export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
+export SEMANTIC_SEARCH_ENABLED=false   # optional: skip semantic work
 mcp-index repository register .
 mcp-index repository sync
 ```
@@ -70,7 +70,7 @@ export QDRANT_USE_SERVER=false
 #### A. Sync Index with Git
 ```bash
 # Update the current repository's index from its committed files
-export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
+export SEMANTIC_SEARCH_ENABLED=false   # optional: skip semantic work
 mcp-index repository sync
 
 # Or update every registered repository
@@ -79,7 +79,7 @@ mcp-index repository sync --all
 
 #### B. Rebuild from Scratch
 ```bash
-export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
+export SEMANTIC_SEARCH_ENABLED=false   # optional: skip semantic work
 mcp-index repository sync --force-full
 ```
 

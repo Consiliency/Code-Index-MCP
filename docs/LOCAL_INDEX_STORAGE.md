@@ -11,7 +11,7 @@ repository. Add that directory to `.gitignore`.
 
 ```bash
 # Build or update the index
-export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
+export SEMANTIC_SEARCH_ENABLED=false   # optional: skip semantic work
 mcp-index repository register .
 mcp-index repository sync
 
