@@ -11,13 +11,13 @@ import sqlite3
 import subprocess
 import tarfile
 import tempfile
+from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from mcp_server.artifacts.artifact_download import IndexArtifactDownloader
 from mcp_server.artifacts.profile_hydration import ProfileHydrationCoordinator
 from mcp_server.storage.repo_identity import compute_repo_id, resolve_tracked_branch
-from mcp_server.storage.schema_errors import SchemaMismatchError
 
 if TYPE_CHECKING:
     from mcp_server.storage.index_manager import IndexManifest
@@ -298,41 +298,26 @@ class IndexDiscovery:
 
                 # Each one passed the exact check above, which reads the index itself when
                 # it has no manifest. Downloaded and locally built indexes have none, and
-                # select_best_index would refuse them for that.
-                selected: Path = next(
-                    (c["path"] for c in compatible_candidates if c["manifest"]),
-                    compatible_candidates[0]["path"],
+                # select_best_index would refuse them for that. Text-only indexes come last.
+                best = min(
+                    compatible_candidates,
+                    key=lambda c: (
+                        not c["manifest"],
+                        bool(requested_embedding_model)
+                        and not self._read_embedding_model(c["path"]),
+                    ),
                 )
+                selected: Path = best["path"]
                 return selected
 
-            try:
-                return self.index_manager.select_best_index(
-                    candidates,
-                    requested_schema_version=requested_schema_version,
-                    requested_embedding_model=requested_embedding_model,
-                    strict_compatibility=strict_compatibility,
-                )
-            except SchemaMismatchError:
-                if os.environ.get("MCP_REBUILD_ON_SCHEMA_MISMATCH") == "1":
-                    self._trigger_rebuild()
-                    return self.index_manager.select_best_index(
-                        candidates,
-                        requested_schema_version=requested_schema_version,
-                        requested_embedding_model=requested_embedding_model,
-                        strict_compatibility=strict_compatibility,
-                    )
-                raise
+            return self.index_manager.select_best_index(
+                candidates,
+                requested_schema_version=requested_schema_version,
+                requested_embedding_model=requested_embedding_model,
+                strict_compatibility=False,
+            )
 
         return None
-
-    def _trigger_rebuild(self) -> None:
-        """Invoke the indexer rebuild path when a schema mismatch is detected."""
-        import asyncio
-
-        from mcp_server.indexer.index_engine import IndexEngine
-
-        engine = IndexEngine()
-        asyncio.get_event_loop().run_until_complete(engine.rebuild_index())
 
     def _validate_sqlite_index(self, db_path: Path) -> bool:
         """Validate that a file is a valid SQLite database with expected schema."""
@@ -524,10 +509,16 @@ class IndexDiscovery:
 
         recovery = bool(branch or commit)
         try:
-            if not commit:
-                branch = branch or resolve_tracked_branch(
-                    compute_repo_id(self.workspace_root).git_common_dir
-                )
+            if not recovery:
+                branch = resolve_tracked_branch(compute_repo_id(self.workspace_root).git_common_dir)
+                if not branch:
+                    logger.error(
+                        "Not downloading an index: this checkout has no tracked branch, so it is "
+                        "not known which branch the index must come from. Name the default branch "
+                        "with `git remote set-head origin <branch>`, or set "
+                        "MCP_INDEX_RECOVERY_BRANCH, then restart."
+                    )
+                    return False
             downloader = IndexArtifactDownloader(repo_path=self.workspace_root)
             with tempfile.TemporaryDirectory(prefix="mcp-artifact-") as tmpdir:
                 staged = Path(tmpdir) / "index"
@@ -639,6 +630,13 @@ class IndexDiscovery:
 
         if requested_embedding_model:
             if not actual_model:
+                if self._is_text_only(index_path):
+                    logger.info(
+                        "The index at %s holds no embeddings. It can serve text search; "
+                        "semantic search is not ready.",
+                        index_path,
+                    )
+                    return True
                 logger.error("Embedding model unavailable for compatibility check")
                 return False
             if actual_model != requested_embedding_model:
@@ -670,6 +668,15 @@ class IndexDiscovery:
         except Exception as e:
             logger.warning("Failed to read index schema version: %s", e)
             return None
+
+    @staticmethod
+    def _is_text_only(index_path: Path) -> bool:
+        """Return whether the index is known to map no vectors; unknown counts as no."""
+        try:
+            with closing(sqlite3.connect(str(index_path))) as conn:
+                return conn.execute("SELECT 1 FROM semantic_points LIMIT 1").fetchone() is None
+        except sqlite3.Error:
+            return False
 
     def _read_embedding_model(self, index_path: Path) -> Optional[str]:
         """Read embedding model from index config or metadata."""

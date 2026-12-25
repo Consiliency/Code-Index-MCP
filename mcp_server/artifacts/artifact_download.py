@@ -803,6 +803,8 @@ class IndexArtifactDownloader:
 
         index_root.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".mcp-restore-", dir=index_root.parent) as staging:
+            # A killed install can leave this folder behind; keep it out of Git and the index.
+            (Path(staging) / ".gitignore").write_text("*\n", encoding="utf-8")
             stage = Path(staging) / "index"
             stage.mkdir()
             for item in sources:

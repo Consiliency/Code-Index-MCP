@@ -18,6 +18,7 @@ import pytest
 
 from mcp_server.artifacts.artifact_download import IndexArtifactDownloader
 from mcp_server.config.index_paths import IndexPathConfig
+from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.utils.index_discovery import (
     IndexDiscovery,
     _is_within_directory,
@@ -432,6 +433,68 @@ class TestIndexDiscovery:
             assert select("7", "model-b") is None
             metadata.unlink()
             assert select("7", "model-a") is None
+
+    @pytest.mark.parametrize(
+        "model,vectors,accepted",
+        [
+            (None, False, True),
+            (None, True, False),
+            ("model-b", False, False),
+            ("model-b", True, False),
+            ("model-a", True, True),
+        ],
+    )
+    def test_strict_mode_accepts_a_missing_model_only_without_vectors(
+        self, temp_workspace, model, vectors, accepted
+    ):
+        """Vectors of another or an unknown model must never be selected."""
+        index = temp_workspace / ".mcp-index" / "code_index.db"
+        index.parent.mkdir()
+        SQLiteStore(str(index)).close()
+        with sqlite3.connect(str(index)) as conn:
+            conn.execute("DELETE FROM index_config WHERE config_key='embedding_model'")
+            if model:
+                conn.execute(
+                    "INSERT INTO index_config (config_key, config_value) VALUES (?, ?)",
+                    ("embedding_model", model),
+                )
+            if vectors:
+                conn.execute(
+                    "INSERT INTO semantic_points (profile_id, chunk_id, point_id, collection) "
+                    "VALUES ('p', 'c', 1, 'x')"
+                )
+        conn.close()
+        with patch.object(IndexPathConfig, "get_search_paths", return_value=[index.parent]):
+            selected = IndexDiscovery(temp_workspace).get_local_index_path(
+                requested_schema_version=str(SQLiteStore.SCHEMA_VERSION),
+                requested_embedding_model="model-a",
+                strict_compatibility=True,
+            )
+        assert selected == (index if accepted else None)
+
+    def test_strict_mode_prefers_an_index_with_the_model(self, temp_workspace):
+        text_only = temp_workspace / "first" / "code_index.db"
+        complete = temp_workspace / "second" / "code_index.db"
+        for index in (text_only, complete):
+            index.parent.mkdir()
+            SQLiteStore(str(index)).close()
+        with sqlite3.connect(str(text_only)) as conn:
+            conn.execute("DELETE FROM index_config WHERE config_key='embedding_model'")
+        conn.close()
+        with sqlite3.connect(str(complete)) as conn:
+            conn.execute(
+                "UPDATE index_config SET config_value='model-a' WHERE config_key='embedding_model'"
+            )
+        conn.close()
+        (temp_workspace / ".mcp-index.json").write_text(json.dumps({"enabled": True}))
+        paths = [text_only.parent, complete.parent]
+        with patch.object(IndexPathConfig, "get_search_paths", return_value=paths):
+            selected = IndexDiscovery(temp_workspace).get_local_index_path(
+                requested_schema_version=str(SQLiteStore.SCHEMA_VERSION),
+                requested_embedding_model="model-a",
+                strict_compatibility=True,
+            )
+        assert selected == complete
 
     def test_validate_sqlite_index(self, temp_workspace, create_test_index):
         """Test SQLite index validation."""

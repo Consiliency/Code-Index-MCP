@@ -93,11 +93,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only creates a first index and never changes an existing `.mcp-index` folder.
   Unsigned artifacts are refused unless `MCP_ATTESTATION_MODE` allows them,
   `origin` must be on `github.com`, and `ARTIFACT_PROVIDER` no longer applies to
-  this download. Known limit, not new: with the default `INDEX_SCHEMA_VERSION`
-  and strict compatibility, archives made by the current exporter are refused at
-  startup. For those, register the repository and run `mcp-index artifact pull
-  --latest --repository <name>`. The gateway also no longer fails to start when
+  this download. With default settings it accepts text-only archives made by
+  the current exporter: the required schema now defaults to the one this
+  version writes, and an explicit `INDEX_SCHEMA_VERSION` still decides. An
+  archive that names another embedding model, or that contains embeddings, is
+  refused at startup. The download needs a known default branch; if there is
+  none, the message names the command that sets it. `/search` answers `503`
+  until the repository is registered: run `mcp-index repository register .` and
+  `mcp-index repository sync`. The gateway also no longer fails to start when
   a compatible index has no manifest file.
+- **Required index schema.** At startup the gateway now expects the current
+  index schema by default, not schema 2. It accepts a current index, and refuses
+  one with schema 2 instead of upgrading it when it is opened. To rebuild,
+  register the repository and run `mcp-index repository sync --force-full`. If
+  you set `INDEX_SCHEMA_VERSION` and have embeddings, keep it: removing it can
+  change the fingerprint of semantic profiles without a chunk schema version of
+  their own, and their embeddings would no longer match.
+- **`--rebuild-on-schema-mismatch` has no effect.** `mcp-index stdio` and
+  `mcp-index serve` still accept it, and print the command to use instead:
+  `mcp-index repository sync --force-full`.
 - **Search maintenance results and messages.** `/search/optimize` and
   `/search/rebuild` now also drop this gateway's cached `/search` and `/symbol`
   results for the repository. A `409` is more specific: it can now return

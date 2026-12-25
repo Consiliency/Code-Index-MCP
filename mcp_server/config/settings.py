@@ -31,6 +31,13 @@ from .environment import (
 )
 
 
+def _supported_index_schema() -> str:
+    """The SQLite schema version this code writes and exports."""
+    from mcp_server.storage.sqlite_store import SQLiteStore
+
+    return str(SQLiteStore.SCHEMA_VERSION)
+
+
 def _find_profiles_yaml() -> Optional[str]:
     """Return the first existing code-index-mcp.profiles.yaml path.
 
@@ -552,7 +559,12 @@ class Settings(BaseModel):
     mcp_fast_startup: bool = Field(default=False)
     semantic_search_enabled: bool = Field(default=False)
     strict_index_compatibility: bool = Field(default=True)
-    index_schema_version: str = Field(default="2")
+    # The SQLite schema startup requires: the one this code writes, unless
+    # INDEX_SCHEMA_VERSION names another.
+    index_schema_version: str = Field(default_factory=_supported_index_schema)
+    # Part of the fingerprint of profiles that name none. Existing vectors were built with
+    # "2", so following the SQLite schema here would make all of them unusable.
+    semantic_chunk_schema_version: str = Field(default="2")
     artifact_provider: str = Field(default="github_actions")
     artifact_local_cache_dir: str = Field(default=".indexes/artifacts")
     artifact_s3_bucket: Optional[str] = Field(default=None)
@@ -605,7 +617,8 @@ class Settings(BaseModel):
             reranking=RerankingSettings.from_environment(policy),
             strict_index_compatibility=get_env_var("STRICT_INDEX_COMPATIBILITY", "true").lower()
             == "true",
-            index_schema_version=get_env_var("INDEX_SCHEMA_VERSION", "2"),
+            index_schema_version=(get_env_var("INDEX_SCHEMA_VERSION") or _supported_index_schema()),
+            semantic_chunk_schema_version=get_env_var("INDEX_SCHEMA_VERSION", "2"),
             artifact_provider=get_env_var("ARTIFACT_PROVIDER", "github_actions"),
             artifact_local_cache_dir=get_env_var("ARTIFACT_LOCAL_CACHE_DIR", ".indexes/artifacts"),
             artifact_s3_bucket=get_env_var("ARTIFACT_S3_BUCKET"),
@@ -758,7 +771,7 @@ class Settings(BaseModel):
                         "l2" if normalization.get("l2_normalize_vectors") else "provider-default"
                     ),
                     "chunk_schema_version": str(
-                        metadata.get("chunk_schema_version", self.index_schema_version)
+                        metadata.get("chunk_schema_version", self.semantic_chunk_schema_version)
                     ),
                     "chunker_version": chunker_version,
                     "build_metadata": {
@@ -786,7 +799,7 @@ class Settings(BaseModel):
                 "vector_dimension": 1024,
                 "distance_metric": "cosine",
                 "normalization_policy": "provider-default",
-                "chunk_schema_version": self.index_schema_version,
+                "chunk_schema_version": self.semantic_chunk_schema_version,
                 "chunker_version": chunker_version,
             }
         }
