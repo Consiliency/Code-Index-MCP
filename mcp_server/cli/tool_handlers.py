@@ -1051,6 +1051,7 @@ async def handle_get_status(
     client_name: Optional[str] = None,
 ) -> Sequence[types.TextContent]:
     from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
+    from mcp_server.indexing.summarization import _provider_key
     from mcp_server.plugins.plugin_factory import PluginFactory
 
     ctx = _resolve_ctx(repo_resolver, None)
@@ -1143,8 +1144,8 @@ async def handle_get_status(
             "direct_api": lazy_summarizer._has_direct_api() if lazy_summarizer else False,
             "api_provider": (
                 "anthropic"
-                if os.environ.get("ANTHROPIC_API_KEY")
-                else "openai" if os.environ.get("OPENAI_API_KEY") else None
+                if _provider_key("ANTHROPIC_API_KEY")
+                else "openai" if _provider_key("OPENAI_API_KEY") else None
             ),
             "client": client_name,
             "session_available": current_session is not None,
@@ -1648,11 +1649,15 @@ async def handle_reindex(
 
 def _summary_unavailable(writer: Any) -> list[types.TextContent]:
     """Preserve the refusal contract and identify which prerequisite is absent."""
+    from mcp_server.indexing.summarization import ChunkWriter
+
     details = (
         "This runtime did not initialize a summary writer. Check the server's summary support."
         if writer is None
         else "The summary writer has no available client sampling or direct provider configuration."
     )
+    if isinstance(writer, ChunkWriter) and (refusal := writer.refusal()):
+        details += " " + refusal
     return _json_text_response({"error": "Summarization not available", "details": details})
 
 

@@ -229,14 +229,13 @@ def test_baml_regeneration_and_formatting_are_reproducible(tmp_path):
         [toolchain, "--version"],
         capture_output=True,
         text=True,
-        check=True,
         timeout=30,
         env=env,
     )
     if checked.stdout.strip().rpartition(" ")[2] != version("baml-bridge"):
         if os.environ.get("BAML_REQUIRE_REGEN") == "1":
             pytest.fail("BAML 0.28.0 toolchain is required by the release gate")
-        pytest.skip("matching BAML 0.28.0 toolchain is not installed")
+        pytest.skip("the BAML toolchain did not report version 0.28.0")
 
     shutil.copytree(root / "baml_src", tmp_path / "baml_src")
     (tmp_path / "scripts").mkdir()

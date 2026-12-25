@@ -690,3 +690,80 @@ def test_denied_learned_models_never_probe_for_a_model(monkeypatch):
     )
     assert result.resolution_strategy == "deployment_policy" and result.probe_failure
     assert result.effective_model == "chat" and not result.models_probe_verified
+
+
+@pytest.mark.parametrize(
+    "url, key, profile, setting",
+    [
+        ("https://vllm.corp.example/v1", "vllm-local", None, "EMBEDDING_KEY"),
+        ("https://api.openai.com/v1", "your-key", None, "EMBEDDING_KEY"),
+        ("https://api.openai.com/v1", "offline", "fleet_local", "SEMANTIC_EMBEDDING_BASE_URL"),
+        ("https://api.openai.com/v1", "offline", None, None),
+        ("https://vllm.corp.example/v1", "vllm-local", "fleet_local", None),
+        ("http://ai:8001/v1", "vllm-local", None, None),
+    ],
+)
+def test_embedding_preflight_matches_what_the_indexer_accepts(
+    monkeypatch, url, key, profile, setting
+):
+    from mcp_server.config.settings import ModelEndpointRefused
+    from mcp_server.utils.embedding_providers import create_embedding_provider
+
+    monkeypatch.setenv("EMBEDDING_KEY", key)
+    if profile:
+        monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", profile)
+    sent = []
+
+    def respond(*args, **kwargs):
+        sent.append(True)
+        return {"data": [{"embedding": [0.0]}]}
+
+    monkeypatch.setattr(semantic_preflight, "_http_post_json", respond)
+    result = check_embedding_smoke(
+        base_url=url, model="m", api_key_env="EMBEDDING_KEY", expected_dimension=1, timeout_s=1
+    )
+    try:
+        create_embedding_provider(
+            "openai_compatible", "m", 1, api_key=key, base_url=url, api_key_env="EMBEDDING_KEY"
+        )
+        refusal = None
+    except ModelEndpointRefused as exc:
+        refusal = str(exc)
+
+    assert result.ok is (refusal is None) is (setting is None)
+    assert bool(sent) is result.ok
+    if setting:
+        assert result.message == refusal and refusal.startswith(f"Set {setting} to ")
+        assert result.details["failure_class"] == "model_endpoint_refused"
+
+
+def test_enrichment_preflight_refuses_a_placeholder_for_a_hosted_model(monkeypatch):
+    def unexpected(*args, **kwargs):
+        raise AssertionError("A refused endpoint must not be contacted")
+
+    monkeypatch.setattr(semantic_preflight, "_http_request_json", unexpected)
+    for key in ("", "local"):
+        monkeypatch.setenv("ENRICHMENT_KEY", key)
+        for url in ("https://api.openai.com/v1", "https://llm.example.com/v1"):
+            result = check_enrichment_chat(
+                base_url=url, model="m", api_key_env="ENRICHMENT_KEY", timeout_s=1
+            )
+            assert not result.ok and result.message.startswith("Set ENRICHMENT_KEY to ")
+            assert result.details["failure_class"] == "model_endpoint_refused"
+
+
+@pytest.mark.parametrize(
+    "key, profile, ready",
+    [
+        ("offline", None, True),
+        ("", None, False),
+        ("your-key", None, False),
+        ("offline", "fleet_local", False),
+    ],
+)
+def test_voyage_preflight_matches_what_the_indexer_accepts(monkeypatch, key, profile, ready):
+    monkeypatch.setenv("VOYAGE_API_KEY", key)
+    if profile:
+        monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", profile)
+    result = semantic_preflight.check_voyage_key_present()
+    assert result.ok is ready and (ready or result.message.startswith("Set "))

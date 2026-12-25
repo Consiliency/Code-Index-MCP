@@ -33,15 +33,20 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1")
 # cannot use them either. Only a ``live_provider`` test gets them back.
 _PROVIDER_ENV = (
     "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
     "BOUNDARY_API_KEY",
     "CEREBRAS_API_KEY",
     "COHERE_API_KEY",
+    "CO_API_KEY",
     "FIREWORKS_API_KEY",
+    "MCP_PROFILES_PATH",
     "OPENAI_API_BASE",
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
     "SEMANTIC_EMBEDDING_BASE_URL",
     "SEMANTIC_ENRICHMENT_BASE_URL",
+    "SEMANTIC_PROFILES_JSON",
     "TYPESAFE_API_KEY",
     "VLLM_EMBEDDING_BASE_URL",
     "VLLM_SUMMARIZATION_BASE_URL",
@@ -541,14 +546,16 @@ def _is_provider(host) -> bool:
     )
 
 
-# BAML functions known to send nothing. Rust opens BAML's connections, so Python's socket
-# module never sees them, and an unknown project or ``ai`` function counts as a send.
-# Constructors, ``@spec``, request building and error handling stay available.
+# The BAML functions a test may call: constructors, prompt and request building, response
+# parsing, error handling, environment references and durations. None of them sends. Rust
+# opens BAML's connections, so Python's socket module never sees one, and any function not
+# named here counts as a send. Add a name only after checking that it sends nothing.
 _BAML_OFFLINE = re.compile(
-    r"user\.\w+(?:Client|@spec)|ai\.FunctionSpec\.(?!call|stream)\w+"
-    r"|ai\.Agent\.new|ai\.(?:Prompt|errors)\.\w+"
-    r"|(?!user\.|ai\.|baml\.(?:http|media|net|ws)\.)"
-    r"(?!.*[._](?:connect|fetch|invoke|send|turn)(?:_|$)).+"
+    r"user\.(?:\w+Client|\w+@spec)"
+    r"|(?:openai|typesafeai)\.\w*Client\.new"
+    r"|ai\.(?:Agent\.new|FunctionSpec\.(?:build_request|parse|prompt|requested_model)"
+    r"|(?:Prompt|errors)\.\w+)"
+    r"|baml\.(?:env|errors|time)\.[\w.]+"
 )
 
 
@@ -590,9 +597,11 @@ def block_unmarked_network(request, monkeypatch):
     attempt is also recorded and fails the test at teardown. ``requires_network`` allows
     sockets but not hosted providers, which need ``live_provider``.
 
-    Not covered: child processes, which only lose the inherited keys; fixtures with a
-    wider scope; threads that outlive their test; and, for ``requires_network``, a
-    provider reached through a proxy, because only the proxy's host is visible here.
+    Not covered: native clients other than BAML, such as the grammar downloader, which
+    open connections below Python's socket module; child processes, which only lose the
+    inherited keys; fixtures with a wider scope; threads that outlive their test; and,
+    for ``requires_network``, a provider reached through a proxy, because only the
+    proxy's host is visible here.
     """
     if _live_provider(request):
         yield
@@ -808,7 +817,8 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers",
         "live_provider: may call a hosted provider with inherited credentials; "
-        "set RUN_REAL_WORLD_TESTS=1 to allow it",
+        "set RUN_REAL_WORLD_TESTS=1 to allow it, and run without -n, because xdist workers "
+        "do not get the credentials",
     )
 
 

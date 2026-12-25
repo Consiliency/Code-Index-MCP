@@ -1536,7 +1536,8 @@ def _build_prefill_writer(
             "summarization_unconfigured",
             f"Semantic summarization is not configured for profile '{profile_id}' "
             "(no summarization endpoint or permitted provider key).",
-            "Configure the profile's summarization endpoint (for oss_high, "
+            writer.refusal()
+            or "Configure the profile's summarization endpoint (for oss_high, "
             "SEMANTIC_ENRICHMENT_BASE_URL) or a permitted provider key, then retry.",
         )
     contract = {

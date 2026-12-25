@@ -25,6 +25,7 @@ from mcp_server.artifacts.integrity_gate import validate_required_metadata_field
 from mcp_server.artifacts.manifest_v2 import LEXICAL_ONLY_SEMANTIC_PROFILE_HASH
 from mcp_server.cli.stdio_runner import _build_tool_list
 from mcp_server.cli.tool_handlers import handle_reindex, handle_search_code
+from mcp_server.config.settings import ModelEndpointRefused
 from mcp_server.core.path_resolver import PathResolver
 from mcp_server.core.repo_resolver import (
     RepoResolver,
@@ -363,6 +364,24 @@ def test_failed_retry_keeps_the_published_index(index, monkeypatch, caplog, faul
     assert repaired.semantic_incomplete is None, repaired.error
     assert index.written == ["zebra.py"]
     assert _semantic(index).ready
+
+
+def test_refused_key_names_the_setting_to_change(index, monkeypatch):
+    advice = "Set OPENAI_API_KEY to a real key."
+
+    def refuse(*_args, **_kwargs):
+        raise ModelEndpointRefused(advice)
+
+    _add(index, "zebra")
+    monkeypatch.setattr("mcp_server.utils.semantic_indexer.create_embedding_provider", refuse)
+    index.manager.dispatcher._semantic_registry.evict(index.repo_id)
+    # First the update of a new commit, then a retry that finds only the gap.
+    for action in ("incremental_update", "up_to_date"):
+        result = index.manager.sync_repository_index(index.repo_id)
+        assert result.action == action, result.error
+        assert result.semantic_incomplete == {"stage": "embedding", "error": advice}
+        assert _finds(index, "zebra")
+        assert advice in _semantic(index).remediation
 
 
 @pytest.mark.parametrize("fault", ["shutdown", "edit", "interrupt"])

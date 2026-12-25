@@ -477,7 +477,7 @@ class _JevRequest:
     async def _send_shadow(self, state: str, count: int) -> _JevReply:
         if self.mode is not DecisionMode.SHADOW:
             return _JevReply("uncalibrated")
-        if not os.environ.get("TYPESAFE_API_KEY", "").strip():
+        if not settings.hosted_api_key(os.environ.get("TYPESAFE_API_KEY")):
             return _JevReply("missing_credential")
         if reason := self.stop_reason():
             return _JevReply(reason)

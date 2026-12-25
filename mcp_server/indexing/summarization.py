@@ -40,9 +40,15 @@ from mcp.types.version import HANDSHAKE_PROTOCOL_VERSIONS
 
 from ..config import settings
 from ..config.settings import (
+    ModelEndpointRefused,
     commercial_egress_allowed,
+    endpoint_api_key,
     endpoint_egress_allowed,
+    endpoint_is_self_hosted,
+    hosted_api_key,
+    is_known_hosted_endpoint,
     learned_models_allowed,
+    permitted_api_key,
 )
 from ..indexing.lock_registry import WriteGate
 from ..setup.semantic_preflight import (
@@ -412,9 +418,13 @@ def _transport_failed(url: str, credential: str, model: str) -> bool:
 
 
 def _provider_key(name: str) -> str | None:
-    """Return a configured key. A blank one is missing: BAML would send without it."""
+    """Return a configured key. A blank or placeholder one is missing: it would still be sent."""
     key = os.environ.get(name)
-    return key if key and key.strip() else None
+    if name == "OPENAI_API_KEY" and key and key.strip():
+        # The SDK can point this route at the operator's own server, which may need no real key.
+        if endpoint_is_self_hosted(os.getenv("OPENAI_BASE_URL", _OPENAI_URL)):
+            return key
+    return hosted_api_key(key)
 
 
 def _commercial_allowed() -> bool:
@@ -564,6 +574,8 @@ class ChunkWriter:
     4. MCP ``sampling/createMessage`` — if the connected client declares
        sampling capability (e.g. Cursor).
 
+    If the operator's own server is refused for its key, no other path is tried.
+
     A busy or timed-out model probe stops the attempt. A batch timeout or
     server error still permits a smaller single-chunk request.
     """
@@ -592,6 +604,7 @@ class ChunkWriter:
         self.summarization_config = summarization_config or {}
         self._sqlite_store: Optional[SQLiteStore] = None
         self._profile_model_resolution: Optional[EnrichmentModelResolution] = None
+        self._missing_key_logged = False
         #: Entered around every summary write, after the provider call
         #: returns: it yields a ``WriteGate`` (or a bool) and the write is
         #: skipped unless it is allowed. ``fenced_writes`` counts writes a
@@ -679,6 +692,8 @@ class ChunkWriter:
         """Only the active owner can accept a result, after checking admission again."""
         if not self.summarization_config.get("base_url") or not self._profile_allowed():
             return None
+        if self.profile_refusal():
+            return None  # The request is refused too, so do not probe for its model.
         if self._profile_model_resolution is not None or _stop_requested(cancel_check):
             return self._profile_model_resolution
 
@@ -763,9 +778,36 @@ class ChunkWriter:
         )
         return stored
 
+    def _other_provider_allowed(self) -> bool:
+        """Whether a provider other than the profile endpoint may receive source text now.
+
+        Not if we refuse the operator's own server. Only a request that really failed may
+        move on, or the refusal itself would send the text to somebody else. A known hosted
+        API without a key could never answer, so its text may still go to the next provider.
+        """
+        base_url = str(self.summarization_config.get("base_url") or "")
+        return _commercial_allowed() and (
+            not base_url or is_known_hosted_endpoint(base_url) or not self.profile_refusal()
+        )
+
+    def _direct_refusal(self) -> str | None:
+        """Say why the OpenAI route may not use its key, if that route would be next."""
+        key = os.environ.get("OPENAI_API_KEY")
+        if not key or _provider_key("CEREBRAS_API_KEY") or _provider_key("ANTHROPIC_API_KEY"):
+            return None
+        try:
+            endpoint_api_key(os.getenv("OPENAI_BASE_URL") or _OPENAI_URL, key, "OPENAI_API_KEY")
+        except ModelEndpointRefused as exc:
+            return str(exc)
+        return None
+
     def _has_sampling_capability(self) -> bool:
-        """Return True if the connected MCP client supports sampling/createMessage."""
-        if self.session is None or not commercial_egress_allowed() or not learned_models_allowed():
+        """Return True if the connected MCP client supports sampling and may be used now."""
+        if self.session is None or not self._other_provider_allowed():
+            return False
+        # The same rule for the operator's own server behind the OpenAI route.
+        openai_url = os.getenv("OPENAI_BASE_URL")
+        if openai_url and not is_known_hosted_endpoint(openai_url) and self._direct_refusal():
             return False
         # Protocol 2026-07-28 has no server-to-client requests: create_message
         # raises NoBackChannelError there even when the client advertises
@@ -794,9 +836,9 @@ class ChunkWriter:
         """Return True if any direct LLM API key or profile endpoint is configured."""
         if not self._profile_allowed():
             return False
-        if self.summarization_config.get("base_url"):
+        if self.summarization_config.get("base_url") and not self.profile_refusal():
             return True
-        return commercial_egress_allowed() and bool(
+        return self._other_provider_allowed() and bool(
             _provider_key("CEREBRAS_API_KEY")
             or _provider_key("ANTHROPIC_API_KEY")
             or _provider_key("OPENAI_API_KEY")
@@ -805,6 +847,10 @@ class ChunkWriter:
     def can_summarize(self) -> bool:
         """Return True if any summarization path is available."""
         return self._has_sampling_capability() or self._has_direct_api()
+
+    def refusal(self) -> str | None:
+        """Say which setting keeps a configured summary endpoint from being used."""
+        return self.profile_refusal() or self._direct_refusal()
 
     async def _call_cerebras_api(self, system: str, prompt: str) -> str:
         """Call Cerebras inference API via the openai SDK (OpenAI-compatible)."""
@@ -902,9 +948,27 @@ class ChunkWriter:
         return _stop_requested(cancel_check) or not self._profile_allowed()
 
     def _profile_credential(self) -> str:
-        """Return the key a profile request would send right now."""
-        api_key_env = self.summarization_config.get("api_key_env", "OPENAI_API_KEY")
-        return os.environ.get(api_key_env) or "vllm-local"
+        """Return the key a profile request would send right now, or refuse to send one."""
+        api_key_env = str(self.summarization_config.get("api_key_env") or "OPENAI_API_KEY")
+        base_url = str(self.summarization_config["base_url"])
+        return permitted_api_key(
+            base_url, os.environ.get(api_key_env), api_key_env, "SEMANTIC_ENRICHMENT_BASE_URL"
+        )
+
+    def profile_refusal(self) -> str | None:
+        """Say why the configured profile endpoint may not be used, and log it once."""
+        if not self.summarization_config.get("base_url"):
+            return None
+        if not learned_models_allowed():
+            return "Set MCP_DEPLOYMENT_PROFILE to a profile that permits learned models."
+        try:
+            self._profile_credential()
+        except ModelEndpointRefused as exc:
+            if not self._missing_key_logged:
+                self._missing_key_logged = True
+                logger.warning("Profile summarization is off. %s", exc)
+            return str(exc)
+        return None
 
     async def _call_profile_api(
         self, system: str, prompt: str, *, max_tokens: int = 150
@@ -976,6 +1040,7 @@ class ChunkWriter:
         if (
             route != "commercial"
             and base_url
+            and not self.profile_refusal()
             and not _transport_failed(base_url, self._profile_credential(), self._profile_model())
         ):
             if _stop_requested(cancel_check):
@@ -1000,7 +1065,7 @@ class ChunkWriter:
                 )
 
         def stopped() -> bool:
-            return _stop_requested(cancel_check) or not _commercial_allowed()
+            return _stop_requested(cancel_check) or not self._other_provider_allowed()
 
         if route == "profile" or stopped():
             return None, None
@@ -1010,7 +1075,7 @@ class ChunkWriter:
             "anthropic": self._call_anthropic_api,
             "openai": self._call_openai_api,
         }[provider]
-        if not os.environ.get(f"{provider.upper()}_API_KEY"):
+        if not _provider_key(f"{provider.upper()}_API_KEY"):
             return None, None
         try:
             with _provider_request(stopped):
@@ -1296,7 +1361,7 @@ class ChunkWriter:
         # Path 2: BAML SummarizeChunkAlone (Cerebras, cache-friendly prompt structure)
         api_key = _provider_key("CEREBRAS_API_KEY")
         if (
-            _commercial_allowed()
+            self._other_provider_allowed()
             and api_key
             and not _transport_failed(_CEREBRAS_URL, api_key, _BAML_MODEL)
             and not _stop_requested(send_check)
@@ -1305,7 +1370,7 @@ class ChunkWriter:
                 from baml_sdk import SummarizeChunkAlone
 
                 def stopped() -> bool:
-                    return _stop_requested(send_check) or not _commercial_allowed()
+                    return _stop_requested(send_check) or not self._other_provider_allowed()
 
                 async with _cerebras_client(api_key) as client:
                     with _provider_request(stopped):
@@ -1746,8 +1811,10 @@ class FileBatchSummarizer(ChunkWriter):
         and ``RuntimeError`` when policy or a missing key makes the route
         unavailable, so callers can switch to the per-chunk fallback.
         """
-        if not _commercial_allowed():
-            raise RuntimeError("Deployment policy forbids commercial summarization")
+        if not self._other_provider_allowed():
+            raise RuntimeError(
+                self.profile_refusal() or "Deployment policy forbids commercial summarization"
+            )
         if len(file_content) > _BATCH_FILE_SIZE_THRESHOLD:
             raise FileTooLargeError(
                 f"{file_path} ({len(file_content):,} chars) exceeds batch threshold "
@@ -1778,7 +1845,7 @@ class FileBatchSummarizer(ChunkWriter):
             # Imports and request construction can outlive the admitted generation.
             return (
                 tally is not None and _stop_requested(tally.batch_send_check)
-            ) or not _commercial_allowed()
+            ) or not self._other_provider_allowed()
 
         try:
             async with _cerebras_client(api_key) as client:
@@ -2473,8 +2540,10 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
         """Generate summaries for unsummarized chunks within an optional file scope."""
         if not self.can_summarize():
             logger.warning(
-                "Cannot run summarization: no MCP sampling and no API key set "
-                "(set CEREBRAS_API_KEY, ANTHROPIC_API_KEY, or OPENAI_API_KEY)"
+                "Cannot run summarization: %s",
+                self.refusal()
+                or "no MCP sampling and no API key set "
+                "(set CEREBRAS_API_KEY, ANTHROPIC_API_KEY, or OPENAI_API_KEY)",
             )
             remaining = self._count_unsummarized_rows(target_paths=target_paths)
             return SummaryGenerationResult(

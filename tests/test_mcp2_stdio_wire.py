@@ -1070,6 +1070,7 @@ def test_sampling_is_skipped_on_protocol_revisions_without_back_channel(
 
     monkeypatch.setattr(summarization, "commercial_egress_allowed", lambda: True)
     writer = object.__new__(summarization.ChunkWriter)
+    writer.summarization_config = {}
     writer.session = SimpleNamespace(
         protocol_version=protocol_version,
         client_params=SimpleNamespace(capabilities=SimpleNamespace(sampling=object())),

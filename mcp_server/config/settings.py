@@ -2,10 +2,12 @@
 Comprehensive settings management for production deployments.
 """
 
+import ipaddress
 import json
 import os
 import re
 import secrets
+import socket
 from dataclasses import dataclass
 from enum import Enum
 from importlib.metadata import PackageNotFoundError, version
@@ -1228,20 +1230,30 @@ _COMMERCIAL_MODEL_DOMAINS = (
 )
 
 
+def is_known_hosted_endpoint(url: str) -> bool:
+    """Return whether the address is readable and on the list of hosted model APIs."""
+    try:
+        host = (urlparse(url.strip()).hostname or "").rstrip(".")
+    except ValueError:
+        return False
+    return (
+        any(host == domain or host.endswith(f".{domain}") for domain in _COMMERCIAL_MODEL_DOMAINS)
+        # Other amazonaws.com names can be the operator's own servers.
+        or (host.startswith("bedrock") and host.endswith(".amazonaws.com"))
+    )
+
+
 def _is_commercial_endpoint(url: str) -> bool:
-    """Recognize hosted model APIs. An unreadable destination is never assumed private."""
+    """Recognize hosted model APIs. An unreadable destination is never assumed private.
+
+    Nor is a non-ASCII host: an HTTP client may rewrite it, such as ``api。openai。com``
+    to ``api.openai.com``.
+    """
     try:
         host = (urlparse(url.strip()).hostname or "").rstrip(".")
     except ValueError:
         return True
-    return (
-        not host
-        or any(
-            host == domain or host.endswith(f".{domain}") for domain in _COMMERCIAL_MODEL_DOMAINS
-        )
-        # Other amazonaws.com names can be the operator's own servers.
-        or (host.startswith("bedrock") and host.endswith(".amazonaws.com"))
-    )
+    return not host or not host.isascii() or is_known_hosted_endpoint(url)
 
 
 def endpoint_egress_allowed(url: str, env: Optional[Mapping[str, str]] = None) -> bool:
@@ -1253,6 +1265,130 @@ def endpoint_egress_allowed(url: str, env: Optional[Mapping[str, str]] = None) -
     recognized here. Check :func:`learned_models_allowed` separately.
     """
     return commercial_egress_allowed(env) or not _is_commercial_endpoint(url)
+
+
+#: Example keys that are not recognizable by shape. This repository ships or documents each,
+#: except ``empty``, which is vLLM's own.
+_PLACEHOLDER_API_KEYS = frozenset({"dummy-local-key", "empty", "key", "local", "vllm-local"})
+
+#: Shapes of an unedited example: ``your-key``, ``<key>``, ``replace-with-...``, a secret
+#: reference or variable nobody resolved, and ``sk-xxxx`` or ``...``. No provider issues
+#: keys like these. Anything else is treated as real.
+_PLACEHOLDER_API_KEY_SHAPE = re.compile(
+    r"your[-_ ].*|<.*>|replace[-_]with[-_].*|op://.*|\$\w+|\$\{.*\}"
+    r"|(?:[a-z]+-)*(?:x{3,}|\.{3,}|\*{3,})"
+)
+
+#: Suffixes assumed private. Most are reserved for local use. ``.svc`` is Kubernetes, and
+#: ``.ts.net`` is Tailscale, whose Funnel can publish such a name, even someone else's.
+_PRIVATE_HOST_SUFFIXES = (
+    ".home.arpa",
+    ".internal",
+    ".lan",
+    ".local",
+    ".localhost",
+    ".svc",
+    ".ts.net",
+)
+
+
+class ModelEndpointRefused(RuntimeError):
+    """Source text may not be sent to an endpoint. The message is safe to log.
+
+    It names the setting to change first, because callers may cut long text, and it never
+    holds a key.
+    """
+
+
+def hosted_api_key(key: Optional[str]) -> Optional[str]:
+    """Return *key* if a hosted API could accept it: a blank or placeholder key is missing."""
+    text = (key or "").strip().lower()
+    if not text or text in _PLACEHOLDER_API_KEYS or _PLACEHOLDER_API_KEY_SHAPE.fullmatch(text):
+        return None
+    return key
+
+
+def endpoint_is_self_hosted(url: str, env: Optional[Mapping[str, str]] = None) -> bool:
+    """Return whether an endpoint is assumed to be the operator's own, so it may need no key.
+
+    That means a loopback, private or Tailscale address, a private suffix, a name without a
+    dot, or any endpoint not known to be commercial under an explicit ``standalone_local``
+    or ``fleet_local`` deployment profile. A name such as ``ai`` is assumed to resolve on
+    the operator's network, although ``.ai`` is also a public top-level domain.
+    """
+    if _is_commercial_endpoint(url):
+        return False
+    profile = (deployment_profile_name(env) or "").strip().lower()
+    if profile in (DeploymentProfile.STANDALONE_LOCAL.value, DeploymentProfile.FLEET_LOCAL.value):
+        return True
+    host = (urlparse(url.strip()).hostname or "").rstrip(".")
+    try:
+        # inet_aton also reads the short forms, such as 134744072 for 8.8.8.8.
+        address = ipaddress.ip_address(host if ":" in host else socket.inet_aton(host))
+    except OSError, ValueError:
+        return "." not in host or host.endswith(_PRIVATE_HOST_SUFFIXES)
+    # Tailscale uses the shared range, which is_private leaves out.
+    return address.is_private or address in ipaddress.ip_network("100.64.0.0/10")
+
+
+def endpoint_api_key(url: str, key: Optional[str], setting: str) -> str:
+    """Return the key to send source text to *url* with. *setting* is its variable.
+
+    A self-hosted endpoint needs no key and gets a placeholder. Anywhere else a missing,
+    blank or placeholder key raises :class:`ModelEndpointRefused`.
+    """
+    if endpoint_is_self_hosted(url):
+        return key if key and key.strip() else "vllm-local"
+    if usable := hosted_api_key(key):
+        return usable
+    if _is_commercial_endpoint(url):
+        remedy = "a real key"
+        reason = "the endpoint is a hosted API or has an unreadable address"
+    else:
+        remedy = "its key, or to any value that is not a placeholder if the server checks none"
+        reason = f"{urlparse(url.strip()).hostname} is not known to be private"
+    raise ModelEndpointRefused(
+        f"Set {setting} to {remedy}. It is missing, blank or a placeholder, and {reason}, "
+        "so nothing was sent to it."
+    )
+
+
+def permitted_api_key(url: str, key: Optional[str], setting: str, url_setting: str) -> str:
+    """Apply the deployment profile's destination rule, then :func:`endpoint_api_key`.
+
+    *url_setting* is the variable that sets the address. A key would not help an address
+    the profile forbids, so that refusal comes first.
+    """
+    if not endpoint_egress_allowed(url):
+        raise ModelEndpointRefused(
+            f"Set {url_setting} to your own server, or set "
+            f"{ACTIVE_PROFILE_ENV}=commercial and {ALLOW_COMMERCIAL_EGRESS_ENV}=1. Profile "
+            f"'{deployment_profile_name()}' forbids sending source code to a hosted model "
+            "API or an unreadable address."
+        )
+    return endpoint_api_key(url, key, setting)
+
+
+def voyage_api_key() -> Optional[str]:
+    """Return the Voyage key, or ``None`` when neither of its variables is set.
+
+    The Voyage client would read ``VOYAGE_API_KEY`` and ``VOYAGE_API_KEY_PATH`` by itself,
+    and would send source text even with an empty key. So both are read and checked here.
+    """
+    setting, key = "VOYAGE_API_KEY", os.environ.get("VOYAGE_API_KEY")
+    if not key and (path := os.environ.get("VOYAGE_API_KEY_PATH")):
+        setting = "VOYAGE_API_KEY_PATH"
+        try:
+            key = Path(path).read_text(encoding="utf-8").strip()
+        except OSError, ValueError:
+            key = ""
+    if key is None or hosted_api_key(key):
+        return key
+    value = "a real key" if setting == "VOYAGE_API_KEY" else "a readable file with a real key"
+    raise ModelEndpointRefused(
+        f"Set {setting} to {value}. The key is blank or a placeholder, "
+        "so nothing was sent to Voyage."
+    )
 
 
 def learned_models_allowed(env: Optional[Mapping[str, str]] = None) -> bool:

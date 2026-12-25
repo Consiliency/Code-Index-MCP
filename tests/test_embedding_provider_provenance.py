@@ -17,6 +17,7 @@ from typing import List
 
 import pytest
 
+from mcp_server.config.settings import ModelEndpointRefused
 from mcp_server.interfaces.inference_contracts import (
     CONTRACT_VERSION,
     EmbeddingItemStatus,
@@ -488,3 +489,99 @@ def test_openai_capability_says_role_not_reported():
     assert cap.can_report("role") is False
     assert cap.supports_role(EmbeddingRole.QUERY)
     assert cap.supports_role(EmbeddingRole.DOCUMENT)
+
+
+# ---------------------------------------------------------------------------
+# Keys
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("key", [None, "", " ", "vllm-local", "local"])
+def test_hosted_embedding_endpoint_needs_a_real_key(monkeypatch, key):
+    pytest.importorskip("openai")
+    if key is not None:
+        monkeypatch.setenv("OPENAI_API_KEY", key)
+    with pytest.raises(RuntimeError, match="OPENAI_API_KEY to a real key"):
+        OpenAICompatibleEmbeddingProvider("m", 4, base_url="https://api.openai.com/v1")
+    # A self-hosted server may expect such a value, so it gets the one it was given.
+    local = OpenAICompatibleEmbeddingProvider("m", 4, api_key=key, base_url="http://ai:8001/v1")
+    assert local.client.api_key == (key if key and key.strip() else "vllm-local")
+    hosted = OpenAICompatibleEmbeddingProvider(
+        "m", 4, api_key="synthetic-key", base_url="https://api.openai.com/v1"
+    )
+    assert hosted.client.api_key == "synthetic-key"
+
+
+@pytest.mark.parametrize("url", ["https://api.openai.com/v1", "https://vllm.corp.example/v1"])
+def test_embedding_refusal_names_the_profile_variable_first(url):
+    """Callers cut long text, so the setting to change must come first."""
+    with pytest.raises(ModelEndpointRefused) as refused:
+        OpenAICompatibleEmbeddingProvider(
+            "m", 4, api_key="your-key", base_url=url, api_key_env="PROFILE_KEY"
+        )
+    message = str(refused.value)
+    assert message.startswith("Set PROFILE_KEY to ") and "your-key" not in message
+    assert len("Full index failed: " + message) <= 297
+    # A server of your own that checks no key needs only a value that is not a placeholder.
+    assert ("any value that is not a placeholder" in message) is ("corp" in url)
+
+
+@pytest.mark.parametrize("key", ["", " ", "EMPTY", "your-key", "your_api_key_here"])
+def test_voyage_needs_a_real_key(monkeypatch, key):
+    from mcp_server.indexer.reranker import VoyageReranker
+
+    pytest.importorskip("voyageai")
+    monkeypatch.setenv("VOYAGE_API_KEY", key)
+    with pytest.raises(ModelEndpointRefused, match="^Set VOYAGE_API_KEY to a real key"):
+        VoyageEmbeddingProvider("voyage-code-3", 4)
+    with pytest.raises(ModelEndpointRefused, match="^Set VOYAGE_API_KEY to a real key"):
+        VoyageReranker()
+
+
+@pytest.mark.parametrize("beside", [None, ""])
+@pytest.mark.parametrize(
+    "content, usable",
+    [("synthetic-key\n", True), ("", False), ("your-key\n", False), (None, False)],
+)
+def test_voyage_key_file_needs_a_real_key(monkeypatch, tmp_path, beside, content, usable):
+    """The shipped templates set an empty VOYAGE_API_KEY, so a key file must work beside it."""
+    from mcp_server.indexer.reranker import VoyageReranker
+
+    pytest.importorskip("voyageai")
+    path = tmp_path / "key"
+    if content is not None:
+        path.write_text(content)
+    monkeypatch.setenv("VOYAGE_API_KEY_PATH", str(path))
+    if beside is not None:
+        monkeypatch.setenv("VOYAGE_API_KEY", beside)
+    for build in (
+        lambda: VoyageEmbeddingProvider("voyage-code-3", 4).client,
+        lambda: VoyageReranker()._client,
+    ):
+        if usable:
+            assert build().api_key == "synthetic-key"
+        else:
+            with pytest.raises(ModelEndpointRefused, match="^Set VOYAGE_API_KEY_PATH to ") as info:
+                build()
+            assert str(path) not in str(info.value)
+
+
+def test_voyage_without_any_key_is_never_built(monkeypatch):
+    from mcp_server.indexer.reranker import VoyageReranker
+
+    pytest.importorskip("voyageai")
+    for build in (lambda: VoyageEmbeddingProvider("voyage-code-3", 4), VoyageReranker):
+        with pytest.raises(Exception, match="API key"):
+            build()
+
+
+@pytest.mark.parametrize("key", ["", " ", "your-key"])
+async def test_cohere_reranker_needs_a_real_key(monkeypatch, key):
+    from mcp_server.indexer.reranker import CohereReranker
+
+    monkeypatch.setenv("COHERE_API_KEY", key)
+    for config in ({}, {"cohere_api_key": key}):
+        reranker = CohereReranker(config)
+        assert reranker.api_key is None
+        assert not (await reranker.initialize(config)).is_success
+    assert CohereReranker({"cohere_api_key": "synthetic-key"}).api_key == "synthetic-key"

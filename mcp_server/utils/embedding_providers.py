@@ -14,6 +14,7 @@ import time
 from abc import ABC, abstractmethod
 from typing import List, Optional, Sequence, cast
 
+from mcp_server.config.settings import permitted_api_key, voyage_api_key
 from mcp_server.interfaces.inference_contracts import (
     EmbeddingItem,
     EmbeddingItemStatus,
@@ -99,7 +100,7 @@ class VoyageEmbeddingProvider(EmbeddingProvider):
                 "Install semantic dependencies first."
             ) from exc
 
-        api_key = os.environ.get("VOYAGE_API_KEY")
+        api_key = voyage_api_key()
         if api_key:
             self.client = voyageai.Client(api_key=api_key)
         else:
@@ -214,6 +215,7 @@ class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
         normalization: Optional[str] = None,
+        api_key_env: Optional[str] = None,
     ) -> None:
         try:
             from openai import OpenAI
@@ -223,12 +225,19 @@ class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):
                 "Run uv sync --locked to install the default client dependencies."
             ) from exc
 
-        resolved_api_key = api_key or os.environ.get("OPENAI_API_KEY") or "vllm-local"
         resolved_base_url = (
             base_url
             or os.environ.get("OPENAI_API_BASE")
             or os.environ.get("OPENAI_BASE_URL")
             or "http://localhost:8001/v1"
+        )
+        # One client embeds both documents and queries, so this covers every request.
+        from_profile = bool(api_key and api_key.strip())
+        resolved_api_key = permitted_api_key(
+            resolved_base_url,
+            api_key if from_profile else os.environ.get("OPENAI_API_KEY"),
+            (api_key_env if from_profile else None) or "OPENAI_API_KEY",
+            "SEMANTIC_EMBEDDING_BASE_URL",
         )
 
         self.client = OpenAI(api_key=resolved_api_key, base_url=resolved_base_url)
@@ -366,8 +375,12 @@ def create_embedding_provider(
     vector_dimension: int,
     api_key: Optional[str] = None,
     base_url: Optional[str] = None,
+    api_key_env: Optional[str] = None,
 ) -> EmbeddingProvider:
-    """Create embedding provider instance from semantic profile provider name."""
+    """Create embedding provider instance from semantic profile provider name.
+
+    ``api_key_env`` only names where ``api_key`` came from, for a refusal.
+    """
     normalized = (provider_name or "").strip().lower()
 
     if normalized in {"voyage", "voyageai"}:
@@ -388,6 +401,7 @@ def create_embedding_provider(
             vector_dimension=vector_dimension,
             api_key=api_key,
             base_url=base_url,
+            api_key_env=api_key_env,
         )
 
     raise ValueError(
