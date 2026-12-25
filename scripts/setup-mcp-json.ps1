@@ -66,14 +66,14 @@ function Get-Environment {
 
 # Check for API key
 function Test-ApiKey {
-    if ($env:VOYAGE_AI_API_KEY) {
+    if ($env:VOYAGE_API_KEY) {
         Write-Success "Voyage AI API key detected"
         return $true
     }
     
     if (Test-Path ".env") {
         $envContent = Get-Content ".env" -ErrorAction SilentlyContinue
-        if ($envContent -match "VOYAGE_AI_API_KEY") {
+        if ($envContent -match "VOYAGE_API_KEY") {
             Write-Info "Voyage AI API key found in .env file"
             return $true
         }
@@ -82,6 +82,20 @@ function Test-ApiKey {
     Write-Warn "No Voyage AI API key found. Semantic search will be disabled."
     Write-Info "Get your free API key at: https://www.voyageai.com/"
     return $false
+}
+
+# Replace .mcp.json with a template, keeping one copy of the user's file
+function Install-Template($name) {
+    $templatePath = ".mcp.json.templates/$name"
+    if (-not (Test-Path $templatePath)) {
+        Write-Error "Template not found: $templatePath"
+        exit 1
+    }
+    if (Test-Path ".mcp.json") {
+        Write-Info "Backing up existing .mcp.json to .mcp.json.backup"
+        Copy-Item ".mcp.json" ".mcp.json.backup" -Force
+    }
+    Copy-Item $templatePath ".mcp.json" -Force
 }
 
 # Main setup function
@@ -100,7 +114,7 @@ function Set-McpJson {
         "docker" {
             if (Test-ApiKey) {
                 $template = "docker-standard.json"
-                Write-Info "Using Docker with semantic search enabled"
+                Write-Info "Using Docker (keyword search; passes on your Voyage key)"
             } else {
                 $template = "docker-minimal.json"
                 Write-Info "Using Docker minimal version (no API key)"
@@ -120,21 +134,8 @@ function Set-McpJson {
         }
     }
     
-    # Backup existing .mcp.json if it exists
-    if (Test-Path ".mcp.json") {
-        Write-Info "Backing up existing .mcp.json to .mcp.json.backup"
-        Copy-Item ".mcp.json" ".mcp.json.backup" -Force
-    }
-    
-    # Copy the appropriate template
-    $templatePath = ".mcp.json.templates/$template"
-    if (Test-Path $templatePath) {
-        Copy-Item $templatePath ".mcp.json" -Force
-        Write-Success "Created .mcp.json for $env environment"
-    } else {
-        Write-Error "Template not found: $templatePath"
-        exit 1
-    }
+    Install-Template $template
+    Write-Success "Created .mcp.json for $env environment"
     
     # Show next steps
     Write-Host ""
@@ -143,8 +144,9 @@ function Set-McpJson {
     switch ($env) {
         { $_ -in "docker", "wsl-docker" } {
             Write-Host "1. Ensure Docker Desktop is running"
-            Write-Host "2. Build the Docker image (if using local images):"
-            Write-Host "   make release-smoke-container"
+            Write-Host "2. The template uses the published image and has no registered repository yet,"
+            Write-Host "   so searches return index_unavailable. For a ready-to-use Docker setup, run"
+            Write-Host "   scripts/install-mcp-docker.ps1 in your project instead."
             Write-Host "3. Open your project in Claude Code"
         }
         { $_ -in "devcontainer", "native", "wsl" } {
@@ -158,7 +160,7 @@ function Set-McpJson {
         Write-Host ""
         Write-Host "To enable semantic search:"
         Write-Host "1. Get an API key from https://www.voyageai.com/"
-        Write-Host "2. Set it: `$env:VOYAGE_AI_API_KEY='your-key'"
+        Write-Host "2. Set it: `$env:VOYAGE_API_KEY='your-key'"
         Write-Host "3. Re-run this script"
     }
 }
@@ -171,22 +173,24 @@ function Start-InteractiveSetup {
     Write-Host "Available configurations:"
     Write-Host "1. Auto-detect (recommended)"
     Write-Host "2. Docker - Minimal (no API key needed)"
-    Write-Host "3. Docker - Standard (with semantic search)"
-    Write-Host "4. Docker - Sidecar (for nested containers)"
-    Write-Host "5. Native Python"
+    Write-Host "3. Docker - Standard (passes on a Voyage key)"
+    Write-Host "5. Native Python (also for dev containers)"
     Write-Host "6. WSL with Docker"
     Write-Host ""
     
-    $choice = Read-Host "Select configuration (1-6) [1]"
+    $choice = Read-Host "Select configuration (1, 2, 3, 5 or 6) [1]"
     if ([string]::IsNullOrEmpty($choice)) { $choice = "1" }
     
     switch ($choice) {
         "1" { Set-McpJson }
-        "2" { Copy-Item ".mcp.json.templates/docker-minimal.json" ".mcp.json" -Force }
-        "3" { Copy-Item ".mcp.json.templates/docker-standard.json" ".mcp.json" -Force }
-        "4" { Copy-Item ".mcp.json.templates/docker-sidecar.json" ".mcp.json" -Force }
-        "5" { Copy-Item ".mcp.json.templates/native.json" ".mcp.json" -Force }
-        "6" { Copy-Item ".mcp.json.templates/wsl-docker.json" ".mcp.json" -Force }
+        "2" { Install-Template "docker-minimal.json" }
+        "3" { Install-Template "docker-standard.json" }
+        "4" {
+            Write-Error "The sidecar cannot build or search an index. In a dev container, use 5."
+            exit 1
+        }
+        "5" { Install-Template "native.json" }
+        "6" { Install-Template "wsl-docker.json" }
         default { 
             Write-Error "Invalid choice"
             exit 1

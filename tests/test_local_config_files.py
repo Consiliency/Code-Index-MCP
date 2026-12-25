@@ -1,6 +1,7 @@
 """Local client configuration, and the keys it may hold, stays out of the repository."""
 
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -40,3 +41,52 @@ def test_the_users_own_client_configuration_is_not_tracked(name):
     ignored = subprocess.run(["git", "check-ignore", "-q", "--no-index", name], cwd=ROOT)
     assert ignored.returncode == 0
     assert name not in _tracked()
+
+
+def _choose(folder: Path, choice: str) -> subprocess.CompletedProcess:
+    """Run the interactive setup in a folder that already has the user's own file."""
+    shutil.copytree(ROOT / ".mcp.json.templates", folder / ".mcp.json.templates")
+    (folder / ".mcp.json").write_text("mine")
+    return subprocess.run(
+        ["bash", str(ROOT / "scripts" / "setup-mcp-json.sh"), "--interactive"],
+        cwd=folder,
+        input=f"{choice}\n",
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+@pytest.mark.parametrize(
+    ("choice", "template"),
+    [
+        ("2", "docker-minimal.json"),
+        ("3", "docker-standard.json"),
+        ("5", "native.json"),
+        ("6", "wsl-docker.json"),
+    ],
+)
+def test_interactive_setup_keeps_a_copy_of_the_users_file(tmp_path, choice, template):
+    done = _choose(tmp_path, choice)
+    assert done.returncode == 0, done.stderr
+    installed = (tmp_path / ".mcp.json").read_text()
+    assert installed == (ROOT / ".mcp.json.templates" / template).read_text()
+    assert (tmp_path / ".mcp.json.backup").read_text() == "mine"
+
+
+def test_interactive_setup_does_not_install_the_sidecar(tmp_path):
+    """The published image cannot index or search as a sidecar; see docs/DOCKER_GUIDE.md."""
+    done = _choose(tmp_path, "4")
+    assert done.returncode == 1
+    assert "sidecar cannot" in done.stdout
+    assert (tmp_path / ".mcp.json").read_text() == "mine"
+
+
+def test_both_setup_scripts_offer_the_same_choices_and_key():
+    shell, powershell = (
+        (ROOT / "scripts" / f"setup-mcp-json.{kind}").read_text() for kind in ("sh", "ps1")
+    )
+    menu = re.compile(r'(?:echo|Write-Host) "(\d\. (?:Auto|Docker -|Native|WSL)[^"]*)"')
+    assert menu.findall(shell) == menu.findall(powershell) != []
+    # The name that the templates pass on.
+    assert "VOYAGE_API_KEY" in powershell and "VOYAGE_AI_API_KEY" not in shell + powershell
