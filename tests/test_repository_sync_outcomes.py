@@ -84,6 +84,7 @@ def test_bulk_sync_reports_skips_and_continues_after_refusal(sync_cli):
             require_auto_sync=True,
             force_full=True,
             reason="operator requested --force-full",
+            operator_request=True,
         )
         for rid, owner in (("a", "first-owner"), ("b", "second-owner"))
     ]
