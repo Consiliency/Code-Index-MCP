@@ -48,22 +48,16 @@ ENV PYTHONPATH=/app \
 
 # Create API key configuration script
 RUN echo '#!/bin/bash\n\
-if [ -z "$VOYAGE_AI_API_KEY" ]; then\n\
-    echo "⚠️  WARNING: Semantic search requires VOYAGE_AI_API_KEY" >&2\n\
+if [ -z "$VOYAGE_API_KEY" ]; then\n\
+    echo "⚠️  WARNING: Semantic search requires VOYAGE_API_KEY" >&2\n\
     echo "   Get your API key at: https://www.voyageai.com/" >&2\n\
-    echo "   Set it using: -e VOYAGE_AI_API_KEY=your-key" >&2\n\
+    echo "   Set it using: -e VOYAGE_API_KEY=your-key" >&2\n\
     echo "" >&2\n\
     echo "   Costs: ~$0.05 per 1M tokens (1 token ≈ 1 character)" >&2\n\
     echo "   Free tier: 50M tokens/month (~50K embeddings)" >&2\n\
     echo "" >&2\n\
     echo "   Falling back to BM25 search only..." >&2\n\
     export SEMANTIC_SEARCH_ENABLED=false\n\
-fi\n\
-\n\
-# Check for .env file\n\
-if [ -f "/workspace/.env" ]; then\n\
-    echo "Loading configuration from .env file..." >&2\n\
-    export $(grep -v "^#" /workspace/.env | xargs)\n\
 fi\n\
 \n\
 # Check GitHub artifact sync preferences\n\
@@ -91,4 +85,4 @@ LABEL org.opencontainers.image.title="MCP Index Server - Standard" \
       org.opencontainers.image.documentation="https://github.com/Consiliency/Code-Index-MCP/blob/main/docs/DOCKER_GUIDE.md" \
       org.opencontainers.image.licenses="MIT" \
       com.mcp.features="semantic-search,github-sync,reranking" \
-      com.mcp.api-keys="VOYAGE_AI_API_KEY"
+      com.mcp.api-keys="VOYAGE_API_KEY"

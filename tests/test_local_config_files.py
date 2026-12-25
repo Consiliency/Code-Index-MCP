@@ -1,5 +1,6 @@
 """Local client configuration, and the keys it may hold, stays out of the repository."""
 
+import json
 import re
 import shutil
 import subprocess
@@ -13,6 +14,11 @@ ROOT = Path(__file__).resolve().parents[1]
 KEY_SHAPE = re.compile(
     r"\b(?:pa-|sk-|csk-|gsk_|hf_|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{32,}"
     r"|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"
+    r"|\bAIza[A-Za-z0-9_-]{35}|\bGOCSPX-[A-Za-z0-9_-]{20,}|\bya29\.[A-Za-z0-9_-]{32,}"
+    r"|\bxox[a-z]-[A-Za-z0-9-]{32,}|\bxapp-[A-Za-z0-9-]{32,}"
+    r"|hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/]{32,}"
+    # A block with a full first line: tests write stubs. Header lines may come first.
+    r"|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\S]{0,200}?[A-Za-z0-9+/]{60}"
 )
 
 
@@ -33,6 +39,29 @@ def test_no_tracked_file_holds_a_provider_key():
         if any("EXAMPLE" not in match.group() for match in KEY_SHAPE.finditer(text)):
             found.append(name)  # The file only: a failing test must not print the key.
     assert found == []
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ("pa-", "x" * 43),
+        ("AKIA", "X" * 16),
+        ("AIza", "x" * 35),
+        ("GOCSPX-", "x" * 28),
+        ("ya29.", "x" * 60),
+        ("xoxb-", "1" * 12, "-", "1" * 12, "-", "x" * 24),
+        ("xapp-", "1-A", "1" * 10, "-", "1" * 12, "-", "x" * 32),
+        ("https://hooks.slack.com/", "services/T", "1" * 8, "/B", "1" * 8, "/", "x" * 24),
+        ("-----BEGIN ", "PRIVATE KEY-----\n", "x" * 64),
+        ("-----BEGIN ", "OPENSSH PRIVATE KEY-----\\n", "x" * 64),
+        ("-----BEGIN ", "RSA PRIVATE KEY-----\nDEK-Info: AES-128-CBC,1\n\n", "x" * 64),
+        ("-----BEGIN ", "PGP PRIVATE KEY BLOCK-----\nVersion: 1\n\n", "x" * 64),
+    ],
+    ids=lambda parts: parts[0] + parts[1][:12].strip(),
+)
+def test_the_key_search_knows_these_shapes(parts):
+    """In parts, so that this file does not hold a match itself."""
+    assert KEY_SHAPE.search(f'key = "{"".join(parts)}"')
 
 
 @pytest.mark.parametrize("name", [".mcp.json", ".mcp.json.backup", ".mcp.json.backup.1"])
@@ -119,3 +148,10 @@ def test_generated_configuration_uses_the_registry_that_the_cli_uses():
     """A server with its own registry would not see what `repository register` adds."""
     for name in (".mcp.json.example", ".mcp.json.template"):
         assert "MCP_REPO_REGISTRY" not in (ROOT / name).read_text()
+
+
+def test_native_configuration_leaves_the_key_to_the_env_files():
+    """An entry here, even an empty one, would beat the key in the checkout's .env."""
+    for name in (".mcp.json.template", ".mcp.json.templates/native.json"):
+        (server,) = json.loads((ROOT / name).read_text())["mcpServers"].values()
+        assert "VOYAGE_API_KEY" not in server["env"]
