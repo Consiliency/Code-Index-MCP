@@ -1444,6 +1444,15 @@ def permitted_api_key(url: str, key: Optional[str], setting: str, url_setting: s
     return endpoint_api_key(url, key, setting)
 
 
+def require_sendable_key(name: str, key: str) -> None:
+    """Refuse a key that no request header can hold. The message does not show it."""
+    if re.search(r"[^\t -~]|[\t ]$", key):
+        raise ModelEndpointRefused(
+            f"Set {name} to the key alone. It ends in a space or tab, or contains a line break "
+            "or another character that a request header cannot hold, so nothing was sent."
+        )
+
+
 def voyage_api_key() -> Optional[str]:
     """Return the Voyage key, or ``None`` when neither of its variables is set.
 
@@ -1457,7 +1466,11 @@ def voyage_api_key() -> Optional[str]:
             key = Path(path).read_text(encoding="utf-8").strip()
         except OSError, ValueError:
             key = ""
-    if key is None or hosted_api_key(key):
+    if key is None:
+        return None
+    if hosted_api_key(key):
+        key = key.strip()
+        require_sendable_key(setting, key)
         return key
     value = "a real key" if setting == "VOYAGE_API_KEY" else "a readable file with a real key"
     raise ModelEndpointRefused(

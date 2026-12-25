@@ -10,7 +10,7 @@ from urllib import error
 
 import pytest
 
-from mcp_server.config.settings import HIDDEN_ADDRESS, Settings, shown_address
+from mcp_server.config.settings import HIDDEN_ADDRESS, Settings, shown_address, voyage_api_key
 from mcp_server.setup import semantic_preflight
 from mcp_server.setup.semantic_preflight import (
     ServiceStatus,
@@ -991,3 +991,77 @@ def test_a_refusal_does_not_take_credentials_for_a_host(monkeypatch, check):
     result = check(base_url="https://user:hid.den@llm.example.com/v1", **options)
     assert "llm.example.com is not known to be private" in result.message
     assert "hid.den" not in repr(result)
+
+
+def _check_collection(url, timeout_s=5):
+    return check_qdrant_collection(
+        qdrant_url=url,
+        collection_name="code",
+        expected_dimension=4,
+        expected_distance="cosine",
+        timeout_s=timeout_s,
+    )
+
+
+@pytest.mark.requires_network
+@pytest.mark.parametrize("check", [check_qdrant, check_openai_compatible, _check_collection])
+@pytest.mark.parametrize(
+    "body",
+    [None, "[]", "{", '{"result": [1], "data": 5}', '{"result": {"collections": 5, "config": 5}}'],
+)
+def test_other_probes_report_an_unusable_answer_too(check, body):
+    """As above, for the checks of the vector store and of a model list. None may raise."""
+    head = f"HTTP/1.1 200 OK\r\nContent-Length: {len(body or '')}\r\n\r\n"
+    answer = b"\x15\x03\x01\x00\x02\x02\x46" if body is None else (head + body).encode()
+
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.recv(65536)
+            self.request.sendall(answer)
+
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        result = check(f"http://127.0.0.1:{server.server_address[1]}", timeout_s=5)
+        server.shutdown()
+    if not (body or "").startswith('{"'):
+        assert result.status is ServiceStatus.UNREACHABLE
+    elif check is _check_collection:
+        assert result.details["failure_class"] == "collection_shape_mismatch"
+
+
+@pytest.mark.parametrize("check", [check_qdrant, _check_collection])
+@pytest.mark.parametrize("key", ["SECRET\nKEY", "SECRET-KEY\u2026", "SECRET-KEY"])
+def test_qdrant_checks_never_show_a_key(monkeypatch, check, key):
+    monkeypatch.setenv("QDRANT_API_KEY", key)
+
+    def answer(req, setting, **options):
+        value = req.get_header("Api-key")
+        if value != "SECRET-KEY":
+            raise ValueError(f"Invalid header value {value.encode()!r}")
+        raise error.HTTPError(req.full_url, 401, "no", {}, io.BytesIO(f"bad: {value}".encode()))
+
+    monkeypatch.setattr(semantic_preflight, "open_request", answer)
+    result = check("http://qdrant.test:6333", timeout_s=1)
+    assert not result.ok and "SECRET" not in repr(result)
+    if key == "SECRET-KEY":
+        assert result.details["error"] == "bad: [redacted]"
+    else:
+        assert result.message.startswith("Set QDRANT_API_KEY to the key alone")
+
+
+@pytest.mark.parametrize("variable", ["VOYAGE_API_KEY", "VOYAGE_API_KEY_PATH"])
+def test_a_voyage_key_that_cannot_be_sent_is_not_configured(monkeypatch, tmp_path, variable):
+    def set_key(key):
+        if variable == "VOYAGE_API_KEY_PATH":
+            path = tmp_path / "key"
+            path.write_text(key)
+            key = str(path)
+        monkeypatch.setenv(variable, key)
+        return semantic_preflight.check_voyage_key_present()
+
+    monkeypatch.delenv("MCP_DEPLOYMENT_PROFILE", raising=False)
+    result = set_key("SECRET\nKEY")
+    assert not result.ok and result.message.startswith(f"Set {variable} to the key alone")
+    assert "SECRET" not in repr(result)
+    # Surrounding white space is no part of a key, and is not sent.
+    assert set_key("SECRET-KEY\n").ok and voyage_api_key() == "SECRET-KEY"
