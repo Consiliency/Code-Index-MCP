@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import sqlite3
 import subprocess
 import threading
 from collections import OrderedDict
-import contextvars
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace

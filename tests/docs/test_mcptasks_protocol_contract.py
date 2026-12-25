@@ -81,16 +81,21 @@ def test_claims_cancel_guidance_matches_sealed_pmcp_outcomes() -> None:
                 case = sessions[mode]["cases"][name]
                 correlation = sessions[mode]["correlation"][name]
                 assert projected == {
-                    "wrapper": case["wrapper"], "ok": case["ok"],
-                    "wrapper_rpc_code": case["envelope"]["rpc_code"], "backend": case["backend"],
+                    "wrapper": case["wrapper"],
+                    "ok": case["ok"],
+                    "wrapper_rpc_code": case["envelope"]["rpc_code"],
+                    "backend": case["backend"],
                     "disposition": correlation["disposition"],
                     "usable_result": correlation["usable_result"],
                     "task_status": correlation["gateway"]["task_status"],
                 }
 
-    guidance = (checkout / "docs/status/MCP_COMPATIBILITY_EVALUATION.md").read_text().split(
-        "### Operator guidance", 1
-    )[1].split("November directory reindex", 1)[0]
+    guidance = (
+        (checkout / "docs/status/MCP_COMPATIBILITY_EVALUATION.md")
+        .read_text()
+        .split("### Operator guidance", 1)[1]
+        .split("November directory reindex", 1)[0]
+    )
     labels = {
         "unknown_cancel": "Unknown cancel",
         "terminal_cancel": "Already-completed cancel",
@@ -98,7 +103,9 @@ def test_claims_cancel_guidance_matches_sealed_pmcp_outcomes() -> None:
     }
     for cases in projection["sessions"].values():
         for name, case in cases.items():
-            line, = [line for line in guidance.splitlines() if line.startswith(f"- **{labels[name]}**")]
+            (line,) = [
+                line for line in guidance.splitlines() if line.startswith(f"- **{labels[name]}**")
+            ]
             assert case["wrapper"] == "gateway.tasks_cancel"
             assert f"wrapper `ok: {json.dumps(case['ok'])}`" in line
             assert case["wrapper_rpc_code"] is None
@@ -108,7 +115,7 @@ def test_claims_cancel_guidance_matches_sealed_pmcp_outcomes() -> None:
                 assert "is local" in line or "local acknowledgement" in line
                 assert "no RPC code, no backend frame" in line
             else:
-                backend, = case["backend"]
+                (backend,) = case["backend"]
                 assert backend["method"] == "tasks/cancel"
                 assert f"backend RPC `{backend['rpc_code']}`" in line
                 assert "no wrapper RPC code" in line

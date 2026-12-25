@@ -384,7 +384,8 @@ _REINDEX_RETAINED_GENERATION = [
     {"properties": {"failed_history_recorded": {"const": True}}},
 ]
 _REINDEX_OWNER_OBSERVATIONS = {
-    key: value for key, value in _REINDEX_OWNER_CHANGED_EFFECT.items()
+    key: value
+    for key, value in _REINDEX_OWNER_CHANGED_EFFECT.items()
     if key not in _REINDEX_FAILURE_EFFECT
 }
 _REINDEX_HANDSHAKE_DENIAL_SCHEMA = _object_schema(
@@ -397,14 +398,18 @@ _REINDEX_HANDSHAKE_DENIAL_SCHEMA = _object_schema(
     required=_HANDSHAKE_REQUIRED_SCHEMA["required"],
 )
 _REINDEX_CONFLICT_SCHEMA = _object_schema(
-    {field: _CONFLICTING_SCOPE_SCHEMA["properties"][field]
-     for field in ("error", "code", "path", "repository", "hint")},
+    {
+        field: _CONFLICTING_SCOPE_SCHEMA["properties"][field]
+        for field in ("error", "code", "path", "repository", "hint")
+    },
     required=("error", "code", "path", "repository", "hint"),
 )
 _REINDEX_RESOLUTION_TRANSITION_SCHEMA = _object_schema(
     {
-        **{field: _INDEX_UNAVAILABLE_SCHEMA["properties"][field]
-           for field in ("error", "code", "safe_fallback", "message", "remediation")},
+        **{
+            field: _INDEX_UNAVAILABLE_SCHEMA["properties"][field]
+            for field in ("error", "code", "safe_fallback", "message", "remediation")
+        },
         "readiness": {"const": {"ready": False}},
         "tool": {"const": "reindex"},
         "mutation_performed": {"const": False},
@@ -413,17 +418,26 @@ _REINDEX_RESOLUTION_TRANSITION_SCHEMA = _object_schema(
 )
 _REINDEX_READINESS_REFUSAL_SCHEMA = _object_schema(
     {
-        **{field: _SECONDARY_READINESS_REFUSAL_SCHEMA["properties"][field]
-           for field in ("readiness", "message", "remediation")},
-        "code": {"enum": [
-            state.value for state in RepositoryReadinessState
-            if state != RepositoryReadinessState.READY
-        ]},
+        **{
+            field: _SECONDARY_READINESS_REFUSAL_SCHEMA["properties"][field]
+            for field in ("readiness", "message", "remediation")
+        },
+        "code": {
+            "enum": [
+                state.value
+                for state in RepositoryReadinessState
+                if state != RepositoryReadinessState.READY
+            ]
+        },
         "results": {"const": []},
         "tool": {"const": "reindex"},
         "mutation_performed": {"const": False},
     },
-    required=(*_SECONDARY_READINESS_REFUSAL_SCHEMA["required"], "mutation_performed", "remediation"),
+    required=(
+        *_SECONDARY_READINESS_REFUSAL_SCHEMA["required"],
+        "mutation_performed",
+        "remediation",
+    ),
 )
 
 
@@ -517,7 +531,7 @@ def _search_error_schema() -> dict[str, Any]:
                 )
                 for code, label in SEARCH_ERROR_LABELS.items()
             ),
-        ]
+        ],
     }
 
 
@@ -766,7 +780,9 @@ def _build_tool_list() -> list[types.Tool]:
             output_schema={
                 "if": {
                     "required": ["code"],
-                    "properties": {"code": {"enum": ["semantic_not_ready", "semantic_search_failed"]}},
+                    "properties": {
+                        "code": {"enum": ["semantic_not_ready", "semantic_search_failed"]}
+                    },
                 },
                 "then": _SEMANTIC_REFUSAL_SCHEMA,
                 "oneOf": [
@@ -832,7 +848,7 @@ def _build_tool_list() -> list[types.Tool]:
                         },
                         required=("results",),
                     ),
-                ]
+                ],
             },
         ),
         _tool(
@@ -1022,10 +1038,12 @@ def _build_tool_list() -> list[types.Tool]:
                         {
                             "error": {"const": "Reindex failed"},
                             "code": {"type": "string"},
-                            "details": {"enum": [
-                                "The scoped update failed and the index requires a full rebuild.",
-                                "The staged repository rebuild did not publish an index.",
-                            ]},
+                            "details": {
+                                "enum": [
+                                    "The scoped update failed and the index requires a full rebuild.",
+                                    "The staged repository rebuild did not publish an index.",
+                                ]
+                            },
                             "readiness": {"type": ["object", "null"]},
                             **_REINDEX_FAILURE_EFFECT,
                         },
@@ -1093,7 +1111,9 @@ def _build_tool_list() -> list[types.Tool]:
                                 "merge_note": {"type": "string"},
                                 "cancelled": {"type": "boolean"},
                                 "error": {"type": "null"},
-                                "cause": {"enum": ["partial_index_failure", "repository_owner_changed"]},
+                                "cause": {
+                                    "enum": ["partial_index_failure", "repository_owner_changed"]
+                                },
                                 "hint": {"type": "string"},
                                 "generation_published": {"const": False},
                                 **_REINDEX_OWNER_OBSERVATIONS,
@@ -1108,11 +1128,13 @@ def _build_tool_list() -> list[types.Tool]:
                                 },
                                 "then": {
                                     "properties": {
-                                        "merge_note": {"enum": [
-                                            REINDEX_CANCELLED_UNPUBLISHED,
-                                            REINDEX_CANCELLED_NEEDS_REBUILD,
-                                            REINDEX_CANCELLED_PUBLISHED,
-                                        ]},
+                                        "merge_note": {
+                                            "enum": [
+                                                REINDEX_CANCELLED_UNPUBLISHED,
+                                                REINDEX_CANCELLED_NEEDS_REBUILD,
+                                                REINDEX_CANCELLED_PUBLISHED,
+                                            ]
+                                        },
                                     }
                                 },
                                 "else": {
@@ -1131,12 +1153,18 @@ def _build_tool_list() -> list[types.Tool]:
                                             if key != "mutation_performed"
                                         ),
                                         {
-                                            "properties": {"merge_note": {"const": REINDEX_CANCELLED_NEEDS_REBUILD}},
+                                            "properties": {
+                                                "merge_note": {
+                                                    "const": REINDEX_CANCELLED_NEEDS_REBUILD
+                                                }
+                                            },
                                             "required": ["merge_note"],
                                         },
                                         {
                                             "properties": {
-                                                "merge_note": {"const": REINDEX_CANCELLED_UNPUBLISHED},
+                                                "merge_note": {
+                                                    "const": REINDEX_CANCELLED_UNPUBLISHED
+                                                },
                                                 "mutation_performed": {"const": True},
                                             },
                                             "required": ["merge_note", "mutation_performed"],
@@ -1150,7 +1178,9 @@ def _build_tool_list() -> list[types.Tool]:
                                         {
                                             "properties": {
                                                 **_REINDEX_FAILURE_EFFECT,
-                                                "merge_note": {"const": REINDEX_CANCELLED_NEEDS_REBUILD},
+                                                "merge_note": {
+                                                    "const": REINDEX_CANCELLED_NEEDS_REBUILD
+                                                },
                                             },
                                             "required": list(_REINDEX_FAILURE_EFFECT),
                                             "not": {
@@ -1163,7 +1193,9 @@ def _build_tool_list() -> list[types.Tool]:
                                         {
                                             "properties": {
                                                 **_REINDEX_OWNER_CHANGED_EFFECT,
-                                                "merge_note": {"const": REINDEX_CANCELLED_UNPUBLISHED},
+                                                "merge_note": {
+                                                    "const": REINDEX_CANCELLED_UNPUBLISHED
+                                                },
                                             },
                                             "required": list(_REINDEX_OWNER_CHANGED_EFFECT),
                                             "anyOf": _REINDEX_RETAINED_GENERATION,
@@ -1173,7 +1205,9 @@ def _build_tool_list() -> list[types.Tool]:
                             },
                             {
                                 "if": {
-                                    "properties": {"merge_note": {"const": REINDEX_CANCELLED_PUBLISHED}},
+                                    "properties": {
+                                        "merge_note": {"const": REINDEX_CANCELLED_PUBLISHED}
+                                    },
                                 },
                                 "then": {
                                     "properties": {
@@ -1190,7 +1224,9 @@ def _build_tool_list() -> list[types.Tool]:
                             {
                                 "error": {"const": "Reindex failed"},
                                 "code": {"type": "string"},
-                                "details": {"const": "The staged repository rebuild did not publish an index."},
+                                "details": {
+                                    "const": "The staged repository rebuild did not publish an index."
+                                },
                                 "readiness": {"type": ["object", "null"]},
                                 **_REINDEX_OWNER_CHANGED_EFFECT,
                             },
@@ -2190,7 +2226,7 @@ async def call_tool(
                 current_session=_current_session,
                 client_name=_client_name,
             )
-    except (_UnknownToolError, SafeTaskProtocolError):
+    except _UnknownToolError, SafeTaskProtocolError:
         raise
     except Exception as e:
         _tool_status = "error"
@@ -2287,7 +2323,7 @@ def _make_call_tool_handler(task_runtime: TaskRuntime | None):
             result = await call_tool(
                 name, arguments, session=ctx.session, task_request=task_request
             )
-        except (_UnknownToolError, SafeTaskProtocolError):
+        except _UnknownToolError, SafeTaskProtocolError:
             raise
         except Exception as exc:
             logger.error("MCP tool request failed (%s)", type(exc).__name__)
@@ -2338,12 +2374,13 @@ def _initialization_options(server: Server[Any]) -> Any:
 
 def _startup_witness() -> dict[str, Any]:
     """Capture interpreter identity and applied limits for private smoke probes."""
-    import mcp
-    import mcp_server
-    import mcp_types
-    import psutil
     from importlib.metadata import version
 
+    import mcp
+    import mcp_types
+    import psutil
+
+    import mcp_server
     from mcp_server.plugins.memory_aware_manager import get_memory_aware_manager
 
     manager = get_memory_aware_manager()

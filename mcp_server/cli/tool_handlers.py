@@ -24,8 +24,8 @@ from mcp_server.cli.task_reindex import (
     _file_mutation_count,
     _record_reindexed_files,
     reindex_failure_effect,
-    staged_reindex_failure_effect,
     run_reindex_task,
+    staged_reindex_failure_effect,
 )
 from mcp_server.cli.task_write_summaries import (
     REBUILD_IN_PROGRESS,
@@ -1592,7 +1592,11 @@ async def handle_reindex(
 
         try:
             stats = await anyio.to_thread.run_sync(
-                run_repository_mutation, repo_resolver, ctx, index_directory, abandon_on_cancel=False
+                run_repository_mutation,
+                repo_resolver,
+                ctx,
+                index_directory,
+                abandon_on_cancel=False,
             )
         except RepositoryMutationNeedsRebuild:
             return _scoped_rebuild_required()

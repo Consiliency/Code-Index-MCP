@@ -6,12 +6,9 @@
     "mypy",
     "mcp_server"
   ],
-  "total_errors": 1562,
+  "total_errors": 1295,
   "counts": {
     "mcp_server/artifacts/artifact_download.py": {
-      "arg-type": 2
-    },
-    "mcp_server/artifacts/multi_repo_artifact_coordinator.py": {
       "arg-type": 1
     },
     "mcp_server/artifacts/providers/github_actions.py": {
@@ -21,7 +18,7 @@
       "assignment": 1
     },
     "mcp_server/artifacts/secure_export.py": {
-      "arg-type": 2
+      "arg-type": 1
     },
     "mcp_server/benchmarks/benchmark_runner.py": {
       "arg-type": 1,
@@ -32,12 +29,16 @@
       "no-any-return": 1
     },
     "mcp_server/benchmarks/benchmark_suite.py": {
-      "arg-type": 11,
+      "arg-type": 1,
       "assignment": 3,
       "attr-defined": 2,
       "index": 4,
       "no-any-return": 3,
       "return-value": 1
+    },
+    "mcp_server/benchmarks/lexical_comparison.py": {
+      "index": 1,
+      "operator": 1
     },
     "mcp_server/benchmarks/mcp_comparison_benchmark.py": {
       "arg-type": 3,
@@ -48,6 +49,9 @@
       "assignment": 1,
       "attr-defined": 4,
       "var-annotated": 1
+    },
+    "mcp_server/benchmarks/retrieval_eval_harness.py": {
+      "arg-type": 1
     },
     "mcp_server/benchmarks/run_baseline.py": {
       "attr-defined": 6
@@ -62,18 +66,15 @@
       "var-annotated": 1
     },
     "mcp_server/cache/query_cache.py": {
-      "assignment": 4,
-      "attr-defined": 4,
-      "misc": 2
+      "assignment": 4
     },
     "mcp_server/cli/artifact_commands.py": {
-      "arg-type": 1,
-      "call-arg": 1
+      "arg-type": 1
     },
     "mcp_server/cli/bootstrap.py": {
-      "arg-type": 2,
-      "assignment": 2,
-      "no-redef": 8
+      "arg-type": 1,
+      "assignment": 1,
+      "no-redef": 7
     },
     "mcp_server/cli/index_commands.py": {
       "arg-type": 1,
@@ -82,34 +83,28 @@
       "override": 5,
       "var-annotated": 2
     },
-    "mcp_server/cli/index_management.py": {
-      "arg-type": 1,
-      "call-arg": 2
-    },
-    "mcp_server/cli/preflight_commands.py": {
-      "arg-type": 1
+    "mcp_server/cli/repository_commands.py": {
+      "union-attr": 2
     },
     "mcp_server/cli/stdio_runner.py": {
-      "arg-type": 22,
-      "assignment": 7,
+      "arg-type": 20,
+      "assignment": 2,
       "union-attr": 1
     },
     "mcp_server/cli/task_reindex.py": {
       "no-any-return": 1
     },
-    "mcp_server/cli/task_write_summaries.py": {
-      "arg-type": 1,
-      "assignment": 1,
-      "return-value": 1
-    },
     "mcp_server/cli/tool_handlers.py": {
       "arg-type": 4,
       "assignment": 1,
+      "index": 1,
       "no-any-return": 3,
-      "operator": 1
+      "operator": 1,
+      "var-annotated": 1
     },
     "mcp_server/client.py": {
       "arg-type": 2,
+      "list-item": 1,
       "union-attr": 1
     },
     "mcp_server/config/index_paths.py": {
@@ -117,21 +112,19 @@
       "return-value": 1
     },
     "mcp_server/config/settings.py": {
-      "arg-type": 66,
-      "import-untyped": 1,
+      "arg-type": 65,
       "no-any-return": 1,
-      "union-attr": 19
+      "union-attr": 16
     },
     "mcp_server/core/ignore_patterns.py": {
-      "assignment": 3
+      "assignment": 2
     },
     "mcp_server/core/mcp_config_propagator.py": {
       "no-any-return": 2
     },
-    "mcp_server/core/preflight_validator.py": {
-      "arg-type": 1,
-      "attr-defined": 25,
-      "index": 24
+    "mcp_server/core/repo_resolver.py": {
+      "arg-type": 2,
+      "return-value": 1
     },
     "mcp_server/dependency_graph/aggregator.py": {
       "attr-defined": 1
@@ -139,28 +132,26 @@
     "mcp_server/dispatcher/cross_repo_coordinator.py": {
       "arg-type": 2,
       "assignment": 2,
-      "attr-defined": 6,
-      "call-arg": 1,
+      "attr-defined": 4,
       "index": 1,
       "misc": 1,
       "no-any-return": 1,
-      "return-value": 1,
-      "union-attr": 2
+      "return-value": 1
     },
     "mcp_server/dispatcher/dispatcher_enhanced.py": {
-      "arg-type": 12,
-      "assignment": 10,
-      "attr-defined": 4,
-      "call-overload": 1,
+      "arg-type": 10,
+      "assignment": 6,
+      "attr-defined": 5,
+      "call-overload": 4,
       "index": 2,
-      "misc": 6,
-      "no-any-return": 6,
-      "operator": 30,
-      "return-value": 3,
+      "misc": 5,
+      "no-any-return": 9,
+      "operator": 9,
+      "return-value": 2,
       "typeddict-item": 4,
-      "typeddict-unknown-key": 3,
-      "union-attr": 1,
-      "var-annotated": 3
+      "typeddict-unknown-key": 2,
+      "union-attr": 3,
+      "var-annotated": 2
     },
     "mcp_server/dispatcher/plugin_router.py": {
       "var-annotated": 2
@@ -175,15 +166,13 @@
       "typeddict-item": 3
     },
     "mcp_server/dispatcher/simple_dispatcher.py": {
-      "return-value": 1,
-      "typeddict-item": 1,
-      "typeddict-unknown-key": 1
+      "misc": 1,
+      "return-value": 1
     },
     "mcp_server/document_processing/base_document_plugin.py": {
       "attr-defined": 3,
       "override": 4,
       "return-value": 2,
-      "typeddict-unknown-key": 1,
       "var-annotated": 3
     },
     "mcp_server/document_processing/chunk_optimizer.py": {
@@ -204,7 +193,6 @@
     "mcp_server/document_processing/metadata_extractor.py": {
       "arg-type": 2,
       "assignment": 2,
-      "import-untyped": 2,
       "no-any-return": 2,
       "no-redef": 1
     },
@@ -218,8 +206,8 @@
       "index": 1,
       "no-any-return": 1,
       "return-value": 2,
-      "union-attr": 3,
-      "var-annotated": 2
+      "union-attr": 2,
+      "var-annotated": 1
     },
     "mcp_server/graph/context_selector.py": {
       "assignment": 1,
@@ -230,16 +218,16 @@
       "arg-type": 1,
       "no-any-return": 2
     },
+    "mcp_server/health/repository_readiness.py": {
+      "union-attr": 1
+    },
     "mcp_server/indexer/bm25_indexer.py": {
       "no-any-return": 1
     },
     "mcp_server/indexer/hybrid_search.py": {
-      "arg-type": 1,
       "assignment": 6,
-      "attr-defined": 4,
       "index": 7,
       "no-any-return": 3,
-      "return-value": 1,
       "union-attr": 3,
       "var-annotated": 2
     },
@@ -250,43 +238,42 @@
       "var-annotated": 1
     },
     "mcp_server/indexer/reranker.py": {
-      "arg-type": 2,
-      "attr-defined": 16,
+      "arg-type": 1,
+      "attr-defined": 11,
       "method-assign": 1,
-      "no-any-return": 33,
-      "override": 5,
-      "return-value": 3,
-      "union-attr": 7
+      "no-any-return": 4,
+      "override": 1,
+      "return-value": 1,
+      "union-attr": 1
     },
-    "mcp_server/indexing/baml_client/baml_client/async_client.py": {
-      "no-any-return": 2
+    "mcp_server/indexing/admission.py": {
+      "call-overload": 1
     },
-    "mcp_server/indexing/baml_client/baml_client/runtime.py": {
-      "assignment": 1,
-      "call-arg": 4,
-      "syntax": 1
-    },
-    "mcp_server/indexing/baml_client/baml_client/sync_client.py": {
-      "no-any-return": 2
-    },
-    "mcp_server/indexing/baml_client/baml_client/type_builder.py": {
-      "syntax": 6
+    "mcp_server/indexing/decision_policy.py": {
+      "assignment": 1
     },
     "mcp_server/indexing/github_issues.py": {
       "typeddict-item": 1
     },
     "mcp_server/indexing/incremental_indexer.py": {
-      "arg-type": 6,
+      "arg-type": 4,
       "assignment": 2,
       "no-any-return": 1,
+      "union-attr": 1,
       "var-annotated": 1
-    },
-    "mcp_server/indexing/lock_registry.py": {
-      "return-value": 1
     },
     "mcp_server/indexing/source_metadata.py": {
       "return-value": 2,
       "typeddict-item": 17
+    },
+    "mcp_server/indexing/summarization.py": {
+      "arg-type": 2,
+      "assignment": 2,
+      "var-annotated": 1
+    },
+    "mcp_server/indexing/summary_decisions.py": {
+      "arg-type": 2,
+      "index": 2
     },
     "mcp_server/interfaces/api_gateway_interfaces.py": {
       "assignment": 2,
@@ -342,35 +329,29 @@
     "mcp_server/plugin_system/cli.py": {
       "arg-type": 1,
       "attr-defined": 1,
-      "import-untyped": 2,
+      "import-untyped": 1,
       "union-attr": 4
     },
     "mcp_server/plugin_system/config.py": {
       "arg-type": 3,
       "assignment": 2,
-      "import-untyped": 1,
       "union-attr": 10
     },
     "mcp_server/plugin_system/discovery.py": {
       "assignment": 3,
-      "import-untyped": 1,
       "no-any-return": 3,
       "return-value": 1
     },
     "mcp_server/plugin_system/loader.py": {
       "arg-type": 1,
       "assignment": 6,
-      "attr-defined": 13,
+      "attr-defined": 12,
       "call-arg": 1,
       "misc": 1,
       "return-value": 1
     },
-    "mcp_server/plugin_system/models.py": {
-      "import-untyped": 1
-    },
     "mcp_server/plugin_system/plugin_manager.py": {
-      "call-arg": 1,
-      "no-any-return": 2,
+      "no-any-return": 3,
       "override": 1
     },
     "mcp_server/plugins/bm25_adapter_plugin.py": {
@@ -552,9 +533,6 @@
       "union-attr": 4,
       "var-annotated": 1
     },
-    "mcp_server/plugins/language_registry.py": {
-      "var-annotated": 1
-    },
     "mcp_server/plugins/markdown_plugin/chunk_strategies.py": {
       "var-annotated": 8
     },
@@ -564,13 +542,12 @@
       "index": 3,
       "misc": 1,
       "union-attr": 1,
-      "var-annotated": 2
+      "var-annotated": 1
     },
     "mcp_server/plugins/markdown_plugin/frontmatter_parser.py": {
       "arg-type": 1,
       "assignment": 1,
       "attr-defined": 1,
-      "import-untyped": 2,
       "no-redef": 2,
       "var-annotated": 2
     },
@@ -579,7 +556,6 @@
       "assignment": 1,
       "no-any-return": 2,
       "override": 2,
-      "typeddict-unknown-key": 2,
       "var-annotated": 4
     },
     "mcp_server/plugins/markdown_plugin/section_extractor.py": {
@@ -600,9 +576,6 @@
       "return-value": 3,
       "var-annotated": 2
     },
-    "mcp_server/plugins/plaintext_plugin/sentence_splitter.py": {
-      "var-annotated": 1
-    },
     "mcp_server/plugins/plaintext_plugin/topic_extractor.py": {
       "assignment": 1,
       "var-annotated": 1
@@ -616,13 +589,10 @@
       "assignment": 2
     },
     "mcp_server/plugins/python_plugin/plugin.py": {
-      "return-value": 3,
+      "return-value": 2,
       "union-attr": 2
     },
     "mcp_server/plugins/python_plugin/plugin_semantic.py": {
-      "attr-defined": 11,
-      "no-any-return": 1,
-      "return-value": 1,
       "typeddict-item": 1,
       "typeddict-unknown-key": 1,
       "union-attr": 2
@@ -632,7 +602,6 @@
     },
     "mcp_server/plugins/rust_plugin/cargo_integration.py": {
       "assignment": 6,
-      "import-untyped": 1,
       "no-any-return": 2,
       "var-annotated": 2
     },
@@ -671,7 +640,6 @@
     },
     "mcp_server/plugins/swift_plugin/plugin.py": {
       "assignment": 1,
-      "typeddict-unknown-key": 1,
       "union-attr": 2,
       "var-annotated": 2
     },
@@ -707,39 +675,41 @@
       "arg-type": 2,
       "assignment": 1,
       "attr-defined": 3,
-      "no-any-return": 3
+      "no-any-return": 1
+    },
+    "mcp_server/security/security_middleware.py": {
+      "union-attr": 1
     },
     "mcp_server/setup/semantic_preflight.py": {
       "arg-type": 2
     },
     "mcp_server/storage/git_index_manager.py": {
-      "arg-type": 1,
-      "assignment": 1,
-      "no-any-return": 1,
-      "var-annotated": 1
+      "arg-type": 8,
+      "assignment": 2,
+      "no-any-return": 3,
+      "union-attr": 4
     },
     "mcp_server/storage/index_manager.py": {
       "no-any-return": 4
     },
     "mcp_server/storage/multi_repo_manager.py": {
-      "assignment": 2,
       "attr-defined": 5,
       "index": 1,
       "operator": 2,
-      "union-attr": 12,
+      "union-attr": 6,
       "var-annotated": 1
     },
     "mcp_server/storage/repository_registry.py": {
       "var-annotated": 1
     },
     "mcp_server/storage/sqlite_store.py": {
-      "arg-type": 3,
+      "arg-type": 4,
       "attr-defined": 3,
       "index": 2,
       "list-item": 1,
-      "no-any-return": 13,
+      "no-any-return": 16,
       "union-attr": 2,
-      "var-annotated": 1
+      "var-annotated": 2
     },
     "mcp_server/storage/store_registry.py": {
       "misc": 1
@@ -753,19 +723,17 @@
       "attr-defined": 6,
       "no-any-return": 1
     },
-    "mcp_server/utils/embedding_providers.py": {
-      "return-value": 1
-    },
     "mcp_server/utils/fuzzy_indexer.py": {
       "assignment": 1,
       "misc": 1,
       "union-attr": 1
     },
+    "mcp_server/utils/grammar_cache.py": {
+      "no-any-return": 1
+    },
     "mcp_server/utils/index_discovery.py": {
-      "assignment": 6,
-      "call-arg": 1,
-      "index": 1,
-      "no-any-return": 9,
+      "assignment": 4,
+      "no-any-return": 4,
       "union-attr": 5,
       "var-annotated": 1
     },
@@ -775,10 +743,6 @@
       "var-annotated": 1
     },
     "mcp_server/utils/mcp_health_check.py": {
-      "arg-type": 1,
-      "assignment": 1,
-      "attr-defined": 24,
-      "index": 20,
       "return-value": 1
     },
     "mcp_server/utils/semantic_discovery.py": {
@@ -787,11 +751,11 @@
       "return-value": 1
     },
     "mcp_server/utils/semantic_indexer.py": {
-      "arg-type": 4,
-      "assignment": 7,
-      "attr-defined": 5,
-      "no-any-return": 2,
-      "union-attr": 1,
+      "arg-type": 1,
+      "assignment": 4,
+      "attr-defined": 1,
+      "no-any-return": 1,
+      "union-attr": 2,
       "var-annotated": 2
     },
     "mcp_server/utils/sub_agent_helper.py": {
@@ -804,11 +768,11 @@
       "no-any-return": 1
     },
     "mcp_server/watcher/file_watcher.py": {
-      "arg-type": 10,
-      "call-arg": 5
+      "arg-type": 4,
+      "index": 1
     },
     "mcp_server/watcher_multi_repo.py": {
-      "arg-type": 1,
+      "arg-type": 2,
       "index": 1,
       "no-any-return": 1,
       "var-annotated": 4

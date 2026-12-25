@@ -2305,7 +2305,9 @@ class EnhancedDispatcher:
                     spans.add(span)
                     hit = dict(file=path, score=row["score"], language=row.get("language"), **match)
                     if (
-                        selected and include_source_metadata and ranking.mode is DecisionMode.ENFORCE
+                        selected
+                        and include_source_metadata
+                        and ranking.mode is DecisionMode.ENFORCE
                     ):
                         if stopped():
                             return symbols
@@ -3339,7 +3341,7 @@ class EnhancedDispatcher:
                 try:
                     missing = self._count_missing_summaries_for_paths(ctx, normalized_paths)
                     stats["summary_missing_chunks"] = stats["summary_remaining_chunks"] = missing
-                except (OSError, sqlite3.Error, RuntimeError):
+                except OSError, sqlite3.Error, RuntimeError:
                     pass
             stats.update(
                 summary_scope_drained=False,
@@ -3371,7 +3373,7 @@ class EnhancedDispatcher:
                 if self._semantic_registry is not None:
                     self._semantic_registry._resolve(ctx.repo_id, ctx)
                 return generation(ctx) == admitted
-            except (KeyError, OSError, RuntimeError, ValueError):
+            except KeyError, OSError, RuntimeError, ValueError:
                 return False
 
         if not generation_current():

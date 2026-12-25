@@ -128,7 +128,9 @@ async def test_handler_closes_lifetime_on_success_and_error(monkeypatch) -> None
         tool = stdio_runner._make_call_tool_handler(None)
         for request_id in (1, 2):
             context = SimpleNamespace(
-                session=session, request_id=request_id, protocol_version="2026-07-28",
+                session=session,
+                request_id=request_id,
+                protocol_version="2026-07-28",
                 params={"_meta": {"progressToken": 0}},
             )
             if request_id == 1:
@@ -399,7 +401,11 @@ def test_collection_probes_over_deadline_completion(tmp_path, monkeypatch) -> No
         "measure": {"client": "Claude Code", "reference": "fixture", "operation": "reindex"}
     }
     result = collector.collect_native(tmp_path, manifest, {"version": "2.1.331"})
-    assert calls == [("feasibility", "suppressed"), ("baseline", "suppressed"), ("probe", "suppressed")]
+    assert calls == [
+        ("feasibility", "suppressed"),
+        ("baseline", "suppressed"),
+        ("probe", "suppressed"),
+    ]
     assert result["disposition"] == "open" and result["reason"] == "comparison_inconclusive"
 
 
@@ -432,10 +438,16 @@ def test_collection_records_malformed_observer(tmp_path, monkeypatch) -> None:
         "measure": {"client": "Claude Code", "reference": "fixture", "operation": "reindex"},
     }
     result = collector.collect_native(
-        tmp_path, manifest,
-        {"version": "2.1.331", "client": "/unused", "observer": str(observer),
-         "client_argv": ["/unused"], "model_authority": "approved_subscription_fixture_only",
-         "client_usd": 0},
+        tmp_path,
+        manifest,
+        {
+            "version": "2.1.331",
+            "client": "/unused",
+            "observer": str(observer),
+            "client_argv": ["/unused"],
+            "model_authority": "approved_subscription_fixture_only",
+            "client_usd": 0,
+        },
     )
     assert result["runs"] == {}
     assert observations == ["{"]
@@ -446,16 +458,27 @@ def test_collection_records_malformed_observer(tmp_path, monkeypatch) -> None:
 def test_offline_collection_skips_version_probe(tmp_path, monkeypatch) -> None:
     tmp_path.chmod(0o700)
     manifest = {
-        "measure": {"client": "Claude Code", "reference": "fixture", "operation": "reindex",
-                    "authority": {"client_usd": 0, "indexer_usd": 0, "native_invocation": False}}
+        "measure": {
+            "client": "Claude Code",
+            "reference": "fixture",
+            "operation": "reindex",
+            "authority": {"client_usd": 0, "indexer_usd": 0, "native_invocation": False},
+        }
     }
     receipts = collector.receipts
     receipts.publish(tmp_path / "july-storage.json", {"captured_ns": 1})
     monkeypatch.setattr(receipts, "preflight", lambda *_: manifest)
     monkeypatch.setattr(receipts, "read_measure_storage", lambda *_: {"captured_ns": 1})
     monkeypatch.setattr(receipts, "binding", lambda _: {})
-    argv = ["collector", "--stage", "measure", "--manifest", str(tmp_path / "run.json"),
-            "--root", str(tmp_path)]
+    argv = [
+        "collector",
+        "--stage",
+        "measure",
+        "--manifest",
+        str(tmp_path / "run.json"),
+        "--root",
+        str(tmp_path),
+    ]
     probes = []
     monkeypatch.setattr(collector, "client_version", lambda: probes.append("attempt"))
     monkeypatch.setattr(sys, "argv", [*argv, "--offline"])
@@ -469,7 +492,9 @@ def test_offline_collection_skips_version_probe(tmp_path, monkeypatch) -> None:
     assert collector.main() == 1 and not probes
     (tmp_path / receipts.CLIENT_MODE).unlink()
     assert collector.main() == 0
-    assert receipts.read_client_original(tmp_path, manifest)["reason"] == "client_version_unavailable"
+    assert (
+        receipts.read_client_original(tmp_path, manifest)["reason"] == "client_version_unavailable"
+    )
     assert probes == ["attempt"]
 
 
@@ -505,14 +530,26 @@ sys.exit(collector.main())
 
     async def launch(root: Path, mode: str) -> asyncio.subprocess.Process:
         options = {
-            "native": ["--native-approval-sha256", receipts.digest(root / "native-authorization.json")],
+            "native": [
+                "--native-approval-sha256",
+                receipts.digest(root / "native-authorization.json"),
+            ],
             "offline": ["--offline"],
             "version": [],
         }
         return await asyncio.create_subprocess_exec(
-            sys.executable, "-c", script, "--stage", "measure", "--manifest",
-            str(root / "run.json"), "--root", str(root), *options[mode],
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            sys.executable,
+            "-c",
+            script,
+            "--stage",
+            "measure",
+            "--manifest",
+            str(root / "run.json"),
+            "--root",
+            str(root),
+            *options[mode],
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
 
@@ -556,7 +593,9 @@ sys.exit(collector.main())
                 for mode in ("offline", "native", "version"):
                     child = await start(root, mode)
                     assert await child.wait() == 1 and not await child.stdout.read()
-                assert marker.read_bytes() == before and not (root / "client-progress.json").exists()
+                assert (
+                    marker.read_bytes() == before and not (root / "client-progress.json").exists()
+                )
                 # Older interrupted collections have only the native-start record.
                 (root / receipts.CLIENT_MODE).unlink()
                 child = await start(root, "offline")
@@ -647,8 +686,11 @@ async def test_emitting_real_writer_silences_cancelled_request(repository, monke
                     )
                     await progress.wait()
                     await wire.request(
-                        13, "tools/call", name="reindex",
-                        arguments={"repository": adapter.repository}, _meta=MODERN_META,
+                        13,
+                        "tools/call",
+                        name="reindex",
+                        arguments={"repository": adapter.repository},
+                        _meta=MODERN_META,
                     )
                     await wire.replies[13].wait()
                     assert [frame["result"]["isError"] for frame in wire.responses(13)] == [True]
@@ -658,8 +700,11 @@ async def test_emitting_real_writer_silences_cancelled_request(repository, monke
                     assert adapter.requests[0].cancelled
                     adapter.requests[0].next_send = 0
                     await wire.request(
-                        14, "tools/call", name="reindex",
-                        arguments={"repository": adapter.repository}, _meta=MODERN_META,
+                        14,
+                        "tools/call",
+                        name="reindex",
+                        arguments={"repository": adapter.repository},
+                        _meta=MODERN_META,
                     )
                     await wire.replies[14].wait()
                     assert [frame["result"]["isError"] for frame in wire.responses(14)] == [True]
@@ -792,9 +837,13 @@ def test_installed_adapter_mechanics(tmp_path, request, arm: str) -> None:
             assert [tool["name"] for tool in catalog["tools"]] == ["get_status", "reindex"]
             rejected, _ = await connection.request("resources/read", {}, expect_error=True)
             assert rejected == {"code": -32601, "message": "Measurement request rejected"}
-            denied_tool, _ = await connection.request("tools/call", {
-                "name": "search_code", "arguments": {"query": sentinel},
-            })
+            denied_tool, _ = await connection.request(
+                "tools/call",
+                {
+                    "name": "search_code",
+                    "arguments": {"query": sentinel},
+                },
+            )
             assert denied_tool["isError"] is True
 
             async def send_reindex(*ids: int) -> None:
@@ -865,7 +914,8 @@ def test_installed_adapter_mechanics(tmp_path, request, arm: str) -> None:
 
         async def reindex(connection: _ProtocolConnection) -> bool:
             result, _ = await connection.request(
-                "tools/call", {"name": "reindex", "arguments": {"repository": repo.name}},
+                "tools/call",
+                {"name": "reindex", "arguments": {"repository": repo.name}},
             )
             return result.get("isError", False)
 
