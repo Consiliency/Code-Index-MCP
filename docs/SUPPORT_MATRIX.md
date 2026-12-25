@@ -266,8 +266,8 @@ tiers above are unchanged by the upgrade.
   network access is available. It first caches the platform parser bundle
   after checking it against the release manifest, size and SHA-256 pinned in
   treesitter-chunker 8, then extracts every registry grammar from that bundle,
-  and fails if the bundle cannot be verified. The cache root must not sit
-  below a directory another user can write, sticky directories excepted.
+  and fails if the bundle cannot be verified. No folder above the cache may be
+  group- or world-writable (mode 775 or 777), sticky directories excepted.
   `mcp-index grammars check` verifies every grammar loads offline. A cold cache with no network fails with
   `DownloadError`/`LanguageNotFoundError`. A warm cache works offline and
   read-only. The pack refuses a cache directory that is not owned by the
@@ -377,7 +377,8 @@ tiers above are unchanged by the upgrade.
   is unchanged from 6.x and 7.x for the text
   the indexer passes it, so the rebuild is required by the scheme guard, not by
   changed ids. For that reason it keeps the summaries of unchanged files from a
-  6.x or 7.x index. Semantic profiles fingerprint the full chunker version, so
+  6.x or 7.x index if the semantic profile, summary endpoint and model are the
+  same. Semantic profiles fingerprint the full chunker version, so
   older vectors read as profile-incompatible until rebuilt.
 - **Python.** Source installs and wheels built from `main` require Python 3.14
   (`requires-python = ">=3.14"`). The required agent gate runs on Python 3.14

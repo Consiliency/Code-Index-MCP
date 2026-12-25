@@ -12,26 +12,44 @@ use the `_sync` suffix on functions and spec methods, for example
 
 ## Unreleased: chunk ids move to `treesitter_chunk_id_v8`
 
+**Every index must be rebuilt once; until then search refuses it. All vectors
+are made again, and published index archives must be published again.**
+
 treesitter-chunker 8 moves the chunk-identity scheme with its major. Indexes
 built with chunker 7.x (`treesitter_chunk_id_v7`) or older report
-`scheme_mismatch` and fail closed; semantic profiles read as
-profile-incompatible, and published index archives built with an older chunker
-are refused. The chunk ids themselves are unchanged for the text the indexer
-passes, so the rebuild is required by the scheme guard. It keeps summaries
-written with chunker 6 or 7 if their file, the semantic profile and the summary
-endpoint and model are unchanged. All vectors are made again.
+`scheme_mismatch`; semantic profiles read as profile-incompatible, and index
+archives built with an older chunker are refused. The chunk ids themselves are
+unchanged for the text the indexer passes, so the rebuild is required by the
+scheme guard. It keeps summaries written with chunker 6 or 7 if their file, the
+semantic profile and the summary endpoint and model are unchanged.
 
 `mcp-index grammars prefetch` now verifies and caches the pinned parser bundle
-before extracting grammars, and fails when it cannot. It refuses a cache root
-below a directory that another user can write (sticky directories excepted).
+before extracting grammars, and fails when it cannot. It refuses a cache folder
+if any folder above it is group- or world-writable (mode 775 or 777), except
+sticky ones such as `/tmp`.
 
-**Migration**: Run `mcp-index grammars prefetch`, then `mcp-index repository
-sync` in each repository. With semantic search on, that run embeds every file
-again, so set the same semantic settings as before first; with
-`SEMANTIC_SEARCH_ENABLED=false` it rebuilds only the text index. A running server
-or watch does the same rebuild at the next commit. Publish index archives again
-from the upgraded version. The rebuild also repairs symbol names in files with
-non-ASCII characters.
+**Migration**:
+
+1. Stop every server and watch of the old version, also the ones that editors
+   started. One that keeps running rebuilds the index in its own format at the
+   next change, and that deletes the summaries.
+2. Run `mcp-index grammars prefetch`.
+3. If you use semantic search, export the same profile, summary endpoint and
+   summary model as before, also for a text-only run. Otherwise the saved
+   summaries are dropped without a message and must be paid for again.
+4. Run `mcp-index repository sync` in each repository. With semantic search on,
+   it embeds every file again; with `SEMANTIC_SEARCH_ENABLED=false` it rebuilds
+   only the text index.
+5. Start the servers again, and publish index archives again.
+
+A server or watch that runs the new version does the same rebuild by itself, at
+the next commit or as soon as a file is saved or added. Run the sync before you
+start it if you want to choose the time. Going back to an older chunker needs
+another full rebuild and also deletes the summaries.
+
+The rebuild also repairs symbol names in files with non-ASCII characters. A kept
+summary of such a file can still have been written with the wrong name in its
+request. It is written again when the file changes.
 
 ## 1.5.0 (2026-11-08): chunk ids move to `treesitter_chunk_id_v6`
 

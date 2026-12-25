@@ -426,6 +426,16 @@ def test_prewarm_tries_other_failures_once(monkeypatch, error):
     assert sleeps == []
 
 
+def test_prewarm_says_what_to_do_about_a_shared_cache_folder(monkeypatch):
+    error = _prewarm_error("Cache has an untrusted parent directory: /srv/shared")
+
+    result, deadlines, _sleeps = _prewarm_with(monkeypatch, error)
+
+    assert deadlines == [300.0]
+    assert str(result).startswith(str(error))
+    assert "chmod go-w" in str(result) and "--cache-dir" in str(result)
+
+
 def test_prewarm_gives_up_after_the_attempt_bound_and_within_the_deadline(monkeypatch):
     error = _prewarm_error("HTTP 504 obtaining release artifact")
 

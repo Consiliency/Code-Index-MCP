@@ -83,32 +83,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BAML 0.28.0.** The Python bridge, generator and checked-in SDK now use
   0.28.0. Generated summarization functions are async by default. Run recording
   remains off unless explicitly enabled through `MCP_BAML_TELEMETRY`.
-- **treesitter-chunker 8.x** (`treesitter-chunker>=8,<9`, locked 8.0.0).
-  Indexes are stamped `treesitter_chunk_id_v8`. An index built with 7.x or
-  older reports `scheme_mismatch`, fails closed and needs one full rebuild:
-  run `mcp-index repository sync`, or the `reindex` tool. With semantic search
-  on, it also embeds every file again. A summary written with chunker 6 or 7
-  (1.5.0 and later) is kept if its file, the semantic profile and the summary
-  model are unchanged. Older archives are refused; publish them again. Chunk
-  ids, spans and lines are unchanged for the text the indexer passes (it reads
-  sources with universal newlines). Recorded calls change: a Python decorator
-  call is listed once instead of twice, and JavaScript and TypeScript list the
-  outer call of `f()()`. Calls are part of the embedding text, so those chunks
-  get new vectors. Files with lone CR line endings now report real line numbers
-  where a path chunks the file's raw bytes (the semantic indexer and the
-  cross-reference graph). See `BREAKING-CHANGES.md`.
-- **`mcp-index grammars prefetch` first caches the verified parser bundle.**
-  It runs treesitter-chunker 8's prewarm before the language pack's own
-  prefetch: the pinned release manifest and the platform archive are checked
-  by size and SHA-256 under one deadline (`--prewarm-deadline`, 300 seconds by
-  default). HTTP 5xx, 408 and 429 and lost connections are retried within it, as
-  before; a wrong checksum is not. Then the grammars are extracted from that archive with no further
-  download. A bundle that cannot be verified fails the command instead of
-  falling back to the pack's first-use download. A cache that already holds
-  the bundle verifies offline. The cache root's parent directories must be
-  owned by root or the running user and not writable by others (sticky
-  directories such as `/tmp` are accepted). `--no-prewarm` restores the old
-  behaviour for a platform without a verified bundle. Image builds, CI, the
+- **treesitter-chunker 8.x** (`treesitter-chunker>=8,<9`, locked 8.0.0). Indexes
+  are stamped `treesitter_chunk_id_v8`. An index built with 7.x or older reports
+  `scheme_mismatch`, fails closed and needs one full rebuild: run `mcp-index
+  repository sync`, or the `reindex` tool. With semantic search on, it also
+  embeds every file again. A server or watch of this version starts that rebuild
+  by itself, at the next commit or saved file; stop those of the old version
+  first, because they would rebuild the index in their own format. A summary
+  written with chunker 6 or 7 (1.5.0 and later) is kept if its file, the
+  semantic profile, and the summary endpoint and model are unchanged. Export the
+  same settings for a text-only rebuild too, or the summaries are dropped. Older
+  archives are refused; publish them again. Chunk ids, spans and lines are
+  unchanged for the text the indexer passes (it reads sources with universal
+  newlines). Recorded calls change: a Python decorator call is listed once
+  instead of twice, and JavaScript and TypeScript list the outer call of
+  `f()()`. Calls are part of the embedding text, so those chunks get new
+  vectors. Files with lone CR line endings now report real line numbers where a
+  path chunks the file's raw bytes (the semantic indexer and the cross-reference
+  graph). See `BREAKING-CHANGES.md`.
+- **`mcp-index grammars prefetch` first caches the verified parser bundle.** It
+  runs treesitter-chunker 8's prewarm before the language pack's own prefetch:
+  the pinned release manifest and the platform archive are checked by size and
+  SHA-256 under one deadline (`--prewarm-deadline`, 300 seconds by default).
+  HTTP 5xx, 408 and 429 and lost connections are retried within it, as before; a
+  wrong checksum is not. Then the grammars are extracted from that archive with
+  no further download. A bundle that cannot be verified fails the command
+  instead of falling back to the pack's first-use download. A cache that already
+  holds the bundle verifies offline. No folder above the cache may be group- or
+  world-writable, except sticky ones such as `/tmp`. `--no-prewarm` restores the
+  old behaviour for a platform without a verified bundle. Image builds, CI, the
   release smoke and the pilot all go through this command.
 - **Per-language degradation when a tree-sitter grammar is unavailable**
   (Consiliency/Code-Index-MCP#117). Staged full and incremental builds leave a
