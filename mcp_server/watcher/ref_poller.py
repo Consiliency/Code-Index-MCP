@@ -245,7 +245,7 @@ class RefPoller:
                 return
         wanted = getattr(self._git_index_manager, "semantic_retry_wanted", None)
         if not callable(wanted) or wanted(repo_info) is not True:
-            self._semantic_retries.pop(repo_id, None)
+            # Not a new start for the count: another process may only be building.
             return
         if due is None:  # Just seen: whatever stopped it is probably still there.
             due = time.monotonic() + SEMANTIC_RETRY_SECONDS[0]
