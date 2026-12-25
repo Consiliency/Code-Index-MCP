@@ -355,6 +355,36 @@ def test_status_and_list_show_it(registered, capsys):
             assert (line in output) is shown, (content, command)
 
 
+@pytest.mark.parametrize(
+    "content, problem",
+    [
+        (b'{\n  "enabled": false,\n  "note": s3cret\n}', "invalid JSON at line 3, column 11"),
+        (b"", "invalid JSON at line 1, column 1"),
+        (b"\xff", "it is not UTF-8 text"),
+        (b"[false]", "it is not a JSON object"),
+        (b"[" * 200_000, "its JSON is too large or nested too deeply"),
+        ("folder", "it is not a regular file"),
+        (b'{"enabled": true}', None),
+        (None, None),
+    ],
+    ids=["syntax", "empty", "encoding", "array", "nesting", "folder", "usable", "missing"],
+)
+def test_status_says_when_the_file_is_ignored(registered, capsys, content, problem):
+    config = registered.path / ".mcp-index.json"
+    if content == "folder":
+        config.mkdir()
+    elif content is not None:
+        config.write_bytes(content)
+    code, output = _run(repository, capsys, "status", "--repo-id", registered.id)
+    assert code == 0, output
+    if problem:
+        line = f"Indexing: on; .mcp-index.json is ignored because of a problem: {problem}\n"
+        assert line in output
+    else:
+        assert "Indexing: " not in output
+    assert "s3cret" not in output
+
+
 def test_workspace_commands_skip_it_without_failing(registered, monkeypatch):
     for name in ("IndexArtifactDownloader", "IndexArtifactUploader"):
         monkeypatch.setattr(

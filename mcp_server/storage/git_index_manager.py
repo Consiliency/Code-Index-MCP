@@ -1847,7 +1847,7 @@ class GitAwareIndexManager:
                             stage="interrupted",
                         )
                     self._copy_retained_vectors(repo_id, stage_ctx)
-                    if semantic_optional:
+                    if not replace_derived:
                         # Prove the vector store opens before indexing relies on it.
                         with self.dispatcher._semantic_lease(stage_ctx):
                             pass

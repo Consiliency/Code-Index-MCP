@@ -324,6 +324,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Restoring an archive after `git pull`.** These commands now use the commit
   that is checked out, not the one of the last sync. On another branch they stop
   before downloading. If a restore fails, the previous index is left as it was.
+- **The workflow from `mcp-index-kit/install.sh` builds an index again.** It called
+  the disabled `mcp-index index rebuild`. It now registers and syncs the
+  checkout, pull requests included, and uploads a text-only archive with its
+  metadata. The installer keeps an existing file: to update, delete
+  `.github/workflows/mcp-index.yml` and run it again.
+  - The archives are now called `text-index-<commit>` and
+    `text-index-pr-<number>`. They are unsigned, so `artifact pull --latest` and
+    `artifact recover` pass over them and still find a signed release.
+  - The workflow's token can now only read the repository, except in the cleanup
+    job, which deletes old archives.
+- **An unusable `MCP_LOG_FILE` is named.** The server still does not start, but the
+  error now says which setting and which path to change.
+- **`repository status` reports an unusable `.mcp-index.json`.** It says why the
+  file is ignored, with line and column for invalid JSON, and that indexing
+  stays on.
+- **`POST /reindex` with a path explains a semantic failure.** When only semantic
+  work failed it returns `409` with the stage and a redacted reason, and says
+  that the previous index stays in service. Before, it returned a plain `500`.
+  A vector store that cannot be opened counts as a semantic failure too, also in
+  the MCP `reindex` tool. It used to take an index without vectors out of service.
+- **Semantic preflight needs no key for your own model server.** It now makes the
+  same request as the indexer and the summary writer, which already worked
+  without one. Hosted endpoints still need a real key. With semantic search on,
+  which is the default, the gateway at startup and `mcp-index repository status`
+  therefore contact these servers even if no key is set. A server that does not
+  answer delays each check by about 30 seconds with default settings, or longer
+  if its name has several addresses. The gateway may check twice. An answer that
+  is not a valid model response is reported and does not stop the gateway from
+  starting. If you have no such server, set `SEMANTIC_SEARCH_ENABLED=false`.
+- **Semantic preflight reports an unusable key for an OpenAI-compatible summary or
+  embedding endpoint without showing it**, for example one that ends in a line
+  break. It names the setting and sends nothing to that endpoint.
 
 ## [1.6.0] - 2026-11-09
 

@@ -42,6 +42,7 @@ from .core import RepoContext, RepoResolver
 from .core.logging import setup_logging
 from .core.repo_resolver import (
     RepositoryMutationDisabled,
+    RepositoryMutationOwnerChanged,
     RepositoryWriteRefused,
     WriteTarget,
     _only_semantic_work_failed,
@@ -2463,7 +2464,23 @@ async def reindex(
         ) from exc
     except Exception as e:
         logger.error(f"Reindexing failed: {type(e).__name__}")
-        raise HTTPException(500, "Reindexing failed")
+        sync = e.sync if isinstance(e, RepositoryMutationOwnerChanged) else None
+        if sync is None or not (sync.previous_generation_serving and sync.semantic_incomplete):
+            raise HTTPException(500, "Reindexing failed")
+        # The stage and error are the redacted ones that `repository sync` prints.
+        raise HTTPException(
+            409,
+            detail={
+                "error": "Reindex failed",
+                "code": sync.code or "reindex_failed",
+                "message": (
+                    "Only semantic work failed, so this update was not published. The previous "
+                    "index stays in service. Fix the cause and retry."
+                ),
+                "semantic": {key: sync.semantic_incomplete[key] for key in ("stage", "error")},
+                "mutation_performed": False,
+            },
+        ) from e
 
 
 @app.post("/plugins/{plugin_name}/reload")

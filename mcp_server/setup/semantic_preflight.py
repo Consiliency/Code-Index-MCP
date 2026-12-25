@@ -5,10 +5,12 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 from urllib import error, request
+from urllib.parse import urlsplit
 
 from mcp_server.artifacts.semantic_namespace import SemanticNamespaceResolver
 from mcp_server.artifacts.semantic_profiles import SemanticProfile, SemanticProfileRegistry
@@ -181,7 +183,10 @@ def _http_request_json(
     # The Qdrant client itself uses the proxy variables, so its probe must do the same.
     with open_request(req, setting, timeout=timeout_s, proxy=setting == "QDRANT_URL") as response:
         content = response.read().decode("utf-8")
-    return json.loads(content) if content else {}
+    answer = json.loads(content) if content else {}
+    if not isinstance(answer, dict):
+        raise json.JSONDecodeError("The answer is not a JSON object", content, 0)
+    return answer
 
 
 def _http_get_json(
@@ -210,12 +215,40 @@ def _http_post_json(
     )
 
 
-def _read_http_error(exc: error.HTTPError) -> Tuple[int, str]:
+def _require_sendable_key(name: str, key: str) -> None:
+    """Refuse a key that no request header can hold. The message does not show it."""
+    if re.search(r"[^\t -~]|[\t ]$", key):
+        raise ModelEndpointRefused(
+            f"Set {name} to the key alone. It ends in a space or tab, or contains a line break "
+            "or another character that a request header cannot hold, so nothing was sent."
+        )
+
+
+def _read_http_error(exc: error.HTTPError, key: Optional[str] = None) -> Tuple[int, str]:
+    """Return the status and the body, without *key* if the server repeats it.
+
+    A key under 8 characters is a dummy such as ``x``. Replacing it would garble the text.
+    """
     try:
         body = exc.read().decode("utf-8", errors="replace")
     except Exception:
         body = str(exc)
-    return exc.code, body
+    key = (key or "").strip()
+    return exc.code, body.replace(key, "[redacted]") if len(key) >= 8 else body
+
+
+def _unreachable(base_url: str, exc: Exception) -> Tuple[str, str]:
+    """Return the address without credentials or query, and a reason that quotes neither."""
+    try:
+        parts = urlsplit(base_url)
+        if "@" in parts.path + parts.query + parts.fragment:
+            raise ValueError  # An unescaped "/", "?" or "#" in the credentials.
+        address = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}{parts.path}"
+    except ValueError:
+        address = "the configured address"
+    # Others, such as an HTTPException, can quote the address or whatever the server sent.
+    known = isinstance(exc, (OSError, json.JSONDecodeError, UnicodeDecodeError))
+    return address, str(exc) if known else type(exc).__name__
 
 
 def _redacted_auth_headers(api_key_env: str) -> Dict[str, str]:
@@ -234,32 +267,6 @@ def _qdrant_auth_headers() -> Dict[str, str]:
 
 
 _QDRANT_API_KEY_FIX = "Set QDRANT_API_KEY to the server's API key (QDRANT__SERVICE__API_KEY)"
-
-
-def _missing_api_key_result(
-    *,
-    name: str,
-    base_url: str,
-    model: str,
-    api_key_env: str,
-    label: str,
-) -> CheckResult:
-    return CheckResult(
-        name=name,
-        status=ServiceStatus.MISCONFIGURED,
-        message=f"{label} API key env var is missing",
-        details={
-            "base_url": base_url,
-            "model": model,
-            "api_key_env": api_key_env,
-            "api_key_present": False,
-            "failure_class": "missing_api_key_env",
-        },
-        fixes=[
-            f"Set {api_key_env} before running semantic preflight",
-            f"Re-run preflight after exporting the {label.lower()} API key env var",
-        ],
-    )
 
 
 def _refused_result(name: str, refusal: str, details: Dict[str, Any]) -> CheckResult:
@@ -358,7 +365,7 @@ def resolve_enrichment_model(
         )
         model_ids = _extract_model_ids(payload)
     except error.HTTPError as exc:
-        status_code, body = _read_http_error(exc)
+        status_code, body = _read_http_error(exc, os.getenv(api_key_env))
         return EnrichmentModelResolution(
             configured_model=configured_model,
             effective_model=configured_model,
@@ -653,21 +660,16 @@ def check_enrichment_chat(
     if denial := _enrichment_denied(base_url):
         return denied(denial)
     try:
-        endpoint_api_key(base_url, os.getenv(api_key_env), api_key_env)
+        # As in the summary writer, a self-hosted endpoint without a key gets a placeholder.
+        api_key = endpoint_api_key(base_url, os.getenv(api_key_env), api_key_env)
+        _require_sendable_key(api_key_env, api_key)
     except ModelEndpointRefused as exc:
         return _refused_result(
             "enrichment_chat",
             str(exc),
             {"base_url": base_url, "model": model, "api_key_env": api_key_env},
         )
-    if not os.getenv(api_key_env):
-        return _missing_api_key_result(
-            name="enrichment_chat",
-            base_url=base_url,
-            model=model,
-            api_key_env=api_key_env,
-            label="Enrichment",
-        )
+    key_present = bool((os.getenv(api_key_env) or "").strip())
 
     resolution = resolve_enrichment_model(
         base_url=base_url,
@@ -689,7 +691,7 @@ def check_enrichment_chat(
             },
             setting=setting,
             timeout_s=timeout_s,
-            headers=_redacted_auth_headers(api_key_env),
+            headers={"Authorization": f"Bearer {api_key}"},
         )
         choices = payload.get("choices") or []
         if not isinstance(choices, list) or not choices:
@@ -703,7 +705,7 @@ def check_enrichment_chat(
                     "configured_model": model,
                     "effective_model": effective_model,
                     "api_key_env": api_key_env,
-                    "api_key_present": True,
+                    "api_key_present": key_present,
                     "resolution_strategy": resolution.resolution_strategy,
                     "considered_model_ids": resolution.available_models,
                     "models_probe_verified": resolution.models_probe_verified,
@@ -723,7 +725,7 @@ def check_enrichment_chat(
                 "configured_model": model,
                 "effective_model": effective_model,
                 "api_key_env": api_key_env,
-                "api_key_present": True,
+                "api_key_present": key_present,
                 "response_model": payload.get("model"),
                 "resolution_strategy": resolution.resolution_strategy,
                 "considered_model_ids": resolution.available_models,
@@ -739,7 +741,7 @@ def check_enrichment_chat(
             {"base_url": base_url, "model": effective_model, "api_key_env": api_key_env},
         )
     except error.HTTPError as exc:
-        status_code, body = _read_http_error(exc)
+        status_code, body = _read_http_error(exc, api_key)
         failure_class = _detect_model_failure(body) or "enrichment_request_rejected"
         message = (
             "Enrichment endpoint rejected the configured chat model"
@@ -756,7 +758,7 @@ def check_enrichment_chat(
                 "configured_model": model,
                 "effective_model": effective_model,
                 "api_key_env": api_key_env,
-                "api_key_present": True,
+                "api_key_present": key_present,
                 "http_status": status_code,
                 "error": body,
                 "resolution_strategy": resolution.resolution_strategy,
@@ -770,19 +772,27 @@ def check_enrichment_chat(
                 "Or update SEMANTIC_ENRICHMENT_MODEL / profile metadata to a supported chat model",
             ],
         )
-    except (error.URLError, TimeoutError, ValueError, OSError) as exc:
+    except (
+        error.URLError,
+        TimeoutError,
+        ValueError,
+        OSError,
+        http.client.HTTPException,
+        RecursionError,
+    ) as exc:
+        address, reason = _unreachable(base_url, exc)
         return CheckResult(
             name="enrichment_chat",
             status=ServiceStatus.UNREACHABLE,
-            message=f"Enrichment endpoint is not reachable at {base_url}: {exc}",
+            message=f"Enrichment endpoint is not reachable at {address}: {reason}",
             details={
                 "base_url": base_url,
                 "model": effective_model,
                 "configured_model": model,
                 "effective_model": effective_model,
                 "api_key_env": api_key_env,
-                "api_key_present": True,
-                "error": str(exc),
+                "api_key_present": key_present,
+                "error": reason,
                 "resolution_strategy": resolution.resolution_strategy,
                 "considered_model_ids": resolution.available_models,
                 "models_probe_verified": resolution.models_probe_verified,
@@ -812,22 +822,17 @@ def check_embedding_smoke(
             "embedding_vector", "Deployment profile forbids learned models", details
         )
     try:
-        permitted_api_key(
+        # As in the indexer, a self-hosted endpoint without a key gets a placeholder.
+        api_key = permitted_api_key(
             base_url,
             os.getenv(api_key_env),
             api_key_env,
             setting,
         )
+        _require_sendable_key(api_key_env, api_key)
     except ModelEndpointRefused as exc:
         return _refused_result("embedding_vector", str(exc), details)
-    if not os.getenv(api_key_env):
-        return _missing_api_key_result(
-            name="embedding_vector",
-            base_url=base_url,
-            model=model,
-            api_key_env=api_key_env,
-            label="Embedding",
-        )
+    key_present = bool((os.getenv(api_key_env) or "").strip())
 
     try:
         payload = _http_post_json(
@@ -838,7 +843,7 @@ def check_embedding_smoke(
             },
             setting=setting,
             timeout_s=timeout_s,
-            headers=_redacted_auth_headers(api_key_env),
+            headers={"Authorization": f"Bearer {api_key}"},
         )
         data = payload.get("data") or []
         if not isinstance(data, list) or not data:
@@ -850,7 +855,7 @@ def check_embedding_smoke(
                     "base_url": base_url,
                     "model": model,
                     "api_key_env": api_key_env,
-                    "api_key_present": True,
+                    "api_key_present": key_present,
                     "expected_dimension": expected_dimension,
                 },
                 fixes=[
@@ -871,7 +876,7 @@ def check_embedding_smoke(
                     "base_url": base_url,
                     "model": model,
                     "api_key_env": api_key_env,
-                    "api_key_present": True,
+                    "api_key_present": key_present,
                     "expected_dimension": expected_dimension,
                     "actual_dimension": actual_dimension,
                     "failure_class": "embedding_dimension_mismatch",
@@ -889,7 +894,7 @@ def check_embedding_smoke(
                 "base_url": base_url,
                 "model": model,
                 "api_key_env": api_key_env,
-                "api_key_present": True,
+                "api_key_present": key_present,
                 "expected_dimension": expected_dimension,
                 "actual_dimension": actual_dimension,
                 "failure_class": None,
@@ -898,7 +903,7 @@ def check_embedding_smoke(
     except ModelEndpointRefused as exc:
         return _refused_result("embedding_vector", str(exc), details)
     except error.HTTPError as exc:
-        status_code, body = _read_http_error(exc)
+        status_code, body = _read_http_error(exc, api_key)
         return CheckResult(
             name="embedding_vector",
             status=ServiceStatus.MISCONFIGURED,
@@ -907,7 +912,7 @@ def check_embedding_smoke(
                 "base_url": base_url,
                 "model": model,
                 "api_key_env": api_key_env,
-                "api_key_present": True,
+                "api_key_present": key_present,
                 "expected_dimension": expected_dimension,
                 "http_status": status_code,
                 "error": body,
@@ -918,18 +923,26 @@ def check_embedding_smoke(
                 "Confirm the endpoint accepts OpenAI-compatible embedding requests",
             ],
         )
-    except (error.URLError, TimeoutError, ValueError, OSError) as exc:
+    except (
+        error.URLError,
+        TimeoutError,
+        ValueError,
+        OSError,
+        http.client.HTTPException,
+        RecursionError,
+    ) as exc:
+        address, reason = _unreachable(base_url, exc)
         return CheckResult(
             name="embedding_vector",
             status=ServiceStatus.UNREACHABLE,
-            message=f"Embedding endpoint is not reachable at {base_url}: {exc}",
+            message=f"Embedding endpoint is not reachable at {address}: {reason}",
             details={
                 "base_url": base_url,
                 "model": model,
                 "api_key_env": api_key_env,
-                "api_key_present": True,
+                "api_key_present": key_present,
                 "expected_dimension": expected_dimension,
-                "error": str(exc),
+                "error": reason,
                 "failure_class": "embedding_endpoint_unreachable",
             },
             fixes=[

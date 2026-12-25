@@ -673,6 +673,8 @@ def _build_semantic_fixture(runtime, monkeypatch):
     subprocess.run(["git", "commit", "-qm", "Synthetic semantic fixture"], cwd=repo, check=True)
     monkeypatch.delenv("QDRANT_URL", raising=False)
     monkeypatch.setenv("SEMANTIC_SEARCH_ENABLED", "true")
+    # Building the profile caches settings from this environment, so save the old ones first.
+    monkeypatch.setattr("mcp_server.config.settings._settings", None)
     settings = Settings(
         semantic_search_enabled=True,
         semantic_default_profile="fixture",
