@@ -1108,10 +1108,47 @@ PEM_BEGIN, PEM_END = (f"-----{edge} PRIVATE KEY-----" for edge in ("BEGIN", "END
         (f"secret: {PEM_BEGIN}\nprivate\n{PEM_END} next", "[REDACTED] next"),
         ("https://user:private@host/path", "https://[REDACTED]host/path"),
         ("no token here, only words: see docs", None),
+        (
+            '{"api_key": "a b, c", "max_tokens": 512}',
+            '{"api_key": "[REDACTED]", "max_tokens": 512}',
+        ),
+        ("{'x-token' : 'private', 'n': 'kept'}", "{'x-token' : '[REDACTED]', 'n': 'kept'}"),
+        ('password="private value" next', 'password="[REDACTED]" next'),
+        ("password = 'it\\'s private' next", "password = '[REDACTED]' next"),
+        (r"password='\'private' next", "password='[REDACTED]' next"),
+        (r'"secret": "private\\", "n": "kept"', '"secret": "[REDACTED]", "n": "kept"'),
+        ("{b'api-key': b'private'}", "{b'api-key': b'[REDACTED]'}"),
+        ('"Authorization": "Basic cHJp dmF0ZQ=="', '"Authorization": "[REDACTED]"'),
+        ('"token": "private, cut', '"token": "[REDACTED]'),
+        ("token: 'private, cut\nnext line", "token: '[REDACTED]\nnext line"),
+        ('"QDRANT_REQUIRE_API_KEY": "false"', None),
+        ("api_key_env = 'OPENAI_API_KEY'", None),
+        ("password='' and token=\"\"", None),
+        ('{"detail": "Missing token:", "code": "a"}', None),
+        ('{"detail": "Missing token:"}', None),
+        ("Unexpected token: '}' at line 3", None),
+        ('{"error": "invalid_api_key", "param": "token"}', None),
+        ("The \"password\" field is required, not 'token'", None),
+        ('client.login(token("name"), password)', None),
     ],
 )
 def test_redaction_keeps_switches_but_no_values(text, shown):
     assert _redact_secrets(text) == (shown or text)
+
+
+@pytest.mark.parametrize(
+    "value", ["private", 'pri"v\\ate', "it's, \\\\ private\n", "\\", '"a" "b"']
+)
+@pytest.mark.parametrize("levels", [1, 2, 3])
+def test_redaction_of_json_inside_json(value, levels):
+    def nest(secret):
+        text = json.dumps({"a": "kept", "api_key": secret, "b": "kept too"})
+        for _ in range(levels - 1):
+            text = json.dumps({"body": text, "c": "kept as well"})
+        return text
+
+    # The value "\\" is longer than one character once it is written as JSON.
+    assert _redact_secrets(nest(value)) == nest("[REDACTED]")
 
 
 @pytest.mark.parametrize(
@@ -1127,6 +1164,12 @@ def test_redaction_keeps_switches_but_no_values(text, shown):
         PEM_BEGIN,
         PEM_END,
         "KEY-----",
+        "token='",
+        'token:"x"',
+        '"token" : \\"',
+        "token:'\\",
+        "\\",
+        "'",
     ],
 )
 def test_redaction_time_grows_with_the_text_only(unit):
