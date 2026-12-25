@@ -17,6 +17,7 @@ from typing import List
 
 import pytest
 
+from mcp_server.artifacts.semantic_profiles import EmbeddingServerMismatch
 from mcp_server.config.settings import ModelEndpointRefused
 from mcp_server.interfaces.inference_contracts import (
     CONTRACT_VERSION,
@@ -336,7 +337,7 @@ def test_openai_embed_backcompat_raises_on_dimension_mismatch():
     """Existing embed() behavior: dimension mismatch fails closed."""
     p = _make_openai(dimension=4)
     p.vector_dimension = 8  # served vectors are len 4, expectation is 8
-    with pytest.raises(RuntimeError, match="dimension mismatch"):
+    with pytest.raises(EmbeddingServerMismatch, match="dimension mismatch"):
         p.embed(["a"], input_type="document")
 
 

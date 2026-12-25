@@ -574,7 +574,7 @@ class SemanticIndexer:
                 )
             vector = list(item.vector)
             if expected_dim and len(vector) != expected_dim:
-                raise RuntimeError(
+                raise EmbeddingServerMismatch(
                     f"Embedding item {position} has dimension {len(vector)} but the "
                     f"collection expects {expected_dim}."
                 )

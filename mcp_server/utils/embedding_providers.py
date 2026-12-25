@@ -14,6 +14,7 @@ import time
 from abc import ABC, abstractmethod
 from typing import List, Optional, Sequence, cast
 
+from mcp_server.artifacts.semantic_profiles import EmbeddingServerMismatch
 from mcp_server.config.model_http import openai_client_options, refused_redirect
 from mcp_server.config.settings import (
     permitted_api_key,
@@ -343,7 +344,7 @@ class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):
         if vectors:
             first_len = len(vectors[0])
             if self.vector_dimension and first_len != self.vector_dimension:
-                raise RuntimeError(
+                raise EmbeddingServerMismatch(
                     "Embedding dimension mismatch for model "
                     f"{self.model_name}: expected {self.vector_dimension}, got {first_len}."
                 )

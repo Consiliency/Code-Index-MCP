@@ -639,7 +639,7 @@ def test_retry_embeds_again_what_the_store_has_lost(index, monkeypatch, caplog):
     assert index.manager.sync_repository_index(index.repo_id).action == "up_to_date"
 
 
-def _change_model(index, patch, *, served):
+def _change_model(index, patch, *, served, **answer):
     """Use another embedding model: the profile names it, or only the server returns it."""
     with _published_indexer(index) as published:
         provider = published.embedding_client
@@ -651,7 +651,9 @@ def _change_model(index, patch, *, served):
     patch.setattr(
         provider,
         "_factory",
-        lambda texts, role: _openai_response(texts, role, served_model="another-model"),
+        lambda texts, role: _openai_response(
+            texts, role, **(answer or {"served_model": "another-model"})
+        ),
     )
 
 
@@ -679,12 +681,22 @@ def test_changed_embedding_model_is_named(index, monkeypatch, served, retry):
             assert _semantic(index).ready
 
 
-def test_answer_of_another_model_is_explained_the_same_way_every_time(index, monkeypatch, caplog):
-    """The model must be corrected first; no command can help before that."""
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"served_model": "another-model"},
+        {"served_model": "another-model", "dimension": 16},
+        {"dimension": 16},
+    ],
+)
+def test_answer_that_does_not_fit_is_explained_the_same_way_every_time(
+    index, monkeypatch, caplog, answer
+):
+    """The server must be corrected first; no command can help before that."""
     _add(index, "zebra")
     sync, rebuild = index.manager.sync_repository_index, index.manager.rebuild_repository_index
     with monkeypatch.context() as patch:
-        _change_model(index, patch, served=True)
+        _change_model(index, patch, served=True, **answer)
         results = [run(index.repo_id) for run in (sync, sync, rebuild, sync)]
         actions = [result.action for result in results]
         assert actions == ["incremental_update", "up_to_date", "full_index", "up_to_date"]
