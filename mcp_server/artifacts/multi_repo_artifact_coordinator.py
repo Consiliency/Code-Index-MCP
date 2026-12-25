@@ -433,12 +433,9 @@ class MultiRepoArtifactCoordinator:
         for repo in self._iter_repositories(repository_ids):
             has_local_index = Path(repo.index_path).exists()
             readiness = ReadinessClassifier.classify_registered(repo)
-            if readiness.state.value == "wrong_branch":
-                health = "wrong_branch"
-            elif readiness.state.value == "stale_commit":
-                health = "stale_commit"
-            else:
-                health = "ready" if has_local_index else "missing"
+            # An index file proves nothing by itself: it may be empty or damaged.
+            state = readiness.state.value
+            health = "missing" if state == "missing_index" else state
             self.multi_repo_manager.registry.update_artifact_state(
                 repo.repository_id,
                 expected_owner=repo,

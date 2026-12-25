@@ -565,6 +565,7 @@ class SQLiteStore:
         db_path: str = "code_index.db",
         path_resolver: Optional[PathResolver] = None,
         pool: Optional[ConnectionPool] = None,
+        read_only: bool = False,
     ):
         """
         Initialize the SQLite store.
@@ -574,6 +575,8 @@ class SQLiteStore:
             path_resolver: PathResolver instance for path management
             pool: Optional ConnectionPool for read operations; factory must use
                   check_same_thread=False.
+            read_only: Read an existing database as it is: never create it, its
+                  schema or its migrations. Not combined with ``pool``.
         """
         self.db_path = db_path
         self.path_resolver = path_resolver or PathResolver()
@@ -590,6 +593,9 @@ class SQLiteStore:
             )
         self._readonly = False
         self._readonly_diagnostics: Optional[Dict[str, Any]] = None
+        self._read_only = read_only
+        if read_only:
+            return
 
         self._init_database()
         self._run_migrations()
@@ -1768,6 +1774,8 @@ class SQLiteStore:
                 if self._memory_anchor is None:
                     raise RuntimeError("In-memory SQLiteStore is closed")
                 conn = sqlite3.connect(self._memory_uri, uri=True)
+            elif self._read_only:
+                conn = sqlite3.connect(Path(self.db_path).resolve().as_uri() + "?mode=ro", uri=True)
             else:
                 conn = sqlite3.connect(self.db_path)
             conn.row_factory = sqlite3.Row
