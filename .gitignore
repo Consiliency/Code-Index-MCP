@@ -231,3 +231,6 @@ index-archive.tar.gz
 .claude/worktrees/
 .claude/execute-phase-state.json
 /.dev-skills/
+
+# BAML recordings can contain source code
+.baml/
