@@ -459,15 +459,21 @@ def failed_build_kept_index(info: Any) -> bool:
 
 
 def serving_rebuild_owner(info: Any) -> Optional[dict]:
-    """The live owner of a build, unless the index file was replaced since it began."""
+    """The live owner of a build that began with the index file that is there now.
+
+    An index that was not healthy when the build began does not get back into
+    service because of it.
+    """
     owner = live_rebuild_owner(
         Path(info.path),
         registration_id=getattr(info, "registration_id", None),
         published_generation=getattr(info, "index_generation", None),
     )
-    if owner is None or owner.get("index_file") is None or _names_this_file(owner, info):
+    if owner is None or _names_this_file(owner, info):
         return owner
-    return None
+    # Without any index there is nothing to serve, only progress to report.
+    path = getattr(info, "index_path", None)
+    return None if path is not None and Path(path).exists() else owner
 
 
 def live_rebuild_owner(
