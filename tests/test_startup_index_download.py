@@ -553,6 +553,42 @@ def test_gateway_startup_uses_a_text_only_export_with_default_settings(
     )
 
 
+@pytest.mark.parametrize("change", [None, "commit", "edit", "unknown"])
+def test_without_a_registry_the_startup_index_must_match_the_checkout(
+    exported, startup, monkeypatch, tmp_path, change
+):
+    monkeypatch.setattr(gateway, "SQLiteStore", SQLiteStore)
+    monkeypatch.setattr(gateway, "_startup_index_commit", None, raising=False)
+    registry = tmp_path / "damaged.json"
+    registry.write_text("{damaged")
+    monkeypatch.setenv("MCP_REPO_REGISTRY", str(registry))
+    request = SimpleNamespace(headers={}, query_params={})
+    index = exported / ".mcp-index" / "code_index.db"
+    if change == "unknown":  # Not a downloaded index, so it does not say what it describes.
+        assert IndexDiscovery(exported).download_latest_index_for_runtime(
+            requested_schema_version=SCHEMA,
+            requested_embedding_model=get_settings().semantic_embedding_model,
+        )
+        (index.parent / "artifact-metadata.json").unlink()
+
+    with TestClient(gateway.app):
+        assert gateway.repo_resolver is None
+        assert Path(gateway.sqlite_store.db_path).resolve() == index.resolve()
+        if change == "commit":
+            identity = ("-c", "user.name=Test", "-c", "user.email=test@example.com")
+            git(exported, *identity, "commit", "-q", "--allow-empty", "-m", "later")
+        elif change == "edit":
+            (exported / "hello.py").write_text("def another():\n    pass\n")
+        if change is None:
+            assert gateway.get_repo_ctx(request).sqlite_store is gateway.sqlite_store
+            return
+        with pytest.raises(gateway.HTTPException) as refused:
+            gateway.get_repo_ctx(request)
+    assert refused.value.status_code == 503
+    assert refused.value.detail["safe_fallback"] == "native_search"
+    assert "Repair or restore the registry file" in refused.value.detail["remediation"]
+
+
 def test_an_explicit_schema_version_still_decides(exported, monkeypatch):
     monkeypatch.setenv("INDEX_SCHEMA_VERSION", "2")
     settings = get_settings()

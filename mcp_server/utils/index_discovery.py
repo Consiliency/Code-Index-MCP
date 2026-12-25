@@ -575,6 +575,11 @@ class IndexDiscovery:
         )
         return True
 
+    def downloaded_commit(self, index_path: Path) -> Optional[str]:
+        """Return the commit of a downloaded index; no other index records one it can prove."""
+        commit = self._read_artifact_metadata(index_path.parent).get("commit")
+        return commit if isinstance(commit, str) else None
+
     @staticmethod
     def _read_artifact_metadata(folder: Path) -> Dict[str, Any]:
         """Return the verified metadata installed with a downloaded index, or nothing."""
