@@ -15,7 +15,7 @@ import shutil
 import sqlite3
 import sys
 from contextlib import closing
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -458,6 +458,23 @@ def test_nothing_is_restored_outside_the_tracked_branch(world, command, checkout
         assert result.exit_code != 0
     assert not _downloaded(world)
     assert _state(world) == before
+
+
+@pytest.mark.parametrize("command", [PULL, RECOVER, SYNC, FETCH], ids=lambda c: c[0])
+def test_nothing_is_restored_when_git_does_not_name_the_commit(world, monkeypatch, command):
+    world.export()
+    original = ReadinessClassifier.classify_registered.__func__
+
+    def unknown(cls, repo_info, *args, **kwargs):
+        readiness = original(cls, repo_info, *args, **kwargs)
+        return replace(readiness, current_commit=None)
+
+    monkeypatch.setattr(ReadinessClassifier, "classify_registered", classmethod(unknown))
+    result = _run(world, command)
+    assert result.exit_code != 0
+    assert "Git did not say which commit" in result.output
+    assert not _downloaded(world)
+    assert world.installed() is None
 
 
 @pytest.mark.parametrize("command", [PULL, RECOVER, FETCH], ids=lambda c: c[0])
