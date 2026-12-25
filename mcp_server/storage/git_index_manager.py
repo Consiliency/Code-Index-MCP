@@ -730,6 +730,7 @@ class GitAwareIndexManager:
         require_auto_sync: bool = False,
         reason: Optional[str] = None,
         retry_semantics: bool = False,
+        operator_request: bool = False,
     ) -> IndexSyncResult:
         """Serialize repository synchronization through the shared per-repo lock.
 
@@ -737,7 +738,10 @@ class GitAwareIndexManager:
         force-full trace, whenever the sync ends up choosing a full rebuild
         (Consiliency/Code-Index-MCP#145). ``retry_semantics`` lets an automatic
         sync retry unfinished semantic work of a current index, where
-        :meth:`semantic_retry_wanted` allows it.
+        :meth:`semantic_retry_wanted` allows it. ``operator_request`` marks a
+        forced build that an operator asked for although it also passes
+        ``require_auto_sync`` (``sync --all``): it does the semantic work even
+        if that may have ended the previous build's process.
         """
         repo = self.registry.get_repository(repo_id)
         refusal = self._disabled_refusal(repo)
@@ -752,6 +756,7 @@ class GitAwareIndexManager:
                 require_auto_sync=require_auto_sync,
                 reason=reason,
                 **({"retry_semantics": True} if retry_semantics else {}),
+                **({"operator_request": True} if operator_request else {}),
             )
 
     def repair_repository_drift(
@@ -935,6 +940,7 @@ class GitAwareIndexManager:
         require_auto_sync: bool = False,
         reason: Optional[str] = None,
         retry_semantics: bool = False,
+        operator_request: bool = False,
     ) -> IndexSyncResult:
         """Sync under the repository lock; a force-full run owns a fresh trace.
 
@@ -950,6 +956,7 @@ class GitAwareIndexManager:
             "require_auto_sync": require_auto_sync,
             "reason": reason,
             **({"retry_semantics": True} if retry_semantics else {}),
+            **({"operator_request": True} if operator_request else {}),
         }
         repo_info = self.registry.get_repository(repo_id)
         refusal = self._disabled_refusal(repo_info)
@@ -1097,6 +1104,7 @@ class GitAwareIndexManager:
         require_auto_sync: bool = False,
         reason: Optional[str] = None,
         retry_semantics: bool = False,
+        operator_request: bool = False,
     ) -> IndexSyncResult:
         """Sync index with repository's current git state.
 
@@ -1353,7 +1361,8 @@ class GitAwareIndexManager:
             full_reason=full_reason,
             # Only an operator's force-full skips this. The automatic one, after
             # a force-push, would repeat the same semantic work on every restart.
-            text_only=skip_semantics and (require_auto_sync or not force_full),
+            text_only=skip_semantics
+            and not (force_full and (operator_request or not require_auto_sync)),
         )
 
     def rebuild_repository_index(self, repo_id: str) -> IndexSyncResult:
@@ -4632,6 +4641,7 @@ class GitAwareIndexManager:
                 require_auto_sync=True,
                 force_full=force_full,
                 reason="operator requested --force-full" if force_full else None,
+                **({"operator_request": True} if force_full else {}),
             )
             yield repo_id, info.name, result
 

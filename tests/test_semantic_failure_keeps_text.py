@@ -1208,10 +1208,11 @@ def test_hard_exit_during_semantic_work_resumes_with_text_first(index, monkeypat
     assert index.manager.sync_repository_index(index.repo_id).action == "up_to_date"
 
 
-@pytest.mark.parametrize("automatic", [True, False])
+@pytest.mark.parametrize("request_by", ["poller", "sync", "sync --all", "reindex"])
 def test_forced_build_after_a_hard_exit_runs_semantics_only_for_an_operator(
-    index, monkeypatch, automatic
+    index, monkeypatch, request_by
 ):
+    automatic = request_by == "poller"
     _die_during_build(index, monkeypatch, semantic=True)
     _add(index, "zebra")
     _git(index.repo, "commit", "--amend", "-m", "rewritten")
@@ -1219,6 +1220,10 @@ def test_forced_build_after_a_hard_exit_runs_semantics_only_for_an_operator(
 
     if automatic:  # What the ref poller asks for after a force-push.
         result = index.manager.enqueue_full_rescan(index.repo_id, require_auto_sync=True)
+    elif request_by == "sync --all":
+        result = index.manager.sync_all_repositories(force_full=True)[index.repo_id]
+    elif request_by == "reindex":  # The MCP tool and POST /reindex.
+        result = index.manager.rebuild_repository_index(index.repo_id)
     else:
         result = index.manager.sync_repository_index(index.repo_id, force_full=True)
 
