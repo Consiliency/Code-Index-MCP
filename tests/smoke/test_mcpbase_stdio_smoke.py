@@ -135,8 +135,23 @@ async def test_reindexed_decorated_symbols_survive_stdio_restart(tmp_path: Path)
         ),
     }
     repo_path, repo_id = build_temp_repo(tmp_path, "symbol_restart_repo", seed_files=files)
-    with boot_test_server(tmp_path, [repo_path]):
-        pass
+    with boot_test_server(tmp_path, [repo_path]) as server:
+        # The fixture seeds only Python files, while a file reindex publishes only
+        # when the index covers every other committed source (#183). Seed the text
+        # of the Markdown file; its symbols must still come from the reindex.
+        store = server.store_registry.get(repo_id)
+        source_row = store.get_file(str(repo_path / "source.py"))
+        file_id = store.store_file(
+            source_row["repository_id"],
+            path=repo_path / "examples.md",
+            relative_path="examples.md",
+            language="markdown",
+        )
+        with store._get_connection() as conn:
+            conn.execute(
+                "INSERT INTO fts_code (content, file_id) VALUES (?, ?)",
+                (files["examples.md"], file_id),
+            )
     env = os.environ.copy()
     env.update(
         {

@@ -39,8 +39,10 @@ published and since superseded beyond the live generation plus
 `MCP_INDEX_GENERATION_RETENTION` previous generations, or as failed beyond the newest
 failure. Unrecorded (for example pre-upgrade) generations, registry-referenced and
 pinned (`<id>.keep`) generations are never removed. Borrowers are protected without a
-cross-process registry: a generation whose SQLite sidecars exist, or that any process
-the server can inspect through `/proc` has open, is skipped; on POSIX an unlinked file
+cross-process registry: when a generation due for removal has SQLite sidecars, pruning
+first opens and closes it read-write, so that SQLite removes sidecars nobody uses (a
+closed read-only reader leaves them behind). A generation whose sidecars remain, or
+that any process the server can inspect through `/proc` has open, is skipped; on POSIX an unlinked file
 stays readable to existing descriptors; and the immediately previous generation is
 always retained. Publication interruption leaves the old
 registration fenced until a validated rebuild succeeds. Failed in-place updates

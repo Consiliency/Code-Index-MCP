@@ -259,6 +259,48 @@ class TestBenchmarkSuite:
         assert "semantic_search" in metrics
         assert metrics["fuzzy_search"].count == 10
         assert metrics["fuzzy_search"].p95 > 0
+        # The suite's dispatcher has semantic search disabled: no invented timing.
+        assert metrics["semantic_search"].count == 0
+        assert metrics["regex_search"].count == 10
+
+    def test_unmeasured_search_is_not_reported_as_passing(self, benchmark_runner):
+        """A search without samples has p95 0, which must not read as a pass."""
+        result = BenchmarkResult("Test")
+        result.add_metric("semantic_search", PerformanceMetrics("semantic_search"))
+        measured = PerformanceMetrics("fuzzy_search")
+        measured.add_sample(1.0)
+        result.add_metric("fuzzy_search", measured)
+
+        lines = benchmark_runner._generate_text_report(result).splitlines()
+        status = {
+            line.split()[0]: line.split(maxsplit=2)[2].strip()
+            for line in lines
+            if "_search" in line
+        }
+
+        assert status == {"semantic_search": "NOT RUN", "fuzzy_search": "OK"}
+
+    async def test_unmeasured_search_has_no_trend(self, benchmark_runner):
+        """An earlier timing must not turn a missing one into a 100% improvement."""
+
+        def run(**searches):
+            metrics = {
+                name: {"p95": p95, "count": count} for name, (p95, count) in searches.items()
+            }
+            return {"timestamp": "t", "suite_name": "s", "metrics": metrics}
+
+        benchmark_runner.history = [
+            run(semantic_search=(5.0, 10), fuzzy_search=(10.0, 10)),
+            run(semantic_search=(0.0, 0), fuzzy_search=(20.0, 10)),
+        ]
+        report = await benchmark_runner.generate_benchmark_report()
+
+        summary, trends = report.value.split("PERFORMANCE TRENDS")
+        assert "[NOT RUN]" in next(
+            line for line in summary.splitlines() if line.startswith("semantic_search")
+        )
+        assert "semantic_search" not in trends
+        assert "fuzzy_search" in trends and "+100.0%" in trends
 
     def test_indexing_benchmark(self, benchmark_suite):
         """Test indexing throughput benchmark."""
