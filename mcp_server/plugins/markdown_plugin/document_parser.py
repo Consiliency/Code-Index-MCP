@@ -121,20 +121,19 @@ class MarkdownParser:
             code_lines = []
             i = start + 1
 
-            while i < len(lines):
-                if lines[i].strip() == "```":
-                    node = {
-                        "type": "code",
-                        "lang": lang,
-                        "value": "\n".join(code_lines),
-                        "position": {
-                            "start": {"line": start + 1},
-                            "end": {"line": i + 1},
-                        },
-                    }
-                    return node, i + 1
+            while i < len(lines) and lines[i].strip() != "```":
                 code_lines.append(lines[i])
                 i += 1
+
+            # A block that is never closed runs to the end of the document.
+            end = min(i + 1, len(lines))
+            node = {
+                "type": "code",
+                "lang": lang,
+                "value": "\n".join(code_lines),
+                "position": {"start": {"line": start + 1}, "end": {"line": end}},
+            }
+            return node, end
 
         # Indented code blocks
         if line.startswith("    ") or line.startswith("\t"):
@@ -378,8 +377,9 @@ class MarkdownParser:
         while i < len(lines) and lines[i].strip():
             line = lines[i]
 
-            # Check if this line starts a different block type
-            if any(
+            # Check if this line starts a different block type. The first line does
+            # not: every block parser refused it, as with an empty heading or item.
+            if i > start and any(
                 [
                     re.match(r"^#{1,6}\s+", line),  # Heading
                     re.match(r"^```", line),  # Code block
