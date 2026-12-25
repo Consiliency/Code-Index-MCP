@@ -34,6 +34,9 @@ from mcp_server.utils.subprocess_env import get_full_env
 COVERAGE_COMPLETE = "complete"
 COVERAGE_DEGRADED = "degraded"
 
+#: The MCP tool, and what does the same on the command line, which has no ``reindex``.
+REINDEX = "reindex (`mcp-index repository sync`)"
+
 
 class RepositoryReadinessState(str, Enum):
     READY = "ready"
@@ -389,7 +392,7 @@ def coverage_from_marker(marker: Optional[dict]) -> dict[str, Any]:
     if unreadable:
         remediation = (
             "This index records left-out languages in a format this version cannot "
-            "read; run reindex to rebuild it."
+            f"read; run {REINDEX} to rebuild it."
         )
     elif recoverable:
         remediation = (
@@ -519,7 +522,7 @@ class ReadinessClassifier:
             )
         elif index_path is None or not index_path.exists():
             state = RepositoryReadinessState.MISSING_INDEX
-            remediation = "Run reindex or pull the latest artifact for this repository."
+            remediation = f"Run {REINDEX} or pull the latest artifact for this repository."
         else:
             db_state = cls._inspect_index(index_path)
             if db_state not in {
@@ -537,34 +540,38 @@ class ReadinessClassifier:
                 )
             elif db_state == RepositoryReadinessState.CORRUPT_SQLITE:
                 state = RepositoryReadinessState.CORRUPT_SQLITE
-                remediation = "Run reindex to quarantine the corrupt bytes and rebuild the index."
+                remediation = (
+                    f"Run {REINDEX} to quarantine the corrupt bytes and rebuild the index."
+                )
             elif db_state == RepositoryReadinessState.MISSING_SCHEMA:
                 state = RepositoryReadinessState.MISSING_SCHEMA
-                remediation = "Run reindex to quarantine the incomplete schema and rebuild it."
+                remediation = f"Run {REINDEX} to quarantine the incomplete schema and rebuild it."
             elif db_state == RepositoryReadinessState.INDEX_REBUILDING:
                 state = RepositoryReadinessState.INDEX_REBUILDING
                 remediation = (
                     "A chunk-scheme rebuild is in progress; wait for it to finalize "
-                    "or resume reindex before querying code chunks."
+                    f"or resume {REINDEX} before querying code chunks."
                 )
             elif db_state == RepositoryReadinessState.SCHEME_MISMATCH:
                 state = RepositoryReadinessState.SCHEME_MISMATCH
                 remediation = (
                     "The chunk-identity scheme is incompatible with the installed "
-                    "chunker; run reindex to rebuild the index under the current scheme."
+                    f"chunker; run {REINDEX} to rebuild the index under the current scheme."
                 )
             elif staleness_reason in {"index_publication_pending", "partial_index_failure"}:
                 state = RepositoryReadinessState.MISSING_PROVENANCE
-                remediation = "Run reindex to quarantine the interrupted generation and rebuild it."
+                remediation = (
+                    f"Run {REINDEX} to quarantine the interrupted generation and rebuild it."
+                )
             elif db_state == RepositoryReadinessState.INDEX_EMPTY:
                 state = RepositoryReadinessState.INDEX_EMPTY
-                remediation = "Run reindex to populate the repository index."
+                remediation = f"Run {REINDEX} to populate the repository index."
             elif last_indexed_commit is None or not str(last_indexed_commit).strip():
                 state = RepositoryReadinessState.MISSING_PROVENANCE
-                remediation = "Run reindex to quarantine the unproven index and rebuild it."
+                remediation = f"Run {REINDEX} to quarantine the unproven index and rebuild it."
             elif current_commit and last_indexed_commit and current_commit != last_indexed_commit:
                 state = RepositoryReadinessState.STALE_COMMIT
-                remediation = "Run reindex to update the repository index to the current commit."
+                remediation = f"Run {REINDEX} to update the repository index to the current commit."
             elif live_git_required and not tracked_tree_clean:
                 state = RepositoryReadinessState.STALE_COMMIT
                 remediation = "Commit or discard tracked edits before querying the committed index."
