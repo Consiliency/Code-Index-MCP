@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Optional
 
 from mcp_server.health.repository_readiness import (
+    REINDEX,
     ReadinessClassifier,
     RepositoryReadiness,
     RepositoryReadinessState,
@@ -79,20 +80,20 @@ def _rollout_remediation(
     if rollout_status == "partial_index_failure" and readiness.ready:
         return (
             "The last build failed, so the previous index stays in service. It matches the current "
-            "commit. `mcp-index repository status` shows the error; fix the cause, then reindex."
+            f"commit. `mcp-index repository status` shows the error; fix the cause, then {REINDEX}."
         )
     if rollout_status == "partial_index_failure":
         return (
-            "A required incremental mutation failed. Run a full reindex or hydrate a known-good artifact, "
+            f"A required incremental mutation failed. Run a full {REINDEX} or hydrate a known-good artifact, "
             "then reconcile workspace status before trusting indexed results."
         )
     if readiness.rebuild and rollout_status == readiness.state.value:
         return readiness.remediation  # A second build would not help.
     if rollout_status == "missing_index":
-        return "Run reindex or fetch the latest artifact, then reconcile workspace status."
+        return f"Run {REINDEX} or fetch the latest artifact, then reconcile workspace status."
     if rollout_status == "stale_commit":
         return (
-            "The local index is behind HEAD. Run reindex or fetch the matching artifact, "
+            f"The local index is behind HEAD. Run {REINDEX} or fetch the matching artifact, "
             "then reconcile workspace status."
         )
     if rollout_status == "index_building":

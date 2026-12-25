@@ -549,6 +549,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Status shows a running build also when queries are refused**, for example
   after a failed `reindex` or while the first index is built. The `rebuild`
   object is filled in, and the advice is to wait, not to run `reindex`.
+- **Advice to run `reindex` also names the command**, `mcp-index repository
+  sync`, because the command line has no `reindex`.
 - **A file that cannot be indexed no longer costs embeddings again and again.**
   With semantic search on, every automatic retry of a commit with such a file
   embedded the whole repository and then threw the result away. A build now
