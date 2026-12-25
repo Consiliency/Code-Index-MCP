@@ -1196,8 +1196,8 @@ class GitAwareIndexManager:
                 ),
             )
 
-        # A build that died left the published generation intact, so only the
-        # changes since then are indexed. If semantic work may have ended it,
+        # A build or restore that died left the published generation intact, so
+        # only the changes since then are indexed. If semantic work may have ended it,
         # publish text first unless the operator forces a full build: repeating
         # the same semantic work could end the process again.
         dead_build = (
@@ -1751,16 +1751,24 @@ class GitAwareIndexManager:
             # alive; cleared in ``finally`` (#145). If it cannot be written,
             # readers stay fail-closed exactly as before. If this process is
             # killed, the record says what the next build can rely on.
-            survives = published_intact and not replace_derived
+            dead_build = interrupted_build(
+                repo_path,
+                registration_id=repo_info.registration_id,
+                published_generation=repo_info.index_generation,
+            )
             build_owner = record_rebuild_owner(
                 repo_path,
                 registration_id=repo_info.registration_id,
                 published_generation=repo_info.index_generation,
                 target_commit=current_commit,
-                # A text-only build that replaces a killed semantic one passes
-                # the warning on: that work has not been shown to finish.
-                semantic=semantic_enabled and survives,
-                published_intact=survives,
+                # A text-only build or a restore that follows a killed semantic
+                # build passes the warning on: that work never finished.
+                semantic=published_intact
+                and (
+                    (semantic_enabled and not replace_derived)
+                    or (dead_build or {}).get("semantic") is True
+                ),
+                published_intact=published_intact,
             )
             if semantic_retry and build_owner is None:
                 # Without the record readers could not use the index meanwhile.

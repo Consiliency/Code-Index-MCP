@@ -12,8 +12,10 @@ import json
 import logging
 import os
 import shutil
+import signal
 import sqlite3
 import sys
+import time
 from contextlib import closing
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -34,6 +36,7 @@ from mcp_server.cli.artifact_commands import artifact as artifact_cli
 from mcp_server.cli.repository_commands import repository as repository_cli
 from mcp_server.health.repository_readiness import ReadinessClassifier
 from mcp_server.storage.repository_registry import RepositoryRegistry
+from mcp_server.storage.sqlite_store import SQLiteStore
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo, git, git_head
 from tests.test_startup_index_download import github  # noqa: F401
 from tests.test_v13_data_storage import _build_semantic_fixture, runtime  # noqa: F401
@@ -498,6 +501,71 @@ def test_a_failed_restore_leaves_the_index_in_service(world, command):
     assert _state(world) == before
     world.export(name="second")
     assert _run(world, command).exit_code == 0
+    assert _state(world)[2] == "ready"
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["same-commit", "later-commit"])
+@pytest.mark.parametrize("command", [PULL, FETCH], ids=lambda c: c[0])
+def test_ctrl_c_during_a_restore_leaves_the_index_in_service(world, monkeypatch, command, later):
+    world.export()
+    assert world.pull().exit_code == 0
+    if later:
+        world.advance()
+        world.export(name="second")
+    before = _state(world)
+    reached = []
+
+    def interrupt(*_args):
+        reached.append(True)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SQLiteStore, "import_artifact_rows", interrupt)
+        assert _run(world, command).exit_code != 0
+    assert reached == [True]
+    assert _state(world) == before
+    assert before[2] == ("stale_commit" if later else "ready")
+    assert _run(world, command).exit_code == 0
+    assert _state(world)[2] == "ready"
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["same-commit", "later-commit"])
+def test_a_process_killed_during_a_restore_leaves_the_index_in_service(world, later):
+    world.export()
+    assert world.pull().exit_code == 0
+    if later:
+        world.advance()
+        world.export(name="second")
+    row, digest, state = _state(world)
+    pid = os.fork()
+    if pid == 0:
+        try:
+            SQLiteStore.import_artifact_rows = lambda *_args: os._exit(41)
+            _run(world, PULL)
+        finally:
+            os._exit(42)
+    # A child that hangs is ended, so this test cannot block the run.
+    deadline = time.monotonic() + 120
+    ended, status = os.waitpid(pid, os.WNOHANG)
+    while not ended and time.monotonic() < deadline:
+        time.sleep(0.05)
+        ended, status = os.waitpid(pid, os.WNOHANG)
+    if not ended:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        pytest.fail("The child process did not reach the restore in 120 seconds")
+    assert os.waitstatus_to_exitcode(status) == 41
+
+    after, after_digest, after_state = _state(world)
+    assert after["staleness_reason"] == "index_publication_pending"
+    assert (after["index_generation"], after_digest) == (row["index_generation"], digest)
+    assert after_state == state == ("stale_commit" if later else "ready")
+
+    result = _invoke(repository_cli, ["sync", "--repo-id", world.receiver_id])
+    assert result.exit_code == 0, result.output
+    row = RepositoryRegistry().get(world.receiver_id)
+    assert row.staleness_reason is None
+    assert (row.index_generation != after["index_generation"]) is later
     assert _state(world)[2] == "ready"
 
 

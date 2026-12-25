@@ -249,9 +249,10 @@ def record_rebuild_owner(
 ) -> Optional[dict]:
     """Record this process as the owner of a staged build; None if unwritable.
 
-    ``published_intact`` says the build never modifies the published generation,
-    which was healthy; ``semantic`` says that, and that the build does semantic
-    work or replaces one that died doing it. See :func:`interrupted_build`.
+    ``published_intact`` says the build, or the restore of an archive, never
+    modifies the published generation, which was healthy; ``semantic`` says
+    that, and that it does semantic work or follows a build that died doing it.
+    See :func:`interrupted_build`.
     """
     owner = {
         "token": os.urandom(16).hex(),
@@ -300,7 +301,7 @@ def interrupted_build(
     registration_id: Optional[str],
     published_generation: Optional[str],
 ) -> Optional[dict]:
-    """The record of a staged build that died before it could publish, else None.
+    """The record of a staged build or restore that died unpublished, else None.
 
     A killed process can neither publish nor report, and an embedding call that
     outlives the semantic deadline ends its process. The record then proves that

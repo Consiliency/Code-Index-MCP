@@ -84,7 +84,7 @@ class StoreRegistry:
     def _serving_during_rebuild(info) -> bool:
         """The published generation stays current while a live owner rebuilds it (#145).
 
-        So does one whose rebuild died without touching the published files.
+        So does one whose rebuild or restore died: neither touches the published files.
         """
         if info.staleness_reason != "index_publication_pending":
             return False
