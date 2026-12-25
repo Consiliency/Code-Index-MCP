@@ -208,6 +208,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A gateway that cannot read its registry** searches the startup index only if
   it was downloaded for the commit that is checked out. Otherwise it answers
   `503`.
+- **The Codex launcher and the standard image load settings like everything
+  else.** Run `codex-setup.sh` again to get the new `start-mcp-server.sh`:
+  exported variables win, then `.env.local`, `.env` and `.env.native` in the
+  checkout root, also for `HOST`, `PORT` and `LOG_LEVEL`. An image you build
+  from `Dockerfile.standard` no longer reads the `.env` of the repository it
+  indexes, and builds no longer copy `.env` files into an image: pass settings
+  with `-e` or `--env-file`, and the key as `VOYAGE_API_KEY`.
+- **New native `.mcp.json` files do not name `VOYAGE_API_KEY`.** The empty entry
+  hid a key in the checkout's `.env`. In an existing file, remove the line. If
+  your client does not pass exported variables to servers, put the key in `.env`
+  or in the `env` block.
 
 ### Removed
 
