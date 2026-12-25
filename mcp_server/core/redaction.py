@@ -64,6 +64,11 @@ _MORE_VALUE_PATTERNS = (
         r"['\"]?+\s*+[=:]\s*+[bfru]{0,2}+)(?P<quotes>\"{3}|'{3})"
         r"(?P<value>(?:(?!(?P=quotes))[\s\S])++)"
     ),
+    # Authorization: Bearer <value>, also if the value itself contains a word like "token".
+    re.compile(
+        r"(?i:authorization['\"]?+\s*+[=:]\s*+['\"]?+(?:bearer|basic)\s++)"
+        r"(?P<value>[A-Za-z0-9._~+/\-]++=*+)"
+    ),
     # "password": 12345. Names with "token" are left out, because those numbers are counts.
     re.compile(
         r"(?i:(?:api[_-]?key|passw(?:or)?d|secret|credential)\\{0,7}+['\"]\s*+:\s*+)"

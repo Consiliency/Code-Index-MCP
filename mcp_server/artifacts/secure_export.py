@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, Tuple
 
 from mcp_server.config.env_vars import resolve_qdrant_server_api_key
-from mcp_server.config.settings import HIDDEN_ADDRESS, shown_address
+from mcp_server.config.settings import HIDDEN_ADDRESS, is_server_address, shown_address
 from mcp_server.core.ignore_patterns import build_walker_filter
 from mcp_server.core.path_resolver import PathResolver
 
@@ -143,10 +143,10 @@ class SecureIndexExporter:
             if client is None:
                 # File owners must be quiescent. A live lock is an error, never removed.
                 backend = str(metadata.get("qdrant_path") or "")
-                if backend == HIDDEN_ADDRESS or backend.startswith(("http://", "https://")):
+                if backend == HIDDEN_ADDRESS or is_server_address(backend):
                     # The metadata holds the shown address, or in an older file the full one.
-                    server = os.environ.get("QDRANT_URL") or ""
-                    if backend != server and not (
+                    server = (os.environ.get("QDRANT_URL") or "").strip()
+                    if backend.strip() != server and not (
                         shown_address(backend) == shown_address(server) != HIDDEN_ADDRESS
                     ):
                         raise RuntimeError("Export backend is not the configured server")

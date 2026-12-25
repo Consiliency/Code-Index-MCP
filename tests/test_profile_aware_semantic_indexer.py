@@ -321,6 +321,8 @@ def test_compatibility_metadata_differs_by_profile(monkeypatch, tmp_path):
         ("http://user:hidden-pw@qdrant.test:6333/?k=hidden-pw", "http://qdrant.test:6333/"),
         ("http://user:hidden/pw@qdrant.test:6333", "the configured address"),
         ("http://qdrant.test:6333", "http://qdrant.test:6333"),
+        ("HTTP://user:hidden-pw@qdrant.test:6333", "http://qdrant.test:6333"),
+        (" https://user:hidden-pw@qdrant.test:6333 ", "https://qdrant.test:6333"),
         ("/data/a#b?c@d/vectors", "/data/a#b?c@d/vectors"),
         (":memory:", ":memory:"),
     ],

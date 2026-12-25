@@ -43,7 +43,7 @@ from ..artifacts.semantic_profiles import (
     get_primary_semantic_profile_metadata,
 )
 from ..config.env_vars import resolve_qdrant_server_api_key
-from ..config.settings import ModelEndpointRefused, shown_address
+from ..config.settings import ModelEndpointRefused, is_server_address, shown_address
 from ..core.path_resolver import PathResolver
 from ..core.redaction import redact_secrets
 from ..interfaces.inference_contracts import EmbeddingRole
@@ -176,7 +176,7 @@ class CollectionEnsureResult:
 
 def _recorded_store(location: str) -> str:
     """Return a vector store's location for the metadata file: a server's as messages show it."""
-    return shown_address(location) if location.startswith(("http://", "https://")) else location
+    return shown_address(location) if is_server_address(location) else location
 
 
 def _is_already_exists_error(exc: BaseException) -> bool:
@@ -1095,9 +1095,9 @@ class SemanticIndexer:
         kwargs: Dict[str, Any]
         if qdrant_path == ":memory:":
             mode, kwargs = "memory", {"location": ":memory:"}
-        elif qdrant_path.startswith(("http://", "https://")):
+        elif is_server_address(qdrant_path):
             mode, kwargs = "server", {
-                "url": qdrant_path,
+                "url": qdrant_path.strip(),
                 "api_key": resolve_qdrant_server_api_key(),
                 "timeout": 5,
             }

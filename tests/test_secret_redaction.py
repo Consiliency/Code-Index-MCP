@@ -308,6 +308,7 @@ def test_github_command_errors_are_redacted(monkeypatch):
         # The same name twice: only the last value is an answer.
         ('{"d": "Bearer private", "d": "x"}', {"d": "x"}),
         ('[{"a": {"d": "Bearer private", "d": "x"}}]', [{"a": {"d": "x"}}]),
+        ('{"advice": "GITHUB_TOKEN=private"}', {"advice": "GITHUB_TOKEN=[REDACTED]"}),
     ],
 )
 def test_error_answers_show_names_but_no_values(content, shown):

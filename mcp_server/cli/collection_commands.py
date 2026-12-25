@@ -19,7 +19,7 @@ import click
 
 from mcp_server.artifacts.semantic_namespace import SemanticNamespaceResolver, vector_creator
 from mcp_server.config.env_vars import QdrantAuthConfigError, resolve_qdrant_server_api_key
-from mcp_server.config.settings import get_settings, shown_address
+from mcp_server.config.settings import get_settings, is_server_address, shown_address
 from mcp_server.storage.git_index_manager import (
     _GENERATION_PIN_SUFFIX,
     read_retired_vector_namespaces,
@@ -229,7 +229,7 @@ def _connect() -> Tuple[Any, str]:
     """Open the configured server; return the client and its address without credentials."""
     url = (os.environ.get("QDRANT_URL") or "").strip()
     server = os.environ.get("QDRANT_USE_SERVER", "true").lower() not in {"0", "false", "no"}
-    if not server or not url.startswith(("http://", "https://")):
+    if not server or not is_server_address(url):
         raise click.ClickException(
             "No Qdrant server is configured. Set QDRANT_URL to its http(s) address. Without a "
             "server, vectors are files inside the index folder and are removed with it."

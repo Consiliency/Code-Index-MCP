@@ -3154,19 +3154,21 @@ async def optimize_search_indexes(
 
 @app.get("/search/term/{term}/stats")
 async def get_term_statistics(
-    term: str, current_user: User = Depends(require_permission(Permission.READ))
+    term: str,
+    request: Request = None,  # type: ignore[assignment]  # FastAPI always injects it
+    current_user: User = Depends(require_permission(Permission.READ)),
 ) -> Dict[str, Any]:
-    """Get statistics for a specific search term."""
+    """Get statistics for a search term in the index that ``/search`` would use."""
+    store = get_repo_ctx(request).sqlite_store
     stats = {}
 
     try:
-        # BM25 term statistics
-        if bm25_indexer:
+        # The BM25 indexer reads the startup index only.
+        if bm25_indexer and store is sqlite_store:
             stats["bm25"] = bm25_indexer.get_term_statistics(term)
 
         # SQLite FTS5 statistics
-        if sqlite_store:
-            stats["fts5"] = sqlite_store.get_bm25_term_statistics(term)
+        stats["fts5"] = store.get_bm25_term_statistics(term)
 
         return {"term": term, "statistics": stats}
     except Exception as e:

@@ -8,6 +8,7 @@ matching name. It now uses the same verified path as ``mcp-index artifact``.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -581,9 +582,14 @@ def test_without_a_registry_the_startup_index_must_match_the_checkout(
             (exported / "hello.py").write_text("def another():\n    pass\n")
         if change is None:
             assert gateway.get_repo_ctx(request).sqlite_store is gateway.sqlite_store
+            answer = asyncio.run(gateway.get_term_statistics("hello", request, None))
+            assert "fts5" in answer["statistics"]
             return
         with pytest.raises(gateway.HTTPException) as refused:
             gateway.get_repo_ctx(request)
+        with pytest.raises(gateway.HTTPException) as also_refused:
+            asyncio.run(gateway.get_term_statistics("hello", request, None))
+        assert also_refused.value.status_code == 503
     assert refused.value.status_code == 503
     assert refused.value.detail["safe_fallback"] == "native_search"
     assert "Repair or restore the registry file" in refused.value.detail["remediation"]

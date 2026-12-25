@@ -477,6 +477,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   profile, every command gives the same advice. Files that the embedding
   provider rejects no longer hold up the others, up to a fixed number of
   failures.
+- **`QDRANT_URL` may be written with capitals or surrounding spaces.** Such an
+  address was taken for a folder name.
+- **`GET /search/term/{term}/stats` reads the index that `/search` would use**
+  and answers `503` when there is none. It read the startup index before.
 - **`mcp-index history ingest` works while the vector store is down** if the
   index has no vectors. Otherwise it says why nothing was imported.
 - **Restoring an archive tries the next one.** When an archive of the requested

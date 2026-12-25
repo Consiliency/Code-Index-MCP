@@ -1265,6 +1265,11 @@ def shown_address(url: str) -> str:
     return parts._replace(netloc=host, query="", fragment="").geturl()
 
 
+def is_server_address(location: str) -> bool:
+    """Return whether *location* is an http(s) address and not a folder."""
+    return location.strip().lower().startswith(("http://", "https://"))
+
+
 def shown_host(url: str) -> str:
     """Return the host of *url* for a message, under the rules of :func:`shown_address`."""
     return urlsplit(shown_address(url)).hostname or "the configured host"
