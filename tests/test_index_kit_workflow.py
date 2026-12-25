@@ -81,6 +81,31 @@ def test_build_step_produces_a_shareable_index(tmp_path, checkout):
     assert json.loads(metadata.read_text())["commit"] == run("git", "rev-parse", "HEAD")
 
 
+@pytest.mark.parametrize("status", [0, 1])
+def test_download_script_leaves_the_work_to_the_command(tmp_path, status):
+    """It must not fetch or unpack anything itself, and must pass a refusal on."""
+    calls = tmp_path / "calls"
+    programs = tmp_path / "bin"
+    programs.mkdir()
+    for name, code in {"mcp-index": status, "gh": 0, "tar": 0, "unzip": 0, "curl": 0}.items():
+        program = programs / name
+        program.write_text(f'#!/bin/sh\necho {name} "$@" >> "{calls}"\nexit {code}\n')
+        program.chmod(0o755)
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    result = subprocess.run(
+        ["bash", str(ROOT / "mcp-index-kit" / "templates" / "download-index.sh")],
+        cwd=repo,
+        env={**os.environ, "PATH": f"{programs}{os.pathsep}{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == status
+    assert calls.read_text().splitlines() == ["mcp-index artifact pull --latest"]
+    assert not (repo / ".mcp-index").exists()
+
+
 def test_workflow_token_and_cleanup(tmp_path):
     """The installed workflow gets few permissions and also deletes archives with the old name."""
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
