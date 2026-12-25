@@ -488,6 +488,56 @@ build is acceptable. Raise `SEMANTIC_STAGE_TIMEOUT_SECONDS` with it, because the
 summaries then count against the same time limit. The prefill is the resumable
 option.
 
+### Embed Again After a Chunker Change
+
+A new version of the chunker makes the stored vectors incompatible, and
+semantic search stays off until the repository is embedded again:
+
+- If `mcp-index repository status` reports `scheme_mismatch`, the chunk IDs
+  changed too. No old summary can be reused, so this is a first build again. Run
+  `SEMANTIC_SEARCH_ENABLED=false mcp-index repository sync --force-full`, then
+  continue with step 2 of the procedure above.
+- Otherwise the summaries of unchanged files are kept. Start with step 4.
+
+### Retire Old Qdrant Collections
+
+On a Qdrant server, each index generation that writes vectors gets its own
+collection. Removing an old generation does not remove its collection. These
+commands do that. They use `QDRANT_URL` and `QDRANT_API_KEY`:
+
+```bash
+mcp-index repository collections list
+mcp-index repository collections delete NAME [NAME ...]        # shows the plan only
+mcp-index repository collections delete NAME [NAME ...] --yes  # deletes
+```
+
+`list` changes nothing. It shows the point count and vector size of each
+collection, and one of these states:
+
+| State | Meaning | Can be deleted |
+|---|---|---|
+| `keep` | An index generation on this machine refers to it (live, pinned with `<id>.keep`, or still on disk), or a semantic profile names it | No |
+| `candidate` | Its generation was built and later removed on this machine, or an old plugin wrote it (`code-embeddings-<language>`) | Yes |
+| `unknown` | This machine cannot tell who uses it | Only with `--include-unknown` |
+
+`unknown` does not mean unused. The server may be shared, and this machine sees
+only its own indexes. Check the other machines and projects first. Collections
+of generations removed before this command existed are `unknown` too. So are
+those of a repository that was unregistered. An index folder copied from another
+machine brings that machine's records with it, so check there as well, also for
+a `candidate`.
+
+- Names must be exact. Patterns are not accepted, and one refused name stops the
+  whole command before anything is deleted.
+- Nothing is deleted while a registry or index on this machine cannot be read.
+  The message says which one. Name further registries with `--registry PATH`.
+- Before each deletion the command checks again that the collection is not in use
+  and has the same number of points. It stops at the first failure.
+- Afterwards it reads the server again and reports each name as deleted, still
+  there or not attempted. The exit code is `0` only if all of them are gone.
+- Deleted vectors cannot be restored, only built again. Keep the output of
+  `list` from before the deletion.
+
 ## Incremental Mutation Contract
 
 Incremental mutation follows the same ordered semantic contract as full sync:

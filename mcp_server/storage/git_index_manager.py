@@ -305,6 +305,9 @@ _GENERATION_HISTORY_FILE = "generation-history.json"
 _GENERATION_HISTORY_VERSION = 2
 _GENERATION_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 _GENERATION_SIDECARS = ("-wal", "-shm", "-journal")
+#: Vector namespaces of generations removed here, one per line. Their Qdrant server
+#: collections still exist; this is the only local proof of who wrote them.
+_RETIRED_VECTORS_FILE = "retired-vector-namespaces.txt"
 #: An operator pin: ``generations/<id>.keep`` keeps that generation forever.
 _GENERATION_PIN_SUFFIX = ".keep"
 #: Files per batch when finishing vectors an earlier update left out.
@@ -456,6 +459,36 @@ def _generations_held_open(databases: List[Path]) -> set:
         if len(held) == len(databases):
             break
     return held
+
+
+def _record_retired_vector_namespaces(database: Path) -> None:
+    """Remember which vector namespaces a generation used before it is removed.
+
+    A failure only means that its collections are later reported as unknown.
+    """
+    namespaces = sorted(
+        path.name
+        for path in database.with_suffix(".semantic").glob("*/*")
+        if path.is_dir() and _is_generation_id(path.name)
+    )
+    if not namespaces:
+        return
+    try:
+        with (database.parent / _RETIRED_VECTORS_FILE).open("a", encoding="utf-8") as handle:
+            handle.writelines(f"{namespace}\n" for namespace in namespaces)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except OSError as exc:
+        logger.warning("Retired vector namespaces not recorded (%s)", type(exc).__name__)
+
+
+def read_retired_vector_namespaces(directory: Path) -> set:
+    """Return the vector namespaces of generations removed from this directory."""
+    try:
+        lines = (directory / _RETIRED_VECTORS_FILE).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError, UnicodeDecodeError:
+        return set()
+    return {line for line in lines if _is_generation_id(line)}
 
 
 def _remove_generation_files(database: Path) -> Optional[int]:
@@ -2632,6 +2665,7 @@ class GitAwareIndexManager:
             if database in held:
                 logger.info("Superseded generation still open; kept: %s", database.name)
                 continue
+            _record_retired_vector_namespaces(database)
             freed = _remove_generation_files(database)
             if freed is None:
                 continue
