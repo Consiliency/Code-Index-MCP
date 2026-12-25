@@ -19,6 +19,7 @@ from click.testing import CliRunner
 
 import mcp_server.cli.index_management as index_management
 from mcp_server.config.settings import Settings
+from mcp_server.storage.sqlite_store import SQLiteStore
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STANDALONE_ENTRY_POINTS = (
@@ -97,61 +98,17 @@ def no_semantic_indexer(monkeypatch):
         ["rebuild", "--force", "--vector-only"],
     ],
 )
-def test_legacy_vector_rebuild_refuses_with_pointer(monkeypatch, no_semantic_indexer, args):
-    sqlite_build = Mock()
-    monkeypatch.setattr(index_management, "_build_sqlite_baseline", sqlite_build)
+def test_legacy_vector_rebuild_refuses_with_pointer(
+    monkeypatch, tmp_path, no_semantic_indexer, args
+):
+    monkeypatch.chdir(tmp_path)
 
     result = CliRunner().invoke(index_management.index, args)
 
     assert result.exit_code != 0
     assert "legacy semantic (vector) rebuild is disabled" in result.output
     assert "repository sync --force-full" in result.output
-    sqlite_build.assert_not_called()
-
-
-def test_rebuild_rebuilds_sqlite_only_and_points_at_registry(
-    monkeypatch, tmp_path, no_semantic_indexer
-):
-    monkeypatch.chdir(tmp_path)
-    sqlite_build = Mock(return_value={"indexed_files": 3})
-    monkeypatch.setattr(index_management, "_build_sqlite_baseline", sqlite_build)
-
-    result = CliRunner().invoke(index_management.index, ["rebuild"])
-
-    assert result.exit_code == 0, result.output
-    sqlite_build.assert_called_once_with()
-    assert "Skipping vector index" in result.output
-    assert "repository sync --force-full" in result.output
-    assert "Files indexed: 3" in result.output
-    assert not (tmp_path / "vector_index.qdrant").exists()
-
-
-def test_rebuild_sqlite_only_skips_vector_notice(monkeypatch, tmp_path, no_semantic_indexer):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(index_management, "_build_sqlite_baseline", Mock(return_value={}))
-
-    result = CliRunner().invoke(index_management.index, ["rebuild", "--sqlite-only"])
-
-    assert result.exit_code == 0, result.output
-    assert "Skipping vector index" not in result.output
-
-
-@pytest.mark.parametrize("args", [["rebuild"], ["rebuild", "--force"]])
-def test_failed_sqlite_rebuild_exits_nonzero_without_success_banner(
-    monkeypatch, tmp_path, no_semantic_indexer, args
-):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(
-        index_management,
-        "_build_sqlite_baseline",
-        Mock(side_effect=RuntimeError("synthetic sqlite failure")),
-    )
-
-    result = CliRunner().invoke(index_management.index, args)
-
-    assert result.exit_code != 0
-    assert "SQLite index rebuild failed: synthetic sqlite failure" in result.output
-    assert "Index rebuild completed" not in result.output
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.fixture
@@ -186,7 +143,7 @@ def _make_backup(root: Path) -> Path:
     backup = root / "backup"
     (backup / "vector_index.qdrant").mkdir(parents=True)
     (backup / "vector_index.qdrant" / "from_backup").write_text("old")
-    (backup / "code_index.db").write_text("sqlite")
+    SQLiteStore(str(backup / "code_index.db"))
     return backup
 
 
@@ -203,7 +160,7 @@ def test_restore_leaves_existing_legacy_vector_dir_untouched(monkeypatch, tmp_pa
 
     assert result.exit_code == 0, result.output
     assert sorted(p.name for p in live.iterdir()) == ["current"]
-    assert (workdir / "code_index.db").read_text() == "sqlite"
+    assert (workdir / "code_index.db").read_bytes()[:15] == b"SQLite format 3"
     assert "Not restoring the legacy vector index" in result.output
 
 
@@ -222,7 +179,7 @@ def test_restore_does_not_recreate_legacy_vector_dir(monkeypatch, tmp_path):
 def test_backup_skips_legacy_vector_dir(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "vector_index.qdrant").mkdir()
-    (tmp_path / "code_index.db").write_text("sqlite")
+    SQLiteStore(str(tmp_path / "code_index.db"))
 
     result = CliRunner().invoke(index_management.index, ["backup", str(tmp_path / "bk")])
 

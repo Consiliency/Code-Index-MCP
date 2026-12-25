@@ -4,11 +4,18 @@ CLI commands for index management.
 Provides convenient commands for managing SQLite and vector indexes.
 """
 
+import errno
 import json
 import os
+import shutil
+import signal
+import sqlite3
+import stat
 import sys
+import tempfile
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import click
 
@@ -16,8 +23,10 @@ import click
 project_root = Path(__file__).parent.parent.parent
 sys.path.insert(0, str(project_root))
 
-from mcp_server.config.env_vars import resolve_qdrant_server_api_key  # noqa: E402
-from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher  # noqa: E402
+from mcp_server.config.env_vars import (  # noqa: E402
+    QdrantAuthConfigError,
+    resolve_qdrant_server_api_key,
+)
 from mcp_server.setup.semantic_preflight import run_semantic_preflight  # noqa: E402
 from mcp_server.storage.sqlite_store import SQLiteStore  # noqa: E402
 
@@ -34,6 +43,15 @@ _LEGACY_SEMANTIC_REBUILD_REFUSAL = (
     "collections that readiness and the generation-scoped semantic index cannot see. "
     + _SEMANTIC_REBUILD_POINTER
 )
+_REBUILD_REFUSAL = (
+    "`mcp-index index rebuild` is disabled and changed nothing. Rebuild with "
+    "`mcp-index repository sync --force-full` (register the checkout first with "
+    "`mcp-index repository register <path>`). If the sync fails, fix the reported cause "
+    "and run it again; search can be unavailable until a sync succeeds. Check the result "
+    "with `mcp-index repository status`."
+)
+_SQLITE_INDEX = "code_index.db"
+_INDEX_METADATA = ".index_metadata.json"
 _LEGACY_VECTOR_DIR = "vector_index.qdrant"
 _LEGACY_VECTOR_RESTORE_NOTE = (
     "Not restoring the legacy vector index: semantic vectors are generation-scoped. "
@@ -103,36 +121,270 @@ def _get_vector_backend_status() -> Dict[str, Any]:
     return {}
 
 
-def _build_sqlite_baseline() -> Dict[str, Any]:
-    """Build the local lexical SQLite baseline using dispatcher indexing."""
-    original_skip_preindex = os.environ.get("MCP_SKIP_PLUGIN_PREINDEX")
-    original_lightweight_docs = os.environ.get("MCP_LIGHTWEIGHT_DOC_INDEX")
-    os.environ["MCP_SKIP_PLUGIN_PREINDEX"] = "true"
-    os.environ["MCP_LIGHTWEIGHT_DOC_INDEX"] = "true"
-    try:
-        store = SQLiteStore("code_index.db")
-        dispatcher = EnhancedDispatcher(
-            sqlite_store=store,
-            enable_advanced_features=True,
-            use_plugin_factory=True,
-            lazy_load=False,
-            semantic_search_enabled=False,
-            memory_aware=False,
-            multi_repo_enabled=False,
-        )
-        stats: Dict[str, Any] = dispatcher.index_directory(Path.cwd(), recursive=True)
-        stats["lexical_rows"] = store.rebuild_fts_code()
-        return stats
-    finally:
-        if original_skip_preindex is None:
-            os.environ.pop("MCP_SKIP_PLUGIN_PREINDEX", None)
-        else:
-            os.environ["MCP_SKIP_PLUGIN_PREINDEX"] = original_skip_preindex
+def _copy_owner_writable(source: str, target: str) -> None:
+    """Copy a file with its permissions, so a private backup stays private.
 
-        if original_lightweight_docs is None:
-            os.environ.pop("MCP_LIGHTWEIGHT_DOC_INDEX", None)
-        else:
-            os.environ["MCP_LIGHTWEIGHT_DOC_INDEX"] = original_lightweight_docs
+    Owner write is added because a read-only backup must not give a read-only index.
+    """
+    shutil.copyfile(source, target)
+    os.chmod(target, stat.S_IMODE(os.stat(source).st_mode) | stat.S_IWUSR)
+
+
+def _file_states(paths: List[str]) -> List[Optional[Tuple[int, int, int]]]:
+    """Identity, size and mtime of each file; None for a missing one."""
+    states: List[Optional[Tuple[int, int, int]]] = []
+    for path in paths:
+        try:
+            info = os.stat(path)
+            states.append((info.st_ino, info.st_size, info.st_mtime_ns))
+        except FileNotFoundError:
+            states.append(None)
+    return states
+
+
+def _verify_staged_index(path: str) -> None:
+    """Recover the staged copy, require a readable index and leave it in WAL mode."""
+    with closing(sqlite3.connect(path)) as conn:
+        # Rolls back a copied journal, or folds a copied WAL into the file.
+        mode = conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0]
+        if mode != "delete":
+            raise click.ClickException(f"its journal cannot be folded (mode {mode})")
+        problem = conn.execute("PRAGMA quick_check(1)").fetchone()[0]
+        if problem != "ok":
+            raise click.ClickException(f"it is damaged ({problem})")
+        # The same two layouts SQLiteStore opens.
+        tables = {
+            row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        if "bm25_content" not in tables and not tables.issuperset(
+            {"schema_version", "repositories", "files", "symbols"}
+        ):
+            raise click.ClickException("it is not a code index")
+        # SQLiteStore sets WAL only when it is created, so a running server would
+        # otherwise keep using the new index in rollback-journal mode.
+        mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+        if mode != "wal":
+            raise click.ClickException(f"it cannot be switched to WAL mode (mode {mode})")
+
+
+@contextmanager
+def _locked_for_replacement(target: str) -> Iterator[None]:
+    """Hold ``target`` exclusively, folded into one file, while it is replaced.
+
+    A leftover journal would be replayed into the new database, so none may remain.
+    Any open read or write is refused. An idle server is not always detected.
+    """
+    if not os.path.exists(target):
+        open(target, "ab").close()  # So that a server starting now is locked out too.
+    if not os.access(target, os.W_OK):
+        # SQLite would silently take no lock on a read-only file.
+        raise click.ClickException(f"{target} is read-only")
+    before = os.stat(target)
+    with closing(sqlite3.connect(target, isolation_level=None)) as conn:
+        try:
+            conn.execute("PRAGMA journal_mode=DELETE").fetchall()
+            conn.execute("BEGIN EXCLUSIVE")
+            # Asked under the lock: another process may have switched back to WAL.
+            mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+            if mode != "delete":
+                raise sqlite3.OperationalError(f"journal mode is still {mode}")
+        except sqlite3.OperationalError as e:
+            raise click.ClickException(
+                f"another process has {target} open, or it cannot be prepared ({e}). "
+                "Stop any server first; an idle one is not always detected"
+            ) from e
+        except sqlite3.DatabaseError:
+            # Not a readable database, so its journals hold nothing usable. Closed
+            # now, because closing later could touch the new database's journals.
+            conn.close()
+        if not os.path.samestat(before, os.stat(target)):
+            raise click.ClickException(f"another process just replaced {target}; run this again")
+        for suffix in ("-wal", "-shm", "-journal"):
+            if os.path.exists(target + suffix):
+                os.remove(target + suffix)
+        if os.name == "nt":
+            conn.close()  # Windows cannot rename over an open file.
+        yield
+
+
+def _transfer_index(source_dir: str, target_dir: str, *, done: str, failed: str) -> bool:
+    """Replace the index and metadata in ``target_dir`` with verified copies.
+
+    Everything is prepared in a private folder beside the target. The old index
+    stays complete until one rename puts the new one in its place. Returns
+    whether the source had metadata.
+    """
+    # Resolved, because SQLite keeps the journals beside the real file.
+    source = os.path.realpath(os.path.join(source_dir, _SQLITE_INDEX))
+    target = os.path.join(target_dir, _SQLITE_INDEX)
+    target_metadata = os.path.join(target_dir, _INDEX_METADATA)
+    metadata_problem = None
+    try:
+        if not os.path.isfile(source):
+            raise click.ClickException(f"{source_dir} contains no {_SQLITE_INDEX}")
+        if os.path.exists(target) and os.path.samefile(source, target):
+            raise click.ClickException("the backup and the current index are the same file")
+
+        with tempfile.TemporaryDirectory(
+            prefix=".index-staging-", dir=target_dir, ignore_cleanup_errors=True
+        ) as staging:
+            staged = os.path.join(staging, _SQLITE_INDEX)
+            staged_metadata = os.path.join(staging, _INDEX_METADATA)
+            sources = [source, source + "-wal", source + "-journal"]
+            sources.append(os.path.join(source_dir, _INDEX_METADATA))
+            copies = [staged, staged + "-wal", staged + "-journal", staged_metadata]
+            states = _file_states(sources)
+            for path, copy, state in zip(sources, copies, states):
+                if state is not None:
+                    _copy_owner_writable(path, copy)
+            if _file_states(sources) != states:
+                raise click.ClickException(
+                    "the index changed while it was copied. Stop any server first and retry"
+                )
+            has_metadata = states[-1] is not None
+            _verify_staged_index(staged)
+            for path in [staged, staged_metadata] if has_metadata else [staged]:
+                with open(path, "rb+") as handle:
+                    os.fsync(handle.fileno())
+
+            with _locked_for_replacement(target):
+                os.replace(staged, target)
+            try:
+                if has_metadata:
+                    os.replace(staged_metadata, target_metadata)
+                elif os.path.exists(target_metadata):
+                    os.remove(target_metadata)  # It described the replaced index.
+            except OSError as e:
+                metadata_problem = e
+            if os.name != "nt":
+                # Best effort: both renames are already in effect.
+                with suppress(OSError):
+                    directory = os.open(target_dir, os.O_RDONLY)
+                    try:
+                        os.fsync(directory)
+                    finally:
+                        os.close(directory)
+    except (click.ClickException, OSError, sqlite3.Error) as e:
+        detail = e.message if isinstance(e, click.ClickException) else e
+        raise click.ClickException(f"{failed}: {detail}") from e
+
+    if metadata_problem is not None:
+        raise click.ClickException(
+            f"The index was {done}, but its metadata was not: {metadata_problem}. "
+            f"{target_metadata} may still describe the replaced index."
+        )
+    return has_metadata
+
+
+@contextmanager
+def _cleanup_on_sigterm() -> Iterator[None]:
+    """Exit normally on SIGTERM, so that temporary folders are removed."""
+
+    def _exit(*_args: Any) -> None:
+        sys.exit(128 + signal.SIGTERM)
+
+    previous = signal.signal(signal.SIGTERM, _exit)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous or signal.SIG_DFL)
+
+
+def _folder_for_checked_copy(size: int) -> str:
+    """The usual temporary folder, or the index's own if that one is too small."""
+    for folder in (tempfile.gettempdir(), os.curdir):
+        if os.access(folder, os.W_OK) and shutil.disk_usage(folder).free >= size:
+            return folder
+    raise click.ClickException(
+        f"Cannot back up the current index: no room for a temporary copy of {size:,} bytes. "
+        "Set TMPDIR to a folder with more free space"
+    )
+
+
+def _write_synced(source: str, target: str) -> None:
+    """Copy plain bytes and permissions, and sync through the writing handle."""
+    with open(source, "rb") as reader, open(target, "xb") as writer:
+        shutil.copyfileobj(reader, writer, 1024 * 1024)
+        writer.flush()
+        try:
+            os.fsync(writer.fileno())
+        except OSError as e:
+            # Some mounts cannot sync. A failed write (EIO, ENOSPC) must still stop.
+            if e.errno not in (errno.EINVAL, errno.ENOSYS, errno.ENOTSUP):
+                raise
+    os.chmod(target, stat.S_IMODE(os.stat(source).st_mode))
+
+
+def _write_backup(backup_dir: str) -> bool:
+    """Check a local copy of the current index, then write it to ``backup_dir``.
+
+    SQLite never opens a file in ``backup_dir``: it may be a network mount without
+    file locks or shared memory. Returns whether there was metadata.
+    """
+    failed = f"Cannot back up to {backup_dir}"
+    source = os.path.realpath(_SQLITE_INDEX)
+    target = os.path.join(backup_dir, _SQLITE_INDEX)
+    target_metadata = os.path.join(backup_dir, _INDEX_METADATA)
+    metadata_problem = None
+    try:
+        os.makedirs(backup_dir, exist_ok=True)
+        if os.path.exists(target):
+            if os.path.samefile(source, target):
+                raise click.ClickException(f"{failed}: it holds the current index itself")
+            if not os.access(target, os.W_OK):
+                raise click.ClickException(f"{failed}: the earlier backup there is read-only")
+
+        database, *others = [
+            state[1] if state else 0
+            for state in _file_states(
+                [source, source + "-wal", source + "-journal", _INDEX_METADATA]
+            )
+        ]
+        # Folding a journal can grow the database by about the journal's size.
+        parent = _folder_for_checked_copy(database + 2 * sum(others))
+        # Private (0700), because an index holds source text.
+        with (
+            _cleanup_on_sigterm(),
+            tempfile.TemporaryDirectory(
+                prefix="mcp-index-backup-", dir=parent, ignore_cleanup_errors=True
+            ) as checked,
+            tempfile.TemporaryDirectory(
+                prefix=".index-staging-", dir=backup_dir, ignore_cleanup_errors=True
+            ) as staging,
+        ):
+            has_metadata = _transfer_index(
+                os.curdir, checked, done="copied", failed="Cannot back up the current index"
+            )
+            names = [_SQLITE_INDEX, _INDEX_METADATA] if has_metadata else [_SQLITE_INDEX]
+            for name in names:
+                _write_synced(os.path.join(checked, name), os.path.join(staging, name))
+
+            for suffix in ("-wal", "-journal"):
+                # SQLite would replay it into the new backup.
+                if os.path.exists(target + suffix) and os.path.getsize(target + suffix):
+                    raise click.ClickException(
+                        f"{failed}: it holds {_SQLITE_INDEX}{suffix} from an earlier index. "
+                        "Use a new folder"
+                    )
+            os.replace(os.path.join(staging, _SQLITE_INDEX), target)
+            try:
+                if has_metadata:
+                    os.replace(os.path.join(staging, _INDEX_METADATA), target_metadata)
+                elif os.path.exists(target_metadata):
+                    os.remove(target_metadata)  # It described the earlier backup.
+            except OSError as e:
+                metadata_problem = e
+    except OSError as e:
+        raise click.ClickException(f"{failed}: {e}") from e
+
+    if os.path.exists(checked):
+        click.echo(f"⚠️ Could not remove the temporary copy in {checked}", err=True)
+    if metadata_problem is not None:
+        raise click.ClickException(
+            f"The index was backed up, but its metadata was not: {metadata_problem}. "
+            f"{target_metadata} may still describe the earlier backup."
+        )
+    return has_metadata
 
 
 @click.group()
@@ -200,29 +452,16 @@ def check_compatibility(detailed: bool):
 
 
 @index.command()
-@click.option(
-    "--force",
-    "-f",
-    is_flag=True,
-    help="Accepted for compatibility; the SQLite index is always rebuilt",
-)
-@click.option("--sqlite-only", is_flag=True, help="Rebuild SQLite index only")
-@click.option(
-    "--vector-only",
-    is_flag=True,
-    help="Disabled: semantic vectors are built by `repository sync --force-full`",
-)
+@click.option("--force", "-f", is_flag=True, help="Accepted for compatibility; has no effect")
+@click.option("--sqlite-only", is_flag=True, help="Accepted for compatibility; has no effect")
+@click.option("--vector-only", is_flag=True, help="Accepted for compatibility; has no effect")
 @click.option(
     "--semantic-profile",
     "semantic_profiles",
     multiple=True,
-    help="Disabled: semantic vectors are built by `repository sync --force-full`",
+    help="Accepted for compatibility; has no effect",
 )
-@click.option(
-    "--sample-size",
-    default=0,
-    help="Ignored: it only limited the disabled legacy vector rebuild",
-)
+@click.option("--sample-size", default=0, help="Accepted for compatibility; has no effect")
 def rebuild(
     force: bool,
     sqlite_only: bool,
@@ -230,43 +469,10 @@ def rebuild(
     semantic_profiles: tuple[str, ...],
     sample_size: int,
 ):
-    """Rebuild the local SQLite index artifact."""
-
+    """Disabled: use `mcp-index repository sync --force-full`."""
     if vector_only or semantic_profiles:
         raise click.ClickException(_LEGACY_SEMANTIC_REBUILD_REFUSAL)
-
-    click.echo("Starting index rebuild...")
-    click.echo(
-        "This rebuild regenerates local runtime/artifact state. Publish the refreshed baseline via GitHub artifacts instead of committing generated index files."
-    )
-
-    if not sqlite_only:
-        click.echo("⚠️ Skipping vector index: this command no longer rebuilds it.")
-        click.echo(f"   {_SEMANTIC_REBUILD_POINTER}")
-
-    click.echo("Rebuilding SQLite index...")
-    try:
-        # Remove old SQLite index (auto-backup first so users can restore if needed)
-        if os.path.exists("code_index.db"):
-            import shutil as _shutil
-            from datetime import datetime as _datetime
-
-            _bak = f"code_index.db.{_datetime.now().strftime('%Y%m%dT%H%M%S')}.bak"
-            _shutil.copy2("code_index.db", _bak)
-            click.echo(f"📦 Backed up existing index to {_bak}")
-            os.remove("code_index.db")
-
-        sqlite_stats = _build_sqlite_baseline()
-        click.echo("✅ SQLite index rebuilt")
-        click.echo(f"   Files indexed: {sqlite_stats.get('indexed_files', 0)}")
-        click.echo(f"   Files ignored: {sqlite_stats.get('ignored_files', 0)}")
-        click.echo(f"   Files failed: {sqlite_stats.get('failed_files', 0)}")
-        click.echo(f"   Lexical rows: {sqlite_stats.get('lexical_rows', 0)}")
-
-    except Exception as e:
-        raise click.ClickException(f"SQLite index rebuild failed: {e}") from e
-
-    click.echo("🎉 Index rebuild completed!")
+    raise click.ClickException(_REBUILD_REFUSAL)
 
 
 @index.command()
@@ -310,8 +516,15 @@ def status():
         click.echo("SQLite Index: ❌ Not found")
 
     # Vector index
-    vector_status = _get_vector_backend_status()
-    if vector_status:
+    vector_problem = None
+    try:
+        vector_status = _get_vector_backend_status()
+    except QdrantAuthConfigError as e:
+        # Normal for a lexical-only setup, so report it and finish the report.
+        vector_status, vector_problem = {}, e
+    if vector_problem is not None:
+        click.echo(f"Vector Index: ⚠️ Not checked ({vector_problem})")
+    elif vector_status:
         try:
             click.echo("Vector Index:")
             click.echo(f"  🔌 Backend: {vector_status['backend']} ({vector_status['location']})")
@@ -370,87 +583,59 @@ def status():
 @index.command()
 @click.argument("backup_dir")
 def backup(backup_dir: str):
-    """Create backup of current indexes."""
-    import shutil
+    """Create backup of current indexes.
+
+    An earlier backup in the same folder is replaced only by a verified copy.
+    """
     from datetime import datetime
 
     if not backup_dir:
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         backup_dir = f"index_backup_{timestamp}"
 
-    os.makedirs(backup_dir, exist_ok=True)
+    if not os.path.isfile(_SQLITE_INDEX):
+        raise click.ClickException(f"No index to back up: {_SQLITE_INDEX} not found")
 
-    files_backed_up = 0
-
-    # Backup SQLite index
-    if os.path.exists("code_index.db"):
-        shutil.copy2("code_index.db", f"{backup_dir}/code_index.db")
-        files_backed_up += 1
-        click.echo("📦 Backed up SQLite index")
+    has_metadata = _write_backup(backup_dir)
+    click.echo("📦 Backed up SQLite index")
+    if has_metadata:
+        click.echo("📦 Backed up metadata")
 
     # The legacy vector directory is not backed up: restore never brings it
     # back, and semantic vectors are generation-scoped (#142).
     if os.path.exists(_LEGACY_VECTOR_DIR):
         click.echo("⚠️ Skipping legacy vector index (generation-scoped vectors are not backed up)")
 
-    # Backup metadata
-    if os.path.exists(".index_metadata.json"):
-        shutil.copy2(".index_metadata.json", f"{backup_dir}/.index_metadata.json")
-        files_backed_up += 1
-        click.echo("📦 Backed up metadata")
-
-    if files_backed_up > 0:
-        click.echo(f"✅ Backup completed: {backup_dir} ({files_backed_up} items)")
-    else:
-        click.echo("❌ No index files found to backup")
+    click.echo(f"✅ Backup completed: {backup_dir} ({2 if has_metadata else 1} items)")
 
 
 @index.command()
 @click.argument("backup_dir")
 def restore(backup_dir: str):
-    """Restore indexes from backup."""
-    import shutil
+    """Restore indexes from backup.
 
-    if not os.path.exists(backup_dir):
-        click.echo(f"❌ Backup directory not found: {backup_dir}")
-        return
+    The current index is replaced only after a copy of the backup has been verified.
+    Stop any server first; an idle one is not always detected.
+    """
+    if not os.path.isdir(backup_dir):
+        raise click.ClickException(f"Backup directory not found: {backup_dir}")
 
     click.echo(f"Restoring from backup: {backup_dir}")
-
-    # Remove current indexes
-    if os.path.exists("code_index.db"):
-        os.remove("code_index.db")
-        click.echo("🗑️ Removed current SQLite index")
-
-    if os.path.exists(".index_metadata.json"):
-        os.remove(".index_metadata.json")
-        click.echo("🗑️ Removed current metadata")
-
-    files_restored = 0
-
-    # Restore SQLite index
-    backup_sqlite = f"{backup_dir}/code_index.db"
-    if os.path.exists(backup_sqlite):
-        shutil.copy2(backup_sqlite, "code_index.db")
-        files_restored += 1
-        click.echo("♻️ Restored SQLite index")
+    has_metadata = _transfer_index(
+        backup_dir, os.curdir, done="restored", failed=f"Cannot restore from {backup_dir}"
+    )
+    click.echo("♻️ Restored SQLite index")
+    if has_metadata:
+        click.echo("♻️ Restored metadata")
+    else:
+        click.echo("ℹ️ The backup has no metadata, so none is kept for the replaced index")
 
     # The legacy vector directory is neither removed nor recreated: semantic
     # vectors are generation-scoped and rebuilt by repository sync (#142).
     if os.path.exists(os.path.join(backup_dir, _LEGACY_VECTOR_DIR)):
         click.echo(f"⚠️ {_LEGACY_VECTOR_RESTORE_NOTE}")
 
-    # Restore metadata
-    backup_metadata = f"{backup_dir}/.index_metadata.json"
-    if os.path.exists(backup_metadata):
-        shutil.copy2(backup_metadata, ".index_metadata.json")
-        files_restored += 1
-        click.echo("♻️ Restored metadata")
-
-    if files_restored > 0:
-        click.echo(f"✅ Restore completed ({files_restored} items)")
-    else:
-        click.echo("❌ No backup files found to restore")
+    click.echo(f"✅ Restore completed ({2 if has_metadata else 1} items)")
 
 
 @index.command()

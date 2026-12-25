@@ -136,7 +136,7 @@ def run_preflight() -> PreflightResult:
                     command=(
                         "mcp-index artifact sync"
                         if mode == "incremental reconcile"
-                        else "mcp-index index rebuild --force"
+                        else "mcp-index repository sync --force-full"
                     ),
                 )
             )

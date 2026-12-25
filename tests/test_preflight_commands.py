@@ -120,6 +120,22 @@ def test_preflight_warns_when_artifact_differs_from_head(monkeypatch):
     assert "mcp-index artifact sync" in result.output
 
 
+def test_preflight_points_large_drift_at_the_supported_rebuild(monkeypatch):
+    module = "mcp_server.cli.preflight_commands"
+    detector = type("Detector", (), {"should_use_incremental": lambda self, changes: False})()
+    monkeypatch.setattr(f"{module}._get_git_ref_info", lambda: {"head": "abc", "branch": "main"})
+    monkeypatch.setattr(f"{module}._get_artifact_identity", lambda: {"commit": "abc"})
+    monkeypatch.setattr(f"{module}._get_upstream_ref", lambda: None)
+    monkeypatch.setattr(f"{module}._verify_local_index_restored", lambda: True)
+    monkeypatch.setattr(f"{module}._get_local_drift", lambda: (detector, [object()]))
+    monkeypatch.setattr(f"{module}.RepositoryRegistry", _NoRegisteredRepo)
+
+    result = CliRunner().invoke(preflight)
+
+    assert "mcp-index repository sync --force-full" in result.output
+    assert "index rebuild" not in result.output
+
+
 def test_preflight_handles_no_remote(monkeypatch):
     runner = CliRunner()
     monkeypatch.setattr(
