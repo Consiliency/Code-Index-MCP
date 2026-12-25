@@ -50,6 +50,7 @@ from mcp_server.storage.repository_registry import (  # noqa: E402
 )
 from mcp_server.storage.sqlite_store import SQLiteStore  # noqa: E402
 from mcp_server.storage.store_registry import StoreRegistry  # noqa: E402
+from mcp_server.watcher.ref_poller import RefPoller  # noqa: E402
 from mcp_server.watcher_multi_repo import MultiRepositoryWatcher  # noqa: E402
 
 _DISABLED_LABEL = 'disabled by "enabled": false in .mcp-index.json'
@@ -2119,6 +2120,10 @@ def watch(watch_all: bool, daemon: bool):
 
         if daemon:
             click.echo("Running as daemon. Press Ctrl+C to stop.")
+            # Compares with the indexed commit, as in the servers: also finds a commit
+            # made before the start and repeats a failed build.
+            ref_poller = RefPoller(registry, index_manager, dispatcher, repo_resolver)
+            ref_poller.start()
             try:
                 import time
 
@@ -2126,6 +2131,7 @@ def watch(watch_all: bool, daemon: bool):
                     time.sleep(1)
             except KeyboardInterrupt:
                 click.echo("\nStopping watcher...")
+                ref_poller.stop()
                 watcher.stop_watching_all()
         else:
             click.echo("Watcher started. Run with --daemon to keep running.")
