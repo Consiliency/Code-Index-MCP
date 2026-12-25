@@ -468,8 +468,32 @@ class ProfileAttestation:
 class EmbeddingProfileMismatch(RuntimeError):
     """The embedding server's answers do not fit the semantic profile or the stored vectors.
 
-    The text can quote what the server reported, so it is not for users of a build.
+    The text can quote what the server reported. Users of a build see ``advice`` instead.
     """
+
+    advice = (
+        "The embedding server's model, vector size or normalization does not match the semantic "
+        "profile or the stored vectors. Correct the profile or the server, or embed all files "
+        "again with `mcp-index repository sync --force-full`"
+    )
+
+
+class EmbeddingServerMismatch(EmbeddingProfileMismatch):
+    """The server's answer does not fit the profile, so embedding again cannot help either."""
+
+    advice = (
+        "The embedding server returns another model, vector size or normalization than the "
+        "semantic profile names. Correct the profile or the server, then run "
+        "`mcp-index repository sync`"
+    )
+
+
+def mismatch_advice(exc: BaseException) -> Optional[str]:
+    """What to tell the user if *exc*, or the error it was raised from, is such a mismatch."""
+    for error in (exc, exc.__cause__):
+        if isinstance(error, EmbeddingProfileMismatch):
+            return error.advice
+    return None
 
 
 def build_expected_profile(

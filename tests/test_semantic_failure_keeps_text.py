@@ -24,6 +24,7 @@ from mcp_server.artifacts.artifact_download import IndexArtifactDownloader
 from mcp_server.artifacts.artifact_upload import IndexArtifactUploader
 from mcp_server.artifacts.integrity_gate import validate_required_metadata_fields
 from mcp_server.artifacts.manifest_v2 import LEXICAL_ONLY_SEMANTIC_PROFILE_HASH
+from mcp_server.artifacts.semantic_profiles import EmbeddingServerMismatch
 from mcp_server.cli.stdio_runner import _build_tool_list
 from mcp_server.cli.tool_handlers import handle_reindex, handle_search_code
 from mcp_server.config import settings as settings_module
@@ -335,6 +336,9 @@ def _unusable_settings(patch, kind, tmp_path):
         profiles["fixture"]["build_metadata"] = ["not", "a", "mapping"]
         patch.setattr(settings, "semantic_profiles_json", json.dumps(profiles))
         return "SEMANTIC_PROFILES_JSON"
+    if kind == "default":
+        patch.setattr(settings, "semantic_default_profile", "private-name")
+        return "check SEMANTIC_DEFAULT_PROFILE and SEMANTIC_PROFILES_JSON"
     if kind == "json":
         patch.setattr(settings, "semantic_profiles_json", '{"api_key": "private-value"')
         return "SEMANTIC_PROFILES_JSON"
@@ -352,8 +356,10 @@ def _stored_summaries(index):
 
 
 @pytest.mark.parametrize("full", [False, True])
-@pytest.mark.parametrize("kind", ["file", "json", "summary"])
-def test_unusable_semantic_settings_do_not_hold_up_text(index, monkeypatch, tmp_path, kind, full):
+@pytest.mark.parametrize("kind", ["file", "json", "summary", "default"])
+def test_unusable_semantic_settings_do_not_hold_up_text(
+    index, monkeypatch, caplog, tmp_path, kind, full
+):
     summaries = _stored_summaries(index)
     assert summaries
     head = _add(index, "zebra")
@@ -370,6 +376,10 @@ def test_unusable_semantic_settings_do_not_hold_up_text(index, monkeypatch, tmp_
         assert problem["stage"] == "settings"
         assert named in problem["error"]
         assert "private" not in problem["error"]
+        # The log names the same settings, and no file that is not read.
+        warning = next(text for text in caplog.messages if "Continuing with text only" in text)
+        assert (problem["error"] in warning) == (kind != "file")
+        assert "code-index-mcp.profiles.yaml" not in warning
 
         # Nothing is left to index, so another try changes nothing.
         published = index.registry.get(index.repo_id).index_generation
@@ -656,7 +666,7 @@ def test_changed_embedding_model_is_named(index, monkeypatch, served, retry):
         assert result.action == ("up_to_date" if retry else "incremental_update"), result.error
         problem = result.semantic_incomplete
         assert "model" in problem["error"]
-        assert "--force-full" in problem["error"]
+        assert ("--force-full" in problem["error"]) == (not served)
         assert "RuntimeError" not in problem["error"]
         assert "another-model" not in problem["error"]
         assert not problem["error"].endswith("...")
@@ -666,6 +676,26 @@ def test_changed_embedding_model_is_named(index, monkeypatch, served, retry):
             rebuilt = index.manager.rebuild_repository_index(index.repo_id)
             assert rebuilt.semantic_incomplete is None, rebuilt.error
             assert _semantic(index).ready
+
+
+def test_answer_of_another_model_is_explained_the_same_way_every_time(index, monkeypatch, caplog):
+    """The model must be corrected first; no command can help before that."""
+    _add(index, "zebra")
+    sync, rebuild = index.manager.sync_repository_index, index.manager.rebuild_repository_index
+    with monkeypatch.context() as patch:
+        _change_model(index, patch, served=True)
+        results = [run(index.repo_id) for run in (sync, sync, rebuild, sync)]
+        actions = [result.action for result in results]
+        assert actions == ["incremental_update", "up_to_date", "full_index", "up_to_date"]
+        errors = [result.semantic_incomplete["error"] for result in results]
+        assert errors == [EmbeddingServerMismatch.advice] * 4
+        assert EmbeddingServerMismatch.advice in _semantic(index).remediation
+        assert "another-model" not in caplog.text
+        assert _finds(index, "zebra")
+    # The advice works.
+    repaired = sync(index.repo_id)
+    assert repaired.semantic_incomplete is None, repaired.error
+    assert _semantic(index).ready
 
 
 @pytest.mark.parametrize("retry", [False, True])

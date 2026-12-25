@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -28,7 +28,7 @@ from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 from ..artifacts.commit_artifacts import CommitArtifactManager
 from ..artifacts.semantic_namespace import VECTOR_CREATOR_FILE
-from ..artifacts.semantic_profiles import EmbeddingProfileMismatch
+from ..artifacts.semantic_profiles import mismatch_advice
 from ..config.env_vars import (
     QdrantAuthConfigError,
     get_index_generation_retention,
@@ -1879,12 +1879,11 @@ class GitAwareIndexManager:
                 ):
                     # Publishing would only lose the vectors that still exist.
                     raise SemanticStageError(problem["error"], stage=problem["stage"]) from exc
-                logger.warning(
-                    "Semantic profile settings are unusable (%s); check %s. "
-                    "Continuing with text only.",
-                    type(exc).__name__,
-                    os.environ.get("MCP_PROFILES_PATH") or "code-index-mcp.profiles.yaml",
+                # The operator's log may show where the file is; the stored reason does not.
+                shown = self._semantic_settings_problem(
+                    settings, exc, file=os.environ.get("MCP_PROFILES_PATH")
                 )
+                logger.warning("%s. Continuing with text only.", shown["error"])
                 profile = settings.semantic_default_profile
                 if semantic_enabled:
                     settings_unusable = True
@@ -2986,34 +2985,34 @@ class GitAwareIndexManager:
         if isinstance(exc, _DESCRIBED_REBUILD_ERRORS):
             stage = exc.stage if isinstance(exc, SemanticStageError) else stage
             return {"stage": stage, "error": _safe_error_text(exc, [str(repo_path)])}
-        if isinstance(exc, EmbeddingProfileMismatch):
-            # Its own text quotes what the server reported.
-            return {
-                "stage": "embedding",
-                "error": (
-                    "The embedding server's model, vector size or normalization does not match "
-                    "the semantic profile or the stored vectors. Correct the profile or the "
-                    "server, or embed all files again with "
-                    "`mcp-index repository sync --force-full`"
-                ),
-            }
+        if advice := mismatch_advice(exc):
+            return {"stage": "embedding", "error": advice}
         what = "The embedding provider" if stage == "embedding" else "The vector store"
         return {"stage": stage, "error": f"{what} could not be used ({type(exc).__name__})"}
 
     @staticmethod
-    def _semantic_settings_problem(settings: Any, exc: Exception) -> Dict[str, Any]:
-        """Name the settings to check. The error itself can quote them, so only its type is shown."""
+    def _semantic_settings_problem(
+        settings: Any, exc: Exception, *, file: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Name the settings to check, the wrong one first.
+
+        The error itself can quote them, so only its type is shown.
+        """
         if settings.semantic_profiles_json:
             source = "SEMANTIC_PROFILES_JSON"
         elif os.environ.get("MCP_PROFILES_PATH"):
-            source = "the file named by MCP_PROFILES_PATH"
+            source = file or "the file named by MCP_PROFILES_PATH"
         else:
             source = "code-index-mcp.profiles.yaml"
+        settings_to_check = [source, "SEMANTIC_DEFAULT_PROFILE"]
+        with suppress(Exception):  # If the profiles cannot be read, they are what is wrong.
+            if settings.semantic_default_profile not in settings.get_semantic_profiles_config():
+                settings_to_check.reverse()
         return {
             "stage": "settings",
             "error": (
                 f"Semantic profile settings are unusable ({type(exc).__name__}); "
-                f"check {source} and SEMANTIC_DEFAULT_PROFILE"
+                f"check {' and '.join(settings_to_check)}"
             ),
         }
 
@@ -3160,7 +3159,8 @@ class GitAwareIndexManager:
                 semantic = {
                     "semantic_failed": len(batch),
                     "semantic_stage": getattr(exc, "semantic_stage", "failed"),
-                    "semantic_error": f"Semantic repair failed ({loggable_failure(exc)})",
+                    "semantic_error": mismatch_advice(exc)
+                    or f"Semantic repair failed ({loggable_failure(exc)})",
                 }
             if not (semantic.get("semantic_failed") or semantic.get("semantic_blocked")):
                 self._merge_semantic_result(result, semantic)

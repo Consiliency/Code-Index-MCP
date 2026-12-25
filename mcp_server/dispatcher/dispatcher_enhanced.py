@@ -20,6 +20,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 
+from ..artifacts.semantic_profiles import mismatch_advice
 from ..client_types import SearchRequestError, validate_search_mode
 from ..config.env_vars import (
     get_semantic_stage_timeout_seconds,
@@ -2841,7 +2842,8 @@ class EnhancedDispatcher:
                         semantic_stats = {
                             "semantic_failed": 1,
                             "semantic_stage": "failed",
-                            "semantic_error": f"Semantic indexing failed ({loggable_failure(e)})",
+                            "semantic_error": mismatch_advice(e)
+                            or f"Semantic indexing failed ({loggable_failure(e)})",
                         }
                     else:
                         raise RuntimeError("Semantic indexing did not complete") from e
@@ -4542,7 +4544,7 @@ class EnhancedDispatcher:
                     )
                 else:
                     stats["semantic_stage"] = "failed"
-                    stats["semantic_error"] = redact_secrets(str(e))
+                    stats["semantic_error"] = mismatch_advice(e) or redact_secrets(str(e))
 
         logger.info(
             f"Directory indexing complete: {stats['indexed_files']} indexed, "
