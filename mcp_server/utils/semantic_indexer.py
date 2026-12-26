@@ -2746,7 +2746,12 @@ class SemanticIndexer:
 
     # ------------------------------------------------------------------
     def query(
-        self, text: str, limit: int = 5, *, source_chunk_ids: Optional[List[str]] = None
+        self,
+        text: str,
+        limit: int = 5,
+        *,
+        source_chunk_ids: Optional[List[str]] = None,
+        paths: Optional[List[str]] = None,
     ) -> Iterable[dict[str, Any]]:
         """Query indexed code snippets using a natural language description.
 
@@ -2754,6 +2759,7 @@ class SemanticIndexer:
             text: Natural language query
             limit: Maximum number of results
             source_chunk_ids: Restrict retrieval to these source chunks before ranking.
+            paths: Restrict retrieval to files with these relative paths before ranking.
 
         Yields:
             Search results with metadata and scores
@@ -2766,11 +2772,13 @@ class SemanticIndexer:
                 "Qdrant is not available - cannot perform semantic search. "
                 "Check connection status with validate_connection()."
             )
-        if limit <= 0 or source_chunk_ids == []:
+        if limit <= 0 or source_chunk_ids == [] or paths == []:
             return
 
         depth = max(limit, min(limit * 4, 50)) if self._looks_like_code_intent(text) else limit
-        candidates = self._live_query_candidates(text, depth, source_chunk_ids, min_files=limit)
+        candidates = self._live_query_candidates(
+            text, depth, source_chunk_ids, min_files=limit, paths=paths
+        )
         try:
             yield from self._rerank_query_results(text, candidates, limit)
         except Exception as exc:
@@ -2784,11 +2792,17 @@ class SemanticIndexer:
         source_chunk_ids: Optional[List[str]] = None,
         *,
         min_files: int = 0,
+        paths: Optional[List[str]] = None,
         doc_types: Optional[List[str]] = None,
         include_code: bool = True,
     ) -> List[dict[str, Any]]:
         """Retrieve live chunks, preserving their source identity for the final ranking."""
         query_filter = models.Filter(
+            must=(
+                [models.FieldCondition(key="relative_path", match=models.MatchAny(any=paths))]
+                if paths is not None
+                else None
+            ),
             must_not=[
                 models.FieldCondition(key=self.PROVENANCE_TAG, match=models.MatchValue(value=True)),
                 models.FieldCondition(key="is_deleted", match=models.MatchValue(value=True)),
@@ -3341,7 +3355,12 @@ class SemanticIndexer:
 
     # ------------------------------------------------------------------
     def search(
-        self, query: str, limit: int = 20, *, source_chunk_ids: Optional[List[str]] = None
+        self,
+        query: str,
+        limit: int = 20,
+        *,
+        source_chunk_ids: Optional[List[str]] = None,
+        paths: Optional[List[str]] = None,
     ) -> list[dict[str, Any]]:
         """Search for code using semantic similarity.
 
@@ -3349,6 +3368,7 @@ class SemanticIndexer:
             query: Natural language search query
             limit: Maximum number of results
             source_chunk_ids: Restrict retrieval to these source chunks before ranking.
+            paths: Restrict retrieval to files with these relative paths before ranking.
 
         Returns:
             List of search results with metadata and scores
@@ -3361,7 +3381,7 @@ class SemanticIndexer:
                 "Qdrant is not available - semantic search unavailable. "
                 "Use is_available property to check before calling."
             )
-        return list(self.query(query, limit, source_chunk_ids=source_chunk_ids))
+        return list(self.query(query, limit, source_chunk_ids=source_chunk_ids, paths=paths))
 
     # ------------------------------------------------------------------
     # Document-specific methods

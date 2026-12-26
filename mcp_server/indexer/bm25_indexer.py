@@ -13,7 +13,7 @@ import sqlite3
 # Interface definition inline for now
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from ..storage.sqlite_store import SQLiteStore
 
@@ -774,23 +774,32 @@ class BM25Indexer(IIndexer):
             )
             return cursor.fetchone()[0]
 
-    def get_term_statistics(self, term: str) -> Dict[str, Any]:
+    def get_term_statistics(
+        self, term: str, counts: Optional[Callable[[str], bool]] = None
+    ) -> Dict[str, Any]:
         """
         Get detailed statistics for a term.
 
         Args:
             term: Term to analyze
+            counts: Whether to count the file with this path; all files count without it
 
         Returns:
             Dictionary with term statistics
         """
         with self.storage._get_connection() as conn:
-            # Get document frequency
-            doc_freq = self.get_document_frequency(term)
+            if counts is None:
+                # Get document frequency
+                doc_freq = self.get_document_frequency(term)
 
-            # Get total documents
-            cursor = conn.execute(f"SELECT COUNT(*) FROM {self.table_name}")
-            total_docs = cursor.fetchone()[0]
+                # Get total documents
+                cursor = conn.execute(f"SELECT COUNT(*) FROM {self.table_name}")
+                total_docs = cursor.fetchone()[0]
+            else:
+                paths = f"SELECT filepath FROM {self.table_name}"
+                matches = conn.execute(f"{paths} WHERE {self.table_name} MATCH ?", (term,))
+                doc_freq = sum(counts(row[0]) for row in matches)
+                total_docs = sum(counts(row[0]) for row in conn.execute(paths))
 
             # Calculate IDF
             import math

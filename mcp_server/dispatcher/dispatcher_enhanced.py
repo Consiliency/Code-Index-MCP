@@ -67,13 +67,22 @@ from ..plugins.language_registry import (
 )
 from ..plugins.plugin_factory import PluginFactory, PluginUnavailableError
 from ..plugins.plugin_set_registry import PluginSetRegistry
+from ..security.path_allowlist import (
+    MAX_CANDIDATES,
+    configured_roots,
+    hit_path,
+    may_show,
+    shown_hits,
+)
 from ..storage.multi_repo_manager import MultiRepositoryManager
 from ..storage.search_readers import (
     GenerationFuzzy,
     legacy_symbol_table_missing,
     lexical_candidate,
+    lexical_path,
     lexical_rows,
     lexical_terms,
+    shown_points,
 )
 from ..storage.sqlite_store import (
     SQLiteStore,
@@ -1267,12 +1276,17 @@ class EnhancedDispatcher:
         return row["name"]
 
     @staticmethod
-    def _fallback_extension(store: Optional[SQLiteStore], symbol: str) -> Optional[str]:
+    def _fallback_extension(ctx: RepoContext, symbol: str) -> Optional[str]:
         """A legacy BM25 hit can guide plugin selection, never define the symbol."""
+        store = ctx.sqlite_store
         if not store:
             return None
         literal = '"' + symbol.replace('"', '""') + '"'
-        hints = store.search_bm25(literal, table="bm25_content", limit=1)
+        hints = shown_hits(
+            lambda n: store.search_bm25(literal, table="bm25_content", limit=n),
+            1,
+            ctx.workspace_root,
+        )
         path = hints[0].get("filepath") if hints else None
         return os.path.splitext(path)[1].lower() if isinstance(path, str) else None
 
@@ -1285,7 +1299,11 @@ class EnhancedDispatcher:
             # Definitions come from parsed symbol records; BM25 only supplies a fallback hint.
             if ctx.sqlite_store:
                 try:
-                    rows = ctx.sqlite_store.get_symbol(symbol, include_aliases=True)
+                    rows = [
+                        row
+                        for row in ctx.sqlite_store.get_symbol(symbol, include_aliases=True)
+                        if may_show(row["file_path"], ctx.workspace_root)
+                    ]
                     row = min(
                         rows,
                         key=lambda candidate: self._symbol_definition_rank(candidate, symbol),
@@ -1317,9 +1335,10 @@ class EnhancedDispatcher:
             result = run_gated_fallback(
                 plugins=repo_plugins,
                 symbol=symbol,
-                source_ext=self._fallback_extension(ctx.sqlite_store, symbol),
+                source_ext=self._fallback_extension(ctx, symbol),
                 timeout_ms=self._fallback_timeout_ms,
                 histogram=self._fallback_histogram,
+                accept=lambda found: may_show(found.get("defined_in"), ctx.workspace_root),
             )
 
             self._operation_stats["lookups"] += 1
@@ -1608,9 +1627,13 @@ class EnhancedDispatcher:
             if store is None:
                 raise SemanticSearchFailure("Source metadata store is unavailable")
             # Restrict vectors before top-k, using source ids for all split points.
-            rows = store.search_chunks_by_source_metadata(
-                **filters, query=None, limit=None, include_chunk_id=True
-            )
+            rows = [
+                row
+                for row in store.search_chunks_by_source_metadata(
+                    **filters, query=None, limit=None, include_chunk_id=True
+                )
+                if may_show(row["file"], ctx.workspace_root)
+            ]
             chunks = {row["chunk_id"]: row for row in rows}
             if len(chunks) != len(rows):
                 raise SemanticSearchFailure("Ambiguous source chunk identity")
@@ -1618,7 +1641,12 @@ class EnhancedDispatcher:
                 return []
             points = indexer.search(query=query, limit=pool, source_chunk_ids=list(chunks))
         else:
-            points = indexer.search(query=query, limit=pool)
+            points = shown_points(
+                lambda **scope: indexer.search(query=query, limit=pool, **scope),
+                store,
+                ctx.workspace_root,
+                lambda point: self._semantic_candidate(point)["file"],
+            )
 
         candidates = []
         for point in points:
@@ -1664,8 +1692,17 @@ class EnhancedDispatcher:
         words = lexical_terms(query)
         pool = limit if ranking is not None else self._candidate_limit(limit, semantic=False)
         if filters:
+            # This search reads every record anyway, so it ranks only those that may be shown.
             rows = store.search_chunks_by_source_metadata(
-                **filters, query=query, limit=pool, include_chunk_id=False
+                **filters,
+                query=query,
+                limit=pool,
+                include_chunk_id=False,
+                shown=(
+                    (lambda path: may_show(path, ctx.workspace_root))
+                    if configured_roots()
+                    else None
+                ),
             )
             candidates = [{**row, "_rerank_doc": row.get("snippet", "")} for row in rows]
             return self._rank_matches(store, query, candidates, limit)
@@ -1673,7 +1710,12 @@ class EnhancedDispatcher:
         intent, sym_name, kind_hint = classify_query_intent(query)
         if intent == QueryIntent.SYMBOL:
             symbols = self._symbol_route(
-                store, sym_name, kind_hint, limit, include_source_metadata=include_source_metadata
+                store,
+                sym_name,
+                kind_hint,
+                limit,
+                include_source_metadata=include_source_metadata,
+                workspace_root=ctx.workspace_root,
             )
             if symbols:
                 if ranking is None or role_request is None:
@@ -1681,7 +1723,7 @@ class EnhancedDispatcher:
                 candidates = symbols
                 if len(symbols) < limit:
                     candidates, stopped = self._expand_role_symbols(
-                        store, sym_name, limit, symbols, ranking, include_source_metadata
+                        ctx, store, sym_name, limit, symbols, ranking, include_source_metadata
                     )
                     if stopped:
                         role_request.skip(stopped)
@@ -1697,7 +1739,7 @@ class EnhancedDispatcher:
                 words,
                 include_source_metadata=include_source_metadata,
             )
-            for row in self._scored_lexical_rows(store, query, limit)[:pool]
+            for row in self._scored_lexical_rows(ctx, store, query, limit)[:pool]
         ]
         if candidates and ranking is not None and role_request is not None:
             ranked = self._rank_role_hits(ctx, query, candidates, candidates, ranking, role_request)
@@ -1708,11 +1750,19 @@ class EnhancedDispatcher:
         return self._rank_matches(store, query, candidates, limit)
 
     @staticmethod
-    def _scored_lexical_rows(store: SQLiteStore, query: str, limit: int) -> List[Dict]:
+    def _scored_lexical_rows(
+        ctx: RepoContext, store: SQLiteStore, query: str, limit: int
+    ) -> List[Dict]:
         # Oversample before path penalties, then hydrate only the ranking pool.
         # FTS5 scores are negative: smaller values are better.
         scored = []
-        for row in lexical_rows(store, query, max(limit * 8, 50), expand=True):
+        for row in shown_hits(
+            lambda n: lexical_rows(store, query, n, expand=True),
+            max(limit * 8, 50),
+            ctx.workspace_root,
+            lexical_path,
+            cut=False,
+        ):
             path = row.get("filepath") or row.get("file_path", "")
             score = (
                 row.get("score", 0.0)
@@ -1731,15 +1781,21 @@ class EnhancedDispatcher:
         limit: int,
         *,
         include_source_metadata: bool = False,
+        workspace_root: Optional[Path] = None,
     ) -> List[Dict]:
         """Query the symbols table directly and return search-result-shaped dicts."""
         if not sqlite_store:
             return []
-        try:
+
+        def definitions(kind: Optional[str] = None) -> List[Dict]:
             rows = sqlite_store.get_symbol(name, kind=kind, include_aliases=True)
+            return [row for row in rows if may_show(row.get("file_path"), workspace_root)]
+
+        try:
+            rows = definitions(kind)
             if kind and all(self._is_document_symbol(row) for row in rows):
                 # A document matching the kind hint must not hide a source method.
-                rows = sqlite_store.get_symbol(name, include_aliases=True)
+                rows = definitions()
             # Keep the existing re-export penalty for unqualified search only.
             bare = "." not in name and "::" not in name
             rows.sort(key=lambda row: self._symbol_definition_rank(row, name, prefer_non_init=bare))
@@ -2258,6 +2314,7 @@ class EnhancedDispatcher:
 
     def _expand_role_symbols(
         self,
+        ctx: RepoContext,
         store: SQLiteStore,
         identifier: str,
         limit: int,
@@ -2280,7 +2337,7 @@ class EnhancedDispatcher:
             for hit in symbols:
                 path = Path(hit["file"])
                 excluded.setdefault(path, set()).add((hit["line"], hit["line_end"] or hit["line"]))
-            for row in self._scored_lexical_rows(store, identifier, limit):
+            for row in self._scored_lexical_rows(ctx, store, identifier, limit):
                 if stopped():
                     return symbols
                 path = row.get("filepath") or row.get("file_path", "")
@@ -2436,7 +2493,7 @@ class EnhancedDispatcher:
             # Fuzzy (trigram) path for misspelled queries
             if fuzzy and sqlite_store:
                 logger.info("Using fuzzy trigram search (query_chars=%d)", len(query or ""))
-                yield from GenerationFuzzy(sqlite_store).search(query, limit)
+                yield from GenerationFuzzy(sqlite_store, ctx.workspace_root).search(query, limit)
                 self._operation_stats["searches"] += 1
                 self._operation_stats["total_time"] += time.time() - start_time
                 return
@@ -2462,6 +2519,8 @@ class EnhancedDispatcher:
 
             # Only unfiltered misses and legacy plugin-only contexts reach this path.
             repo_plugins = self._plugin_set_registry.plugins_for(ctx.repo_id)
+            # Files outside MCP_ALLOWED_ROOTS are dropped below, before the final limit.
+            plugin_limit = max(limit, MAX_CANDIDATES) if configured_roots() else limit
             # Detect if this is a document query
             is_doc_query = self._is_document_query(query)
 
@@ -2482,7 +2541,7 @@ class EnhancedDispatcher:
                 all_results_by_plugin = {}
                 opts = {
                     "semantic": semantic,
-                    "limit": limit * 2 if is_doc_query else limit,
+                    "limit": plugin_limit * 2 if is_doc_query else plugin_limit,
                 }
 
                 # Search with all query variations
@@ -2504,6 +2563,8 @@ class EnhancedDispatcher:
                     seen = set()
                     unique_results = []
                     for result in results:
+                        if not may_show(hit_path(result), ctx.workspace_root):
+                            continue
                         if hasattr(result, "path"):
                             key = f"{result.path}:{getattr(result, 'line', 0)}"
                         else:
@@ -2589,7 +2650,7 @@ class EnhancedDispatcher:
                     queries = self._expand_document_query(query)
                     semantic = True  # Force semantic search for natural language
 
-                opts = {"semantic": semantic, "limit": limit}
+                opts = {"semantic": semantic, "limit": plugin_limit}
                 all_results = []
 
                 # Search with all query variations
@@ -2605,7 +2666,7 @@ class EnhancedDispatcher:
                 _sym_def = run_gated_fallback(
                     plugins=repo_plugins,
                     symbol=query,
-                    source_ext=self._fallback_extension(sqlite_store, query),
+                    source_ext=self._fallback_extension(ctx, query),
                     timeout_ms=self._fallback_timeout_ms,
                     histogram=self._fallback_histogram,
                 )
@@ -2633,6 +2694,8 @@ class EnhancedDispatcher:
                 seen = set()
                 unique_results = []
                 for result in all_results:
+                    if not may_show(hit_path(result), ctx.workspace_root):
+                        continue
                     key = f"{result['file']}:{result['line']}"
                     if key not in seen:
                         seen.add(key)

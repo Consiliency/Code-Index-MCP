@@ -654,7 +654,7 @@ class SecurityMiddlewareStack:
             # This would be implemented in the gateway
 
         @self.app.post("/api/v1/auth/refresh")
-        async def refresh_token(refresh_token: str):
+        async def refresh_token(body: dict):
             """Refresh token endpoint."""
             # This would be implemented in the gateway
 

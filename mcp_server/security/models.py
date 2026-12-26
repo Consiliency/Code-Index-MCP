@@ -352,6 +352,14 @@ DEFAULT_ACCESS_RULES = [
         access_level=AccessLevel.PUBLIC,
         allowed_operations=[Permission.READ],
     ),
+    # /health itself is public and needs no rule.
+    AccessRule(
+        path_pattern="/health/*",
+        access_level=AccessLevel.RESTRICTED,
+        required_role=UserRole.ADMIN,
+        required_permissions=[Permission.ADMIN],
+        allowed_operations=[Permission.READ],
+    ),
     AccessRule(
         path_pattern="/graph/*",
         access_level=AccessLevel.PROTECTED,

@@ -58,7 +58,10 @@ class MCPClientWrapper:
                 final_limit=20,
             )
             self.hybrid_search = HybridSearch(
-                self.storage, bm25_indexer=self.bm25_indexer, config=config
+                self.storage,
+                bm25_indexer=self.bm25_indexer,
+                config=config,
+                workspace_root=self.index_path.parent,
             )
 
             # Initialize plugin manager and dispatcher

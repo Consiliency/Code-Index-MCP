@@ -27,6 +27,7 @@ from mcp_server.health.repository_readiness import (
     renewed_readiness_snapshot,
 )
 from mcp_server.indexing.decision_policy import ROLES, Role
+from mcp_server.security.path_allowlist import nothing_found
 from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.storage.store_registry import StoreRegistry
 from mcp_server.utils.query_model_use import track_model_use
@@ -553,7 +554,7 @@ def _search_in_generation(
     return ClientSearchResult(
         query=options.query,
         results=matches,
-        message=None if matches else "No results found in index",
+        message=None if matches else nothing_found("No results found in index"),
         readiness=readiness.to_dict() if readiness is not None else None,
         semantic_requested=options.semantic,
         semantic_source="semantic" if options.semantic else None,
@@ -788,7 +789,7 @@ class IndexItClient:
             return ClientSymbolResult(
                 symbol=symbol,
                 found=False,
-                message=f"Symbol '{symbol}' not found in index",
+                message=nothing_found(f"Symbol '{symbol}' not found in index"),
                 readiness=readiness.to_dict() if readiness is not None else None,
             )
         if isinstance(result, dict):

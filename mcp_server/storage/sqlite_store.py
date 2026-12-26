@@ -3553,8 +3553,12 @@ class SQLiteStore:
         history_repos: Optional[List[str]] = None,
         limit: Optional[int] = 20,
         include_chunk_id: bool = False,
+        shown: Optional[Callable[[str], bool]] = None,
     ) -> List[Dict[str, Any]]:
-        """Filter then rank; an unlimited identity-bearing set feeds vector retrieval."""
+        """Filter then rank; an unlimited identity-bearing set feeds vector retrieval.
+
+        Files that ``shown`` refuses are neither returned nor weighed in the ranking.
+        """
         if limit is not None and limit <= 0:
             return []
         with self._get_connection() as conn:
@@ -3587,7 +3591,7 @@ class SQLiteStore:
                 history_labels=history_labels,
                 history_repos=history_repos,
             )
-            if source_metadata is None:
+            if source_metadata is None or (shown and not shown(row["file_path"])):
                 continue
             results.append(
                 {
@@ -4858,36 +4862,49 @@ class SQLiteStore:
 
             return inserted
 
-    def get_bm25_term_statistics(self, term: str, table: str = "fts_code") -> Dict[str, Any]:
+    def get_bm25_term_statistics(
+        self, term: str, table: str = "fts_code", counts: Optional[Callable[[str], bool]] = None
+    ) -> Dict[str, Any]:
         """
         Get term statistics for BM25 tuning.
 
         Args:
             term: Term to analyze
             table: FTS table to search
+            counts: Whether to count the file with this path; all files count without it
 
         Returns:
             Dictionary with term statistics
         """
         with self._get_connection() as conn:
+            only, params = "TRUE", []
+            if counts is not None:
+                files = conn.execute("SELECT id, path, relative_path FROM files")
+                # An older index refers to a file by a path instead of its number.
+                keys = [key for row in files if counts(row[1] or row[2]) for key in tuple(row)]
+                only, params = "file_id IN (SELECT value FROM json_each(?))", [json.dumps(keys)]
+
             # Get document frequency
             cursor = conn.execute(
                 f"""
                 SELECT COUNT(*) FROM {table}
-                WHERE {table} MATCH ?
+                WHERE {table} MATCH ? AND {only}
             """,
-                (term,),
+                (term, *params),
             )
             doc_freq = cursor.fetchone()[0]
 
             # Get total documents
-            cursor = conn.execute(f"SELECT COUNT(*) FROM {table}")
+            cursor = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {only}", params)
             total_docs = cursor.fetchone()[0]
 
             # Get average document length (approximation)
-            cursor = conn.execute(f"""
-                SELECT AVG(LENGTH(content)) FROM {table}
-            """)
+            cursor = conn.execute(
+                f"""
+                SELECT AVG(LENGTH(content)) FROM {table} WHERE {only}
+            """,
+                params,
+            )
             avg_doc_length = cursor.fetchone()[0] or 0
 
             return {

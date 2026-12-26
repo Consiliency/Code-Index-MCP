@@ -14,6 +14,8 @@ from typing import Any, Callable, Dict, List, Optional
 import anyio
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, ConfigDict, ValidationError
+from starlette.convertors import StringConvertor, register_url_convertor
 
 from . import __version__
 from .artifacts.semantic_profiles import SemanticProfileRegistry
@@ -85,6 +87,7 @@ from .security import (
     require_permission,
     require_role,
 )
+from .security.path_allowlist import configured_roots, hit_path, may_show, shown_hits
 from .security.path_guard import PathTraversalError, PathTraversalGuard
 from .security.security_middleware import SecretRedactionResponseMiddleware
 from .security.token_validator import TokenValidator
@@ -407,6 +410,29 @@ def _normalize_search_result(
     return normalized
 
 
+def _shown_rows(ctx: RepoContext, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The rows whose file MCP_ALLOWED_ROOTS lets an answer include."""
+    return [row for row in rows if may_show(hit_path(row), ctx.workspace_root)]
+
+
+def _roots_cache_key() -> Dict[str, Any]:
+    """Keep answers given under different MCP_ALLOWED_ROOTS apart; empty when it is unset."""
+    roots = configured_roots()
+    return {"allowed_roots": [str(root) for root in roots]} if roots else {}
+
+
+def _shown_symbol(ctx: RepoContext, result: Any) -> Any:
+    """The definition, or None if MCP_ALLOWED_ROOTS excludes its file."""
+    if not result:
+        return result
+    defined_in = (
+        result.get("defined_in")
+        if isinstance(result, dict)
+        else getattr(result, "defined_in", None)
+    )
+    return result if may_show(defined_in, ctx.workspace_root) else None
+
+
 def _normalize_source_metadata_categories(value: Optional[str]) -> list[str]:
     if not value:
         return []
@@ -492,14 +518,15 @@ def _search_backends_for_repo(
         if cached is not None and cached[0] is ctx.sqlite_store and cached[3].config == config:
             return cached[1], cached[2], cached[3]
 
-        repo_bm25 = GenerationBM25(ctx.sqlite_store)
-        repo_fuzzy = GenerationFuzzy(ctx.sqlite_store)
+        repo_bm25 = GenerationBM25(ctx.sqlite_store, ctx.workspace_root)
+        repo_fuzzy = GenerationFuzzy(ctx.sqlite_store, ctx.workspace_root)
         repo_hybrid = HybridSearch(
             storage=ctx.sqlite_store,
             bm25_indexer=repo_bm25,
             semantic_indexer=None,
             fuzzy_indexer=repo_fuzzy,
             config=config,
+            workspace_root=ctx.workspace_root,
         )
         _repo_search_backends[ctx.repo_id] = (
             ctx.sqlite_store,
@@ -678,7 +705,8 @@ async def startup_event():
         app.state.auth_manager = auth_manager
         app.state.security_config = security_config
 
-        # Validate GitHub token scopes (warns and continues if token absent; raises only if MCP_REQUIRE_TOKEN_SCOPES=1)
+        # Stops the start if GitHub rejects the token or reports too few scopes. A missing token
+        # or unreadable permissions only cause a warning, unless MCP_REQUIRE_TOKEN_SCOPES=1.
         TokenValidator.validate_scopes(
             required=[
                 "contents:read",
@@ -1306,14 +1334,74 @@ async def login(credentials: AuthCredentials) -> Dict[str, Any]:
         raise HTTPException(401, "Authentication failed")
 
 
-@app.post("/api/v1/auth/refresh")
-async def refresh_token(refresh_token: str) -> Dict[str, Any]:
+class _RefreshBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    refresh_token: str
+
+
+class _LogoutBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    refresh_token: Optional[str] = None
+
+
+def _json_body(model: type[BaseModel], *, required: bool) -> Dict[str, Any]:
+    """Describe a body that the route reads itself, so that no error repeats its content."""
+    schema = {"application/json": {"schema": model.model_json_schema()}}
+    return {"requestBody": {"required": required, "content": schema}}
+
+
+async def _read_refresh_token(
+    request: Request, model: type[_RefreshBody] | type[_LogoutBody]
+) -> str:
+    """Take the refresh token from the JSON body; URLs end up in logs and histories.
+
+    Empty if a logout sends none.
+    """
+    if "refresh_token" in request.query_params:
+        raise HTTPException(
+            400,
+            detail={
+                "error": "Refresh token in the URL",
+                "code": "refresh_token_in_url",
+                "message": "Send refresh_token in a JSON request body, not in the URL.",
+            },
+        )
+    body = await request.body()
+    if not body and model is _LogoutBody:
+        return ""
+    try:
+        return model.model_validate_json(body).refresh_token or ""
+    except ValidationError:
+        raise HTTPException(
+            422,
+            detail={
+                "error": "Invalid request body",
+                "code": "invalid_refresh_body",
+                "message": "Send a JSON object whose only field is refresh_token, a string.",
+            },
+        ) from None
+
+
+class _Slashes(StringConvertor):
+    regex = "/+"
+
+
+register_url_convertor("slashes", _Slashes())
+
+
+# With trailing slashes too: the framework's redirect would repeat the query.
+@app.post("/api/v1/auth/refresh{_:slashes}", include_in_schema=False)
+@app.post("/api/v1/auth/refresh", openapi_extra=_json_body(_RefreshBody, required=True))
+async def refresh_token(request: Request) -> Dict[str, Any]:
     """Refresh access token."""
+    token = await _read_refresh_token(request, _RefreshBody)
     if auth_manager is None:
         raise HTTPException(503, "Authentication service not ready")
 
     try:
-        new_access_token = await auth_manager.refresh_access_token(refresh_token)
+        new_access_token = await auth_manager.refresh_access_token(token)
         if not new_access_token:
             raise HTTPException(401, "Invalid refresh token")
 
@@ -1327,18 +1415,20 @@ async def refresh_token(refresh_token: str) -> Dict[str, Any]:
         raise HTTPException(401, "Token refresh failed")
 
 
-@app.post("/api/v1/auth/logout")
+@app.post("/api/v1/auth/logout{_:slashes}", include_in_schema=False)
+@app.post("/api/v1/auth/logout", openapi_extra=_json_body(_LogoutBody, required=False))
 async def logout(
-    refresh_token: Optional[str] = None,
+    request: Request,
     current_user: User = Depends(get_current_active_user),
 ) -> Dict[str, str]:
-    """User logout endpoint."""
+    """User logout endpoint. Revokes the refresh token in the body, if there is one."""
+    token = await _read_refresh_token(request, _LogoutBody)
     if auth_manager is None:
         raise HTTPException(503, "Authentication service not ready")
 
     try:
-        if refresh_token:
-            await auth_manager.revoke_refresh_token(refresh_token)
+        if token:
+            await auth_manager.revoke_refresh_token(token)
 
         await auth_manager._log_security_event(
             "user_logout", user_id=current_user.id, username=current_user.username
@@ -1355,15 +1445,22 @@ async def get_current_user_info(
     current_user: User = Depends(get_current_active_user),
 ) -> Dict[str, Any]:
     """Get current user information."""
+    if auth_manager is None:
+        raise HTTPException(503, "Authentication service not ready")
+
+    # current_user carries only what authorization needs; the rest is in the account.
+    account = await auth_manager.get_user_by_id(current_user.id)
+    if account is None:
+        raise HTTPException(401, "Invalid or expired token")
     return {
-        "id": current_user.id,
-        "username": current_user.username,
-        "email": current_user.email,
-        "role": current_user.role.value,
-        "permissions": [p.value for p in current_user.permissions],
-        "is_active": current_user.is_active,
-        "created_at": current_user.created_at.isoformat(),
-        "last_login": (current_user.last_login.isoformat() if current_user.last_login else None),
+        "id": account.id,
+        "username": account.username,
+        "email": account.email,
+        "role": account.role.value,
+        "permissions": [p.value for p in account.permissions],
+        "is_active": account.is_active,
+        "created_at": account.created_at.isoformat(),
+        "last_login": account.last_login.isoformat() if account.last_login else None,
     }
 
 
@@ -1432,14 +1529,14 @@ async def get_security_events(
         raise HTTPException(500, "Failed to retrieve security events")
 
 
-# Health check endpoints (public)
+# Health check endpoints: /health is public, the details are for administrators
 @app.get("/health")
 async def health_check() -> Dict[str, Any]:
     """Basic health check endpoint."""
     return {"status": "healthy", "service": "mcp-server", "timestamp": time.time()}
 
 
-@app.get("/health/detailed")
+@app.get("/health/detailed", dependencies=[Depends(require_role(UserRole.ADMIN))])
 async def detailed_health_check() -> Dict[str, Any]:
     """Detailed health check endpoint."""
     try:
@@ -1470,7 +1567,7 @@ async def detailed_health_check() -> Dict[str, Any]:
         }
 
 
-@app.get("/health/{component}")
+@app.get("/health/{component}", dependencies=[Depends(require_role(UserRole.ADMIN))])
 async def component_health_check(component: str) -> Dict[str, Any]:
     """Health check for a specific component."""
     try:
@@ -1525,7 +1622,7 @@ def get_prometheus_metrics() -> Response:
 
         # Update build info
         prometheus_exporter.set_build_info(
-            version="1.0.0",
+            version=__version__,
             commit=os.getenv("GIT_COMMIT", "unknown"),
             build_time=os.getenv("BUILD_TIME", "unknown"),
         )
@@ -1660,14 +1757,19 @@ async def symbol(
                 repo_id=ctx.repo_id,
                 generation=ctx.generation_key,
                 maintenance=maintenance_mark,
+                **_roots_cache_key(),
             )
 
         if cached_result is not None:
             _require_current_generation(ctx)
             logger.debug("Found cached symbol")
+            cached_result = _shown_symbol(ctx, cached_result)
             duration = time.time() - start_time
             business_metrics.record_search_performed(
-                query=symbol, semantic=False, results_count=1, duration=duration
+                query=symbol,
+                semantic=False,
+                results_count=1 if cached_result else 0,
+                duration=duration,
             )
             return cached_result
 
@@ -1685,7 +1787,9 @@ async def symbol(
                 repo_id=ctx.repo_id,
                 generation=ctx.generation_key,
                 maintenance=maintenance_mark,
+                **_roots_cache_key(),
             )
+        result = _shown_symbol(ctx, result)
 
         # Record business metrics
         duration = time.time() - start_time
@@ -1875,6 +1979,7 @@ async def search(
             "history_labels": options.history_labels,
             "history_repos": options.history_repos,
             "include_source_metadata": options.include_source_metadata,
+            **_roots_cache_key(),
         }
         if effective_mode == "hybrid":
             if isinstance(repo_hybrid, HybridSearch):
@@ -1931,26 +2036,38 @@ async def search(
 
         elif effective_mode == "bm25" and repo_bm25:
             # Direct BM25 search
+            def bm25_rows(limit: int) -> Any:
+                return repo_bm25.search(q, limit=limit, **filters)
+
+            def fts_rows(limit: int) -> Any:
+                return ctx.sqlite_store.search_bm25(
+                    q,
+                    table="fts_code",
+                    limit=limit,
+                    languages=[language] if language else None,
+                    file_like=f"%{file_filter}%" if file_filter else None,
+                )
+
             with metrics_collector.time_function("search", labels={"mode": "bm25"}):
-                bm25_results = repo_bm25.search(q, limit=limit, **filters)
-                if not bm25_results and not isinstance(repo_bm25, GenerationBM25):
-                    bm25_results = ctx.sqlite_store.search_bm25(
-                        q,
-                        table="fts_code",
-                        limit=limit,
-                        languages=[language] if language else None,
-                        file_like=f"%{file_filter}%" if file_filter else None,
-                    )
-                results = bm25_results
+                if isinstance(repo_bm25, GenerationBM25):
+                    results = bm25_rows(limit)
+                else:
+                    results = shown_hits(bm25_rows, limit, ctx.workspace_root)
+                    if not results:
+                        results = shown_hits(fts_rows, limit, ctx.workspace_root)
 
         elif effective_mode == "fuzzy" and repo_fuzzy:
             # Direct fuzzy search
-            with metrics_collector.time_function("search", labels={"mode": "fuzzy"}):
+            def fuzzy_rows(limit: int) -> Any:
                 if hasattr(repo_fuzzy, "search_fuzzy"):
-                    fuzzy_results = repo_fuzzy.search_fuzzy(q, max_results=limit)
+                    return repo_fuzzy.search_fuzzy(q, max_results=limit)
+                return repo_fuzzy.search(q, limit=limit)
+
+            with metrics_collector.time_function("search", labels={"mode": "fuzzy"}):
+                if isinstance(repo_fuzzy, GenerationFuzzy):
+                    results = fuzzy_rows(limit)
                 else:
-                    fuzzy_results = repo_fuzzy.search(q, limit=limit)
-                results = fuzzy_results
+                    results = shown_hits(fuzzy_rows, limit, ctx.workspace_root)
 
         elif effective_mode in _LEXICAL_SEARCH_MODES:
             raise HTTPException(503, detail={"code": "search_backend_unavailable"})
@@ -2168,7 +2285,7 @@ async def get_status(
             "plugins": 0,
             "indexed_files": {"total": 0, "by_language": {}},
             "profile_hydration": profile_hydration_status,
-            "version": "0.1.0",
+            "version": __version__,
             "message": "Dispatcher not initialized",
         }
 
@@ -2267,7 +2384,7 @@ async def get_status(
             "profile_hydration": profile_hydration_status,
             "semantic_setup": semantic_setup_status,
             "language_detection": language_detection_status,
-            "version": "0.1.0",
+            "version": __version__,
             "repositories": _repositories,
         }
 
@@ -2297,7 +2414,7 @@ async def get_status(
             "plugins": 0,
             "indexed_files": {"total": 0, "by_language": {}},
             "profile_hydration": profile_hydration_status,
-            "version": "0.1.0",
+            "version": __version__,
             "message": "Failed to get server status",
         }
 
@@ -3194,17 +3311,27 @@ async def get_term_statistics(
     current_user: User = Depends(require_permission(Permission.READ)),
 ) -> Dict[str, Any]:
     """Get statistics for a search term in the index that ``/search`` would use."""
-    store = get_repo_ctx(request).sqlite_store
-    stats = {}
+    ctx = get_repo_ctx(request)
+    store = ctx.sqlite_store
 
-    try:
+    def count(**only: Any) -> Dict[str, Any]:
+        stats = {}
         # The BM25 indexer reads the startup index only.
         if bm25_indexer and store is sqlite_store:
-            stats["bm25"] = bm25_indexer.get_term_statistics(term)
+            stats["bm25"] = bm25_indexer.get_term_statistics(term, **only)
 
         # SQLite FTS5 statistics
-        stats["fts5"] = store.get_bm25_term_statistics(term)
+        stats["fts5"] = store.get_bm25_term_statistics(term, **only)
+        return stats
 
+    try:
+        if configured_roots():
+            # Every indexed path is checked, so do not hold up other requests.
+            stats = await anyio.to_thread.run_sync(
+                lambda: count(counts=lambda path: may_show(path, ctx.workspace_root))
+            )
+        else:
+            stats = count()
         return {"term": term, "statistics": stats}
     except Exception as e:
         logger.error(f"Failed to get term statistics: {type(e).__name__}")
@@ -3299,7 +3426,7 @@ async def get_symbol_dependencies(
 
     ctx = get_repo_ctx(request)
     try:
-        dependencies = dispatcher.find_symbol_dependencies(ctx, symbol, max_depth)
+        dependencies = _shown_rows(ctx, dispatcher.find_symbol_dependencies(ctx, symbol, max_depth))
 
         return {
             "symbol": symbol,
@@ -3329,7 +3456,7 @@ async def get_symbol_dependents(
 
     ctx = get_repo_ctx(request)
     try:
-        dependents = dispatcher.find_symbol_dependents(ctx, symbol, max_depth)
+        dependents = _shown_rows(ctx, dispatcher.find_symbol_dependents(ctx, symbol, max_depth))
 
         return {
             "symbol": symbol,
@@ -3358,7 +3485,9 @@ async def get_code_hotspots(
 
     ctx = get_repo_ctx(request)
     try:
-        hotspots = dispatcher.get_code_hotspots(ctx, top_n)
+        hotspots = shown_hits(
+            lambda n: dispatcher.get_code_hotspots(ctx, n), top_n, ctx.workspace_root
+        )
 
         return {
             "hotspots": hotspots,
@@ -3396,6 +3525,22 @@ async def get_context_for_symbols(
                 "available": False,
                 "message": "Graph features not available. Install treesitter-chunker.",
             }
+
+        hidden = {
+            node.id
+            for node in result.selected_nodes
+            if not may_show(node.file_path, ctx.workspace_root)
+        }
+        if hidden:
+            # Node IDs name files too, so edges and seeds go with their nodes.
+            result = dataclasses.replace(
+                result,
+                selected_nodes=[n for n in result.selected_nodes if n.id not in hidden],
+                induced_edges=[
+                    e for e in result.induced_edges if not {e.source_id, e.target_id} & hidden
+                ],
+                seed_nodes=[seed for seed in result.seed_nodes if seed not in hidden],
+            )
 
         return {
             "available": True,
@@ -3456,16 +3601,23 @@ async def graph_search(
 
     ctx = get_repo_ctx(request)
     try:
-        results = list(
-            dispatcher.graph_search(
-                ctx,
-                query=q,
-                expansion_radius=expansion_radius,
-                max_context_nodes=max_context_nodes,
-                semantic=semantic,
-                limit=limit,
-            )
+        results = _shown_rows(
+            ctx,
+            list(
+                dispatcher.graph_search(
+                    ctx,
+                    query=q,
+                    expansion_radius=expansion_radius,
+                    max_context_nodes=max_context_nodes,
+                    semantic=semantic,
+                    limit=limit,
+                )
+            ),
         )
+
+        if configured_roots():
+            # A score is weighed with the words of all files, also of those left out.
+            results = [{k: v for k, v in row.items() if k != "score"} for row in results]
 
         # Separate context results from search results
         search_results = [r for r in results if not r.get("context", False)]
@@ -3549,9 +3701,17 @@ async def initialize_graph(
         if file_paths is None:
             if ctx.sqlite_store:
                 files = ctx.sqlite_store.get_all_files()
-                file_paths = [f["path"] for f in files]
+                file_paths = [f["path"] for f in files if may_show(f["path"])]
             else:
                 raise HTTPException(400, "No file paths provided and no store available")
+        elif not all(may_show(path) for path in file_paths):
+            raise HTTPException(
+                403,
+                detail={
+                    "error": "Graph file path is outside MCP_ALLOWED_ROOTS",
+                    "code": "path_outside_allowed_roots",
+                },
+            )
 
         # Trigger graph initialization via a bulk index_directory call as a proxy.
         # The dispatcher's graph is built lazily; priming it via index_directory
