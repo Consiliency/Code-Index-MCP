@@ -3,10 +3,12 @@
 import re
 import sqlite3
 from dataclasses import dataclass
-from typing import Any, Dict, List
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List
 
 from ..client_types import SearchRequestError
 from ..indexing.source_metadata import extract_matching_source_metadata
+from ..security.path_allowlist import configured_roots, hit_path, may_show, shown_hits
 from .sqlite_store import SQLiteStore
 
 
@@ -71,6 +73,11 @@ def lexical_rows(
     return rows
 
 
+def lexical_path(row: Dict[str, Any]) -> str:
+    """The indexed path of a row from ``lexical_rows``."""
+    return row.get("filepath") or row.get("file_path") or ""
+
+
 def lexical_candidate(
     store: SQLiteStore,
     row: Dict[str, Any],
@@ -125,22 +132,60 @@ def lexical_candidate(
     return candidate
 
 
+def _vector_scope(store: SQLiteStore, base: Path | None) -> Dict[str, List[str]]:
+    """The option that keeps a vector query to files that may be shown, if one may not be.
+
+    It names what may be shown, not what may not, so that a vector with an outdated path or
+    without one is left out.
+    """
+    with store._get_connection() as conn:
+        files = conn.execute(
+            "SELECT COALESCE(path, relative_path), relative_path FROM files"
+        ).fetchall()
+    shown: set[str] = set()
+    hidden: set[str] = set()
+    for path, relative in files:
+        (shown if may_show(path, base) else hidden).add(relative)
+    return {"paths": sorted(shown - hidden)} if hidden else {}
+
+
+def shown_points(
+    search: Callable[..., Iterable[Any]],
+    store: SQLiteStore,
+    base: Path | None,
+    path: Callable[[Any], str | Path | None] = hit_path,
+) -> List[Any]:
+    """The points of a vector search whose file may be shown.
+
+    Other files take no places in it, because the query itself leaves them out.
+    """
+    if not configured_roots():
+        return list(search())
+    return [point for point in search(**_vector_scope(store, base)) if may_show(path(point), base)]
+
+
 @dataclass(frozen=True)
 class GenerationBM25:
     """Query the FTS table already populated by the stage writer."""
 
     storage: SQLiteStore
+    workspace_root: Path | None = None
 
     def search(self, query: str, limit: int = 20, **filters: Any) -> List[Dict[str, Any]]:
         """Select matching files before hydrating their spans."""
         words = lexical_terms(query)
         language = filters.get("language")
         path = filters.get("file_filter")
-        rows = self.storage.search_bm25(
-            " ".join(literal_terms(query)),
-            limit=limit,
-            languages=[language] if language else None,
-            file_like=f"%{path}%" if path else None,
+        rows = shown_hits(
+            lambda n: self.storage.search_bm25(
+                " ".join(literal_terms(query)),
+                limit=n,
+                languages=[language] if language else None,
+                file_like=f"%{path}%" if path else None,
+            ),
+            limit,
+            self.workspace_root,
+            lexical_path,
         )
         hits = []
         for row in rows:
@@ -156,9 +201,13 @@ class GenerationFuzzy:
     """Merge symbol and file trigrams by the actual indexed path."""
 
     storage: SQLiteStore
+    workspace_root: Path | None = None
 
     def search(self, query: str, limit: int = 20) -> List[Dict[str, Any]]:
         """Prefer the most similar hit and retain symbol locations on ties."""
+        return shown_hits(lambda n: self._search(query, n), limit, self.workspace_root)
+
+    def _search(self, query: str, limit: int) -> List[Dict[str, Any]]:
         candidates: Dict[str, Dict[str, Any]] = {}
         for row in self.storage.search_symbols_fuzzy(query, limit):
             path = row.get("file_path")

@@ -11,6 +11,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **`MCP_ALLOWED_ROOTS` also limits symbol, graph and STDIO search answers.**
+  Files outside the roots are left out of `/search`, `/symbol` and the `/graph`
+  routes over HTTP, of `search_code`, `symbol_lookup` and `summarize_sample`
+  over STDIO, and of searches with the Python client. This holds whether the
+  repository was selected by path, name, ID or default.
+  - Among symbols with the same name, the answer comes from those inside the
+    roots. A symbol without a definition there is reported as not found.
+  - A search limit counts files inside the roots, and so does `top_n` of
+    `/graph/hotspots`. While roots are set, a text search always reads its first
+    1000 hits, whether or not some of them are left out, and is slower for that.
+    An allowed file that ranks lower can be missed.
+  - Semantic search asks the vector store only for files inside the roots, so
+    others take no places. A vector stored without the path of its file is left
+    out.
+  - `/graph/search` leaves out `score` while roots are set. The order of results
+    can still depend on files outside the roots, because words are weighed over
+    the whole index.
+  - `/search/term/{term}/stats` counts only files inside the roots.
+  - `/graph/initialize` leaves outside files out, and refuses a list that names
+    one with 403 and the code `path_outside_allowed_roots`.
+  - Not limited: a registered repository outside the roots can still be selected
+    by name or ID, `reindex` and `write_summaries` still work on it, readiness
+    details show the path where it is registered, and status totals count all
+    its files. The Python client's `reindex` and `get_status` do not read the
+    variable.
+
+  Nothing changes when the variable is unset or empty. The same rules hold with
+  `MCP_USE_SIMPLE_DISPATCHER=true`.
+  **When upgrading:** the Python client did not read `MCP_ALLOWED_ROOTS` before.
+  If it is set in your program's environment, `search_code` and `symbol_lookup`
+  now leave out files outside it, and a repository outside it gives empty
+  answers. The message of an empty answer then says that the variable is set.
+- **Refresh tokens are sent in the request body.** `POST /api/v1/auth/refresh`
+  and `/api/v1/auth/logout` now take `{"refresh_token": "..."}` as JSON.
+  **When upgrading:** a client that still sends the token as a query parameter
+  gets a 400 with the code `refresh_token_in_url` and has to be changed. Logging
+  out without a refresh token still works, but a logout body that is not a JSON
+  object, or has any other field, is now refused with 422 instead of ignored.
 - **Sandbox workers start in isolated mode** (Consiliency/Code-Index-MCP#146).
   Plugin workers now run under `python -I` with a bootstrap that pins
   `mcp_server` and its submodules to the host's own package directory, instead
@@ -271,6 +309,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The HTTP server starts with a working `GITHUB_TOKEN`.** The start-up check
+  compared fine-grained permission names with the classic scopes that GitHub
+  reports, so it stopped the server for every real token.
+  - The classic scope `repo` now covers everything the server needs. A classic
+    token that reports other scopes without `repo` still stops the server, as
+    does a token that GitHub rejects. A token that contains a space, a control
+    character such as a line break, or a character outside ASCII stops the server
+    too, and is not sent.
+  - If GitHub reports no scopes, the server warns and starts, unless
+    `MCP_REQUIRE_TOKEN_SCOPES=1`. That is so for fine-grained and app tokens, for
+    a classic token without any scope, and when GitHub cannot be asked or does
+    not answer, for example because of a wrong proxy setting. The check now takes
+    10 seconds at most.
+  - Spaces and line breaks around the token are ignored, and an empty
+    `GITHUB_TOKEN` counts as unset.
+- **Health details for administrators.** `/health/detailed` and
+  `/health/{component}` refused every account. Administrators can read them now;
+  other accounts still get 403.
+- **Version and account details over HTTP.** `/status` and the build information
+  in `/metrics` report the package version. `/api/v1/auth/me` returns the
+  account's own email address, creation time and last login.
 - **Repeated SIGTERM during STDIO shutdown** (Consiliency/Code-Index-MCP#161).
   A second SIGTERM could kill the standalone server with exit code -15 after
   its cleanup had finished. The CLI now handles SIGTERM until the process

@@ -1176,9 +1176,7 @@ def http_probe(root: Path, url: str, rebuild: bool) -> None:
         prior = json.loads(prior_session.read_text())
         code, _ = request("/status", token=prior["access_token"])
         assert code == 401, "access session survived process restart"
-        code, _ = request(
-            "/api/v1/auth/refresh", query={"refresh_token": prior["refresh_token"]}, data={}
-        )
+        code, _ = request("/api/v1/auth/refresh", data={"refresh_token": prior["refresh_token"]})
         assert code == 401, "refresh session survived process restart"
     code, auth = request("/api/v1/auth/login", data={"username": "admin", "password": PASSWORD})
     assert code == 200, code

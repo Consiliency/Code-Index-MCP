@@ -13,6 +13,7 @@ import logging
 import os
 import threading
 import time
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
@@ -63,6 +64,7 @@ from mcp_server.health.repository_readiness import (
 )
 from mcp_server.indexing.source_metadata import normalize_friction_category
 from mcp_server.indexing.summary_decisions import SummaryWork
+from mcp_server.security.path_allowlist import configured_roots, may_show, nothing_found
 
 if TYPE_CHECKING:
     from mcp_server.storage.git_index_manager import GitAwareIndexManager, IndexSyncResult
@@ -150,11 +152,19 @@ def _json_text_response(data: Any) -> list[types.TextContent]:
     return [types.TextContent(type="text", text=_ensure_response(data))]
 
 
+_WORKSPACE_PREFIX = "PathUtils.get_workspace_root() / "
+
+
+def _may_show_hit(path: Any, workspace_root: Optional[str]) -> bool:
+    """Whether MCP_ALLOWED_ROOTS lets an answer include this hit, however it was selected."""
+    return may_show(str(path or "").removeprefix(_WORKSPACE_PREFIX), workspace_root)
+
+
 def _translate_path(path: str, workspace_root: Optional[str] = None) -> str:
     """Resolve relative hits only against the checkout that produced them."""
     if not path:
         return ""
-    relative = path.removeprefix("PathUtils.get_workspace_root() / ")
+    relative = path.removeprefix(_WORKSPACE_PREFIX)
     if Path(relative).is_absolute():
         return relative
     root = Path(workspace_root) if workspace_root else Path.cwd()
@@ -485,13 +495,14 @@ async def handle_symbol_lookup(
         if readiness is None:
             return None
 
-    if result:
-        defined_in = (
-            result.get("defined_in", "")
-            if isinstance(result, dict)
-            else getattr(result, "defined_in", "")
-        )
-        translated_path = _translate_path(defined_in, getattr(readiness, "registered_path", None))
+    registered_path = getattr(readiness, "registered_path", None)
+    defined_in = (
+        result.get("defined_in", "")
+        if isinstance(result, dict)
+        else getattr(result, "defined_in", "")
+    )
+    if result and _may_show_hit(defined_in, registered_path):
+        translated_path = _translate_path(defined_in, registered_path)
         line = result.get("line") if isinstance(result, dict) else getattr(result, "line", None)
         response_data: dict = {
             "symbol": (
@@ -532,7 +543,7 @@ async def handle_symbol_lookup(
         response_data = {
             "result": "not_found",
             "symbol": symbol,
-            "message": f"Symbol '{symbol}' not found in index",
+            "message": nothing_found(f"Symbol '{symbol}' not found in index"),
         }
         if readiness is not None:
             response_data["readiness"] = readiness.to_dict()
@@ -795,12 +806,15 @@ async def handle_search_code(
             }
         )
 
-    if result.results:
+    registered_path = readiness.get("registered_path") if isinstance(readiness, dict) else None
+    matches = [item for item in result.results if _may_show_hit(item.file, registered_path)]
+    hidden = len(result.results) - len(matches)
+    if hidden and rerank is not None:
+        rerank = {**rerank, "returned_count": len(matches)}
+    if matches:
         results_data = []
-        for item in result.results:
-            file_path = _translate_path(
-                item.file, readiness.get("registered_path") if isinstance(readiness, dict) else None
-            )
+        for item in matches:
+            file_path = _translate_path(item.file, registered_path)
             line = item.line
             result_item = {
                 "file": file_path,
@@ -861,7 +875,7 @@ async def handle_search_code(
                 scheme_readable = False
             if scheme_readable:
                 enqueued = set()
-                for item in result.results[:5]:
+                for item in matches[:5]:
                     raw_file = item.file
                     raw_line = item.line or 1
                     if raw_file and raw_line:
@@ -945,7 +959,7 @@ async def handle_search_code(
             "message": (
                 "No results yet — initial index is still building"
                 if _indexing_active
-                else (result.message or "No results found in index")
+                else result.message or nothing_found("No results found in index")
             ),
         }
         if rerank is not None:
@@ -1996,8 +2010,14 @@ async def handle_summarize_sample(
         else:
             file_rows = _conn.execute(
                 "SELECT id, path, language FROM files ORDER BY RANDOM() LIMIT ?",
-                (n_arg,),
+                # With roots, choose among the files that may be shown; -1 means all.
+                (-1 if configured_roots() else n_arg,),
             ).fetchall()
+    # A stored path is relative to the repository, but is opened from the working directory.
+    root = ctx.workspace_root if ctx is not None else None
+    allowed_rows = (row for row in file_rows if may_show(row[1], root) and may_show(row[1]))
+    # Stop checking after n files; the rows are in random order already.
+    file_rows = list(islice(allowed_rows, None if paths_arg or n_arg < 0 else n_arg))
 
     file_results = []
     total_chunks = 0

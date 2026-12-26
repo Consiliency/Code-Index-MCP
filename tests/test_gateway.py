@@ -18,6 +18,7 @@ from unittest.mock import ANY, Mock, patch
 import pytest
 from fastapi.testclient import TestClient
 
+from mcp_server import __version__
 from mcp_server.client_types import ClientSearchMatch, ClientSearchResult
 from mcp_server.dispatcher.simple_dispatcher import SimpleDispatcher
 from mcp_server.plugin_base import SearchResult, SymbolDef
@@ -745,7 +746,7 @@ class TestStatusEndpoint:
         assert data["plugins"] == 1
         assert data["indexed_files"]["total"] == 10
         assert "database" in data
-        assert data["version"] == "0.1.0"
+        assert data["version"] == __version__
 
     def test_status_no_dispatcher(self, test_client, monkeypatch):
         """Test status when dispatcher is not initialized."""
