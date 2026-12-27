@@ -156,6 +156,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--local-openai-key` or no real key. The script no longer takes the Fireworks
   key from `OPENAI_API_KEY`. **When upgrading:** set `FIREWORKS_API_KEY` or
   `--fireworks-api-key`.
+- **The `.mcp-index` folder stays out of Git.** It now gets its own `.gitignore`
+  that covers the whole folder. An existing folder gets it at the next sync, and
+  a `.gitignore` that is already in the folder is kept. The STDIO server no
+  longer adds lines to the `.gitignore` of your repository; lines that are there
+  can stay. Files that Git already tracks stay tracked. `repository register`,
+  `repository sync` and `mcp-index preflight` then show how to change that: run
+  `git rm -r --cached .mcp-index` and commit. In a sparse checkout, add
+  `--sparse`. The files stay on disk in this checkout only: other clones lose
+  them when they pull the commit, and build their index with the next sync.
+- **Keys go to child processes in the environment.**
+  `scripts/run_mcp_vs_native_benchmark.py` and the launcher that
+  `scripts/install-mcp-docker.sh` writes no longer put them on a command line.
+  The same holds for `.mcp.json.docker` and the Docker templates in
+  `.mcp.json.templates/`. **When upgrading:** run the installer again to update
+  an existing launcher. In an existing `.mcp.json`, write
+  `"-e", "VOYAGE_API_KEY"` in `args` and put the value in `env`.
 - **Compose files publish fewer ports to the network.** The two development
   files under `docker/compose/development` now bind 8000, 8001, Redis (6379) and
   Redis Commander (8081) to `127.0.0.1`, as `docker-compose.yml` does.
@@ -697,6 +713,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   discard tracked edits before a rebuild that they would block, reports a
   damaged index that is not registered, and looks for an index in every folder
   that the gateway searches.
+- **`mcp-index preflight` finds the index that `repository sync` built.** It no
+  longer says that index files are missing right after a successful sync. It
+  also finishes when a restored archive names a commit that is not in this
+  checkout.
+- **`reindex` on a read-only server leaves the index usable.** With
+  `MCP_USE_SIMPLE_DISPATCHER=true` the tool now answers with the code
+  `reindex_unsupported` and changes nothing. `reindex` of the Python client
+  changes nothing either, and its message says why. To update the index, run
+  `mcp-index repository sync`.
 - **Semantic preflight reports a blank key as missing**, and reports a Qdrant
   server whose answer it cannot use instead of failing.
 - **Preflight reports, gateway status and refusals show model and Qdrant server
@@ -741,6 +766,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   uses `mcp-index artifact pull`, which installs signed archives only. The
   unused `templates/github-workflow.yml` is gone; `install.sh` writes the
   workflow.
+- **The index kit's `push` command says that it uploads nothing.** It exits 1 and
+  points to the workflow, which builds and uploads an archive for a push to the
+  default branch or a pull request.
 - **Symbols in JavaScript, TypeScript, C++, HTML and CSS files with non-ASCII
   characters are right.** After the first such character, or in a file with a
   byte order mark, names and signatures came from the wrong place. CSS names
