@@ -644,7 +644,7 @@ def _build_tool_list() -> list[types.Tool]:
         _tool(
             name="symbol_lookup",
             title="Symbol Lookup",
-            description="Look up a class, function, method, or variable definition from the index when repository readiness is ready. If the tool returns index_unavailable with safe_fallback=native_search, use native search and follow the readiness remediation, such as reindex. Ready misses return not_found with readiness metadata. Accepts optional repository param (registered repo name or filesystem path); filesystem paths must be inside MCP_ALLOWED_ROOTS or the tool returns path_outside_allowed_roots.",
+            description="Look up a class, function, method, or variable definition from the index when repository readiness is ready. If the tool returns index_unavailable with safe_fallback=native_search, use native search and follow the readiness remediation, such as reindex. Ready misses return not_found with readiness metadata. Accepts optional repository param (registered repo name or filesystem path); filesystem paths must be inside MCP_ALLOWED_ROOTS or the tool returns path_outside_allowed_roots. Answers leave out files outside MCP_ALLOWED_ROOTS, if it is set.",
             input_schema=_object_schema(
                 {
                     "symbol": {"type": "string", "description": "The symbol name to look up"},
@@ -707,6 +707,7 @@ def _build_tool_list() -> list[types.Tool]:
                 "remediation, such as reindex. Ready misses return results=[] with readiness "
                 "metadata. The optional repository selector accepts a registered name or a path "
                 "inside MCP_ALLOWED_ROOTS; other paths return path_outside_allowed_roots. "
+                "Answers leave out files outside MCP_ALLOWED_ROOTS, if it is set. "
                 "Semantic search can send the query to a configured "
                 "embedding provider. With an active summary writer and store, search hits can "
                 "queue up to five chunks. Search warmup drains these entries without provider "
