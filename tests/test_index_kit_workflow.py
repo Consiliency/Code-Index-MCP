@@ -139,3 +139,21 @@ def test_workflow_token_and_cleanup(tmp_path):
     prefixes = tuple(re.findall(r"'([^']+)'", prefixes))
     assert len(names) == 2 and all(name.startswith(prefixes) for name in names)
     assert "mcp-index-0123abc".startswith(prefixes)
+
+
+@pytest.mark.parametrize("arguments", [[], ["--validate"]])
+def test_push_of_the_kit_says_that_it_uploads_nothing(tmp_path, arguments):
+    index = tmp_path / ".mcp-index" / "code_index.db"
+    index.parent.mkdir()
+    index.write_bytes(b"index")
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "mcp-index-kit" / "scripts" / "cli.py"), "push", *arguments],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 1
+    assert "Nothing was uploaded" in result.stderr
+    assert "✓" not in result.stdout + result.stderr
+    assert [path.name for path in tmp_path.iterdir()] == [".mcp-index"]
