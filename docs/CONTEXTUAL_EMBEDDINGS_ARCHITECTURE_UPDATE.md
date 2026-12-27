@@ -1,3 +1,5 @@
+> **Historical: written in June 2025. It describes changes to documents and diagrams, not to the code; most of the classes named here were never built. For the current state see [document_processing_architecture.md](../architecture/document_processing_architecture.md).**
+
 # Contextual Embeddings Architecture Update Summary
 
 ## Overview

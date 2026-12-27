@@ -27,36 +27,34 @@ We take security seriously. If you discover a security vulnerability, please fol
 - XSS protection in any web interfaces
 
 ### Secret Detection
-- Automatic scanning for API keys, tokens, and credentials
-- Redaction of detected secrets in logs and outputs
+- Files with common secret names, such as `.env*`, `*.key` and `*.pem`, are not indexed. File contents are not scanned for secrets.
+- Text that looks like a credential is redacted in HTTP error answers and in many error messages, but not in search results
 - `.gitignore` patterns respected
 
 ### Authentication & Authorization
-- API key authentication for production use
-- Rate limiting to prevent abuse
+- JWT bearer authentication for the HTTP admin gateway; optional `MCP_CLIENT_SECRET` handshake for STDIO. See [the auth boundary](docs/security/auth-boundary.md)
+- Rate limiting on the HTTP admin gateway
 - Request validation and sanitization
 
 ### Plugin Security
-- Plugins run in isolated environments
-- Resource limits enforced (CPU, memory)
-- No access to system files outside project directory
-- Dangerous operations blocked (eval, exec, etc.)
+- Plugins run in separate worker processes by default
+- CPU and memory limits are set where the platform supports them
+- File, network and SQLite guards are cooperative. They do not contain a hostile plugin; run only trusted plugin code. See [the plugin guards](docs/security/sandbox.md)
 
 ### Data Protection
 - Text search is local. Semantic search, a remote Qdrant, a hosted reranker and published artifacts send data elsewhere; see [Privacy in the README](README.md#-privacy--github-artifact-sync)
-- Optional encryption at rest
-- Secure deletion of temporary files
+- Indexes are not encrypted by this project. Use disk encryption if you need it
 - No telemetry or usage tracking
 
 ## Security Checklist
 
 Before deployment:
-- [ ] Change default API keys
-- [ ] Enable HTTPS in production
+- [ ] Set `JWT_SECRET_KEY` (at least 32 characters) and a strong `DEFAULT_ADMIN_PASSWORD`; the gateway does not start without them
+- [ ] Put a TLS proxy in front of the gateway in production; it serves plain HTTP
 - [ ] Configure firewall rules
 - [ ] Set up monitoring and alerting
 - [ ] Review file permissions
-- [ ] Enable audit logging
+- [ ] Collect security events if you need an audit trail: `GET /api/v1/security/events` keeps only the last 1000, in memory
 - [ ] Test input validation
 - [ ] Scan for vulnerabilities
 

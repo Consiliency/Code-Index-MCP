@@ -20,7 +20,6 @@ Fixes #(issue number)
 - [ ] I have tested these changes locally
 - [ ] All existing tests pass
 - [ ] I have added new tests to cover my changes
-- [ ] I have tested with different Python versions (if applicable)
 
 ## Performance Impact
 Describe any performance implications of this change:
@@ -41,9 +40,7 @@ Add screenshots to demonstrate visual changes.
 - [ ] I have performed a self-review of my own code
 - [ ] I have commented my code, particularly in hard-to-understand areas
 - [ ] My changes generate no new warnings
-- [ ] I have run `make lint` and fixed any issues
-- [ ] I have run `make test` and all tests pass
-- [ ] I have checked my code with `mypy` (type checking)
+- [ ] I have run `make agent-gate` (`make agent-fast` if only documentation changed) and it passes
 
 ## Additional Notes
 Any additional information that reviewers should know.

@@ -36,9 +36,11 @@ worker process group.
 Python threads are not cancellable. Deadline failure retains writer ownership
 until the mutating thread settles; it never advertises timeout completion while
 that worker is still running. An uncooperative STDIO operation causes the whole
-owning service to exit unsuccessfully after a 15-second shutdown deadline
-(plus at most one second of child reaping). The durable pending-generation
-fence remains. Restart/reindex is required; this is not successful indexing.
+owning service to exit unsuccessfully after a 3-second shutdown deadline
+(plus at most one second of child reaping). A published generation that was healthy
+and is untouched stays in service, judged by its own commit; otherwise the
+pending-generation fence remains and a rebuild is required. The stopped build is
+not successful indexing.
 The installed Linux proof covers both real plugin children and an admitted
 long-running reindex. Other OS lifecycle behavior is not certified by this
 Linux receipt. No support-matrix expansion is implied.
@@ -60,7 +62,8 @@ All ten stamped commands, locked refresh and phase suite passed. Focused:
 31 deselected; phase suite: 223. Installed wheel and non-root container
 workflows and the rechecked live-signing receipt passed. The independent
 artifact validator returned no findings. The earlier failed candidate remains
-preserved and rejected. DATA remains
-responsible for vector/artifact staging, table retention and full query policy;
-PILOT owns inference/browser/PMCP acceptance, PREP the fresh four-model code
-panel and version bump, and SHIP publication.
+preserved and rejected. At that time
+DATA remained responsible for vector/artifact staging, table retention and full
+query policy, PILOT for inference/browser/PMCP acceptance, PREP for the four-model
+code panel and version bump, and SHIP for publication. All have since run; see
+`docs/status/V13_EXECUTION.md`.

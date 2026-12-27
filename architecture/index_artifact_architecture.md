@@ -2,15 +2,15 @@
 
 ## Overview
 
-The Index Artifact Management system provides efficient sharing of code indexes between developers while minimizing GitHub compute usage. It leverages GitHub Actions Artifacts for storage and implements a bidirectional sync mechanism.
+The Index Artifact Management system shares prebuilt code indexes between clones of a GitHub repository. Indexing runs on developer machines. An index is published as assets of a signed GitHub Release; index archives in GitHub Actions artifacts can still be downloaded. See [Artifact Persistence and Recovery](../docs/guides/artifact-persistence.md) for the full procedure.
 
 ## Design Principles
 
 1. **Zero GitHub Compute**: All indexing happens on developer machines
-2. **Cost-Effective Storage**: Uses free GitHub Actions Artifacts
+2. **Release Storage**: Publishes to GitHub Releases
 3. **Simple Remote Sync**: Full artifact download when needed, local incremental reconciliation afterward
 4. **Compatibility Checking**: Ensures indexes match local configuration
-5. **Automatic Cleanup**: Old artifacts removed after retention period
+5. **Manual Cleanup**: Releases do not expire; see [Artifact Retention](../docs/operations/artifact-retention.md)
 
 ## Architecture Components
 
@@ -19,34 +19,32 @@ The Index Artifact Management system provides efficient sharing of code indexes 
 #### Index Builder
 - Runs on developer machines
 - Leverages local compute resources
-- Updates indexes in real-time via file watcher
-- Produces compressed artifacts
+- The MCP server's watcher indexes committed changes of registered repositories
 
 #### Artifact Manager
-- `scripts/index-artifact-upload.py`: Compresses and prepares indexes
-- `scripts/index-artifact-download.py`: Downloads and installs indexes
+- `mcp_server/artifacts/artifact_upload.py`: Compresses, prepares and publishes indexes
+- `mcp_server/artifacts/artifact_download.py`: Downloads, verifies and installs indexes
+- `scripts/index-artifact-upload.py` and `scripts/index-artifact-download.py` are wrappers for these modules
 - Handles checksum verification and compatibility checking
 
 #### CLI Interface
-- `mcp_cli.py artifact push`: Upload local indexes
-- `mcp_cli.py artifact pull`: Download indexes
-- `mcp_cli.py artifact sync`: Check restored artifact drift against local branch/worktree
-- `mcp_cli.py artifact list`: View available artifacts
+- `mcp-index artifact push`: Prepare, or upload, a signed index
+- `mcp-index artifact pull`: Download and install an index
+- `mcp-index artifact recover`: Install the index of a given branch or commit
+- `mcp-index artifact sync`: Pull if the registered repository has no index, then index its committed changes
+- `mcp-index artifact list`: View available releases and Actions artifacts
+- Also `info`, `cleanup` (deletes nothing; prints the prune command), `workspace-status`, `publish-workspace`, `fetch-workspace` and `reconcile-workspace`
 
 ### 2. GitHub Components
 
 #### Actions Workflows
-- `index-artifact-management.yml`: Core artifact management
-- `index-management.yml`: Validation-only workflow (no rebuilding)
-- Scheduled cleanup of old artifacts
+- `index-artifact-management.yml`: Validates one uploaded Actions artifact, started by hand
+- `index-management.yml`: Started by hand; only prints how to validate an index locally
 
 #### Storage Strategy
-- GitHub Actions Artifacts (500MB limit per artifact)
+- GitHub Releases; downloads are limited to 2 GiB
 - Compression with tar.gz (level 9)
-- Retention policies:
-  - PR artifacts: 7 days
-  - Main branch: 30 days
-  - Promoted: Extended retention
+- Releases stay until someone deletes them. `python -m mcp_server.cli retention prune` covers every release of the repository, including software releases, so run it with `--dry-run` first
 
 ### 3. Data Flow
 
@@ -55,27 +53,24 @@ flowchart LR
     subgraph DEV_A[Developer Machine A]
       A1[Code changes]
       A2[Local index rebuild]
-      A3[Compression]
-      A4[Upload script]
+      A3[Compression and metadata]
+      A4[Signature check and upload]
       A1 --> A2 --> A3 --> A4
     end
 
-    subgraph GH[GitHub Actions]
-      G1[Artifact upload endpoint]
-      G2[Checksum + metadata validation]
-      G3[(Artifact storage)]
-      G1 --> G2 --> G3
+    subgraph GH[GitHub]
+      G1[(Release assets)]
     end
 
     subgraph DEV_B[Developer Machine B]
-      B1[Download script]
-      B2[Decompression]
-      B3[Local install]
+      B1[Download]
+      B2[Signature, checksum and identity checks]
+      B3[New index generation]
       B1 --> B2 --> B3
     end
 
     A4 -->|push| G1
-    G3 -->|pull| B1
+    G1 -->|pull| B1
 ```
 
 ## Implementation Details
@@ -84,61 +79,49 @@ flowchart LR
 
 1. **Archive Format**: tar.gz with compression level 9
 2. **Files Included**:
-   - `code_index.db`: SQLite database
-   - `vector_index.qdrant/`: Vector embeddings directory
-   - `.index_metadata.json`: Compatibility information
-   - `artifact-metadata.json`: Artifact-specific metadata
+   - `current.db`: SQLite database, including the text of the indexed files
+   - `semantic-vectors.jsonl`: Exported vectors, only if the index has embeddings
+   - `.index_metadata.json`: Embedding profile, only if the index has embeddings
 
-3. **Size Optimization**:
-   - Typical compression ratio: 70%
-   - 70MB index → ~20MB artifact
-   - Excludes temporary files and logs
+3. **Files Beside the Archive**: `artifact-metadata.json`, a `.sha256` checksum file, and the signature bundle
+
+4. **Exclusions**: Files that match `.gitignore` or `.mcp-index-ignore` are left out unless `--no-secure` is given
 
 ### Compatibility Management
 
 1. **Metadata Tracking**:
    ```json
    {
-     "embedding_model": "voyage-code-3",
-     "model_dimension": 1024,
-     "distance_metric": "cosine",
-     "created_at": "2025-06-09T12:00:00Z",
+     "timestamp": "2026-12-01T12:00:00Z",
      "commit": "abc123...",
-     "index_stats": {
-       "files": 429,
-       "symbols": 31270
+     "tracked_branch": "main",
+     "schema_version": "7",
+     "checksum": "sha256 of the archive",
+     "compatibility": {
+       "embedding_model": "voyage-code-3",
+       "embedding_dimension": 1024,
+       "distance_metric": "cosine"
      }
    }
    ```
+   This is an excerpt of `artifact-metadata.json`.
 
 2. **Compatibility Checks**:
-   - Embedding model version
+   - Repository, branch and commit
    - Index schema version
-   - File structure validation
-
-### Cost Analysis
-
-1. **Storage Costs**:
-   - Public repositories: FREE
-   - Private repositories: Included in plan quotas
-   - Typical usage: 2-3GB/month
-
-2. **Compute Savings**:
-   - No GitHub Actions minutes used for indexing
-   - Validation only: <1 minute per PR
-   - Full rebuild avoided: Save 10-30 minutes per run
+   - Embedding profile, if the index has embeddings
 
 ### Security Considerations
 
 1. **Access Control**:
    - Artifacts inherit repository permissions
-   - No separate authentication needed
-   - GitHub token required for API access
+   - Upload and download use the GitHub CLI (`gh`), which must be signed in
 
 2. **Data Integrity**:
    - SHA256 checksums for all archives
+   - Signature required by default (`MCP_ATTESTATION_MODE=enforce`); see [attestation policy](../docs/security/attestation.md)
    - Verification before installation
-   - Atomic replacement of indexes
+   - Installed as a new index generation; the live database is not overwritten
 
 ## Usage Patterns
 
@@ -146,49 +129,39 @@ flowchart LR
 ```bash
 git clone <repository>
 cd <repository>
+mcp-index repository register .
 mcp-index artifact pull --latest
 mcp-index artifact sync
-# Ready to develop immediately
 ```
 
-### Pattern 2: Feature Development
+### Pattern 2: Publishing an Index
+Only the tracked branch is indexed. With its commit pushed and checked out:
 ```bash
-# Pull a full artifact snapshot
-mcp-index artifact pull --latest
-
-# Reconcile local branch/worktree drift if needed
-mcp-index artifact sync
-
-# Make code changes
-# Indexes update automatically via watcher/incremental indexing
-git add .
-git commit -m "feat: new feature"
-mcp-index artifact push  # Share updated indexes
-git push
+mcp-index repository sync
+mcp-index artifact push --prepare-only
+# Sign artifact-metadata.json; see docs/security/attestation.md
+mcp-index artifact push \
+  --prepared-archive /path/to/archive.tar.gz \
+  --prepared-metadata artifact-metadata.json
 ```
+By default, `mcp-index artifact push` without these options refuses to upload.
 
 ### Pattern 3: CI/CD Integration
-- PR: Validates provided indexes
-- Merge: Promotes indexes to long-term storage
-- No rebuilding in CI/CD pipeline
+- No workflow runs on pull requests or merges
+- `index-artifact-management.yml` can validate one Actions artifact by hand
 
 ## Benefits
 
 1. **Developer Experience**:
-   - Instant setup for new developers
-   - No waiting for index rebuilds
-   - Seamless index sharing
+   - A new clone can start from a published index
 
 2. **Resource Efficiency**:
    - Leverages developer hardware
    - Minimal GitHub Actions usage
-   - Cost-effective storage
 
 3. **Scalability**:
-   - Works with any repository size
    - Keeps remote transport simple by using whole-artifact snapshots
    - Uses local incremental indexing to avoid most rebuild cost
-   - Automatic cleanup prevents bloat
 
 ## Future Enhancements
 

@@ -1,5 +1,4 @@
-workspace "Code-Index-MCP" "Local-first code indexer with 48-language support via Model Context Protocol" {
-    # Implementation Status: 100% complete - PRODUCTION READY
+workspace "Code-Index-MCP" "Local-first code indexer with multi-language support via Model Context Protocol" {
     # Complexity Score: 5/5
     # Last Updated: 2025-06-26
 
@@ -13,7 +12,7 @@ workspace "Code-Index-MCP" "Local-first code indexer with 48-language support vi
         }
         
         # The Code-Index-MCP system
-        codeIndexMCP = softwareSystem "Code-Index-MCP" "Local-first code indexer providing fast symbol search and semantic code navigation across 48 programming languages" {
+        codeIndexMCP = softwareSystem "Code-Index-MCP" "Local-first code indexer providing fast symbol search and semantic code navigation across many programming languages" {
             
             # Container Level
             apiGateway = container "API Gateway" "Handles MCP requests and routes to appropriate services" "FastAPI/Python" {
@@ -24,12 +23,12 @@ workspace "Code-Index-MCP" "Local-first code indexer with 48-language support vi
                 tags "Container"
             }
             
-            pluginFramework = container "Language Plugin Framework" "Manages 48 language plugins via factory pattern" "Python" {
+            pluginFramework = container "Language Plugin Framework" "Manages the language plugins via factory pattern" "Python" {
                 tags "Container" "Core Component"
                 
                 # Component Level - Plugin System
                 pluginFactory = component "Plugin Factory" "Creates appropriate plugin instances based on file type" "Python Class"
-                languageRegistry = component "Language Registry" "Stores configurations for all 48 supported languages" "Python Module"
+                languageRegistry = component "Language Registry" "Stores the configuration of each registered language" "Python Module"
                 pluginCache = component "Plugin Cache" "Caches plugin instances for performance" "Python Class"
                 
                 # Language Plugins - Enhanced (6)
@@ -240,7 +239,7 @@ workspace "Code-Index-MCP" "Local-first code indexer with 48-language support vi
         component codeIndexMCP.pluginFramework "PluginSystemComponents" {
             include *
             autoLayout
-            description "Component diagram showing the plugin system architecture supporting 48 languages"
+            description "Component diagram showing the plugin system architecture"
         }
         
         # Level 3: Component Diagram - Index Engine

@@ -1,5 +1,5 @@
 ---
-argument-hint: [spec-file-under-spec/] [phase-name]
+argument-hint: [spec-file-under-specs/] ["phase-name"]
 description: "Architecture-first planning for a specific spec phase. Define files, symbols, and code-level interfaces first, then derive swim lanes for parallel agents."
 ---
 
@@ -7,8 +7,8 @@ description: "Architecture-first planning for a specific spec phase. Define file
 
 
 Inputs:
-- `$1` = spec file path relative to `spec/` (e.g., `MASTER_ROADMAP.md`, `api/ocr-pipeline.md`)
-- `$2` = phase name or identifier within that spec (e.g., `Phase 2 – Ingestion Service`)
+- `$0` = spec file path relative to `specs/` (e.g., `phase-plans-v14.md`)
+- `$1` = phase name or identifier within that spec (e.g., `"Phase 2"`; quote a name with spaces)
 
 The goal is to design the **best architecture first**, then define swim lanes that fit that architecture. Do **not** alter the design to accommodate swim lanes.
 
@@ -17,16 +17,16 @@ The goal is to design the **best architecture first**, then define swim lanes th
 ## 0. Load & Scope
 
 1. Read the spec file:
-   - `@spec/$1`
-2. Find the phase whose heading/label best matches `"$2"`.
+   - `@specs/$0`
+2. Find the phase whose heading/label best matches `"$1"`.
    - Treat this phase as the primary scope.
    - Consider other phases only when explicitly referenced as dependencies.
 
 ---
 
-## A. Architectural Baseline & Component Catalog (For Phase `$2`)
+## A. Architectural Baseline & Component Catalog (For Phase `$1`)
 
-From the requirements of phase `$2`, define the **post-implementation component catalog**:
+From the requirements of phase `$1`, define the **post-implementation component catalog**:
 
 1. **Files**
    - Paths to be **added**, **modified**, or **removed**.
@@ -52,7 +52,7 @@ At this stage, do not assign swim lanes. Focus entirely on optimal phase-level a
 
 ## B. Code-Level Interface Contracts (Freeze Before Lane Work)
 
-Define interfaces that span module or service boundaries for phase `$2`:
+Define interfaces that span module or service boundaries for phase `$1`:
 
 - **Types of interfaces**:
   - HTTP/GraphQL/RPC endpoints (routes + handler symbols).
@@ -72,15 +72,15 @@ For each interface:
   - **Owning component** (later: owning swim lane).
   - Expected **consumers**.
 
-Define an **interface freeze gate** for phase `$2` (`IF-0-$2`):
+Define an **interface freeze gate** for phase `$1` (`IF-0-$1`):
 
 - Consumers must not start implementation work that depends on an interface until it is defined and stable enough for them to work against.
 
 ---
 
-## C. Exhaustive Change List (Scoped to Phase `$2`)
+## C. Exhaustive Change List (Scoped to Phase `$1`)
 
 Based on A and B:
 
-- Enumerate every file/class/function/data structure that changes in phase `$2` as:
-  - **A**
+- Enumerate every file/class/function/data structure that changes in phase `$1` as:
+  - **Added**, **modified** or **removed**.

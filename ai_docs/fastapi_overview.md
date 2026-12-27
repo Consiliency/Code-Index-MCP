@@ -1,5 +1,7 @@
 # FastAPI Overview
 
+> **Background note, written in mid 2025.** The code below is generic example code, not code of this project.
+
 ## Introduction
 FastAPI is a modern, fast (high-performance) web framework for building APIs with Python 3.7+ based on standard Python type hints. It's one of the fastest Python frameworks available, on par with NodeJS and Go.
 
@@ -49,9 +51,10 @@ async def create_item(item: Item):
     return {"item": item}
 ```
 
-## MCP Server Usage
+## Example Routes
 
-### API Gateway Implementation
+The project's gateway is `mcp_server/gateway.py`. There, `/symbol` and `/search` are GET routes and need a bearer token.
+
 ```python
 from fastapi import FastAPI, HTTPException
 from typing import Optional
@@ -82,7 +85,7 @@ async def search_code(
     return {"results": results}
 ```
 
-## Project Structure Best Practices
+## Example Project Structure
 
 ```
 mcp_server/
@@ -175,15 +178,16 @@ async def lookup_symbol(request: SymbolRequest):
 ## Request Validation with Pydantic
 
 ```python
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, Field, field_validator
 from typing import Optional, List
 
 class SymbolRequest(BaseModel):
     file_path: str = Field(..., description="Path to source file")
     symbol_name: str = Field(..., min_length=1)
-    symbol_type: Optional[str] = Field(None, regex="^(function|class|variable)$")
+    symbol_type: Optional[str] = Field(None, pattern="^(function|class|variable)$")
     
-    @validator('file_path')
+    @field_validator('file_path')
+    @classmethod
     def validate_path(cls, v):
         if not v.startswith('/'):
             raise ValueError('Path must be absolute')
@@ -233,7 +237,7 @@ async def add_process_time_header(request, call_next):
 
 ```python
 from fastapi.testclient import TestClient
-from mcp_server.gateway import app
+from main import app  # the example app above
 
 client = TestClient(app)
 
@@ -307,7 +311,7 @@ async def search(
         ..., 
         min_length=2,
         max_length=100,
-        regex="^[a-zA-Z0-9_\\s]+$"
+        pattern="^[a-zA-Z0-9_\\s]+$"
     )
 ):
     # Query is automatically validated
@@ -319,18 +323,15 @@ async def search(
 ### Production Server
 ```bash
 # Development
-uvicorn mcp_server.gateway:app --reload
+mcp-index serve --reload
 
-# Production with Gunicorn
-gunicorn mcp_server.gateway:app -w 4 -k uvicorn.workers.UvicornWorker
-
-# Production with multiple workers
-uvicorn mcp_server.gateway:app --host 0.0.0.0 --port 8000 --workers 4
+# One process only: users and refresh tokens are kept in memory per process
+mcp-index serve --host 127.0.0.1 --port 8765
 ```
 
 ### Environment Configuration
 ```python
-from pydantic import BaseSettings
+from pydantic_settings import BaseSettings  # separate package: pydantic-settings
 
 class Settings(BaseSettings):
     api_key: str
@@ -346,12 +347,4 @@ settings = Settings()
 
 ## Integration with MCP Server
 
-FastAPI will serve as the primary API gateway for the MCP Server, handling:
-- Request routing to appropriate plugins
-- Authentication and authorization
-- Request validation and sanitization
-- Response formatting and caching
-- Error handling and logging
-- Performance monitoring
-
-The framework's async capabilities make it ideal for handling multiple concurrent code analysis requests while maintaining high performance.
+FastAPI serves the secondary admin HTTP gateway (`mcp_server/gateway.py`, started with `mcp-index serve`). MCP clients use `mcp-index stdio`.

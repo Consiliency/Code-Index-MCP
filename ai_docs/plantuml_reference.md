@@ -1,5 +1,7 @@
 # PlantUML Reference for Code-Index-MCP
 
+> Class and method names in the examples are illustrative. The real plugin interface is `IPlugin` in `mcp_server/plugin_base.py` (`supports`, `indexFile`, `getDefinition`, `findReferences`, `search`).
+
 ## Overview
 This document serves as a comprehensive reference for using PlantUML to document the Level 4 (Code) architecture of Code-Index-MCP. It covers class diagrams with a focus on interfaces, packages, async methods, generics, and error handling.
 
@@ -50,7 +52,7 @@ package "mcp_server.gateway" {
     class GatewayController
 }
 
-package "mcp_server.plugins.python" #DDDDDD {
+package "mcp_server.plugins.python_plugin" #DDDDDD {
     interface IPythonPlugin
     class PythonPlugin
 }

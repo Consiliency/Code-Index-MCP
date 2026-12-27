@@ -11,25 +11,27 @@ synthetic data and a dedicated per-run collection.
 1. Creates a two-file synthetic git repository (the v13 pilot corpus,
    `balance.py` and `catalog.py`) in a private temporary directory.
 2. Starts `index-it-mcp stdio` with a minimal environment: a per-run
-   `canary-<id>` profile (`<id>` is 128 random bits) in `SEMANTIC_PROFILES_JSON`, a private registry and
-   index directory, `SEMANTIC_AUTOSTART_QDRANT=false` and
+   `canary-<id>` profile (`<id>` is 128 random bits) in `SEMANTIC_PROFILES_JSON`
+   (with `--base-profile`, in a private file named by `MCP_PROFILES_PATH`), a private
+   registry and index directory, `SEMANTIC_AUTOSTART_QDRANT=false` and
    `PYTHON_DOTENV_DISABLED=1`. No caller variables leak into the server, apart
-   from `PATH` and the tree-sitter grammar cache locations.
+   from `PATH`, `UV_CACHE_DIR` and the tree-sitter grammar cache locations.
 3. Registers and reindexes the repository and requires `get_status` to report
    semantic readiness `ready`.
-4. Runs two opaque semantic queries. No query term of three or more characters
-   occurs in any fixture path or source, so the indexer's lexical overlap bonus
-   (`SemanticIndexer._query_overlap_bonus`, a substring match) is the same for
-   every result and only vector similarity orders them. Each expected file must be
-   the top hit, with `semantic_source == "semantic"`, the canary profile id and
-   one collection that matches readiness. The collection must sit in this run's
-   exact namespace (`ci__<repo hash>__canary-<id>__<generation>`, the registry's
-   naming scheme), have the probed dimension, and hold a non-sentinel vector for
-   each file (read back with an authenticated scroll; the provenance point does
-   not count).
+4. Runs two opaque semantic queries. No query word of three or more characters
+   shares its first five characters with a word in any fixture path or source, so
+   the indexer's lexical overlap bonus (`apply_overlap_bonus` in
+   `mcp_server/utils/retrieval_evidence.py`) is the same for every result and only
+   vector similarity orders them. Each expected file must be the top hit,
+   with `semantic_source == "semantic"`, the canary profile id and one collection
+   that matches readiness. The collection must sit in this run's exact namespace
+   (`ci__<repo hash>__canary-<id>__<generation hash>`, the registry's naming
+   scheme), have the probed dimension, and hold a point for each file (read back
+   with an authenticated scroll; the provenance point does not count).
 5. Requires anonymous `GET /collections` to return 401 before the run, every 0.5 s
-   while the server runs, and after cleanup. These checks are evaluated on every
-   path, and an anonymous-access failure outranks any other failure code.
+   while the server runs, and after cleanup. Once the first check has passed, the
+   others are evaluated on every path, and an anonymous-access failure outranks
+   any other failure code.
 6. Snapshots the collection list before the server starts. At the end, also on
    failure, deletes only collections that appeared after the snapshot and start
    with this run's exact `ci__<repo hash>__canary-<id>__` prefix. Nothing else is
@@ -62,10 +64,12 @@ URLs or hostnames. The exit status is 0 on pass and 1 on fail.
 | `--enrichment-url` | OpenAI-compatible summary base URL (default: `--embedder-url`). Semantic indexing requires authoritative summaries |
 | `--enrichment-model` | Summary model id (default `chat`) |
 | `--embedder-key-env` | Name of the variable holding the embedder/summary key |
-| `--base-profile NAME` | Test a bundled self-hosted profile, such as `oss_high`, with its own summary limit, distance and normalization, under the per-run id. The default is a minimal profile with a 30-second summary limit. Commercial profiles are refused |
+| `--base-profile NAME` | Test a bundled self-hosted profile, such as `oss_high`, with its own summary limit, distance and normalization, under the per-run id. `--model` and the probed dimension must match the profile. The default is a minimal profile with a 30-second summary limit. Commercial profiles are refused |
 | `--failure-log PATH` | Keep the server log when the run fails. The file must not exist yet. It is created with mode 600, can name endpoints and paths, and is not evidence to publish |
 | `--receipt PATH` | Write the receipt JSON to `PATH` |
 | `--entrypoint` | `index-it-mcp` executable (default: the one next to the running Python, then `PATH`, then the package imported by that Python) |
+| `--timeout` | Limit in seconds for the whole MCP session (default 900) |
+| `--tool-timeout` | Limit in seconds for one tool call (default 600) |
 
 ## Tier A: CI wiring (not acceptance)
 

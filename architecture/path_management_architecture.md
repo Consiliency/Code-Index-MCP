@@ -1,4 +1,13 @@
+> **Historical artifact — as-of 2025-06-11, may not reflect current behavior**
+
 # Path Management Architecture
+
+> This is a design proposal. Relative paths, content hashes and the `file_moves` table are in place since schema version 2, so the problem statement and the unchecked list below are out of date. The code samples differ from the current code:
+> - `PathResolver.normalize_path` raises `ValueError` for a path outside the repository.
+> - A file with the same content as another one is stored as its own entry.
+> - Search answers give absolute paths for files that exist; there is no option to change this.
+>
+> See `mcp_server/core/path_resolver.py` and `mcp_server/storage/sqlite_store.py`.
 
 ## Overview
 This document describes the comprehensive path management system that enables portable indexes by using relative paths as primary identifiers across all storage layers (SQLite, Qdrant vectors, and contextual embeddings) while tracking file moves efficiently without re-indexing unchanged content.

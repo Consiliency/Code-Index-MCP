@@ -36,7 +36,7 @@ uv sync --locked
 ### Tree-sitter Build Errors
 **Problem**: `error: Microsoft Visual C++ 14.0 is required`
 
-**Solution**:
+**Solution**: Common platforms get prebuilt wheels. Only a platform without one needs a compiler:
 - Windows: Install Visual Studio Build Tools
 - Linux: `sudo apt-get install build-essential`
 - Mac: `xcode-select --install`
@@ -45,14 +45,14 @@ uv sync --locked
 **Problem**: Windows tools still report long-path failures after cloning the repo.
 
 **Solution**:
-- Keep the checkout on the cleaned source tree; tracked files are held to the 160-character tracked-path limit and the release audit checks wheel member depth separately.
+- Keep the checkout on the cleaned source tree; tracked files are held to the 160-character tracked-path limit. `scripts/repo_clean_audit.py --wheel-depth` reports wheel member depth.
 - Prefer a short local clone path first.
 - If your machine or a third-party tool still hits Windows path limits, use `git config --global core.longpaths true` as a fallback after the repo tree is clean.
 
 ## Server Startup Problems
 
 ### Port Already in Use
-**Problem**: `ERROR: [Errno 48] Address already in use`
+**Problem**: `Address already in use`
 
 **Solution**:
 ```bash
@@ -65,29 +65,25 @@ mcp-index serve --port 9123
 ```
 
 ### Import Errors
-**Problem**: `ImportError: cannot import name 'app' from 'mcp_server.gateway'`
+**Problem**: `ModuleNotFoundError: No module named 'mcp_server'`
 
-**Solution**:
+**Solution**: From the project root, install the project into its environment:
 ```bash
-# Ensure you're in project root
-pwd  # Should show /path/to/Code-Index-MCP
-
-# Add project to Python path
-export PYTHONPATH="${PYTHONPATH}:$(pwd)"
+uv sync --locked
 ```
 
 ## Plugin Errors
 
-### Plugin Not Found
-**Problem**: `Plugin 'python' not found`
+### Plugin Not Available
+**Problem**: Files of one language are not indexed
 
-**Solution**:
-1. Check plugin is listed in `SPECIFIC_PLUGINS` in `mcp_server/plugins/plugin_factory.py`
-2. Verify plugin file exists in correct location
-3. Check for import errors in plugin
+**Solution**: Call the `list_plugins` MCP tool and read `state` and `remediation` in
+`plugin_availability`:
+- `missing_extra`: Java needs `uv sync --locked --extra java`; also name every other extra you use, because `uv sync` removes the others
+- `unsupported`: the default plugin sandbox has no module for this language; see `docs/SUPPORT_MATRIX.md`
 
 ### Tree-sitter Language Not Installed
-**Problem**: `Language 'python' not available`
+**Problem**: `grammar_unavailable`
 
 **Solution**:
 ```bash
@@ -126,17 +122,26 @@ mcp-index grammars prefetch
 ## API Errors
 
 ### 400 Bad Request
-**Problem**: `{"detail": "Invalid file path"}`
+**Problem**: `{"detail": {"code": "unsupported_search_mode"}}` or `unsupported_search_filters`
 
-**Solution**: Ensure file paths are absolute and within project directory
+**Solution**: Use another search `mode`, or remove the filters
 
-### 404 Not Found
-**Problem**: `{"detail": "Symbol not found"}`
+### 403 or 404 from `/reindex`
+**Problem**: `path_outside_selected_repository` or `Path not found`
 
-**Solution**: 
+**Solution**: `path` must exist inside the selected repository. It may be relative to the repository root.
+
+### Symbol Not Found
+**Problem**: `GET /symbol` returns `null`
+
+**Solution**:
 - Verify file has been indexed
 - Check symbol name spelling
-- Ensure correct file extension
+
+### 503 Service Unavailable
+**Problem**: `Index unavailable`
+
+**Solution**: Run `mcp-index repository list -v` and follow the printed remediation
 
 ### 500 Internal Server Error
 **Problem**: Server returns 500 error
@@ -178,8 +183,9 @@ chmod 644 problem_file.py
 ## Debug Mode
 
 ```bash
-# Start the admin gateway with verbose server logs
-uvicorn mcp_server.gateway:app --reload --log-level debug
+# Start the admin gateway with uvicorn's debug logs; application logs stay at INFO.
+# Needs JWT_SECRET_KEY and DEFAULT_ADMIN_PASSWORD.
+uvicorn mcp_server.gateway:app --port 8765 --reload --log-level debug
 ```
 
 ## Getting Help
@@ -187,8 +193,7 @@ uvicorn mcp_server.gateway:app --reload --log-level debug
 If you're still having issues:
 
 1. **Check existing issues**: [GitHub Issues](https://github.com/Consiliency/Code-Index-MCP/issues)
-2. **Ask in discussions**: [GitHub Discussions](https://github.com/Consiliency/Code-Index-MCP/discussions)
-3. **Create a bug report** with:
+2. **Create a bug report** with:
    - Error message and stack trace
    - Steps to reproduce
    - System information (OS, Python version)
@@ -198,7 +203,6 @@ If you're still having issues:
 
 | Error | Likely Cause | Solution |
 |-------|--------------|----------|
-| `ConnectionRefusedError` | Server not running | Start server with `mcp-index serve` |
-| `JSONDecodeError` | Invalid request body | Check API request format |
-| `TimeoutError` | Large file or slow system | Increase timeout settings |
+| `ConnectionRefusedError` | HTTP gateway not running | Start it with `mcp-index serve`. MCP clients use `mcp-index stdio` instead |
+| HTTP 422 | Invalid request body or parameters | Check API request format |
 | `MemoryError` | Out of RAM | Lower `MCP_MAX_MEMORY_MB` or file limits |

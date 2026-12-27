@@ -1,7 +1,14 @@
 # V13 Manual Execution
 
-Updated 2026-10-12. Branch: `codex/v13-audit-remediation`.
-Worktree: `/mnt/workspace/worktrees/viperjuice/Code-Index-MCP-v13-audit-remediation-closure`.
+Last updated November 10, 2026. The work was done on branch
+`codex/v13-audit-remediation` and merged to main as `3453137`
+(Code-Index-MCP#97). Release acceptance is recorded in
+`docs/operations/v13-release.md`.
+
+The publication entries and the Progress table give the state on that date. The
+checkpoint sections record their own day. Where they say that PREP is not
+accepted or that Code-Index-MCP#97 is a draft, the October 12 acceptance has
+replaced that.
 
 ## November 10 v1.6.0 Publication
 

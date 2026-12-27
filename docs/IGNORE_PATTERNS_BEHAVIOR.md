@@ -19,14 +19,15 @@ time. Files matching those patterns are not embedded into Qdrant. This prevents 
 external fixture directories (e.g. `test_workspace/`) from polluting vector search results
 and causing unnecessary embedding API spend during rebuilds.
 
-### 🔒 Sharing/Exporting (GitHub Artifacts)
+### 🔒 Sharing/Exporting (GitHub Releases)
 Secure export applies filename-based filtering before sharing:
 - Files matching `.gitignore` patterns are excluded
 - Files matching `.mcp-index-ignore` patterns are excluded  
 - Review the actual artifact before sharing
 - Credentials in ordinary source files can still be indexed and exported
+- `mcp-index artifact push --no-secure` turns this filter off
 
-**Example**: When you push an index to GitHub Artifacts, `.env` files are automatically excluded.
+**Example**: `mcp-index artifact push` leaves `.env` files out.
 
 ## Why This Approach?
 
@@ -50,9 +51,11 @@ dist/
 
 ### `.mcp-index-ignore`  
 Additional MCP exclusions extend the built-in defaults. An empty or comment-only
-file does not disable credential, cache, or generated-file exclusions:
+file does not disable credential, cache, or generated-file exclusions. The defaults
+also match ordinary names, such as `*secret*`, `*password*`, `vendor/` and
+`testdata/`; negate them to index such files:
 ```
-# External fixture repos (excluded from semantic index at build time)
+# External fixture repos
 test_workspace/
 test_repos/
 vendor/
@@ -74,12 +77,15 @@ temp/
 These patterns affect both lexical and semantic registered builds. An explicit
 negation such as `!.env.example` can admit a reviewed, credential-free example.
 It cannot override a separate `.gitignore` exclusion, a fixed excluded directory,
-or path confinement. An excluded parent directory still prevents traversal.
+path confinement, the exclusion of `.xml` files, or the size limit
+`MCP_MAX_FILE_SIZE_BYTES` (default 10 MiB). An excluded parent directory still
+prevents traversal.
 
 ## Existing Indexes
 
-Changing rules does not erase previous generations or shared artifacts. Rebuild
-the registered generation and check readiness before trusting indexed results.
+Changing rules does not erase previous generations or shared artifacts. Commit the
+changed rules, rebuild the registered generation and check readiness before trusting
+indexed results.
 Previously shared data requires separate exposure handling; exclusions do not
 revoke copies or rotate credentials.
 
@@ -114,7 +120,7 @@ walker. `SecureIndexExporter` also:
 1. Loads patterns from `.gitignore` and `.mcp-index-ignore`
 2. Creates a filtered copy of the SQLite database
 3. Excludes all files matching the patterns
-4. Creates an audit log of excluded files
+4. Reports how many files were included and excluded
 5. Packages the clean index for sharing
 
 Tests in `tests/test_ignore_patterns.py` cover default preservation, explicit

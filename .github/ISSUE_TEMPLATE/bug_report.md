@@ -27,8 +27,8 @@ If applicable, add screenshots to help explain your problem.
 
 **Environment (please complete the following information):**
  - OS: [e.g. Ubuntu 22.04, macOS 13.0]
- - Python version: [e.g. 3.8, 3.10]
- - Code-Index-MCP version: [e.g. 1.2.0]
+ - Python version: [e.g. 3.14]
+ - Code-Index-MCP version (`mcp-index --version`): [e.g. 1.6.0]
  - Installation method: [e.g. pip, docker, from source]
 
 **Logs**

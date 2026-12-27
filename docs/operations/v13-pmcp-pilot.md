@@ -5,7 +5,8 @@
 PILOT accepted on 2026-09-12 for source 366f6bca7765d545498f41b02014ae8ba105d2e2.
 This does not authorize fleet indexing or claim publication. Consult
 `docs/validation/v13/PILOT.json` and `docs/status/V13_EXECUTION.md` for the
-accepted artifact identities and remaining PREP/SHIP gates.
+accepted artifact identities. A renewed pilot passed on 2026-10-12 for candidate
+`799d9e8`, released as 1.4.1.
 
 PMCP is the provisioning entry point. The tested connection is PMCP Streamable
 HTTP to its downstream installed index-it-mcp STDIO child. FastAPI is a separate,
@@ -16,10 +17,9 @@ is the tested browser client; PMCP does not supply the dashboard tested here.
 
 The pilot prepares a wheel from a clean source candidate and installs it through
 an isolated uvx cache outside the checkout. Use its manifest's uvx_prefix, wheel
-SHA-256 and constraints file for candidate validation. The candidate still has
-historical package metadata 1.4.0; the published 1.4.0 package is NOT the v13
-candidate. PREP must select a new version and SHIP must verify registry delivery
-before that published version replaces the candidate-wheel reference.
+SHA-256 and constraints file for candidate validation. The September candidate had
+package metadata 1.4.0; the published 1.4.0 package is NOT the v13 candidate. v13
+was first published as 1.4.1; the current release is 1.6.0.
 
 Pin the Python interpreter and distribution, then launch index-it-mcp stdio.
 `scripts/v13_pmcp_pilot.py` runs on Python 3.14 (`PILOT_PYTHON`), the package
@@ -39,12 +39,11 @@ CLI registration and the downstream child must share these values:
 | Setting | Requirement |
 | --- | --- |
 | MCP_REPO_REGISTRY | Same explicit registry path |
-| MCP_INDEX_STORAGE_PATH | Same owned index root |
+| MCP_INDEX_STORAGE_PATH | Does not move a registered index; that always lives in `<checkout>/.mcp-index` |
 | MCP_ALLOWED_ROOTS | Only approved repository roots |
 | MCP_DEPLOYMENT_PROFILE | lexical_only initially; fleet_local only for approved inference |
 | SEMANTIC_SEARCH_ENABLED | false for lexical operation |
 | SEMANTIC_DEFAULT_PROFILE | Explicit matching profile; legacy-default for the lexical fixture |
-| MCP_AUTO_INDEX | false during controlled admission |
 | MCP_METRICS_PORT | Unset to disable; 0 for an ephemeral loopback port or an explicit owned local port |
 | MCP_CLIENT_SECRET | Optional shared secret injected privately; requires handshake before queries |
 
@@ -92,8 +91,8 @@ embeddings waited behind enrichment summaries in the single global request slot.
 Its ledger is consumed and read-only. The owner then amended concurrency to one
 in-flight request per provider role and conditionally approved one more pilot
 at .phase-loop/runs/v13-PILOT-allowance-20261012 with otherwise unchanged
-limits. It may run only after the exact candidate passes every gate and four
-new reviews. Each guard tracks the requests it admitted itself. An in-flight
+limits. That pilot passed on October 12 and its ledger is consumed.
+Each guard tracks the requests it admitted itself. An in-flight
 ledger row it did not admit is residue from an earlier, crashed process; it
 blocks every role, not just its own, until reviewed. No ledger reset, refund, or ordinary-test inference retry is
 authorized; see plans/phase-plan-v13-PREP.md for admission order and bounds.
@@ -199,12 +198,12 @@ Even accepted PILOT evidence permits only a controlled rollout decision. It does
 not index the fleet, expand platform/language support, approve learned reranking,
 or establish broad retrieval quality from a two-file synthetic corpus.
 
-On shutdown during an admitted mutation, a nonzero process exit is expected if
-work did not finish. Never clear a publication fence by hand. With semantic
-search enabled, the service itself puts an untouched published generation back
-in use: it reads as ready only while its commit is still the current one, and as
-`stale_commit` otherwise. In every other case the fence stays and the next sync
-rebuilds the index. Do not remove active SQLite sidecars, break Qdrant locks or
+A shutdown during an admitted mutation asks the build to stop. If it does not stop
+in time, the process exits nonzero. Never clear a publication fence by hand. The
+service itself puts a published generation that was healthy and is untouched back
+in use, with or without semantic search: it reads as ready only
+while its commit is still the current one, and as `stale_commit` otherwise. In
+every other case the fence stays and the next sync rebuilds the index. Do not remove active SQLite sidecars, break Qdrant locks or
 claim readiness that `mcp-index repository status` does not report.
 Stop only resources owned by the run and preserve evidence.
 

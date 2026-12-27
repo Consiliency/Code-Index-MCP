@@ -1,214 +1,89 @@
 # MCP Server Benchmark Suite
 
-This benchmark suite provides comprehensive performance testing and validation for the MCP Server, implementing the IBenchmarkRunner and IPerformanceMonitor interfaces to ensure all components meet the performance requirements specified in ROADMAP.md.
+`BenchmarkSuite` times parts of the server on generated files and checks the
+results against fixed targets. `BenchmarkRunner` runs the suite and writes reports.
 
-## Performance Requirements Validation ✅
+This document covers only that suite. The folder also holds comparison tools
+(`quick_comparison.py`, `mcp_comparison_benchmark.py`, `lexical_comparison.py`) and
+the harness for the [frozen retrieval evaluation](../../benchmarks/retrieval_eval/README.md).
 
-| Metric | Target | Implementation Status |
+## Targets
+
+| Metric | Target | Checked by the suite |
 |--------|--------|----------------------|
-| Symbol Lookup | < 100ms (p95) | ✅ Automated validation |
-| Semantic Search | < 500ms (p95) | ✅ Automated validation |
-| Indexing Speed | 10K files/minute | ✅ Throughput measurement |
-| Memory Usage | < 2GB for 100K files | ✅ Memory extrapolation |
+| Symbol lookup | < 100 ms (p95) | Yes |
+| Search | < 500 ms (p95) | Yes, with a text query |
+| Semantic search | < 500 ms (p95) | No: the suite runs with semantic search off |
+| Indexing speed | 10K files/minute | Yes: plugin parsing of 1,000 generated files |
+| Memory usage | < 2 GB for 100K files | Yes: estimated from 10,000 files |
 
-## Interface Compliance
-
-The benchmark framework implements multiple interface contracts:
-
-### IBenchmarkRunner (BenchmarkRunner)
-- `run_indexing_benchmark()` - Validates indexing throughput
-- `run_search_benchmark()` - Tests search performance across query types
-- `run_memory_benchmark()` - Measures memory usage at scale
-- `generate_benchmark_report()` - Creates comprehensive performance reports
-
-### IPerformanceMonitor & IIndexPerformanceMonitor (BenchmarkSuite)
-- Real-time timer management with `start_timer()` / `stop_timer()`
-- Performance metrics collection with `record_indexing_time()` / `record_search_time()`
-- Statistical analysis with `get_performance_metrics()` and `get_slow_queries()`
-- SLO validation with `validate_performance_requirements()`
-
-## Implementation Components
-
-### Index Engine Performance Features
-- **Incremental Updates**: File hash-based change detection using MD5
-- **Batch Processing**: Configurable concurrency with semaphore-based rate limiting
-- **Progress Tracking**: Throughput calculation and task monitoring
-- **Cache Management**: File metadata and hash caching for performance
-
-### Query Optimizer Performance Features
-- **Multi-factor Cost Model**: CPU, I/O, and memory cost estimation
-- **Query Selectivity**: Statistics-based filter optimization
-- **Index Selection**: Cost-based index usage decisions
-- **Result Caching**: Automatic cache key generation for expensive queries
-
-### Supported Query Types for Benchmarking
-- **Symbol Search**: Functions, classes, variables lookup
-- **Text Search**: Full-text search with SQLite FTS5
-- **Fuzzy Search**: Approximate matching with trigrams
-- **Semantic Search**: Vector-based similarity (when available)
-- **Reference Search**: Symbol usage location finding
+The suite also times a pattern query and repeated and unknown symbol lookups. It
+does not check these against a target.
 
 ## Running Benchmarks
 
-### Using pytest-benchmark
-
-Run individual benchmarks with pytest:
+Use a source checkout with the `dev` extra:
 
 ```bash
-# Run all benchmarks
-pytest tests/test_benchmarks.py -v --benchmark-only
+uv sync --locked --extra dev
+source .venv/bin/activate
 
-# Run specific benchmark group
-pytest tests/test_benchmarks.py -k "symbol_lookup" --benchmark-only
+# All benchmarks
+pytest tests/test_benchmarks.py --benchmark-enable --benchmark-only --no-cov
 
-# Generate detailed benchmark report
-pytest tests/test_benchmarks.py --benchmark-only --benchmark-autosave
+# One benchmark
+pytest tests/test_benchmarks.py -k "symbol_lookup" --benchmark-enable --benchmark-only --no-cov
+
+# Save the results under .benchmarks/
+pytest tests/test_benchmarks.py --benchmark-enable --benchmark-only --benchmark-autosave --no-cov
 ```
 
-### Using the Standalone Runner
+`--benchmark-enable` is needed because `pytest.ini` turns benchmarks off.
 
-Run the complete benchmark suite:
-
-```bash
-# Quick benchmarks
-python -m mcp_server.benchmarks.run_benchmarks --quick
-
-# Full benchmark suite
-python -m mcp_server.benchmarks.run_benchmarks --full
-
-# Compare with previous results
-python -m mcp_server.benchmarks.run_benchmarks --compare
-
-# Specific plugins only
-python -m mcp_server.benchmarks.run_benchmarks --plugins python,javascript
-```
-
-### Programmatic Usage
+`python -m mcp_server.benchmarks.run_benchmarks` does not work at present: it
+stops with an `ImportError`, because it imports plugin class names that do not
+exist. `run_baseline` stops for the same reason. For the full suite use Python:
 
 ```python
-from mcp_server.benchmarks import BenchmarkSuite, BenchmarkRunner
-from mcp_server.plugins.python_plugin import PythonPlugin
-from mcp_server.plugins.js_plugin import JavaScriptPlugin
+from mcp_server.benchmarks import BenchmarkRunner
+from mcp_server.plugins.js_plugin import Plugin as JavaScriptPlugin
+from mcp_server.plugins.python_plugin import Plugin as PythonPlugin
 
-# Create plugins
-plugins = [PythonPlugin(), JavaScriptPlugin()]
-
-# Run benchmarks
 runner = BenchmarkRunner()
-result = runner.run_benchmarks(plugins)
+result = runner.run_benchmarks([PythonPlugin(), JavaScriptPlugin()])
 
-# Check if SLOs are met
 if all(result.validations.values()):
-    print("All performance requirements met!")
+    print("All checked targets met")
 else:
-    print("Some requirements failed:", result.validations)
+    print("Some targets missed:", result.validations)
 ```
 
-## Benchmark Components
+For the same reason `run_indexing_benchmark()`, `run_search_benchmark()` and
+`run_memory_benchmark()` of `BenchmarkRunner` return an error result at present.
 
-### BenchmarkSuite
+## Output
 
-The main benchmark suite that runs performance tests:
+`run_benchmarks()` writes to `benchmark_results/`, or to the directory given to
+`BenchmarkRunner`:
 
-- `benchmark_symbol_lookup()`: Tests symbol definition lookup performance
-- `benchmark_search()`: Tests fuzzy and semantic search performance
-- `benchmark_indexing()`: Measures file indexing throughput
-- `benchmark_memory_usage()`: Tracks memory consumption for different codebase sizes
-- `benchmark_cache_performance()`: Evaluates cache hit/miss performance
+- `benchmark_report.html` and `benchmark_summary.txt`: metrics, targets and errors
+- `benchmark_YYYYMMDD_HHMMSS.json`: this run
+- `benchmark_history.json`: all saved runs
 
-### BenchmarkRunner
+Two more files are written only on request: `ci_metrics.json` by
+`runner.export_for_ci(result)`, and `comprehensive_report.txt`, with the change from
+the previous run, by `await runner.generate_benchmark_report()`.
 
-Orchestrates benchmark execution and reporting:
+## Comparing Runs
 
-- Runs complete benchmark suites
-- Saves results with history tracking
-- Detects performance regressions
-- Generates HTML and text reports
-- Exports CI-friendly metrics
+A saved run is compared with itself, so it never reports a regression. To compare
+with the last saved run, do not save the new one:
 
-### PerformanceMetrics
-
-Tracks performance measurements:
-
-- Timing samples (min, max, mean, median, p95, p99)
-- Memory usage
-- CPU utilization
-- SLO validation
-
-## Output Reports
-
-The benchmark suite generates several reports:
-
-1. **HTML Report** (`benchmark_report.html`):
-   - Visual performance metrics
-   - SLO validation status
-   - Regression analysis
-   - Historical trends
-
-2. **Text Summary** (`benchmark_summary.txt`):
-   - Console-friendly summary
-   - Key metrics and validation results
-
-3. **JSON Results** (`benchmark_YYYYMMDD_HHMMSS.json`):
-   - Complete benchmark data
-   - Machine-readable format
-   - Historical tracking
-
-4. **CI Metrics** (`ci_metrics.json`):
-   - Simplified metrics for CI/CD
-   - Pass/fail status
-   - Key performance indicators
-
-## Integration with CI/CD
-
-### GitHub Actions Example
-
-```yaml
-- name: Run Performance Benchmarks
-  run: |
-    python -m mcp_server.benchmarks.run_benchmarks --compare
-    
-- name: Upload Benchmark Results
-  uses: actions/upload-artifact@v3
-  with:
-    name: benchmark-results
-    path: benchmark_results/
-    
-- name: Check Performance SLOs
-  run: |
-    python -c "
-    import json
-    with open('benchmark_results/ci_metrics.json') as f:
-        data = json.load(f)
-    if not data['passed']:
-        print('Performance requirements not met!')
-        exit(1)
-    "
+```python
+result = runner.run_benchmarks(plugins, save_results=False)
+print(getattr(result, "regression_report", "no saved run"))
 ```
 
-## Performance Tips
+It lists every metric whose p95 changed by more than 10%.
 
-1. **Warm-up Runs**: The suite includes warm-up iterations to stabilize measurements
-2. **Statistical Significance**: Uses p95/p99 percentiles instead of averages
-3. **Isolation**: Run benchmarks on idle systems for consistent results
-4. **Regression Detection**: Automatically compares with previous runs (10% threshold)
-
-## Troubleshooting
-
-### High Variance in Results
-
-- Ensure system is idle during benchmarks
-- Increase iteration counts for more stable results
-- Check for background processes affecting performance
-
-### Memory Measurements
-
-- Memory usage includes Python interpreter overhead
-- Use relative measurements between runs
-- Force garbage collection between tests
-
-### Regression Detection
-
-- First run creates baseline (no regression check)
-- Subsequent runs compare against history
-- Adjust threshold with `threshold_percent` parameter
+Run benchmarks on an idle system. Memory figures include the Python interpreter.

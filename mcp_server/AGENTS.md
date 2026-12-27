@@ -2,208 +2,143 @@
 
 This file defines the capabilities and constraints for AI agents working with the MCP server core implementation.
 
-## Current Implementation Status: 100% Complete - PRODUCTION READY 🎉
+## Current Implementation Status
 
-### What's Actually Working (FULLY OPERATIONAL)
-- ✅ **FastAPI Gateway**: Complete endpoints `/symbol`, `/search`, `/status`, `/plugins`, `/reindex`
-- ✅ **Enhanced Dispatcher**: Caching, routing, error handling, auto-initialization
-- ✅ **Plugin Framework**: Specialized plugins plus generic registry coverage; see `../docs/SUPPORT_MATRIX.md`
-- ✅ **Specialized Plugins**: Python, C, C++, JavaScript, Dart, HTML/CSS with semantic support
-- ✅ **Storage Layer**: SQLite + FTS5 search, optional Qdrant vector database
-- ✅ **File Watcher**: Real-time monitoring with automatic re-indexing (Watchdog integrated)
-- ✅ **Semantic Search**: Voyage AI embeddings with graceful fallback
-- ✅ **Security Layer**: JWT authentication, role-based access (auth_manager.py)
-- ✅ **Metrics Collection**: Prometheus integration (metrics/ directory)
-- ✅ **Cache Management**: Query caching, plugin instance caching
-- ✅ **Error Handling**: Comprehensive logging and error recovery
-- ✅ **Document Processing**: Markdown and PlainText plugins (recently implemented)
+Beta. `../docs/SUPPORT_MATRIX.md` states the support tier of each surface and language.
 
-### All Work Completed (PRODUCTION READY)
-- ✅ **Document Processing**: Markdown/PlainText plugins fully implemented and tested
-- ✅ **Specialized Language Plugins**: All 13 specialized plugins complete (Java, Go, Rust, C#, Swift, Kotlin, TypeScript, Python, C, C++, JavaScript, Dart, HTML/CSS)
-- ✅ **Performance Benchmarks**: Complete benchmark suite with published results
-- ✅ **Production Automation**: Full CI/CD pipeline with automated deployment
-- ✅ **Documentation**: Comprehensive validation and documentation complete
-
-## Agent Capabilities
-
-### Server Management
-- Start/stop the FastAPI server (basic functionality only)
-- ~~Monitor server health~~ (NOT IMPLEMENTED)
-- Manage plugin lifecycle (basic loading only)
-- ~~Handle file watching~~ (NOT CONNECTED to indexing)
+### What is implemented
+- **STDIO MCP server** (`cli/stdio_runner.py`): the primary surface. Tools: `symbol_lookup`, `search_code`, `get_status`, `list_plugins`, `reindex`, `write_summaries`, `summarize_sample`, `handshake`
+- **FastAPI gateway** (`gateway.py`): secondary, for admin and diagnostics. Main endpoints: `/symbol`, `/search`, `/status`, `/plugins`, `/reindex`
+- **Dispatcher** (`dispatcher/`): plugin routing by file extension, indexing, search and symbol lookup
+- **Specialized plugins** (`plugins/`): Python, C, C++, JavaScript, TypeScript, Dart, HTML/CSS, Java (needs the `java` extra), Go, Rust, C#, Swift, Kotlin, Markdown
+- **Storage** (`storage/`): SQLite with FTS5; Qdrant holds the vectors for semantic search
+- **File watcher** (`watcher/`, `watcher_multi_repo.py`): syncs the index of a registered repository to its commits; uncommitted edits are not indexed
+- **Semantic search** (optional): Voyage AI or an OpenAI-compatible endpoint. While it is not ready, a semantic query is refused, not answered from text search
+- **Security** (`security/`): JWT login, roles and rate limiting for the gateway
+- **Health and metrics**: `/health`, `/ready`, `/liveness`; Prometheus metrics (`metrics/`) need the `semantic` or `production` extra
+- **Cache** (`cache/`): query results of the gateway
 
 ### Language Plugins Overview
-This directory contains language-specific plugins for the code indexing system.
+The language plugins are in `plugins/`.
 The current support contract is documented in `../docs/SUPPORT_MATRIX.md`;
 do not treat every registry language as equivalent under default sandbox mode.
-
-#### Plugin Implementation Status
-- ✅ **Python Plugin**: FULLY IMPLEMENTED
-  - Uses Tree-sitter for parsing (NOT AST module)
-  - Uses Jedi for symbol lookup and references
-  - Supports fuzzy text search
-  - Pre-indexes all .py files on startup
-
-- ❌ **Stub Plugins** (NOT IMPLEMENTED):
-  - C Plugin: Empty stub with `...` methods
-  - C++ Plugin: Empty stub with `...` methods
-  - JavaScript Plugin: Empty stub with `...` methods
-  - Dart Plugin: Empty stub with `...` methods
-  - HTML/CSS Plugin: Empty stub with `...` methods
-
-### Plugin Development
-- Create new language plugins (must implement IPlugin interface)
-- Extend existing plugins
-- Debug plugin issues (limited - no proper logging)
-- ~~Optimize plugin performance~~ (No performance features)
-
-### API Development
-- Add new endpoints (basic FastAPI)
-- Modify existing endpoints
-- Update request/response models
-- ~~Implement authentication~~ (NOT IMPLEMENTED)
-
-### File System
-- Monitor file changes (watchdog installed but not connected)
-- ~~Handle file events~~ (TODO in code)
-- ~~Manage indexing state~~ (No persistent state)
-- ~~Coordinate cloud sync~~ (STUB ONLY)
-
-## Agent Constraints
-
-1. **Current Limitations**
-   - No persistent storage - everything is in memory
-   - File watcher doesn't trigger re-indexing
-   - No error recovery mechanisms
-   - No performance optimization
-   - No security features
-
-2. **Missing Components**
-   - Database integration (SQLite planned)
-   - Cache layer
-   - Metrics collection
-   - Health monitoring
-   - Rate limiting
-   - Authentication/authorization
-
-3. **Implementation Gaps**
-   - Dispatcher has no plugin matching by file extension
-   - No index update mechanism
-   - No search ranking or relevance scoring
-   - No semantic search (despite parameter)
+Plugins run in a sandbox unless `MCP_PLUGIN_SANDBOX_DISABLE=1` is set. Languages
+without a sandbox module, such as plain text, have no plugin in the default mode.
 
 ## ESSENTIAL_COMMANDS
 
 ```bash
-# Development Server
-uvicorn mcp_server.gateway:app --reload --host 0.0.0.0 --port 8000
+# MCP server (primary)
+uv run mcp-index stdio
 
-# Testing Implementation
-pytest tests/test_gateway.py -v
-pytest tests/test_dispatcher.py -v  
-pytest tests/test_python_plugin.py -v
+# Admin gateway on http://127.0.0.1:8765
+# Needs JWT_SECRET_KEY (32 characters or more) and DEFAULT_ADMIN_PASSWORD (8 or more,
+# with three of upper case, lower case, digit, symbol)
+uv run mcp-index serve --reload
 
-# Plugin Testing
-python -m mcp_server.plugins.python_plugin.plugin  # Test plugin directly
+# Testing Implementation (needs the dev extra, see DEVELOPMENT_ENVIRONMENT)
+# --no-cov: the 35% coverage floor in pytest.ini is for the whole suite
+uv run pytest tests/test_gateway.py -v --no-cov
+uv run pytest tests/test_dispatcher.py -v --no-cov
+uv run pytest tests/test_python_plugin.py -v --no-cov
 
 # API Testing
-curl http://localhost:8000/status
-curl "http://localhost:8000/symbol?symbol_name=parse&file_path=mcp_server/gateway.py"
-curl "http://localhost:8000/search?query=def%20parse&limit=10"
+# TOKEN is the access_token from POST /api/v1/auth/login
+# (JSON body: username "admin", password DEFAULT_ADMIN_PASSWORD)
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8765/status
+curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8765/symbol?symbol=parse"
+curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8765/search?q=def%20parse&limit=10"
 
 # Debugging
-mcp-index stdio 2>stderr.log  # Server logs go to stderr
+uv run mcp-index stdio 2>stderr.log  # Server logs go to stderr
 tail -f "$MCP_LOG_FILE"  # Only if MCP_LOG_FILE is set
 ```
 
 ## CODE_STYLE_PREFERENCES
 
 ```python
-# Implementation Patterns (discovered from existing code)
-# FastAPI endpoints with structured responses
-@app.get("/symbol")
-async def get_symbol(symbol_name: str, file_path: Optional[str] = None):
-    return {"status": "success", "data": result, "timestamp": datetime.now()}
+# Plugin interface (plugin_base.py), signatures only
+class Plugin(IPlugin):
+    lang = "python"
+    def supports(self, path: str | Path) -> bool: ...
+    def indexFile(self, path: str | Path, content: str) -> IndexShard: ...
+    def getDefinition(self, symbol: str) -> SymbolDef | None: ...
+    def findReferences(self, symbol: str) -> Iterable[Reference]: ...
+    def search(self, query: str, opts: SearchOpts | None = None) -> Iterable[SearchResult]: ...
 
-# Plugin Base Pattern
-class LanguagePlugin(PluginBase):
-    def index(self, file_path: str) -> Dict
-    def getDefinition(self, symbol: str, context: Dict) -> Dict
-    def getReferences(self, symbol: str, context: Dict) -> List[Dict]
-    def search(self, query: str, options: Dict) -> List[Dict]
-
-# Error Handling Pattern
-try:
-    result = await dispatcher.dispatch_request(...)
-except Exception as e:
-    return {"status": "error", "error": str(e), "timestamp": datetime.now()}
+# Gateway: /symbol and /search return the result itself; errors raise HTTPException
 
 # Type Hints Required
-from typing import Dict, List, Optional, Union
 ```
 
 ## ARCHITECTURAL_PATTERNS
 
 ```python
 # MCP Server Architecture Components
-gateway.py          # FastAPI endpoints, request routing
-dispatcher.py       # Plugin routing and lifecycle
-plugin_base.py      # Abstract base for all plugins
-plugin_system/      # Plugin discovery and management
+cli/               # mcp-index commands and the STDIO server
+gateway.py         # FastAPI endpoints
+dispatcher/        # Plugin routing, indexing, search and lookup
+plugin_base.py     # IPlugin, the interface of all plugins
+plugins/           # Language plugins, plugin_factory.py, language_registry.py
+plugin_system/     # Plugin discovery and management
+sandbox/           # Worker processes for sandboxed plugins
 storage/           # SQLite persistence layer
+indexer/           # BM25 and hybrid search, reranking
+watcher/           # File watcher and Git ref poller
+health/            # Repository readiness
+security/          # Gateway login and rate limiting, allowed paths
+artifacts/         # Publishing and downloading index artifacts
 utils/             # TreeSitter wrapper, indexing utilities
 
 # Plugin Discovery Pattern
-# Plugins auto-registered in dispatcher initialization
-# File extensions mapped to language plugins
+# plugins/plugin_factory.py creates the plugin of a language
+# plugins/language_registry.py maps file extensions to languages
 
-# Caching Pattern (when implemented)
-# Content-based caching in dispatcher
-# Query result caching for performance
+# Caching Pattern
+# cache/query_cache.py caches query results of the gateway
 ```
 
 ## NAMING_CONVENTIONS
 
 ```python
 # Files: snake_case.py
-gateway.py, dispatcher.py, plugin_base.py
+gateway.py, plugin_factory.py, plugin_base.py
 sqlite_store.py, file_watcher.py
 
 # Classes: PascalCase
-class FileWatcher, class PluginBase, class AuthManager
+class FileWatcher, class PluginFactory, class AuthManager
 
 # Functions: snake_case
-def get_definition(), def cache_symbol_lookup()
+def cache_symbol_lookup(), def setup_logging()
+# The IPlugin methods are camelCase: indexFile, getDefinition, findReferences
 
 # Plugin Structure
 mcp_server/plugins/{language}_plugin/
 ├── __init__.py
 ├── plugin.py          # Main plugin implementation
-└── AGENTS.md          # Plugin-specific guidance
+└── AGENTS.md          # Plugin-specific guidance (some plugins)
 ```
 
 ## DEVELOPMENT_ENVIRONMENT
 
 ```bash
-# Python Setup
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
-uv sync --locked
+# Python 3.14 or later; uv creates .venv
+uv sync --locked --extra dev
 uv run mcp-index --version
 
 # FastAPI Development
-# Auto-reload enabled by default in uvicorn command
-# API docs available at: http://localhost:8000/docs
+# --reload restarts the gateway when a source file changes
+# API docs available at: http://127.0.0.1:8765/docs
 
 # Testing Environment
-pytest --version
+uv run pytest --version
 # Use fixtures from tests/conftest.py
 # Test isolation with temporary directories
 
 # Plugin Development
 # Follow python_plugin as reference implementation
-# Tree-sitter grammars auto-installed via tree-sitter-languages
+# tree-sitter-language-pack downloads grammars on first use;
+# `mcp-index grammars prefetch` gets them ahead of time
 ```
 
 ## TEAM_SHARED_PRACTICES
@@ -222,36 +157,7 @@ pytest --version
 # - Handle errors gracefully
 
 # Performance Considerations:
-# - Cache plugin results in dispatcher
 # - Use async/await for I/O operations
 # - Lazy loading for large codebases
 # - Monitor memory usage during indexing
 ```
-
-## What Actually Works
-
-1. **Basic API**:
-   - GET `/symbol?symbol=name` - Returns symbol definition if found
-   - GET `/search?q=query&semantic=false&limit=20` - Returns search results
-   - Both require dispatcher to be initialized
-
-2. **Plugin System**:
-   - Plugins can be loaded and registered
-   - Dispatcher routes requests to all plugins
-   - Python plugin can do basic symbol lookup with Jedi
-
-3. **File Watching**:
-   - Watchdog observers are created
-   - File change events are detected
-   - BUT: No indexing is triggered (TODO in code)
-
-## Development Priorities
-
-1. **Connect file watcher to indexing** (fix TODO in watcher.py)
-2. **Implement local storage** (SQLite with FTS5)
-3. **Add proper error handling and logging**
-4. **Complete Python plugin implementation**
-5. **Add at least one more language plugin**
-6. **Implement basic caching**
-7. **Add health check endpoint**
-8. **Document actual API usage** 

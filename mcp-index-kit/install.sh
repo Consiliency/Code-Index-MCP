@@ -323,23 +323,32 @@ This directory contains the code index for this repository, managed by the MCP I
 
 ## Contents
 
-- \`code_index.db\` - SQLite database containing code symbols and search index
-- \`.index_metadata.json\` - Metadata about the index (version, creation time, etc.)
+- \`current.db\`, or a file in \`generations/\` after a rebuild - SQLite database with the code symbols and the search index
+- \`.index_metadata.json\` - Embedding metadata; only with semantic search
 
 ## Usage
 
-The index is automatically managed by GitHub Actions. To use it locally:
+The GitHub workflow only uploads an archive; it does not fill this directory. To
+build the index here:
 
-1. Install the MCP extension for your IDE
-2. The extension will automatically detect and use this index
-3. Enjoy fast code navigation and search!
+\`\`\`bash
+pip install index-it-mcp==1.6.0
+mcp-index grammars prefetch
+export SEMANTIC_SEARCH_ENABLED=false   # unless a semantic provider is configured
+# Once: add .mcp-index/ to .gitignore and commit that; the index contains your source text
+mcp-index repository register .
+mcp-index repository sync
+\`\`\`
+
+Then connect your MCP client to \`mcp-index stdio\`.
 
 ## Disabling
 
-To disable MCP indexing:
-1. Set \`MCP_INDEX_ENABLED=false\` in your repository settings
-2. Or delete the \`.github/workflows/mcp-index.yml\` file
-3. Or set \`"enabled": false\` in \`.mcp-index.json\`
+- The workflow: set the GitHub Actions variable \`MCP_INDEX_ENABLED\` to \`false\`, or
+  delete \`.github/workflows/mcp-index.yml\`.
+- All indexing of this repository: set \`"enabled": false\` in \`.mcp-index.json\`.
+  Version 1.6.0 does not honour this in every command. The workflow does not read
+  this file, so turn it off too.
 
 ## More Information
 
@@ -406,9 +415,9 @@ main() {
     echo "1. Review and customize ${CONFIG_FILE} if needed"
     echo "2. Review and customize ${IGNORE_FILE} if needed"
     echo "3. Commit the changes: git add . && git commit -m 'Add MCP index management'"
-    echo "4. Push to trigger index building: git push"
+    echo "4. Push: the workflow uploads an index archive. To build the index here, see .mcp-index/README.md"
     echo
-    echo "To disable indexing later, run: echo 'false' > .mcp-index-enabled"
+    echo "To disable indexing later, see 'Disabling' in .mcp-index/README.md"
     echo
     print_info "Happy coding! 🚀"
 }

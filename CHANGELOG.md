@@ -7,8 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-[Unreleased]: # placeholder for post-rc5 work
-
 ### Security
 
 - **`MCP_ALLOWED_ROOTS` also limits symbol, graph and STDIO search answers.**
@@ -138,8 +136,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `summarization: true`. It names no summary address, and
     `SEMANTIC_ENRICHMENT_BASE_URL` does not apply to it, so summaries go to a
     hosted provider if its key is set and the deployment profile allows it. To
-    stop that, write `summarization: {enabled: false}`, or name your endpoint in
+    stop that, switch summaries off, or name your endpoint in
     `summarization.base_url` (in JSON: `build_metadata.enrichment_api_base`).
+    In a profile file, plain `summarization: false` keeps the existing vectors of
+    such a profile. `summarization: {enabled: false}` works too, but an existing
+    index then has no semantic search until you run `mcp-index repository sync
+    --force-full`.
 
   **When upgrading:**
   - If an address variable for summaries was set but empty, stored summaries are
@@ -206,27 +208,78 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a quarantined copy of the old index keeps it as well; the output names that
   file and what to do with it. Deleting a collection also clears its entries
   from the live index's list of vectors to delete.
-- **The semantic canary can test a bundled self-hosted profile**
-  (Consiliency/Code-Index-MCP#113). `scripts/semantic_canary.py --base-profile
-  oss_high` uses that profile's own summary limit. `--failure-log` keeps the
+- **Write summaries before a semantic build** (Consiliency/Code-Index-MCP#121).
+  `mcp-index repository summarize REPO` stores missing summaries in the published
+  index. `--limit` and `--max-seconds` bound a run, and the next run continues.
+  The next `mcp-index repository sync --force-full` reuses them.
+  `SEMANTIC_SUMMARY_PASS_BUDGET` sets how many summary passes one build may make
+  (default 8, 0 for no limit).
+- **Optional role ranking and summary decisions, off by default.** `search_code`
+  and the Python client accept `role` (`defines`, `calls`, `tests` or `config`).
+  It is used only with `RERANKER_TYPE=role-decision` and
+  `MCP_ROLE_DECISIONS` set to `enforce` or `shadow`. With
+  `MCP_SUMMARY_DECISIONS=enforce`, simple Python code is described locally,
+  without a model. The `shadow` mode of either can send source code to TypeSafe
+  AI. It needs `MCP_DEPLOYMENT_PROFILE=commercial`,
+  `MCP_ALLOW_COMMERCIAL_EGRESS=1` and `TYPESAFE_API_KEY`. See
+  `docs/SUPPORT_MATRIX.md`.
+- **Time limits for large repositories** (Consiliency/Code-Index-MCP#112). In a
+  build, copying the index fails only after 120 seconds without progress
+  (`MCP_INDEX_SNAPSHOT_STALL_SECONDS`), not after 30 seconds in total. Each Git
+  command that reads or checks the commit may take 300 seconds
+  (`MCP_INDEX_GIT_TIMEOUT_SECONDS`).
+- **Semantic canary** (Consiliency/Code-Index-MCP#113).
+  `scripts/semantic_canary.py` checks semantic search end to end against a Qdrant
+  server that needs a key. `--base-profile oss_high` tests that bundled profile
+  with its own summary limit. `--failure-log` keeps the
   server log of a failed run in a private file. The canary runs the installation
   it was started from, not another version on `PATH`.
 
 ### Changed
 
+- **Python 3.14 is required** (was 3.12). On Python 3.12 or 3.13, pip installs
+  1.6.0 instead. The container images and the devcontainer use 3.14 too.
+- **Search keeps working while an index is built**
+  (Consiliency/Code-Index-MCP#145). `search_code` and `symbol_lookup` answer from
+  the published index while a build for the checked-out commit runs, if that
+  index was healthy and no tracked file is edited. Before, they refused every
+  query until the build ended. If the published index is for an older commit, the
+  answer carries `readiness` with `stale_commit` and a `note`; the HTTP gateway
+  still refuses then. Readiness has a new `rebuild` object. During such a build,
+  `write_summaries`, and `summarize_sample` with `persist: true`, are refused, with
+  `rebuild_in_progress` if the index is `ready`.
+- **Conflicting search options are refused.** `semantic` together with `fuzzy`
+  returns `semantic_mode_conflict` in `search_code` and the Python client. Gateway
+  `/search` answers `400` to `semantic=true` with `mode=hybrid`, `bm25` or
+  `fuzzy`, to an unknown `mode`, and to `file_path`, `symbol_type` or `offset`.
+  Hybrid search is text-only: use `mode=semantic` for semantic search. Turning on
+  the semantic part of hybrid search with `PUT /search/config/methods` returns
+  `409`.
+- **An unknown tool name is a JSON-RPC error.** The STDIO server answers `-32602`
+  with the available tools in `data`, not a tool result.
+- **Language plugins no longer write vector collections of their own**, such as
+  `code-embeddings-python` (Consiliency/Code-Index-MCP#121). Semantic search uses
+  only the collection of the published index. If no other project uses the old
+  ones, delete them by name with `mcp-index repository collections delete NAME...
+  --yes --include-unknown`.
 - **Gateway search maintenance targets one repository**
   (Consiliency/Code-Index-MCP#165). `POST /search/optimize` and
   `POST /search/rebuild` now select a repository as `/search` does and change
-  only its published index, in one transaction under the writer lock. They
-  return `409` instead of reporting success when a rebuild, another writer or a
-  replaced index file would lose the change. Once any repository is registered,
-  or when the registry cannot be read at startup, a call that selects no ready
-  repository returns `503`; it no longer changes the startup index.
+  only its published index, in one transaction under the writer lock. They also
+  drop this gateway's cached `/search` and `/symbol` results for it. They return
+  `409` instead of reporting success when a rebuild, another writer or a replaced
+  index file would lose the change. Its `code` names the reason, such as
+  `writer_busy`, `rebuild_in_progress`, `registry_unreadable` or a readiness code;
+  `generation_changed` can also mean that the repository was unregistered or
+  marked stale. Once any repository is registered, or when the registry cannot be
+  read at startup, a call that selects no ready repository returns `503` with
+  `remediation`; it no longer changes the startup index.
 - **BAML 0.28.0.** The Python bridge, generator and checked-in SDK now use
   0.28.0. Generated summarization functions are async by default. Run recording
   remains off unless explicitly enabled through `MCP_BAML_TELEMETRY`.
-- **treesitter-chunker 8.x** (`treesitter-chunker>=8,<9`, locked 8.0.0). Indexes
-  are stamped `treesitter_chunk_id_v8`. An index built with 7.x or older reports
+- **treesitter-chunker 8.x** (`treesitter-chunker>=8,<9`, locked 8.0.0). It needs
+  exactly `tree-sitter-language-pack==1.20.0`. Indexes are stamped
+  `treesitter_chunk_id_v8`. An index built with 7.x or older reports
   `scheme_mismatch`, fails closed and needs one full rebuild: run `mcp-index
   repository sync`, or the `reindex` tool. With semantic search on, it also
   embeds every file again. A server or watch of this version starts that rebuild
@@ -308,19 +361,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`--rebuild-on-schema-mismatch` has no effect.** `mcp-index stdio` and
   `mcp-index serve` still accept it, and print the command to use instead:
   `mcp-index repository sync --force-full`.
-- **Search maintenance results and messages.** `/search/optimize` and
-  `/search/rebuild` now also drop this gateway's cached `/search` and `/symbol`
-  results for the repository. A `409` is more specific: it can now return
-  `registry_unreadable`, or a readiness code such as `stale_commit`.
-  `generation_changed` can also mean that the repository was unregistered or
-  marked stale. A `503` from these two endpoints for an unavailable repository
-  includes `remediation`.
 - **`.env.native` no longer turns on cross-repository search.** Set
   `MCP_ENABLE_MULTI_REPO=true` to get it back.
 - **No log file in the current folder.** STDIO servers, the gateway and the
   Python client no longer create `mcp_server.log` there. They log to stderr, and
   also to a file when `MCP_LOG_FILE` is set. That variable had no effect before;
-  now a path that cannot be written stops startup.
+  now a path that cannot be written stops startup, and the error names the
+  setting and the path.
 - **`scripts/setup_environment.py` leaves tracked files alone.** `--native`
   writes to the ignored `.env.local`, keeps an existing one, and leaves out keys
   already set in `.env`. `--docker` no longer rewrites the tracked
@@ -371,7 +418,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   did not turn it on. New configurations no longer set `MCP_REPO_REGISTRY`, so
   the server sees what `mcp-index repository register` adds. If your existing
   `.mcp.json` sets it, remove that line or register with the same value.
-- Unused configuration backups and old test scripts are removed.
 - **`mcp-index repository watch --all --daemon` also builds missed commits**
   (Consiliency/Code-Index-MCP#194). It builds a commit made while it was not
   running, retries a failed build after one minute and then at growing intervals
@@ -410,6 +456,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never ported to the `mcp` 2.x SDK, were not shipped in the wheel, and the
   patched server imported a module that does not exist. The supported STDIO
   server is unchanged (`python -m mcp_server.cli stdio`).
+- Unused configuration backups and old test scripts are removed.
 
 ### Fixed
 
@@ -439,12 +486,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   build, the watcher, `write_summaries`, `summarize_sample` or `mcp-index
   repository summarize`. Status and refusals say that the profile switches
   summaries off. Stored summaries and vectors are kept, so a complete index stays
-  searchable. Semantic search needs a summary of every chunk: once new or changed
+  searchable. This holds for a profile that already has settings under
+  `summarization`; for others see "Not refused" above. Semantic search needs a summary of every chunk: once new or changed
   code is indexed, it is unavailable until you set the value to `true` or remove
   it. A value that is neither true nor false counts as off. An `enabled:` with
   nothing after it counts as missing, so summaries stay on.
   `summarization: false` means the same as `enabled: false`, but in a profile
-  file it also removes the endpoint, which is part of the identity of the
+  file it also removes an endpoint named there, which is part of the identity of the
   vectors. The summaries are kept, but every file has to be embedded again: run
   `mcp-index repository sync --force-full`, because a plain `sync` is not enough.
   Prefer `enabled: false` beside the other settings.
@@ -549,7 +597,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A search or symbol lookup overtaken by a new commit or a finished build is
   run once more** (Consiliency/Code-Index-MCP#145) and answered from the new
   index, or refused with the current state, unless a reranking model was asked.
-  Over HTTP the refusal now names the state in `readiness`.
+  Over HTTP the refusal now names the state in `readiness`. If the index file
+  is replaced while a query opens it, `/search` and `/symbol` answer `503`, not
+  `500`.
+- **Changes to `.jsx` files are picked up** by incremental syncs and the watcher.
+- **A file replaced by a symbolic link or a submodule leaves the index** at the
+  next sync (Consiliency/Code-Index-MCP#144).
+- **A commit that arrives while a sync starts is no longer marked as indexed with
+  the old content** (Consiliency/Code-Index-MCP#145), for example during `git
+  pull`. The sync compares again.
+- **The watcher sweep no longer rebuilds the whole index for a few changed files**
+  of an already indexed commit (Consiliency/Code-Index-MCP#145), unless updating
+  only those files fails. Every full rebuild logs its reason.
+- **`mcp-index history ingest` writes into the index that is searched** if the
+  checkout is registered. It used to write to `.mcp-index/current.db` always.
 - **Failing builds are retried less often** (Consiliency/Code-Index-MCP#145).
   The branch check in servers retries a build that keeps failing after 1 minute,
   then at growing intervals of up to 30 minutes, instead of on every 30-second
@@ -605,11 +666,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   missing vectors cannot be uploaded as an artifact while semantic search is
   enabled; with semantic search off, it is shared as text only.
 - **`mcp-index index` commands no longer destroy a working index.** `index
-  rebuild` used to delete `code_index.db` and then always fail. It now changes
-  nothing, exits 1 and points to `mcp-index repository sync --force-full`, as
-  does `mcp-index preflight`. `index restore` replaces the current index only
-  after a copy of the backup has passed its checks, and it accepts a read-only
-  backup. It exits 1 and keeps the current index if the backup is missing,
+  rebuild` used to move `code_index.db` to `code_index.db.<timestamp>.bak` and
+  then always fail. It now changes nothing, exits 1 and points to `mcp-index
+  repository sync --force-full`, as does `mcp-index preflight`. `index restore`
+  replaces the current index only after a copy of the backup has passed its
+  checks, and it accepts a read-only backup.
+  It exits 1 and keeps the current index if the backup is missing,
   damaged or the same file as the current index, if the current index is
   read-only, or if it finds that another process has the database open. Stop any
   server first; an idle one is not always detected. `index backup` now includes
@@ -672,8 +734,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `artifact recover` pass over them and still find a signed release.
   - The workflow's token can now only read the repository, except in the cleanup
     job, which deletes old archives.
-- **An unusable `MCP_LOG_FILE` is named.** The server still does not start, but the
-  error now says which setting and which path to change.
 - **`repository status` reports an unusable `.mcp-index.json`.** It says why the
   file is ignored, with line and column for invalid JSON, and that indexing
   stays on.
@@ -762,10 +822,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   commit or branch cannot be used, `artifact pull`, `recover`, `sync` and
   `fetch-workspace` say why and try up to nine more. No check is relaxed. The
   gateway's startup log names the archive it installed.
-- **The index kit's download script works again.** `templates/download-index.sh`
-  uses `mcp-index artifact pull`, which installs signed archives only. The
-  unused `templates/github-workflow.yml` is gone; `install.sh` writes the
-  workflow.
+- **The index kit's download script works again.**
+  `mcp-index-kit/templates/download-index.sh` uses `mcp-index artifact pull`, which
+  installs signed archives only. The unused `github-workflow.yml` template is gone;
+  `mcp-index-kit/install.sh` writes the workflow.
 - **The index kit's `push` command says that it uploads nothing.** It exits 1 and
   points to the workflow, which builds and uploads an archive for a push to the
   default branch or a pull request.
@@ -810,6 +870,8 @@ with #128, #131 and #127 in #132 and its re-check fixes in #135), so
 and generation-retention fixes (Code-Index-MCP#114 and #111 in #129, follow-ups
 in #130). This section does not imply publication; protected-main dispatch and
 independent delivered-artifact acceptance are separate gates.
+
+Published on 2026-11-09 (2026-11-10 UTC); delivered acceptance is partial.
 
 ### Changed
 
@@ -1017,6 +1079,8 @@ Prepared corrective release for published `1.5.0` and `1.4.1`: cap `mcp` below
 This section does not imply publication; protected-main dispatch and
 independent delivered-artifact acceptance are separate gates.
 
+Published on 2026-11-08 (2026-11-09 UTC).
+
 ### Fixed
 - **Plain installs could not start STDIO.** `1.5.0` and `1.4.1` declare
   `mcp>=1.0.0` with no upper bound, so `pip install index-it-mcp==1.5.0`
@@ -1061,6 +1125,8 @@ baml-bridge 0.23.0 alignment, so `index-it-mcp` can share one environment with
 `phase-loop-runtime` 0.7.30. This section does not imply publication;
 protected-main dispatch and independent delivered-artifact acceptance are
 separate gates.
+
+Published on 2026-11-08 (2026-11-09 UTC), later yanked on PyPI.
 
 ### Changed
 - `baml-bridge` and the BAML toolchain move from 0.20.1 to 0.23.0, matching
@@ -1180,10 +1246,12 @@ separate gates.
   repository's generation in every language. Per-language degradation is
   planned; until then, prefetch on every host.
 
-## [1.4.1] - 2026-09-12
+## [1.4.1] - 2026-10-12
 
 Prepared corrective release for Code-Index-MCP#97. This section does not imply publication;
 protected-main dispatch and independent delivered-artifact acceptance are separate gates.
+
+Published on 2026-10-12 (2026-10-13 UTC), later yanked on PyPI.
 
 ### Fixed
 - Installed wheel and non-root container startup, SQLite upgrade and MCP lifecycle checks.
@@ -1238,7 +1306,7 @@ tree-sitter chunker v4, and safer index rebuild/rollout gating on top of the
 - Release container images are signed without crane, and the ownerless install
   URLs in the release automation and install scripts were corrected (#92).
 
-## [1.3.1] — 2026-07-10 (Unpublished)
+## [1.3.1] — 2026-07-10
 
 ### Fixed
 - Enforced the FastAPI JWT boundary independently from the optional local
@@ -1255,6 +1323,8 @@ tree-sitter chunker v4, and safer index rebuild/rollout gating on top of the
   are prepared as `1.3.1` / `v1.3.1`.
 - No tag, GitHub release, container image, attestation, or PyPI package was
   published by this hardening phase.
+
+Published later the same day, 2026-07-10; later yanked on PyPI.
 
 ## [1.3.0] — 2026-07-06
 
@@ -1677,23 +1747,3 @@ tree-sitter chunker v4, and safer index rebuild/rollout gating on top of the
 - Added input validation for file paths
 - Implemented basic security checks in API endpoints
 - Added secret detection patterns
-
-## [0.1.0] - TBD
-
-### Planned Features
-- Complete implementation of C, C++, JavaScript, Dart, and HTML/CSS plugins
-- SQLite-based local storage with FTS5
-- Full file system watcher implementation
-- Performance optimizations and caching
-- Authentication and authorization system
-- Comprehensive test suite
-- Production deployment guide
-
----
-
-## Version History
-
-### Pre-release Development
-- Project inception and architecture design
-- Core infrastructure setup
-- Initial plugin system implementation
