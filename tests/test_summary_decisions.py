@@ -2545,10 +2545,11 @@ async def test_lazy_stop_keeps_storage_until_worker_cleanup(offline, monkeypatch
 @pytest.mark.parametrize("mode", ["off", "enforce"])
 @pytest.mark.parametrize("action", ["clean", "replace", "stop", "delay"])
 async def test_profile_dispatch_after_constructor(offline, monkeypatch, mode, action):
-    import time
     from types import SimpleNamespace
 
     import openai
+
+    from mcp_server.indexing import summarization
 
     store, base, args, _, calls = offline
     monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
@@ -2558,17 +2559,21 @@ async def test_profile_dispatch_after_constructor(offline, monkeypatch, mode, ac
     writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
     stopped = False
     closed = []
+    late = 0
+    # Move the clock instead of waiting, or a pause of the test process uses up the limit.
+    clock = SimpleNamespace(monotonic=lambda: time.monotonic() + late)
+    monkeypatch.setattr(summarization, "time", clock)
 
     class Client:
         def __init__(self, **kwargs):
-            nonlocal stopped
+            nonlocal stopped, late
             self.chat = SimpleNamespace(completions=self)
             if action == "replace":
                 _replace_database(store.db_path)
             elif action == "stop":
                 stopped = True
             elif action == "delay":
-                time.sleep(0.055)
+                late = 10
 
         async def create(self, **kwargs):
             calls.append(kwargs["model"])
@@ -2581,10 +2586,8 @@ async def test_profile_dispatch_after_constructor(offline, monkeypatch, mode, ac
             closed.append(True)
 
     monkeypatch.setattr(openai, "AsyncOpenAI", Client)
-    # Only the delay may use up its time. Building the HTTP client also takes some.
-    timeout = 0.03 if action == "delay" else 5
     result = await writer.summarize_file_chunks(
-        **args, max_chunks=1, call_timeout_seconds=timeout, cancel_check=lambda: stopped
+        **args, max_chunks=1, call_timeout_seconds=5, cancel_check=lambda: stopped
     )
     assert closed == [True]
     assert (
