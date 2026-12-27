@@ -10,6 +10,7 @@ from mcp_server.indexer.hybrid_search import HybridSearch, HybridSearchConfig
 from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.utils import semantic_indexer as semantic_indexer_module
 from mcp_server.utils.semantic_indexer import SemanticIndexer
+from scripts import run_e2e_retrieval_validation as e2e_script
 from scripts.run_e2e_retrieval_validation import _collect_files
 
 
@@ -1117,3 +1118,50 @@ def test_collect_files_excludes_generated_dirs_and_prioritizes_source(tmp_path):
     assert "htmlcov/status.json" not in relative_paths
     assert relative_paths.index("mcp_server/core.py") < relative_paths.index("docs/guide.md")
     assert relative_paths.index("docs/guide.md") < relative_paths.index("tests/test_core.py")
+
+
+@pytest.mark.parametrize("local_key, sent", [("synthetic-local", "synthetic-local"), ("", None)])
+def test_e2e_script_gives_each_endpoint_only_its_own_key(monkeypatch, tmp_path, local_key, sent):
+    pytest.importorskip("openai")
+    clients = []
+
+    class _Indexer(SemanticIndexer):
+        """Builds the real embedding client, but sends nothing."""
+
+        def __init__(self, **kwargs):
+            super().__init__(**{**kwargs, "qdrant_path": ":memory:"})
+            client = self.embedding_client.client
+            clients.append((str(client.base_url), client.api_key))
+
+        def index_file(self, path):
+            return {}
+
+        def search(self, query, limit=20):
+            return []
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.py").write_text("def a():\n    return 1\n")
+    monkeypatch.setattr(e2e_script, "SemanticIndexer", _Indexer)
+    # The script sets some of these, so register all of them here to have them restored.
+    for name in ("FIREWORKS_API_KEY", "LOCAL_OPENAI_KEY", "OPENAI_API_BASE", "QDRANT_URL"):
+        monkeypatch.setenv(name, "")
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-openai")
+    monkeypatch.setenv("MCP_DEPLOYMENT_PROFILE", "commercial")
+    monkeypatch.setenv("MCP_ALLOW_COMMERCIAL_EGRESS", "1")
+    argv = [
+        "run_e2e_retrieval_validation.py",
+        *("--repo", str(repo), "--json-out", str(tmp_path / "o.json")),
+        *("--md-out", str(tmp_path / "o.md"), "--fireworks-base", "https://hosted.example/v1"),
+        *("--local-openai-base", "http://127.0.0.1:9/v1", "--local-openai-key", local_key),
+    ]
+    monkeypatch.setattr("sys.argv", argv)
+    with pytest.raises(RuntimeError, match="FIREWORKS_API_KEY"):
+        e2e_script.main()
+
+    monkeypatch.setattr("sys.argv", [*argv, "--fireworks-api-key", "synthetic-fireworks"])
+    e2e_script.main()
+    assert clients == [
+        ("https://hosted.example/v1/", "synthetic-fireworks"),
+        ("http://127.0.0.1:9/v1/", sent or "vllm-local"),
+    ]
