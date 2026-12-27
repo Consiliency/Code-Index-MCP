@@ -11,6 +11,7 @@ from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.utils import semantic_indexer as semantic_indexer_module
 from mcp_server.utils.semantic_indexer import SemanticIndexer
 from scripts import run_e2e_retrieval_validation as e2e_script
+from scripts import run_mcp_vs_native_benchmark as native_script
 from scripts.run_e2e_retrieval_validation import _collect_files
 
 
@@ -1165,3 +1166,27 @@ def test_e2e_script_gives_each_endpoint_only_its_own_key(monkeypatch, tmp_path, 
         ("https://hosted.example/v1/", "synthetic-fireworks"),
         ("http://127.0.0.1:9/v1/", sent or "vllm-local"),
     ]
+
+
+@pytest.mark.parametrize("given", [True, False])
+def test_the_native_benchmark_keeps_keys_off_the_command_line(monkeypatch, tmp_path, given):
+    """The process list of a machine shows arguments, but not the environment."""
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append((cmd, kwargs.get("env")))
+        return SimpleNamespace(returncode=1, stdout="", stderr="stopped by the test")
+
+    monkeypatch.setattr(native_script.subprocess, "run", run)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FIREWORKS_API_KEY", "synthetic-inherited")
+    monkeypatch.setenv("LOCAL_OPENAI_KEY", "synthetic-local")
+    keys = ["--fireworks-api-key", "synthetic-given", "--local-openai-key", ""] if given else []
+    monkeypatch.setattr("sys.argv", ["benchmark", "--repo", str(tmp_path), *keys])
+    native_script.main()
+
+    [(command, env)] = [call for call in calls if call[0][0] == "uv"]
+    assert "synthetic-" not in " ".join(command) and "-key" not in " ".join(command)
+    assert env["FIREWORKS_API_KEY"] == ("synthetic-given" if given else "synthetic-inherited")
+    assert env["LOCAL_OPENAI_KEY"] == ("" if given else "synthetic-local")
+    assert env["PATH"]

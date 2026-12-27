@@ -235,7 +235,7 @@ case "$1" in
             -e MCP_REPO_REGISTRY=/app/.mcp/repository_registry.json \
             -e MCP_WORKSPACE_ROOT=/workspace \
             -e MCP_ALLOWED_ROOTS=/workspace \
-            -e VOYAGE_API_KEY="${VOYAGE_API_KEY:-}" \
+            -e VOYAGE_API_KEY \
             -e MCP_ARTIFACT_SYNC="${MCP_ARTIFACT_SYNC:-true}" \
             "$MCP_IMAGE_REF" index-it-mcp "${@:-stdio}"
         ;;
