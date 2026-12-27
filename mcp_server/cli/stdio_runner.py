@@ -47,6 +47,7 @@ from mcp_server.cli.task_runtime import (
     tasks_capability,
 )
 from mcp_server.client_types import SEARCH_ERROR_LABELS
+from mcp_server.config.index_folder import keep_out_of_git
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
 from mcp_server.dispatcher.simple_dispatcher import SimpleDispatcher
 from mcp_server.health.repository_readiness import ReadinessClassifier, RepositoryReadinessState
@@ -1763,29 +1764,11 @@ async def initialize_services() -> None:
         else:
             index_dir = current_dir / ".mcp-index"
             index_dir.mkdir(exist_ok=True)
+            keep_out_of_git(index_dir)
             index_path = index_dir / "code_index.db"
             logger.info(f"No index found — creating new index at {index_path}")
             sqlite_store = SQLiteStore(str(index_path))
             _auto_index = True
-
-            gitignore_path = current_dir / ".gitignore"
-            gitignore_entries = [
-                ".mcp-index/code_index.db",
-                ".mcp-index/code_index.db-shm",
-                ".mcp-index/code_index.db-wal",
-                ".mcp-index/.index_metadata.json",
-            ]
-            try:
-                existing = (
-                    gitignore_path.read_text(encoding="utf-8") if gitignore_path.exists() else ""
-                )
-                missing = [e for e in gitignore_entries if e not in existing]
-                if missing:
-                    with gitignore_path.open("a", encoding="utf-8") as _gf:
-                        _gf.write("\n# MCP Index files\n")
-                        _gf.write("\n".join(missing) + "\n")
-            except Exception as _gi_err:
-                logger.debug(f"Could not update .gitignore: {type(_gi_err).__name__}")
 
         # Initialize dispatcher (simple or enhanced with plugins)
         if USE_SIMPLE_DISPATCHER:

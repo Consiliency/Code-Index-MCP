@@ -14,6 +14,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from ..config.index_folder import keep_out_of_git
+
 #: How often a blocked writer retries, and so how soon it notices a shutdown.
 _WAIT_POLL_SECONDS = 0.05
 
@@ -107,6 +109,7 @@ class IndexingLockRegistry:
                 yield
                 return
             lock_path.parent.mkdir(parents=True, exist_ok=True)
+            keep_out_of_git(lock_path.parent)
             fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
             try:
                 while True:

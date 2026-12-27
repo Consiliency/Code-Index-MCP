@@ -10,6 +10,7 @@ from pathlib import Path
 import click
 
 from mcp_server.config.index_config import indexing_disabled, indexing_disabled_message
+from mcp_server.config.index_folder import keep_out_of_git
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.core.repo_resolver import RepositoryMutationDisabled, RepositoryMutationOwnerChanged
 from mcp_server.health.repository_readiness import ReadinessClassifier, RepositoryReadinessState
@@ -48,6 +49,7 @@ def _store_local(
                 "History destination changed or is registered. Retry from the checkout."
             )
         index_path.parent.mkdir(parents=True, exist_ok=True)
+        keep_out_of_git(index_path.parent)
         with closing(SQLiteStore(str(index_path))) as store:
             with store._get_connection():
                 row = store.get_repository(str(cwd))

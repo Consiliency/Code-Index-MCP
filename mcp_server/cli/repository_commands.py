@@ -32,6 +32,12 @@ from mcp_server.config.index_config import (  # noqa: E402
     index_config_problem,
     indexing_disabled,
 )
+from mcp_server.config.index_folder import (  # noqa: E402
+    INDEX_FOLDER_NAME,
+    UNTRACK_INDEX_COMMAND,
+    keep_out_of_git,
+    tracked_index_message,
+)
 from mcp_server.config.settings import (  # noqa: E402
     profile_endpoint_setting,
     reload_settings,
@@ -941,6 +947,10 @@ def register(path: str, auto_sync: bool, artifacts: bool):
         click.echo(f"  Artifact backend: {repo_info.artifact_backend or 'local_workspace'}")
         click.echo(f"  Artifact health: {repo_info.artifact_health or 'missing'}")
 
+        # The Docker launcher and the index kit create the folder before any sync.
+        keep_out_of_git(Path(repo_info.path) / INDEX_FOLDER_NAME)
+        _warn_tracked_index(repo_info.path)
+
         # Check if index exists
         index_path = Path(repo_info.index_location) / "current.db"
         if not index_path.exists():
@@ -1114,6 +1124,20 @@ def show_semantic_incomplete(result: IndexSyncResult, repo_id: str, *, name: str
     )
 
 
+def _warn_tracked_index(repo_path: Any) -> None:
+    """Say how to stop tracking the index, if Git does; change nothing."""
+    message = tracked_index_message(repo_path)
+    if message:
+        click.echo(
+            click.style(
+                f"⚠ {message} To stop tracking it, run there: {UNTRACK_INDEX_COMMAND}\n"
+                "  Then commit. The files stay on disk here; other clones lose them when they pull.",
+                fg="yellow",
+            ),
+            err=True,
+        )
+
+
 def _show_sync_outcome(result: IndexSyncResult, repo_id: str, *, name: str = "") -> bool:
     """Display a completed sync and return whether it confirms a usable outcome."""
     prefix = f"{name}: " if name else ""
@@ -1193,13 +1217,16 @@ def sync(repo_id: Optional[str], force_full: bool, sync_all: bool):
                 attempted += 1
                 if not _show_sync_outcome(result, key, name=name):
                     failed = True
+                synced = registry.get_repository(key)
+                if synced is not None:
+                    _warn_tracked_index(synced.path)
             if not attempted and not disabled:
                 click.echo("No active auto-sync repositories.")
             if failed:
                 sys.exit(1)
             return
 
-        assert repo_id is not None
+        assert repo_id is not None and repo_info is not None
         click.echo(f"Synchronizing {repo_info.name}...")
         result = index_manager.sync_repository_index(
             repo_id,
@@ -1207,7 +1234,9 @@ def sync(repo_id: Optional[str], force_full: bool, sync_all: bool):
             expected_registration_id=repo_info.registration_id,
             reason="operator requested --force-full" if force_full else None,
         )
-        if not _show_sync_outcome(result, repo_id):
+        shown = _show_sync_outcome(result, repo_id)
+        _warn_tracked_index(repo_info.path)
+        if not shown:
             sys.exit(1)
     except Exception as e:
         click.echo(click.style(f"✗ Sync failed: {e}", fg="red"), err=True)

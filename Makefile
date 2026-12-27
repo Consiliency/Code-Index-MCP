@@ -397,7 +397,7 @@ agent-gate-local: agent-fast-local agent-lint-local
 		tests/test_grammar_prefetch_retry.py \
 		tests/test_chunker_scheme_recovery.py tests/test_chunker_identity_migration.py \
 		tests/test_sandbox_default_on.py tests/integration/test_sigterm_shutdown.py \
-		tests/test_index_kit_workflow.py -q --no-cov
+		tests/test_index_kit_workflow.py tests/test_index_folder_out_of_git.py -q --no-cov
 	SEMANTIC_SEARCH_ENABLED=false $(UV_RUN) --extra dev pytest \
 		tests/test_claims_retained_identity.py tests/test_claims_successor.py \
 		tests/test_mcp_protocol_receipts.py -q --no-cov

@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from mcp_server.config.index_folder import keep_out_of_git
 from mcp_server.config.settings import get_settings
 from mcp_server.core.errors import UnknownSchemaVersionError, record_handled_error
 
@@ -875,6 +876,7 @@ class IndexArtifactDownloader:
                     "register the repository and use --repository for generation-safe recovery"
                 )
             stage.rename(index_root)
+            keep_out_of_git(index_root)
             directory = os.open(index_root.parent, os.O_RDONLY)
             try:
                 os.fsync(directory)

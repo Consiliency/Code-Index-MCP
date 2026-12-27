@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 from typing import Dict
 
+from mcp_server.config.index_folder import INDEX_FOLDER_NAME, keep_out_of_git
 from mcp_server.core.path_resolver import PathResolver
 from mcp_server.indexing.lock_registry import (
     distrust_index,
@@ -146,6 +147,7 @@ class StoreRegistry:
             assert expected is not None
             index_path = str(info.index_path)
             Path(index_path).parent.mkdir(parents=True, exist_ok=True)
+            keep_out_of_git(Path(info.path) / INDEX_FOLDER_NAME)
             pool = ConnectionPool(
                 factory=lambda p=index_path: sqlite3.connect(p, check_same_thread=False),
                 size=4,
