@@ -16,7 +16,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -324,6 +324,57 @@ def test_prefilled_summaries_are_reused_by_the_next_staged_rebuild(prefill):
         published.registry_entry, published.sqlite_store
     )
     assert semantic.ready, semantic.to_dict()
+
+
+def test_imported_history_leaves_semantic_readiness_as_it_was(prefill, monkeypatch):
+    from mcp_server.cli import history_commands
+    from mcp_server.core.repo_resolver import RepoResolver
+    from mcp_server.indexing.github_issues import GitHubIssueFetchOptions
+    from tests.test_history_issue_cli import _issue
+
+    ctx = prefill
+    manager, repo_id = ctx["manager"], ctx["repo_id"]
+
+    def readiness():
+        ReadinessClassifier.clear_index_inspection_cache()
+        published = manager._resolve_ctx(repo_id)
+        return ReadinessClassifier.classify_semantic_registered(
+            published.registry_entry, published.sqlite_store
+        )
+
+    rebuilt, _provider = _semantic_force_full(ctx)
+    assert rebuilt.action == "full_index", (rebuilt.error, rebuilt.semantic)
+    before = readiness()
+    assert before.ready, before.to_dict()
+
+    monkeypatch.setattr(history_commands, "fetch_github_issues", lambda _: [_issue(7, "token")])
+    client = SimpleNamespace(repo_resolver=RepoResolver(ctx["registry"], manager.store_registry))
+    client.repo_resolver._index_manager = manager
+    monkeypatch.setattr("mcp_server.client.open_client", lambda **_: nullcontext(client))
+    monkeypatch.setenv("MCP_REPO_REGISTRY", str(ctx["registry"].registry_path))
+    monkeypatch.chdir(ctx["repo"])
+    assert history_commands._import_history(GitHubIssueFetchOptions(repo="owner/repo"))["stored"]
+    assert any(chunk.startswith("history:") for chunk in _chunk_ids(ctx))
+
+    # Nothing uses a summary of an imported issue, so none is made.
+    ctx["summarizer"].calls.clear()
+    result, _payload = _summarize(ctx)
+    assert result.exit_code == 0, result.output
+    assert ctx["summarizer"].calls == []
+    assert not any(chunk.startswith("history:") for chunk in _summaries(ctx))
+
+    after = readiness()
+    assert after.ready, after.to_dict()
+    # Every generation has its own collection; the counts stay the same.
+    assert after.evidence == {**before.evidence, "collection": after.evidence["collection"]}
+
+    # A source chunk without its summary or vector still counts.
+    ordinary = min(chunk for chunk in _chunk_ids(ctx) if not chunk.startswith("history:"))
+    store = manager._resolve_ctx(repo_id).sqlite_store
+    for table, column in (("semantic_points", "chunk_id"), ("chunk_summaries", "chunk_hash")):
+        with store._get_connection() as conn:
+            conn.execute(f"DELETE FROM {table} WHERE {column} = ?", (ordinary,))
+        assert not readiness().ready
 
 
 def test_documented_first_build_survives_a_commit_and_a_stopped_build(prefill, monkeypatch):

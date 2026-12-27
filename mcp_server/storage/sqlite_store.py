@@ -221,6 +221,12 @@ def _looks_like_symbol_precise_query(query: str) -> bool:
     return bool(re.search(r"\b[a-z]+_[a-z0-9_]+\b", normalized))
 
 
+#: Chunks ``c`` that semantic work covers: all but imported history, which text search finds.
+#: The sub-query reads two indexes, so no query has to walk through the chunk texts.
+SOURCE_CHUNKS = """c.id NOT IN (
+    SELECT id FROM code_chunks WHERE chunk_type = 'document'
+    UNION SELECT id FROM code_chunks WHERE chunk_id GLOB 'history:*')"""
+
 # FTS5 file_id is untyped. SQLite would coerce the path "01" to row 1
 # when comparing against files.id, or match an integer ID to a numeric path.
 _FTS_FILE_JOIN = """
@@ -2664,12 +2670,12 @@ class SQLiteStore:
     ) -> Tuple[List[str], List[str]]:
         """Return files lacking only vectors, and files lacking summaries.
 
-        Uses the same chunk joins as ``get_semantic_readiness_evidence``, without
-        the imported document chunks that semantic indexing never embeds.
+        Uses the same chunk joins as ``get_semantic_readiness_evidence``, and like it
+        leaves out the imported document chunks that semantic indexing never embeds.
         """
         with self._get_connection() as conn:
             rows = conn.execute(
-                """SELECT f.relative_path,
+                f"""SELECT f.relative_path,
                           MAX(cs.chunk_hash IS NULL OR cs.file_id IS NOT c.file_id
                               OR cs.is_authoritative IS NOT 1 OR cs.profile_id IS NOT ?
                               OR (? IS NOT NULL AND cs.prompt_fingerprint IS NOT ?)),
@@ -2679,7 +2685,7 @@ class SQLiteStore:
                    LEFT JOIN chunk_summaries cs ON cs.chunk_hash = c.chunk_id
                    LEFT JOIN semantic_points sp
                      ON sp.chunk_id = c.chunk_id AND sp.profile_id = ?
-                   WHERE c.chunk_type IS NOT 'document' AND c.chunk_id NOT LIKE 'history:%'
+                   WHERE {SOURCE_CHUNKS}
                    GROUP BY f.id""",
                 (profile_id, prompt_fingerprint, prompt_fingerprint, profile_id),
             ).fetchall()
@@ -5527,15 +5533,21 @@ class SQLiteStore:
         collection: Optional[str] = None,
         expected_prompt_fingerprint: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Summarize durable semantic evidence without mutating the store."""
+        """Summarize durable semantic evidence without mutating the store.
+
+        Imported history documents are not counted: a semantic build leaves them out, and
+        they are found by text only.
+        """
         with self._get_connection() as conn:
-            total_chunks = int(conn.execute("SELECT COUNT(*) FROM code_chunks").fetchone()[0])
+            total_chunks = int(conn.execute("""SELECT COUNT(*) FROM code_chunks c
+                       WHERE """ + SOURCE_CHUNKS).fetchone()[0])
             if expected_prompt_fingerprint is None:
                 missing_summaries = int(conn.execute("""SELECT COUNT(*)
                            FROM code_chunks c
                            LEFT JOIN chunk_summaries cs
                              ON c.chunk_id = cs.chunk_hash AND c.file_id = cs.file_id
-                           WHERE cs.chunk_hash IS NULL""").fetchone()[0])
+                           WHERE cs.chunk_hash IS NULL
+                             AND """ + SOURCE_CHUNKS).fetchone()[0])
                 summary_count = int(
                     conn.execute(
                         "SELECT COUNT(DISTINCT chunk_hash) FROM chunk_summaries"
@@ -5548,8 +5560,9 @@ class SQLiteStore:
                            FROM code_chunks c
                            LEFT JOIN chunk_summaries cs
                              ON c.chunk_id = cs.chunk_hash AND c.file_id = cs.file_id
-                           WHERE cs.chunk_hash IS NULL OR cs.is_authoritative IS NOT 1
-                              OR cs.profile_id IS NOT ? OR cs.prompt_fingerprint IS NOT ?""",
+                           WHERE (cs.chunk_hash IS NULL OR cs.is_authoritative IS NOT 1
+                              OR cs.profile_id IS NOT ? OR cs.prompt_fingerprint IS NOT ?)
+                             AND """ + SOURCE_CHUNKS,
                         (profile_id, expected_prompt_fingerprint),
                     ).fetchone()[0]
                 )
@@ -5571,7 +5584,8 @@ class SQLiteStore:
                          ON c.chunk_id = sp.chunk_id
                         AND sp.profile_id = ?
                        LEFT JOIN chunk_summaries cs ON c.chunk_id = cs.chunk_hash
-                       WHERE sp.chunk_id IS NULL OR cs.file_id != c.file_id""",
+                       WHERE (sp.chunk_id IS NULL OR cs.file_id != c.file_id)
+                         AND """ + SOURCE_CHUNKS,
                     (profile_id,),
                 ).fetchone()[0]
             )

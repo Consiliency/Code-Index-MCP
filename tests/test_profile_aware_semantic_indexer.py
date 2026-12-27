@@ -10,7 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from mcp_server.artifacts.semantic_profiles import SemanticProfileRegistry
+from mcp_server.artifacts.semantic_profiles import SemanticProfile, SemanticProfileRegistry
 from mcp_server.utils import semantic_indexer as semantic_indexer_module
 from mcp_server.utils.semantic_indexer import SemanticIndexer, ensure_qdrant_collection
 
@@ -803,3 +803,62 @@ def test_reconcile_compatible_probe_matching_shape_still_reconciles():
     assert result["status"] == "reconciled"
     assert writes == [{"attested": True, "model_dimension": 8}]
     assert indexer._writes_prepared is True
+
+
+@pytest.mark.parametrize(
+    "metadata, sent, refused",
+    [
+        ({"api_key_env": "OWN_KEY"}, "synthetic-own-key", False),
+        ({"api_key_env": "UNSET_KEY"}, "vllm-local", False),
+        ({"api_key_env": " "}, "synthetic-openai-key", False),
+        ({}, "synthetic-openai-key", False),
+        # The other way to write the address and the name of its key.
+        ({"api_key_env": "OWN_KEY", "other_api_key_env": "OTHER"}, "synthetic-own-key", False),
+        ({"other_api_key_env": "OWN_KEY"}, None, True),
+    ],
+)
+@pytest.mark.parametrize("pair", ["openai", "embedding"])
+def test_the_embedding_endpoint_gets_only_the_key_its_profile_names(
+    monkeypatch, tmp_path, pair, metadata, sent, refused
+):
+    from mcp_server.config.settings import ModelEndpointRefused
+    from mcp_server.utils.embedding_providers import create_embedding_provider
+
+    pytest.importorskip("openai")
+    _patch_indexer_runtime(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        semantic_indexer_module, "create_embedding_provider", create_embedding_provider
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-openai-key")
+    monkeypatch.setenv("OWN_KEY", "synthetic-own-key")
+    other = {"openai": "embedding", "embedding": "openai"}[pair]
+    metadata = {
+        key.replace("other_api", f"{other}_api") if "other" in key else f"{pair}_{key}": value
+        for key, value in {"api_base": "http://127.0.0.1:9/v1", **metadata}.items()
+    }
+    profile = SemanticProfile.from_dict(
+        "local",
+        {
+            "provider": "openai_compatible",
+            "model_name": "m",
+            "model_version": "1",
+            "vector_dimension": 2,
+            "distance_metric": "cosine",
+            "normalization_policy": "provider-default",
+            "chunk_schema_version": "1",
+            "chunker_version": "fixture",
+            "build_metadata": metadata,
+        },
+    )
+    if refused:
+        with pytest.raises(ModelEndpointRefused, match=f"{pair}_api_key_env"):
+            SemanticIndexer(qdrant_path=":memory:", profile=profile)
+        return
+    client = SemanticIndexer(qdrant_path=":memory:", profile=profile).embedding_client.client
+    assert (client.api_key, str(client.base_url)) == (sent, "http://127.0.0.1:9/v1/")
+
+
+def test_a_profile_name_without_profile_settings_is_refused(monkeypatch, tmp_path):
+    _patch_indexer_runtime(monkeypatch, tmp_path)
+    with pytest.raises(ValueError, match="'oss_high'"):
+        SemanticIndexer(qdrant_path=":memory:", semantic_profile="oss_high")

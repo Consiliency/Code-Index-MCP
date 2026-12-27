@@ -1560,6 +1560,12 @@ def _build_prefill_writer(
         repo_path=repo_path,
         commit=commit,
     )
+    if switched_off := writer.switched_off():
+        raise _PrefillRefused(
+            "summarization_disabled",
+            switched_off,
+            "Switch it on again in the profile, then retry.",
+        )
     if not writer.can_summarize():
         raise _PrefillRefused(
             "summarization_unconfigured",

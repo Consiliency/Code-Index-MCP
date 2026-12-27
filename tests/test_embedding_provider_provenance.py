@@ -513,6 +513,22 @@ def test_hosted_embedding_endpoint_needs_a_real_key(monkeypatch, key):
     assert hosted.client.api_key == "synthetic-key"
 
 
+@pytest.mark.parametrize("key", [None, "", " "])
+def test_the_openai_key_stands_in_for_no_other_variable(monkeypatch, key):
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-openai-key")
+    own = {"api_key": key, "base_url": "http://ai:8001/v1"}
+    named = OpenAICompatibleEmbeddingProvider("m", 4, api_key_env="PROFILE_KEY", **own)
+    assert named.client.api_key == "vllm-local"
+    with pytest.raises(ModelEndpointRefused, match="^Set PROFILE_KEY to a real key"):
+        OpenAICompatibleEmbeddingProvider(
+            "m", 4, api_key=key, base_url="https://api.openai.com/v1", api_key_env="PROFILE_KEY"
+        )
+    # Without a name, or with this one, the variable is still read.
+    for name in (None, "OPENAI_API_KEY"):
+        default = OpenAICompatibleEmbeddingProvider("m", 4, api_key_env=name, **own)
+        assert default.client.api_key == "synthetic-openai-key"
+
+
 @pytest.mark.parametrize("url", ["https://api.openai.com/v1", "https://vllm.corp.example/v1"])
 def test_embedding_refusal_names_the_profile_variable_first(url):
     """Callers cut long text, so the setting to change must come first."""

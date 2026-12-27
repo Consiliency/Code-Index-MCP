@@ -89,34 +89,257 @@ def summary_call_limit_hint(settings: Any, profile_id: Optional[str]) -> str:
     )
 
 
-def _expand_env_vars(value: str) -> str:
-    """Expand ${VAR} and ${VAR:default} patterns in *value* using os.environ."""
+#: Used when neither the profile nor a variable names an address.
+DEFAULT_EMBEDDING_ADDRESS = "http://localhost:8001/v1"
+DEFAULT_SUMMARY_ADDRESS = "http://ai:8002/v1"
+DEFAULT_SEMANTIC_PROFILE = "oss_high"
+
+
+def _expand_env_vars(value: str, *, empty_is_unset: bool = False) -> str:
+    """Expand ${VAR} and ${VAR:default} patterns in *value* using os.environ.
+
+    With *empty_is_unset*, an empty variable gives the default. That is right for an
+    address, but not for a switch: an empty value never switches anything on.
+    """
 
     def _replace(m: re.Match) -> str:
         var, _, default = m.group(1).partition(":")
-        return os.environ.get(var, default)
+        found = os.environ.get(var, default)
+        return default if empty_is_unset and not found.strip() else found
 
     return re.sub(r"\$\{([^}]+)\}", _replace, value)
 
 
+def _switched_on(value: Any) -> bool:
+    """Read the ``enabled`` key of a profile or of its ``summarization`` section.
+
+    A missing value means on. One that is not understood means off, because only the other
+    way sends source code to a model.
+    """
+    return value is None or _env_truthy(_expand_env_vars(str(value)))
+
+
+def profiles_with_switches_on(profiles: Mapping[str, Any]) -> Dict[str, Any]:
+    """Return the profile settings with every switch that is off set to true.
+
+    Before switches had an effect, they were part of the identity of vectors.
+    """
+    result: Dict[str, Any] = {}
+    for profile_id, profile in profiles.items():
+        if isinstance(profile, Mapping):
+            profile = dict(profile)
+            section = profile.get("summarization")
+            if isinstance(section, Mapping) and not _switched_on(section.get("enabled")):
+                profile["summarization"] = {**section, "enabled": True}
+            if not _switched_on(profile.get("enabled")):
+                profile["enabled"] = True
+        result[profile_id] = profile
+    return result
+
+
+def profiles_without_switches(profiles: Mapping[str, Any]) -> Dict[str, Any]:
+    """Return the profile settings without the switches of a profile and of its summaries.
+
+    What is left decides how vectors are made. The switches only decide whether.
+    """
+    kept: Dict[str, Any] = {}
+    for profile_id, profile in profiles.items():
+        if isinstance(profile, Mapping):
+            section = profile.get("summarization")
+            profile = {
+                key: value
+                for key, value in profile.items()
+                if key not in ("enabled", "summarization")
+            }
+            if isinstance(section, Mapping):  # A plain value is nothing but a switch.
+                section = {key: value for key, value in section.items() if key != "enabled"}
+                if section:
+                    profile["summarization"] = section
+        kept[profile_id] = profile
+    return kept
+
+
+def _read_profiles(handle: Any) -> Any:
+    """Read a profile file with every profile ID as text, also one that YAML reads as a number.
+
+    IDs that are the same text are refused, because only one of the profiles could be used.
+    """
+    loader = yaml.SafeLoader(handle)
+    try:
+        node = loader.get_single_node()
+        if node is None:
+            return {}
+        if isinstance(node, yaml.MappingNode):
+            for key, profiles in node.value:
+                if key.value != "profiles" or not isinstance(profiles, yaml.MappingNode):
+                    continue
+                seen: Dict[str, str] = {}
+                for position, (name, profile) in enumerate(profiles.value):
+                    if name.tag == "tag:yaml.org,2002:merge":
+                        continue
+                    profile_id = str(loader.construct_object(name, deep=True))
+                    if profile_id in seen:
+                        raise ValueError(
+                            f"Two semantic profiles have the ID {profile_id!r} (written as "
+                            f"{seen[profile_id]!r} and {name.value!r}). Rename one of them"
+                        )
+                    seen[profile_id] = str(name.value)
+                    text = yaml.ScalarNode("tag:yaml.org,2002:str", profile_id)
+                    profiles.value[position] = (text, profile)
+        payload = loader.construct_document(node) or {}
+    finally:
+        loader.dispose()
+    if isinstance(payload, dict) and isinstance(payload.get("profiles"), dict):
+        # Merged entries (``<<``) still have the IDs they were written with.
+        payload["profiles"] = {str(key): value for key, value in payload["profiles"].items()}
+    return payload
+
+
+def embedding_endpoint(metadata: Mapping[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    """Return the embedding address of a profile and the name of the variable with its key.
+
+    A profile may write both as ``openai_*`` or as ``embedding_*``. The first of these pairs
+    with an address counts, and a key named only in the other pair is not sent there.
+    """
+
+    def named(setting: str) -> Optional[str]:
+        return str(metadata.get(setting) or "").strip() or None
+
+    pairs = [
+        (prefix, named(f"{prefix}_api_base"), named(f"{prefix}_api_key_env"))
+        for prefix in ("openai", "embedding")
+    ]
+    keys = [key for _prefix, _address, key in pairs if key]
+    for prefix, address, key in pairs:
+        if address:
+            if keys and not key:
+                raise ModelEndpointRefused(
+                    f"Name the embedding endpoint's key in {prefix}_api_key_env, beside "
+                    f"{prefix}_api_base. The profile names a key only for the other address "
+                    "setting, so nothing was sent."
+                )
+            return address, key
+    for prefix, _address, _key in pairs:
+        if f"{prefix}_api_base" in metadata:
+            setting = profile_endpoint_setting(
+                "serving.vllm.base_url in the profile file or SEMANTIC_EMBEDDING_BASE_URL",
+                f"{prefix}_api_base",
+            )
+            raise ModelEndpointRefused(
+                "The profile names a blank embedding address, so nothing was sent. "
+                f"Set {setting}, or remove the blank field."
+            )
+    return None, keys[0] if keys else None
+
+
+def fallback_embedding_address(
+    api_key_env: Optional[str] = None, configured: Optional[str] = None
+) -> str:
+    """Return the embedding address for a profile that names none.
+
+    That is ``OPENAI_API_BASE`` (or *configured*, if a caller chose another one), then
+    ``OPENAI_BASE_URL``, then a server on this machine. ``OPENAI_BASE_URL`` belongs to
+    ``OPENAI_API_KEY``, so a key that the profile names itself is not sent there.
+    """
+    legacy = get_env_var("OPENAI_API_BASE")
+    if configured and (legacy or configured != DEFAULT_EMBEDDING_ADDRESS):
+        legacy = configured  # The default alone does not say that someone chose it.
+    if legacy and legacy.strip():
+        return legacy
+    general = os.environ.get("OPENAI_BASE_URL")
+    if not general or not general.strip():
+        return DEFAULT_EMBEDDING_ADDRESS
+    if api_key_env and api_key_env != "OPENAI_API_KEY":
+        setting = profile_endpoint_setting("SEMANTIC_EMBEDDING_BASE_URL", "openai_api_base")
+        raise ModelEndpointRefused(
+            "The profile names an embedding key but no address, and a key is not sent to an "
+            f"address that only OPENAI_BASE_URL names. Set {setting} beside the key, or set "
+            "OPENAI_API_BASE."
+        )
+    return general
+
+
+def profile_off_reason(profile_id: str, profile: Mapping[str, Any]) -> Optional[str]:
+    """Say why nothing may be sent for the semantic profile: it is off or incomplete."""
+    if _switched_on(profile.get("enabled")):
+        return profile.get("unusable")
+    return (
+        f"Semantic profile {profile_id!r} is switched off (enabled), so no code goes to its "
+        "models. Set it to true, or name another profile in SEMANTIC_DEFAULT_PROFILE."
+    )
+
+
+def _missing_provider(profile_id: str, config: Mapping[str, Any]) -> Optional[str]:
+    """Refuse a profile of a file whose provider would have to be guessed.
+
+    Without a ``provider`` line it is Voyage, but not for a profile with its own server.
+    """
+    if str(config.get("provider") or "").strip():
+        return None
+    serving = config.get("serving")
+    servers = [
+        f"serving.{name}.base_url"
+        for name, server in (serving.items() if isinstance(serving, Mapping) else ())
+        if isinstance(server, Mapping) and "base_url" in server
+    ]
+    if not servers and "provider" not in config:
+        return None
+    used = "serving.vllm.base_url"  # The only one that is read.
+    if used in servers or not servers:
+        names = f"names a server ({used}) but no provider" if servers else "has a blank provider"
+        advice = "Set provider, for example to openai_compatible for your own server or to voyage."
+    else:
+        names = f"names a server ({servers[0]}) but no provider"
+        advice = (
+            f"Only {used} is used: for your own server, enter its OpenAI-compatible address "
+            "there and set provider to openai_compatible."
+        )
+    return f"Semantic profile {profile_id!r} {names}, so nothing was sent. {advice}"
+
+
+def _blank_summary_address(profile_id: str, setting: str) -> str:
+    return (
+        f"Semantic profile {profile_id!r} names a blank summary address, so no code goes to a "
+        f"summary model. Set {setting}, or remove the blank field."
+    )
+
+
+def summaries_off_reason(config: Mapping[str, Any]) -> Optional[str]:
+    """Say that the profile switches summaries off and what follows from it, if it does."""
+    if _switched_on(config.get("enabled")):
+        return None
+    return config.get("profile_off") or (
+        f"Profile {config.get('profile_id') or 'in use'!r} switches summaries off "
+        "(summarization.enabled), so no code goes to a summary model. Semantic indexing needs "
+        "a summary of every chunk; set it to true to build one."
+    )
+
+
 def _resolve_semantic_base_url(
-    configured_value: Any,
+    section: Mapping[str, Any],
     *,
     primary_env: str,
-    legacy_env: Optional[str] = None,
-    fallback: Optional[str] = None,
+    legacy_env: str,
+    fallback: Optional[str],
+    for_identity: bool = False,
 ) -> str:
-    """Resolve a semantic base URL with primary and legacy env-var shims."""
-    primary_value = os.environ.get(primary_env)
-    if primary_value:
-        return primary_value
-    if legacy_env:
-        legacy_value = os.environ.get(legacy_env)
-        if legacy_value:
-            return legacy_value
-    if configured_value not in (None, ""):
-        return _expand_env_vars(str(configured_value))
-    return str(fallback or "")
+    """Return the address of a profile section: a variable, its ``base_url`` or *fallback*.
+
+    An empty variable counts as unset. A ``base_url`` that is there but blank gives ``""``,
+    which the caller refuses. *for_identity* gives the value that existing vectors have in
+    their identity. Nothing is sent there.
+    """
+    for variable in (primary_env, legacy_env):
+        value = os.environ.get(variable)
+        if value and (for_identity or value.strip()):
+            return value
+    configured = section.get("base_url")
+    if for_identity:
+        return _expand_env_vars(str(configured or fallback or ""))
+    if "base_url" not in section:
+        return str(fallback or "")
+    address = _expand_env_vars(str(configured or ""), empty_is_unset=True)
+    return address if address.strip() else ""
 
 
 class DatabaseSettings(BaseModel):
@@ -580,14 +803,14 @@ class Settings(BaseModel):
     # Semantic Search Configuration
     voyage_api_key: Optional[str] = Field(default=None)
     openai_api_key: Optional[str] = Field(default=None)
-    openai_api_base: str = Field(default="http://localhost:8001/v1")
+    openai_api_base: str = Field(default=DEFAULT_EMBEDDING_ADDRESS)
     qdrant_host: str = Field(default="localhost")
     qdrant_port: int = Field(default=6333)
     qdrant_grpc_port: int = Field(default=6334)
     semantic_embedding_model: str = Field(default="voyage-code-3")
     semantic_collection_name: str = Field(default="code-embeddings")
     semantic_profiles_json: Optional[str] = Field(default=None)
-    semantic_default_profile: str = Field(default="oss_high")
+    semantic_default_profile: str = Field(default=DEFAULT_SEMANTIC_PROFILE)
     semantic_autostart_qdrant: bool = Field(default=True)
     semantic_strict_mode: bool = Field(default=False)
     semantic_preflight_timeout_seconds: int = Field(default=10)
@@ -642,14 +865,15 @@ class Settings(BaseModel):
             artifact_delta_enabled=get_env_var("ARTIFACT_DELTA_ENABLED", "false").lower() == "true",
             voyage_api_key=get_env_var("VOYAGE_API_KEY"),
             openai_api_key=get_env_var("OPENAI_API_KEY"),
-            openai_api_base=get_env_var("OPENAI_API_BASE", "http://localhost:8001/v1"),
+            openai_api_base=get_env_var("OPENAI_API_BASE", DEFAULT_EMBEDDING_ADDRESS),
             qdrant_host=get_env_var("QDRANT_HOST", "localhost"),
             qdrant_port=int(get_env_var("QDRANT_PORT", "6333")),
             qdrant_grpc_port=int(get_env_var("QDRANT_GRPC_PORT", "6334")),
             semantic_embedding_model=get_env_var("SEMANTIC_EMBEDDING_MODEL", "voyage-code-3"),
             semantic_collection_name=get_env_var("SEMANTIC_COLLECTION_NAME", "code-embeddings"),
             semantic_profiles_json=get_env_var("SEMANTIC_PROFILES_JSON"),
-            semantic_default_profile=get_env_var("SEMANTIC_DEFAULT_PROFILE", "oss_high"),
+            semantic_default_profile=(get_env_var("SEMANTIC_DEFAULT_PROFILE") or "").strip()
+            or DEFAULT_SEMANTIC_PROFILE,
             semantic_autostart_qdrant=get_env_var("SEMANTIC_AUTOSTART_QDRANT", "true").lower()
             == "true",
             semantic_strict_mode=policy.semantic_strict_mode,
@@ -700,13 +924,19 @@ class Settings(BaseModel):
         if not yaml_path:
             return {}
         with open(yaml_path, "r", encoding="utf-8") as handle:
-            return yaml.safe_load(handle) or {}
+            return _read_profiles(handle) or {}
 
-    def get_semantic_profiles_config(self) -> Dict[str, Dict[str, Any]]:
+    def get_semantic_profiles_config(
+        self, *, for_identity: bool = False
+    ) -> Dict[str, Dict[str, Any]]:
         """Get configured semantic profile definitions.
 
         If no explicit profile JSON is configured, returns a legacy-default profile
         derived from existing semantic settings for backward compatibility.
+
+        *for_identity* gives the values that identify existing vectors. They stay as they
+        always were, so that an upgrade keeps every vector, and may differ from the
+        addresses and keys in use. Never send anything by them.
         """
         if self.semantic_profiles_json:
             try:
@@ -730,35 +960,45 @@ class Settings(BaseModel):
                 vector_store = config.get("vector_store") or {}
                 metadata = config.get("metadata") or {}
                 normalization = config.get("normalization") or {}
-                summarization = config.get("summarization") or {}
+                summarization = config.get("summarization")
+                if not isinstance(summarization, Mapping):
+                    summarization = {}
 
                 provider = str(config.get("provider", "voyage"))
                 embedding_base = _resolve_semantic_base_url(
-                    vllm.get("base_url") or self.openai_api_base,
+                    vllm,
                     primary_env="SEMANTIC_EMBEDDING_BASE_URL",
                     legacy_env="VLLM_EMBEDDING_BASE_URL",
-                    fallback=self.openai_api_base,
+                    fallback=(
+                        self.openai_api_base
+                        if for_identity or (self.openai_api_base or "").strip()
+                        else DEFAULT_EMBEDDING_ADDRESS
+                    ),
+                    for_identity=for_identity,
                 )
-                embedding_api_key_env = str(auth.get("api_key_env", "OPENAI_API_KEY"))
+                embedding_api_key_env = str(auth.get("api_key_env") or "OPENAI_API_KEY")
                 enrichment_base = _resolve_semantic_base_url(
-                    summarization.get("base_url"),
+                    summarization,
                     primary_env="SEMANTIC_ENRICHMENT_BASE_URL",
                     legacy_env="VLLM_SUMMARIZATION_BASE_URL",
-                    fallback="http://ai:8002/v1",
+                    fallback=DEFAULT_SUMMARY_ADDRESS,
+                    for_identity=for_identity,
                 )
+                # The name the summary writer reads, never the embedding key of another
+                # endpoint. Only the identity still has that one.
                 enrichment_api_key_env = str(
-                    summarization.get("api_key_env", embedding_api_key_env)
+                    summarization.get("api_key_env")
+                    or (embedding_api_key_env if for_identity else "OPENAI_API_KEY")
                 )
                 enrichment_model = _expand_env_vars(
                     str(
-                        summarization.get(
-                            "model_name", os.environ.get("SEMANTIC_ENRICHMENT_MODEL", "chat")
-                        )
+                        summarization.get("model_name")
+                        or os.environ.get("SEMANTIC_ENRICHMENT_MODEL", "chat")
                     )
                 )
-                embedding_model = str(model.get("name", self.semantic_embedding_model))
+                embedding_model = str(model.get("name") or self.semantic_embedding_model)
 
-                converted[str(profile_id)] = {
+                converted[profile_id] = {
                     "provider": provider,
                     "model_name": embedding_model,
                     "model_version": str(
@@ -767,12 +1007,12 @@ class Settings(BaseModel):
                     "vector_dimension": int(
                         model.get("output_dimension") or vector_store.get("vector_size") or 1024
                     ),
-                    "distance_metric": str(vector_store.get("distance", "cosine")),
+                    "distance_metric": str(vector_store.get("distance") or "cosine"),
                     "normalization_policy": (
                         "l2" if normalization.get("l2_normalize_vectors") else "provider-default"
                     ),
                     "chunk_schema_version": str(
-                        metadata.get("chunk_schema_version", self.semantic_chunk_schema_version)
+                        metadata.get("chunk_schema_version") or self.semantic_chunk_schema_version
                     ),
                     "chunker_version": chunker_version,
                     "build_metadata": {
@@ -785,10 +1025,16 @@ class Settings(BaseModel):
                         "enrichment_model_name": enrichment_model,
                         "enrichment_api_key_env": enrichment_api_key_env,
                         "collection_name": str(
-                            vector_store.get("collection", self.semantic_collection_name)
+                            vector_store.get("collection") or self.semantic_collection_name
                         ),
                     },
                 }
+                if for_identity:
+                    continue
+                if not _switched_on(config.get("enabled")):
+                    converted[profile_id]["enabled"] = False
+                if unusable := _missing_provider(profile_id, config):
+                    converted[profile_id]["unusable"] = unusable
 
             return converted
 
@@ -807,7 +1053,7 @@ class Settings(BaseModel):
 
     def get_semantic_default_profile(self) -> str:
         """Resolve semantic default profile with safe fallback behavior."""
-        configured = (self.semantic_default_profile or "").strip()
+        configured = (self.semantic_default_profile or "").strip() or DEFAULT_SEMANTIC_PROFILE
         profiles = self.get_semantic_profiles_config()
         if configured and configured in profiles:
             return configured
@@ -829,13 +1075,34 @@ class Settings(BaseModel):
         Always returns a dict. The ``base_url`` key is only present when the profile
         defines a primary summarization endpoint. Fallback model names are always
         included so ``ChunkWriter`` can use them without reading env vars directly.
+        ``enabled`` is only present when the profile sets ``summarization.enabled``, gives
+        ``summarization`` a plain value such as ``false``, is itself switched off, is not
+        defined or names an address that cannot be used.
         """
         profile_cfg: Dict[str, Any] = {}
+        # Without the address that the profile means, code would go to a hosted provider.
+        refused: Optional[str] = None
         if self.semantic_profiles_json:
-            metadata = (
-                self.get_semantic_profiles_config().get(profile_id, {}).get("build_metadata") or {}
-            )
-            if metadata.get("enrichment_api_base"):
+            profile_map = self.get_semantic_profiles_config()
+            profile = profile_map.get(profile_id) or {}
+            section = profile.get("summarization")
+            metadata = profile.get("build_metadata") or {}
+            address = str(metadata.get("enrichment_api_base") or "").strip()
+            other = section.get("base_url") if isinstance(section, Mapping) else None
+            if other and other != metadata.get("enrichment_api_base"):
+                refused = (
+                    f"Semantic profile {profile_id!r} names a summary address in "
+                    "summarization.base_url. In SEMANTIC_PROFILES_JSON, only "
+                    "build_metadata.enrichment_api_base is used, so no code goes to a summary "
+                    "model. Move the address there, and the key name in "
+                    "summarization.api_key_env to build_metadata.enrichment_api_key_env."
+                )
+            elif not address and (
+                "enrichment_api_base" in metadata
+                or (isinstance(section, Mapping) and "base_url" in section)
+            ):
+                refused = _blank_summary_address(profile_id, "build_metadata.enrichment_api_base")
+            if address:
                 profile_cfg = {
                     "base_url": metadata["enrichment_api_base"],
                     "model_name": metadata.get("enrichment_model_name") or "chat",
@@ -844,16 +1111,40 @@ class Settings(BaseModel):
         else:
             payload = self._load_profiles_yaml()
             profile_map = payload.get("profiles") or {}
-            profile_cfg = dict((profile_map.get(profile_id) or {}).get("summarization") or {})
+            profile = profile_map.get(profile_id) or {}
+            section = profile.get("summarization")
+            profile_cfg = dict(section) if isinstance(section, Mapping) else {}
         if profile_cfg and not self.semantic_profiles_json:
             profile_cfg["base_url"] = _resolve_semantic_base_url(
-                profile_cfg.get("base_url"),
+                profile_cfg,
                 primary_env="SEMANTIC_ENRICHMENT_BASE_URL",
                 legacy_env="VLLM_SUMMARIZATION_BASE_URL",
-                fallback=profile_cfg.get("base_url") or "http://ai:8002/v1",
+                fallback=DEFAULT_SUMMARY_ADDRESS,
             )
-            if "model_name" in profile_cfg:
+            if not profile_cfg["base_url"]:
+                refused = _blank_summary_address(
+                    profile_id, "summarization.base_url or SEMANTIC_ENRICHMENT_BASE_URL"
+                )
+            if profile_cfg.get("model_name"):
                 profile_cfg["model_name"] = _expand_env_vars(str(profile_cfg["model_name"]))
+            else:  # Blank means not named.
+                profile_cfg.pop("model_name", None)
+        switch = section.get("enabled") if isinstance(section, Mapping) else section
+        if switch is not None:
+            profile_cfg["enabled"] = _switched_on(switch)
+        profile_off = profile_off_reason(profile_id, profile)
+        if not profile_off and not self.semantic_profiles_json and profile:
+            profile_off = _missing_provider(profile_id, profile)
+        if not profile_off and _switched_on(profile_cfg.get("enabled")):
+            profile_off = refused
+        if profile_map and not profile_map.get(profile_id):
+            profile_off = (
+                f"Semantic profile {profile_id!r} is not defined or empty, so no code goes to a "
+                "model. "
+                "Name a defined profile in SEMANTIC_DEFAULT_PROFILE."
+            )
+        if profile_off:
+            profile_cfg.update(enabled=False, profile_off=profile_off)
 
         return {
             **profile_cfg,
