@@ -209,7 +209,7 @@ alpha-unit-release-smoke:
 	$(UV_RUN) --extra dev pytest tests/ \
 		--ignore=tests/integration \
 		--ignore=tests/test_git_integration.py \
-		-n auto \
+		-n 2 \
 		--timeout=60 \
 		--benchmark-skip \
 		--no-cov
