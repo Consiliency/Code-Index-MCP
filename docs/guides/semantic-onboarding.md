@@ -675,9 +675,7 @@ is rotated through the same summary-first rebuild path so path-sensitive
 semantic context does not go stale.
 
 Watcher-triggered repair uses the same summary-first mutation contract as
-direct incremental sync. This phase is limited to mutation durability and
-watcher repair; it does not change semantic query routing and does not claim
-dogfood rebuild evidence.
+direct incremental sync.
 
 ## Troubleshooting
 

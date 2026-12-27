@@ -1,7 +1,7 @@
 # MCPEVAL Prompt Pack
 
-This prompt pack is the repo-owned read-only evaluation corpus for the v8
-`MCPEVAL` closeout. Every prompt assumes the server is running over the primary
+This prompt pack is the repo-owned read-only evaluation corpus of the `MCPEVAL`
+phase. Every prompt assumes the server is running over the primary
 STDIO MCP surface, uses no secrets, and targets stable answers or answer
 constraints that can be verified against fixture-backed local repos.
 
@@ -15,6 +15,7 @@ primary supported MCP client path?
 **Expected answer constraints**
 
 - Must name MCP `2025-11-25`.
+- May note that `2026-07-28` is served through `server/discover`.
 - Must identify STDIO as the primary supported MCP transport.
 - Must not describe the FastAPI gateway as Streamable HTTP MCP.
 
@@ -27,7 +28,7 @@ Run `get_status` and summarize the server posture for a ready local repository.
 **Expected answer constraints**
 
 - Must describe the result as a ready-path status or healthy-path status check.
-- Must mention version `1.2.0`.
+- Must mention the server version that `get_status` returns.
 - Must not confuse readiness status with query success or failure.
 
 ## Prompt 3
@@ -121,6 +122,7 @@ What is the documented task-oriented path for `reindex`?
 - Must mention `tasks/get` and `tasks/result`.
 - May mention `tasks/list` or `tasks/cancel`, but must keep the answer
   read-only and documentation-based.
+- May note that a whole-repository rebuild refuses task mode.
 
 ## Prompt 10
 
@@ -133,8 +135,7 @@ Streamable HTTP MCP transport?
 
 - Must answer no or explicitly state that remote MCP transport is deferred.
 - Must state that FastAPI is the admin/debug HTTP surface.
-- Must mention Streamable HTTP as deferred or unsupported in the current v8
-  posture.
+- Must mention Streamable HTTP as deferred or unsupported.
 
 ## Prompt 11
 

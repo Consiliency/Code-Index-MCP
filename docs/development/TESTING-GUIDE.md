@@ -6,7 +6,7 @@ Use the repo-local `make agent-*` surface as the default validation interface:
 
 - `make agent-doctor` reports local prerequisites plus whether Dagger or
   `AGENT_REMOTE_HOST` offload is configured.
-- `make agent-fast` is the cheap and offline by default gate: lock sanity,
+- `make agent-fast` is the cheap gate, offline once the uv cache is filled: lock sanity,
   static checks, and focused docs/package truth.
 - `make agent-gate` is the pre-PR gate and matches the substantive suite the
   protected GitHub Actions posture consumes.

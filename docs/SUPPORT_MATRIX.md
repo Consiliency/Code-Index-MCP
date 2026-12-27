@@ -11,6 +11,11 @@ and STDIO fails at import. The abandoned `2.x` line is yanked too.
 See [release preparation and acceptance](operations/v13-release.md) for the
 separate PREP and SHIP gates. Support tiers below are unchanged.
 
+Unless a passage names a release, it describes `main`. Published `1.6.0` has no
+staged-build serving, summary decisions or role search. It uses
+treesitter-chunker 6.x, baml-bridge 0.23.0 and Python 3.12 or newer. Its own
+matrix is in the tag `v1.6.0`.
+
 Repository-topology support is separate from language/runtime support. The v3
 public-alpha model supports many unrelated repositories on one machine, with one
 registered worktree per git common directory. Only the tracked/default branch is
@@ -67,7 +72,7 @@ nothing publishes no new generation and puts the old one back into service.
 
 Automatic syncs of the same commit only report the gap, unless they have files
 to index. While no commit arrives, a server or `mcp-index repository watch
---daemon` that polls the branch tries again after 5 minutes, then 15 minutes, 1,
+--all --daemon` that polls the branch tries again after 5 minutes, then 15 minutes, 1,
 4 and 12 hours later, and stops after the fifth try. A new commit or a restart
 starts the count again, and each running server counts for itself. There is no
 automatic retry if the work may have ended its process, if the summary passes
@@ -210,8 +215,9 @@ The client/transport compatibility reducer for the current MCP surface is
 ## Claim tiers
 
 - **Stable prep**: The historical `GADISP` preparation is complete and `v1.4.0`
-  was published on 2026-07-19. Publication is not fleet acceptance; v13 is the
-  active hardening effort, with progress in `docs/status/V13_EXECUTION.md`.
+  was published on 2026-07-19. Publication is not fleet acceptance. The v13
+  hardening record is `docs/status/V13_EXECUTION.md`. Current work is indexed in
+  `docs/status/V14_EXECUTION.md`.
 - **Beta**: Multi-repo support, STDIO, and secondary tool readiness remain beta
   surfaces. Passing TOOLRDY evidence is readiness evidence, not a GA support
   claim or a support-matrix expansion.
@@ -249,7 +255,7 @@ topology, or install-surface support expansion.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Bash | disabled-by-default | Generic Tree-sitter registry path | Registry grammar | Reported as `unsupported` in default sandbox mode | Core | Basic structural symbols | Optional provider/API key | Available only when sandbox is explicitly disabled |
 | C | GA-supported | Specialized plugin | Specific parser | Default sandbox module | Core | High for C symbols | Optional provider/API key | Header ownership and macro semantics are best effort |
-| C# | beta | Specialized plugin when importable | Specific parser | Default sandbox module | Core | Medium to high | Optional provider/API key | Sandbox map includes `c_sharp`/`csharp`; project references are best effort |
+| C# | beta | Specialized plugin | Specific parser | Default sandbox module | Core | Medium to high | Optional provider/API key | Sandbox map includes `c_sharp`/`csharp`; project references are best effort |
 | C++ | GA-supported | Specialized plugin | Specific parser | Default sandbox module | Core | High for common C++ symbols | Optional provider/API key | Template and macro expansion remain best effort |
 | CMake | disabled-by-default | Generic Tree-sitter registry path | Registry grammar | Reported as `unsupported` in default sandbox mode | Core | Basic structural symbols | Optional provider/API key | Available only when sandbox is explicitly disabled |
 | CSS | GA-supported | Specialized HTML/CSS plugin | Specific parser | Default sandbox module | Core | Medium selectors/rules | Optional provider/API key | CSS and HTML share one plugin implementation |
@@ -260,11 +266,11 @@ topology, or install-surface support expansion.
 | Elm | disabled-by-default | Generic Tree-sitter registry path | Registry grammar | Reported as `unsupported` in default sandbox mode | Core | Basic structural symbols | Optional provider/API key | Available only when sandbox is explicitly disabled |
 | Erlang | disabled-by-default | Generic Tree-sitter registry path | Registry grammar | Reported as `unsupported` in default sandbox mode | Core | Basic structural symbols | Optional provider/API key | Available only when sandbox is explicitly disabled |
 | Fortran | disabled-by-default | Generic Tree-sitter registry path | Registry grammar | Reported as `unsupported` in default sandbox mode | Core | Basic structural symbols | Optional provider/API key | Available only when sandbox is explicitly disabled |
-| Go | beta | Specialized plugin when importable | Specific parser | Sandbox module exists; current env importability can vary | Core | Medium to high | Optional provider/API key | Plugin import may depend on the local environment |
+| Go | beta | Specialized plugin | Specific parser | Default sandbox module | Core | Medium to high | Optional provider/API key | `go doc` lookups need a local `go` command |
 | GraphQL | disabled-by-default | Generic Tree-sitter registry path | Registry grammar | Reported as `unsupported` in default sandbox mode | Core | Basic schema/query symbols | Optional provider/API key | Available only when sandbox is explicitly disabled |
 | Haskell | disabled-by-default | Generic Tree-sitter registry path | Registry grammar | Reported as `unsupported` in default sandbox mode | Core | Basic structural symbols | Optional provider/API key | Available only when sandbox is explicitly disabled |
 | HTML | GA-supported | Specialized HTML/CSS plugin | Specific parser | Default sandbox module | Core | Medium elements/ids/classes | Optional provider/API key | HTML and CSS share one plugin implementation |
-| Java | beta | Specialized plugin | Specific parser | Default sandbox module | `java` extra recommended for static analysis | Medium to high | Optional provider/API key | Import resolution depends on optional `javalang` |
+| Java | beta | Specialized plugin | Specific parser | Default sandbox module | `java` extra required (`uv sync --locked --extra java`, with every other extra in use) | Medium to high | Optional provider/API key | Without the extra (`javalang`) the plugin reports `missing_extra` and does not load |
 | JavaScript | GA-supported | Specialized plugin | Specific parser | Default sandbox module | Core | High for common JS/JSX patterns | Optional provider/API key | Framework-specific semantics are best effort |
 | JSON | disabled-by-default | Generic Tree-sitter registry path | Registry grammar | Reported as `unsupported` in default sandbox mode | Core | Low document/data symbols | Optional provider/API key | Treated as structured data, not executable code |
 | Julia | disabled-by-default | Generic Tree-sitter registry path | Registry grammar | Reported as `unsupported` in default sandbox mode | Core | Basic structural symbols | Optional provider/API key | Available only when sandbox is explicitly disabled |
@@ -278,7 +284,7 @@ topology, or install-surface support expansion.
 | OCaml | disabled-by-default | Generic Tree-sitter registry path | Registry grammar | Reported as `unsupported` in default sandbox mode | Core | Basic structural symbols | Optional provider/API key | Available only when sandbox is explicitly disabled |
 | Perl | disabled-by-default | Generic Tree-sitter registry path | Registry grammar | Reported as `unsupported` in default sandbox mode | Core | Basic structural symbols | Optional provider/API key | Available only when sandbox is explicitly disabled |
 | PHP | disabled-by-default | Generic Tree-sitter registry path | Registry grammar | Reported as `unsupported` in default sandbox mode | Core | Basic structural symbols | Optional provider/API key | Available only when sandbox is explicitly disabled |
-| Plain Text | disabled-by-default | Simple text plugin | Text scanner | Reported as `unsupported` in default sandbox mode | Core | Text chunks only | Optional provider/API key | Sensitive extensions are indexed only inside allowed local roots |
+| Plain Text | disabled-by-default | Simple text plugin | Text scanner | Reported as `unsupported` in default sandbox mode | Core | Text chunks only | Optional provider/API key | Default ignore patterns exclude `.env*`, `*.key`, `*.pem`, `*.p12` and `*.log` files |
 | Python | GA-supported | Specialized plugin | Tree-sitter plus Jedi | Default sandbox module | Core | High for Python symbols | Optional provider/API key | Dynamic runtime behavior is best effort |
 | R | disabled-by-default | Generic Tree-sitter registry path | Registry grammar | Reported as `unsupported` in default sandbox mode | Core | Basic structural symbols | Optional provider/API key | Available only when sandbox is explicitly disabled |
 | Regular Expression | disabled-by-default | Generic Tree-sitter registry path | Registry grammar | Reported as `unsupported` in default sandbox mode | Core | Low pattern chunks | Optional provider/API key | Treated as text/pattern data |
@@ -300,13 +306,14 @@ topology, or install-surface support expansion.
 | Surface | Support tier | Default posture | Evidence basis | Notes |
 | --- | --- | --- | --- | --- |
 | STDIO query tools (`search_code`, `symbol_lookup`, `get_status`, `list_plugins`) | beta | Primary LLM surface | `stdio_runner._build_tool_list()`, readiness-gated tool descriptions, `plugin_availability` facts | Indexed query results are authoritative only when readiness is `ready`; `search_code` also supports additive `source_type="friction"` / `source_type="history"` filters, `friction_categories`, `history_labels`, `history_repos`, and `include_source_metadata` |
-| STDIO mutation and summarization tools (`reindex`, `write_summaries`, `summarize_sample`) | beta | Secondary tool surfaces behind readiness gates | `tool_handlers.py`, TOOLRDY evidence, readiness-refusal tests | Non-ready repos fail closed; the artifact is readiness evidence, not support expansion |
-| Python client (`mcp_server.client`, `IndexItClient`) | beta | Supported local programmatic API | `mcp_server/client.py`, `mcp_server/client_types.py`, PYCLIENT tests/docs | Local-only API for `search_code`, `symbol_lookup`, `reindex`, and `get_status`; it shares readiness-aware search behavior with MCP `search_code` and returns typed `index_unavailable` results instead of dispatching stale indexes |
+| STDIO mutation and summarization tools (`reindex`, `write_summaries`, `summarize_sample`) | beta | Secondary tool surfaces behind readiness gates | `tool_handlers.py`, TOOLRDY evidence, readiness-refusal tests | Non-ready repos fail closed, except that a `reindex` of the whole repository runs in the states a rebuild repairs; the artifact is readiness evidence, not support expansion |
+| STDIO session tool (`handshake`) | beta | Needed before the other tools only when `MCP_CLIENT_SECRET` is set | `stdio_runner._build_tool_list()`, `mcp_server/cli/handshake.py` | Guards the local STDIO session only |
+| Python client (`mcp_server.client`, `IndexItClient`) | beta | Supported local programmatic API | `mcp_server/client.py`, `mcp_server/client_types.py`, PYCLIENT tests/docs | Local-only API for `search_code`, `symbol_lookup`, `reindex`, and `get_status`; it shares readiness-aware search behavior with MCP `search_code` and returns typed `index_unavailable` results, except that searches and lookups serve the published generation, labelled `stale_commit`, while a live rebuild indexes a newer commit |
 | FastAPI admin and diagnostics surface | beta | Secondary/admin surface | `README.md`, `docs/GETTING_STARTED.md`, `docs/MCP_CONFIGURATION.md` | Do not treat FastAPI as the primary LLM interface |
 | Native source install via `uv sync --locked` | beta | Canonical local development and operator path | `pyproject.toml`, `uv.lock`, install docs | This is the preferred local install path while the release remains pre-GA |
 | Python distribution name on PyPI (`index-it-mcp`) | beta | Canonical distribution name; `1.6.0` is the latest release published on PyPI | package naming note, install docs, `docs/status/public-package-identity.md`, delivered acceptance in `docs/operations/v13-release.md` | Install `pip install index-it-mcp==1.6.0`: it requires `mcp>=2.2,<2.4`, co-installs with PMCP 3.x, and its delivered acceptance installed the PyPI wheel with no lock constraints. `1.5.1` (caps `mcp<2`) stays installable. `1.2.0` through `1.5.0` are yanked (unbounded `mcp`). Source install and locally built wheels remain supported development paths |
-| Docker image `ghcr.io/consiliency/code-index-mcp:v1.4.0` | beta | Published container path; `:v1.4.0` and `:latest` are live on GHCR | Docker guide, release evidence, image naming tests | Container docs must keep the same topology and readiness limits as native docs |
-| Semantic search (`uv sync --locked --extra semantic` plus provider config) | experimental | Optional extra and provider-dependent | extras docs, config env vars, support-fact notes; INFERGATE rollout gate (`docs/status/INFERENCE_ROLLOUT.md`) | Requires semantic readiness `ready` for the active profile; ready `semantic: true` responses expose semantic source/profile/collection metadata, while `summaries_missing`, `vectors_missing`, `profile_mismatch`, or `semantic_stale` return explicit semantic refusal or failure instead of lexical fallback. Retrieval-rollout gate verdict is `dark_opt_in` (gate not yet passed — dense/hybrid arms `not_run` for lack of live provider evidence), so this remains experimental, not default-enabled. A live provider run's numbers count only after the queried collection's resident `collection-provenance.v1` binding verifies against the frozen corpus (matching `indexed_commit`/`corpus_sha256`, recorded profile/provider revision, matching `point_set_id`); an unverified collection is out of contract |
+| Docker image `ghcr.io/consiliency/code-index-mcp@sha256:...` | beta | Published container path; the release asset `image-reference.txt` names the digest. The tags `:v1.4.0` and `:latest` are not updated and point to an older release | Docker guide, release evidence, image naming tests | Container docs must keep the same topology and readiness limits as native docs |
+| Semantic search (`uv sync --locked --extra semantic` plus provider config) | experimental | Optional extra and provider-dependent | extras docs, config env vars, support-fact notes; INFERGATE rollout gate (`docs/status/INFERENCE_ROLLOUT.md`) | Requires semantic readiness `ready` for the active profile; ready `semantic: true` responses expose semantic source/profile/collection metadata, while `enrichment_unavailable`, `summaries_missing`, `vectors_missing`, `vector_dimension_mismatch`, `profile_mismatch`, or `semantic_stale` return explicit semantic refusal or failure instead of lexical fallback. Retrieval-rollout gate verdict is `dark_opt_in` (gate not yet passed — dense/hybrid arms `not_run` for lack of live provider evidence), so this remains experimental, not default-enabled. A live provider run's numbers count only after the queried collection's resident `collection-provenance.v1` binding verifies against the frozen corpus (matching `indexed_commit`/`corpus_sha256`, recorded profile/provider revision, matching `point_set_id`); an unverified collection is out of contract |
 | Reranking (`uv sync --locked --extra rerank` plus provider/model config) | experimental | Optional extra and provider-dependent | extras docs and support-fact notes; INFERGATE rollout gate (`docs/status/INFERENCE_ROLLOUT.md`) | Treat as opt-in ranking improvement, not baseline query behavior. Learned reranking stays OPT-IN / not default-enabled: the predeclared rollout gate has NOT passed (`hybrid_rerank` verdict `dark_opt_in` — insufficient provider evidence; holdout not used for tuning). A default flip requires a live run whose queried collection's resident `collection-provenance.v1` binding verifies against the frozen corpus before `hybrid_rerank` metrics are counted |
 | Default sandboxed plugin execution | beta | Default security posture | `sandbox_supported`, `activation_mode`, sandbox docs | Coverage varies by language and is authoritative through `plugin_availability` |
 | Unsandboxed or sandbox-disabled plugin path | disabled-by-default | Explicit operator opt-in only | `activation_mode=disabled_by_default`, sandbox docs | Enabling unsandboxed fallback does not widen documented default support |
@@ -372,7 +379,8 @@ tiers above are unchanged by the upgrade.
   grammar that is not loadable offline (not in the cache or libs directory) is
   never stored without chunks. "Language" is the registry language of the
   file's extension, and `typescript` needs the `typescript`, `tsx` and
-  `javascript` grammars, because its plugin loads all three. Document-plugin
+  `javascript` grammars, because its plugin loads all three. `html` and `css`
+  each need both the `html` and the `css` grammar. Document-plugin
   languages (`markdown`, `plaintext`) never load a grammar and are not
   affected (Consiliency/Code-Index-MCP#117).
   - *Staged full and incremental builds* (sync, the ref poller, `reindex` of a
