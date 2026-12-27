@@ -24,7 +24,7 @@ def test_agent_validation_docs_define_all_commands_and_policy() -> None:
     ):
         assert command in text
     for phrase in (
-        "cheap and offline by default",
+        "cheap and offline once the uv cache is filled",
         "pre-PR gate",
         "AGENT_REMOTE_HOST",
         "Dagger",

@@ -7721,6 +7721,96 @@ CLAIMS_MATRIX_CORRECTIONS = (
         b'  same. Semantic profiles fingerprint the full chunker version, so\n'
         b'  older vectors read as profile-incompatible until rebuilt.\n',
     ),
+    # Text that the code, the releases or the image tags had overtaken.
+    (
+        b'separate PREP and SHIP gates. Support tiers below are unchanged.\n',
+        b'separate PREP and SHIP gates. Support tiers below are unchanged.\n'
+        b'\n'
+        b'Unless a passage names a release, it describes `main`. Published `1.6.0` has no\n'
+        b'staged-build serving, summary decisions or role search. It uses\n'
+        b'treesitter-chunker 6.x, baml-bridge 0.23.0 and Python 3.12 or newer. Its own\n'
+        b'matrix is in the tag `v1.6.0`.\n',
+    ),
+    (
+        b'  was published on 2026-07-19. Publication is not fleet acceptance; v13 is the\n'
+        b'  active hardening effort, with progress in `docs/status/V13_EXECUTION.md`.\n',
+        b'  was published on 2026-07-19. Publication is not fleet acceptance. The v13\n'
+        b'  hardening record is `docs/status/V13_EXECUTION.md`. Current work is indexed in\n'
+        b'  `docs/status/V14_EXECUTION.md`.\n',
+    ),
+    (
+        b'| C# | beta | Specialized plugin when importable |',
+        b'| C# | beta | Specialized plugin |',
+    ),
+    (
+        b'| Go | beta | Specialized plugin when importable | Specific parser | Sandbox module exists; current env importability can vary | Core | Medium to high | Optional provider/API key | Plugin import may depend on the local environment |',
+        b'| Go | beta | Specialized plugin | Specific parser | Default sandbox module | Core | Medium to high | Optional provider/API key | `go doc` lookups need a local `go` command |',
+    ),
+    (
+        b'| `java` extra recommended for static analysis | Medium to high | Optional provider/API key | Import resolution depends on optional `javalang` |',
+        b'| `java` extra required (`uv sync --locked --extra java`, with every other extra in use) | Medium to high | Optional provider/API key | Without the extra (`javalang`) the plugin reports `missing_extra` and does not load |',
+    ),
+    (
+        b'| Sensitive extensions are indexed only inside allowed local roots |',
+        b'| Default ignore patterns exclude `.env*`, `*.key`, `*.pem`, `*.p12` and `*.log` files |',
+    ),
+    (
+        b'| Non-ready repos fail closed; the artifact is',
+        b'| Non-ready repos fail closed, except that a `reindex` of the whole repository runs in the states a rebuild repairs; the artifact is',
+    ),
+    (
+        b'| Python client (`mcp_server.client`, `IndexItClient`) |',
+        b'| STDIO session tool (`handshake`) | beta | Needed before the other tools only when `MCP_CLIENT_SECRET` is set | `stdio_runner._build_tool_list()`, `mcp_server/cli/handshake.py` | Guards the local STDIO session only |\n'
+        b'| Python client (`mcp_server.client`, `IndexItClient`) |',
+    ),
+    (
+        b'and returns typed `index_unavailable` results instead of dispatching stale indexes |',
+        b'and returns typed `index_unavailable` results, except that searches and lookups serve the published generation, labelled `stale_commit`, while a live rebuild indexes a newer commit |',
+    ),
+    (
+        b'| Docker image `ghcr.io/consiliency/code-index-mcp:v1.4.0` | beta | Published container path; `:v1.4.0` and `:latest` are live on GHCR |',
+        b'| Docker image `ghcr.io/consiliency/code-index-mcp@sha256:...` | beta | Published container path; the release asset `image-reference.txt` names the digest. The tags `:v1.4.0` and `:latest` are not updated and point to an older release |',
+    ),
+    (
+        b'while `summaries_missing`, `vectors_missing`, `profile_mismatch`, or `semantic_stale` return',
+        b'while `enrichment_unavailable`, `summaries_missing`, `vectors_missing`, `vector_dimension_mismatch`, `profile_mismatch`, or `semantic_stale` return',
+    ),
+    (
+        b'  `javascript` grammars, because its plugin loads all three. Document-plugin\n',
+        b'  `javascript` grammars, because its plugin loads all three. `html` and `css`\n'
+        b'  each need both the `html` and the `css` grammar. Document-plugin\n',
+    ),
+)
+# The same for the prompt pack: the server version and the second protocol revision had
+# overtaken two expected answers, a whole-repository rebuild refuses task mode, and the
+# phase number said nothing to a reader.
+CLAIMS_PROMPT_PACK = "docs/evaluations/mcpeval-prompt-pack.md"
+CLAIMS_PROMPT_PACK_CORRECTIONS = (
+    (
+        b'This prompt pack is the repo-owned read-only evaluation corpus for the v8\n'
+        b'`MCPEVAL` closeout. Every',
+        b'This prompt pack is the repo-owned read-only evaluation corpus of the `MCPEVAL`\n'
+        b'phase. Every',
+    ),
+    (
+        b'- Must name MCP `2025-11-25`.\n',
+        b'- Must name MCP `2025-11-25`.\n'
+        b'- May note that `2026-07-28` is served through `server/discover`.\n',
+    ),
+    (
+        b'- Must mention version `1.2.0`.\n',
+        b'- Must mention the server version that `get_status` returns.\n',
+    ),
+    (
+        b'  read-only and documentation-based.\n',
+        b'  read-only and documentation-based.\n'
+        b'- May note that a whole-repository rebuild refuses task mode.\n',
+    ),
+    (
+        b'- Must mention Streamable HTTP as deferred or unsupported in the current v8\n'
+        b'  posture.\n',
+        b'- Must mention Streamable HTTP as deferred or unsupported.\n',
+    ),
 )
 # Two passages follow the code instead: what readiness reports and queries get around a
 # staged build, and the summarization runtime. Each digest says "a person or agent
@@ -7732,7 +7822,7 @@ CLAIMS_MATRIX_REVIEWED_TEXT = (
     (
         "staged builds",
         b"\nDuring a staged rebuild or incremental update ", b" Mutating tools\n(`reindex`, ",
-        "3100d8737673223e002a23e450837bf2e6d98ecdc3b3928566961acb5d29d594",
+        "0a5d2c431eaf5d13f89799c6604ec6b88812a911903e74b2fe9cc091af234c15",
     ),
     (
         "summarization runtime",
@@ -7819,6 +7909,10 @@ def claims_docs(checkout: Path) -> tuple[dict, list]:
                     "text to CLAIMS_MATRIX_CORRECTIONS (scripts/protocol_receipts.py) in the "
                     "same commit",
                 )
+            if path == CLAIMS_PROMPT_PACK:
+                for prior, current in CLAIMS_PROMPT_PACK_CORRECTIONS:
+                    require(original.count(prior) == 1, "claims_docs_history")
+                    original = original.replace(prior, current, 1)
             require(remainder == original + b"\n", "claims_docs_history")
         docs[path] = hashlib.sha256(text).hexdigest()
     return docs, rows

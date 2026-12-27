@@ -7,7 +7,7 @@ Audit date: 2026-07-06 UTC
 | Command | Purpose | Notes |
 | --- | --- | --- |
 | `make agent-doctor` | Report local validation and offload readiness. | Metadata only; never prints secret values. |
-| `make agent-fast` | Cheap and offline by default validation gate. | Runs dependency sync, static checks, and focused docs/package truth. |
+| `make agent-fast` | Cheap validation gate, offline once the uv cache is filled. | Runs dependency sync, static checks, and focused docs/package truth. |
 | `make agent-gate` | pre-PR gate. | Matches the substantive suite protected CI consumes. Also checks formatting, import order and flake8 in `mcp_server`, `tests` and three helper scripts, and new mypy findings in `mcp_server`; `make agent-lint-local` runs only that part. Needs the BAML 0.28.0 toolchain: `BAML_TOOLCHAIN`, or `baml` on `PATH`. |
 | `make agent-full` | Heavier validation gate. | Extends `agent-gate` with a coverage run and container smoke. |
 | `make agent-fix` | Deterministic local fixes. | Formatting and import order only, with the locked tool versions. |
@@ -15,7 +15,8 @@ Audit date: 2026-07-06 UTC
 
 ## Offload Policy
 
-- `agent-fast` is cheap and offline by default.
+- `agent-fast` is cheap and offline once the uv cache is filled. With an empty
+  cache, its lock check and dependency sync download from the package index.
 - All targets except `agent-doctor` run locally unless offload is requested. The
   variables below apply to each of them, also to `agent-fast` and `agent-fix`.
 - Offload is explicit and fail-closed.

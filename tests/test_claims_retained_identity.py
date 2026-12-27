@@ -197,6 +197,16 @@ def test_support_matrix_scope_stays_frozen(claims_checkout: Path, old: str, new:
         r.claims_docs(claims_checkout)
 
 
+def test_prompt_pack_stays_frozen_outside_its_corrections(claims_checkout: Path) -> None:
+    pack = claims_checkout / r.CLAIMS_PROMPT_PACK
+    before = pack.read_text()
+    old = "- Must not claim `index_unavailable`.\n"
+    assert before.count(old) == 1
+    pack.write_text(before.replace(old, ""))
+    with pytest.raises(r.ReceiptError, match="claims_docs_history"):
+        r.claims_docs(claims_checkout)
+
+
 @pytest.mark.parametrize(
     "old, new",
     [

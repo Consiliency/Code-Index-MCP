@@ -229,7 +229,7 @@ release channel unchanged.
 Run the current clean-checkout release verification set before dispatch:
 
 ```bash
-uv run pytest tests/smoke tests/docs tests/test_release_metadata.py
+uv run --extra dev pytest tests/smoke tests/docs tests/test_release_metadata.py
 make release-smoke release-smoke-container
 git tag -l v1.2.0-rc8
 ```
@@ -239,7 +239,7 @@ follow-up RC continues to preserve the original public-alpha recut contract.
 
 ### Dispatch and workflow observation
 
-When qualification passes, dispatch exactly:
+The commands for dispatching and observing `v1.2.0-rc8` were:
 
 ```bash
 gh workflow run "Release Automation" -f version=v1.2.0-rc8 -f release_type=custom -f auto_merge=false
@@ -255,14 +255,14 @@ PyPI or GHCR publication identity in `docs/validation/ga-rc-evidence.md`.
 
 ### RC-only channel policy
 
-The follow-up RC remains a prerelease/public-alpha or beta channel operation:
+The follow-up RC was a prerelease/public-alpha or beta channel operation:
 
-- `release_type=custom` stays required for hyphenated versions.
-- `auto_merge=false` remains the default unless a fresh governance decision
-  explicitly approves an exception.
-- GitHub Latest remains excluded from the RC policy source.
-- Docker `latest` remains stable-only.
-- No GA wording or stable-channel claims may be introduced by the `rc8` soak.
+- `release_type=custom` was required for hyphenated versions.
+- `auto_merge=false` was the default unless a fresh governance decision
+  explicitly approved an exception.
+- GitHub Latest was excluded from the RC policy source.
+- Docker `latest` was stable-only.
+- The `rc8` soak was not allowed to introduce GA wording or stable-channel claims.
 
 ## GAOPS Operator Procedure Contract
 
