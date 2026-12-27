@@ -32,7 +32,7 @@ This guide walks you through installing and using Code-Index-MCP to index and se
 
 ## Prerequisites
 
-- Python 3.14 or higher
+- Python 3.14 or higher (the published 1.6.0 also accepts 3.12 and 3.13)
 - Git (for version control features)
 - A code repository to index
 - Optional, to restore a published index: `gh` CLI with access to the repository artifacts (`gh auth login`)
@@ -43,7 +43,7 @@ This guide walks you through installing and using Code-Index-MCP to index and se
 
 ```bash
 # Clone the repository
-git clone https://github.com/ViperJuice/Code-Index-MCP.git
+git clone https://github.com/Consiliency/Code-Index-MCP.git
 cd Code-Index-MCP
 
 # Install locked project dependencies
@@ -63,7 +63,7 @@ uv run mcp-index --version
 uv run --extra dev python -m build --wheel
 python -m pip install dist/index_it_mcp-1.6.0-py3-none-any.whl
 # Or the published wheel: python -m pip install index-it-mcp==1.6.0
-# Or the published release: python -m pip install index-it-mcp==1.5.1
+# Or, for an `mcp` 1.x environment: python -m pip install index-it-mcp==1.5.1
 index-it-mcp --version
 
 # Prefetch tree-sitter grammars while network access is available (mandatory)
@@ -74,8 +74,11 @@ mcp-index grammars prefetch
 
 tree-sitter-language-pack 1.20 downloads parser libraries on first use instead
 of shipping them in its wheel, and sandboxed plugin workers never download.
-Prefetching is therefore **mandatory**: without it every file whose plugin needs
-a grammar fails with `grammar_unavailable`, and a reindex does not publish.
+Prefetching is therefore **mandatory**. In 1.6.0, one missing grammar stops the
+whole reindex from publishing. From the next release, a sync or whole-repository
+reindex leaves out the languages whose grammar is missing and publishes the rest:
+readiness stays `ready`, and `get_status` reports `coverage_status: degraded`. It
+does not publish if every file needs a missing grammar.
 Prefetch once per install, and again after every language-pack upgrade. From the
 next release after 1.6.0, the command first downloads the platform parser bundle
 and checks its size and SHA-256 against the release pinned in treesitter-chunker
@@ -130,6 +133,7 @@ cd /path/to/your/project
 # Optional: text search only, with no semantic work and no warning about it
 export SEMANTIC_SEARCH_ENABLED=false
 
+# With 1.6.0, first ignore `.mcp-index/` as described below
 mcp-index repository register .
 mcp-index repository sync
 
@@ -137,14 +141,20 @@ mcp-index repository sync
 mcp-index repository list -v
 ```
 
-If the repository publishes index artifacts, you can restore one instead of
-building it. Use the registered name shown by `repository list`:
+The index in `.mcp-index/` contains your source text; the folder has its own
+`.gitignore`, which keeps it out of Git. Published 1.6.0 does not write that file. With
+1.6.0, add `.mcp-index/` to the `.gitignore` of your project and commit that before you
+register it.
+
+If the repository publishes an index artifact for the commit you have checked
+out, you can restore it instead of building the index. Use the registered name
+shown by `repository list`:
 
 ```bash
-git fetch && mcp-index preflight   # is this checkout behind its remote or missing index files?
+git fetch && mcp-index preflight   # is this checkout behind its remote?
 mcp-index artifact pull --latest --repository <name>
 
-# Reconcile only your local changes after restore
+# Later, index new commits (commit or discard tracked edits first)
 mcp-index artifact sync --repository <name>
 ```
 
@@ -189,9 +199,9 @@ mcp-index artifact workspace-status
 mcp-index artifact reconcile-workspace
 ```
 
-Newly registered repos usually start with `artifact_health: missing` until you
-restore local runtime files with `mcp-index artifact pull --latest` or build a
-local index with `mcp-index repository sync`.
+Newly registered repos start with `artifact_health: missing`. Build the index with
+`mcp-index repository sync` or restore one with `mcp-index artifact pull --latest`,
+then run `mcp-index artifact reconcile-workspace` to refresh that value.
 Use `mcp-index repository list -v` or the MCP `get_status` tool before trusting
 indexed results. If `search_code` or `symbol_lookup` returns
 `index_unavailable` with `safe_fallback: "native_search"`, use native search
@@ -225,7 +235,9 @@ First, register the server in your project's `.mcp.json`:
 }
 ```
 
-Remove the `env` line once a semantic provider is configured.
+Remove the `env` line once a semantic provider is configured. For a source
+install, set `command` to the full path,
+`/path/to/Code-Index-MCP/.venv/bin/mcp-index`.
 
 Then the LLM (or any MCP client) invokes the indexer via tool calls. Example
 JSON for a pattern/keyword search:
@@ -252,9 +264,10 @@ Example JSON for an exact-name symbol lookup:
 }
 ```
 
-Both tools accept an optional `repository` argument (a registered repo name or
-an absolute path inside `MCP_ALLOWED_ROOTS`) to scope the query in a multi-repo
-setup. See the multi-repo section above for registration.
+Both tools accept an optional `repository` argument (a registered repo ID or name,
+or a path inside `MCP_ALLOWED_ROOTS`) to scope the query in a multi-repo setup. If
+that variable is not set, the path must be inside `MCP_WORKSPACE_ROOT` or, without
+it, the folder the server runs in. See the multi-repo section above for registration.
 
 If you set `MCP_CLIENT_SECRET`, clients must call the `handshake` tool first on
 the local STDIO session. That local STDIO handshake guard does not replace the
@@ -290,7 +303,8 @@ MCP_MAX_FILE_SIZE_BYTES=10485760
 
 ### Ignore Patterns
 
-Create `.mcp-index-ignore` to exclude files from indexing:
+Create and commit `.mcp-index-ignore` to exclude files from indexing. `.gitignore`
+and built-in patterns apply as well:
 
 ```
 # Ignore patterns (gitignore syntax)
@@ -303,7 +317,8 @@ build/
 
 ## Optional: Semantic Search
 
-Semantic search needs Qdrant, an embedding provider and a chat model for chunk
+Semantic search is on by default; `SEMANTIC_SEARCH_ENABLED=false` turns it off. It
+needs Qdrant, an embedding provider and a chat model for chunk
 summaries. It sends source code to the providers you configure. For Voyage AI
 embeddings, set:
 
@@ -312,11 +327,18 @@ SEMANTIC_SEARCH_ENABLED=true
 SEMANTIC_DEFAULT_PROFILE=commercial_high
 VOYAGE_API_KEY=your_api_key_here
 OPENAI_API_KEY=your-openai-key
+QDRANT_URL=http://localhost:6333
+QDRANT_API_KEY=your-qdrant-key
 ```
 
-The wheel does not include the `commercial_high` profile. On a wheel install,
-either leave out `SEMANTIC_DEFAULT_PROFILE` to use the built-in Voyage profile, or
-set `MCP_PROFILES_PATH` to a copy of `code-index-mcp.profiles.yaml`.
+`QDRANT_API_KEY` must match the server's `QDRANT__SERVICE__API_KEY`; without a key
+the client refuses to connect. See
+[Qdrant authentication](operations/qdrant-authentication.md).
+
+The wheel does not include the `commercial_high` profile. On a wheel install, set
+`MCP_PROFILES_PATH` to a copy of `code-index-mcp.profiles.yaml`. If you leave out
+`SEMANTIC_DEFAULT_PROFILE` instead, the built-in Voyage profile is used. It names
+no chat endpoint, so the check below never reports the setup as ready.
 
 Check the setup with `mcp-index index check-semantic`. See
 [Enable Semantic Search](../README.md#-enable-semantic-search) for the local
@@ -328,11 +350,11 @@ Get a free API key at [voyageai.com](https://www.voyageai.com/).
 
 ```bash
 # Index management
-mcp-index index check-compatibility  # Check index compatibility
+mcp-index repository list -v    # Show the readiness of every registered repository
 
 # Artifact sync (recommended)
 mcp-index artifact pull --latest    # Download team index baseline
-mcp-index artifact sync             # Reconcile local drift after restore
+mcp-index artifact sync             # Index new commits after a restore
 mcp-index artifact push --prepare-only  # Prepare an index for signing and publishing
 
 # Repository
@@ -378,13 +400,15 @@ mcp-index artifact sync
 
 ### Preflight warns that local runtime files are missing
 
-```bash
-mcp-index artifact pull --latest
-```
+Published 1.6.0 also prints this after a successful `mcp-index repository sync`: if
+`mcp-index repository list -v` says `Readiness: ready`, ignore it. Otherwise this checkout
+has no index yet. Build it with `mcp-index repository sync`, or, if the repository
+publishes one, restore it with `mcp-index artifact pull --latest`.
 
 ### Server won't start
 
-Check if the port is in use:
+For `mcp-index serve`, check that `JWT_SECRET_KEY` and `DEFAULT_ADMIN_PASSWORD` are
+set and that the port is free (8765 unless you passed `--port`):
 ```bash
 lsof -i :8765
 ```
@@ -398,11 +422,10 @@ SEMANTIC_SEARCH_ENABLED=false mcp-index repository sync
 
 ## Next Steps
 
-- Read the [full documentation](https://github.com/ViperJuice/Code-Index-MCP#readme)
-- Configure [semantic search](https://github.com/ViperJuice/Code-Index-MCP#semantic-search-configuration)
-- Set up [team sync](https://github.com/ViperJuice/Code-Index-MCP#github-actions-integration)
+- Read the [full documentation](https://github.com/Consiliency/Code-Index-MCP#readme)
+- Configure [semantic search](../README.md#-enable-semantic-search)
+- [Share an index with your team](guides/artifact-persistence.md)
 
 ## Support
 
-- **Issues**: [GitHub Issues](https://github.com/ViperJuice/Code-Index-MCP/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/ViperJuice/Code-Index-MCP/discussions)
+- **Issues**: [GitHub Issues](https://github.com/Consiliency/Code-Index-MCP/issues)

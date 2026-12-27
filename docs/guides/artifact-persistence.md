@@ -23,12 +23,13 @@ An archive can come from any clone of the same GitHub repository. `origin` must
 point to that repository in both clones, and the archive must be for the tracked
 branch and the commit you have checked out. One with embeddings also needs
 semantic search with the same embedding profile settings. Archives published by
-versions before this one work only in the clone that published them.
+version 1.6.0 or earlier work only in the clone that published them.
 
 Registration does not itself prove index readiness. Query tools return
 `index_unavailable` with `safe_fallback: "native_search"` until the repository
-is ready. A sibling worktree remains unsupported even though it shares the
-registered repository's identity.
+is ready. While a rebuild for a newer commit runs, they serve the published
+generation and label it `stale_commit`. A sibling worktree remains unsupported
+even though it shares the registered repository's identity.
 
 ### Legacy Unregistered Destinations
 
@@ -57,8 +58,9 @@ validated profile is promised; artifacts do not automatically contain every
 configured embedding model.
 
 Indexes and metadata are local runtime data, not source-controlled files. A
-legacy `code_index.db` archive member is accepted only after metadata validation
-and is mapped into the destination's canonical database during staging.
+legacy `code_index.db` archive member is accepted only for an unregistered
+destination, after metadata validation, and only if the metadata has no manifest.
+Registered restores need `current.db`.
 
 ## Publication and Signing
 
@@ -74,21 +76,23 @@ mcp-index artifact push --repository <name> \
 
 See [attestation policy](../security/attestation.md) for signer identity,
 sidecars, trust requirements, and explicitly reduced-assurance operator modes.
-Preparing an archive is not uploading or publishing it. Neither watcher
-publish-on-reindex nor `publish-workspace` silently signs artifacts: both refuse
-automatic publication under enforcement and provide prepared-signing guidance.
+Preparing an archive is not uploading or publishing it. The watcher does not
+publish artifacts. `publish-workspace` never signs one: under enforcement it
+refuses and prints prepared-signing guidance. An index with degraded grammar
+coverage cannot be prepared, nor can one with unfinished semantic work while
+semantic search is on.
 
 The direct publisher creates an immutable SHA-keyed release asset set, verifies
 the exact archive, canonical metadata, checksum and required attestation assets,
 then promotes the release. An existing release is accepted only when its assets
 match; failed or ambiguous remote mutations are not overwritten or deleted.
-An `index-latest` pointer is updated only after successful asset verification.
-This is an advisory discovery pointer, not a remote compare-and-swap primitive;
-acceptance always validates the authenticated target identity. Latest selection
-examines at most ten full candidates and starts none after ten minutes. A
-candidate that fails any check is never installed. For a registered repository,
-or a named branch or commit, the next candidate is then tried, and the output
-says why one was not used. If none fits, the first such reason is reported.
+`artifact push` and `publish-workspace` do not update an `index-latest` release,
+and downloads do not read one. Acceptance always validates the authenticated
+target identity. Latest selection examines at most ten full candidates and starts
+none after ten minutes. A candidate that fails any check is never installed. For a
+registered repository, or a named branch or commit, the next candidate is then
+tried. The output says why one was not used, unless it was for another repository,
+branch or commit. If none fits, the first reason shown is reported.
 Archives from workflow runs of forks are not considered.
 Temporary workspace-publish archives are cleaned up after the attempt.
 
@@ -102,8 +106,10 @@ provider placeholders are not supported production transports.
 Downloads verify metadata authenticity, compressed bounds, archive integrity,
 repository/branch/commit identity, schema and semantic compatibility before
 publishing a generation. Wrong identity, stale commits, missing metadata, bad
-checksums and unknown schemas fail closed. Registered restores reject
-`--unsafe-allow-mismatched-artifact`; legacy unsafe staging is not runtime
+checksums and unknown schemas fail closed. So does an archive prepared more than
+`MCP_ARTIFACT_MAX_AGE_DAYS` (default 14) days ago, even for the right commit, and,
+in a registered restore, one with degraded grammar coverage. Registered restores
+reject `--unsafe-allow-mismatched-artifact`; legacy unsafe staging is not runtime
 readiness or accepted recovery evidence.
 
 Normal publication produces full snapshots. Delta restore is refused because
@@ -134,8 +140,9 @@ explicit unregister/register operation, not an artifact override.
 The historical [MRE2E validation](../validation/mre2e-evidence.md) uses a
 deterministic local GitHub/CLI mock to exercise the two-repository lifecycle;
 optional live-operator validation is separate and requires authorization.
-[MRREADY](../validation/mrready-rollout-readiness.md) defines the controlled
-rollout vocabulary, not production or fleet-wide acceptance.
+The historical [MRREADY](../validation/mrready-rollout-readiness.md) record
+defines the controlled rollout vocabulary, not production or fleet-wide
+acceptance.
 
 `workspace-status` and repository status report rollout states such as `ready`,
 `local_only`, `publish_failed`, `wrong_branch`, `stale_commit`, `missing_index`
@@ -143,6 +150,8 @@ and `partial_index_failure`. They are operational guidance, not query results.
 `fetch-workspace` restores validated artifacts for registered repositories;
 `reconcile-workspace` refreshes the resulting readiness. Publication status is
 recorded only for the generation that actually completed the upload.
+In the `*-workspace` commands and `workspace-status`, `--repository` takes a
+repository ID, not a name; an unknown value matches nothing without an error.
 
 Validation must cover a real ready query after restore, a non-ready refusal,
 and preservation of the previous generation on failure. Relevant suites include

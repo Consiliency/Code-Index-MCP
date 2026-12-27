@@ -25,18 +25,18 @@ This document lists the main environment variables Code-Index-MCP reads, with th
 ## File System Configuration
 
 ### `MCP_WORKSPACE_ROOT`
-- **Description**: Root directory for code indexing operations
+- **Description**: Repository that the STDIO tools use when a call names none, and the only root for path arguments when `MCP_ALLOWED_ROOTS` is unset
 - **Type**: Path
 - **Default**: Current working directory
 - **Example**: 
   ```bash
-  export MCP_WORKSPACE_ROOT="/home/user/projects"
+  export MCP_WORKSPACE_ROOT="/home/user/projects/my-repo"
   ```
 
 ### `MCP_ALLOWED_ROOTS`
-- **Description**: OS-path-separator-separated list of allowed roots for indexing and read tools (security feature)
+- **Description**: OS-path-separator-separated list of allowed roots. Path arguments outside them are refused, and search, symbol and graph answers leave out files outside them. See `docs/security/path-guard.md` for what is not limited
 - **Type**: String (`:` on Unix, `;` on Windows; comma accepted only as a legacy fallback)
-- **Default**: Current workspace only
+- **Default**: Unset. Answers are then not limited, the HTTP gateway checks no roots, and the STDIO tools accept only paths inside `MCP_WORKSPACE_ROOT`, or else the current working directory
 - **Example**: 
   ```bash
   export MCP_ALLOWED_ROOTS="/home/user/projects:/workspace"
@@ -45,7 +45,7 @@ This document lists the main environment variables Code-Index-MCP reads, with th
 ## Indexing Configuration
 
 ### `SEMANTIC_SUMMARY_PASS_BUDGET`
-- **Description**: Maximum number of summary passes in one repository-wide semantic rebuild, applied only when the rebuild covers more than one file. Each pass summarizes the chunks of one file, and vectors are written only after every chunk in scope has an authoritative summary. When the budget runs out first, the rebuild stops its semantic work with `semantic_stage: blocked_missing_summaries` and publishes the text together with the summaries written so far. Semantic search stays unavailable until the rest is done: each new commit or `mcp-index repository sync` for that repository continues with the missing summaries, up to this budget again. To finish a large first build in one go, use `0` (unbounded) or a summary prefill with `mcp-index repository summarize` (see "Large First Semantic Build" in `docs/guides/semantic-onboarding.md`). Unset, blank, non-integer and negative values use the default (Consiliency/Code-Index-MCP#121).
+- **Description**: Maximum number of summary passes in one repository-wide semantic rebuild, applied only when the rebuild covers more than one file. Each pass covers one file, or one chunk of a Markdown or text file, and vectors are written only after every chunk in scope has an authoritative summary. When the budget runs out first, the rebuild stops its semantic work with `semantic_stage: blocked_missing_summaries` and publishes the text together with the summaries written so far. Semantic search stays unavailable until the rest is done: each new commit or `mcp-index repository sync` for that repository continues with the missing summaries, up to this budget again. To finish a large first build in one go, use `0` (unbounded) or a summary prefill with `mcp-index repository summarize` (see "Large First Semantic Build" in `docs/guides/semantic-onboarding.md`). Unset, blank, non-integer and negative values use the default (Consiliency/Code-Index-MCP#121).
 - **Type**: Integer (`0` = unbounded)
 - **Default**: `8`
 - **Example**:
@@ -54,7 +54,7 @@ This document lists the main environment variables Code-Index-MCP reads, with th
   ```
 
 ### `SEMANTIC_STAGE_TIMEOUT_SECONDS`
-- **Description**: Time limit for semantic work: summaries, embedding and vector writes together. A full build has one limit for the whole repository. An incremental update has one for each changed file. When the limit runs out, semantic work stops and the build names this setting. A staged build, such as `mcp-index repository sync`, still publishes its text and reports semantic search as not ready. An update written directly to the current index has already stored that file's text. If vector writes are still running 5 seconds later, the process exits with code 1. Changing it does not affect `SEMANTIC_PREFLIGHT_TIMEOUT_SECONDS`, which also controls health checks. Unset and blank values use the default. Zero, negative and non-numeric values also use it and log a warning; there is no unlimited value.
+- **Description**: Time limit for semantic work: summaries, embedding and vector writes together. A full build has one limit for the whole repository. An incremental update has one for each changed file. When the limit runs out, semantic work stops and the build names this setting. A staged build, such as `mcp-index repository sync`, still publishes its text and reports semantic search as not ready. An update written directly to the current index has already stored that file's text. If vector writes are still running 5 seconds later, the process exits with code 1. Changing it does not affect `SEMANTIC_PREFLIGHT_TIMEOUT_SECONDS`, which also limits each check of the semantic preflight. Unset and blank values use the default. Zero, negative and non-numeric values also use it and log a warning; there is no unlimited value.
 - **Type**: Number (seconds)
 - **Default**: 12 times `SEMANTIC_PREFLIGHT_TIMEOUT_SECONDS`, at least `60` (`120` with default settings)
 - **Example**:
@@ -62,12 +62,32 @@ This document lists the main environment variables Code-Index-MCP reads, with th
   export SEMANTIC_STAGE_TIMEOUT_SECONDS=14400  # Allow four hours for a large first build
   ```
 
+### `SEMANTIC_SEARCH_ENABLED`
+- **Description**: Build and search semantic vectors. A build sends source text to the summary and embedding endpoints of the active profile
+- **Type**: `true` or `false`
+- **Default**: `true`, or `false` with `MCP_DEPLOYMENT_PROFILE=lexical_only`
+
+### `SEMANTIC_DEFAULT_PROFILE`
+- **Description**: Semantic profile to use, by its ID in `SEMANTIC_PROFILES_JSON` or `code-index-mcp.profiles.yaml`. `legacy-default` selects the first one
+- **Type**: String
+- **Default**: Unset or empty: `oss_high`, or a built-in Voyage profile if there is no profile file
+
+### `SEMANTIC_EMBEDDING_BASE_URL`
+- **Description**: Address of the OpenAI-compatible embedding endpoint. Replaces the one of every profile in the profile file; Voyage profiles use none. It does not change profiles in `SEMANTIC_PROFILES_JSON`
+- **Type**: URL
+- **Default**: Unset or empty: the address in the profile, `http://ai:8001/v1` for `oss_high`
+
+### `SEMANTIC_ENRICHMENT_BASE_URL`
+- **Description**: Address of the OpenAI-compatible endpoint for chunk summaries. Replaces the one of every profile in the profile file that has settings under `summarization`; the profile keeps its key. It does not change profiles in `SEMANTIC_PROFILES_JSON`
+- **Type**: URL
+- **Default**: Unset or empty: the address in the profile, `http://ai:8002/v1` for `oss_high`
+
 ## Qdrant Configuration
 
 ### `QDRANT_URL`
-- **Description**: URL of the Qdrant server used for semantic search
+- **Description**: URL of the Qdrant server that stores the vectors for semantic search
 - **Type**: URL
-- **Default**: `http://localhost:6333`
+- **Default**: None. Without it, or with `QDRANT_USE_SERVER=false`, a staged build such as `mcp-index repository sync` stores the vectors in a local folder. `setup semantic` and updates written directly to the current index still need a server, by default at `http://localhost:6333`
 
 ### `QDRANT_API_KEY`
 - **Description**: Key for server-mode Qdrant; must match the server's `QDRANT__SERVICE__API_KEY`. See `docs/operations/qdrant-authentication.md`.
@@ -79,7 +99,7 @@ This document lists the main environment variables Code-Index-MCP reads, with th
 ### `VOYAGE_API_KEY`
 - **Description**: API key for Voyage AI code embeddings service
 - **Type**: String
-- **Default**: None (required for semantic search)
+- **Default**: None. Required only for a semantic profile that uses Voyage, such as `commercial_high`, or if there is no profile file. The bundled default profile, `oss_high`, does not use it
 - **Example**: 
   ```bash
   export VOYAGE_API_KEY="pa-xxxxxxxxxxxxx"
@@ -87,7 +107,7 @@ This document lists the main environment variables Code-Index-MCP reads, with th
 - **Security**: Store in secure keyring or secrets manager
 
 ### `OPENAI_API_KEY`
-- **Description**: Key for the OpenAI-compatible endpoints that write chunk summaries and, in the `oss_high` profile, embeddings
+- **Description**: Key for the OpenAI-compatible endpoints that write chunk summaries and, in the `oss_high` profile, embeddings. Not sent to an endpoint whose profile names another key variable
 - **Type**: String
 - **Default**: None. Indexing needs no key for an endpoint assumed to be your own, such as one on a private address. For any other endpoint, a missing, blank or placeholder key is refused, and nothing is sent to that endpoint. See `docs/guides/semantic-onboarding.md` for the rule
 - **Example**: 
@@ -104,25 +124,14 @@ This document lists the main environment variables Code-Index-MCP reads, with th
 - **Default**: `1000`
 
 ### `CACHE_DEFAULT_TTL`
-- **Description**: Cache time-to-live in seconds
+- **Description**: Time-to-live in seconds for cache entries stored without their own. Cached symbol and search results use `QUERY_CACHE_SYMBOL_TTL`, `QUERY_CACHE_SEARCH_TTL` and `QUERY_CACHE_SEMANTIC_TTL` instead
 - **Type**: Integer
 - **Default**: `3600`
-
-## Plugin Configuration
-
-### `MCP_PLUGIN_TIMEOUT`
-- **Description**: Maximum time to load a plugin (seconds)
-- **Type**: Integer
-- **Default**: `5`
-- **Example**: 
-  ```bash
-  export MCP_PLUGIN_TIMEOUT=10
-  ```
 
 ## Development and Debug
 
 ### `MCP_DEBUG`
-- **Description**: Log each MCP tool response, including the source code in it, to stderr
+- **Description**: Log the first 200 characters of each STDIO tool response, which can include source code, to stderr
 - **Type**: `0` or `1`
 - **Default**: `0`
 - **Example**: 
@@ -130,16 +139,7 @@ This document lists the main environment variables Code-Index-MCP reads, with th
   export MCP_DEBUG=1
   ```
 
-## Artifact & Watcher Configuration
-
-### `MCP_ARTIFACT_FULL_SIZE_LIMIT`
-- **Description**: Byte threshold above which the artifact publisher switches to delta mode (requires a previously recorded artifact ID). Introduced in P14 SL-4 (`mcp_server/artifacts/delta_policy.py`).
-- **Type**: Integer (bytes)
-- **Default**: `524288000` (500 MB)
-- **Example**:
-  ```bash
-  export MCP_ARTIFACT_FULL_SIZE_LIMIT=104857600  # Force delta above 100 MB
-  ```
+## Watcher and Index Build Configuration
 
 ### `MCP_WATCHER_SWEEP_MINUTES`
 - **Description**: Interval in minutes between full-tree periodic sweeps performed by `WatcherSweeper` to recover events dropped by inotify/FSEvents. Introduced in P14 SL-5 (`mcp_server/watcher/sweeper.py`). The sweep compares the index with exactly the files the indexer stores (the shared admission predicate), and does not reconcile identical drift again until the tracked tree changes. Drift is only treated as handled after a reconciling rebuild actually published; a failed or refused rebuild is retried on the next sweep, then with backoff (skipping 1, 3, 7 and at most 15 sweeps) until one succeeds or the tree changes (Consiliency/Code-Index-MCP#114).
@@ -160,7 +160,7 @@ This document lists the main environment variables Code-Index-MCP reads, with th
   ```
 
 ### `MCP_INDEX_SNAPSHOT_STALL_SECONDS`
-- **Description**: How long a staged rebuild's SQLite snapshot (the copy of the active index into a new generation, also used by artifact export and restore) may go without copying any new pages before it fails with `SnapshotStalledError` ("SQLite generation snapshot made no progress for N s at X/Y pages"). There is no total time limit: a large index on a busy volume takes as long as it needs while pages keep advancing. A service shutdown still aborts the copy within one backup step (about 1 MB). While a force-full rebuild snapshots, `repository status` reports a running trace as stale only after this window (Consiliency/Code-Index-MCP#112).
+- **Description**: How long a staged rebuild's SQLite snapshot (the copy of the active index into a new generation, also used by artifact export and to restore an artifact with an older schema) may go without copying any new pages before it fails with `SnapshotStalledError` ("SQLite generation snapshot made no progress for N s at X/Y pages"). There is no total time limit: a large index on a busy volume takes as long as it needs while pages keep advancing. A service shutdown still aborts the copy within one backup step (about 1 MB). While a force-full rebuild snapshots, `repository status` reports a running trace as stale only after this window (Consiliency/Code-Index-MCP#112).
 - **Type**: Number (seconds)
 - **Default**: `120` (values below `5` are treated as `5`; invalid values use the default)
 - **Example**:
@@ -190,22 +190,22 @@ real environment variables there. Set `PYTHON_DOTENV_DISABLED=1` to skip loading
 The test, benchmark and bulk indexing scripts in `scripts/` still load a `.env` in their own
 way.
 
-`MCP_REPO_REGISTRY` in one of these files moves the registry for every repository you manage
-from that checkout. A relative path starts at the checkout root. Each process that takes the
+`MCP_REPO_REGISTRY` in one of these files moves the registry (default
+`~/.mcp/repository_registry.json`) for every repository you manage from that checkout. A relative path starts at the checkout root. Each process that takes the
 registry from a file names both on stderr.
 
-## P17 enforced (wired in P17)
+## File Size Limit
 
 ### `MCP_MAX_FILE_SIZE_BYTES`
 - **Description**: Maximum size (in bytes) of a single file for indexing operations
 - **Type**: Integer
 - **Default**: `10485760` (10 MiB)
 - **Getter**: `mcp_server.config.env_vars.get_max_file_size_bytes()`
-- **Enforced**: The indexer skips files larger than this
-  value; oversize files are logged at WARNING level and excluded from the index without
-  stalling the indexer. Wired in P17 SL-2 (`mcp_server/dispatcher/dispatcher_enhanced.py`).
+- **Enforced**: The indexer leaves out larger files, except JSON and JSONL files that have a
+  bounded index path. A staged rebuild, such as `mcp-index repository sync --force-full`,
+  leaves them out without a log message.
 
-## P18 enforced (Enforcement + Artifact Resilience + Ops)
+## Plugin Sandbox, Retention and Logging
 
 ### `MCP_PLUGIN_SANDBOX_DISABLE`
 - **Description**: Opt out of plugin sandboxing (disabled=1 means run unsandboxed)
@@ -215,26 +215,24 @@ registry from a file names both on stderr.
   ```bash
   export MCP_PLUGIN_SANDBOX_DISABLE=1  # Disable sandbox (not recommended)
   ```
-- **Security**: Default-on sandbox prevents plugins from accessing the filesystem, network, and subprocess APIs outside approved capabilities. Only disable if you fully trust all loaded plugins.
+- **Security**: The sandbox runs each plugin in a separate process, without your environment variables, and guards Python's file, network and SQLite calls. It does not block child processes or native code, so it does not contain a hostile plugin. Only disable it if you fully trust all loaded plugins.
 
 ### `MCP_ARTIFACT_RETENTION_COUNT`
-- **Description**: Maximum number of artifact revisions to retain per artifact (used by retention janitor)
+- **Description**: Number of newest releases that `python -m mcp_server.cli retention prune` keeps, whatever their age. Same as `--keep-latest-n`
 - **Type**: Integer
-- **Default**: `10`
-- **Getter**: `mcp_server.config.env_vars.get_artifact_retention_count()`
+- **Default**: None. The command stops if neither this, `MCP_ARTIFACT_RETENTION_DAYS` nor their options are set
 - **Example**:
   ```bash
-  export MCP_ARTIFACT_RETENTION_COUNT=5  # Keep only the 5 most recent revisions
+  export MCP_ARTIFACT_RETENTION_COUNT=5  # Keep the 5 newest releases
   ```
 
 ### `MCP_ARTIFACT_RETENTION_DAYS`
-- **Description**: Maximum age (in days) for retained artifact revisions (used by retention janitor)
+- **Description**: `python -m mcp_server.cli retention prune` deletes only releases older than this many days. Same as `--older-than-days`
 - **Type**: Integer
-- **Default**: `30`
-- **Getter**: `mcp_server.config.env_vars.get_artifact_retention_days()`
+- **Default**: None (no age limit)
 - **Example**:
   ```bash
-  export MCP_ARTIFACT_RETENTION_DAYS=14  # Retain artifacts for 14 days
+  export MCP_ARTIFACT_RETENTION_DAYS=14  # Delete releases older than 14 days
   ```
 
 ### `MCP_LOG_FORMAT`
@@ -253,28 +251,28 @@ registry from a file names both on stderr.
 - **Type**: Path
 - **Default**: Unset (stderr only)
 
-## P17 enforced (Durability & Multi-Instance Safety)
+## Deployment and Security
 
 ### `MCP_ENVIRONMENT`
 - **Description**: Deployment environment (gates validation fatals and JSON log default)
 - **Type**: String
-- **Default**: `development`
+- **Default**: `NODE_ENV`, `ENVIRONMENT` or `ENV` if set, otherwise `development`
 - **Valid Values**: `production`, `staging`, `development`, `testing`
 - **Example**:
   ```bash
   export MCP_ENVIRONMENT=production
   ```
-- **Security**: In production, weak credentials (JWT, password, CORS wildcard, permissive rate-limit) are fatal and cause startup failure. In other environments these checks only log warnings, but `mcp-index serve` always needs `JWT_SECRET_KEY` and a strong `DEFAULT_ADMIN_PASSWORD`.
+- **Security**: With exactly `MCP_ENVIRONMENT=production`, the gateway does not start if `JWT_SECRET_KEY` begins with a well-known weak word or `RATE_LIMIT_REQUESTS` is above 1000. Otherwise, such a key only causes a warning. In every environment, `mcp-index serve` needs a `JWT_SECRET_KEY` of at least 32 characters and a strong `DEFAULT_ADMIN_PASSWORD`, and ignores `*` in `CORS_ORIGINS`.
 
 ### `JWT_SECRET_KEY`
 - **Description**: Secret key for JWT token signing
 - **Type**: String
-- **Default**: None (required by `mcp-index serve`, and in production)
+- **Default**: None (required by `mcp-index serve`)
 - **Example**:
   ```bash
   export JWT_SECRET_KEY=$(openssl rand -hex 32)
   ```
-- **Security**: Generate with `openssl rand -hex 32`. Weak values (length < 32 hex chars / 16 bytes) are fatal in production, warn in dev.
+- **Security**: Generate with `openssl rand -hex 32`. `mcp-index serve` does not start with fewer than 32 characters. In production it also refuses a key that begins with a well-known weak word, such as `secret` or `changeme`.
 
 ### `DEFAULT_ADMIN_PASSWORD`
 - **Description**: Default admin account password
@@ -292,7 +290,14 @@ registry from a file names both on stderr.
   export MCP_ATTESTATION_MODE=warn  # Log warnings instead of failing
   ```
 
-## Reserved (not yet enforced)
+## Variables Without Effect
 
-`MCP_DISK_READONLY_THRESHOLD_MB` and `MCP_PUBLISH_ROLLBACK_ENABLED` have getters in
-`mcp_server.config.env_vars`, but nothing uses their values yet.
+Setting these variables has no effect at present:
+
+- `MCP_ARTIFACT_FULL_SIZE_LIMIT`: artifacts are always published as full snapshots
+- `MCP_AUTO_INDEX` and `MCP_AUTO_INDEX_MAX_FILES`: to stop automatic indexing of a
+  repository, register it with `mcp-index repository register <path> --no-auto-sync`
+- `MCP_DISK_READONLY_THRESHOLD_MB`
+- `MCP_LOG_LEVEL`, which the `.mcp.json` templates set
+- `MCP_PLUGIN_TIMEOUT`
+- `MCP_PUBLISH_ROLLBACK_ENABLED`

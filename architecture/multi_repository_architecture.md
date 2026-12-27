@@ -1,4 +1,14 @@
+> **Historical artifact — as-of 2025-06-28, may not reflect current behavior**
+
 # Multi-Repository and Smart Plugin Loading Architecture
+
+> This is a design proposal. In the current code:
+> - The `repository` argument of the MCP tools works without extra settings. It takes the ID, name or path of a registered repository, and each call searches one repository.
+> - `MCP_REFERENCE_REPOS` limits only the cross-repository Python methods (`mcp_server/storage/multi_repo_manager.py`), not the MCP tools or the HTTP routes. To limit what the tools and routes show, use `MCP_ALLOWED_ROOTS`; see [the path guard](../docs/security/path-guard.md).
+> - Plugins load on demand, per repository and language. `MCP_PLUGIN_STRATEGY`, `MCP_MIN_FREE_MB`, `MCP_PLUGIN_LOAD_TIMEOUT` and `MCP_CACHE_HIGH_PRIORITY_LANGS` have no effect; the last one is now `MCP_HIGH_PRIORITY_LANGS`.
+> - A repository ID is 16 hex digits, from the path of the Git common directory. An index is stored in the repository's `.mcp-index/`.
+>
+> See [Getting Started](../docs/GETTING_STARTED.md) for current use.
 
 ## Overview
 

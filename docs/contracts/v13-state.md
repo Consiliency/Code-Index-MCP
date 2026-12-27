@@ -16,8 +16,10 @@ repository gets a different identity. `save()` compatibility applies only local
 field deltas to the same registration, preserving externally changed fields and
 deletions. Public mutators are preferred over editing internal dictionaries.
 
-`begin_generation_mutation` fences readers using registration/generation compare
-and swap. `publish_generation` atomically records physical path, generation,
+`begin_generation_mutation` fences the entry using registration/generation compare
+and swap. While the owning build is provably alive and indexes the current commit of
+a clean checkout, readers keep the published generation if that was healthy.
+`publish_generation` atomically records physical path, generation,
 commit, branch and profile, then clears pending/error state. Git refresh does not
 clear publication fences. Legacy provenance stamping rotates the generation and
 supports expected-registration checks for admitted writers.
@@ -44,10 +46,12 @@ first opens and closes it read-write, so that SQLite removes sidecars nobody use
 closed read-only reader leaves them behind). A generation whose sidecars remain, or
 that any process the server can inspect through `/proc` has open, is skipped; on POSIX an unlinked file
 stays readable to existing descriptors; and the immediately previous generation is
-always retained. Publication interruption leaves the old
-registration fenced until a validated rebuild succeeds. Failed in-place updates
-remain unavailable; recovery never deletes live SQLite/Qdrant data to simulate
-rollback.
+always retained. After an interrupted or failed build, a published generation that
+was healthy and is untouched stays in service and is judged by its own commit.
+Otherwise, and after a failed `reindex` tool call, it is refused until a validated
+rebuild succeeds. The exact cases are in
+[the support matrix](../SUPPORT_MATRIX.md). Recovery never deletes
+live SQLite/Qdrant data to simulate rollback.
 
 StoreRegistry binds stores to registration, generation, profile, checkout,
 physical path and file identity. A changed binding retires the cached pool.
@@ -64,10 +68,10 @@ operators must rebuild, not transplant active database files.
 ## Admission And Caches
 
 RepoContext is a snapshot, not a live registry reference. Query surfaces recheck
-current registration/generation before returning results. A transition returns
-`index_unavailable` with `safe_fallback: native_search`, including when a retired
-pool interrupts a query. Scoped mutations fence reads, retain existing commit
-provenance, and publish a new logical generation only on clean completion.
+current registration/generation before returning results. After a transition the
+query runs once more where it can; otherwise it returns `index_unavailable` with
+`safe_fallback: native_search`. Scoped mutations retain existing commit provenance
+and publish a new logical generation only on clean completion.
 
 Watchers refresh contexts and recheck branches inside writer admission. Registry
 polling adds/removes observers without resurrecting external deletions. Query and
@@ -75,10 +79,12 @@ graph cache identities include the admitted generation. Semantic cache identitie
 also include profile configuration; reranker keys cover the complete query,
 configuration, all candidate content and requested result count.
 Rerank callers that cannot supply a generation binding run without cache reuse;
-this includes legacy cross-repository candidates until DATA supplies admission
-bindings. Missing identity never becomes a reusable cross-generation cache key.
+this includes legacy cross-repository candidates. Missing identity never becomes a reusable cross-generation cache key.
 
 ## Downstream Requirements
+
+DATA and SAFETY have since been accepted; this section records the state when STATE
+was accepted.
 
 STATE does not implement vector generation publication, artifact staging, full
 query-surface policy parity or changed-file policy. Those remain DATA acceptance

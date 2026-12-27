@@ -2,21 +2,21 @@
 
 ## Overview
 
-The portable index management system enables any repository to benefit from pre-built code indexes without computational overhead. It leverages GitHub Actions Artifacts for free storage and distribution.
+The portable index management system lets a repository share pre-built code indexes through GitHub. Indexes are published as signed GitHub Releases; see [Artifact Persistence and Recovery](../docs/guides/artifact-persistence.md).
 
 ## Architecture Goals
 
-1. **Zero GitHub Compute**: All indexing happens on developer machines
-2. **Universal Compatibility**: Works with any repository and language
-3. **Cost Effective**: Uses free GitHub storage (public repos) 
-4. **Automatic Sync**: Seamless pull on clone, push on change
+1. **Local Indexing**: Published indexes are built on developer machines
+2. **Wide Compatibility**: For the supported languages, see the [support matrix](../docs/SUPPORT_MATRIX.md)
+3. **GitHub Storage**: Publishes to GitHub Releases
+4. **Explicit Sync**: Pull and push with `mcp-index artifact`
 5. **Optional**: Can be disabled per repository
 
 ## System Components
 
 ### 1. MCP Index Kit (`mcp-index-kit/`)
 
-The portable toolkit that can be installed in any repository:
+Helper files, used from a Code-Index-MCP source checkout. `install.sh` adds the configuration, the ignore file and a workflow to a repository:
 
 ```mermaid
 flowchart TD
@@ -26,6 +26,7 @@ flowchart TD
   kit --> bin[bin/]
   kit --> scripts[scripts/]
   kit --> templates[templates/]
+  kit --> hooks[hooks/]
   bin --> cli[mcp-index]
   scripts --> cli_py[cli.py]
   install --> wf[.github/workflows/mcp-index.yml]
@@ -33,6 +34,10 @@ flowchart TD
   templates --> ignore[mcp-index-ignore]
   templates --> dl[download-index.sh]
 ```
+
+That workflow builds a text index in GitHub Actions on pushes, pull requests and once a week, and uploads it as an unsigned `text-index-*` artifact. `mcp-index artifact pull` does not use these artifacts. To turn the workflow off, set the repository variable `MCP_INDEX_ENABLED` to `false`.
+
+The kit's own CLI (`bin/mcp-index`, `scripts/cli.py`) is incomplete: its `build` cannot download an indexer and its `push` uploads nothing. Use the `mcp-index` command of the `index-it-mcp` package.
 
 ### 2. Index Discovery (`mcp_server/utils/index_discovery.py`)
 
@@ -49,7 +54,7 @@ class IndexDiscovery:
 
 ### 3. Repository Structure
 
-When initialized in a repository:
+When initialized and indexed in a repository:
 
 ```mermaid
 flowchart TD
@@ -57,9 +62,8 @@ flowchart TD
   repo --> ignore[.mcp-index-ignore]
   repo --> gh[.github/workflows/mcp-index.yml]
   repo --> indexdir[.mcp-index/]
-  indexdir --> db[code_index.db]
-  indexdir --> vec[vector_index/]
-  indexdir --> meta[.index_metadata.json]
+  indexdir --> readme[README.md]
+  indexdir --> gen[generations/]
 ```
 
 ## Data Flow
@@ -72,11 +76,11 @@ sequenceDiagram
     participant GH as GitHub Actions
 
     Dev->>Dev: 1) Build index locally
-    Dev->>Dev: 2) Compress + checksum
-    Dev->>GH: 3) Upload artifact
-    GH->>GH: 4) Store artifact (retention policy)
-    GH->>GH: 5) Validate checksum
-    GH->>GH: 6) Update PR status/comment
+    Dev->>Dev: 2) Compress and write metadata
+    Dev->>GH: 3) Sign the metadata digest in a workflow
+    Dev->>Dev: 4) Verify signature and checksum
+    Dev->>GH: 5) Upload as a draft release
+    Dev->>GH: 6) Check the assets, then publish the release
 ```
 
 ### 2. Index Download Flow
@@ -84,28 +88,28 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     participant Dev as New Developer
-    participant GH as GitHub Actions
+    participant GH as GitHub
 
-    Dev->>Dev: 1) Clone repository
-    Dev->>Dev: 2) Check .mcp-index.json
-    Dev->>GH: 3) Request latest index
-    GH->>GH: 4) Resolve latest artifact
-    GH-->>Dev: 5) Download artifact
-    Dev->>Dev: 6) Verify checksum
-    Dev->>Dev: 7) Extract to .mcp-index/
+    Dev->>Dev: 1) Clone and register the repository
+    Dev->>GH: 2) List releases and Actions artifacts
+    GH-->>Dev: 3) Download a candidate, those for the checked-out commit first
+    Dev->>Dev: 4) Verify signature, checksum, repository, branch and commit
+    Dev->>Dev: 5) Install as a new index generation
 ```
 
-### 3. MCP Server Auto-Detection
+### 3. Server Auto-Detection
+
+Only the HTTP gateway (`mcp-index serve`) downloads an index at startup, and only if `.mcp-index/` does not exist yet. The STDIO server uses the index of a registered repository and does not download one.
 
 ```mermaid
 flowchart TD
-    A[MCP server startup] --> B[Check workspace for .mcp-index.json]
+    A[HTTP gateway startup] --> B[Check workspace for .mcp-index.json or .mcp-index/]
     B -->|Missing| Z[Use default index]
     B -->|Present| C[Check local index files]
     C -->|Found valid index| D[Use local index]
     C -->|Missing| E{Auto-download enabled?}
     E -->|No| Z
-    E -->|Yes| F[Download from GitHub artifacts]
+    E -->|Yes| F[Download from GitHub]
     F --> G[Validate + extract]
     G --> H[Initialize with resolved index path]
     D --> H
@@ -121,88 +125,30 @@ flowchart TD
   "version": "1.0",
   "enabled": true,
   "auto_download": true,
-  "index_location": ".mcp-index/",
-  "artifact_retention_days": 30,
-  "ignore_file": ".mcp-index-ignore",
-  "languages": "auto",
-  "exclude_defaults": true,
-  "custom_excludes": [],
+  "auto_upload": true,
   "github_artifacts": {
-    "enabled": true,
-    "compression": true,
-    "max_size_mb": 100
-  },
-  "indexing_options": {
-    "follow_symlinks": false,
-    "max_file_size_mb": 10,
-    "batch_size": 100,
-    "parallel_workers": 4
-  },
-  "semantic_search": {
-    "enabled": false,
-    "provider": "voyage",
-    "api_key_env": "VOYAGE_API_KEY"
+    "enabled": true
   }
 }
 ```
 
+`enabled: false` turns indexing off. `auto_download` and `github_artifacts.enabled` control the download at gateway startup. The kit's Git hooks also read `auto_download` and `auto_upload`; the upload of the pre-push hook is refused unless `MCP_ATTESTATION_MODE` allows unsigned archives. The server ignores the other keys that `install.sh` and the template write, such as `artifact_retention_days`, `max_size_mb`, `custom_excludes`, `indexing_options` and `semantic_search`. Put exclusions in `.mcp-index-ignore`.
+
 ## Security Considerations
 
-1. **Index Content**: Contains only code structure, not source code
+1. **Index Content**: Contains the text of the indexed files; treat a published index like the source code
 2. **Artifact Visibility**: Follows repository visibility (public/private)
-3. **Checksum Validation**: SHA256 verification of downloaded indexes
+3. **Validation**: Signature and SHA256 verification of downloaded indexes; see [attestation policy](../docs/security/attestation.md)
 4. **API Keys**: Never stored in indexes, only in environment
 5. **Access Control**: Uses GitHub permissions for artifact access
 
-## Cost Analysis
+## Retention
 
-### Public Repositories
-- **Storage**: FREE (unlimited artifacts)
-- **Bandwidth**: FREE (unlimited downloads)
-- **Compute**: ZERO (local indexing only)
-- **Retention**: 90 days default (configurable)
-
-### Private Repositories
-- **Storage**: Free up to 500MB per artifact
-- **Bandwidth**: Counts against Actions minutes
-- **Compute**: ZERO (local indexing only)
-- **Retention**: 90 days default (configurable)
-
-## Performance Characteristics
-
-### Index Size Estimates
-- Small project (<1K files): ~5-10 MB
-- Medium project (10K files): ~50-100 MB
-- Large project (100K files): ~200-500 MB
-
-### Operation Times
-- Index build: 1-5 minutes (local machine)
-- Artifact upload: 10-60 seconds
-- Artifact download: 5-30 seconds
-- Index extraction: 2-10 seconds
-
-## Extensibility Points
-
-1. **Custom Indexers**: Pluggable indexing backends
-2. **Storage Providers**: Beyond GitHub (S3, GCS, etc.)
-3. **Index Formats**: Support for different index types
-4. **Workflow Hooks**: Pre/post indexing scripts
-5. **Language Configs**: Per-language indexing rules
-
-## Implementation Status
-
-✅ **Completed**:
-- Universal installer script
-- GitHub workflow templates
-- CLI tool with full commands
-- Index discovery mechanism
-- MCP server integration
-- Cost-effective architecture
+Releases do not expire. See [Artifact Retention](../docs/operations/artifact-retention.md). The kit workflow keeps its `text-index-*` artifacts for 30 days after a push and for 7 days otherwise.
 
 ## Future Enhancements
 
 1. **Index Diffing**: Only upload changed portions
 2. **P2P Sharing**: Direct developer-to-developer transfer
-3. **Index Signing**: Cryptographic signatures for trust
-4. **Cloud Providers**: S3, GCS, Azure Blob support
-5. **Index Metrics**: Usage analytics and optimization
+3. **Cloud Providers**: S3, GCS, Azure Blob support (selecting one is refused today)
+4. **Index Metrics**: Usage analytics and optimization

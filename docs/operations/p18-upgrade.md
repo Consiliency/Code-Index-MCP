@@ -1,5 +1,10 @@
 # P12–P18 → v1.2.0-rc1 Operator Upgrade Guide
 
+> **Historical (April 2026).** This guide covers only the upgrade to v1.2.0-rc1
+> and is not kept current. Newer releases need an index rebuild: see
+> [BREAKING-CHANGES.md](../../BREAKING-CHANGES.md) and
+> [CHANGELOG.md](../../CHANGELOG.md).
+
 This document is the authoritative migration guide for operators upgrading
 `Code-Index-MCP` from any release between P12 and P18 to **v1.2.0-rc1**.
 

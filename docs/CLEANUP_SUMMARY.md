@@ -1,3 +1,5 @@
+> **Historical artifact — as-of 2025-06-28, may not reflect current behavior**
+
 # Code Cleanup Summary
 
 ## Date: January 2025

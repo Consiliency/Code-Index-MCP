@@ -1,3 +1,7 @@
+> **Historical, April 2026.** Not updated since P18, and not a list of current
+> failures. The four failures listed as remaining were addressed in `fcf5943f`
+> and `34531372`.
+
 # Known Test Debt
 
 This file enumerates test failures that are **out of scope** for the current phase and
@@ -53,8 +57,7 @@ close of each phase.
 
 ## P17 pre-SL-4b baseline (2026-04-19, pre-burn-down)
 
-The following snapshot is retained for history.  **Current state is the 5-failure
-snapshot above.**
+The following snapshot is retained for history.  The P18 snapshot above is newer.
 
 **Total failures from `pytest -q --no-cov`**: **56**
 
@@ -68,14 +71,3 @@ Group B — 47 additional failures at P17 close: **12 of 13 clusters resolved**;
 "SL-4b resolved" table above.  The surviving cluster (`test_mcp_server_cli.py`,
 17 tests) was originally miscounted as 16 in this ledger.
 
----
-
-## How to update this file
-
-At the close of each phase, the terminal SL-docs lane runs:
-
-```bash
-pytest -q --no-cov 2>&1 | tail -30
-```
-
-and updates this file with the current failure count and categorization.

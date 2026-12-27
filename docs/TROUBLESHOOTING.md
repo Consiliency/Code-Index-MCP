@@ -10,19 +10,8 @@
 
 **Solutions:**
 
-#### A. Plugin Loading Timeout
-The dispatcher may be timing out while loading plugins. This is the most common issue.
+The repository may not be registered, or its index may not be ready:
 
-**Fix:**
-```bash
-# Use simple dispatcher for BM25-only search (fastest)
-export MCP_USE_SIMPLE_DISPATCHER=true
-
-# Or increase plugin timeout (default is 5 seconds)
-export MCP_PLUGIN_TIMEOUT=10
-```
-
-#### B. Index Not Found
 ```bash
 # Is the repository registered and ready?
 mcp-index repository list -v
@@ -36,23 +25,24 @@ mcp-index repository sync
 ### 2. Qdrant Lock Conflicts
 
 **Symptoms:**
-- Error: "Storage folder already accessed by another instance"
+- Error: "Selected Qdrant file backend unavailable ... release its owning process"
 - Semantic search not working
 - Vector database initialization fails
 
 **Solutions:**
 
-#### A. Clean Up Lock Files
-```bash
-# Remove Qdrant lock files
-rm -f vector_index.qdrant/.lock
+#### A. Release the Local Store
+Local vector files can be open in one process at a time. Stop the other process that
+uses this index, then retry. Do not delete `.lock` files.
 
-# Or use server mode instead
-export QDRANT_USE_SERVER=true
-docker-compose -f docker-compose.qdrant.yml up -d
+#### B. Use a Qdrant Server
+```bash
+# QDRANT_API_KEY must be set, for the server and for the client
+export QDRANT_URL=http://localhost:6333
+docker compose -f docker-compose.qdrant.yml up -d
 ```
 
-#### B. Use File Mode Fallback
+#### C. Use Local Files
 ```bash
 # Force file mode
 export QDRANT_USE_SERVER=false
@@ -69,13 +59,17 @@ export QDRANT_USE_SERVER=false
 
 #### A. Sync Index with Git
 ```bash
-# Update the current repository's index from its committed files
+# Update the current repository's index from its committed files.
+# If it refuses, commit or discard tracked edits first.
 export SEMANTIC_SEARCH_ENABLED=false   # optional: skip semantic work
 mcp-index repository sync
 
-# Or update every registered repository
+# Or update every active repository that has auto-sync on
 mcp-index repository sync --all
 ```
+
+If the sync says that Git tracks files in `.mcp-index`, stop tracking them as described in
+[Local Index Storage](LOCAL_INDEX_STORAGE.md#keep-the-index-out-of-git).
 
 #### B. Rebuild from Scratch
 ```bash
@@ -94,9 +88,13 @@ mcp-index repository sync --force-full
 
 #### A. Use Simple Dispatcher
 ```bash
-# For basic text search without semantic features
+# BM25 text search only
 export MCP_USE_SIMPLE_DISPATCHER=true
 ```
+Semantic, fuzzy and filtered searches are then refused, and indexes are only read: the
+STDIO server does not update them, and the `reindex` tool answers `reindex_unsupported`
+and changes nothing. Update the index with `mcp-index repository sync`.
+`MCP_ALLOWED_ROOTS` works as with the default dispatcher.
 
 #### B. Disable Semantic Search
 ```bash
@@ -109,8 +107,7 @@ export SEMANTIC_SEARCH_ENABLED=false
 du -sh .mcp-index
 
 # Consider excluding large generated files
-echo "node_modules/" >> .mcp-index-ignore
-echo "dist/" >> .mcp-index-ignore
+echo "generated/" >> .mcp-index-ignore
 ```
 
 ### 5. Docker Issues
@@ -124,15 +121,18 @@ echo "dist/" >> .mcp-index-ignore
 
 #### A. Check Container Status
 ```bash
-docker-compose ps
-docker-compose logs mcp-server
-docker-compose logs qdrant
+# Qdrant; QDRANT_API_KEY must be set for every command with this file
+docker compose -f docker-compose.qdrant.yml ps
+docker compose -f docker-compose.qdrant.yml logs qdrant
+
+# MCP server
+docker logs <container>
 ```
 
-#### B. Reset Containers
+#### B. Recreate the Qdrant Container
 ```bash
-docker-compose down
-docker-compose up -d
+docker compose -f docker-compose.qdrant.yml down
+docker compose -f docker-compose.qdrant.yml up -d
 ```
 
 #### C. Use Native Installation
@@ -156,17 +156,16 @@ uv sync --locked
 cat .mcp.json
 
 # Check server is running
-ps aux | grep 'mcp-index stdio'
+ps aux | grep -E 'mcp-index stdio|mcp_server.cli stdio'
 ```
 
 #### B. Restart Claude Code
 1. Close Claude Code completely
-2. Clear any cache/temp files
-3. Restart and wait for MCP discovery
+2. Restart and wait for MCP discovery
 
 #### C. Use Debug Mode
 ```bash
-# Log each tool response to stderr
+# Log the first 200 characters of each tool response to stderr
 export MCP_DEBUG=1
 ```
 
@@ -174,7 +173,7 @@ export MCP_DEBUG=1
 
 **Symptoms:**
 - Files of certain types not being indexed
-- "No plugin found for extension" errors
+- "No plugin for ..." errors
 
 **Solutions:**
 
@@ -207,9 +206,8 @@ mcp-index repository register /path/to/repo
 
 ### 9. Windows Path-Length Fallback
 
-The tracked repository tree is constrained to the 160-character tracked-path limit,
-and the release audit also checks wheel member depth so install paths do not
-regress silently.
+The tracked repository tree is constrained to the 160-character tracked-path limit.
+`scripts/repo_clean_audit.py --wheel-depth` reports wheel member depth.
 
 If a Windows clone still fails because your checkout root or another tool adds
 extra path depth, shorten the clone location first. Use
@@ -220,14 +218,14 @@ tree is clean.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `MCP_USE_SIMPLE_DISPATCHER` | `false` | Use lightweight BM25-only dispatcher |
-| `MCP_PLUGIN_TIMEOUT` | `5` | Seconds before plugin loading timeout |
-| `MCP_DEBUG` | `0` | Log each tool response, including source code, to stderr (1 = enabled) |
-| `QDRANT_USE_SERVER` | `true` | Use Qdrant server mode vs file mode |
-| `QDRANT_URL` | `http://localhost:6333` | Qdrant server URL |
+| `MCP_USE_SIMPLE_DISPATCHER` | `false` | BM25-only dispatcher for the STDIO server and Python client; it only reads indexes, so update them with `mcp-index repository sync` |
+| `SEMANTIC_SEARCH_ENABLED` | `true` | Set `false` to skip semantic work |
+| `MCP_DEBUG` | `0` | Log the first 200 characters of each tool response, which can include source code, to stderr (1 = enabled) |
+| `QDRANT_USE_SERVER` | `true` | Use the server at `QDRANT_URL`; `false` forces local files |
+| `QDRANT_URL` | None | Qdrant server URL. Without it, the index keeps vectors in local files |
 | `QDRANT_API_KEY` | None | Required for server-mode Qdrant; must match the server's `QDRANT__SERVICE__API_KEY`. Without it, clients refuse to connect (`qdrant_api_key_missing`); an HTTP 401 from the Qdrant probe means it is wrong |
 | `QDRANT_REQUIRE_API_KEY` | `true` | Set `false` only for a disposable, unauthenticated test server. Never use it as a rollback; see `docs/operations/qdrant-authentication.md` |
-| `VOYAGE_API_KEY` | None | API key for semantic embeddings |
+| `VOYAGE_API_KEY` | None | API key for Voyage embeddings; not used with an OpenAI-compatible endpoint |
 
 ## Debug Commands
 
@@ -252,8 +250,8 @@ mcp-index index check-semantic
 ## Quick Fixes Checklist
 
 - [ ] Is the repository registered and ready? (`mcp-index repository list -v`)
-- [ ] Are there any lock files? (`rm vector_index.qdrant/.lock`)
-- [ ] Is simple dispatcher faster? (`export MCP_USE_SIMPLE_DISPATCHER=true`)
+- [ ] Does another process use the same local vector files?
+- [ ] Is BM25-only search enough? (`export MCP_USE_SIMPLE_DISPATCHER=true`)
 - [ ] Is the repository synced? (`mcp-index repository sync`)
 - [ ] Are large files excluded? (`.mcp-index-ignore`)
 - [ ] Is debug mode helpful? (`export MCP_DEBUG=1`)

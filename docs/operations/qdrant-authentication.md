@@ -10,7 +10,7 @@ on a shared host, every local user can reach loopback.
 
 | Surface | Before | After |
 |---|---|---|
-| `docker-compose.qdrant.yml`, `docker-compose.yml`, `docker/compose/development/docker-compose.development.yml` | API key commented out; Qdrant accepted anonymous calls; `qdrant/qdrant:latest`; some ports on all interfaces | `QDRANT__SERVICE__API_KEY=${QDRANT_API_KEY:?...}`: Compose refuses to render without a key; an entrypoint guard exits 64 if the key reaches the container empty; image pinned to `v1.17.0@sha256:f1c7272c...`; ports bound to `127.0.0.1`; telemetry off |
+| `docker-compose.qdrant.yml`, `docker-compose.yml`, `docker/compose/development/docker-compose.development.yml` | API key commented out; Qdrant accepted anonymous calls; `qdrant/qdrant:latest`; some ports on all interfaces | `QDRANT__SERVICE__API_KEY=${QDRANT_API_KEY:?...}`: Compose refuses to render without a key; an entrypoint guard exits 64 if the key reaches the container empty; image pinned to `v1.17.0@sha256:f1c7272c...`; Qdrant ports bound to `127.0.0.1`; telemetry off |
 | `docker-compose.mcp.yml` (optional `with-vectors` profile) | No key | The key is not forced at render time, so users without vectors are unaffected. The same entrypoint guard refuses to start Qdrant without a key |
 | Server-mode clients (`http://` or `https://`) | Sent `QDRANT_API_KEY` if set, otherwise connected anonymously | Refuse to connect without `QDRANT_API_KEY` (`QdrantAuthConfigError`, preflight `failure_class: qdrant_api_key_missing`). No request is sent |
 | File-mode (`path=`) and `:memory:` clients | No key | Unchanged. These are embedded and have no network listener |
@@ -22,13 +22,14 @@ These are all Qdrant client constructions in supported code. Each one now uses
 `mcp_server.config.env_vars.resolve_qdrant_server_api_key()`:
 
 - `mcp_server/utils/semantic_indexer.py` `SemanticIndexer._init_qdrant_client`. This covers
-  every `SemanticIndexer` user: the gateway, the plugin semantic path
-  (`plugin_base_enhanced.py`, which logs a warning and disables semantic search on
-  `QdrantAuthConfigError`), `semantic_indexer_registry.py` and the `index_management.py` CLI.
+  every `SemanticIndexer` user: `semantic_indexer_registry.py`, which the gateway and the
+  STDIO server use, and the plugin semantic path (`plugin_base_enhanced.py`, which logs a
+  warning and disables semantic search on `QdrantAuthConfigError`).
 - `mcp_server/setup/semantic_preflight.py`: the `check_qdrant` and `check_qdrant_collection`
   HTTP probes, and `bootstrap_active_profile_collection`.
 - `mcp_server/cli/index_management.py` `_get_vector_backend_status`. The key is resolved
   before the broad `except`, so a missing key is reported instead of hidden.
+- `mcp_server/cli/collection_commands.py` `_connect`, for `mcp-index repository collections`.
 - `mcp_server/artifacts/secure_export.py` export from a server backend.
 - `mcp_server/setup/qdrant_autostart.py`, through `check_qdrant`. Autostart runs
   `docker-compose.qdrant.yml`, which now needs `QDRANT_API_KEY` in the environment.
@@ -49,9 +50,11 @@ Not migrated:
   the legacy `tests/root_tests/` files (excluded by
   `norecursedirs` in `pytest.ini`) and `archive/`. Run against an
   authenticated server, these fail with HTTP 401. They do not bypass authentication.
-- Scheduled GitHub workflows. None of them talk to a Qdrant server.
+- GitHub workflows. Only the `semantic-canary-tier-a` job in `ci-cd-pipeline.yml` talks to
+  a Qdrant server: a disposable one with a random key for each test.
   `index-artifact-management.yml` only packages the file-mode `vector_index.qdrant` directory.
-- `k8s/deployment.yaml` already maps `QDRANT_API_KEY` from the `qdrant-api-key` secret.
+- `k8s/deployment.yaml` already maps `QDRANT_API_KEY` from the key `qdrant-api-key` of the
+  Secret `code-index-mcp-secrets`.
   It stays `optional: true` because Kubernetes semantic search is optional. The client
   now fails closed when a server URL is used without the key. The repository ships no
   Qdrant server manifest for Kubernetes.
@@ -120,7 +123,9 @@ Plan for downtime.
    - Anonymous `GET /collections` returns 401.
    - `GET /collections` with the key returns 200, and the expected collections and point
      counts are present.
-   - `mcp-index setup semantic` preflight reports Qdrant `ready`.
+   - `mcp-index setup semantic --dry-run` reports `Qdrant check: ready`. It needs
+     `SEMANTIC_SEARCH_ENABLED=true`. Without `--dry-run` it can start a container and
+     create a collection.
    - If semantic search is enabled for this deployment, run a semantic search as a
      separate check (see below). It is not part of the authentication readback.
    - The running container matches the reviewed Compose inputs: its
@@ -139,9 +144,9 @@ production client, or by restoring the previous anonymous configuration. Those r
 the unsafe state that #106 removes.
 
 - **Client cannot authenticate (401 or `qdrant_api_key_missing`):** stop here and keep
-  failing closed. Fix the client's `QDRANT_API_KEY` from the secret manager. Indexed
-  search falls back to `index_unavailable` with `safe_fallback: "native_search"` and
-  lexical (SQLite) search keeps working.
+  failing closed. Fix the client's `QDRANT_API_KEY` from the secret manager. Until then a
+  `search_code` query with `semantic: true` fails with `semantic_search_failed` and does
+  not fall back to lexical search. Lexical (SQLite) search keeps working.
 - **Qdrant does not start (guard exit 64, or a Compose render error):** the key did not
   reach the container. Fix the injection and run the restart again. The data on disk
   has not changed.
@@ -155,12 +160,14 @@ the unsafe state that #106 removes.
 ## Verification in this repository
 
 - `tests/test_qdrant_api_key.py` covers unit-level fail-closed behavior and key
-  propagation for every client construction.
+  propagation for `SemanticIndexer`, the preflight, `index_management.py` and
+  `secure_export.py`. `tests/test_collection_commands.py` covers the missing key for
+  `mcp-index repository collections`.
 - `tests/integration/test_qdrant_auth_container.py` (marker `integration`) starts the
   repository `docker-compose.qdrant.yml` in a disposable Compose project. It checks:
   - rendering is refused without a key;
   - the container refuses to start with an empty key;
-  - anonymous and wrong-key reads, writes, `/telemetry` and `/metrics` get 401;
+  - anonymous reads, writes, `/telemetry` and `/metrics`, and reads with a wrong key, get 401;
   - default clients fail closed before connecting;
   - an authorized client creates, writes, queries and deletes a synthetic collection.
 

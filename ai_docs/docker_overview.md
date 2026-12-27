@@ -1,5 +1,4 @@
 # Docker AI Context
-Last Updated: 2025-01-06
 
 ## Framework Overview
 Docker is a containerization platform that packages applications and their dependencies into portable containers. It ensures consistent environments across development, testing, and production.
@@ -22,12 +21,12 @@ Docker is a containerization platform that packages applications and their depen
 ### Multi-Stage Builds
 ```dockerfile
 # Build stage
-FROM python:3.11-slim as builder
+FROM python:3.14-slim as builder
 # Install build dependencies
 # Build application
 
 # Runtime stage  
-FROM python:3.11-slim
+FROM python:3.14-slim
 # Copy only necessary files from builder
 # Minimal runtime dependencies
 ```
@@ -40,7 +39,9 @@ FROM python:3.11-slim
 ```yaml
 services:
   app:
-    build: .
+    build:
+      context: .
+      dockerfile: path/to/Dockerfile  # there is none in the repository root
     volumes:
       - .:/app  # Development only
     environment:
@@ -48,10 +49,9 @@ services:
 ```
 
 ## Integration with Project
-- See `docker/` directory for all Docker configurations
-- Three variants: minimal, standard, full (see README.md)
-- MCP runs via stdio, not network ports
-- Automatic setup scripts in `scripts/`
+- Dockerfiles are in `docker/dockerfiles/`; see `docker/README.md`
+- MCP clients use STDIO; `mcp-index serve` starts a separate admin HTTP gateway
+- `scripts/install-mcp-docker.sh` installs a launcher for the published image
 
 ## Best Practices
 1. **Layer Caching**: Order Dockerfile commands from least to most frequently changing
@@ -91,6 +91,3 @@ services:
 - Document any special build requirements
 - Keep images as small as possible
 - Use official base images when available
-
----
-*Updated via documentation analysis on 2025-01-06*

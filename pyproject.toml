@@ -160,10 +160,10 @@ mcp-index = "mcp_server.cli:cli"
 index-it-mcp = "mcp_server.cli:cli"
 
 [project.urls]
-Homepage = "https://github.com/ViperJuice/Code-Index-MCP"
-Documentation = "https://github.com/ViperJuice/Code-Index-MCP#readme"
-Repository = "https://github.com/ViperJuice/Code-Index-MCP"
-Issues = "https://github.com/ViperJuice/Code-Index-MCP/issues"
+Homepage = "https://github.com/Consiliency/Code-Index-MCP"
+Documentation = "https://github.com/Consiliency/Code-Index-MCP#readme"
+Repository = "https://github.com/Consiliency/Code-Index-MCP"
+Issues = "https://github.com/Consiliency/Code-Index-MCP/issues"
 
 [build-system]
 requires = ["setuptools>=77", "wheel"]

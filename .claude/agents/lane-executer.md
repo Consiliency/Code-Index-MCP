@@ -90,13 +90,12 @@ Before coding:
 - Verify interactions with other components
 
 **Test location:**
-- Follow existing test structure (`__tests__/`, `test/`, spec pattern, etc.)
-- Mirror source file structure
+- Put tests in `tests/`, next to the existing tests of the same component
 
 **Run tests:**
 ```bash
-# Determine test command from package.json or project structure
-npm test  # or pytest, cargo test, etc.
+# --no-cov: one file cannot reach the coverage gate of pytest.ini
+uv run --locked --extra dev pytest --no-cov tests/<affected_test_file>.py
 ```
 
 If tests fail:

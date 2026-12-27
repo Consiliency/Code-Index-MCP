@@ -7,17 +7,17 @@ allowed-tools: Read, Bash(git status:*), Bash(git branch:*), Agent
 # Execute Swim Lane with Parallel Sub-Agents
 
 ## Inputs
-- `$1` = Phase document path (e.g., `plans/phase-2-ingestion.md`)
-- `$2` = Swim lane identifier (e.g., `SL-1`, `lane-api-routes`, etc.)
+- `$0` = Phase document path (e.g., `plans/phase-plan-v14-WIRE.md`)
+- `$1` = Swim lane identifier (e.g., `SL-1`, `lane-api-routes`, etc.)
 
 ## Execution Strategy
 
 ### 1. Load Phase Plan & Extract Swim Lane
 
 Read the phase implementation document:
-- `@$1`
+- `@$0`
 
-Locate swim lane `$2` within the document. Extract:
+Locate swim lane `$1` within the document. Extract:
 - **Swim lane scope**: Component boundaries, files, interfaces owned
 - **Task list**: Individual work items with their dependencies
 - **Interface contracts**: Frozen interfaces this lane depends on or provides
@@ -49,7 +49,7 @@ Before spawning agents, check:
 
 ### 3. Task Dependency Analysis
 
-From the task list for lane `$2`:
+From the task list for lane `$1`:
 - Build dependency graph (which tasks can run in parallel vs sequential)
 - Identify tasks with no dependencies ("ready" tasks)
 - Group related tasks that should execute sequentially in one agent
@@ -71,8 +71,8 @@ For each task or task group:
 Use the lane-executor subagent to implement [task description]
 
 Context:
-- Phase: [phase name from $1]
-- Swim Lane: $2
+- Phase: [phase name from $0]
+- Swim Lane: $1
 - Task ID: [task-id]
 - Files in scope: [list]
 - Interfaces to implement: [list with signatures]
@@ -84,7 +84,7 @@ Constraints:
 - Do NOT change interface signatures (they are frozen)
 - Follow existing code patterns in adjacent files
 - Write tests for new functionality
-- Commit work with message: "feat(${2}): [task description]"
+- Commit work with message: "feat($1): [task description]"
 
 If you encounter blockers, report them and pause for guidance.
 ```
@@ -106,7 +106,7 @@ As agents execute:
 
 **Display progress:**
 ```
-Swim Lane: $2
+Swim Lane: $1
 Progress: [N/M tasks complete]
 
 ✅ Task A: Implement User model
@@ -129,7 +129,7 @@ After all agents complete:
 - Re-run verification
 
 **If all pass:**
-- Create summary commit (optional): "feat(${2}): complete swim lane implementation"
+- Create summary commit (optional): "feat($1): complete swim lane implementation"
 - Update phase document to mark swim lane complete
 - Output completion report
 
@@ -137,7 +137,7 @@ After all agents complete:
 
 Provide summary:
 ```
-🎯 Swim Lane Completed: $2
+🎯 Swim Lane Completed: $1
 
 Tasks Executed: [count]
 - [list of completed tasks with commit hashes]

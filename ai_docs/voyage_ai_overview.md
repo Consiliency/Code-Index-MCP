@@ -1,5 +1,7 @@
 # Voyage AI Documentation Overview
 
+> **Background note, written in mid 2025.** Models, limits and prices may have changed since.
+
 ## Introduction
 Voyage AI provides state-of-the-art embedding and reranking models designed to transform unstructured data into semantic vector representations. Their services enable advanced search, retrieval-augmented generation (RAG), and domain-specific AI applications.
 
@@ -70,7 +72,7 @@ vo = voyageai.Client()
 # Text embedding
 embeddings = vo.embed(
     texts=["Query text", "Document text"],
-    model="voyage-3",
+    model="voyage-code-3",
     input_type="document"  # or "query"
 )
 
@@ -97,10 +99,7 @@ for result in results.results:
 ```python
 # Embed text and images together
 result = vo.multimodal_embed(
-    inputs=[
-        {"content": "A beautiful sunset", "content_type": "text"},
-        {"content": base64_image, "content_type": "image"}
-    ],
+    inputs=[["A beautiful sunset", image]],  # image: a PIL image
     model="voyage-multimodal-3"
 )
 ```
@@ -150,10 +149,4 @@ result = vo.multimodal_embed(
 
 ## Integration with MCP Server
 
-Voyage AI's embedding models could enhance the MCP Server's code indexing capabilities by:
-- Providing semantic search across codebases
-- Enabling natural language queries for code discovery
-- Supporting cross-language code similarity detection
-- Improving symbol resolution through semantic understanding
-
-The models' flexible dimensions and specialized code model (`voyage-code-3`) make them particularly suitable for integration with the MCP Server's plugin architecture.
+Voyage AI is one of the embedding providers for semantic search: the profile `commercial_high` in `code-index-mcp.profiles.yaml` uses `voyage-code-3` with 2048 dimensions. Select it with `SEMANTIC_DEFAULT_PROFILE=commercial_high` and set `VOYAGE_API_KEY` or `VOYAGE_API_KEY_PATH`; the default profile is `oss_high`.

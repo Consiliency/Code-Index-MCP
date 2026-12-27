@@ -12,8 +12,8 @@ block the Git operation because of an index problem.
 |---|---|
 | `post-commit` | Runs `mcp-index repository sync` |
 | `pre-push` | Runs `mcp-index artifact push --skip-if-current` |
-| `post-checkout` | Reports whether an index exists for the new branch |
-| `post-merge` | Checks for an index after a merge and may download one |
+| `post-checkout` | Compares the commit in `.mcp-index/.index_metadata.json` with the new branch. Registered builds do not write that file, so it reports no index even if one is ready; use `mcp-index repository list -v` |
+| `post-merge` | Tries to download an index after a merge. This works only in a checkout that contains `mcp-index-kit/`; elsewhere it only prints a message |
 
 `post-commit` uses the environment of the shell or tool that runs Git. Without a
 semantic provider, set `SEMANTIC_SEARCH_ENABLED=false` there to skip semantic work.
@@ -43,7 +43,8 @@ mcp-index repository init-hooks --disable
 ```
 
 The installer script is an alternative. It installs every hook except
-`post-commit` and backs up existing ones:
+`post-commit` and backs up existing ones. It ignores `core.hooksPath` and fails in
+a linked worktree:
 
 ```bash
 bash /path/to/Code-Index-MCP/mcp-index-kit/hooks/install-hooks.sh
@@ -54,7 +55,8 @@ bash /path/to/Code-Index-MCP/mcp-index-kit/hooks/install-hooks.sh
 Remove the hooks, or set one of these to `false` in `.mcp-index.json`:
 
 - `enabled`: stops every hook, and all other indexing of the repository
-- `auto_upload`: stops `pre-push`
+- `repository_tracking.auto_sync_on_commit`: stops `post-commit`
+- `auto_upload` or `artifact_sync.auto_upload`: stops `pre-push`
 - `auto_download`: stops `post-merge` and `post-checkout`
 
 The hooks also do nothing without a `.mcp-index.json`. Without `jq` they
@@ -65,6 +67,7 @@ installed by an older version ignore `false`: run
 ## Requirements
 
 - Bash
+- `mcp-index` on `PATH`; `pre-push` prefers `.venv/bin/mcp-index` in the repository
 - `jq`, to read the settings in `.mcp-index.json`
 - GitHub CLI (`gh`), authenticated, for artifact operations
 

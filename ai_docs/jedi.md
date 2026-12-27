@@ -1,5 +1,7 @@
 # Jedi Documentation
 
+> **Background note, written in mid 2025.** The code below is generic example code, not code of this project. Some snippets leave out imports. The project uses Jedi in its Python plugin (`mcp_server/plugins/python_plugin/`), not for completions.
+
 ## Overview and Key Features
 
 Jedi is a static analysis library for Python that provides code completion, definition finding, reference tracking, and other IDE-like features. It understands Python code without executing it, making it safe and fast for development tools.
@@ -13,7 +15,7 @@ Jedi is a static analysis library for Python that provides code completion, defi
 - **Docstring Support**: Extract and format documentation
 - **Signature Help**: Function parameter information
 - **Static Analysis**: No code execution required
-- **Python 2 & 3**: Supports multiple Python versions
+- **Python 3**: Supports multiple Python versions
 
 ## Installation and Basic Setup
 
@@ -34,7 +36,7 @@ import jedi
 
 # Create a script analysis
 script = jedi.Script(
-    source='import json\njson.lo',
+    code='import json\njson.lo',
     path='example.py'
 )
 
@@ -45,7 +47,7 @@ for completion in completions:
 
 # Get definitions
 script = jedi.Script(
-    source='import os\nos.path.join',
+    code='import os\nos.path.join',
     path='example.py'
 )
 definitions = script.goto(2, 11)  # line 2, column 11
@@ -53,7 +55,7 @@ for definition in definitions:
     print(definition.module_path, definition.line, definition.column)
 ```
 
-## MCP Server Use Cases
+## Example Use Cases
 
 ### 1. Code Intelligence Service
 
@@ -78,7 +80,7 @@ class CodeIntelligenceService:
                 source = f.read()
         
         script = jedi.Script(
-            source=source,
+            code=source,
             path=file_path,
             project=self.project
         )
@@ -116,7 +118,7 @@ class CodeIntelligenceService:
                 source = f.read()
         
         script = jedi.Script(
-            source=source,
+            code=source,
             path=file_path,
             project=self.project
         )
@@ -145,7 +147,7 @@ class CodeIntelligenceService:
                 source = f.read()
         
         script = jedi.Script(
-            source=source,
+            code=source,
             path=file_path,
             project=self.project
         )
@@ -157,7 +159,7 @@ class CodeIntelligenceService:
                 'line': ref.line,
                 'column': ref.column,
                 'name': ref.name,
-                'is_definition': ref.is_definition
+                'is_definition': ref.is_definition()
             })
         
         if not include_definitions:
@@ -173,7 +175,7 @@ class CodeIntelligenceService:
                 source = f.read()
         
         script = jedi.Script(
-            source=source,
+            code=source,
             path=file_path,
             project=self.project
         )
@@ -220,7 +222,7 @@ class CodeNavigationEngine:
             source = f.read()
         
         script = jedi.Script(
-            source=source,
+            code=source,
             path=file_path,
             project=self.project
         )
@@ -255,7 +257,7 @@ class CodeNavigationEngine:
             source = f.read()
         
         script = jedi.Script(
-            source=source,
+            code=source,
             path=file_path,
             project=self.project
         )
@@ -337,7 +339,7 @@ class CodeNavigationEngine:
             source = f.read()
         
         script = jedi.Script(
-            source=source,
+            code=source,
             path=file_path,
             project=self.project
         )
@@ -351,7 +353,7 @@ class CodeNavigationEngine:
                 refs = script.get_references(name.line, name.column)
                 
                 # Filter out the definition itself
-                usage_refs = [r for r in refs if not r.is_definition]
+                usage_refs = [r for r in refs if not r.is_definition()]
                 
                 if not usage_refs:
                     unused.append({
@@ -387,7 +389,7 @@ class TypeAnalysisService:
                 source = f.read()
         
         script = jedi.Script(
-            source=source,
+            code=source,
             path=file_path,
             project=self.project
         )
@@ -419,7 +421,7 @@ class TypeAnalysisService:
                 source = f.read()
         
         script = jedi.Script(
-            source=source,
+            code=source,
             path=file_path,
             project=self.project
         )
@@ -449,7 +451,7 @@ class TypeAnalysisService:
                                 param_info = {
                                     'name': param.name,
                                     'type': param.get_type_hint(),
-                                    'default': param.get_default_value()
+                                    'default': [d.name for d in param.infer_default()]
                                 }
                                 func_info['params'].append(param_info)
                     except:
@@ -503,7 +505,7 @@ class TypeAnalysisService:
             source = f.read()
         
         script = jedi.Script(
-            source=source,
+            code=source,
             path=file_path,
             project=self.project
         )
@@ -562,7 +564,7 @@ class RefactoringAssistant:
             source = f.read()
         
         script = jedi.Script(
-            source=source,
+            code=source,
             path=file_path,
             project=self.project
         )
@@ -612,7 +614,7 @@ class RefactoringAssistant:
         
         # Analyze variables used in the selection
         script = jedi.Script(
-            source=''.join(selected_code),
+            code=''.join(selected_code),
             path=file_path,
             project=self.project
         )
@@ -634,7 +636,7 @@ class RefactoringAssistant:
         # Find variables that need to be returned
         # (defined in selection and used after)
         full_script = jedi.Script(
-            source=''.join(lines),
+            code=''.join(lines),
             path=file_path,
             project=self.project
         )
@@ -777,7 +779,7 @@ project = jedi.Project(
 
 # Use project in analysis
 script = jedi.Script(
-    source=source,
+    code=source,
     path='/path/to/project/module.py',
     project=project
 )
@@ -838,7 +840,7 @@ def safe_jedi_operation(func):
     def wrapper(*args, **kwargs):
         try:
             return func(*args, **kwargs)
-        except jedi.InvalidInput as e:
+        except ValueError as e:
             print(f"Invalid input: {e}")
             return []
         except Exception as e:

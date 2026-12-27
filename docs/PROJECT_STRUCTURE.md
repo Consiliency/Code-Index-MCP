@@ -1,5 +1,5 @@
 # Project Structure
-Updated: 2026-07-06
+Updated: 2026-12-26
 
 ## Overview
 
@@ -11,12 +11,19 @@ operator state are intentionally excluded from the public source layout.
 
 - `mcp_server/` - Core MCP server package, plugins, CLI, storage, and watcher code
 - `scripts/` - Developer and operator helper scripts that remain part of the repo surface
-- `tests/` - Unit, docs-contract, smoke, and security coverage
+- `tests/` - Unit, integration, docs-contract, smoke, performance, and security coverage
 - `docs/` - Product, operations, validation, and status documentation
 - `mcp-index-kit/` - Shared MCP indexing toolkit and examples
 - `architecture/` - Architecture diagrams and supporting design material
 - `docker/` - Container build and compose assets
 - `specs/`, `plans/` - Roadmaps and bounded phase plans
+- `examples/` - Example and demo scripts
+- `benchmarks/` - Benchmark scripts and retrieval evaluation data
+- `k8s/`, `nginx/`, `monitoring/` - Kubernetes manifests, proxy and monitoring configuration
+- `config/` - Environment templates and the mypy baseline
+- `baml_src/`, `baml_sdk/` - BAML sources and the client generated from them
+- `ai_docs/` - Reference notes on third-party technologies
+- `archive/` - Replaced code, kept for reference
 
 ## Public Root Files
 
@@ -24,6 +31,8 @@ The root keeps the public-facing repository surfaces that users and reviewers
 need directly:
 
 - `README.md`, `TROUBLESHOOTING.md`, `CHANGELOG.md`, `LICENSE`
+- `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`
+- `ROADMAP.md`, `ARCHITECTURE.md`, `BREAKING-CHANGES.md`
 - `pyproject.toml`, `uv.lock`, `pytest.ini`, `Makefile`
 - `AGENTS.md`, `CLAUDE.md`, `.mcp.json.example`, `.mcp.json.templates/`
 - `code-index-mcp.profiles.yaml`, `docker-compose*.yml`

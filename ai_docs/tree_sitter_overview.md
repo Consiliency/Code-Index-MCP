@@ -1,5 +1,7 @@
 # Tree-sitter Overview
 
+> **Background note, written in mid 2025.** The code below is generic example code, not code of this project.
+
 ## Introduction
 Tree-sitter is a parser generator tool and incremental parsing library that builds a concrete syntax tree for source code and efficiently updates it as the code is edited. It's designed for use in text editors and development tools.
 
@@ -28,14 +30,14 @@ pip install tree-sitter
 
 ### Option 2: Pre-compiled Languages (Recommended)
 ```bash
-pip install tree-sitter-languages
+pip install tree-sitter-language-pack  # 1.20 downloads each grammar on first use
 ```
 
 ## Basic Usage
 
-### Using tree-sitter-languages (Simplified)
+### Using tree-sitter-language-pack (Simplified)
 ```python
-from tree_sitter_languages import get_language, get_parser
+from tree_sitter_language_pack import get_language, get_parser
 
 # Get language and parser
 language = get_language('python')
@@ -55,19 +57,19 @@ import tree_sitter_python as tspython
 PY_LANGUAGE = Language(tspython.language())
 
 # Create parser
-parser = Parser()
-parser.set_language(PY_LANGUAGE)
+parser = Parser(PY_LANGUAGE)
 
 # Parse code
 tree = parser.parse(b"def hello():\n    print('world')")
 ```
 
-## MCP Server Implementation
+## Example Wrapper
 
-### TreeSitter Wrapper Class
+The project's own `TreeSitterWrapper` (`mcp_server/utils/treesitter_wrapper.py`) parses Python only.
+
 ```python
 from pathlib import Path
-import tree_sitter_languages
+import tree_sitter_language_pack
 
 class TreeSitterWrapper:
     """Wrapper for consistent tree-sitter usage across plugins"""
@@ -79,8 +81,8 @@ class TreeSitterWrapper:
     def get_parser(self, language: str):
         """Get or create parser for language"""
         if language not in self._parsers:
-            self._parsers[language] = tree_sitter_languages.get_parser(language)
-            self._languages[language] = tree_sitter_languages.get_language(language)
+            self._parsers[language] = tree_sitter_language_pack.get_parser(language)
+            self._languages[language] = tree_sitter_language_pack.get_language(language)
         return self._parsers[language], self._languages[language]
     
     def parse(self, content: bytes, language: str):
@@ -160,20 +162,21 @@ FUNCTION_QUERY = """
   body: (block) @class.body) @class.def
 """
 
-# Execute query
+# Execute query (tree-sitter 0.25 and later)
+from tree_sitter import Query, QueryCursor
+
 language = get_language('python')
-query = language.query(FUNCTION_QUERY)
+query = Query(language, FUNCTION_QUERY)
 
 # Get captures
 tree = parser.parse(source_code)
-captures = query.captures(tree.root_node)
+captures = QueryCursor(query).captures(tree.root_node)  # dict: name -> nodes
 
 # Process captures
-for node, name in captures:
-    if name == 'function.name':
-        print(f"Function: {node.text.decode('utf-8')}")
-    elif name == 'class.name':
-        print(f"Class: {node.text.decode('utf-8')}")
+for node in captures.get('function.name', []):
+    print(f"Function: {node.text.decode('utf-8')}")
+for node in captures.get('class.name', []):
+    print(f"Class: {node.text.decode('utf-8')}")
 ```
 
 ### Query Predicates
@@ -186,43 +189,6 @@ ASYNC_FUNCTION_QUERY = """
   (#match? @function.def "^async")
 )
 """
-```
-
-## Language-Specific Parsing
-
-### Python Plugin Example
-```python
-class PythonPlugin(IPlugin):
-    def __init__(self, tree_sitter: TreeSitterWrapper):
-        self.tree_sitter = tree_sitter
-        self.language = 'python'
-    
-    def index_file(self, file_path: Path) -> IndexShard:
-        root = self.tree_sitter.parse_file(file_path, self.language)
-        symbols = []
-        
-        # Extract symbols
-        for node in self._find_definitions(root):
-            symbol = self._node_to_symbol(node, file_path)
-            symbols.append(symbol)
-        
-        return IndexShard(
-            file_path=str(file_path),
-            symbols=symbols,
-            language=self.language
-        )
-    
-    def _find_definitions(self, root):
-        """Find all symbol definitions"""
-        query = self.tree_sitter.get_language(self.language).query("""
-            (function_definition) @function
-            (class_definition) @class
-            (assignment
-              left: (identifier) @variable)
-        """)
-        
-        for node, capture in query.captures(root):
-            yield node
 ```
 
 ## Incremental Parsing
@@ -332,9 +298,9 @@ async def batch_parse_files(files: List[Path], language: str):
     return results
 ```
 
-## Supported Languages for MCP
+## Supported Languages
 
-Tree-sitter-languages includes support for:
+The languages this project indexes are listed in `mcp_server/plugins/language_registry.py`. tree-sitter-language-pack includes support for:
 - Python
 - JavaScript/TypeScript
 - C/C++
@@ -348,19 +314,10 @@ Tree-sitter-languages includes support for:
 
 ## Best Practices
 
-1. **Use tree-sitter-languages**: Avoids compilation issues
+1. **Use tree-sitter-language-pack**: Avoids compilation issues
 2. **Cache parsers**: Create once, reuse many times
 3. **Handle encoding**: Tree-sitter works with bytes, decode carefully
 4. **Use queries**: More maintainable than manual traversal
 5. **Error recovery**: Tree-sitter continues parsing after errors
 6. **Incremental parsing**: Use for real-time updates
 7. **Memory management**: Trees are reference counted
-
-## Integration Notes
-
-For MCP Server:
-- Central TreeSitterWrapper manages all parsers
-- Each plugin uses wrapper for consistent parsing
-- File watcher uses incremental parsing
-- Query system extracts symbols efficiently
-- Error nodes help with incomplete code

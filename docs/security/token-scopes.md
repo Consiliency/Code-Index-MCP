@@ -1,77 +1,45 @@
 # GitHub Token Scopes & Validation
 
-> **Beta status**: This page targets `1.2.0-rc8`. Token validation supports
-> artifact and attestation operations for the current beta release path.
-
 ## Overview
 
-The token validator (SL-4) ensures that `GITHUB_TOKEN` includes the five required scopes for artifact operations, attestation signing, and metadata access. This document lists the scopes and describes the validation flow.
+The FastAPI gateway (`mcp-index serve` and the production container) checks `GITHUB_TOKEN` once at startup. The STDIO server and the `mcp-index artifact` commands do not run this check.
 
-## Required Scopes
+The gateway starts without a token. If you set one, a classic token needs the scope `repo`. Version 1.6.0 and older stop at startup with every real token, so leave it unset there.
 
-The `GITHUB_TOKEN` must include all five of the following scopes:
+## Startup Check
 
-1. **`contents:read`** — Read repository contents (artifacts, code, releases).
-2. **`metadata:read`** — Read repository metadata (used for permissions checks and schema info).
-3. **`actions:read`** — Read GitHub Actions workflow results and artifacts.
-4. **`actions:write`** — Trigger workflow runs and manage artifacts directly.
-5. **`attestations:write`** — Sign artifacts with SLSA attestations (P15 SL-3).
+`TokenValidator.validate_scopes` in `mcp_server/security/token_validator.py` asks `GET https://api.github.com/user` and reads the scopes in the answer. It waits 10 seconds at most.
 
-## Validation Flow
+| `GITHUB_TOKEN` | Default | With `MCP_REQUIRE_TOKEN_SCOPES=1` |
+| --- | --- | --- |
+| Unset or empty | Warns and starts | Does not start |
+| Classic token with `repo` | Starts | Starts |
+| Classic token with other scopes, but without `repo` | Does not start | Does not start |
+| Rejected by GitHub, or with a space, a control character or a character outside ASCII | Does not start | Does not start |
+| No scopes reported: fine-grained and app tokens, a classic token without any scope, or GitHub gives no usable answer | Warns and starts | Does not start |
 
-The `TokenValidator.validate_scopes(required: set[str])` method is called at startup:
+Only the value `1` of `MCP_REQUIRE_TOKEN_SCOPES` has this effect. Spaces and line breaks around the token are ignored. When the gateway does not start, the error is `InsufficientScopesError`.
 
-1. Reads the `GITHUB_TOKEN` environment variable.
-2. Sends an HTTP `GET /user` request to GitHub API with the token in the `Authorization` header.
-3. Parses the response header `X-OAuth-Scopes` (comma-separated list of granted scopes).
-4. Checks that all required scopes are present.
-5. On mismatch, either raises `TokenScopeError` or logs a warning, depending on `MCP_REQUIRE_TOKEN_SCOPES`.
+The check wants `contents:read`, `metadata:read`, `actions:read`, `actions:write` and `attestations:write`. These are permissions of fine-grained tokens. For a classic token, `repo` covers all five.
 
-## Configuration
+## Access For Artifact Commands
 
-### Soft-fail mode (default):
+The artifact commands call the `gh` CLI. It uses `GH_TOKEN` or `GITHUB_TOKEN` if one is set, otherwise the account from `gh auth login`. A fine-grained token needs these repository permissions:
 
-If `GITHUB_TOKEN` is unset or scopes are missing, a `WARN` level log is emitted. Development and testing can proceed without the token, but artifact operations will fail at runtime.
+- **Contents: read** to list and download release archives, **Contents: write** to publish them.
+- **Actions: read** to list and download legacy Actions artifacts.
+- **Attestations: read** to download an attestation bundle.
 
-Set `MCP_REQUIRE_TOKEN_SCOPES=1` to enforce strict validation (hard-fail on unset or missing scopes).
+Signing uses the identity of the GitHub Actions workflow, not your token. See [attestation](attestation.md).
 
-### Hard-fail mode:
-
-If `MCP_REQUIRE_TOKEN_SCOPES=1` is set, the validator raises `TokenScopeError` at startup if the token is unset or any required scope is missing. Deployment will not start.
-
-## Token Management
-
-**Creating a new token**:
-1. Go to GitHub → Settings → Developer settings → Personal access tokens (classic).
-2. Click "Generate new token".
-3. Grant scopes: `contents:read`, `metadata:read`, `actions:read`, `actions:write`, `attestations:write`.
-4. Copy the token and store in a secure location (1Password, GitHub OIDC, etc.).
-
-**Rotating the token**:
-1. Generate a new token with the same scopes.
-2. Update `GITHUB_TOKEN` in your deployment environment.
-3. Optionally revoke the old token from GitHub settings.
-
-**Token rotation cadence**:
-- Recommended: every 90 days.
-- Enforcement: use a credential manager (1Password, Vault, GitHub OIDC → short-lived tokens).
-
-## Checking Token Scopes
-
-To verify a token's scopes without deploying:
-
-```bash
-curl -H "Authorization: token $GITHUB_TOKEN" \
-     https://api.github.com/user \
-     | grep -o 'X-OAuth-Scopes: [^,]*'
-```
-
-Or use the `gh` CLI:
+## Checking A Token
 
 ```bash
 gh auth status
 ```
 
-## Backward Compatibility
+For a classic token, this shows the scopes that GitHub reports:
 
-Tokens created before P15 may lack the `attestations:write` scope. Rotate these tokens before upgrading to P15 to avoid deployment failures.
+```bash
+GH_TOKEN="$GITHUB_TOKEN" gh api -i user --silent | grep -i '^x-oauth-scopes:'
+```
