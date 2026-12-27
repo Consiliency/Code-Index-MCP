@@ -1,9 +1,11 @@
+> **Historical artifact — as-of 2025-05-30, may not reflect current behavior**
+
 # Comprehensive Markdown Documentation Index
 Generated: 2025-01-30
 
 ## Overview
 
-This index provides a complete catalog of all markdown documentation in the Code-Index-MCP project, organized by purpose, context (AI Agent vs Human), and content type.
+This index lists the markdown documentation as it was in May 2025, organized by purpose, context (AI Agent vs Human), and content type. It is not maintained. In December 2026 only the table rows of files that were corrected then were updated. All other rows, the statistics and the sections after the tables are from 2025, and some of the files listed no longer exist.
 
 > **P23 navigation note**: Current customer-facing truth starts with
 > `README.md`, `docs/GETTING_STARTED.md`, `docs/DOCKER_GUIDE.md`,
@@ -28,8 +30,8 @@ This index provides a complete catalog of all markdown documentation in the Code
 #### Primary Agent Instructions
 | File | Purpose | Size | Status | Key Information |
 |------|---------|------|--------|-----------------|
-| `/CLAUDE.md` | Main AI agent entry point | 302B | STUB | Points to AGENTS.md |
-| `/AGENTS.md` | Primary agent configuration | 3.2KB | ACTIVE | Current state (~20% implemented), capabilities, constraints |
+| `/CLAUDE.md` | Main AI agent entry point | 1.6KB | STUB | Points to AGENTS.md |
+| `/AGENTS.md` | Primary agent configuration | 20.6KB | ACTIVE | Capabilities, commands, constraints |
 | `/markdown-table-of-contents.md` | AI agent documentation index | 6.4KB | ACTIVE | Auto-generated index with agent instructions |
 | `/MARKDOWN_INDEX.md` | Comprehensive doc catalog | 9.8KB | ACTIVE | Detailed inventory with cross-references |
 
@@ -37,32 +39,32 @@ This index provides a complete catalog of all markdown documentation in the Code
 | File | Purpose | Size | Status | Key Information |
 |------|---------|------|--------|-----------------|
 | `/architecture/CLAUDE.md` | Architecture context stub | 302B | STUB | Points to AGENTS.md |
-| `/architecture/AGENTS.md` | Architecture agent config | 1.4KB | ACTIVE | C4 model guidance, diagram operations |
+| `/architecture/AGENTS.md` | Architecture agent config | 6.5KB | ACTIVE | C4 model guidance, diagram commands |
 
 #### MCP Server Agent Files
 | File | Purpose | Size | Status | Key Information |
 |------|---------|------|--------|-----------------|
 | `/mcp_server/CLAUDE.md` | MCP server context stub | 302B | STUB | Points to AGENTS.md |
-| `/mcp_server/AGENTS.md` | MCP server agent config | 4.9KB | ACTIVE | Implementation status, TODOs, working features |
+| `/mcp_server/AGENTS.md` | MCP server agent config | 6.5KB | ACTIVE | What is implemented, commands, conventions |
 
 #### Plugin Agent Files (Active)
 | File | Purpose | Size | Status | Key Information |
 |------|---------|------|--------|-----------------|
-| `/mcp_server/plugins/python_plugin/AGENTS.md` | Python plugin config | 2.5KB | ACTIVE | Only fully implemented plugin |
+| `/mcp_server/plugins/python_plugin/AGENTS.md` | Python plugin config | 4.0KB | ACTIVE | What the plugin does and does not do |
 | `/mcp_server/plugins/python_plugin/CLAUDE.md` | Python plugin stub | 302B | STUB | Points to AGENTS.md |
 
-#### Plugin Agent Files (Enhanced Implementation Guides)
+#### Plugin Agent Files (Other Languages)
 | File | Purpose | Size | Status | Key Information |
 |------|---------|------|--------|-----------------|
-| `/mcp_server/plugins/c_plugin/AGENTS.md` | C plugin implementation guide | 10.5KB | ENHANCED | Comprehensive Tree-sitter integration, preprocessor handling |
+| `/mcp_server/plugins/c_plugin/AGENTS.md` | C plugin notes | 1.7KB | ACTIVE | Files, symbol kinds, limits |
 | `/mcp_server/plugins/c_plugin/CLAUDE.md` | C plugin stub | 302B | STUB | Points to AGENTS.md |
-| `/mcp_server/plugins/cpp_plugin/AGENTS.md` | C++ plugin implementation guide | 12.3KB | ENHANCED | Templates, namespaces, modern C++ features |
+| `/mcp_server/plugins/cpp_plugin/AGENTS.md` | C++ plugin notes | 2.4KB | ACTIVE | Files, symbol kinds, limits |
 | `/mcp_server/plugins/cpp_plugin/CLAUDE.md` | C++ plugin stub | 302B | STUB | Points to AGENTS.md |
-| `/mcp_server/plugins/js_plugin/AGENTS.md` | JS plugin implementation guide | 11.8KB | ENHANCED | ES6+, modules, JSX/React support |
+| `/mcp_server/plugins/js_plugin/AGENTS.md` | JS plugin notes | 1.9KB | ACTIVE | Files, symbol kinds, limits |
 | `/mcp_server/plugins/js_plugin/CLAUDE.md` | JS plugin stub | 302B | STUB | Points to AGENTS.md |
-| `/mcp_server/plugins/dart_plugin/AGENTS.md` | Dart plugin implementation guide | 11.2KB | ENHANCED | Null safety, Flutter widgets, async patterns |
+| `/mcp_server/plugins/dart_plugin/AGENTS.md` | Dart plugin notes | 2.1KB | ACTIVE | Files, symbol kinds, limits |
 | `/mcp_server/plugins/dart_plugin/CLAUDE.md` | Dart plugin stub | 302B | STUB | Points to AGENTS.md |
-| `/mcp_server/plugins/html_css_plugin/AGENTS.md` | HTML/CSS plugin implementation guide | 10.9KB | ENHANCED | Dual parsers, preprocessors, frameworks |
+| `/mcp_server/plugins/html_css_plugin/AGENTS.md` | HTML/CSS plugin notes | 2.2KB | ACTIVE | Files, symbol kinds, limits |
 | `/mcp_server/plugins/html_css_plugin/CLAUDE.md` | HTML/CSS plugin stub | 302B | STUB | Points to AGENTS.md |
 
 ### 📚 HUMAN DOCUMENTATION FILES
@@ -70,22 +72,22 @@ This index provides a complete catalog of all markdown documentation in the Code
 #### Project Root Documentation
 | File | Purpose | Size | Last Modified | Key Topics |
 |------|---------|------|---------------|------------|
-| `/README.md` | Project overview | 10.4KB | 2025-01-30 | Features, architecture, quickstart, API reference |
-| `/ROADMAP.md` | Development timeline | 14.3KB | 2025-01-30 | 7 phases, current status (~20%), priorities |
-| `/CONTRIBUTING.md` | Contribution guide | 7.1KB | 2025-01-29 | Development setup, standards, process |
-| `/CHANGELOG.md` | Version history | 1.7KB | 2025-01-29 | Unreleased features, planned v0.1.0 |
-| `/SECURITY.md` | Security policy | 1.9KB | 2025-01-29 | Vulnerability reporting, security measures |
-| `/TROUBLESHOOTING.md` | Common issues | 5.6KB | 2025-01-29 | Installation, startup, plugin errors |
+| `/README.md` | Project overview | 59.7KB | 2026-12-26 | Features, installation, configuration, usage |
+| `/ROADMAP.md` | Development timeline | 0.8KB | 2026-12-26 | v14 plan |
+| `/CONTRIBUTING.md` | Contribution guide | 7.3KB | 2026-12-26 | Development setup, standards, process |
+| `/CHANGELOG.md` | Version history | 115.9KB | 2026-12-26 | Releases and unreleased changes |
+| `/SECURITY.md` | Security policy | 2.8KB | 2026-12-26 | Vulnerability reporting, security measures |
+| `/TROUBLESHOOTING.md` | Common issues | 5.6KB | 2026-12-26 | Installation, startup, plugin errors |
 | `/DOCUMENTATION_UPDATE_SUMMARY.md` | Doc cleanup report | 4.1KB | 2025-01-30 | Cleanup actions executed, findings |
 | `/PHASE1_COMPLETION_SUMMARY.md` | Phase 1 status | 2.8KB | 2025-01-30 | Completed tasks, integrations, next steps |
 
 #### Architecture Documentation
 | File | Purpose | Size | Key Topics |
 |------|---------|------|------------|
-| `/architecture/README.md` | Architecture guide | 6.0KB | C4 model, navigation, best practices |
-| `/architecture/data_model.md` | Data structures | 12.2KB | SQLite schema, FTS5, relationships |
-| `/architecture/performance_requirements.md` | Performance specs | 3.4KB | SLAs, benchmarks, optimization |
-| `/architecture/security_model.md` | Security design | 5.0KB | Authentication, authorization, threats |
+| `/architecture/README.md` | Architecture guide | 11.9KB | C4 model, navigation, best practices |
+| `/architecture/data_model.md` | Data structures | 8.9KB | SQLite schema, search indices, vector storage |
+| `/architecture/performance_requirements.md` | Performance specs | 3.8KB | Targets, not measurements |
+| `/architecture/security_model.md` | Security design | 3.8KB | What is indexed, access, plugins, data protection |
 | `/architecture/IMPLEMENTATION_GAP_ANALYSIS.md` | Gap analysis | 4.6KB | ~20% implemented, missing components |
 | `/architecture/ARCHITECTURE_ALIGNMENT_REPORT.md` | Alignment report | 4.1KB | Dual architecture pattern, gaps |
 | `/architecture/ARCHITECTURE_FIXES.md` | Architecture issues | 3.0KB | Fixes needed, consistency issues |
@@ -93,29 +95,29 @@ This index provides a complete catalog of all markdown documentation in the Code
 #### API and Configuration Documentation
 | File | Purpose | Size | Key Topics |
 |------|---------|------|------------|
-| `/docs/api/API-REFERENCE.md` | API documentation | 6.5KB | Endpoints, request/response formats |
-| `/docs/configuration/ENVIRONMENT-VARIABLES.md` | Environment config | 9.1KB | All env vars, defaults, descriptions |
-| `/docs/DEPLOYMENT-GUIDE.md` | Deployment guide | 22.7KB | Docker, Kubernetes, production setup |
-| `/docs/development/TESTING-GUIDE.md` | Testing guide | 33.6KB | Unit tests, integration tests, coverage |
+| `/docs/api/API-REFERENCE.md` | API documentation | 15.1KB | Endpoints, request/response formats |
+| `/docs/configuration/ENVIRONMENT-VARIABLES.md` | Environment config | 17.0KB | Environment variables, defaults, descriptions |
+| `/docs/DEPLOYMENT-GUIDE.md` | Deployment guide | 4.9KB | Supported deployment surfaces, operator duties, qualification and rollback |
+| `/docs/development/TESTING-GUIDE.md` | Testing guide | 8.2KB | Local quality gate, test layout, running tests, coverage, CI |
 
 #### AI Technology Reference Documentation
 | File | Purpose | Size | Technology | Use in Project |
 |------|---------|------|------------|----------------|
-| `/ai_docs/README.md` | AI docs index | 4.2KB | Overview | Technology catalog |
-| `/ai_docs/fastapi_overview.md` | FastAPI reference | 9.0KB | FastAPI | REST API framework |
-| `/ai_docs/tree_sitter_overview.md` | Tree-sitter guide | 10.2KB | Tree-sitter | Code parsing |
-| `/ai_docs/jedi.md` | Jedi reference | 35.2KB | Jedi | Python analysis |
-| `/ai_docs/pydantic_overview.md` | Pydantic guide | 15.1KB | Pydantic | Data validation |
-| `/ai_docs/sqlite_fts5_overview.md` | SQLite FTS5 | 29.1KB | SQLite | Full-text search |
-| `/ai_docs/redis.md` | Redis reference | 15.9KB | Redis | Caching (planned) |
-| `/ai_docs/celery_overview.md` | Celery guide | 13.7KB | Celery | Task queue (planned) |
-| `/ai_docs/qdrant.md` | Qdrant reference | 51.0KB | Qdrant | Vector search (planned) |
-| `/ai_docs/voyage_ai_overview.md` | Voyage AI guide | 5.0KB | Voyage AI | Embeddings (planned) |
-| `/ai_docs/watchdog.md` | Watchdog guide | 23.1KB | Watchdog | File monitoring |
-| `/ai_docs/grpc_overview.md` | gRPC reference | 34.0KB | gRPC | RPC (planned) |
-| `/ai_docs/prometheus_overview.md` | Prometheus guide | 14.8KB | Prometheus | Monitoring (planned) |
-| `/ai_docs/jwt_authentication_overview.md` | JWT guide | 15.4KB | JWT | Auth (planned) |
-| `/ai_docs/memgraph_overview.md` | Memgraph guide | 7.9KB | Memgraph | Graph DB (planned) |
+| `/ai_docs/README.md` | AI docs index | 3.6KB | Overview | Technology catalog |
+| `/ai_docs/fastapi_overview.md` | FastAPI reference | 8.7KB | FastAPI | REST API framework |
+| `/ai_docs/tree_sitter_overview.md` | Tree-sitter guide | 9.0KB | Tree-sitter | Code parsing |
+| `/ai_docs/jedi.md` | Jedi reference | 34.6KB | Jedi | Python analysis |
+| `/ai_docs/pydantic_overview.md` | Pydantic guide | 14.9KB | Pydantic | Data validation |
+| `/ai_docs/sqlite_fts5_overview.md` | SQLite FTS5 | 28.2KB | SQLite | Full-text search |
+| `/ai_docs/redis.md` | Redis reference | 15.8KB | Redis | Query cache (optional) |
+| `/ai_docs/celery_overview.md` | Celery guide | 13.3KB | Celery | Not used |
+| `/ai_docs/qdrant.md` | Qdrant reference | 50.0KB | Qdrant | Vector search |
+| `/ai_docs/voyage_ai_overview.md` | Voyage AI guide | 4.8KB | Voyage AI | Embeddings |
+| `/ai_docs/watchdog.md` | Watchdog guide | 22.8KB | Watchdog | File monitoring |
+| `/ai_docs/grpc_overview.md` | gRPC reference | 33.2KB | gRPC | Not used |
+| `/ai_docs/prometheus_overview.md` | Prometheus guide | 14.6KB | Prometheus | Metrics |
+| `/ai_docs/jwt_authentication_overview.md` | JWT guide | 14.9KB | JWT | Gateway authentication |
+| `/ai_docs/memgraph_overview.md` | Memgraph guide | 7.9KB | Memgraph | Not used |
 | `/ai_docs/plantuml_reference.md` | PlantUML guide | 9.6KB | PlantUML | Diagrams |
 
 ## Content Analysis
