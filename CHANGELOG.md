@@ -85,6 +85,94 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     client sampling. To keep source code away from hosted providers, remove
     their keys and set `MCP_DEPLOYMENT_PROFILE=fleet_local` or
     `standalone_local`.
+- **An embedding endpoint gets only the key its profile names.** When a profile
+  names a key variable other than `OPENAI_API_KEY` and that variable is empty,
+  `OPENAI_API_KEY` is no longer sent instead. Your own server is then called
+  without a real key, and a hosted API is refused with the name of the variable
+  to set. A profile that names `OPENAI_API_KEY`, or no variable, works as before.
+  In `SEMANTIC_PROFILES_JSON`, builds and preflight now take the address and the
+  key name from one pair: `openai_api_base` with `openai_api_key_env` or, without
+  that address, `embedding_api_base` with `embedding_api_key_env`. Semantic
+  preflight asks only the summary endpoint that the profile gives to summaries,
+  with the key that summaries use: the one the profile names for them, else
+  `OPENAI_API_KEY`. It no longer falls back to the embedding key.
+  **When upgrading:**
+  - If a JSON profile names its address in one pair and its key only in the
+    other, move the key name to the pair with the address. Until then the
+    embedding endpoint is refused.
+  - If a JSON profile names only `embedding_api_base`, that server is now used.
+    Before, the address was ignored, and embeddings went to `OPENAI_API_BASE`,
+    `OPENAI_BASE_URL` or `http://localhost:8001/v1`, in this order. To keep that
+    server, enter its address in the profile. Then run `mcp-index repository sync
+    --force-full` in either case, because a plain `sync` is not enough: every
+    file is embedded again.
+  - A profile that names a key but no address still uses `OPENAI_API_BASE`, and
+    without it `http://localhost:8001/v1`. A key of its own (not
+    `OPENAI_API_KEY`) is no longer sent to an address that only
+    `OPENAI_BASE_URL` names: enter the address beside the key, or set
+    `OPENAI_API_BASE`. Preflight now asks the same server as the build.
+  - A profile file without a `summarization` section no longer makes preflight
+    ask `http://ai:8002/v1`. Preflight reports that no summary endpoint is named;
+    add `summarization.base_url` to have it checked.
+- **Semantic profiles with a blank address, or with a server but no provider, are
+  refused.** No hosted provider is used in their place, and the message names the
+  setting to change.
+  - An empty address variable, such as `SEMANTIC_ENRICHMENT_BASE_URL=`, counts as
+    unset and gives the documented default. Before, summaries could go to the
+    first hosted provider with a key. An empty `SEMANTIC_DEFAULT_PROFILE` also
+    counts as unset, which means `oss_high`; it used to select the first profile
+    of the file. The value `legacy-default` still selects that first profile,
+    which is the Voyage profile `commercial_high` in the bundled file.
+  - Any other address that a profile names but leaves blank is refused, such as
+    `base_url: "${MY_SERVER}"` with that variable unset.
+  - `summarization.base_url` in `SEMANTIC_PROFILES_JSON` was ignored. It is now
+    refused unless `build_metadata.enrichment_api_base` has the same address.
+    `summarization.api_key_env` is still ignored there: move the address, and the
+    key name to `build_metadata.enrichment_api_key_env`.
+  - A profile in a file that names its own server under `serving` but no
+    `provider` was sent to Voyage. Add `provider: openai_compatible`. Only
+    `serving.vllm.base_url` is used; an address under `serving.ollama` is
+    ignored.
+  - A JSON profile that is empty is refused too.
+  - Not refused: a profile without a `summarization` section, or with plain
+    `summarization: true`. It names no summary address, and
+    `SEMANTIC_ENRICHMENT_BASE_URL` does not apply to it, so summaries go to a
+    hosted provider if its key is set and the deployment profile allows it. To
+    stop that, write `summarization: {enabled: false}`, or name your endpoint in
+    `summarization.base_url` (in JSON: `build_metadata.enrichment_api_base`).
+
+  **When upgrading:**
+  - If an address variable for summaries was set but empty, stored summaries are
+    made again: run `mcp-index repository sync --force-full`. A plain `sync` is
+    not enough.
+  - If `SEMANTIC_EMBEDDING_BASE_URL` was set but empty, embeddings and queries
+    went to `OPENAI_API_BASE` or, without it, to `http://localhost:8001/v1`. They
+    now go to the address in the profile, which is `http://ai:8001/v1` in the
+    bundled `oss_high`. To keep your server, set the variable to its address
+    before the next index update and run `mcp-index repository sync
+    --force-full`, which embeds every file again. A plain `sync` is not enough.
+- **`scripts/run_e2e_retrieval_validation.py` keeps its keys apart.** The
+  Fireworks key goes to `--fireworks-base` only, and `--local-openai-base` gets
+  `--local-openai-key` or no real key. The script no longer takes the Fireworks
+  key from `OPENAI_API_KEY`. **When upgrading:** set `FIREWORKS_API_KEY` or
+  `--fireworks-api-key`.
+- **Compose files publish fewer ports to the network.** The two development
+  files under `docker/compose/development` now bind 8000, 8001, Redis (6379) and
+  Redis Commander (8081) to `127.0.0.1`, as `docker-compose.yml` does.
+  `docker-compose.production.yml` does the same for PostgreSQL (5432) and Redis
+  (6379), the server's metrics (8001), Prometheus (9090), Grafana (3000) and Loki
+  (3100), and `docker-compose.monitoring.yml` for Prometheus, Grafana,
+  Alertmanager (9093) and the node exporter (9100). Ports 80, 443 and 8000 stay
+  public. Both production files now need `GRAFANA_ADMIN_PASSWORD`; there is no
+  built-in Grafana password. **When upgrading:**
+  - To reach a port from another machine, use an SSH tunnel, or replace the list
+    in an override file with `ports: !override`. A plain `ports:` list there is
+    added to the original one, and the same port cannot be bound twice.
+  - Set `GRAFANA_ADMIN_PASSWORD` in the environment or the `--env-file` of
+    Compose; without it, neither file starts. Compose reads the variable for
+    every command, so `down`, `ps` and `logs` may ask for it too, also for a
+    stack that is already running. A Grafana volume that already exists keeps
+    its old password: change it in Grafana.
 
 ### Added
 
@@ -330,6 +418,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Version and account details over HTTP.** `/status` and the build information
   in `/metrics` report the package version. `/api/v1/auth/me` returns the
   account's own email address, creation time and last login.
+- **`summarization.enabled: false` in a semantic profile takes effect.** No code
+  of a repository then goes to a summary model for that profile, whether from a
+  build, the watcher, `write_summaries`, `summarize_sample` or `mcp-index
+  repository summarize`. Status and refusals say that the profile switches
+  summaries off. Stored summaries and vectors are kept, so a complete index stays
+  searchable. Semantic search needs a summary of every chunk: once new or changed
+  code is indexed, it is unavailable until you set the value to `true` or remove
+  it. A value that is neither true nor false counts as off. An `enabled:` with
+  nothing after it counts as missing, so summaries stay on.
+  `summarization: false` means the same as `enabled: false`, but in a profile
+  file it also removes the endpoint, which is part of the identity of the
+  vectors. The summaries are kept, but every file has to be embedded again: run
+  `mcp-index repository sync --force-full`, because a plain `sync` is not enough.
+  Prefer `enabled: false` beside the other settings.
+- **`enabled: false` on a semantic profile takes effect.** Nothing is sent to the
+  summary or embedding model of that profile. If it is the one in use, semantic
+  search is unavailable and status names the profile; text search goes on. The
+  next index update then drops its vectors and keeps the summaries of unchanged
+  code. After you switch the profile on again, the next `mcp-index repository
+  sync` embeds all files again. If only summaries should stop, use
+  `summarization.enabled: false`, which keeps the vectors. An `enabled:` with
+  nothing after it counts as missing, so the profile stays on. **When
+  upgrading:** in `SEMANTIC_PROFILES_JSON` the key was ignored, so check that no
+  profile in use says `false`. An index that was built with such a key, for a
+  profile or its summaries, keeps its vectors. If you change an old `false` to
+  `true` before the first index update after the upgrade, run `mcp-index
+  repository sync --force-full`: every file is then embedded again, and a plain
+  `sync` is not enough.
+- **Profile IDs in a profile file may be numbers, `yes` or `no`.** An ID that YAML
+  does not read as text now has the same settings and switches everywhere. Two
+  profiles with the same ID are refused, and a profile that is not defined is
+  refused instead of using a hosted provider. The ID is the text of the value
+  that YAML reads: `no` is `False` and `1.50` is `1.5`. Quote the ID to avoid
+  such surprises. **When upgrading:** a profile with such an ID now uses its own
+  summary settings, so its stored summaries are made again: run `mcp-index
+  repository sync --force-full`. A plain `sync` is not enough.
+- **Blank fields in a profile file count as missing.** A blank `api_key_env`,
+  model name, `distance`, `collection` or `chunk_schema_version` was read as the
+  text `None`. Where such a profile worked, its summaries or vectors have to be
+  made again once: run `mcp-index repository sync --force-full`, because a plain
+  `sync` is not enough. A blank address or `provider` is refused instead.
+- **`mcp-index setup semantic --profile` reports a profile that cannot be used.**
+  For one that is switched off or not defined it now prints its normal report,
+  also with `--json`. It also checks a usable profile while the default one is
+  switched off.
+- **Imported history no longer blocks semantic search.** Semantic readiness
+  counts source chunks only. Documents from `mcp-index history ingest` are found
+  by text search and never had vectors to wait for. `mcp-index repository
+  summarize` and `write_summaries` therefore no longer summarize them.
+- **Java plugin.** Resolving an import and analyzing the impact of files that use
+  each other no longer fail with a recursion error. A class import resolves to
+  the file of that class, a nested class to the file that contains it. If main and
+  test code have a file for the same class, the main file is used.
+  `MCP_SKIP_PLUGIN_PREINDEX=true` is respected.
 - **Repeated SIGTERM during STDIO shutdown** (Consiliency/Code-Index-MCP#161).
   A second SIGTERM could kill the standalone server with exit code -15 after
   its cleanup had finished. The CLI now handles SIGTERM until the process

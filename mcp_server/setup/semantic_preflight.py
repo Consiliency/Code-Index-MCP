@@ -21,14 +21,17 @@ from mcp_server.config.settings import (
     ModelEndpointRefused,
     Settings,
     commercial_egress_allowed,
+    embedding_endpoint,
     endpoint_api_key,
     endpoint_egress_allowed,
+    fallback_embedding_address,
     is_key_variable,
     learned_models_allowed,
     permitted_api_key,
     profile_endpoint_setting,
     require_sendable_key,
     shown_address,
+    summaries_off_reason,
     voyage_api_key,
 )
 
@@ -650,12 +653,17 @@ def check_voyage_key_present() -> CheckResult:
     )
 
 
-def check_profile_registry(settings: Settings) -> CheckResult:
-    """Validate semantic profile registry from effective settings."""
+def check_profile_registry(settings: Settings, profile: Optional[str] = None) -> CheckResult:
+    """Validate semantic profile registry from effective settings.
+
+    *profile*, if given, is the one to use, so it has to be defined and switched on. Else
+    this holds for the default profile.
+    """
     try:
+        default_profile = settings.get_semantic_default_profile()
         registry = SemanticProfileRegistry.from_raw(
             settings.get_semantic_profiles_config(),
-            settings.get_semantic_default_profile(),
+            profile or default_profile,
             tool_version=settings.app_version,
         )
         profile_ids = list(registry.list().keys())
@@ -664,7 +672,7 @@ def check_profile_registry(settings: Settings) -> CheckResult:
             status=ServiceStatus.READY,
             message="Semantic profile configuration is valid",
             details={
-                "default_profile": registry.default_profile,
+                "default_profile": default_profile,
                 "profiles": profile_ids,
                 "failure_class": None,
             },
@@ -687,17 +695,16 @@ def resolve_profile_registry(
     profile: Optional[str] = None,
 ) -> Tuple[CheckResult, Optional[SemanticProfileRegistry], Optional[SemanticProfile]]:
     """Return profile validation plus selected semantic profile when possible."""
-    profile_check = check_profile_registry(settings)
+    profile_check = check_profile_registry(settings, profile)
     if not profile_check.ok:
         return profile_check, None, None
 
     registry = SemanticProfileRegistry.from_raw(
         settings.get_semantic_profiles_config(),
-        settings.get_semantic_default_profile(),
+        profile or settings.get_semantic_default_profile(),
         tool_version=settings.app_version,
     )
-    selected_profile = registry.get(profile or settings.get_semantic_default_profile())
-    return profile_check, registry, selected_profile
+    return profile_check, registry, registry.get()
 
 
 def chat_token_limit(base_url: str, limit: int) -> dict[str, int]:
@@ -739,6 +746,14 @@ def check_enrichment_chat(
     setting = profile_endpoint_setting("SEMANTIC_ENRICHMENT_BASE_URL", "enrichment_api_base")
     if denial := _enrichment_denied(base_url):
         return denied(denial)
+    if not base_url:
+        return _build_unavailable_result(
+            name="enrichment_chat",
+            message="The profile names no summary endpoint, so none was asked",
+            failure_class="enrichment_endpoint_missing",
+            details={"base_url": address, "model": model, "api_key_env": key_variable},
+            fixes=["Set summarization.base_url in the profile, or enrichment_api_base in JSON"],
+        )
     try:
         # As in the summary writer, a self-hosted endpoint without a key gets a placeholder.
         api_key = endpoint_api_key(base_url, os.getenv(api_key_env), api_key_env)
@@ -1339,7 +1354,11 @@ def bootstrap_active_profile_collection(
     )
     namespace_resolver = SemanticNamespaceResolver()
     profile_check, _, selected_profile = resolve_profile_registry(settings, profile=profile)
-    selected_profile_id = profile or settings.get_semantic_default_profile()
+    selected_profile_id = (
+        selected_profile.profile_id
+        if selected_profile
+        else profile or settings.semantic_default_profile
+    )
     qdrant_url = _qdrant_url(settings)
     address = shown_address(qdrant_url)
 
@@ -1470,11 +1489,16 @@ def run_semantic_preflight(
 
     qdrant_url = _qdrant_url(settings)
     address = shown_address(qdrant_url)
-    selected_profile_id = profile or settings.get_semantic_default_profile()
+    selected_profile_id = (
+        selected_profile.profile_id
+        if selected_profile
+        else profile or settings.semantic_default_profile
+    )
     provider = ""
     embedding_base = ""
     embedding_model = ""
     embedding_api_key_env = "OPENAI_API_KEY"
+    embedding_refusal = None
     enrichment_base = ""
     enrichment_model = ""
     enrichment_api_key_env = "OPENAI_API_KEY"
@@ -1485,25 +1509,24 @@ def run_semantic_preflight(
     if selected_profile is not None:
         provider = str(selected_profile.provider).lower()
         build_metadata = selected_profile.build_metadata or {}
-        embedding_base = str(
-            build_metadata.get("embedding_api_base")
-            or build_metadata.get("openai_api_base")
-            or settings.openai_api_base
-            or "http://localhost:8001/v1"
-        )
+        try:  # The same choice as in the indexer.
+            embedding_address, key_env = embedding_endpoint(build_metadata)
+            embedding_base = embedding_address or fallback_embedding_address(
+                key_env, settings.openai_api_base
+            )
+        except ModelEndpointRefused as exc:
+            key_env = None
+            embedding_refusal = str(exc)
         embedding_model = str(
             build_metadata.get("embedding_model_name") or selected_profile.model_name
         )
-        embedding_api_key_env = str(
-            build_metadata.get("embedding_api_key_env")
-            or build_metadata.get("openai_api_key_env")
-            or "OPENAI_API_KEY"
-        )
-        enrichment_base = str(build_metadata.get("enrichment_api_base") or "")
+        embedding_api_key_env = key_env or "OPENAI_API_KEY"
         enrichment_model = str(build_metadata.get("enrichment_model_name") or "")
-        enrichment_api_key_env = str(
-            build_metadata.get("enrichment_api_key_env") or embedding_api_key_env
-        )
+        # The summary writer builds its request from the same settings, so both send one key
+        # to one address. Without an address there is no endpoint to ask.
+        summaries = settings.get_profile_summarization_config(selected_profile.profile_id)
+        enrichment_base = str(summaries.get("base_url") or "")
+        enrichment_api_key_env = str(summaries.get("api_key_env") or "OPENAI_API_KEY")
         collection_name = str(
             build_metadata.get("collection_name") or settings.semantic_collection_name
         )
@@ -1534,7 +1557,17 @@ def run_semantic_preflight(
         if previous is not None:
             embedding_check, enrichment_check = previous.embedding, previous.enrichment
         else:
-            if provider in {"openai_compatible", "openai-compatible", "openai", "qwen", "vllm"}:
+            if provider not in {
+                "openai_compatible",
+                "openai-compatible",
+                "openai",
+                "qwen",
+                "vllm",
+            }:
+                embedding_check = check_voyage_key_present()
+            elif embedding_refusal:
+                embedding_check = _refused_result("embedding_vector", embedding_refusal, {})
+            else:
                 embedding_check = check_embedding_smoke(
                     base_url=embedding_base,
                     model=embedding_model,
@@ -1542,21 +1575,35 @@ def run_semantic_preflight(
                     expected_dimension=int(vector_dimension or 0),
                     timeout_s=timeout,
                 )
-            else:
-                embedding_check = check_voyage_key_present()
 
             connection_error = None
             if embedding_check.details.get("connection_failed") and _same_server(
                 embedding_base, enrichment_base
             ):
                 connection_error = str(embedding_check.details["error"])
-            enrichment_check = check_enrichment_chat(
-                base_url=enrichment_base,
-                model=enrichment_model,
-                api_key_env=enrichment_api_key_env,
-                timeout_s=timeout,
-                connection_error=connection_error,
-            )
+            if refused := summaries.get("profile_off"):
+                enrichment_check = _refused_result("enrichment_chat", refused, {})
+            elif switched_off := summaries_off_reason(
+                {**summaries, "profile_id": selected_profile.profile_id}
+            ):
+                enrichment_check = CheckResult(
+                    name="enrichment_chat",
+                    status=ServiceStatus.DISABLED,
+                    message=switched_off,
+                    details={"failure_class": "summaries_disabled_by_profile"},
+                    fixes=[
+                        "Set summarization.enabled to true in the profile, or set "
+                        "SEMANTIC_SEARCH_ENABLED=false to use text search only"
+                    ],
+                )
+            else:
+                enrichment_check = check_enrichment_chat(
+                    base_url=enrichment_base,
+                    model=enrichment_model,
+                    api_key_env=enrichment_api_key_env,
+                    timeout_s=timeout,
+                    connection_error=connection_error,
+                )
         qdrant_check = check_qdrant(qdrant_url, timeout_s=timeout)
         if qdrant_check.ok:
             collection_check = check_qdrant_collection(

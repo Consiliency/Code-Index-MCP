@@ -762,13 +762,21 @@ class ReadinessClassifier:
                     "update finished. Resolve the index problem first."
                 ),
             )
+        switched_off = (
+            _summaries_off_reason(readiness.profile_id)
+            if readiness.state is SemanticReadinessState.SUMMARIES_MISSING
+            else None
+        )
+        if switched_off:
+            readiness = replace(readiness, remediation=switched_off)
         if not isinstance(marker, dict):
             return readiness
         return replace(
             readiness,
             # The recorded failure wins over evidence that looks complete.
             state=(SemanticReadinessState.VECTORS_MISSING if readiness.ready else readiness.state),
-            remediation=(
+            remediation=switched_off
+            or (
                 "The last semantic update did not finish "
                 f"({marker['stage']}: {marker['error']}). Fix the cause, then run "
                 "`mcp-index repository sync`; the next index update also retries it. If the "
@@ -791,7 +799,8 @@ class ReadinessClassifier:
         if profile is None:
             return SemanticReadiness(
                 state=SemanticReadinessState.ENRICHMENT_UNAVAILABLE,
-                remediation="Configure a semantic profile before treating semantic search as ready.",
+                remediation=_profile_off_reason()
+                or "Configure a semantic profile before treating semantic search as ready.",
             )
 
         metadata_root = Path(repo_info.path)
@@ -1125,6 +1134,20 @@ def _current_semantic_profile() -> Any:
         return None
 
 
+def _profile_off_reason() -> Optional[str]:
+    """Say that the semantic profile in use is switched off, if it is."""
+    try:
+        from mcp_server.config.settings import get_settings, profile_off_reason
+
+        settings = get_settings()
+        if not settings.semantic_search_enabled:
+            return None
+        profile_id = settings.get_semantic_default_profile()
+        return profile_off_reason(profile_id, settings.get_semantic_profiles_config()[profile_id])
+    except Exception:
+        return None
+
+
 def _load_index_metadata(repo_root: Path) -> dict[str, Any]:
     metadata_path = repo_root / ".index_metadata.json"
     if not metadata_path.exists():
@@ -1134,6 +1157,20 @@ def _load_index_metadata(repo_root: Path) -> dict[str, Any]:
         return payload if isinstance(payload, dict) else {}
     except Exception:
         return {}
+
+
+def _summaries_off_reason(profile_id: Optional[str]) -> Optional[str]:
+    """Say that the profile switches summaries off, if it does."""
+    try:
+        from mcp_server.config.settings import reload_settings, summaries_off_reason
+
+        settings = reload_settings()
+        if profile_id not in settings.get_semantic_profiles_config():
+            return None  # Not switched off, so a recorded failure says more.
+        config = settings.get_profile_summarization_config(str(profile_id))
+        return summaries_off_reason({**config, "profile_id": profile_id})
+    except Exception:
+        return None
 
 
 def _semantic_evidence(

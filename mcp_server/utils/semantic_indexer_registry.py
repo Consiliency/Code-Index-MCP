@@ -14,7 +14,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Dict, Iterator
 
 from ..artifacts.semantic_namespace import VECTOR_CREATOR_FILE, vector_creator
-from ..config.settings import get_settings
+from ..config.settings import (
+    ModelEndpointRefused,
+    get_settings,
+    profile_off_reason,
+    profiles_with_switches_on,
+    profiles_without_switches,
+)
 
 if TYPE_CHECKING:
     from ..core.repo_context import RepoContext
@@ -61,24 +67,47 @@ class SemanticIndexerRegistry:
         from ..storage.store_registry import StoreRegistry
 
         settings = get_settings()
-        profile_key = hashlib.sha256(
-            json.dumps(
-                [
-                    settings.get_semantic_default_profile(),
-                    settings.get_semantic_profiles_config(),
-                    os.environ.get("QDRANT_URL"),
-                    os.environ.get("QDRANT_USE_SERVER"),
-                ],
-                sort_keys=True,
-                default=str,
-            ).encode()
-        ).hexdigest()
-        return (
-            StoreRegistry.binding(info),
-            info.last_indexed_commit or info.current_commit,
-            info.tracked_branch,
-            profile_key,
-        )
+        default_profile = settings.get_semantic_default_profile()
+        profiles = settings.get_semantic_profiles_config(for_identity=True)
+
+        def binding(identity: dict) -> tuple:
+            profile_key = hashlib.sha256(
+                json.dumps(
+                    [
+                        default_profile,
+                        identity,
+                        os.environ.get("QDRANT_URL"),
+                        os.environ.get("QDRANT_USE_SERVER"),
+                    ],
+                    sort_keys=True,
+                    default=str,
+                ).encode()
+            ).hexdigest()
+            return (
+                StoreRegistry.binding(info),
+                info.last_indexed_commit or info.current_commit,
+                info.tracked_branch,
+                profile_key,
+            )
+
+        # A switch leaves the existing vectors valid.
+        current = binding(profiles_without_switches(profiles))
+        root = SemanticIndexerRegistry.generation_root
+        if not root(info, current).exists():
+            # Vectors of an earlier version have the switches in their identity and keep it:
+            # as they are written, or as they were before someone switched something off.
+            for earlier in (binding(profiles), binding(profiles_with_switches_on(profiles))):
+                if earlier != current and root(info, earlier).exists():
+                    return earlier
+        return current
+
+    @staticmethod
+    def _require_usable_profile() -> None:
+        settings = get_settings()
+        profile_id = settings.get_semantic_default_profile()
+        profile = settings.get_semantic_profiles_config().get(profile_id) or {}
+        if reason := profile_off_reason(profile_id, profile):
+            raise ModelEndpointRefused(reason)
 
     def _resolve(
         self, repo_id: str, ctx: "RepoContext | None"
@@ -244,6 +273,7 @@ class SemanticIndexerRegistry:
 
     def get(self, repo_id: str) -> "SemanticIndexer":
         """Legacy unscoped access; runtime queries and writes must use ``lease``."""
+        self._require_usable_profile()
         with self._build_lock(repo_id):
             key, entry = self._entry_for(repo_id, None)
             with self._lock:
@@ -258,7 +288,11 @@ class SemanticIndexerRegistry:
     def lease(
         self, repo_id: str, *, ctx: "RepoContext | None" = None
     ) -> Iterator["SemanticIndexer"]:
-        """Borrow exactly the supplied generation until the context exits."""
+        """Borrow exactly the supplied generation until the context exits.
+
+        Refused while the profile in use is switched off, also for an index that is open.
+        """
+        self._require_usable_profile()
         with self._build_lock(repo_id):
             key, entry = self._entry_for(repo_id, ctx)
             with self._lock:

@@ -43,7 +43,12 @@ from ..artifacts.semantic_profiles import (
     get_primary_semantic_profile_metadata,
 )
 from ..config.env_vars import resolve_qdrant_server_api_key
-from ..config.settings import ModelEndpointRefused, is_server_address, shown_address
+from ..config.settings import (
+    ModelEndpointRefused,
+    embedding_endpoint,
+    is_server_address,
+    shown_address,
+)
 from ..core.path_resolver import PathResolver
 from ..core.redaction import redact_secrets
 from ..interfaces.inference_contracts import EmbeddingRole
@@ -380,19 +385,22 @@ class SemanticIndexer:
         # Resolve the embedding API key from the process environment only; the
         # profile may carry a secret-REFERENCE (an env var name), never a secret.
         _build_metadata = self.semantic_profile.build_metadata or {}
-        _api_key_env = _build_metadata.get("openai_api_key_env")
-        _resolved_api_key = os.environ.get(_api_key_env) if _api_key_env else None
         # Profile-gated commercial egress: only build a commercial (source-code
         # egress) embedding provider when the active deployment profile permits it
         # (explicit opt-in). Local / private-endpoint providers and the default
         # lexical_only profile are unaffected.
-        self._enforce_commercial_egress_policy(self.semantic_profile.provider)
+        provider_name = self.semantic_profile.provider
+        self._enforce_commercial_egress_policy(provider_name)
+        _base_url = _api_key_env = None
+        if provider_name.strip().lower() not in self._COMMERCIAL_EMBEDDING_PROVIDERS:
+            _base_url, _api_key_env = embedding_endpoint(_build_metadata)
+        _resolved_api_key = os.environ.get(_api_key_env) if _api_key_env else None
         self.embedding_client = create_embedding_provider(
-            provider_name=self.semantic_profile.provider,
+            provider_name=provider_name,
             model_name=self.embedding_model,
             vector_dimension=self.embedding_dimension,
             api_key=_resolved_api_key,
-            base_url=_build_metadata.get("openai_api_base"),
+            base_url=_base_url,
             api_key_env=_api_key_env,
         )
         self.embedding_provider = self.embedding_client.provider_name
@@ -429,7 +437,7 @@ class SemanticIndexer:
         profile_registry: Optional[SemanticProfileRegistry],
         semantic_profile_id: Optional[str],
     ) -> SemanticProfile:
-        """Resolve semantic profile with legacy-safe fallback behavior."""
+        """Resolve the semantic profile; without any, use the legacy defaults."""
         if profile is not None:
             return profile
 
@@ -437,10 +445,10 @@ class SemanticIndexer:
             return profile_registry.get(semantic_profile_id)
 
         if semantic_profile_id:
-            logger.warning(
-                "Semantic profile '%s' requested without a profile registry; "
-                "falling back to legacy defaults",
-                semantic_profile_id,
+            # The legacy defaults below name a hosted provider that nobody asked for.
+            raise ValueError(
+                f"Semantic profile {semantic_profile_id!r} was requested without the profile "
+                "settings that define it"
             )
 
         legacy_payload: Mapping[str, Any] = {

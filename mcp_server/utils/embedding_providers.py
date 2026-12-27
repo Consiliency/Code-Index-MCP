@@ -17,6 +17,7 @@ from typing import List, Optional, Sequence, cast
 from mcp_server.artifacts.semantic_profiles import EmbeddingServerMismatch
 from mcp_server.config.model_http import openai_client_options, refused_redirect
 from mcp_server.config.settings import (
+    fallback_embedding_address,
     permitted_api_key,
     profile_endpoint_setting,
     voyage_api_key,
@@ -231,19 +232,16 @@ class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):
                 "Run uv sync --locked to install the default client dependencies."
             ) from exc
 
-        resolved_base_url = (
-            base_url
-            or os.environ.get("OPENAI_API_BASE")
-            or os.environ.get("OPENAI_BASE_URL")
-            or "http://localhost:8001/v1"
-        )
+        resolved_base_url = base_url or fallback_embedding_address(api_key_env)
         address_setting = profile_endpoint_setting("SEMANTIC_EMBEDDING_BASE_URL", "openai_api_base")
         # One client embeds both documents and queries, so this covers every request.
-        from_profile = bool(api_key and api_key.strip())
+        # The endpoint gets the key its profile names and no other. OPENAI_API_KEY is read
+        # only when the profile names it or names none.
+        key_setting = api_key_env or "OPENAI_API_KEY"
         resolved_api_key = permitted_api_key(
             resolved_base_url,
-            api_key if from_profile else os.environ.get("OPENAI_API_KEY"),
-            (api_key_env if from_profile else None) or "OPENAI_API_KEY",
+            api_key if api_key and api_key.strip() else os.environ.get(key_setting),
+            key_setting,
             address_setting,
         )
 

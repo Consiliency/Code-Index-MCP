@@ -163,10 +163,13 @@ class SemanticProfileRegistry:
         created_at: Optional[str] = None,
         tool_version: str = "unknown",
     ) -> None:
+        from mcp_server.config.settings import profile_off_reason
+
         if not profiles:
             raise ValueError("Semantic profile registry requires at least one profile")
 
         self._profiles: Dict[str, SemanticProfile] = {}
+        self._switched_off: Dict[str, str] = {}
         for profile_id, payload in profiles.items():
             if profile_id in self._profiles:
                 raise ValueError(f"Duplicate semantic profile ID: {profile_id}")
@@ -176,10 +179,13 @@ class SemanticProfileRegistry:
                 created_at=created_at,
                 tool_version=tool_version,
             )
+            if reason := profile_off_reason(profile_id, payload):
+                self._switched_off[profile_id] = reason
 
         self.default_profile = default_profile or next(iter(self._profiles.keys()))
         if self.default_profile not in self._profiles:
-            raise ValueError(f"Default semantic profile '{self.default_profile}' is not defined")
+            raise ValueError(f"Semantic profile '{self.default_profile}' is not defined")
+        self.get()
 
     @classmethod
     def from_config_file(
@@ -206,10 +212,15 @@ class SemanticProfileRegistry:
         return cls(profiles, default_profile, tool_version=tool_version)
 
     def get(self, profile_id: Optional[str] = None) -> SemanticProfile:
-        """Get profile by ID, defaulting to configured default profile."""
+        """Get profile by ID, defaulting to configured default profile.
+
+        A profile that is switched off is listed, but nothing may use it.
+        """
         resolved = profile_id or self.default_profile
         if resolved not in self._profiles:
             raise KeyError(f"Unknown semantic profile '{resolved}'")
+        if resolved in self._switched_off:
+            raise ValueError(self._switched_off[resolved])
         return self._profiles[resolved]
 
     def list(self) -> Dict[str, SemanticProfile]:

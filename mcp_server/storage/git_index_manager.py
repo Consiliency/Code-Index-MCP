@@ -1932,7 +1932,7 @@ class GitAwareIndexManager:
             stage_store = SQLiteStore(
                 str(generation_path), path_resolver=PathResolver(repo_path, source_root=source_root)
             )
-            from ..config.settings import get_settings
+            from ..config.settings import get_settings, profile_off_reason
 
             settings = get_settings()
             # Resolve as `repository summarize` does, or this build drops its summaries.
@@ -2035,6 +2035,11 @@ class GitAwareIndexManager:
                     raise StagedRebuildError("Staged semantic integration unavailable")
                 assert self.dispatcher is not None
                 try:
+                    if profile_off := profile_off_reason(
+                        profile, settings.get_semantic_profiles_config().get(profile) or {}
+                    ):
+                        # Copying the vectors would ask the embedding model what it is.
+                        raise SemanticStageError(profile_off, stage="settings")
                     if semantic_optional and text_only:
                         raise SemanticStageError(
                             "The previous update did not finish, so this one updated text only",
@@ -3145,14 +3150,10 @@ class GitAwareIndexManager:
     @staticmethod
     def _latest_prompt_fingerprint(store: SQLiteStore, profile: str) -> Optional[str]:
         """The prompt that most of the profile's stored summaries were written with."""
+        from ..indexing.summarization import stored_prompt_fingerprint
+
         with store._get_connection() as connection:
-            row = connection.execute(
-                "SELECT prompt_fingerprint FROM chunk_summaries "
-                "WHERE profile_id=? AND is_authoritative=1 AND prompt_fingerprint IS NOT NULL "
-                "GROUP BY prompt_fingerprint ORDER BY COUNT(*) DESC LIMIT 1",
-                (profile,),
-            ).fetchone()
-        return row[0] if row else None
+            return stored_prompt_fingerprint(connection, profile)
 
     @staticmethod
     def _semantic_problem_from_result(result: UpdateResult, repo_path: Path) -> Dict[str, Any]:

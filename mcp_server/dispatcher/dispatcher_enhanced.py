@@ -33,6 +33,7 @@ from ..config.settings import (
     reload_settings,
     resolve_inference_policy,
     role_decision_mode,
+    summaries_off_reason,
     summary_call_limit_hint,
 )
 from ..core.errors import IndexingError, TransientArtifactError, record_handled_error
@@ -85,6 +86,7 @@ from ..storage.search_readers import (
     shown_points,
 )
 from ..storage.sqlite_store import (
+    SOURCE_CHUNKS,
     SQLiteStore,
     _merge_chunk_source_metadata,
     assert_chunk_scheme_readable,
@@ -3518,7 +3520,8 @@ class EnhancedDispatcher:
                 deadline=deadline,
             )
 
-        while remaining_missing > 0:
+        switched_off = summaries_off_reason(summarization_config)
+        while remaining_missing > 0 and not switched_off:
             if expired():
                 return stage_timeout()
             if cancel_check is not None and cancel_check():
@@ -3708,7 +3711,7 @@ class EnhancedDispatcher:
             stats["semantic_stage"] = "blocked_missing_summaries"
             stats["semantic_blocked"] = len(normalized_paths)
             stats["semantic_error"] = (
-                "Missing authoritative summaries blocked strict semantic indexing"
+                switched_off or "Missing authoritative summaries blocked strict semantic indexing"
             )
             if summary_missing_ids:
                 stats["summary_missing_chunk_ids"] = sorted(set(summary_missing_ids))
@@ -3909,6 +3912,7 @@ class EnhancedDispatcher:
                     WHERE (? IS NULL OR ? IS NULL OR cs.chunk_hash IS NULL
                            OR cs.is_authoritative IS NOT 1
                            OR cs.profile_id IS NOT ? OR cs.prompt_fingerprint IS NOT ?)
+                      AND {SOURCE_CHUNKS}
                       AND f.path IN ({placeholders})""",
                 (profile_id, prompt_fingerprint, profile_id, prompt_fingerprint, *normalized_paths),
             ).fetchone()
