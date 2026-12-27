@@ -52,6 +52,7 @@ from mcp_server.core.repo_resolver import (
     run_repository_mutation,
 )
 from mcp_server.dispatcher.protocol import DispatcherProtocol, RoleRequest
+from mcp_server.dispatcher.simple_dispatcher import REINDEX_UNSUPPORTED, SimpleDispatcher
 from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadiness,
@@ -1337,6 +1338,16 @@ async def handle_reindex(
     task_registry: Any = None,
     git_index_manager: Optional["GitAwareIndexManager"] = None,
 ) -> Sequence[types.TextContent] | types.CreateTaskResult:
+    if isinstance(dispatcher, SimpleDispatcher):
+        # It only reads. A build would take the index out of service before it fails.
+        return _json_text_response(
+            {
+                "error": "Reindex failed",
+                "code": "reindex_unsupported",
+                "message": REINDEX_UNSUPPORTED,
+                "mutation_performed": False,
+            }
+        )
     path = (arguments or {}).get("path")
     repository = (arguments or {}).get("repository")
     repository_readiness = _classify_ctx(repo_resolver, repository) if repository else None

@@ -20,6 +20,11 @@ from ..storage.search_readers import (
 )
 from .protocol import RoleRequest
 
+REINDEX_UNSUPPORTED = (
+    "With MCP_USE_SIMPLE_DISPATCHER=true, indexes are only read. "
+    "Run `mcp-index repository sync` in the repository to update its index."
+)
+
 
 class SimpleDispatcher:
     """Read-only dispatcher supporting only unfiltered lexical BM25 search.
