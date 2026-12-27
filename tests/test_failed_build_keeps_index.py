@@ -1,5 +1,6 @@
 """A build that fails on one file leaves the previous index in service."""
 
+import asyncio
 import importlib
 import json
 import os
@@ -9,10 +10,15 @@ from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
+import jsonschema
 import pytest
 
 from mcp_server.cli.preflight_commands import run_preflight
-from mcp_server.cli.tool_handlers import _build_repositories
+from mcp_server.cli.stdio_runner import _build_tool_list
+from mcp_server.cli.tool_handlers import _build_repositories, handle_reindex
+from mcp_server.client import IndexItClient
+from mcp_server.client_types import ClientSearchOptions
+from mcp_server.dispatcher.simple_dispatcher import SimpleDispatcher
 from mcp_server.health.repo_status import build_health_row
 from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
@@ -59,6 +65,7 @@ def live(tmp_path, monkeypatch):
         live.state = lambda: ReadinessClassifier.classify_registered(live.info()).state
 
         def commit(name, text):
+            (repo / name).parent.mkdir(exist_ok=True)
             (repo / name).write_text(text)
             git(repo, "add", name)
             git(repo, "commit", "-m", name)
@@ -632,3 +639,157 @@ def test_readiness_looks_again_only_before_a_refusal_and_only_once(live, monkeyp
     (live.repo / ".mcp-index" / "rebuild-owner.json").unlink()
     calls.clear()
     assert classify(live.repo).state == MISSING and len(calls) == 2
+
+
+@pytest.mark.parametrize("scope", ["repository", "file", "folder"])
+def test_the_python_client_refuses_a_reindex_it_cannot_do(live, monkeypatch, scope):
+    live.commit("part/inner.py", "inner_marker = 1\n")
+    before = _build(live)
+    target = {"file": live.repo / "stable3.py", "folder": live.repo / "part"}.get(scope)
+    monkeypatch.setenv("MCP_USE_SIMPLE_DISPATCHER", "true")
+    registry_path = live.server.registry.registry_path
+    with IndexItClient(workspace_root=live.repo, registry_path=registry_path) as client:
+        result = client.reindex(path=target)
+        assert (result.mode, result.mutation_performed) == (None, False)
+        assert result.path == str(target or live.repo)
+        assert "MCP_USE_SIMPLE_DISPATCHER" in result.message
+        assert "mcp-index repository sync" in result.message
+        assert client.search_code(ClientSearchOptions(query="stable_3")).results
+    assert live.info().staleness_reason is None
+    assert live.info().index_generation == before.index_generation
+    assert live.state() == READY
+
+
+def _assert_fits_the_reindex_schema(answer):
+    # Clients check structured answers against it, refusals included.
+    [tool] = [tool for tool in _build_tool_list() if tool.name == "reindex"]
+    jsonschema.validate(answer, tool.output_schema)
+
+
+@pytest.mark.parametrize("scope", ["repository", "file", "folder", "outdated"])
+def test_reindex_without_a_dispatcher_that_can_index_changes_nothing(live, scope):
+    """MCP_USE_SIMPLE_DISPATCHER=true: the server only reads."""
+    live.commit("part/inner.py", "inner_marker = 1\n")
+    before = _build(live)
+    if scope == "outdated":
+        live.commit("later.py", "later_marker = 1\n")
+    target = {"file": live.repo / "stable3.py", "folder": live.repo / "part"}.get(scope, live.repo)
+    simple = SimpleDispatcher()
+    server = live.server
+    record = live.repo / ".mcp-index" / "rebuild-owner.json"
+    owner_before = record.read_bytes() if record.exists() else None
+
+    [answer] = asyncio.run(
+        handle_reindex(
+            arguments={"path": str(target)},
+            dispatcher=simple,
+            repo_resolver=server.repo_resolver,
+            git_index_manager=GitAwareIndexManager(
+                server.registry, simple, server.repo_resolver, server.store_registry
+            ),
+        )
+    )
+
+    refusal = json.loads(answer.text)
+    _assert_fits_the_reindex_schema(refusal)
+    assert refusal["code"] == "reindex_unsupported"
+    assert refusal["mutation_performed"] is False
+    assert "MCP_USE_SIMPLE_DISPATCHER" in refusal["message"]
+    assert "mcp-index repository sync" in refusal["message"]
+    assert live.info().staleness_reason is None
+    assert live.info().index_generation == before.index_generation
+    assert (record.read_bytes() if record.exists() else None) == owner_before
+    if scope == "outdated":
+        assert live.state() == STALE
+    else:
+        assert live.state() == READY
+        assert live.search("stable_3") == {"stable3.py"}
+
+
+TASK = SimpleNamespace(is_task=True)
+
+
+@pytest.mark.parametrize(
+    "case, code",
+    [
+        ("folder outside the roots", "path_outside_allowed_roots"),
+        ("repository outside the roots", "path_outside_allowed_roots"),
+        ("outdated file outside the roots", "path_outside_allowed_roots"),
+        ("two repositories", "conflicting_path_and_repository"),
+        ("file of another folder", "path_outside_selected_repository"),
+        ("missing file", None),
+        ("missing file, outdated", None),
+        ("unregistered", "unregistered_repository"),
+        ("other branch", "wrong_branch"),
+        ("outdated file", "full_rebuild_required"),
+        ("repository as a task", "task_scope_unsupported"),
+        ("outdated repository as a task", "task_scope_unsupported"),
+        ("tracked edits", None),
+        ("turned off", "indexing_disabled"),
+        ("file that fails", "reindex_failed"),
+        ("folder that fails", "reindex_failed"),
+        ("repository that fails", "reindex_failed"),
+    ],
+)
+def test_reindex_refusals_fit_the_schema_of_the_tool(live, monkeypatch, tmp_path, case, code):
+    _build(live)
+    repo = live.repo
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "notes.py").write_text("x = 1\n")
+    arguments, task = {"path": str(repo)}, None
+    if "outdated" in case:
+        live.commit("later.py", "later_marker = 1\n")
+    if "fails" in case:
+        live.commit("part/bad.py", "fine = 1\n")
+        assert live.manager.sync_repository_index(live.repo_id).error is None
+
+        def broken(*_args):
+            raise ValueError("synthetic parser fault")
+
+        monkeypatch.setattr(PythonPlugin, "indexFile", broken)
+    roots = outside if "outside the roots" in case else tmp_path
+    # boot_test_server restores this on exit. monkeypatch would undo it later and put
+    # back the server's own value, for all tests that follow.
+    os.environ["MCP_ALLOWED_ROOTS"] = str(roots)
+    if case == "repository outside the roots":
+        arguments = {"repository": str(repo)}
+    elif case in {"outdated file outside the roots", "outdated file"}:
+        arguments = {"path": str(repo / "stable3.py")}
+    elif case == "two repositories":
+        other, _ = build_temp_repo(tmp_path, "other", seed_files=SEED)
+        live.server.registry.register_repository(str(other))
+        arguments = {"path": str(repo), "repository": str(other)}
+    elif case == "file of another folder":
+        arguments = {"path": str(outside / "notes.py"), "repository": live.repo_id}
+    elif case.startswith("missing file"):
+        arguments = {"path": str(repo / "nowhere.py")}
+    elif case == "unregistered":
+        arguments = {"path": str(outside)}
+    elif case == "other branch":
+        git(repo, "checkout", "-q", "-b", "side")
+    elif case == "tracked edits":
+        (repo / "stable3.py").write_text("edited = 1\n")
+    elif case == "turned off":
+        (repo / ".mcp-index.json").write_text('{"enabled": false}')
+    elif case == "file that fails":
+        arguments = {"path": str(repo / "part" / "bad.py")}
+    elif case == "folder that fails":
+        arguments = {"path": str(repo / "part")}
+    if "as a task" in case:
+        task = TASK
+
+    [answer] = asyncio.run(
+        handle_reindex(
+            arguments=arguments,
+            dispatcher=live.server.dispatcher,
+            repo_resolver=live.server.repo_resolver,
+            git_index_manager=live.manager,
+            request_experimental=task,
+        )
+    )
+
+    refusal = json.loads(answer.text)
+    _assert_fits_the_reindex_schema(refusal)
+    assert refusal.get("code") == code or code is None
+    assert "indexed_files" not in refusal

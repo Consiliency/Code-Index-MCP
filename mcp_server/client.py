@@ -16,6 +16,7 @@ from mcp_server.core.ignore_patterns import build_walker_filter
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.core.repo_resolver import RepoResolver, run_repository_mutation
 from mcp_server.dispatcher.protocol import DispatcherProtocol, RoleRequest
+from mcp_server.dispatcher.simple_dispatcher import REINDEX_UNSUPPORTED, SimpleDispatcher
 from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadiness,
@@ -831,6 +832,14 @@ class IndexItClient:
             scope = str(requested)
         else:
             scope = str(self.workspace_root or Path.cwd())
+        if isinstance(self.dispatcher, SimpleDispatcher):
+            # A build would take the index out of service before it fails.
+            return ClientReindexResult(
+                path=str(path) if path is not None else scope,
+                mode=None,
+                mutation_performed=False,
+                message=REINDEX_UNSUPPORTED,
+            )
         readiness = self.repo_resolver.classify(scope)
         if readiness is not None and not readiness.ready:
             return ClientReindexResult(
