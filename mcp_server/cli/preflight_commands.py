@@ -14,7 +14,9 @@ from typing import List, Optional
 import click
 
 from mcp_server.config.index_config import indexing_disabled, indexing_disabled_message
+from mcp_server.config.index_folder import UNTRACK_INDEX_COMMAND, tracked_index_message
 from mcp_server.config.settings import get_settings
+from mcp_server.core.repo_resolver import _find_git_root
 from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadinessState,
@@ -212,6 +214,16 @@ def run_preflight() -> PreflightResult:
             PreflightCheck(
                 level="info",
                 message="No upstream remote is configured for the current branch.",
+            )
+        )
+
+    checkout = _find_git_root(Path.cwd()) or Path.cwd()
+    if tracked := tracked_index_message(checkout):
+        checks.append(
+            PreflightCheck(
+                level="warning",
+                message=f"{tracked} To stop tracking it, run the next command in {checkout}, then commit.",
+                command=UNTRACK_INDEX_COMMAND,
             )
         )
 

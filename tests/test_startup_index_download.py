@@ -339,7 +339,8 @@ def test_a_writer_that_starts_during_the_download_is_respected(checkout, monkeyp
     try:
         assert not _download(checkout)
         assert held.is_set()
-        assert [p.name for p in (checkout / ".mcp-index").iterdir()] == ["writer.lock"]
+        names = {p.name for p in (checkout / ".mcp-index").iterdir()}
+        assert names == {".gitignore", "writer.lock"}
     finally:
         release.set()
         if writer.ident is not None:
