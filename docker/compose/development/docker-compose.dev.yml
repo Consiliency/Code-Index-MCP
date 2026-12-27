@@ -37,8 +37,8 @@ services:
       # Set API key from environment (user must provide)
       - VOYAGE_API_KEY=${VOYAGE_API_KEY:-}
     ports:
-      - "8000:8000"
-      - "8001:8001"  # Additional port for debugging
+      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:8001:8001"  # Additional port for debugging
     command: uvicorn mcp_server.gateway:app --host 0.0.0.0 --port 8000 --reload
     depends_on:
       redis:
@@ -52,7 +52,7 @@ services:
     environment:
       - REDIS_HOSTS=local:redis:6379
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
     depends_on:
       - redis
     profiles:

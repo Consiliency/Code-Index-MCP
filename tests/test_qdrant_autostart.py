@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib import error
 
 import pytest
+import yaml
 
 from mcp_server.config.settings import Settings
 from mcp_server.setup import qdrant_autostart, semantic_preflight
@@ -88,3 +89,31 @@ def test_autostart_starts_a_container_only_where_one_can_help(
     assert (result.started, result.attempted) == (False, starts)
     assert message in result.message
     assert "synthetic" not in result.message
+
+
+_ROOT = Path(__file__).resolve().parents[1]
+_PRODUCTION = "docker/compose/production/docker-compose.production.yml"
+_PUBLIC_PORTS = {_PRODUCTION: ["80:80", "443:443", "8000:8000"]}
+_COMPOSE_FILES = sorted(
+    str(path.relative_to(_ROOT))
+    for path in [*_ROOT.glob("docker-compose*.yml"), *(_ROOT / "docker").rglob("*compose*.yml")]
+)
+
+
+@pytest.mark.parametrize("name", _COMPOSE_FILES)
+def test_compose_publishes_only_the_named_ports_to_the_network(name):
+    assert _PRODUCTION in _COMPOSE_FILES
+    services = yaml.safe_load((_ROOT / name).read_text())["services"]
+    ports = [str(port) for service in services.values() for port in service.get("ports", [])]
+    public = [port for port in ports if not port.startswith("127.0.0.1:")]
+    assert sorted(public) == sorted(_PUBLIC_PORTS.get(name, []))
+
+
+@pytest.mark.parametrize(
+    "name", [_PRODUCTION, "docker/compose/production/docker-compose.monitoring.yml"]
+)
+def test_production_grafana_has_no_built_in_password(name):
+    grafana = yaml.safe_load((_ROOT / name).read_text())["services"]["grafana"]
+    passwords = [line for line in grafana["environment"] if "ADMIN_PASSWORD" in line]
+    # Compose stops with the message if the variable is unset or empty.
+    assert [line.partition("=")[2][:26] for line in passwords] == ["${GRAFANA_ADMIN_PASSWORD:?"]
