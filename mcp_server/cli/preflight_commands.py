@@ -161,6 +161,20 @@ def _startup_schema_check() -> Optional[PreflightCheck]:
     )
 
 
+def _registered_index_exists(checkout: Path) -> bool:
+    """Whether this checkout's registered index, usually a staged generation, is on disk."""
+    try:
+        repo_info = RepositoryRegistry().get_repository_by_path(str(checkout))
+        return (
+            repo_info is not None
+            # Not a repository around this one, as for a submodule or a nested clone.
+            and Path(repo_info.path).resolve() == checkout.resolve()
+            and Path(repo_info.index_path).is_file()
+        )
+    except Exception:
+        return False  # The readiness check below reports the reason.
+
+
 def run_preflight() -> PreflightResult:
     checks: List[PreflightCheck] = []
     git_info = _get_git_ref_info()
@@ -201,7 +215,8 @@ def run_preflight() -> PreflightResult:
             )
         )
 
-    if not _verify_local_index_restored():
+    restored = _verify_local_index_restored()
+    if not restored and not _registered_index_exists(checkout):
         checks.append(
             PreflightCheck(
                 level="warning",
@@ -209,7 +224,7 @@ def run_preflight() -> PreflightResult:
                 command="mcp-index artifact pull --latest",
             )
         )
-    else:
+    elif restored:  # Readiness below covers an index that this machine built.
         artifact_commit = artifact_identity.get("commit")
         head = git_info.get("head")
         if artifact_commit and head and artifact_commit != head:
@@ -220,7 +235,20 @@ def run_preflight() -> PreflightResult:
                     command="mcp-index artifact sync",
                 )
             )
-        detector, changes = _get_local_drift()
+        try:
+            detector, changes = _get_local_drift()
+        except OSError, subprocess.SubprocessError:
+            changes = []
+            checks.append(
+                PreflightCheck(
+                    level="warning",
+                    message=(
+                        "The restored artifact could not be compared with this checkout, "
+                        "for example because its commit is not here."
+                    ),
+                    command="git fetch",
+                )
+            )
         if changes:
             mode = (
                 "incremental reconcile" if detector.should_use_incremental(changes) else "rebuild"
