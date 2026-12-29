@@ -2964,6 +2964,26 @@ def _index_and_read_rows(tmp_path, contents, **options):
     return result, rows
 
 
+def _assert_each_file_reported(result, snapshots, tmp_path, files):
+    """Every file was reported as finished, and the result agrees with the last report."""
+    assert {snapshot["last_progress_path"] for snapshot in snapshots} - {None} == {
+        str((tmp_path / "repo" / path).resolve()) for path in files
+    }
+    assert result["last_progress_path"] == snapshots[-1]["last_progress_path"]
+
+
+def _assert_only_own_reason(rows, reasons):
+    """No stored metadata names another file's reason, under any key."""
+    known = {reason for reason in reasons.values() if reason}
+    known.update(_BOUNDED_PYTHON_REASONS.values())
+    assert {
+        path: {reason for reason in known if reason in json.dumps(metadata)}
+        for path, (_, _, metadata, _) in rows.items()
+    } == {
+        path: {reason for reason in known if reason in (own or "")} for path, own in reasons.items()
+    }
+
+
 class TestEnhancedDispatcherProtocolConformance:
     """EnhancedDispatcher must conform to DispatcherProtocol (SL-1.1)."""
 
@@ -3159,20 +3179,24 @@ class TestEnhancedDispatcherProtocolConformance:
         assert snapshots[-1]["last_progress_path"] == str(second.resolve())
         assert snapshots[-1]["in_flight_path"] is None
 
-    def _assert_python_rows(self, tmp_path, files, marked=True, **options):
+    def _assert_python_rows(self, tmp_path, files, marked=True, snapshots=None):
         """Index {path: (symbols, source)} and compare every stored row exactly."""
         contents = {path: source for path, (_, source) in files.items()}
         reasons = {path: _BOUNDED_PYTHON_REASONS.get(path) if marked else None for path in files}
         if marked:
             contents[".mcp-index-bounded"] = "code-index-mcp-v1\n"
-        result, rows = _index_and_read_rows(tmp_path, contents, **options)
+        snapshots = [] if snapshots is None else snapshots
+        result, rows = _index_and_read_rows(
+            tmp_path,
+            contents,
+            progress_callback=lambda snapshot: snapshots.append(dict(snapshot)),
+        )
 
         assert result["indexed_files"] == len(files)
         assert result["failed_files"] == 0
         assert result["lexical_stage"] == "completed"
-        assert result["last_progress_path"] in {
-            str((tmp_path / "repo" / path).resolve()) for path in files
-        }
+        _assert_each_file_reported(result, snapshots, tmp_path, files)
+        _assert_only_own_reason(rows, reasons)
         assert {
             path: (symbols, chunks > 0, metadata.get("bounded_path_reason"), fts)
             for path, (symbols, chunks, metadata, fts) in rows.items()
@@ -3257,7 +3281,7 @@ class TestEnhancedDispatcherProtocolConformance:
             tmp_path,
             {path: sources[path] for path in (prior, blocked)},
             marked=marked,
-            progress_callback=lambda snapshot: snapshots.append(dict(snapshot)),
+            snapshots=snapshots,
         )
 
         assert result["semantic_stage"] == "failed"
@@ -3279,16 +3303,18 @@ class TestEnhancedDispatcherProtocolConformance:
         """Index {path: (reason, symbols, source)} and compare every stored row exactly."""
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: None)
 
+        snapshots = []
         result, rows = _index_and_read_rows(
-            tmp_path, {path: source for path, (_, _, source) in files.items()}
+            tmp_path,
+            {path: source for path, (_, _, source) in files.items()},
+            progress_callback=lambda snapshot: snapshots.append(dict(snapshot)),
         )
 
         assert result["indexed_files"] == len(files)
         assert result["failed_files"] == 0
         assert result["lexical_stage"] == "completed"
-        assert result["last_progress_path"] in {
-            str((tmp_path / "repo" / path).resolve()) for path in files
-        }
+        _assert_each_file_reported(result, snapshots, tmp_path, files)
+        _assert_only_own_reason(rows, {path: reason for path, (reason, _, _) in files.items()})
         assert {
             path: (metadata.get("lightweight_reason"), symbols, chunks > 0, fts)
             for path, (symbols, chunks, metadata, fts) in rows.items()
