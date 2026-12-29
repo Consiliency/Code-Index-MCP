@@ -8,6 +8,7 @@ matching name. It now uses the same verified path as ``mcp-index artifact``.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -338,7 +339,8 @@ def test_a_writer_that_starts_during_the_download_is_respected(checkout, monkeyp
     try:
         assert not _download(checkout)
         assert held.is_set()
-        assert [p.name for p in (checkout / ".mcp-index").iterdir()] == ["writer.lock"]
+        names = {p.name for p in (checkout / ".mcp-index").iterdir()}
+        assert names == {".gitignore", "writer.lock"}
     finally:
         release.set()
         if writer.ident is not None:
@@ -348,6 +350,18 @@ def test_a_writer_that_starts_during_the_download_is_respected(checkout, monkeyp
 # ---------------------------------------------------------------------------
 # Only a verified artifact is installed
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("recover", [False, True])
+def test_the_log_names_the_installed_archive(checkout, caplog, recover):
+    with caplog.at_level(logging.INFO):
+        if recover:
+            assert IndexDiscovery(checkout).download_recovery_index(branch="main")
+        else:
+            assert _download(checkout)
+    commit = git_head(checkout)
+    expected = f"verified index archive index-main: branch main, commit {commit}"
+    assert expected in caplog.text
 
 
 def test_a_verified_artifact_becomes_the_first_index(checkout):
@@ -539,6 +553,47 @@ def test_gateway_startup_uses_a_text_only_export_with_default_settings(
         requested_embedding_model=settings.semantic_embedding_model,
         strict_compatibility=settings.strict_index_compatibility,
     )
+
+
+@pytest.mark.parametrize("change", [None, "commit", "edit", "unknown"])
+def test_without_a_registry_the_startup_index_must_match_the_checkout(
+    exported, startup, monkeypatch, tmp_path, change
+):
+    monkeypatch.setattr(gateway, "SQLiteStore", SQLiteStore)
+    monkeypatch.setattr(gateway, "_startup_index_commit", None, raising=False)
+    registry = tmp_path / "damaged.json"
+    registry.write_text("{damaged")
+    monkeypatch.setenv("MCP_REPO_REGISTRY", str(registry))
+    request = SimpleNamespace(headers={}, query_params={})
+    index = exported / ".mcp-index" / "code_index.db"
+    if change == "unknown":  # Not a downloaded index, so it does not say what it describes.
+        assert IndexDiscovery(exported).download_latest_index_for_runtime(
+            requested_schema_version=SCHEMA,
+            requested_embedding_model=get_settings().semantic_embedding_model,
+        )
+        (index.parent / "artifact-metadata.json").unlink()
+
+    with TestClient(gateway.app):
+        assert gateway.repo_resolver is None
+        assert Path(gateway.sqlite_store.db_path).resolve() == index.resolve()
+        if change == "commit":
+            identity = ("-c", "user.name=Test", "-c", "user.email=test@example.com")
+            git(exported, *identity, "commit", "-q", "--allow-empty", "-m", "later")
+        elif change == "edit":
+            (exported / "hello.py").write_text("def another():\n    pass\n")
+        if change is None:
+            assert gateway.get_repo_ctx(request).sqlite_store is gateway.sqlite_store
+            answer = asyncio.run(gateway.get_term_statistics("hello", request, None))
+            assert "fts5" in answer["statistics"]
+            return
+        with pytest.raises(gateway.HTTPException) as refused:
+            gateway.get_repo_ctx(request)
+        with pytest.raises(gateway.HTTPException) as also_refused:
+            asyncio.run(gateway.get_term_statistics("hello", request, None))
+        assert also_refused.value.status_code == 503
+    assert refused.value.status_code == 503
+    assert refused.value.detail["safe_fallback"] == "native_search"
+    assert "Repair or restore the registry file" in refused.value.detail["remediation"]
 
 
 def test_an_explicit_schema_version_still_decides(exported, monkeypatch):

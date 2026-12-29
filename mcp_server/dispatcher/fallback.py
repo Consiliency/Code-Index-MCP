@@ -3,7 +3,7 @@
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeout
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from mcp_server.core.errors import record_handled_error
 from mcp_server.plugin_base import IPlugin, SymbolDef
@@ -23,12 +23,14 @@ def run_gated_fallback(
     timeout_ms: int,
     histogram: Optional[Any] = None,
     registry: Optional[PluginRegistry] = None,
+    accept: Callable[[SymbolDef], bool] = lambda found: True,
 ) -> Optional[SymbolDef]:
     """Run extension-gated, timeout-bounded fallback over the given plugins.
 
     Returns None immediately if source_ext is None (no extension hint).
     Filters plugins to those whose class name appears in registry.get_plugins_by_extension(source_ext).
     Each surviving plugin's getDefinition is submitted to a per-call ThreadPoolExecutor.
+    A definition that ``accept`` refuses counts as a miss, and the next plugin is asked.
     Observes histogram outcomes: hit, miss, timeout, error.
     """
     if source_ext is None:
@@ -70,7 +72,7 @@ def run_gated_fallback(
             continue
 
         duration = time.monotonic() - t_start
-        if result:
+        if result and accept(result):
             _observe(histogram, "hit", duration)
             return result
         else:

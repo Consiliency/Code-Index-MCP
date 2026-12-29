@@ -1,3 +1,5 @@
+> **Historical artifact — as-of 2025-06-28, may not reflect current behavior**
+
 # Code Cleanup Summary
 
 ## Date: January 2025
@@ -43,7 +45,6 @@ Performed comprehensive cleanup of duplicate and vestigial code across the codeb
   - `comprehensive_mcp_test.py`
   - `comprehensive_enhanced_mcp_test.py`
   - `comprehensive_mcp_native_comparison.py`
-  - `comprehensive_mcp_performance_test.py`
 
 #### Analysis Scripts
 - **Kept**: `analyze_claude_code_behavior_comprehensive.py`

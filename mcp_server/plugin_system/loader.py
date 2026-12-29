@@ -110,7 +110,7 @@ class PluginLoader:
         params = sig.parameters
 
         # Build kwargs based on what the plugin accepts
-        kwargs = {}
+        kwargs: Dict[str, Any] = {}
         if "sqlite_store" in params:
             kwargs["sqlite_store"] = sqlite_store
         if "enable_semantic" in params:

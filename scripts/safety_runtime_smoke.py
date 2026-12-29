@@ -275,10 +275,10 @@ def run(root: Path, entrypoint: str, env: dict[str, str], modes: tuple[str, ...]
                     from mcp_server.storage.repository_registry import RepositoryRegistry
 
                     after = RepositoryRegistry(root / "registry.json").list_all()[0]
-                    # The parked generation was abandoned, never published, and
-                    # recorded as a recoverable failure (not left pending).
+                    # The parked generation was abandoned and never published. The
+                    # untouched index is back in service, not left pending.
                     assert after.index_generation == generation_before, after.index_generation
-                    assert after.staleness_reason == "partial_index_failure", after.staleness_reason
+                    assert after.staleness_reason is None, after.staleness_reason
                     assert hold.exists(), "shutdown, not the hold file, released the writer"
                     raw = json.loads((root / "registry.json").read_text())
                     assert "RebuildShutdownRequested" in json.dumps(raw), raw

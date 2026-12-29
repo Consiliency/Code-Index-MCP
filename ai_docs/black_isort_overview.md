@@ -1,5 +1,4 @@
 # Black & isort AI Context
-Last Updated: 2025-01-06
 
 ## Framework Overview
 Black and isort are Python code formatting tools that work together to ensure consistent, readable code:
@@ -7,8 +6,8 @@ Black and isort are Python code formatting tools that work together to ensure co
 - **isort**: Sorts and organizes Python imports
 
 ## Current Versions & Features
-- **Black**: 23.7.0+ (configured in requirements.txt)
-- **isort**: 5.12.0+ (configured in requirements.txt)
+- **Black**: 23.7.0+ (`dev` extra in `pyproject.toml`)
+- **isort**: 5.12.0+ (`dev` extra in `pyproject.toml`)
 - Both tools are deterministic and work together seamlessly
 
 ## Black Configuration
@@ -42,9 +41,8 @@ def function(
 ### Configuration (pyproject.toml)
 ```toml
 [tool.black]
-line-length = 88
-target-version = ['py311']
-include = '\.pyi?$'
+line-length = 100
+target-version = ["py314"]
 ```
 
 ## isort Configuration
@@ -70,23 +68,19 @@ from fastapi import FastAPI
 from pydantic import BaseModel
 
 # Local imports
-from mcp_server.core import Config
-from mcp_server.utils import logger
+from mcp_server.core import ConfigError, get_logger
 ```
 
 ### Configuration (pyproject.toml)
 ```toml
 [tool.isort]
 profile = "black"
-line_length = 88
-known_first_party = ["mcp_server"]
-skip_gitignore = true
+line_length = 100
 ```
 
 ## Integration with Project
 - Configured in `Makefile` for easy formatting
-- Pre-commit hooks can enforce formatting
-- CI/CD checks formatting compliance
+- `make agent-fix` formats; `make agent-gate`, which CI runs, checks
 - Run with: `make format` or `make lint`
 
 ## Usage Commands
@@ -105,7 +99,7 @@ isort --check-only mcp_server tests
 
 # Combined (from Makefile)
 make format  # Runs both
-make lint    # Checks both
+make lint    # Checks both, plus flake8, mypy and pylint
 ```
 
 ## Common Patterns in This Project
@@ -115,7 +109,7 @@ make lint    # Checks both
 - Single quotes only for strings containing double quotes
 
 ### Line Length
-- Default 88 characters (Black's recommendation)
+- 100 characters (`pyproject.toml`)
 - Automatic line breaking for long lines
 
 ### Function Definitions
@@ -152,6 +146,9 @@ make lint    # Checks both
 ```
 
 ### Pre-commit Hook
+
+Example; this project has no `.pre-commit-config.yaml`.
+
 ```yaml
 # .pre-commit-config.yaml
 repos:
@@ -178,6 +175,3 @@ repos:
 - Use `# fmt: off/on` sparingly for special formatting
 - Keep imports organized and minimal
 - Both tools are idempotent - safe to run multiple times
-
----
-*Updated via documentation analysis on 2025-01-06*

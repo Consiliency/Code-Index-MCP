@@ -5,17 +5,17 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.skip(
-    reason="DocumentMetadata fields (is_empty, chunk_count, etc.) not yet implemented"
-)
-
 from mcp_server.plugins.language_registry import LANGUAGE_CONFIGS
 from mcp_server.plugins.markdown_plugin.plugin import MarkdownPlugin
 from mcp_server.plugins.plaintext_plugin.plugin import PlainTextPlugin
+from mcp_server.plugins.python_plugin.plugin import Plugin as PythonPlugin
 from mcp_server.storage.sqlite_store import SQLiteStore
 from tests.test_utils import generate_large_content, timer
 
 
+@pytest.mark.skip(
+    reason="DocumentMetadata fields (is_empty, chunk_count, etc.) not yet implemented"
+)
 class TestDocumentEdgeCases:
     """Test suite for various document processing edge cases."""
 
@@ -228,3 +228,36 @@ Follow these steps...""",
         # Should process as plaintext by default
         assert result["metadata"]["assumed_type"] == "plaintext"
         assert "README" in result["metadata"]["filename"]
+
+
+class TestEdgeCaseSymbols:
+    """Unusual files still give the expected symbols."""
+
+    @pytest.mark.parametrize("extension", [".markdown", ".mdown", ".mkd", ".mdx"])
+    def test_unusual_markdown_extensions(self, extension):
+        """Less common Markdown extensions are accepted and parsed."""
+        plugin = MarkdownPlugin(enable_semantic=False)
+
+        assert plugin.supports(f"test{extension}")
+        result = plugin.indexFile(f"test{extension}", "# Test\n\nContent")
+        assert ("Test", "heading") in {(sym["symbol"], sym["kind"]) for sym in result["symbols"]}
+
+    def test_extremely_long_identifiers(self):
+        """Test handling of extremely long identifiers/names."""
+        plugin = PythonPlugin()
+
+        # Very long function name
+        long_name = "a" * 1000
+        content = f"""def {long_name}():
+    pass
+
+class {long_name}Class:
+    def {long_name}_method(self):
+        pass"""
+
+        result = plugin.indexFile("long_names.py", content)
+        assert [sym["symbol"] for sym in result["symbols"]] == [
+            long_name,
+            f"{long_name}Class",
+            f"{long_name}_method",
+        ]

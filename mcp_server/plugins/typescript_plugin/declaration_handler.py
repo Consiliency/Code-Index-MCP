@@ -8,6 +8,8 @@ from typing import Any, Dict, List, Optional
 
 from tree_sitter import Node
 
+from ...utils.treesitter_wrapper import node_text
+
 logger = logging.getLogger(__name__)
 
 
@@ -127,7 +129,7 @@ class DeclarationHandler:
         if not name_node:
             return None
 
-        name = content[name_node.start_byte : name_node.end_byte]
+        name = node_text(name_node)
 
         # Extract type parameters
         type_params = []
@@ -177,7 +179,7 @@ class DeclarationHandler:
         if not name_node:
             return None
 
-        name = content[name_node.start_byte : name_node.end_byte]
+        name = node_text(name_node)
 
         # Extract type parameters
         type_params = []
@@ -189,7 +191,7 @@ class DeclarationHandler:
         type_node = node.child_by_field_name("type")
         type_def = None
         if type_node:
-            type_def = content[type_node.start_byte : type_node.end_byte]
+            type_def = node_text(type_node)
 
         return {
             "name": name,
@@ -209,7 +211,7 @@ class DeclarationHandler:
         if not name_node:
             return None
 
-        name = content[name_node.start_byte : name_node.end_byte]
+        name = node_text(name_node)
 
         # Extract type parameters
         type_params = []
@@ -232,7 +234,7 @@ class DeclarationHandler:
                 return_type_node.named_children[0] if return_type_node.named_children else None
             )
             if type_node:
-                return_type = content[type_node.start_byte : type_node.end_byte]
+                return_type = node_text(type_node)
 
         # Check for async/generator modifiers
         is_async = self._has_modifier(node, content, "async")
@@ -264,7 +266,7 @@ class DeclarationHandler:
         if not name_node:
             return None
 
-        name = content[name_node.start_byte : name_node.end_byte]
+        name = node_text(name_node)
 
         # Extract type parameters
         type_params = []
@@ -281,12 +283,10 @@ class DeclarationHandler:
                 if child.type == "extends_clause":
                     type_node = child.named_children[0] if child.named_children else None
                     if type_node:
-                        extends_clause = content[type_node.start_byte : type_node.end_byte]
+                        extends_clause = node_text(type_node)
                 elif child.type == "implements_clause":
                     for impl_child in child.named_children:
-                        implements_clause.append(
-                            content[impl_child.start_byte : impl_child.end_byte]
-                        )
+                        implements_clause.append(node_text(impl_child))
 
         # Extract class body
         body_node = node.child_by_field_name("body")
@@ -325,7 +325,7 @@ class DeclarationHandler:
         if not name_node:
             return None
 
-        name = content[name_node.start_byte : name_node.end_byte]
+        name = node_text(name_node)
 
         return {
             "name": name,
@@ -343,7 +343,7 @@ class DeclarationHandler:
         if not name_node:
             return None
 
-        name = content[name_node.start_byte : name_node.end_byte]
+        name = node_text(name_node)
 
         # Extract enum members
         body_node = node.child_by_field_name("body")
@@ -352,16 +352,16 @@ class DeclarationHandler:
         if body_node:
             for child in body_node.named_children:
                 if child.type == "property_identifier":
-                    member_name = content[child.start_byte : child.end_byte]
+                    member_name = node_text(child)
                     members.append({"name": member_name, "value": None})
                 elif child.type == "enum_assignment":
                     name_child = child.child_by_field_name("name")
                     value_child = child.child_by_field_name("value")
                     if name_child:
-                        member_name = content[name_child.start_byte : name_child.end_byte]
+                        member_name = node_text(name_child)
                         member_value = None
                         if value_child:
-                            member_value = content[value_child.start_byte : value_child.end_byte]
+                            member_value = node_text(value_child)
                         members.append({"name": member_name, "value": member_value})
 
         return {
@@ -386,7 +386,7 @@ class DeclarationHandler:
                 type_node = child.child_by_field_name("type")
 
                 if name_node:
-                    name = content[name_node.start_byte : name_node.end_byte]
+                    name = node_text(name_node)
                     var_type = None
 
                     if type_node:
@@ -395,7 +395,7 @@ class DeclarationHandler:
                             type_node.named_children[0] if type_node.named_children else None
                         )
                         if actual_type:
-                            var_type = content[actual_type.start_byte : actual_type.end_byte]
+                            var_type = node_text(actual_type)
 
                     variables.append(
                         {
@@ -418,10 +418,7 @@ class DeclarationHandler:
         # Check for default export
         is_default = False
         for child in node.children:
-            if (
-                not child.is_named
-                and content[child.start_byte : child.end_byte].strip() == "default"
-            ):
+            if not child.is_named and node_text(child).strip() == "default":
                 is_default = True
                 break
 
@@ -439,7 +436,7 @@ class DeclarationHandler:
             ]:
                 name_node = declaration.child_by_field_name("name")
                 if name_node:
-                    exported_names.append(content[name_node.start_byte : name_node.end_byte])
+                    exported_names.append(node_text(name_node))
         else:
             # Named exports (export { foo, bar })
             for child in node.named_children:
@@ -448,9 +445,7 @@ class DeclarationHandler:
                         if spec.type == "export_specifier":
                             name_node = spec.child_by_field_name("name")
                             if name_node:
-                                exported_names.append(
-                                    content[name_node.start_byte : name_node.end_byte]
-                                )
+                                exported_names.append(node_text(name_node))
 
         return {
             "names": exported_names,
@@ -464,7 +459,7 @@ class DeclarationHandler:
         if not source_node:
             return None
 
-        source = content[source_node.start_byte : source_node.end_byte].strip("\"'`")
+        source = node_text(source_node).strip("\"'`")
 
         # Extract imported names
         default_import = None
@@ -475,21 +470,21 @@ class DeclarationHandler:
         if import_clause:
             for child in import_clause.named_children:
                 if child.type == "identifier":
-                    default_import = content[child.start_byte : child.end_byte]
+                    default_import = node_text(child)
                 elif child.type == "namespace_import":
                     name_node = child.child_by_field_name("name")
                     if name_node:
-                        namespace_import = content[name_node.start_byte : name_node.end_byte]
+                        namespace_import = node_text(name_node)
                 elif child.type == "named_imports":
                     for spec in child.named_children:
                         if spec.type == "import_specifier":
                             name_node = spec.child_by_field_name("name")
                             alias_node = spec.child_by_field_name("alias")
                             if name_node:
-                                name = content[name_node.start_byte : name_node.end_byte]
+                                name = node_text(name_node)
                                 alias = None
                                 if alias_node:
-                                    alias = content[alias_node.start_byte : alias_node.end_byte]
+                                    alias = node_text(alias_node)
                                 named_imports.append({"name": name, "alias": alias})
 
         return {
@@ -511,14 +506,14 @@ class DeclarationHandler:
                 default_node = child.child_by_field_name("default_type")
 
                 if name_node:
-                    param_name = content[name_node.start_byte : name_node.end_byte]
+                    param_name = node_text(name_node)
                     constraint = None
                     default_type = None
 
                     if constraint_node:
-                        constraint = content[constraint_node.start_byte : constraint_node.end_byte]
+                        constraint = node_text(constraint_node)
                     if default_node:
-                        default_type = content[default_node.start_byte : default_node.end_byte]
+                        default_type = node_text(default_node)
 
                     type_params.append(
                         {
@@ -537,7 +532,7 @@ class DeclarationHandler:
         for child in node.named_children:
             if child.type in ["extends_clause", "implements_clause"]:
                 for type_child in child.named_children:
-                    heritage.append(content[type_child.start_byte : type_child.end_byte])
+                    heritage.append(node_text(type_child))
 
         return heritage
 
@@ -547,16 +542,16 @@ class DeclarationHandler:
         if not name_node:
             return None
 
-        name = content[name_node.start_byte : name_node.end_byte]
+        name = node_text(name_node)
 
         # Extract type
         type_node = node.child_by_field_name("type")
         prop_type = None
         if type_node:
-            prop_type = content[type_node.start_byte : type_node.end_byte]
+            prop_type = node_text(type_node)
 
         # Check if optional
-        is_optional = "?" in content[name_node.end_byte : name_node.end_byte + 5]
+        is_optional = any(child.type == "?" for child in node.children)
 
         return {
             "name": name,
@@ -571,7 +566,7 @@ class DeclarationHandler:
         if not name_node:
             return None
 
-        name = content[name_node.start_byte : name_node.end_byte]
+        name = node_text(name_node)
 
         # Extract parameters
         params = []
@@ -587,7 +582,7 @@ class DeclarationHandler:
                 return_type_node.named_children[0] if return_type_node.named_children else None
             )
             if type_node:
-                return_type = content[type_node.start_byte : type_node.end_byte]
+                return_type = node_text(type_node)
 
         return {
             "name": name,
@@ -602,13 +597,13 @@ class DeclarationHandler:
         if not name_node:
             return None
 
-        name = content[name_node.start_byte : name_node.end_byte]
+        name = node_text(name_node)
 
         # Extract type
         type_node = node.child_by_field_name("type")
         prop_type = None
         if type_node:
-            prop_type = content[type_node.start_byte : type_node.end_byte]
+            prop_type = node_text(type_node)
 
         # Extract modifiers
         is_static = self._has_modifier(node, content, "static")
@@ -638,7 +633,7 @@ class DeclarationHandler:
         if not name_node:
             return None
 
-        name = content[name_node.start_byte : name_node.end_byte]
+        name = node_text(name_node)
 
         # Extract parameters
         params = []
@@ -654,7 +649,7 @@ class DeclarationHandler:
                 return_type_node.named_children[0] if return_type_node.named_children else None
             )
             if type_node:
-                return_type = content[type_node.start_byte : type_node.end_byte]
+                return_type = node_text(type_node)
 
         # Extract modifiers
         is_static = self._has_modifier(node, content, "static")
@@ -703,11 +698,11 @@ class DeclarationHandler:
         if not pattern_node:
             return None
 
-        name = content[pattern_node.start_byte : pattern_node.end_byte]
+        name = node_text(pattern_node)
         param_type = None
 
         if type_node:
-            param_type = content[type_node.start_byte : type_node.end_byte]
+            param_type = node_text(type_node)
 
         is_optional = node.type == "optional_parameter"
         is_rest = node.type == "rest_parameter"
@@ -723,7 +718,7 @@ class DeclarationHandler:
         """Check if a node has a specific modifier."""
         for child in node.children:
             if not child.is_named:
-                text = content[child.start_byte : child.end_byte].strip()
+                text = node_text(child).strip()
                 if text == modifier:
                     return True
         return False
@@ -732,7 +727,7 @@ class DeclarationHandler:
         """Get the declaration keyword (var, let, const)."""
         for child in node.children:
             if not child.is_named:
-                text = content[child.start_byte : child.end_byte].strip()
+                text = node_text(child).strip()
                 if text in ["var", "let", "const"]:
                     return text
         return "const"

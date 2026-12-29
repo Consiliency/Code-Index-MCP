@@ -77,11 +77,14 @@ execution and removes this defense in depth. No opt-out is needed for supported
 plugins. See [the support matrix](../SUPPORT_MATRIX.md) for actual language
 support; registry membership does not establish sandbox availability.
 
-Availability states are `enabled`, `unsupported`, `missing_extra`,
-`disabled` and `load_error`. Registry-only languages without a supported
+Availability states are `enabled`, `unsupported` and `missing_extra`. A worker
+that fails to start reports `load_error`, `missing_extra` or `unsupported`.
+Registry-only languages without a supported
 worker module remain unsupported in default mode. Known dependency failures
 include language, required extras and remediation metadata. For example,
-Java analysis requires `uv sync --locked --extra java`; C# accepts
+Java analysis requires `uv sync --locked --extra java`, with every other
+extra you use (`uv sync` removes the others), or
+`pip install 'index-it-mcp[java]'` without a checkout; C# accepts
 `c_sharp` and `csharp`.
 
 See the [P18 upgrade notes](../operations/p18-upgrade.md) for historical

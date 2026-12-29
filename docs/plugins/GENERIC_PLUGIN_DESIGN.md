@@ -1,5 +1,11 @@
 # Generic Tree-Sitter Plugin Design
 
+> **Historical.** Design from June 2025, kept for reference. The code differs:
+> see `mcp_server/plugins/plugin_factory.py`, `language_registry.py` and
+> `generic_treesitter_plugin.py`. By default the plugin sandbox is on, and
+> languages without a specific plugin are then not loaded. For current support
+> see [SUPPORT_MATRIX.md](../SUPPORT_MATRIX.md).
+
 ## Overview
 
 This design enables support for all 48 tree-sitter languages through a single generic plugin, with the ability to override with language-specific implementations when needed.

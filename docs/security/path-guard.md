@@ -1,29 +1,29 @@
 # Path Traversal Guard
 
-> **Beta status**: This page targets `1.2.0-rc8`. `MCP_ALLOWED_ROOTS` is the
-> current path boundary knob for MCP tools in beta multi-repo deployments.
-
 ## Overview
 
-The path traversal guard (SL-4) prevents search results from leaking paths outside of explicitly allowed repository roots. This document describes the guard's operation, configuration, and fallback behavior.
+`MCP_ALLOWED_ROOTS` limits the paths that a client may name and the files that answers may show. It does not hide or lock registered repositories; see [Limits](#limits). What changed since version 1.6.0 is under "Unreleased" in [CHANGELOG.md](../../CHANGELOG.md).
 
 ## Mechanism
 
-The `PathTraversalGuard` class wraps path normalization and validation:
+A path is allowed if it lies inside one of the roots after `.`, `..` and symbolic links are resolved. A relative path in an index belongs to its repository. The checks are in `mcp_server/security/path_allowlist.py` and `mcp_server/security/path_guard.py`.
 
-```python
-def normalize_and_check(path: str, allowed_roots: list[Path]) -> Path
-```
+## Where It Applies
 
-This function:
-1. Normalizes the path (resolves `.` and `..`, removes trailing slashes).
-2. Verifies that the resolved path falls within at least one of the `allowed_roots`.
-3. Returns the normalized `Path` if valid.
-4. Raises `PathTraversalError` if the path escapes all allowed roots.
+**Answers.** Files outside the roots are left out, whether the repository was selected by path, name or ID:
 
-## Integration Point
+- **HTTP**: `/search`, `/search/term/{term}/stats`, `/symbol` and the `/graph` routes. `/graph/search` also leaves out `score`.
+- **STDIO tools**: `search_code`, `symbol_lookup` and `summarize_sample`.
+- **Python client**: `search_code` and `symbol_lookup`.
 
-The guard is wired in the dispatcher's `_normalize_search_result` method, which processes each search result before returning to the client. This ensures that symlinks, relative paths, and other tricks cannot escape the allowed boundaries.
+If nothing is left, the answer looks like any search without a match. The message of `search_code` and `symbol_lookup` then says that `MCP_ALLOWED_ROOTS` is set.
+
+**Paths from a client.** A path outside the roots is refused with the code `path_outside_allowed_roots`:
+
+- **HTTP**: `POST /reindex` with `path`, and `POST /graph/initialize` with a list of files. The status is 403.
+- **STDIO tools**: `symbol_lookup`, `search_code`, `reindex`, `write_summaries` and `summarize_sample`.
+
+The same rules hold with `MCP_USE_SIMPLE_DISPATCHER=true`.
 
 ## Configuration
 
@@ -39,26 +39,29 @@ should use the OS separator.
 
 ## Fallback Behavior
 
-- **Unset `MCP_ALLOWED_ROOTS`**: The guard becomes a no-op in `_normalize_search_result`. This allows development and testing without configuring roots, but **provides no protection**. Suitable for air-gapped single-repo usage only.
-- **Empty `MCP_ALLOWED_ROOTS`**: Same as unset (no-op).
-- **Misconfigured roots**: If a repo is not included in the roots list, its search results will be rejected. This is the safe default.
+If `MCP_ALLOWED_ROOTS` is unset or empty:
 
-## Threat Model
+- **Answers** are not limited, over HTTP, STDIO or in the Python client.
+- **HTTP gateway**: the guard is off and gives **no protection**.
+- **STDIO tools**: a path from a client must lie inside `MCP_WORKSPACE_ROOT`, or the working directory if that is unset too.
 
-**What it prevents**:
-- Search results returning paths outside the indexed repositories
-- Symlink-based escapes (by resolving before checking)
-- Relative-path traversal (normalized before checking)
+## Effect On Searches
 
-**What it does NOT prevent**:
-- Information leakage via error messages (a 403 "forbidden path" reveals the attempted path)
-- Brute-force guessing of paths (attackers must already be able to trigger searches)
-- Denial of service via expensive path normalization (should be <1 ms per result)
+- A text search reads its first 1000 hits, or as many as its limit if that is higher, and then drops the files outside the roots. It does so even if nothing has to be dropped, and is slower for that. An allowed file that ranks lower can be missed.
+- Words are weighed over the whole index, so the order of results can depend on files outside the roots.
+- Semantic search asks the vector store only for allowed files. A vector that was stored without the path of its file is left out.
+
+## Limits
+
+- A registered repository outside the roots can still be selected by name or ID. `reindex` and `write_summaries` work on it, and `write_summaries` sends its text to the summary provider.
+- Readiness details show the path where a repository is registered, and status totals count all its files.
+- `reindex` and `get_status` of the Python client do not read the variable.
+- The STDIO refusal contains the resolved path and the list of allowed roots.
+- The guard does not stop a client from guessing paths.
 
 ## Recommended Usage
 
 For multi-repo deployments:
-1. Enumerate all repository roots in `MCP_ALLOWED_ROOTS` at startup.
-2. Use absolute paths (not relative to `MCP_WORKSPACE_ROOT`).
-3. Verify that the list is synchronized with your actual indexed repos.
-4. Audit the list quarterly as repos are added/removed.
+1. List all repository roots in `MCP_ALLOWED_ROOTS`.
+2. Use absolute paths.
+3. Update the list when you add or remove a repository. Unregister a repository that clients must not use.

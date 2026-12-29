@@ -367,6 +367,24 @@ class MultiRepoArtifactCoordinator:
                     results.append(refused)
                     continue
 
+                # `git pull` does not change the commit in the registry.
+                target_commit = ReadinessClassifier.classify_registered(repo).current_commit
+                if not target_commit:
+                    results.append(
+                        RepoArtifactLifecycleResult(
+                            repository_id=repo.repository_id,
+                            repository_name=repo.name,
+                            action="fetch",
+                            success=False,
+                            details={},
+                            error=(
+                                "Git did not say which commit is checked out, so no archive "
+                                "can be matched to it"
+                            ),
+                        )
+                    )
+                    continue
+
                 downloader = IndexArtifactDownloader(
                     registry=self.multi_repo_manager.registry, repo_path=repo.path
                 )
@@ -381,8 +399,7 @@ class MultiRepoArtifactCoordinator:
                         expected_owner=repo,
                         repo_path=repo.path,
                         tracked_branch=repo.tracked_branch or repo.current_branch or "main",
-                        # `git pull` does not change the commit in the registry.
-                        target_commit=ReadinessClassifier.classify_registered(repo).current_commit,
+                        target_commit=target_commit,
                         index_location=index_location,
                         index_path=repo.index_path,
                     )

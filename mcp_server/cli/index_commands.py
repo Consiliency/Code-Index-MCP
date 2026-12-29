@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from mcp_server.config.index_folder import keep_out_of_git
 from mcp_server.config.index_paths import IndexPathConfig
 from mcp_server.utils.index_discovery import IndexDiscovery
 from mcp_server.utils.subprocess_env import get_full_env
@@ -503,6 +504,7 @@ class MigrateIndexCommand(BaseIndexCommand):
 
             # Create target directory
             target_path.mkdir(parents=True, exist_ok=True)
+            keep_out_of_git(target_path)
 
             # Copy index
             shutil.copy2(db_path, target_path / "code_index.db")

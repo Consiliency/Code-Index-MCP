@@ -73,7 +73,9 @@ def setup_semantic(
             try:
                 settings.qdrant_port = int(port)
             except ValueError:
-                raise click.ClickException(f"Invalid --qdrant-url port: {port}")
+                raise click.ClickException(
+                    "--qdrant-url must end in its port, such as http://localhost:6333"
+                ) from None
 
     if openai_api_base:
         settings.openai_api_base = openai_api_base
@@ -103,6 +105,7 @@ def setup_semantic(
             profile=profile,
             strict=bool(strict),
             timeout_s=timeout,
+            previous=report,
         )
 
     collection_bootstrap = summarize_collection_bootstrap(report.to_dict(), dry_run=dry_run)
@@ -122,6 +125,7 @@ def setup_semantic(
             profile=profile,
             strict=bool(strict),
             timeout_s=timeout,
+            previous=report,
         )
         if collection_bootstrap.status == "reused" and report.can_write_semantic_vectors:
             collection_bootstrap = summarize_collection_bootstrap(report.to_dict(), dry_run=False)

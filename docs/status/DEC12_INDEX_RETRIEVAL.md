@@ -1,14 +1,15 @@
 # December 12 index and retrieval implementation
 
 The [implementation plan](../../plans/dec12-implementation.md) starts at
-`a178e8a83e4d33dc49d0ff933867f9696f91537c`. This report covers local
-integration and identifies remaining qualification work. It grants no
-change to support tiers, deployment, default ranking or release acceptance.
+`a178e8a83e4d33dc49d0ff933867f9696f91537c`. This report covers the work
+merged to main on December 20, 2026 as `0d2aa64f` (Code-Index-MCP#183) and
+identifies remaining qualification work. It grants no change to support tiers,
+deployment, default ranking or release acceptance.
 
 ## Review map
 
 The numbers identify the architecture review findings. Each row gives
-a check a reviewer can repeat or inspect on the branch.
+a check a reviewer can repeat or inspect in the repository.
 
 | Findings | Implementation | Regression evidence |
 |---|---|---|
@@ -21,7 +22,7 @@ a check a reviewer can repeat or inspect on the branch.
 | 16–19 | Use registered worker ownership, preserve qualified Python methods and scope repository-specific reductions to a committed marker | [Language order](../../tests/test_language_routing.py), [qualified symbols](../../tests/test_qualified_symbols.py) and [bounded paths](../../tests/test_bounded_path_policy.py) |
 | 20, 30 | Preserve point-to-chunk identity, eligible file spelling, selected span, symbol, private scoring text and source records through output | [Lexical ownership](../../plans/dec12-lexical-rendering.md) and [semantic identity](../../tests/test_semantic_query_identity.py) |
 | 21 | Remove answer-specific bonuses and synthetic source attribution. Verify recipe, provider identity, point set and finite candidate scores. | [Ranking tests](../../tests/test_general_retrieval_evidence.py) and [provider gate](../../tests/test_retrieval_provider_gate.py) |
-| 22, 23 | Exclude staged paths from long-lived caches. Count published SQLite rows. Scope deletion work to the owning collection. | [Vector lifetime](../../plans/dec12-vector-lifetime.md). **Partial for 23.** Unresolved external obligations remain recorded. Reclamation requires proof of ownership and reader retirement. |
+| 22, 23 | Exclude staged paths from long-lived caches. Count published SQLite rows. Scope deletion work to the owning collection. | [Vector lifetime](../../plans/dec12-vector-lifetime.md). **Partial for 23.** Unresolved external obligations remain recorded. Reclamation requires proof of ownership and reader retirement. Since December 25, `mcp-index repository collections list` shows which collections were created on this machine and are retired, and `collections delete` removes collections by exact name. |
 | 24 | Report whether the summary writer, sampling or provider is unavailable | [Refusal checks](../../tests/test_summary_availability.py). Hosted model capability remains unverified. |
 | 28, 29 | Index compatible FTS owner layouts, skip redundant deletes and add literal and leaf symbol probes | [Shard measurements](../../plans/dec12-fts-writes.md) and [symbol measurements](../../plans/dec12-qualified-symbols.md) count SQLite operations. No whole-repository speed claim. |
 
@@ -68,4 +69,4 @@ were excluded. No provider quality, cost or latency was measured.
   does not inherit the historical v1.6.0 delivery evidence.
 - Run the protected gates, complete supported-platform validation and measure
   repository-scale churn before promotion. No changes to CI, signed evidence,
-  frozen scores or dependency pins are part of this branch.
+  frozen scores or dependency pins are part of this work.

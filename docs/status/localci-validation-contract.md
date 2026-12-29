@@ -8,7 +8,7 @@ Phase plan: `plans/phase-plan-v9-LOCALCI.md`
 | Command | Contract |
 | --- | --- |
 | `agent-doctor` | Reports local prerequisites and offload metadata without printing secrets. |
-| `agent-fast` | Cheap and offline by default validation gate. |
+| `agent-fast` | Cheap validation gate, offline once the uv cache is filled. |
 | `agent-gate` | Pre-PR gate mapped to the substantive protected CI suite. |
 | `agent-full` | Extends `agent-gate` with heavier validation such as container smoke. |
 | `agent-fix` | Deterministic local formatting fixes only. |

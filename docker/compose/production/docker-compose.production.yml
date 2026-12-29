@@ -9,7 +9,7 @@ services:
     container_name: mcp-server-prod
     ports:
       - "8000:8000"
-      - "8001:8001"  # Prometheus metrics
+      - "127.0.0.1:8001:8001"  # Prometheus metrics
     environment:
       - MCP_ENVIRONMENT=production
     env_file:
@@ -55,7 +55,7 @@ services:
     networks:
       - mcp-network
     ports:
-      - "5432:5432"  # Remove in production if not needed externally
+      - "127.0.0.1:5432:5432"  # Remove in production if not needed externally
 
   # Redis Cache
   redis:
@@ -74,7 +74,7 @@ services:
     networks:
       - mcp-network
     ports:
-      - "6379:6379"  # Remove in production if not needed externally
+      - "127.0.0.1:6379:6379"  # Remove in production if not needed externally
 
   # Nginx Reverse Proxy
   nginx:
@@ -98,7 +98,7 @@ services:
     image: prom/prometheus:latest
     container_name: mcp-prometheus-prod
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
       - prometheus_data:/prometheus
@@ -118,9 +118,9 @@ services:
     image: grafana/grafana:latest
     container_name: mcp-grafana-prod
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
-      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?Set a password for Grafana}
       - GF_SECURITY_ADMIN_USER=admin
     volumes:
       - grafana_data:/var/lib/grafana
@@ -137,7 +137,7 @@ services:
     image: grafana/loki:latest
     container_name: mcp-loki-prod
     ports:
-      - "3100:3100"
+      - "127.0.0.1:3100:3100"
     volumes:
       - ./monitoring/loki-config.yaml:/etc/loki/local-config.yaml
       - loki_data:/tmp/loki

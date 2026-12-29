@@ -10173,11 +10173,6 @@ class TestEnhancedDispatcherProtocolConformance:
         )
         monkeypatch.setattr(
             Dispatcher,
-            "_count_missing_summaries_for_paths",
-            lambda self, _ctx, _paths: remaining_counts.pop(0),
-        )
-        monkeypatch.setattr(
-            Dispatcher,
             "index_file",
             lambda self, _ctx, path, do_semantic=False: IndexResult(
                 status=IndexResultStatus.INDEXED,

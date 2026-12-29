@@ -12,10 +12,10 @@ This guide provides comprehensive information on configuring the Code-Index-MCP 
 > `1.3.0`, `1.3.1`, `1.4.0`, `1.4.1` and `1.5.0` are yanked on PyPI: their `mcp`
 > requirement admits 2.x, which cannot start their STDIO server.
 > See [release preparation and acceptance](operations/v13-release.md).
-> That container image name is a container identity surface, not the canonical
-> Python distribution name.
-> Language behavior is defined in [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md), and
-> the pre-GA release boundary is frozen in
+> The container image name `ghcr.io/consiliency/code-index-mcp` is a container
+> identity surface, not the canonical Python distribution name (`index-it-mcp`).
+> Language behavior is defined in [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md). The
+> historical pre-GA checklist for `1.2.0-rc8` is
 > [validation/ga-readiness-checklist.md](validation/ga-readiness-checklist.md).
 > Support tiers for native installs, package installs, Docker, and optional
 > extras live in [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md); this guide does not
@@ -39,8 +39,8 @@ another one. There is no version-tag or `latest`-tag fallback for `1.6.0`.
 2. [Environment Detection](#environment-detection)
 3. [Configuration Templates](#configuration-templates)
 4. [Manual Configuration](#manual-configuration)
-5. [Multi-Repository Setup](#multi-repository-setup)
-5. [Advanced Configurations](#advanced-configurations)
+5. [Advanced Configurations](#advanced-configurations), including
+   [Multi-Repository Setup](#multi-repository-setup)
 6. [Troubleshooting](#troubleshooting)
 7. [Security Considerations](#security-considerations)
 
@@ -78,13 +78,19 @@ The setup script automatically detects your environment:
 ./scripts/setup-mcp-json.sh --interactive
 ```
 
+On Windows, use `.\scripts\setup-mcp-json.ps1`, or add `-Interactive`.
+
+The result, `.mcp.json`, is your own file: Git ignores it, so it can hold your
+paths. To write it by hand, start from a file in `.mcp.json.templates/`, or from
+`.mcp.json.example`, which needs the 1Password CLI (`op`).
+
 ### Detection Logic
 
 | Environment | Detection Method | Configuration Used |
 |-------------|-----------------|-------------------|
-| Dev Container | Checks for `/.dockerenv` file | `native.json` |
+| Dev Container | Checks for `/.dockerenv`, `$CODESPACES` or `$REMOTE_CONTAINERS` | `native.json` |
 | Docker Available | Checks that `docker ps` works | `docker-standard.json` with a Voyage key, else `docker-minimal.json` |
-| WSL | Checks `/proc/version` for "microsoft" | `wsl-docker.json` |
+| WSL | If `docker ps` does not work, checks `/proc/version` for "microsoft" | `wsl-docker.json` if `docker.exe` is found, else `native.json` |
 | Native | Default if others not detected | `native.json` |
 
 ## Configuration Templates
@@ -106,14 +112,20 @@ gateway, not as MCP client registration.
       "cwd": "${workspace}",
       "env": {
         "PYTHONPATH": "${workspace}",
-        "VOYAGE_API_KEY": "${VOYAGE_API_KEY:-}",
         "SEMANTIC_SEARCH_ENABLED": "${SEMANTIC_SEARCH_ENABLED:-false}",
-        "MCP_WORKSPACE_ROOT": "${workspace}"
+        "MCP_WORKSPACE_ROOT": "${workspace}",
+        "MCP_LOG_LEVEL": "${MCP_LOG_LEVEL:-INFO}",
+        "DATABASE_URL": "sqlite:///./code_index.db"
       }
     }
   }
 }
 ```
+
+For semantic search with Voyage AI, export `VOYAGE_API_KEY` before you start the client,
+or put it in `.env` in the root of a source checkout. The template does not name it,
+because a value here, even an empty one, beats the one in `.env`. If your client does not
+pass its environment on to servers, add the key to `env`.
 
 **Use Cases:**
 - Development containers
@@ -149,6 +161,9 @@ The same, and passes on `VOYAGE_API_KEY`. It does not set
 `SEMANTIC_SEARCH_ENABLED`, which is `false` in the published image, so this is
 keyword search too.
 
+`wsl-docker.json` does the same and sets `DOCKER_HOST`. `auto-detect.json` runs
+`mcp-index` directly in a container or without Docker, and the published image otherwise.
+
 ### Docker Sidecar Configuration
 
 **File:** `.mcp.json.templates/docker-sidecar.json`
@@ -168,7 +183,7 @@ keyword search too.
       "env": {
         "MCP_WORKSPACE_ROOT": "/workspace",
         "VOYAGE_API_KEY": "${VOYAGE_API_KEY:-}",
-        "SEMANTIC_SEARCH_ENABLED": "${SEMANTIC_SEARCH_ENABLED:-false}"
+        "MCP_LOG_LEVEL": "${MCP_LOG_LEVEL:-INFO}"
       }
     }
   }
@@ -206,18 +221,22 @@ Every `.mcp.json` file follows this structure:
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `${workspace}` | Current workspace directory | Current directory |
+| `${workspace}` | Your project folder. Claude Code does not set it: run `export workspace="$PWD"` before you start the client, or write the path | None |
 | `${HOME}` | User's home directory | System home |
 | `${VARIABLE:-default}` | Environment variable with default | `default` if not set |
 
 ### Environment Variables
 
+More variables are in the
+[environment variables reference](configuration/ENVIRONMENT-VARIABLES.md).
+`MCP_LOG_LEVEL`, which the templates set, has no effect at present.
+
 #### Core Settings
 
 | Variable | Description | Values |
 |----------|-------------|--------|
-| `MCP_WORKSPACE_ROOT` | Root directory to index | Path |
-| `MCP_ALLOWED_ROOTS` | Directories the server may read and index | Paths separated by `:` (`;` on Windows) |
+| `MCP_WORKSPACE_ROOT` | Repository used when a tool call names none | Path (default: the server's working directory) |
+| `MCP_ALLOWED_ROOTS` | Directories that clients may name and answers may show; see [the path guard](security/path-guard.md) | Paths separated by `:`, or `;` on Windows. If unset, answers are not limited, and tools accept paths inside `MCP_WORKSPACE_ROOT`, else the working directory |
 | `MCP_MAX_FILE_SIZE_BYTES` | Max file size to index | Bytes (default: 10485760) |
 
 #### Feature Flags
@@ -225,14 +244,13 @@ Every `.mcp.json` file follows this structure:
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `SEMANTIC_SEARCH_ENABLED` | Enable AI-powered search | true (false in the published image) |
-| `MCP_AUTO_INDEX` | Index in the background on first run | true |
 
 #### API Keys
 
 | Variable | Description | Required For |
 |----------|-------------|--------------|
-| `VOYAGE_API_KEY` | Voyage AI API key | Semantic search |
-| `GITHUB_TOKEN` | GitHub access token | Private repo artifacts |
+| `VOYAGE_API_KEY` | Voyage AI API key | Semantic search with Voyage AI; see [Enable Semantic Search](../README.md#-enable-semantic-search) |
+| `GITHUB_TOKEN` | GitHub access token | Artifact commands, if the GitHub CLI (`gh`) is not signed in |
 
 ## Advanced Configurations
 
@@ -272,9 +290,8 @@ mcp-index repository list -v
 
 Same-repo sibling worktrees and non-default branch queries are unsupported in
 v3 indexed routing. They return `index_unavailable` with
-`safe_fallback: "native_search"` and readiness remediation. If you need separate
-branch checkouts as separate MCP contexts, run separate server instances rather
-than one shared multi-worktree index.
+`safe_fallback: "native_search"` and readiness remediation. A second server
+instance does not change this. Use native search in those checkouts.
 
 ### Custom Docker Images
 
@@ -323,7 +340,7 @@ Add Docker resource constraints:
 
 ### Network Isolation
 
-Without network access, only text search works:
+Without network access, semantic search does not work:
 
 ```json
 {
@@ -397,8 +414,8 @@ MCP server did not respond within timeout
 
 ### Debug Mode
 
-Log each tool response, including the source code in it, to stderr with
-`MCP_DEBUG=1`:
+Log the first 200 characters of tool responses, which can include source code, to
+stderr with `MCP_DEBUG=1`:
 
 ```json
 {
@@ -423,7 +440,7 @@ Test your configuration:
 
 ```bash
 # The image and CLI start
-docker run --rm "$MCP_DOCKER_IMAGE" mcp-index --version
+docker run --rm "${MCP_DOCKER_IMAGE:-ghcr.io/consiliency/code-index-mcp@sha256:<published-digest>}" mcp-index --version
 ```
 
 ## Security Considerations
@@ -457,14 +474,16 @@ docker run --rm "$MCP_DOCKER_IMAGE" mcp-index --version
 
 The system automatically filters sensitive files:
 
-**Always Excluded:**
-- `.env` files
-- `*.key`, `*.pem` files
+**Excluded by default:**
+- `.env*` files
+- `*.key`, `*.pem`, `*.p12` files
+- Names that contain `secret` or `password`, source files included
 - `.git` directory contents
 - Files matching `.gitignore`
 - Files matching `.mcp-index-ignore`
 
-Add your own patterns to `.mcp-index-ignore`.
+Add your own patterns to `.mcp-index-ignore`. A `!` pattern there can take a built-in
+exclusion back.
 `mcp-index repository register <path> --no-artifacts` leaves a repository out of
 automatic and workspace publishing. `mcp-index artifact push` still works for it.
 

@@ -13,23 +13,20 @@ The Go plugin provides comprehensive code analysis and indexing capabilities for
 ### 2. Package Analysis
 - Analyzes Go packages to extract type information
 - Tracks package imports and dependencies
-- Identifies exported symbols (types, functions, constants, variables)
+- Identifies exported symbols (types, functions, constants, variables); names in grouped `const (...)` and `var (...)` blocks are missed
 - Maintains relationships between packages
 
 ### 3. Interface Satisfaction Checking
-- Checks if types implement specific interfaces
+- Checks if types implement interfaces declared in the analyzed packages
 - Tracks method implementations
 - Identifies missing methods for interface compliance
 - Supports embedded types and interfaces
 
 ### 4. Go Tools Integration
-- Integrates with `go doc` for enhanced symbol information
-- Can leverage `guru` or `gopls` for advanced analysis (when available)
+- `getDefinition` falls back to `go doc` for symbols not found in the local files (needs `go` on the `PATH`)
 
 ### 5. Cross-File Reference Tracking
-- Tracks symbol usage across multiple files
-- Handles qualified references (e.g., `package.Symbol`)
-- Supports method references and type assertions
+- Finds references by a whole-word text search in all `.go` files under the current directory, including comments and strings
 
 ## Architecture
 
@@ -65,7 +62,7 @@ from mcp_server.storage.sqlite_store import SQLiteStore
 
 # Create plugin instance
 sqlite_store = SQLiteStore("code_index.db")
-go_plugin = GoPlugin(sqlite_store=sqlite_store, enable_semantic=True)
+go_plugin = GoPlugin(sqlite_store=sqlite_store)
 ```
 
 ### Indexing Go Files
@@ -107,8 +104,9 @@ if package_info:
 ### Interface Checking
 
 ```python
-# Check if a type implements an interface
-result = go_plugin.check_interface_implementation("MyHandler", "http.Handler")
+# Check if a type implements an interface. Both must be declared in the analyzed
+# packages; for others, such as http.Handler, the result is None.
+result = go_plugin.check_interface_implementation("MyHandler", "Handler")
 if result:
     print(f"Implements interface: {result['satisfied']}")
     if result['missing_methods']:
@@ -127,7 +125,7 @@ if definition:
 # Find references
 refs = go_plugin.findReferences("MyType")
 for ref in refs:
-    print(f"Referenced at {ref.file}:{ref.line}")
+    print(f"Referenced at {ref.file}:{ref.start_line}")
 
 # Fuzzy search
 results = go_plugin.search("Handler", {"limit": 10})
@@ -137,39 +135,25 @@ for result in results:
 
 ## Go-Specific Symbol Types
 
-The plugin recognizes and indexes the following Go constructs:
-
-- **Types**: struct, interface, type aliases
-- **Functions**: standalone functions, methods
-- **Variables**: package-level variables, constants
-- **Interfaces**: method signatures, embedded interfaces
-- **Imports**: standard library, external packages, internal modules
+The plugin indexes functions, methods, types and interfaces. A `const` or `var`
+declaration gives at most one symbol, not one per name. The package analysis also
+records struct fields, constants, variables and imports.
 
 ## Integration with Tree-Sitter
 
-The plugin uses tree-sitter for accurate Go parsing with the following query:
-
-```scheme
-(function_declaration name: (identifier) @function)
-(method_declaration name: (field_identifier) @method)
-(type_declaration (type_spec name: (type_identifier) @type))
-(const_declaration (const_spec name: (identifier) @constant))
-(var_declaration (var_spec name: (identifier) @variable))
-(interface_type (method_spec name: (field_identifier) @interface_method))
-```
+Symbols come from `treesitter-chunker` through `GenericTreeSitterPlugin`. A line-based
+scan for `func` and `type` declarations adds names the chunker missed.
 
 ## Performance Considerations
 
-- **Pre-indexing**: The plugin pre-indexes all Go files on initialization
-- **Caching**: Package analysis results are cached to avoid re-parsing
-- **Incremental Updates**: Only modified files are re-indexed
-- **Parallel Processing**: Large projects can benefit from parallel indexing
+- **Pre-indexing**: The plugin pre-indexes all Go files on initialization, unless `MCP_SKIP_PLUGIN_PREINDEX=true`; `mcp-index serve` and the sandbox workers set it
+- **Caching**: Package analysis results are kept in memory, but the package is analyzed again for every file
 
 ## Limitations
 
-1. **Build Tags**: Currently doesn't handle build tags comprehensively
+1. **Build Tags**: Ignored
 2. **Generated Code**: May not distinguish between generated and hand-written code
-3. **Vendored Dependencies**: Limited support for vendor directories
+3. **Vendored Dependencies**: `vendor` directories are pre-indexed like project code
 4. **CGO**: C code in CGO files is not analyzed
 
 ## Future Enhancements

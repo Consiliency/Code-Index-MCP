@@ -30,7 +30,6 @@ ENV PATH="/app/.venv/bin:$PATH"
 COPY mcp_server/ ./mcp_server/
 COPY mcp_server_cli.py .
 COPY plugins.yaml .
-COPY .env* .
 
 # Install the package
 RUN uv sync --locked

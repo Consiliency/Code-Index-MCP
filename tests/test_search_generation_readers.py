@@ -27,7 +27,7 @@ async def test_registered_backends_read_existing_tables_and_share_paths(tmp_path
         )
         version = conn.execute("PRAGMA schema_version").fetchone()[0]
     monkeypatch.setattr(gateway, "_repo_search_backends", {})
-    ctx = SimpleNamespace(repo_id="demo", sqlite_store=store)
+    ctx = SimpleNamespace(repo_id="demo", sqlite_store=store, workspace_root=tmp_path)
     bm25, fuzzy, hybrid = gateway._search_backends_for_repo(ctx)
     with store._get_connection() as conn:
         assert conn.execute("PRAGMA schema_version").fetchone()[0] == version

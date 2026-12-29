@@ -11,8 +11,10 @@ pre-committed measure rather than a post-hoc one.
 revise threshold *values* before provider work begins, but any change must be
 followed by regenerating the checksums in `MANIFEST.json` — the files and their
 recorded sha256 digests are the binding contract. The evaluation harness
-(Lane B) refuses to run if `MANIFEST.json` is missing, unsigned, or its
-checksums do not match the on-disk files.
+(`mcp_server/benchmarks/retrieval_eval_harness.py`) refuses to run if
+`MANIFEST.json` is missing or unsigned, if the checksum of `queries.jsonl` or
+`gate_thresholds.json` does not match the file, or if `MANIFEST.json` and
+`corpus_manifest.json` record different corpus checksums.
 
 ## Files
 
@@ -22,6 +24,7 @@ checksums do not match the on-disk files.
 | `corpus_manifest.json` | — | The fixed corpus: repo, commit, included globs, doc count, and the corpus path-list checksum. |
 | `gate_thresholds.json` | `gate.v1` | Pre-declared per-arm/per-depth quality, latency, error, and egress thresholds plus the decision algorithm. |
 | `MANIFEST.json` | `manifest.v1` | Binds the three artifacts by checksum, lists holdout ids, and records the signed review. |
+| `runs/` | `inference_rollout_run.v1` | A recorded gate run and the script that produced it. |
 
 ## `queries.jsonl` fields
 
@@ -48,8 +51,8 @@ any holdout id influenced tuning.
 All digests are SHA-256, lowercase hex.
 
 - **`dataset_sha256`** — SHA-256 of the raw bytes of `queries.jsonl` as written
-  (UTF-8, one compact JSON object per line, `\n`-terminated including a trailing
-  newline).
+  (UTF-8, one `json.dumps()` object per line with default separators,
+  `\n`-terminated including a trailing newline).
 - **`thresholds_sha256`** — SHA-256 of the raw bytes of `gate_thresholds.json`
   as written (UTF-8, `json.dumps(indent=2)` plus a trailing newline).
 - **`corpus_sha256`** — SHA-256 of the UTF-8 bytes of the **sorted list of
@@ -58,16 +61,23 @@ All digests are SHA-256, lowercase hex.
   `corpus_manifest.json`. The same value appears in both `corpus_manifest.json`
   and `MANIFEST.json`.
 
-Reproduce, e.g.:
+Reproduce in this directory. A normal clone may lack the pinned commit, so fetch it first:
 
 ```bash
 sha256sum queries.jsonl gate_thresholds.json
+git fetch origin f7c060b4f145516a4629338e078d3b8b9c0c406a
 # corpus digest:
 python3 - <<'PY'
-import json, hashlib, subprocess, fnmatch
+import hashlib, json, subprocess
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True)
+
 m = json.load(open("corpus_manifest.json"))
-tracked = subprocess.run(["git","ls-files"],capture_output=True,text=True).stdout.splitlines()
-# (see corpus_manifest.included_globs for the match rule)
+empty = git("hash-object", "-t", "tree", "/dev/null").strip()
+globs = [f":(top,glob){g}" for g in m["included_globs"]]
+paths = git("diff", "--name-only", "--no-renames", empty, m["commit"], "--", *globs)
+print(hashlib.sha256("\n".join(sorted(paths.splitlines())).encode()).hexdigest())
 PY
 ```
 

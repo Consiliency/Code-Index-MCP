@@ -1,5 +1,7 @@
 # Pydantic v2 Comprehensive Documentation (2024)
 
+> **Background note, written in mid 2025.** The code below is generic example code, not code of this project.
+
 ## Table of Contents
 1. [Basic Usage and Data Validation](#basic-usage-and-data-validation)
 2. [Integration with FastAPI](#integration-with-fastapi)
@@ -77,7 +79,7 @@ app = FastAPI()
 # Request/Response Models
 class UserCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
-    email: str = Field(..., regex=r'^[\w\.-]+@[\w\.-]+\.\w+$')
+    email: str = Field(..., pattern=r'^[\w\.-]+@[\w\.-]+\.\w+$')
     password: str = Field(..., min_length=8)
 
 class UserResponse(BaseModel):
@@ -257,7 +259,7 @@ class UserProfile(BaseModel):
     username: str = Field(..., min_length=3, max_length=20)
     email: str = Field(..., description="User email address")
     status: StatusEnum = Field(default=StatusEnum.ACTIVE)
-    tags: Optional[List[str]] = Field(default=None, max_items=10)
+    tags: Optional[List[str]] = Field(default=None, max_length=10)
     
     model_config = ConfigDict(
         json_schema_extra={
@@ -405,6 +407,8 @@ print(f"Validation time: {end - start:.4f}s")
 ```
 
 ## MCP Server Use Cases
+
+Examples from other projects. Code-Index-MCP does not use PydanticAI or the `MCP_*` variables below, and `mcp.server.fastmcp` does not exist in the mcp 2.x SDK it uses.
 
 ### 1. PydanticAI as MCP Client
 ```python
@@ -556,7 +560,6 @@ config = MCPServerConfig()
 3. **Performance**: Reuse validators, use specific types, enable strict mode when appropriate
 4. **FastAPI Integration**: Leverage dependencies for complex validation, use proper exception handling
 5. **Schema Generation**: Provide examples and descriptions for better API documentation
-6. **MCP Integration**: Use PydanticAI for AI-powered tool integration and context-aware applications
 
 ## Conclusion
 

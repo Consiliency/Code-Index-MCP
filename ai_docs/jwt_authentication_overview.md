@@ -1,7 +1,9 @@
 # JWT Authentication Overview
 
+> **Background note, written in mid 2025.** The code below is generic example code, not code of this project. The gateway's own code is in `mcp_server/security/`; it hashes passwords with argon2-cffi. The STDIO server does not use JWT; it has the optional `MCP_CLIENT_SECRET` handshake.
+
 ## Introduction
-JSON Web Tokens (JWT) provide a secure, stateless authentication mechanism for APIs. In the MCP Server context, JWT enables secure access control for code indexing and search operations while maintaining high performance.
+JSON Web Tokens (JWT) provide a secure, stateless authentication mechanism for APIs. In this project they protect the admin HTTP gateway.
 
 ## Key Concepts
 
@@ -21,8 +23,8 @@ JSON Web Tokens (JWT) provide a secure, stateless authentication mechanism for A
 
 ```bash
 # Recommended dependencies (2024)
-pip install PyJWT>=2.8.0
-pip install "passlib[bcrypt]"
+pip install "PyJWT>=2.8.0"
+pip install argon2-cffi  # password hashing
 pip install python-multipart
 pip install cryptography  # For RS256 support
 ```
@@ -32,7 +34,7 @@ pip install cryptography  # For RS256 support
 ### Configuration
 ```python
 # config.py
-from pydantic import BaseSettings
+from pydantic_settings import BaseSettings  # separate package: pydantic-settings
 from datetime import timedelta
 
 class JWTSettings(BaseSettings):
@@ -538,30 +540,12 @@ def test_expired_token(client: TestClient):
 ## Integration with MCP Server
 
 ### Authentication Flow
-1. User provides credentials to `/auth/login`
+1. User provides credentials to `/api/v1/auth/login`
 2. Server validates credentials and returns JWT
 3. Client includes JWT in Authorization header
 4. Server validates JWT on each request
 5. Server checks permissions for specific operations
 
-### MCP-Specific Permissions
-```python
-class MCPPermission(str, Enum):
-    # Indexing permissions
-    INDEX_CREATE = "mcp:index:create"
-    INDEX_UPDATE = "mcp:index:update"
-    INDEX_DELETE = "mcp:index:delete"
-    
-    # Search permissions
-    SEARCH_CODE = "mcp:search:code"
-    SEARCH_SEMANTIC = "mcp:search:semantic"
-    
-    # Plugin permissions
-    PLUGIN_MANAGE = "mcp:plugin:manage"
-    
-    # Admin permissions
-    SYSTEM_CONFIG = "mcp:system:config"
-    USER_MANAGE = "mcp:user:manage"
-```
+Permissions and roles are defined in `mcp_server/security/models.py`.
 
 JWT authentication provides the security foundation for MCP Server, ensuring that only authorized users can access indexing and search capabilities while maintaining high performance and scalability.

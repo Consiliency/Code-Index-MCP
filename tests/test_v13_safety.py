@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import psutil
@@ -80,6 +81,26 @@ owner._retirements['repo'].join(5)
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.split("\n") == ["service alive", "storage closed", "storage closed", ""]
+
+
+def test_gateway_shutdown_asks_a_running_build_to_stop_before_it_waits(monkeypatch):
+    from mcp_server import gateway
+
+    steps = []
+    owners = {
+        "git_index_manager": SimpleNamespace(request_shutdown=lambda: steps.append("ask")),
+        "ref_poller": SimpleNamespace(stop=lambda: steps.append("wait")),
+        "multi_watcher": None,
+        "dispatcher": None,
+        "plugin_manager": None,
+        "cache_manager": None,
+        "_store_registry": None,
+        "sqlite_store": None,
+    }
+    for name, owner in owners.items():
+        monkeypatch.setattr(gateway, name, owner)
+    asyncio.run(gateway.shutdown_event())
+    assert steps == ["ask", "wait"]
 
 
 @pytest.mark.parametrize("behavior", ["hang", "fail"])

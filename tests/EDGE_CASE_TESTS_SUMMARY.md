@@ -1,3 +1,6 @@
+> **Historical, June 2025.** The tests listed for files 1 to 3 are skipped as not
+> implemented, and file 4 was deleted. The commands below no longer work as written.
+
 # Edge Case Test Implementation Summary
 
 This document summarizes the comprehensive edge case test files created for document processing.

@@ -2,7 +2,7 @@
 
 ## Command Group
 
-`python scripts/cli/mcp_cli.py setup`
+`mcp-index setup`, or `python scripts/cli/mcp_cli.py setup` in a checkout
 
 ## Semantic Setup
 
@@ -11,25 +11,30 @@
 ### Options
 
 - `--autostart-qdrant/--no-autostart-qdrant` (default: enabled)
-- `--strict/--no-strict`
-- `--qdrant-url <url>`
-- `--openai-api-base <url>`
-- `--profile <profile_id>`
-- `--timeout <seconds>`
-- `--dry-run`
+- `--strict/--no-strict` (default: `SEMANTIC_STRICT_MODE`, `false`)
+- `--qdrant-url <url>` (must end in its port; ignored when `QDRANT_URL` is set)
+- `--openai-api-base <url>` (used only by a profile without its own embedding
+  address; for `oss_high` set `SEMANTIC_EMBEDDING_BASE_URL`)
+- `--profile <profile_id>` (default: `SEMANTIC_DEFAULT_PROFILE`, `oss_high`). A
+  profile that is switched off or not defined is reported as not usable
+- `--timeout <seconds>` (default: `SEMANTIC_PREFLIGHT_TIMEOUT_SECONDS`, `10`)
+- `--dry-run` (runs the checks, but starts no container and creates no collection)
 - `--json`
 
 ### Behavior
 
 1. Validates semantic profile configuration.
 2. Resolves the selected/default profile's embedding and enrichment metadata.
-3. Sends an enrichment chat smoke using the configured chat model.
-4. Sends an embedding smoke and checks vector dimension against the active profile.
-5. Validates Qdrant collection existence, namespace identity, vector dimension, and distance metric.
-4. Reports redacted API-key env-var names and presence for both enrichment and embedding.
-6. Checks Qdrant reachability.
-7. If Qdrant is down and autostart is enabled, starts Qdrant via Docker Compose.
-8. Prints actionable status, a structured blocker when semantic vector writes are blocked, and next steps.
+3. Sends an embedding smoke and checks vector dimension against the active profile.
+   For a Voyage profile it only checks that Voyage is allowed and its key is set.
+4. Sends an enrichment chat smoke using the configured chat model. If the profile
+   switches summaries off or names no summary endpoint, it reports that instead.
+5. Checks Qdrant reachability.
+6. If Qdrant is reachable, validates Qdrant collection existence, namespace identity, vector dimension, and distance metric.
+7. If Qdrant is down and autostart is enabled, starts Qdrant via Docker Compose and repeats steps 5 and 6.
+8. If the collection is the only thing missing, creates it.
+9. With `--json`, reports API-key env-var names and presence for both enrichment and embedding.
+10. Prints actionable status, a structured blocker when semantic vector writes are blocked, and next steps.
 
 For the default `oss_high` profile, the docs contract is:
 
@@ -49,7 +54,8 @@ For the default `oss_high` profile, the docs contract is:
 `mcp-index index check-semantic`
 
 This command renders the same active-profile semantic preflight contract as
-`setup semantic` without running a full index. It reports:
+`setup semantic` for the default profile. It starts no Qdrant, creates no
+collection and runs no index. It reports:
 
 - enrichment chat smoke status
 - embedding vector dimension validation

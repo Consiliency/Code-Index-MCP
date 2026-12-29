@@ -1,3 +1,5 @@
+> **Historical: written in June 2025 as a plan. Much of it was not built, and most of the environment variables below do not exist. For the current state see [document_processing_architecture.md](document_processing_architecture.md).**
+
 # Contextual Embeddings Architecture Update Summary
 
 ## Overview

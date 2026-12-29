@@ -2,36 +2,36 @@
 
 from __future__ import annotations
 
-import os
 import logging
-import uuid
+import os
 import sys
 import time
+import uuid
 from pathlib import Path
 
 import pytest
-from scripts import protocol_receipts
 
+from scripts import protocol_receipts
 from scripts.protocol_receipts import (
-    TESTS,
     MEASURE_CASES,
     MEASURE_SELECTORS,
     PYTEST_INVOCATIONS,
     PYTEST_OPTIONS,
+    TASKS_SELECTORS,
+    TESTS,
+    TOOLS_NODE_WITNESSES,
+    TOOLS_REQUIRED_NODES,
+    TOOLS_SELECTORS,
     ReceiptError,
     binding,
+    digest,
     invocation_selectors,
     load,
     private,
     publish,
-    verify_test_observation,
-    TOOLS_REQUIRED_NODES,
-    TOOLS_NODE_WITNESSES,
-    TOOLS_SELECTORS,
-    TASKS_SELECTORS,
     tasks_matrix_nodes,
-    digest,
     tools_verifier_binding,
+    verify_test_observation,
 )
 
 if (
@@ -101,16 +101,19 @@ def pytest_configure(config):
         return
     if os.getenv("MCP_PROTOCOL_RUN_MANIFEST"):
         name = os.getenv("MCP_PROTOCOL_PYTEST_INVOCATION")
-        if name in (PYTEST_INVOCATIONS | MEASURE_SELECTORS) and config.invocation_params.args == (
-            PYTEST_OPTIONS + invocation_selectors(name)
-        ) and (config.inipath != verifier / "pytest.ini" or config.rootpath != verifier):
+        if (
+            name in (PYTEST_INVOCATIONS | MEASURE_SELECTORS)
+            and config.invocation_params.args == (PYTEST_OPTIONS + invocation_selectors(name))
+            and (config.inipath != verifier / "pytest.ini" or config.rootpath != verifier)
+        ):
             raise ReceiptError("pytest_config_origin")
         manifest = load(Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"]))
         if manifest["phase"] == "TASKS":
             if (
                 name not in TASKS_SELECTORS
                 or config.invocation_params.args != PYTEST_OPTIONS + TASKS_SELECTORS[name]
-                or config.inipath != verifier / "pytest.ini" or config.rootpath != verifier
+                or config.inipath != verifier / "pytest.ini"
+                or config.rootpath != verifier
                 or os.getenv("MCP_PROTOCOL_CHECKPOINT") != "after-tasks"
                 or os.getenv("MCP_TOOLS_RUN_MANIFEST")
             ):
@@ -170,8 +173,12 @@ class ClaimsCaseReport:
         )
         run_manifest, evidence_root = path, self.root
         if self.name == "claims-docs-measure-original":
-            original, gap = protocol_receipts.claims_original("measure", manifest["originals"]["measure"])
-            protocol_receipts.require(original is not None and gap is None, "claims_measure_original_missing")
+            original, gap = protocol_receipts.claims_original(
+                "measure", manifest["originals"]["measure"]
+            )
+            protocol_receipts.require(
+                original is not None and gap is None, "claims_measure_original_missing"
+            )
             evidence_root = original / "evidence"
             run_manifest = evidence_root / "run.json"
         protocol_receipts.require(
@@ -181,15 +188,21 @@ class ClaimsCaseReport:
         )
         if self.name in {"claims-tools", "claims-measure-storage", "claims-progress"}:
             _, candidate = protocol_receipts.verify_claims_installed_replay(manifest)
-            protocol_receipts.require(all(
-                os.environ.get(f"MCP_PROTOCOL_{key.upper()}") == candidate[key]
-                for key in ("wheel", "wheel_sha256", "install_root")
-            ), "claims_pytest_install_binding")
+            protocol_receipts.require(
+                all(
+                    os.environ.get(f"MCP_PROTOCOL_{key.upper()}") == candidate[key]
+                    for key in ("wheel", "wheel_sha256", "install_root")
+                ),
+                "claims_pytest_install_binding",
+            )
         if self.name == "claims-tools":
-            protocol_receipts.require(all(
-                not ((self.root / name).exists() or (self.root / name).is_symlink())
-                for name in protocol_receipts.CLAIMS_MATRIX_WITNESSES
-            ), "claims_matrix_root_used")
+            protocol_receipts.require(
+                all(
+                    not ((self.root / name).exists() or (self.root / name).is_symlink())
+                    for name in protocol_receipts.CLAIMS_MATRIX_WITNESSES
+                ),
+                "claims_matrix_root_used",
+            )
         self.binding = protocol_receipts.claims_report_binding(path, manifest, self.name)
         self.property, self.observation_cases, self.verify_observation = (
             protocol_receipts.claims_observation_contract(self.name, manifest)
@@ -200,8 +213,9 @@ class ClaimsCaseReport:
         self.failures = {}
 
     def pytest_collection_finish(self, session):
-        protocol_receipts.require(sorted(item.nodeid for item in session.items) == self.nodes,
-                                  "claims_collected_nodes")
+        protocol_receipts.require(
+            sorted(item.nodeid for item in session.items) == self.nodes, "claims_collected_nodes"
+        )
 
     def pytest_deselected(self, items):
         protocol_receipts.require(not items, "claims_deselected_nodes")
@@ -217,8 +231,11 @@ class ClaimsCaseReport:
         if outcome != "passed":
             crash = getattr(report.longrepr, "reprcrash", None)
             line = getattr(crash, "lineno", None)
-            self.failures.setdefault(protocol_receipts.projection_digest(report.nodeid), {})[report.when] = {
-                "line": line if type(line) is int and line > 0 else None, "outcome": outcome,
+            self.failures.setdefault(protocol_receipts.projection_digest(report.nodeid), {})[
+                report.when
+            ] = {
+                "line": line if type(line) is int and line > 0 else None,
+                "outcome": outcome,
             }
         if report.when == "call" and report.nodeid in self.observation_cases:
             values = [value for key, value in report.user_properties if key == self.property]
@@ -229,14 +246,20 @@ class ClaimsCaseReport:
 
     def pytest_sessionfinish(self, session, exitstatus):
         if self.failures:
-            publish(self.root / f"failure-{self.name}.json", {
-                "schema": "mcp_claims_failure_index.v1", "binding": self.binding,
-                "exit_status": int(exitstatus), "failures": self.failures,
-            })
+            publish(
+                self.root / f"failure-{self.name}.json",
+                {
+                    "schema": "mcp_claims_failure_index.v1",
+                    "binding": self.binding,
+                    "exit_status": int(exitstatus),
+                    "failures": self.failures,
+                },
+            )
         if exitstatus != 0:
             return
-        protocol_receipts.require(self.cases == dict.fromkeys(self.nodes, ["passed"] * 3),
-                                  "claims_executed_nodes")
+        protocol_receipts.require(
+            self.cases == dict.fromkeys(self.nodes, ["passed"] * 3), "claims_executed_nodes"
+        )
         publish(
             self.root / f"pytest-{self.name}.json",
             {
@@ -298,21 +321,27 @@ class ToolsCaseReport:
 
     def pytest_sessionfinish(self, session, exitstatus):
         if self.unexpected_failures:
-            publish(self.root / "tools-unexpected-failures.json", {
-                "schema": "mcp_protocol_tools_failure_index.v1",
-                "binding": self.binding,
-                "failed": self.unexpected_failures,
-            })
+            publish(
+                self.root / "tools-unexpected-failures.json",
+                {
+                    "schema": "mcp_protocol_tools_failure_index.v1",
+                    "binding": self.binding,
+                    "failed": self.unexpected_failures,
+                },
+            )
         manifest = Path(os.environ["MCP_TOOLS_RUN_MANIFEST"])
-        publish(self.root / "tools-pytest.json", {
-            "schema": "mcp_protocol_tools_pytest.v2",
-            "manifest_sha256": digest(manifest),
-            "binding": self.binding,
-            "exit_status": int(exitstatus),
-            "collected": self.collected,
-            "cases": self.cases,
-            "witness_sha256": self.witnesses,
-        })
+        publish(
+            self.root / "tools-pytest.json",
+            {
+                "schema": "mcp_protocol_tools_pytest.v2",
+                "manifest_sha256": digest(manifest),
+                "binding": self.binding,
+                "exit_status": int(exitstatus),
+                "collected": self.collected,
+                "cases": self.cases,
+                "witness_sha256": self.witnesses,
+            },
+        )
 
 
 class TasksCaseReport:
@@ -341,7 +370,8 @@ class TasksCaseReport:
         )
         required = (
             tasks_matrix_nodes().intersection(self.collected)
-            if self.name == "installed-tools-matrix" else self.collected
+            if self.name == "installed-tools-matrix"
+            else self.collected
         )
         self.cases = {node: {} for node in required}
 
@@ -355,18 +385,22 @@ class TasksCaseReport:
             return
         phases = self.cases[report.nodeid]
         phases[report.when] = (
-            "duplicate" if report.when in phases else
-            "xfail" if hasattr(report, "wasxfail") else report.outcome
+            "duplicate"
+            if report.when in phases
+            else "xfail" if hasattr(report, "wasxfail") else report.outcome
         )
         if report.when != "call" or phases["call"] != "passed":
             return
         filename = (
-            "pmcp-after-tasks.json" if self.name == "pmcp-after-tasks"
+            "pmcp-after-tasks.json"
+            if self.name == "pmcp-after-tasks"
             else TOOLS_NODE_WITNESSES.get(report.nodeid)
         )
         if filename is not None:
             self.witnesses[filename] = digest(private(self.root / filename))
-        observations = [value for key, value in report.user_properties if key == "tasks_observation"]
+        observations = [
+            value for key, value in report.user_properties if key == "tasks_observation"
+        ]
         if observations:
             if len(observations) != 1:
                 raise ReceiptError("tasks_duplicate_observation")
@@ -375,21 +409,27 @@ class TasksCaseReport:
 
     def pytest_sessionfinish(self, session, exitstatus):
         if self.failures:
-            publish(self.root / f"{self.name}-failures.json", {
-                "schema": "mcp_protocol_tasks_failure_index.v1",
-                "failed": self.failures,
-            })
-        publish(self.root / f"{self.name}-pytest.json", {
-            "schema": "mcp_protocol_tasks_pytest.v1",
-            "binding": binding(self.manifest),
-            "manifest_sha256": digest(Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"])),
-            "invocation": self.name,
-            "exit_status": int(exitstatus),
-            "collected": self.collected,
-            "cases": self.cases,
-            "witness_sha256": self.witnesses,
-            "observations": self.observations,
-        })
+            publish(
+                self.root / f"{self.name}-failures.json",
+                {
+                    "schema": "mcp_protocol_tasks_failure_index.v1",
+                    "failed": self.failures,
+                },
+            )
+        publish(
+            self.root / f"{self.name}-pytest.json",
+            {
+                "schema": "mcp_protocol_tasks_pytest.v1",
+                "binding": binding(self.manifest),
+                "manifest_sha256": digest(Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"])),
+                "invocation": self.name,
+                "exit_status": int(exitstatus),
+                "collected": self.collected,
+                "cases": self.cases,
+                "witness_sha256": self.witnesses,
+                "observations": self.observations,
+            },
+        )
 
 
 class CaseReport:
@@ -483,7 +523,7 @@ class MeasureReport:
             value = dict(report.user_properties).get("measure_observation")
             try:
                 protocol_receipts.verify_measure_case(report.nodeid, value)
-            except (ReceiptError, KeyError, TypeError):
+            except ReceiptError, KeyError, TypeError:
                 value = None
             self.observations[report.nodeid] = value
 

@@ -1,48 +1,75 @@
 # Code-Index-MCP API Reference
 
-> **Beta status**: This API reference describes the prepared `1.4.0` surface
-> and should not be read as a GA guarantee.
+> **Status**: This reference describes the HTTP gateway and the Python client on
+> `main`. What changed since version `1.6.0` is under "Unreleased" in
+> [CHANGELOG.md](../../CHANGELOG.md).
 
 ## Overview
 
-Code-Index-MCP provides a comprehensive FastAPI-based REST API for code indexing, searching, and management across multiple programming languages. The API features authentication, monitoring, caching, and a plugin-based architecture for language-specific functionality.
+`mcp-index serve` starts a FastAPI gateway for administration, diagnostics and
+scripting. It is not an MCP transport. MCP clients use `mcp-index stdio`.
 
 ## Base URL
 
-```
-# Development
-http://localhost:8000
+The gateway listens on `http://127.0.0.1:8765` by default. Change this with
+`--host` and `--port`, or with `MCP_SERVER_HOST` and `MCP_SERVER_PORT`. The
+container image and a direct `uvicorn mcp_server.gateway:app` use port 8000.
 
-# Production
-https://api.yourdomain.com
-```
+The gateway does not start without these two environment variables:
+- `JWT_SECRET_KEY`: at least 32 characters
+- `DEFAULT_ADMIN_PASSWORD`: at least 8 characters, from three of these groups:
+  uppercase letters, lowercase letters, digits, special characters
 
 ## Authentication
 
-The API uses JWT (JSON Web Token) based authentication with role-based access control.
-
-### Authentication Flow
-
-1. **Login** with username/password to get access and refresh tokens
-2. **Include access token** in Authorization header for protected endpoints
-3. **Refresh tokens** when access token expires
-
-### Authentication Headers
+Log in, then send the access token with every request that is not public:
 
 ```http
 Authorization: Bearer <access_token>
-Content-Type: application/json
 ```
+
+At startup the gateway creates the user `admin` with `DEFAULT_ADMIN_PASSWORD`.
+Accounts and refresh tokens are kept in memory, so a restart removes accounts
+that were added and ends all sessions.
+
+The "Access" columns below mean:
+- **public**: no token
+- **account**: any logged-in user
+- **admin**: a user with the role `admin`
+
+## Repository Selection
+
+These endpoints work on one registered repository: `/symbol`, `/search`,
+`/search/term/{term}/stats`, `/search/optimize`, `/search/rebuild`, `/status`,
+`/reindex` and `/graph/*`. Select it by name, ID or path with the `X-Repo-Id`
+header or the `repository` query parameter. The header wins. Without either, the gateway uses
+its own working directory. If the index of the repository is not ready, the
+answer is HTTP 503 with a `detail` object that contains `code`, `readiness` and
+`safe_fallback: "native_search"`. Exceptions: `/status` without a selector still
+answers, and `/reindex` without `path` rebuilds a missing, stale or damaged index.
+
+If `MCP_ALLOWED_ROOTS` is set, `/symbol`, `/search`, `/search/term/{term}/stats`
+and the `/graph` routes leave out files outside it. See
+[the path guard](../security/path-guard.md).
 
 ## API Endpoints
 
+The running gateway lists every parameter at `/docs`.
+
 ### Authentication Endpoints
 
-#### POST /auth/login
+| Endpoint | Access | Purpose |
+| --- | --- | --- |
+| `POST /api/v1/auth/login` | public | Get an access token and a refresh token |
+| `POST /api/v1/auth/refresh` | public | Get a new access token |
+| `POST /api/v1/auth/logout` | account | Revoke a refresh token |
+| `GET /api/v1/auth/me` | account | Show the current user |
+| `POST /api/v1/auth/register` | admin | Create a user with the role `user` |
+| `GET /api/v1/security/events` | admin | List recent security events; `limit` defaults to 100 |
 
-Authenticate user and receive JWT tokens.
+#### POST /api/v1/auth/login
 
-**Request Body:**
+**Request body:**
 ```json
 {
   "username": "admin",
@@ -56,28 +83,25 @@ Authenticate user and receive JWT tokens.
   "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
   "refresh_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
   "token_type": "bearer",
-  "expires_in": 900,
+  "expires_in": 1800,
   "user": {
     "id": "user-id",
     "username": "admin",
-    "email": "admin@example.com",
     "role": "admin",
-    "is_active": true
+    "permissions": ["read", "write", "delete", "execute", "admin"]
   }
 }
 ```
 
-**Error Response (401 Unauthorized):**
-```json
-{
-  "detail": "Invalid credentials",
-  "error_code": "INVALID_CREDENTIALS"
-}
-```
+An access token is valid for 30 minutes (`ACCESS_TOKEN_EXPIRE_MINUTES`), a
+refresh token for 7 days (`REFRESH_TOKEN_EXPIRE_DAYS`). Every failed login
+returns HTTP 401 with `{"detail": "Authentication failed"}`. Five failures in a
+row lock the account for 15 minutes (`MAX_LOGIN_ATTEMPTS`,
+`LOCKOUT_DURATION_MINUTES`).
 
-#### POST /auth/refresh
+#### POST /api/v1/auth/refresh
 
-Refresh access token using refresh token.
+Get a new access token. Send the refresh token as the only field of a JSON body.
 
 **Request Body:**
 ```json
@@ -91,15 +115,23 @@ Refresh access token using refresh token.
 {
   "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
   "token_type": "bearer",
-  "expires_in": 900
+  "expires_in": 1800
 }
 ```
 
-#### POST /auth/logout
+**Errors:** 400 with the code `refresh_token_in_url` if the URL contains
+`refresh_token`, 422 with `invalid_refresh_body` if the body is missing, is not a
+JSON object or has another field, 401 if the token is invalid, expired or revoked.
 
-Invalidate current session tokens.
+#### POST /api/v1/auth/logout
+
+Revoke a refresh token. The access token stays valid until it expires.
 
 **Headers:** `Authorization: Bearer <access_token>`
+
+**Request body:** optional. To revoke the refresh token, send the same JSON object
+as for `/api/v1/auth/refresh`; without it, nothing is revoked. A token in the URL
+and any other body are refused as there.
 
 **Response (200 OK):**
 ```json
@@ -108,154 +140,81 @@ Invalidate current session tokens.
 }
 ```
 
-#### GET /auth/me
+#### GET /api/v1/auth/me
 
-Get current user information.
+Returns `id`, `username`, `email`, `role`, `permissions`, `is_active`,
+`created_at` and `last_login` of the account. `email` and `last_login` can be
+`null`.
 
-**Headers:** `Authorization: Bearer <access_token>`
+#### POST /api/v1/auth/register
 
-**Response (200 OK):**
-```json
-{
-  "id": "user-id",
-  "username": "admin",
-  "email": "admin@example.com",
-  "role": "admin",
-  "is_active": true,
-  "created_at": "2025-01-01T00:00:00Z",
-  "last_login": "2025-01-01T12:00:00Z"
-}
-```
-
-### User Management Endpoints
-
-#### POST /users
-
-Create a new user (admin only).
-
-**Headers:** `Authorization: Bearer <admin_access_token>`
-
-**Request Body:**
-```json
-{
-  "username": "newuser",
-  "email": "user@example.com",
-  "password": "secure-password",
-  "role": "user"
-}
-```
-
-**Response (201 Created):**
-```json
-{
-  "id": "user-id",
-  "username": "newuser",
-  "email": "user@example.com",
-  "role": "user",
-  "is_active": true,
-  "created_at": "2025-01-01T00:00:00Z"
-}
-```
-
-#### GET /users
-
-List all users (admin only).
-
-**Headers:** `Authorization: Bearer <admin_access_token>`
-
-**Query Parameters:**
-- `page` (integer, optional): Page number (default: 1)
-- `size` (integer, optional): Page size (default: 50)
-- `role` (string, optional): Filter by role
-
-**Response (200 OK):**
-```json
-{
-  "users": [
-    {
-      "id": "user-id",
-      "username": "admin",
-      "email": "admin@example.com",
-      "role": "admin",
-      "is_active": true,
-      "created_at": "2025-01-01T00:00:00Z",
-      "last_login": "2025-01-01T12:00:00Z"
-    }
-  ],
-  "total": 1,
-  "page": 1,
-  "size": 50
-}
-```
+The JSON body contains `username` and `password`. `email` is an optional query
+parameter. The password rules of `DEFAULT_ADMIN_PASSWORD` apply. The response
+(HTTP 200) contains `message` and `user`.
 
 ### Code Search and Symbol Lookup
 
+| Endpoint | Access | Purpose |
+| --- | --- | --- |
+| `GET /symbol` | account | Look up one symbol definition |
+| `GET /search` | account | Search code |
+| `GET /search/capabilities` | account | Show the available search modes |
+| `GET /search/config` | account | Show the hybrid search settings |
+| `PUT /search/config/weights` | admin | Set `bm25`, `semantic` and `fuzzy` weights |
+| `PUT /search/config/methods` | admin | Turn `bm25` or `fuzzy` on or off; `semantic=true` returns 409 |
+| `GET /search/statistics` | account | Show search statistics |
+| `GET /search/term/{term}/stats` | account | Show index statistics for a term |
+| `POST /search/optimize` | admin | Optimize the search tables |
+| `POST /search/rebuild` | admin | Rebuild search tables; `index_type` is `all`, `bm25`, `fuzzy` or `semantic` (`semantic` rebuilds nothing) |
+
 #### GET /symbol
 
-Look up a symbol definition across all indexed files.
+Look up a symbol definition in the selected repository.
 
-**Headers:** `Authorization: Bearer <access_token>`
-
-**Query Parameters:**
+**Query parameters:**
 - `symbol` (string, required): The symbol name to look up
-- `language` (string, optional): Filter by programming language
-- `file_path` (string, optional): Filter by file path pattern
+- `repository` (string, optional): Registered repository
 
 **Example:**
 ```bash
 curl -H "Authorization: Bearer <token>" \
-  "https://api.yourdomain.com/symbol?symbol=MyClass&language=python"
+  "http://127.0.0.1:8765/symbol?symbol=MyClass"
 ```
 
 **Response (200 OK):**
 ```json
 {
   "symbol": "MyClass",
-  "definitions": [
-    {
-      "kind": "class",
-      "language": "python",
-      "signature": "class MyClass(BaseClass):",
-      "documentation": "A sample class for demonstration",
-      "file_path": "/path/to/file.py",
-      "line_start": 42,
-      "line_end": 58,
-      "column_start": 0,
-      "column_end": 15,
-      "context": {
-        "module": "mymodule",
-        "namespace": "mypackage.mymodule"
-      }
-    }
-  ],
-  "total_matches": 1
+  "kind": "class",
+  "language": "python",
+  "signature": "class MyClass(BaseClass):",
+  "doc": "A sample class for demonstration",
+  "defined_in": "/path/to/file.py",
+  "start_line": 42,
+  "end_line": 58,
+  "span": [0, 7]
 }
 ```
 
-**No Results (200 OK):**
-```json
-{
-  "symbol": "UnknownSymbol",
-  "definitions": [],
-  "total_matches": 0
-}
-```
+If no definition is found, or none inside `MCP_ALLOWED_ROOTS`, the response is
+`null` with HTTP 200.
 
 #### GET /search
 
-Search for code patterns, symbols, or text across indexed files.
+Search for code patterns, symbols or text in the selected repository.
 
-**Headers:** `Authorization: Bearer <access_token>`
-
-**Query Parameters:**
+**Query parameters:**
 - `q` (string, required): Search query
+- `repository` (string, optional): Registered repository
 - `mode` selects `auto` (default), `classic`, `bm25`, `semantic`, `fuzzy` or `hybrid`.
 - `language` matches the indexed language exactly.
 - `file_filter` matches a substring of the indexed path using SQLite LIKE
   semantics. The wildcards `%` and `_` apply.
 - `limit` is the maximum number of results and defaults to 20.
+- `semantic` (boolean, optional): `true` is the same as `mode=semantic`. With
+  `hybrid`, `bm25` or `fuzzy` it returns HTTP 400.
 - `source_type` (string, optional): `friction` for stored friction markers or
-  `history` for metadata-only issue history documents
+  `history` for metadata-only issue history documents, which only text search finds
 - `friction_categories` (string, optional): comma-separated subset of
   `todo,fixme,hack,workaround,wish,extraction_hint`
 - `history_labels` (string, optional): comma-separated history labels
@@ -301,18 +260,20 @@ with open_client(workspace_root="/path/to/repo") as client:
 Supported local client calls:
 - `search_code(ClientSearchOptions(...))`
 - `symbol_lookup(symbol, repository=...)`
-- `reindex(repository=...)`
+- `reindex(path=..., repository=...)`
 - `get_status(repository=...)`
 
 The client shares readiness-aware search behavior with MCP `search_code`. A
 non-ready repo returns typed `index_unavailable` data with
-`safe_fallback="native_search"`. This beta client is intentionally local-only:
+`safe_fallback="native_search"`. `search_code` and `symbol_lookup` leave out files
+outside `MCP_ALLOWED_ROOTS` if it is set; `reindex` and `get_status` do not read
+it. This beta client is intentionally local-only:
 no remote service client is supported here.
 
 **Example:**
 ```bash
 curl -H "Authorization: Bearer <token>" \
-  "https://api.yourdomain.com/search?q=user+authentication&language=python&limit=10"
+  "http://127.0.0.1:8765/search?q=user+authentication&language=python&limit=10"
 ```
 
 **Example response (200 OK)**
@@ -337,569 +298,122 @@ returns HTTP 500.
 
 ### Plugin Management
 
-#### GET /plugins
+| Endpoint | Access | Purpose |
+| --- | --- | --- |
+| `GET /plugins` | account | List the plugins of the gateway's plugin manager |
+| `POST /plugins/{plugin_name}/reload` | admin | Reload a plugin |
+| `POST /plugins/{plugin_name}/enable` | admin | Enable a plugin |
+| `POST /plugins/{plugin_name}/disable` | admin | Disable a plugin |
 
-List all available language plugins.
+The gateway does not register its language plugins with this manager. In version
+1.6.0 the list is therefore empty and the three `POST` endpoints return HTTP 500.
 
-**Headers:** `Authorization: Bearer <access_token>`
-
-**Response (200 OK):**
-```json
-{
-  "plugins": [
-    {
-      "name": "python",
-      "language": "Python",
-      "version": "1.2.0-rc6",
-      "status": "active",
-      "supported_extensions": [".py", ".pyw"],
-      "features": ["syntax_analysis", "symbol_extraction", "documentation_parsing"],
-      "files_indexed": 1542,
-      "last_updated": "2025-01-01T12:00:00Z"
-    },
-    {
-      "name": "javascript",
-      "language": "JavaScript/TypeScript",
-      "version": "1.2.0-rc6",
-      "status": "active",
-      "supported_extensions": [".js", ".jsx", ".ts", ".tsx"],
-      "features": ["syntax_analysis", "symbol_extraction"],
-      "files_indexed": 856,
-      "last_updated": "2025-01-01T11:30:00Z"
-    }
-  ],
-  "total_plugins": 6,
-  "active_plugins": 6
-}
-```
-
-#### GET /plugins/{plugin_name}
-
-Get detailed information about a specific plugin.
-
-**Headers:** `Authorization: Bearer <access_token>`
-
-**Path Parameters:**
-- `plugin_name` (string): Name of the plugin (e.g., "python", "javascript")
-
-**Response (200 OK):**
-```json
-{
-  "name": "python",
-  "language": "Python",
-  "version": "1.2.0-rc6",
-  "status": "active",
-  "supported_extensions": [".py", ".pyw"],
-  "features": ["syntax_analysis", "symbol_extraction", "documentation_parsing"],
-  "configuration": {
-    "include_private_symbols": true,
-    "parse_docstrings": true,
-    "follow_imports": false
-  },
-  "statistics": {
-    "files_indexed": 1542,
-    "symbols_extracted": 15420,
-    "last_indexing_time": "2025-01-01T12:00:00Z",
-    "average_processing_time_ms": 45
-  },
-  "health": {
-    "status": "healthy",
-    "last_check": "2025-01-01T12:30:00Z",
-    "error_count": 0
-  }
-}
-```
-
-### Indexing and File Management
+### Indexing
 
 #### POST /reindex
 
-Trigger re-indexing of the entire codebase or specific paths.
+Rebuild the index of the selected repository. **Access:** account
 
-**Headers:** `Authorization: Bearer <access_token>`
+**Query parameters:**
+- `path` (string, optional): Index only this existing file or directory of the
+  repository. This needs a ready index. Without it, the whole index is rebuilt.
+- `repository` (string, optional): Registered repository
 
-**Request Body:**
-```json
-{
-  "paths": ["/src", "/lib"],  // Optional: specific paths to reindex
-  "force": false,             // Optional: force reindex even if files unchanged
-  "background": true          // Optional: run in background
-}
-```
+The request returns when the work is finished. There is no job to query.
 
-**Response (202 Accepted):**
-```json
-{
-  "message": "Indexing started",
-  "job_id": "reindex-job-12345",
-  "status": "running",
-  "estimated_duration_seconds": 300
-}
-```
+**Response (200 OK):** `status` is `completed`. A full rebuild adds
+`mode: "staged_full"`, `indexed_files` and `commit`. With `path`, the response
+contains `status` and `message`.
 
-#### GET /reindex/status/{job_id}
-
-Get status of a reindexing job.
-
-**Headers:** `Authorization: Bearer <access_token>`
-
-**Response (200 OK):**
-```json
-{
-  "job_id": "reindex-job-12345",
-  "status": "completed",
-  "progress": {
-    "files_processed": 2500,
-    "files_total": 2500,
-    "percentage": 100.0
-  },
-  "started_at": "2025-01-01T12:00:00Z",
-  "completed_at": "2025-01-01T12:05:00Z",
-  "duration_seconds": 300,
-  "results": {
-    "files_added": 50,
-    "files_updated": 200,
-    "files_removed": 10,
-    "symbols_extracted": 5420,
-    "errors": []
-  }
-}
-```
-
-#### GET /files
-
-List indexed files with optional filtering.
-
-**Headers:** `Authorization: Bearer <access_token>`
-
-**Query Parameters:**
-- `language` (string, optional): Filter by programming language
-- `path` (string, optional): Filter by file path pattern
-- `modified_since` (string, optional): ISO datetime filter
-- `limit` (integer, optional): Maximum results (default: 50, max: 500)
-- `offset` (integer, optional): Result offset for pagination
-
-**Response (200 OK):**
-```json
-{
-  "files": [
-    {
-      "path": "/src/auth.py",
-      "language": "python",
-      "size_bytes": 5420,
-      "lines_of_code": 180,
-      "symbol_count": 12,
-      "last_modified": "2025-01-01T10:30:00Z",
-      "last_indexed": "2025-01-01T12:00:00Z",
-      "checksum": "sha256:abc123..."
-    }
-  ],
-  "total_files": 2500,
-  "limit": 50,
-  "offset": 0
-}
-```
+**Errors:** 403 for a path outside the repository or `MCP_ALLOWED_ROOTS`, 404 for a missing path, 409
+if the rebuild was refused or failed, 503 if the repository is not available.
 
 ### System Status and Health
 
-#### GET /health
-
-Get system health status (no authentication required).
-
-**Response (200 OK):**
-```json
-{
-  "status": "healthy",
-  "timestamp": "2025-01-01T12:30:00Z",
-  "version": "1.2.0-rc6",
-  "environment": "production",
-  "components": {
-    "database": {
-      "status": "healthy",
-      "response_time_ms": 5,
-      "connections_active": 8,
-      "connections_max": 20
-    },
-    "cache": {
-      "status": "healthy",
-      "response_time_ms": 2,
-      "memory_usage_mb": 128,
-      "hit_rate": 0.85
-    },
-    "plugins": {
-      "status": "healthy",
-      "active_count": 6,
-      "total_count": 6
-    },
-    "file_watcher": {
-      "status": "healthy",
-      "files_watched": 2500,
-      "events_processed": 150
-    }
-  },
-  "metrics": {
-    "uptime_seconds": 86400,
-    "requests_total": 15420,
-    "requests_per_second": 12.5,
-    "response_time_avg_ms": 85
-  }
-}
-```
-
-#### GET /health/detailed
-
-Get detailed health information (requires authentication).
-
-**Headers:** `Authorization: Bearer <access_token>`
-
-**Response (200 OK):**
-```json
-{
-  "status": "healthy",
-  "timestamp": "2025-01-01T12:30:00Z",
-  "detailed_checks": {
-    "database_connectivity": {
-      "status": "healthy",
-      "details": "PostgreSQL connection pool healthy",
-      "response_time_ms": 5
-    },
-    "redis_connectivity": {
-      "status": "healthy", 
-      "details": "Redis cluster responding normally",
-      "response_time_ms": 2
-    },
-    "disk_space": {
-      "status": "healthy",
-      "details": "Disk usage: 45% (2.1GB / 4.7GB)",
-      "usage_percentage": 45
-    },
-    "memory_usage": {
-      "status": "healthy",
-      "details": "Memory usage: 1.2GB / 2.0GB",
-      "usage_percentage": 60
-    },
-    "plugin_health": {
-      "status": "healthy",
-      "details": "All 6 plugins responding normally",
-      "plugin_statuses": {
-        "python": "healthy",
-        "javascript": "healthy",
-        "c": "healthy",
-        "cpp": "healthy",
-        "dart": "healthy", 
-        "html_css": "healthy"
-      }
-    }
-  }
-}
-```
+| Endpoint | Access | Purpose |
+| --- | --- | --- |
+| `GET /health` | public | Returns `status`, `service` and `timestamp` |
+| `GET /ready` | public | 200 when the gateway is initialized, otherwise 503 |
+| `GET /liveness` | public | Returns `{"status": "ok"}` |
+| `GET /health/detailed` | admin | Overall health and the result of every component check |
+| `GET /health/{component}` | admin | One component: `system`, `memory`, `disk`, `database` or `plugins` |
+| `GET /status` | account | Server, index and repository status |
 
 #### GET /status
 
-Get comprehensive system status and statistics.
+The response contains `status`, `plugins` (a number), `indexed_files` (`total`
+and `by_language`), `database`, `cache`, `search_capabilities`,
+`profile_hydration`, `semantic_setup`, `language_detection`, `repositories` and
+`version`, the package version.
 
-**Headers:** `Authorization: Bearer <access_token>`
+### Metrics
 
-**Response (200 OK):**
-```json
-{
-  "system": {
-    "version": "1.2.0-rc6",
-    "environment": "production",
-    "uptime_seconds": 86400,
-    "started_at": "2025-01-01T00:00:00Z"
-  },
-  "indexing": {
-    "total_files": 2500,
-    "total_symbols": 25420,
-    "languages": {
-      "python": {"files": 1542, "symbols": 15420},
-      "javascript": {"files": 856, "symbols": 8420},
-      "c": {"files": 102, "symbols": 1580}
-    },
-    "last_full_index": "2025-01-01T06:00:00Z",
-    "last_incremental_index": "2025-01-01T12:00:00Z"
-  },
-  "performance": {
-    "avg_symbol_lookup_ms": 12,
-    "avg_search_time_ms": 85,
-    "cache_hit_rate": 0.85,
-    "requests_per_second": 12.5
-  },
-  "storage": {
-    "database_size_mb": 145,
-    "cache_size_mb": 128,
-    "index_size_mb": 89
-  }
-}
-```
-
-### Metrics and Monitoring
-
-#### GET /metrics
-
-Prometheus-compatible metrics endpoint (no authentication required).
-
-**Response (200 OK):**
-```text
-# HELP mcp_requests_total Total number of requests
-# TYPE mcp_requests_total counter
-mcp_requests_total{method="GET",endpoint="/symbol"} 1542.0
-
-# HELP mcp_request_duration_seconds Request duration in seconds
-# TYPE mcp_request_duration_seconds histogram
-mcp_request_duration_seconds_bucket{le="0.1"} 1200.0
-mcp_request_duration_seconds_bucket{le="0.5"} 1500.0
-mcp_request_duration_seconds_bucket{le="1.0"} 1540.0
-mcp_request_duration_seconds_bucket{le="+Inf"} 1542.0
-
-# HELP mcp_active_users Current number of active users
-# TYPE mcp_active_users gauge
-mcp_active_users 25.0
-
-# HELP mcp_indexed_files_total Total number of indexed files
-# TYPE mcp_indexed_files_total gauge
-mcp_indexed_files_total{language="python"} 1542.0
-mcp_indexed_files_total{language="javascript"} 856.0
-```
-
-#### GET /metrics/business
-
-Business metrics and KPIs (requires authentication).
-
-**Headers:** `Authorization: Bearer <access_token>`
-
-**Response (200 OK):**
-```json
-{
-  "timestamp": "2025-01-01T12:30:00Z",
-  "period": "24h",
-  "metrics": {
-    "searches_performed": 1542,
-    "symbols_looked_up": 856,
-    "unique_users": 25,
-    "popular_languages": [
-      {"language": "python", "usage_percentage": 65.2},
-      {"language": "javascript", "usage_percentage": 28.1},
-      {"language": "c", "usage_percentage": 6.7}
-    ],
-    "top_search_terms": [
-      {"term": "authenticate", "count": 45},
-      {"term": "validate", "count": 32},
-      {"term": "parse", "count": 28}
-    ],
-    "performance_slo": {
-      "symbol_lookup_p95_ms": 45,
-      "search_p95_ms": 180,
-      "availability_percentage": 99.9
-    }
-  }
-}
-```
+| Endpoint | Access | Purpose |
+| --- | --- | --- |
+| `GET /metrics` | admin | Metrics in Prometheus text format |
+| `GET /metrics/json` | account | Metrics as JSON |
 
 ### Cache Management
 
-#### DELETE /cache
+| Endpoint | Access | Purpose |
+| --- | --- | --- |
+| `GET /cache/stats` | account | Show cache statistics |
+| `POST /cache/clear` | admin | Remove all entries |
+| `POST /cache/invalidate` | admin | Remove entries by tag; the body is a JSON list of tags |
+| `POST /cache/invalidate/files` | admin | Remove entries by file; the body is a JSON list of paths |
+| `POST /cache/invalidate/semantic` | admin | Remove semantic search entries |
+| `POST /cache/cleanup` | admin | Remove expired entries |
+| `POST /cache/warm` | admin | Placeholder: stores a dummy value for each key |
 
-Clear application cache (admin only).
+### Graph
 
-**Headers:** `Authorization: Bearer <admin_access_token>`
-
-**Query Parameters:**
-- `type` (string, optional): Cache type to clear ("search", "symbols", "all")
-
-**Response (200 OK):**
-```json
-{
-  "message": "Cache cleared successfully",
-  "cache_type": "all",
-  "items_cleared": 1542
-}
-```
-
-#### GET /cache/stats
-
-Get cache statistics.
-
-**Headers:** `Authorization: Bearer <access_token>`
-
-**Response (200 OK):**
-```json
-{
-  "cache_stats": {
-    "total_size_mb": 128,
-    "total_items": 5420,
-    "hit_rate": 0.85,
-    "miss_rate": 0.15,
-    "evictions": 42
-  },
-  "cache_types": {
-    "search_results": {
-      "size_mb": 64,
-      "items": 2500,
-      "hit_rate": 0.82,
-      "ttl_seconds": 600
-    },
-    "symbol_lookups": {
-      "size_mb": 48,
-      "items": 2420,
-      "hit_rate": 0.89,
-      "ttl_seconds": 1800
-    },
-    "file_metadata": {
-      "size_mb": 16,
-      "items": 500,
-      "hit_rate": 0.95,
-      "ttl_seconds": 3600
-    }
-  }
-}
-```
+| Endpoint | Access | Purpose |
+| --- | --- | --- |
+| `GET /graph/status` | account | Show whether graph features are available |
+| `GET /graph/dependencies/{symbol}` | account | What a symbol depends on; `max_depth` defaults to 3 |
+| `GET /graph/dependents/{symbol}` | account | What depends on a symbol; `max_depth` defaults to 3 |
+| `GET /graph/hotspots` | account | Highly connected symbols; `top_n` defaults to 10 |
+| `GET /graph/search` | account | Search with related code; requires `q`. No `score` while `MCP_ALLOWED_ROOTS` is set |
+| `POST /graph/context` | account | Select context; the JSON body contains the list `symbols` |
+| `POST /graph/initialize` | admin | Build the graph; the optional body is a JSON list of file paths. 403 if one is outside `MCP_ALLOWED_ROOTS` |
 
 ## Error Responses
 
-### Standard Error Format
-
-All API errors follow this format:
+An error has an HTTP status code and a `detail` field. `detail` is a text or an
+object. Objects usually contain `code` or `error`:
 
 ```json
 {
-  "detail": "Human-readable error message",
-  "error_code": "MACHINE_READABLE_CODE",
-  "timestamp": "2025-01-01T12:30:00Z",
-  "request_id": "req-12345",
-  "errors": [  // Optional: for validation errors
-    {
-      "field": "username",
-      "message": "Username is required",
-      "code": "REQUIRED"
-    }
-  ]
+  "detail": {
+    "code": "unsupported_search_filters"
+  }
 }
 ```
 
-### Common Error Codes
-
-- **400 Bad Request**: Invalid request parameters
-  ```json
-  {
-    "detail": "Invalid search query parameters",
-    "error_code": "INVALID_PARAMETERS"
-  }
-  ```
-
-- **401 Unauthorized**: Missing or invalid authentication
-  ```json
-  {
-    "detail": "Access token is required",
-    "error_code": "MISSING_TOKEN"
-  }
-  ```
-
-- **403 Forbidden**: Insufficient permissions
-  ```json
-  {
-    "detail": "Admin privileges required for this operation",
-    "error_code": "INSUFFICIENT_PERMISSIONS"
-  }
-  ```
-
-- **404 Not Found**: Resource not found
-  ```json
-  {
-    "detail": "Plugin 'unknown' not found",
-    "error_code": "PLUGIN_NOT_FOUND"
-  }
-  ```
-
-- **429 Too Many Requests**: Rate limit exceeded
-  ```json
-  {
-    "detail": "Rate limit exceeded. Try again in 60 seconds",
-    "error_code": "RATE_LIMIT_EXCEEDED",
-    "retry_after": 60
-  }
-  ```
-
-- **500 Internal Server Error**: Server error
-  ```json
-  {
-    "detail": "An internal error occurred while processing the request",
-    "error_code": "INTERNAL_ERROR"
-  }
-  ```
+- **400**: Invalid request. Also returned if the path or the query contains `..`
+  or script text such as `<script`.
+- **401**: Missing, invalid or expired token
+- **403**: The account may not use this endpoint
+- **404**: Unknown endpoint or path
+- **409**: Refused, for example because the index is being rebuilt
+- **413**: Request body larger than 10 MiB
+- **415**: Unsupported content type
+- **422**: Missing or invalid parameter; `detail` is a list. For the body of
+  `/api/v1/auth/refresh` and `/api/v1/auth/logout` it is an object
+- **429**: Rate limit exceeded
+- **500**: Internal error
+- **503**: The gateway or the selected index is not ready
 
 ## Rate Limiting
 
-The API implements rate limiting to ensure fair usage:
-
-- **General endpoints**: 100 requests per hour per user
-- **Search endpoints**: 60 requests per hour per user
-- **Authentication endpoints**: 10 requests per minute per IP
-
-Rate limit headers are included in responses:
-
-```http
-X-RateLimit-Limit: 100
-X-RateLimit-Remaining: 95
-X-RateLimit-Reset: 1640995200
-```
-
-## Pagination
-
-List endpoints support pagination using `limit` and `offset` parameters:
-
-```bash
-# Get second page of 50 results
-GET /files?limit=50&offset=50
-```
-
-Response includes pagination metadata:
-
-```json
-{
-  "data": [...],
-  "pagination": {
-    "total": 2500,
-    "limit": 50,
-    "offset": 50,
-    "has_next": true,
-    "has_prev": true
-  }
-}
-```
-
-## WebSocket Support
-
-Real-time updates are available via WebSocket connections:
-
-```javascript
-// Connect to WebSocket
-const ws = new WebSocket('wss://api.yourdomain.com/ws');
-
-// Authenticate
-ws.send(JSON.stringify({
-  type: 'auth',
-  token: 'your-access-token'
-}));
-
-// Subscribe to indexing updates
-ws.send(JSON.stringify({
-  type: 'subscribe',
-  channel: 'indexing'
-}));
-
-// Receive updates
-ws.onmessage = (event) => {
-  const data = JSON.parse(event.data);
-  console.log('Update:', data);
-};
-```
+Each client address may send 100 requests per minute, over all endpoints. Change
+this with `RATE_LIMIT_REQUESTS` and `RATE_LIMIT_WINDOW_MINUTES`. Above the limit
+the gateway returns HTTP 429. It sends no rate limit headers.
 
 ## OpenAPI Specification
 
-Interactive API documentation is available at:
+The gateway serves these pages without a token:
 
-- **Swagger UI**: `https://api.yourdomain.com/docs`
-- **ReDoc**: `https://api.yourdomain.com/redoc`
-- **OpenAPI JSON**: `https://api.yourdomain.com/openapi.json`
+- **Swagger UI**: `/docs`
+- **ReDoc**: `/redoc`
+- **OpenAPI JSON**: `/openapi.json`

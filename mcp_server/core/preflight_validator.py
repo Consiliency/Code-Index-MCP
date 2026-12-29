@@ -37,7 +37,7 @@ class PreFlightValidator:
         """
         logger.info("Starting pre-flight validation...")
 
-        results = {
+        results: Dict[str, Any] = {
             "timestamp": datetime.now().isoformat(),
             "duration_ms": 0,
             "overall_status": "pending",
@@ -90,7 +90,12 @@ class PreFlightValidator:
 
     async def _validate_mcp_tools(self) -> Dict[str, Any]:
         """Validate MCP tool availability."""
-        result = {"status": "pending", "critical": True, "details": {}, "issues": []}
+        result: Dict[str, Any] = {
+            "status": "pending",
+            "critical": True,
+            "details": {},
+            "issues": [],
+        }
 
         try:
             # Check if we're in a sub-agent context
@@ -143,7 +148,12 @@ class PreFlightValidator:
 
     async def _validate_index_availability(self) -> Dict[str, Any]:
         """Validate that required indexes are available."""
-        result = {"status": "pending", "critical": True, "details": {}, "issues": []}
+        result: Dict[str, Any] = {
+            "status": "pending",
+            "critical": True,
+            "details": {},
+            "issues": [],
+        }
 
         try:
             from mcp_server.config.settings import get_settings
@@ -207,7 +217,12 @@ class PreFlightValidator:
 
     async def _validate_configuration(self) -> Dict[str, Any]:
         """Validate MCP configuration files."""
-        result = {"status": "pending", "critical": False, "details": {}, "issues": []}
+        result: Dict[str, Any] = {
+            "status": "pending",
+            "critical": False,
+            "details": {},
+            "issues": [],
+        }
 
         try:
             # Check for .mcp.json
@@ -264,7 +279,12 @@ class PreFlightValidator:
 
     async def _validate_environment(self) -> Dict[str, Any]:
         """Validate environment setup."""
-        result = {"status": "pending", "critical": False, "details": {}, "issues": []}
+        result: Dict[str, Any] = {
+            "status": "pending",
+            "critical": False,
+            "details": {},
+            "issues": [],
+        }
 
         try:
             # Check critical environment variables
@@ -307,7 +327,12 @@ class PreFlightValidator:
 
     async def _validate_dependencies(self) -> Dict[str, Any]:
         """Validate required dependencies."""
-        result = {"status": "pending", "critical": False, "details": {}, "issues": []}
+        result: Dict[str, Any] = {
+            "status": "pending",
+            "critical": False,
+            "details": {},
+            "issues": [],
+        }
 
         try:
             # Check for required commands
@@ -358,7 +383,12 @@ class PreFlightValidator:
 
     async def _validate_permissions(self) -> Dict[str, Any]:
         """Validate file system permissions."""
-        result = {"status": "pending", "critical": False, "details": {}, "issues": []}
+        result: Dict[str, Any] = {
+            "status": "pending",
+            "critical": False,
+            "details": {},
+            "issues": [],
+        }
 
         try:
             # Check write permissions in key directories

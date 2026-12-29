@@ -17,6 +17,7 @@ from typing import List
 
 import pytest
 
+from mcp_server.artifacts.semantic_profiles import EmbeddingServerMismatch
 from mcp_server.config.settings import ModelEndpointRefused
 from mcp_server.interfaces.inference_contracts import (
     CONTRACT_VERSION,
@@ -336,7 +337,7 @@ def test_openai_embed_backcompat_raises_on_dimension_mismatch():
     """Existing embed() behavior: dimension mismatch fails closed."""
     p = _make_openai(dimension=4)
     p.vector_dimension = 8  # served vectors are len 4, expectation is 8
-    with pytest.raises(RuntimeError, match="dimension mismatch"):
+    with pytest.raises(EmbeddingServerMismatch, match="dimension mismatch"):
         p.embed(["a"], input_type="document")
 
 
@@ -510,6 +511,22 @@ def test_hosted_embedding_endpoint_needs_a_real_key(monkeypatch, key):
         "m", 4, api_key="synthetic-key", base_url="https://api.openai.com/v1"
     )
     assert hosted.client.api_key == "synthetic-key"
+
+
+@pytest.mark.parametrize("key", [None, "", " "])
+def test_the_openai_key_stands_in_for_no_other_variable(monkeypatch, key):
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-openai-key")
+    own = {"api_key": key, "base_url": "http://ai:8001/v1"}
+    named = OpenAICompatibleEmbeddingProvider("m", 4, api_key_env="PROFILE_KEY", **own)
+    assert named.client.api_key == "vllm-local"
+    with pytest.raises(ModelEndpointRefused, match="^Set PROFILE_KEY to a real key"):
+        OpenAICompatibleEmbeddingProvider(
+            "m", 4, api_key=key, base_url="https://api.openai.com/v1", api_key_env="PROFILE_KEY"
+        )
+    # Without a name, or with this one, the variable is still read.
+    for name in (None, "OPENAI_API_KEY"):
+        default = OpenAICompatibleEmbeddingProvider("m", 4, api_key_env=name, **own)
+        assert default.client.api_key == "synthetic-openai-key"
 
 
 @pytest.mark.parametrize("url", ["https://api.openai.com/v1", "https://vllm.corp.example/v1"])

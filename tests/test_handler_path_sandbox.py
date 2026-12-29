@@ -1,8 +1,8 @@
 """SL-1 — Handler-level path sandbox tests.
 
 Tests that search_code, symbol_lookup, and summarize_sample reject
-repository/path args that lie outside MCP_ALLOWED_ROOTS, and that
-write_summaries (no path args) is unaffected.
+repository/path args that lie outside MCP_ALLOWED_ROOTS and answer only with
+files inside it, and that write_summaries (no path args) is unaffected.
 """
 
 from __future__ import annotations
@@ -786,3 +786,261 @@ def test_status_semantic_flags_require_usable_runtime_indexer():
     assert payload["features"]["semantic_search_configured"] is True
     assert payload["features"]["semantic_search_enabled"] is False
     assert payload["features"]["semantic_indexer_active"] is False
+
+
+# ---------------------------------------------------------------------------
+# Answers: MCP_ALLOWED_ROOTS also limits what a selected repository may show
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(params=["path", "name", "id", "default"])
+def selected(request, tmp_path, monkeypatch):
+    """One repository, selected in every way a tool accepts; only ``open`` may be shown."""
+    from mcp_server.health.repository_readiness import (
+        RepositoryReadiness,
+        RepositoryReadinessState,
+    )
+
+    root = tmp_path / "repo"
+    for name in ("open", "closed"):
+        (root / name).mkdir(parents=True)
+        (root / name / "code.py").write_text("def thing(): ...\n", encoding="utf-8")
+    # A path selector is itself checked, so it has to lie inside the roots.
+    selector = {"path": str(root / "open"), "name": "repo", "id": "repo-id", "default": None}
+    by_path = request.param in ("path", "default")
+    readiness = RepositoryReadiness(
+        state=RepositoryReadinessState.READY,
+        repository_id="repo-id",
+        repository_name="repo",
+        registered_path=str(root),
+        requested_path=str(root) if by_path else None,
+        current_commit="abc",
+        last_indexed_commit="abc",
+    )
+    store = MagicMock()
+    store.db_path = str(tmp_path / "index.db")
+    store.get_chunk_scheme_status.return_value = ("compatible", None, None)
+    ctx = SimpleNamespace(
+        repo_id="repo-id",
+        workspace_root=root,
+        sqlite_store=store,
+        registry_entry=SimpleNamespace(),
+    )
+    resolver = MagicMock()
+    resolver.classify.return_value = readiness
+    resolver.resolve.return_value = ctx
+    monkeypatch.delenv("MCP_ALLOWED_ROOTS", raising=False)
+    # Without the setting, the fallback roots must not hide anything.
+    monkeypatch.setenv("MCP_WORKSPACE_ROOT", str(tmp_path / "elsewhere"))
+    repository = selector[request.param]
+    return SimpleNamespace(
+        arguments={"repository": repository} if repository else {},
+        by_path=request.param == "path",
+        root=root,
+        store=store,
+        resolver=resolver,
+        dispatcher=_mock_dispatcher(),
+        open=str(root / "open" / "code.py"),
+        closed=str(root / "closed" / "code.py"),
+        restrict=lambda: monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(root / "open")),
+    )
+
+
+def _hit(path: str, snippet: str) -> dict:
+    return {"file": path, "line": 1, "snippet": snippet, "symbol": "thing"}
+
+
+class TestAnswersStayInsideAllowedRoots:
+    def _search(self, selected, **kwargs):
+        from mcp_server.cli.tool_handlers import handle_search_code
+
+        return _parsed(
+            _run(
+                handle_search_code(
+                    arguments={"query": "thing", **selected.arguments},
+                    dispatcher=selected.dispatcher,
+                    repo_resolver=selected.resolver,
+                    **kwargs,
+                )
+            )
+        )
+
+    def _lookup(self, selected):
+        from mcp_server.cli.tool_handlers import handle_symbol_lookup
+
+        return _parsed(
+            _run(
+                handle_symbol_lookup(
+                    arguments={"symbol": "thing", **selected.arguments},
+                    dispatcher=selected.dispatcher,
+                    repo_resolver=selected.resolver,
+                )
+            )
+        )
+
+    @pytest.mark.parametrize("relative", [False, True])
+    def test_search_code(self, selected, relative):
+        closed = "closed/code.py" if relative else selected.closed
+        opened = "open/code.py" if relative else selected.open
+        selected.dispatcher.search.side_effect = lambda *a, **k: iter(
+            [_hit(closed, "hidden"), _hit(opened, "shown")]
+        )
+        if not selected.by_path:  # Without roots, a path must lie in the workspace.
+            assert [r["snippet"] for r in self._search(selected)] == ["hidden", "shown"]
+
+        selected.restrict()
+        assert [r["snippet"] for r in self._search(selected)] == ["shown"]
+
+        selected.dispatcher.search.side_effect = lambda *a, **k: iter([_hit(closed, "hidden")])
+        nothing = self._search(selected)
+        assert nothing["results"] == []
+        assert nothing["message"].startswith("No results found in index")
+        assert "hidden" not in json.dumps(nothing)
+
+    def test_search_code_summarizes_only_what_it_shows(self, selected):
+        selected.dispatcher.search.side_effect = lambda *a, **k: iter(
+            [_hit(selected.closed, "hidden"), _hit(selected.open, "shown")]
+        )
+        selected.store.find_chunk_at_line.side_effect = lambda path, line: {"chunk_hash": path}
+        summarizer = MagicMock()
+        summarizer.can_summarize.return_value = True
+        selected.restrict()
+
+        self._search(selected, sqlite_store=selected.store, lazy_summarizer=summarizer)
+
+        queued = [call.args[0]["chunk_hash"] for call in summarizer.enqueue.call_args_list]
+        assert queued == [selected.open]
+
+    @pytest.mark.parametrize("relative", [False, True])
+    def test_symbol_lookup(self, selected, relative):
+        def define(path):
+            selected.dispatcher.lookup.return_value = {
+                "symbol": "thing",
+                "kind": "function",
+                "language": "python",
+                "signature": "def thing()",
+                "doc": "hidden",
+                "defined_in": path,
+                "line": 1,
+                "span": (0, 5),
+            }
+
+        define("closed/code.py" if relative else selected.closed)
+        if not selected.by_path:
+            assert self._lookup(selected)["defined_in"] == selected.closed
+
+        selected.restrict()
+        answer = self._lookup(selected)
+        assert answer["result"] == "not_found"
+        assert "hidden" not in json.dumps(answer) and "closed" not in json.dumps(answer)
+
+        define("open/code.py" if relative else selected.open)
+        assert self._lookup(selected)["defined_in"] == selected.open
+
+    @pytest.mark.parametrize("relative", [False, True])
+    def test_summarize_sample_reads_only_the_allowed_roots(self, selected, monkeypatch, relative):
+        import sqlite3
+
+        from mcp_server.cli import tool_handlers
+        from mcp_server.cli.tool_handlers import handle_summarize_sample
+        from mcp_server.indexing import summarization
+        from mcp_server.storage import sqlite_store
+
+        with sqlite3.connect(selected.store.db_path) as conn:
+            conn.executescript(
+                "CREATE TABLE files (id INTEGER, path TEXT, language TEXT);"
+                "CREATE TABLE symbols (id INTEGER, name TEXT);"
+                "CREATE TABLE code_chunks (chunk_id, line_start, line_end, content, node_type,"
+                " parent_chunk_id, language, symbol_id, file_id, chunk_index);"
+            )
+            closed = "closed/code.py" if relative else selected.closed
+            opened = "open/code.py" if relative else selected.open
+            rows = [(i, closed, "python") for i in range(1, 9)]
+            conn.executemany("INSERT INTO files VALUES (?,?,?)", rows)
+            conn.execute("INSERT INTO files VALUES (9, ?, 'python')", (opened,))
+        monkeypatch.chdir(selected.root)
+        read: list[str] = []
+
+        class Summarizer:
+            def __init__(self, **kwargs):
+                pass
+
+            async def summarize_file_chunks(self, *, file_path, **kwargs):
+                read.append(file_path)
+                raise RuntimeError
+
+        monkeypatch.setattr(summarization, "FileBatchSummarizer", Summarizer)
+        monkeypatch.setattr(sqlite_store, "assert_chunk_scheme_readable", lambda conn: None)
+        writer = MagicMock()
+        writer.can_summarize.return_value = True
+
+        def sample(**arguments):
+            read.clear()
+            return _parsed(
+                _run(
+                    handle_summarize_sample(
+                        arguments={**selected.arguments, **arguments},
+                        dispatcher=selected.dispatcher,
+                        repo_resolver=selected.resolver,
+                        lazy_summarizer=writer,
+                    )
+                )
+            )
+
+        if not selected.by_path:
+            assert sample(n=9)["files_processed"] == 9
+
+        selected.restrict()
+        # The one file that may be shown is found, however many others there are.
+        answer = sample(n=1)
+        assert read == [opened]
+        assert [f["file_path"] for f in answer["files"]] == [opened]
+
+        # No more files are read than were asked for, and none is checked in vain.
+        with sqlite3.connect(selected.store.db_path) as conn:
+            conn.executemany("INSERT INTO files VALUES (?, ?, 'python')", [(10, opened)] * 200)
+        checked: list[str] = []
+        check = tool_handlers.may_show
+        monkeypatch.setattr(
+            tool_handlers, "may_show", lambda path, *a: checked.append(path) or check(path, *a)
+        )
+        assert sample(n=2)["files_processed"] == 2
+        assert read == [opened] * 2
+        assert len(checked) < 100
+        monkeypatch.setattr(tool_handlers, "may_show", check)
+
+        if relative and not selected.by_path:
+            # An allowed working directory does not open up a repository elsewhere.
+            workspace = selected.root.parent / "workspace"
+            (workspace / "closed").mkdir(parents=True)
+            (workspace / "closed" / "code.py").write_text("pass\n", encoding="utf-8")
+            monkeypatch.chdir(workspace)
+            monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(workspace))
+            assert sample(n=9)["files"] == []
+            assert read == []
+
+
+@pytest.mark.parametrize("roots", ["", "  "])
+def test_empty_allowed_roots_hide_nothing(tmp_path, monkeypatch, roots):
+    from mcp_server.security.path_allowlist import may_show
+
+    monkeypatch.setenv("MCP_ALLOWED_ROOTS", roots)
+    assert may_show("/anywhere/code.py", tmp_path)
+    assert may_show("", tmp_path)
+
+
+def test_a_link_out_of_the_allowed_roots_is_hidden(tmp_path, monkeypatch):
+    from mcp_server.security.path_allowlist import may_show
+
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    (tmp_path / "outside.py").write_text("x = 1\n", encoding="utf-8")
+    (allowed / "link.py").symlink_to(tmp_path / "outside.py")
+    monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(allowed))
+
+    assert may_show("code.py", allowed)
+    assert not may_show("link.py", allowed)
+    assert not may_show("../outside.py", allowed)
+    # An answer that does not say where it comes from cannot be checked.
+    assert not may_show("", allowed)
+    assert not may_show(None, allowed)

@@ -1,3 +1,5 @@
+> **Historical artifact — as-of 2025-06-28, may not reflect current behavior**
+
 # Code-Index-MCP Documentation Table of Contents
 Generated: 2025-01-30
 
