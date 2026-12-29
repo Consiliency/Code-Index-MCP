@@ -69,6 +69,8 @@ def test_decision_artifact_states_exactly_one_allowed_decision():
 
     assert matches == ["stay on RC/public-alpha"]
     assert "Final decision: `stay on RC/public-alpha`" in text
+    # Both places that state the decision must agree.
+    assert text.count("Final decision: `stay on RC/public-alpha`.") == 2
     assert "Next command: `codex-phase-roadmap-builder specs/phase-plans-v4.md`" in text
 
 
