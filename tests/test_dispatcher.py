@@ -1259,6 +1259,31 @@ _BOUNDED_PYTHON_REASONS = {
     "tests/integration/__init__.py": "exact_integration_package_marker_rebound",
     "tests/integration/obs/test_obs_smoke.py": "exact_integration_obs_smoke_rebound",
 }
+# The Python plugin keeps its own, shorter list for files it is asked to index directly.
+_PLUGIN_BOUNDED_CHUNK_PATHS = {
+    "mcp_server/visualization/quick_charts.py",
+    "scripts/claude_code_behavior_simulator.py",
+    "scripts/consolidate_real_performance_data.py",
+    "scripts/create_multi_repo_visual_report.py",
+    "scripts/create_semantic_embeddings.py",
+    "scripts/demo_centralized_indexes.py",
+    "scripts/quick_mcp_vs_native_validation.py",
+    "scripts/reindex_current_repository.py",
+    "scripts/verify_embeddings.py",
+    "tests/docs/test_gabase_ga_readiness_contract.py",
+    "tests/docs/test_gaclose_evidence_closeout.py",
+    "tests/docs/test_garc_rc_soak_contract.py",
+    "tests/docs/test_garel_ga_release_contract.py",
+    "tests/docs/test_p23_doc_truth.py",
+    "tests/docs/test_p8_deployment_security.py",
+    "tests/docs/test_semdogfood_evidence_contract.py",
+    "tests/docs/test_semincr_contract.py",
+    "tests/security/fixtures/mock_plugin/__init__.py",
+    "tests/security/fixtures/mock_plugin/plugin.py",
+    "tests/security/test_p24_sandbox_degradation.py",
+    "tests/security/test_route_auth_coverage.py",
+    "tests/test_artifact_publish_race.py",
+}
 _BOUNDED_MARKDOWN_REASONS = {
     ".claude/commands/execute-lane.md": "claude_execute_lane_path",
     ".claude/commands/plan-phase.md": "claude_plan_phase_path",
@@ -1534,58 +1559,93 @@ class TestEnhancedDispatcherProtocolConformance:
     def test_bounded_python_paths_store_symbols_and_text_without_chunks(
         self, tmp_path, monkeypatch
     ):
+        assert _EXACT_BOUNDED_PYTHON_PATHS == _BOUNDED_PYTHON_REASONS
         source = (
             "class Sample:\n    def run(self):\n        return 1\n\n"
             "    async def arun(self):\n        return 2\n\n"
             "async def fetch():\n    return 3\n\ndef main():\n    return 4\n"
         )
-        contents = {path: source for path in _BOUNDED_PYTHON_REASONS}
-        contents["scripts/helper.py"] = source
+        methods = [f"method_{number}" for number in range(8)]
+        functions = [f"function_{number}" for number in range(8)]
+        special = {
+            "tests/integration/__init__.py": ('"""Integration tests."""\n', []),
+            "scripts/check_index_languages.py": (
+                "print('Checking')\nfor table in ['files']:\n    print(table)\n",
+                [],
+            ),
+            "tests/integration/obs/test_obs_smoke.py": (
+                "import pytest\n\n@pytest.fixture(scope='module')\ndef gateway():\n    return 1\n\n"
+                "@pytest.fixture\nasync def token():\n    return 2\n\n"
+                "@pytest.mark.slow\nclass TestObs:\n"
+                "    @staticmethod\n    def test_log():\n        assert True\n",
+                ["gateway", "token", "TestObs", "test_log"],
+            ),
+            "scripts/index-artifact-upload-v2.py": (
+                "class Uploader:\n"
+                + "".join(f"    def {name}(self):\n        return 1\n\n" for name in methods)
+                + "".join(f"def {name}():\n    return 1\n\n" for name in functions),
+                ["Uploader", *methods, *functions],
+            ),
+        }
+        neighbours = [
+            "scripts/helper.py",
+            "scripts/utilities/helper.py",
+            "tests/docs/test_control.py",
+            "tests/integration/obs/test_control.py",
+            "tests/root_tests/test_control.py",
+            "tests/security/test_control.py",
+        ]
+        contents = {path: source for path in [*_BOUNDED_PYTHON_REASONS, *neighbours]}
+        contents.update({path: content for path, (content, _) in special.items()})
         contents[".mcp-index-bounded"] = "code-index-mcp-v1\n"
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: None)
 
         result, rows = _index_and_read_rows(tmp_path, contents)
 
-        assert result["indexed_files"] == len(_BOUNDED_PYTHON_REASONS) + 1
+        assert result["indexed_files"] == len(_BOUNDED_PYTHON_REASONS) + len(neighbours)
         assert result["failed_files"] == 0
         assert result["lexical_stage"] == "completed"
-        helper_symbols, helper_chunks, helper_metadata, _ = rows.pop("scripts/helper.py")
-        assert {"Sample", "run", "arun", "fetch", "main"} <= set(helper_symbols)
-        assert helper_chunks > 0
-        assert "bounded_path_reason" not in helper_metadata
+        names = ["Sample", "run", "arun", "fetch", "main"]
+        for path in neighbours:
+            symbols, chunks, metadata, _ = rows.pop(path)
+            assert set(names) <= set(symbols), path
+            assert chunks > 0, path
+            assert "bounded_path_reason" not in metadata, path
         assert {
             path: metadata["bounded_path_reason"] for path, (_, _, metadata, _) in rows.items()
         } == _BOUNDED_PYTHON_REASONS
         for path, (symbols, chunks, _, fts) in rows.items():
-            assert (symbols, chunks) == (["Sample", "run", "arun", "fetch", "main"], 0), path
-            assert fts == [source], path
+            _, expected = special.get(path, (source, names))
+            assert (symbols, chunks) == (expected, 0), path
+            assert fts == [contents[path]], path
 
-    def test_bounded_markdown_paths_store_headings_without_the_heavy_parser(
-        self, tmp_path, monkeypatch
-    ):
-        from mcp_server.plugins.markdown_plugin.plugin import MarkdownPlugin
-
-        def _unexpected(*_args, **_kwargs):
-            raise AssertionError("heavy Markdown path should not run for bounded files")
-
+    def test_bounded_markdown_paths_store_headings_without_chunks(self, tmp_path, monkeypatch):
         source = "# Title\n\n## Context\n\n### Detail\n- Keep headings searchable\n"
-        monkeypatch.setattr(MarkdownPlugin, "extract_structure", _unexpected)
-        monkeypatch.setattr(MarkdownPlugin, "chunk_document", _unexpected)
+        front_matter = "---\n# Not a heading\ntitle: Plan title\n---\n" + source
+        # One exact path and one path matched by a name rule.
+        titled = {"plans/phase-plan-v7-SEMJEDI.md", "plans/phase-plan-v7-SEMGARELTAIL.md"}
+        ordinary = ".claude/commands/review-phase.md"
+        contents = {
+            path: front_matter if path in titled else source
+            for path in [*_BOUNDED_MARKDOWN_REASONS, ordinary]
+        }
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: None)
 
-        result, rows = _index_and_read_rows(
-            tmp_path, {path: source for path in _BOUNDED_MARKDOWN_REASONS}
-        )
+        result, rows = _index_and_read_rows(tmp_path, contents)
 
-        assert result["indexed_files"] == len(_BOUNDED_MARKDOWN_REASONS)
+        assert result["indexed_files"] == len(_BOUNDED_MARKDOWN_REASONS) + 1
         assert result["failed_files"] == 0
         assert result["lexical_stage"] == "completed"
+        _, ordinary_chunks, ordinary_metadata, _ = rows.pop(ordinary)
+        assert ordinary_chunks > 0
+        assert "lightweight_reason" not in ordinary_metadata
         assert {
             path: metadata["lightweight_reason"] for path, (_, _, metadata, _) in rows.items()
         } == _BOUNDED_MARKDOWN_REASONS
         for path, (symbols, chunks, _, fts) in rows.items():
-            assert (symbols, chunks) == (["Title", "Title", "Context", "Detail"], 0), path
-            assert fts == [source], path
+            title = "Plan title" if path in titled else "Title"
+            assert (symbols, chunks) == ([title, "Title", "Context", "Detail"], 0), path
+            assert fts == [contents[path]], path
 
     def test_index_directory_persists_bounded_readme_without_per_symbol_store_calls(
         self, tmp_path, monkeypatch
@@ -3381,22 +3441,7 @@ class TestEnhancedDispatcherProtocolConformance:
             ).fetchone()[0]
         store.close()
         assert chunk_count > 0
-        assert "scripts/quick_mcp_vs_native_validation.py" in Plugin._BOUNDED_CHUNK_PATHS
-        assert "scripts/verify_embeddings.py" in Plugin._BOUNDED_CHUNK_PATHS
-        assert "scripts/claude_code_behavior_simulator.py" in Plugin._BOUNDED_CHUNK_PATHS
-        assert "scripts/create_semantic_embeddings.py" in Plugin._BOUNDED_CHUNK_PATHS
-        assert "scripts/consolidate_real_performance_data.py" in Plugin._BOUNDED_CHUNK_PATHS
-        assert "tests/docs/test_gaclose_evidence_closeout.py" in Plugin._BOUNDED_CHUNK_PATHS
-        assert "tests/docs/test_p8_deployment_security.py" in Plugin._BOUNDED_CHUNK_PATHS
-        assert "scripts/rerun_failed_native_tests.py" not in Plugin._BOUNDED_CHUNK_PATHS
-        assert "tests/test_artifact_publish_race.py" in Plugin._BOUNDED_CHUNK_PATHS
-        assert "tests/root_tests/run_reranking_tests.py" not in Plugin._BOUNDED_CHUNK_PATHS
-        assert "scripts/validate_mcp_comprehensive.py" not in Plugin._BOUNDED_CHUNK_PATHS
-        assert "mcp_server/visualization/quick_charts.py" in Plugin._BOUNDED_CHUNK_PATHS
-        assert "tests/root_tests/test_voyage_api.py" not in Plugin._BOUNDED_CHUNK_PATHS
-        assert "tests/test_benchmarks.py" not in Plugin._BOUNDED_CHUNK_PATHS
-        assert "tests/docs/test_mre2e_evidence_contract.py" not in Plugin._BOUNDED_CHUNK_PATHS
-        assert "tests/security/test_plugin_sandbox.py" not in Plugin._BOUNDED_CHUNK_PATHS
+        assert Plugin._BOUNDED_CHUNK_PATHS == _PLUGIN_BOUNDED_CHUNK_PATHS
 
     def test_index_directory_keeps_unrelated_status_markdown_on_heavy_path(
         self, tmp_path, monkeypatch

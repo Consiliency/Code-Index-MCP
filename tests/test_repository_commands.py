@@ -1,4 +1,3 @@
-import re
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -878,7 +877,6 @@ def test_status_does_not_report_stale_running_for_interrupted_later_test_pair(
 # Status prints one boundary line per bounded file or pair that exists in the checkout, plus
 # trace lines for three named handoffs. Each row is (files, trace status, last progress path,
 # in-flight path, every boundary line expected in the "Index Status" and trace sections).
-_BOUNDARY_LINE = re.compile(r"boundary|successor:|tail pair:")
 _STATUS_BOUNDARY_CASES = [
     pytest.param(
         ["scripts/create_multi_repo_visual_report.py"],
@@ -1315,6 +1313,19 @@ _STATUS_BOUNDARY_CASES = [
         id="legacy_codex_phase_loop_relapse_pair",
     ),
     pytest.param(
+        [
+            ".codex/phase-loop/archive/20260424T211515Z/events.jsonl",
+            ".codex/phase-loop/archive/20260424T211515Z/state.json",
+            ".codex/phase-loop/runs/20260427T071207Z-01-artpub-plan/heartbeat.json",
+            ".codex/phase-loop/runs/20260427T071207Z-01-artpub-plan/launch.json",
+        ],
+        "interrupted",
+        ".codex/phase-loop/runs/20260427T071207Z-01-artpub-plan/launch.json",
+        ".codex/phase-loop/runs/20260427T071207Z-01-artpub-plan/heartbeat.json",
+        [],
+        id="legacy_codex_phase_loop_heartbeat_pair",
+    ),
+    pytest.param(
         [".devcontainer/devcontainer.json"],
         "interrupted",
         ".devcontainer/devcontainer.json",
@@ -1533,6 +1544,13 @@ _STATUS_BOUNDARY_CASES = [
         id="semjedi_p4_phase_plan_markdown_boundary",
     ),
 ]
+# A row may show only the paths in its own trace and expected lines, anywhere in the output.
+_STATUS_PATHS = {
+    path
+    for files, _, last_progress, in_flight, _ in (case.values for case in _STATUS_BOUNDARY_CASES)
+    for path in (*files, last_progress, in_flight)
+    if path
+} | {".phase-loop/runs/", "tests/fixtures/multi_repo.py", "tests/test_reindex_resume.py"}
 
 
 @pytest.mark.parametrize(
@@ -1621,17 +1639,32 @@ def test_status_reports_exactly_the_boundaries_present(
     result = CliRunner().invoke(repository, ["status"])
 
     assert result.exit_code == 0, result.output
-    assert f"Trace status: {trace_status}" in result.output
-    assert ("Trace freshness: stale-running snapshot" in result.output) == (
-        trace_status == "running"
-    )
-    for label, relative in (("Last progress path", last_progress), ("In-flight path", in_flight)):
-        shown = [line for line in result.output.splitlines() if f"{label}: " in line]
-        assert shown == ([f"  {label}: {repo / relative}"] if relative else [])
-    boundaries = [
-        line.strip() for line in result.output.splitlines() if _BOUNDARY_LINE.search(line)
+    expected = [line.format(repo=repo) for line in expected]
+    lexical = [line for line in expected if line.startswith("Lexical boundary: ")]
+    handoffs = [line for line in expected if line not in lexical]
+    trace_lines = [
+        f"Trace status: {trace_status}",
+        "Trace stage: lexical_walking",
+        "Trace stage family: lexical",
+        "Trace timestamp: 2026-04-29T18:52:55Z",
+        *(["Trace freshness: stale-running snapshot"] if trace_status == "running" else []),
+        "Trace blocker source: lexical_mutation",
+        "Trace current commit: abcdef123456",
+        "Trace indexed commit before: oldercommit",
+        *([f"Last progress path: {repo / last_progress}"] if last_progress else []),
+        *([f"In-flight path: {repo / in_flight}"] if in_flight else []),
+        *handoffs,
     ]
-    assert boundaries == [line.format(repo=repo) for line in expected]
+    _, _, sections = result.output.partition("\nIndex Status:\n")
+    sections, _, _ = sections.partition("\n\nSemantic Preflight:\n")
+    index_section, _, trace_section = sections.partition("\n\nForce-full exit trace:\n")
+    assert index_section.splitlines()[3:] == [f"  {line}" for line in lexical]
+    assert trace_section.splitlines() == [f"  {line}" for line in trace_lines]
+
+    allowed = "\n".join(lexical + trace_lines)
+    assert [
+        path for path in sorted(_STATUS_PATHS) if path not in allowed and path in result.output
+    ] == []
 
 
 def test_force_full_trace_staleness_covers_snapshot_heartbeat_spacing(monkeypatch):
