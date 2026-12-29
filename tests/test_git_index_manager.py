@@ -2298,23 +2298,31 @@ def test_force_full_progress_callback_preserves_last_progress_path_across_semant
     assert trace["in_flight_path"] is None
 
 
-def test_force_full_progress_callback_keeps_last_file_at_pathless_final_closeout(tmp_path):
+def test_force_full_progress_callback_preserves_later_included_path_after_ignored_tail(
+    tmp_path,
+):
     repo = _make_git_repo(tmp_path)
     commit = _get_head_commit(repo)
     repo_info = _make_repo_info(repo, commit)
+    repo_info.last_indexed_commit = "older-indexed-commit"
+
     manager = GitAwareIndexManager(registry=MagicMock(), dispatcher=MagicMock())
     callback = manager._make_force_full_progress_callback(
         repo_info=repo_info,
         current_commit=commit,
-        indexed_commit_before="older-indexed-commit",
+        indexed_commit_before=repo_info.last_indexed_commit,
     )
-    last_file = str(repo / "mcp_server" / "cli" / "repository_commands.py")
+    later_file = repo / "mcp_server" / "cli" / "repository_commands.py"
+    ignored_tail = repo / "test_workspace" / "real_repos" / "search_scaling" / "package.json"
 
     callback(
         {
             "stage": "lexical_walking",
             "stage_family": "lexical",
-            "last_progress_path": last_file,
+            "blocker_source": "lexical_mutation",
+            "lexical_stage": "walking",
+            "semantic_stage": "not_run",
+            "last_progress_path": str(later_file),
             "in_flight_path": None,
         }
     )
@@ -2322,6 +2330,9 @@ def test_force_full_progress_callback_keeps_last_file_at_pathless_final_closeout
         {
             "stage": "force_full_closeout_handoff",
             "stage_family": "final_closeout",
+            "blocker_source": "final_closeout",
+            "lexical_stage": "completed",
+            "semantic_stage": "not_run",
             "last_progress_path": None,
             "in_flight_path": None,
         }
@@ -2331,8 +2342,247 @@ def test_force_full_progress_callback_keeps_last_file_at_pathless_final_closeout
     trace = json.loads(trace_path.read_text(encoding="utf-8"))
     assert trace["stage"] == "force_full_closeout_handoff"
     assert trace["stage_family"] == "final_closeout"
-    assert trace["last_progress_path"] == last_file
+    assert trace["last_progress_path"] == str(later_file)
     assert trace["in_flight_path"] is None
+    assert str(ignored_tail) not in (trace.get("last_progress_path") or "")
+
+
+# (last progress path, in-flight path) of real force-full runs, by where they were reported.
+# Progress snapshots, read back through the repository status.
+_REPORTED_PATH_PAIRS = [
+    ("mcp_server/visualization/__init__.py", "mcp_server/visualization/quick_charts.py"),
+    ("ai_docs/black_isort_overview.md", "ai_docs/sqlite_fts5_overview.md"),
+    ("ai_docs/prometheus_overview.md", "ai_docs/README.md"),
+    (".claude/commands/execute-lane.md", ".claude/commands/plan-phase.md"),
+    ("tests/docs/test_gaclose_evidence_closeout.py", "tests/docs/test_p8_deployment_security.py"),
+    ("tests/docs/test_semincr_contract.py", "tests/docs/test_gabase_ga_readiness_contract.py"),
+    ("tests/docs/test_garc_rc_soak_contract.py", "tests/docs/test_garel_ga_release_contract.py"),
+    (
+        ".codex/phase-loop/runs/20260424T190651Z-01-garc-plan/launch.json",
+        ".codex/phase-loop/runs/20260427T075236Z-05-idxsafe-repair/terminal-summary.json",
+    ),
+    (
+        ".codex/phase-loop/runs/20260427T081107Z-08-ciflow-plan/terminal-summary.json",
+        ".codex/phase-loop/runs/20260427T081107Z-08-ciflow-plan/launch.json",
+    ),
+    (
+        ".codex/phase-loop/runs/20260427T071207Z-01-artpub-plan/launch.json",
+        ".codex/phase-loop/runs/20260427T071207Z-01-artpub-plan/heartbeat.json",
+    ),
+    ("tests/docs/test_p23_doc_truth.py", "tests/docs/test_semdogfood_evidence_contract.py"),
+    ("scripts/check_test_index_schema.py", "scripts/ensure_test_repos_indexed.py"),
+    ("scripts/index_missing_repos_semantic.py", "scripts/identify_working_indexes.py"),
+    ("scripts/utilities/prepare_index_for_upload.py", "scripts/utilities/verify_tool_usage.py"),
+    ("scripts/map_repos_to_qdrant.py", "scripts/create_claude_code_aware_report.py"),
+    (
+        "tests/security/fixtures/mock_plugin/plugin.py",
+        "tests/security/fixtures/mock_plugin/__init__.py",
+    ),
+    (
+        "tests/security/test_route_auth_coverage.py",
+        "tests/security/test_p24_sandbox_degradation.py",
+    ),
+    ("plans/phase-plan-v7-SEMCODEXLOOPRELAPSETAIL.md", "plans/phase-plan-v7-SEMGARELTAIL.md"),
+    ("plans/phase-plan-v1-p13.md", "plans/phase-plan-v1-p3.md"),
+    (
+        "final_optimized_report_final_report_1750958096/final_report_data.json",
+        "final_optimized_report_final_report_1750958096/FINAL_OPTIMIZED_ANALYSIS_REPORT.md",
+    ),
+    ("plans/phase-plan-v7-SEMJEDI.md", "plans/phase-plan-v1-p4.md"),
+    ("docs/markdown-table-of-contents.md", "docs/SUPPORT_MATRIX.md"),
+    ("tests/integration/__init__.py", "tests/integration/obs/test_obs_smoke.py"),
+    ("scripts/analyze_claude_code_edits.py", "scripts/verify_mcp_retrieval.py"),
+    ("scripts/run_comprehensive_query_test.py", "scripts/index_all_repos_semantic_full.py"),
+    ("tests/root_tests/test_swift_plugin.py", "tests/root_tests/test_mcp_database_efficiency.py"),
+    ("scripts/real_strategic_recommendations.py", "scripts/migrate_to_centralized.py"),
+    ("scripts/reindex_current_repository.py", "scripts/demo_centralized_indexes.py"),
+    (
+        ".codex/phase-loop/runs/20260425T051448Z-01-garecut-execute/launch.json",
+        ".codex/phase-loop/runs/20260425T051448Z-01-garecut-execute/heartbeat.json",
+    ),
+    (
+        ".codex/phase-loop/runs/20260427T081704Z-09-ciflow-execute/terminal-summary.json",
+        ".codex/phase-loop/runs/20260427T081704Z-09-ciflow-execute/launch.json",
+    ),
+    ("tests/test_p24_plugin_availability.py", "tests/test_dispatcher_extension_gating.py"),
+    ("docs/architecture/P2B-known-limits.md", "docs/api/API-REFERENCE.md"),
+    ("plans/phase-plan-v7-SEMPHASETAIL.md", "plans/phase-plan-v5-gagov.md"),
+    ("plans/phase-plan-v7-SEMVERIFYSIMTAIL.md", "plans/phase-plan-v7-SEMAPIDOCSTAIL.md"),
+    ("scripts/run_test_batch.py", "scripts/validate_mcp_comprehensive.py"),
+    (".devcontainer/post_create.sh", ".devcontainer/devcontainer.json"),
+]
+# Runs that crashed right after a snapshot.
+_CRASHED_PATH_PAIRS = [
+    ("tests/root_tests/test_voyage_api.py", "tests/root_tests/run_reranking_tests.py"),
+    (".devcontainer/post_create.sh", ".devcontainer/devcontainer.json"),
+    ("scripts/run_test_batch.py", "scripts/validate_mcp_comprehensive.py"),
+    ("tests/root_tests/test_swift_plugin.py", "tests/root_tests/test_mcp_database_efficiency.py"),
+]
+# Runs that ended on a file timeout.
+_TIMED_OUT_PATH_PAIRS = [
+    ("src/main.py", "README.md"),
+    ("src/semantic_preflight.py", "docs/status/SEMANTIC_DOGFOOD_REBUILD.md"),
+    ("docs/status/SEMANTIC_DOGFOOD_REBUILD.md", "ai_docs/tree_sitter_queries.md"),
+    ("mcp_search_code_test_results.json", "MIGRATION_LOG.md"),
+    ("docs/validation/mre2e-evidence.md", "docs/validation/secondary-tool-readiness-evidence.md"),
+    ("docs/benchmarks/production_benchmark.md", "docs/status/semantic_tail.md"),
+    (
+        "tests/docs/test_gagov_governance_contract.py",
+        "tests/docs/test_phase_loop_operator_notes.py",
+    ),
+    ("tests/docs/test_p8_deployment_security.py", "tests/docs/test_phase_loop_operator_notes.py"),
+    ("tests/security/fixtures/mock_plugin/__init__.py", "tests/security/test_plugin_sandbox.py"),
+    ("tests/docs/test_gabase_ga_readiness_contract.py", "ai_docs/qdrant.md"),
+    ("tests/docs/test_garel_ga_release_contract.py", "ai_docs/qdrant.md"),
+    ("plans/phase-plan-v7-SEMGARELTAIL.md", "plans/phase-plan-v6-WATCH.md"),
+    ("tests/docs/test_semdogfood_evidence_contract.py", "specs/phase-plans-v7.md"),
+    ("plans/phase-plan-v1-p19.md", "docs/status/SEMANTIC_DOGFOOD_REBUILD.md"),
+    ("docs/status/SEMANTIC_DOGFOOD_REBUILD.md", "ai_docs/qdrant.md"),
+    (
+        "final_optimized_report_final_report_1750958096/FINAL_OPTIMIZED_ANALYSIS_REPORT.md",
+        "scripts/generate_final_optimized_report.py",
+    ),
+    ("specs/phase-plans-v7.md", "ai_docs/qdrant.md"),
+    ("docs/SUPPORT_MATRIX.md", "ai_docs/qdrant.md"),
+    ("scripts/verify_mcp_retrieval.py", "docs/status/semantic_tail_9.md"),
+    ("scripts/index_all_repos_semantic_full.py", "docs/status/semantic_tail_10.md"),
+    ("scripts/migrate_to_centralized.py", "docs/status/semantic_tail_12.md"),
+    ("tests/root_tests/test_mcp_database_efficiency.py", "docs/status/semantic_tail_14.md"),
+    (
+        ".codex/phase-loop/runs/20260427T071207Z-01-artpub-plan/heartbeat.json",
+        "docs/status/semantic_tail_15.md",
+    ),
+    (
+        ".codex/phase-loop/runs/20260425T051448Z-01-garecut-execute/heartbeat.json",
+        "docs/status/semantic_tail_16.md",
+    ),
+    (
+        ".codex/phase-loop/runs/20260427T081704Z-09-ciflow-execute/launch.json",
+        ".codex/phase-loop/runs/20260424T225641Z-01-garel-execute/heartbeat.json",
+    ),
+    ("tests/test_dispatcher_extension_gating.py", "tests/docs/test_semincr_contract.py"),
+    ("docs/runbooks/operator-guide.md", "docs/status/SEMANTIC_DOGFOOD_REBUILD.md"),
+    ("docs/status/semantic_tail_4.md", "docs/status/SEMANTIC_DOGFOOD_REBUILD.md"),
+    ("ai_docs/celery_overview.md", "ai_docs/qdrant.md"),
+    ("docs/status/semantic_tail.md", "docs/status/SEMANTIC_DOGFOOD_REBUILD.md"),
+    ("docs/status/semantic_tail_2.md", "docs/status/SEMANTIC_DOGFOOD_REBUILD.md"),
+    ("docs/status/SEMANTIC_DOGFOOD_REBUILD.md", "docs/status/semantic_tail.md"),
+    ("docs/status/semantic_tail_3.md", "docs/status/SEMANTIC_DOGFOOD_REBUILD.md"),
+]
+
+
+def _trace_path_manager(tmp_path):
+    repo = _make_git_repo(tmp_path)
+    commit = _get_head_commit(repo)
+    repo_info = _make_repo_info(repo, commit)
+    repo_info.last_indexed_commit = "older-indexed-commit"
+    repo_info.index_path.touch()
+    registry = MagicMock()
+    registry.get_repository.return_value = repo_info
+    registry.update_git_state.return_value = {"commit": commit, "branch": "main"}
+    manager = _make_manager(registry)
+    manager._resolve_ctx = MagicMock(
+        return_value=_make_ctx(repo_info.repository_id, repo, repo_info.index_path)
+    )
+    manager._index_exists = MagicMock(return_value=True)
+    manager._index_path_has_durable_rows = MagicMock(return_value=True)
+    return manager, repo_info, Path(repo_info.index_location) / "force_full_exit_trace.json"
+
+
+def _lexical_snapshot(last, in_flight):
+    return {
+        "stage": "lexical_walking",
+        "stage_family": "lexical",
+        "blocker_source": "lexical_mutation",
+        "lexical_stage": "walking",
+        "semantic_stage": "not_run",
+        "last_progress_path": str(last),
+        "in_flight_path": str(in_flight),
+    }
+
+
+def _trace_fields(trace):
+    keys = ("status", "stage", "stage_family", "blocker_source")
+    return tuple(trace[key] for key in (*keys, "last_progress_path", "in_flight_path"))
+
+
+def test_force_full_progress_and_status_keep_each_reported_path_unchanged(tmp_path):
+    manager, repo_info, trace_path = _trace_path_manager(tmp_path)
+    callback = manager._make_force_full_progress_callback(
+        repo_info=repo_info,
+        current_commit=repo_info.current_commit,
+        indexed_commit_before=repo_info.last_indexed_commit,
+    )
+    seen, expected = [], []
+    for pair in _REPORTED_PATH_PAIRS:
+        last, in_flight = (str(repo_info.path / path) for path in pair)
+        callback(_lexical_snapshot(last, in_flight))
+        trace = json.loads(trace_path.read_text(encoding="utf-8"))
+        seen.append(_trace_fields(trace))
+        trace_path.write_text(json.dumps({**trace, "status": "interrupted"}), encoding="utf-8")
+        status = manager.get_repository_status(repo_info.repository_id)
+        seen.append(_trace_fields(status["force_full_exit_trace"]))
+        lexical = ("lexical_walking", "lexical", "lexical_mutation", last, in_flight)
+        expected += [("running", *lexical), ("interrupted", *lexical)]
+
+    assert seen == expected
+
+
+def test_force_full_sync_keeps_each_final_path_unchanged(tmp_path, monkeypatch):
+    manager, repo_info, trace_path = _trace_path_manager(tmp_path)
+    # Two slow cleanup steps that run on every sync and have no part in the trace.
+    monkeypatch.setattr("gc.collect", lambda *_args: 0)
+    manager._prune_superseded_generations = MagicMock()
+    seen, expected = [], []
+    for pair in _CRASHED_PATH_PAIRS:
+        last, in_flight = (str(repo_info.path / path) for path in pair)
+
+        def _crash(repo_id, _ctx, progress_callback=None):
+            progress_callback(_lexical_snapshot(last, in_flight))
+            raise RuntimeError("synthetic crash")
+
+        manager._full_index = MagicMock(side_effect=_crash)
+        with pytest.raises(RuntimeError, match="synthetic crash"):
+            manager.sync_repository_index(repo_info.repository_id, force_full=True)
+        seen.append(_trace_fields(json.loads(trace_path.read_text(encoding="utf-8"))))
+        expected.append(
+            ("interrupted", "lexical_walking", "lexical", "lexical_mutation", last, in_flight)
+        )
+    for pair in _TIMED_OUT_PATH_PAIRS:
+        last, in_flight = (str(repo_info.path / path) for path in pair)
+        message = f"Lexical indexing timed out while processing {pair[1]}"
+        manager._full_index = MagicMock(
+            return_value=UpdateResult(
+                indexed=3,
+                failed=1,
+                errors=[message],
+                low_level={
+                    "lexical_stage": "blocked_file_timeout",
+                    "lexical_files_attempted": 4,
+                    "lexical_files_completed": 3,
+                    "last_progress_path": last,
+                    "in_flight_path": in_flight,
+                    "low_level_blocker": {"code": "lexical_file_timeout", "message": message},
+                },
+                semantic={"semantic_stage": "not_run"},
+            )
+        )
+        result = manager.sync_repository_index(repo_info.repository_id, force_full=True)
+        assert result.action == "failed"
+        seen.append(_trace_fields(json.loads(trace_path.read_text(encoding="utf-8"))))
+        expected.append(
+            (
+                "completed",
+                "force_full_failed",
+                "final_closeout",
+                "lexical_mutation",
+                last,
+                in_flight,
+            )
+        )
+
+    assert seen == expected
+    manager.registry.update_indexed_commit.assert_not_called()
 
 
 def test_force_full_sync_terminalizes_running_trace_when_same_devcontainer_relapse_persists(
