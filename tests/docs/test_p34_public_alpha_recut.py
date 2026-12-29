@@ -129,7 +129,7 @@ def test_public_alpha_checklist_names_required_p34_gates():
     for expected in (
         "P27-P33",
         "make alpha-production-matrix",
-        "uv run pytest tests/smoke tests/docs tests/test_release_metadata.py",
+        "uv run --extra dev pytest tests/smoke tests/docs tests/test_release_metadata.py",
         "make release-smoke release-smoke-container",
         "tests/docs/test_p34_public_alpha_recut.py",
         "git tag -l v1.2.0-rc8",

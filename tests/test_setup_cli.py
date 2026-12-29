@@ -1,7 +1,9 @@
 """Tests for setup CLI commands."""
 
+import json
 from types import SimpleNamespace
 
+import pytest
 from click.testing import CliRunner
 
 from mcp_server.cli.setup_commands import setup
@@ -160,3 +162,48 @@ def test_setup_semantic_bootstraps_missing_collection_when_not_dry_run(monkeypat
     assert result.exit_code == 0
     assert calls["count"] == 2
     assert "Collection bootstrap: created" in result.output
+
+
+def test_setup_semantic_names_a_bad_qdrant_port_without_the_address(capsys):
+    with pytest.raises(SystemExit) as refused:
+        setup.main(["semantic", "--qdrant-url", "http://user:hid/den@localhost"], "setup")
+    captured = capsys.readouterr()
+    assert refused.value.code == 1 and "must end in its port" in captured.err
+    assert "hid" not in captured.out + captured.err
+
+
+@pytest.mark.parametrize("default, chosen, refused", [("a", "b", True), ("b", "a", False)])
+def test_setup_semantic_answers_for_a_profile_that_is_switched_off(
+    monkeypatch, tmp_path, capsys, default, chosen, refused
+):
+    from mcp_server.setup import semantic_preflight
+
+    profile = "{provider: openai_compatible, model: {name: m, output_dimension: 2}, enabled: %s}"
+    # The command replaces the shared settings; later tests get the old ones back.
+    monkeypatch.setattr("mcp_server.config.settings._settings", None)
+    path = tmp_path / "profiles.yaml"
+    path.write_text(f"profiles:\n  a: {profile % 'true'}\n  b: {profile % 'false'}\n")
+    monkeypatch.setenv("MCP_PROFILES_PATH", str(path))
+    monkeypatch.setenv("SEMANTIC_DEFAULT_PROFILE", default)
+    monkeypatch.setenv("SEMANTIC_SEARCH_ENABLED", "true")
+    monkeypatch.delenv("SEMANTIC_PROFILES_JSON", raising=False)
+    monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
+    asked = []
+
+    def answer(url, **kwargs):
+        asked.append(url)
+        raise OSError("stubbed")
+
+    monkeypatch.setattr(semantic_preflight, "_http_request_json", answer)
+    monkeypatch.setattr(semantic_preflight, "_http_get_json", answer)
+    arguments = ["semantic", "--profile", chosen, "--dry-run"]
+    with pytest.raises(SystemExit) as ended:  # CliRunner loses its output to live logging.
+        setup.main([*arguments, "--json"], prog_name="setup")
+    report = json.loads(capsys.readouterr().out)
+    assert ended.value.code == 0
+    assert report["effective_config"]["selected_profile"] == chosen
+    assert ("switched off" in report["profiles"]["message"]) is refused
+    assert bool([url for url in asked if ":6333" not in url]) is not refused
+    with pytest.raises(SystemExit):
+        setup.main(arguments, prog_name="setup")
+    assert ("'b' is switched off" in capsys.readouterr().out) is refused

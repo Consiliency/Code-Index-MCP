@@ -172,40 +172,31 @@ class JavaCrossFileAnalyzer(ICrossFileAnalyzer):
         _build_graph(function_name)
         return call_graph
 
+    def _referencing_files(self, file_path: str) -> List[str]:
+        """Return the other files that use a symbol of this one, once per reference."""
+        return [
+            ref.source_file
+            for symbol in self.plugin._file_symbols.get(file_path, [])
+            for ref in self.find_all_references(symbol["symbol"], file_path)
+            if ref.source_file != file_path
+        ]
+
     def analyze_impact(self, file_path: str) -> Dict[str, List[str]]:
-        """Analyze impact of changes to a file."""
-        impact = {
-            "direct_dependents": [],
-            "transitive_dependents": [],
-            "affected_tests": [],
+        """Analyze impact of changes to a file.
+
+        ``transitive_dependents`` holds the dependents of the direct dependents, one level
+        further and no more, so files that use each other are no problem.
+        """
+        references = self._referencing_files(file_path)
+        direct = set(references)
+        transitive = {
+            name for direct_file in direct for name in self._referencing_files(direct_file)
         }
-
-        # Get all symbols defined in this file
-        symbols = self.plugin._file_symbols.get(file_path, [])
-
-        # Find files that reference these symbols
-        dependent_files = set()
-
-        for symbol in symbols:
-            refs = self.find_all_references(symbol["symbol"], file_path)
-            for ref in refs:
-                dependent_files.add(ref.source_file)
-
-                # Check if it's a test file
-                if "test" in ref.source_file.lower():
-                    impact["affected_tests"].append(ref.source_file)
-
-        impact["direct_dependents"] = list(dependent_files)
-
-        # Find transitive dependents (simplified)
-        transitive = set()
-        for dep_file in dependent_files:
-            sub_impact = self.analyze_impact(dep_file)
-            transitive.update(sub_impact["direct_dependents"])
-
-        impact["transitive_dependents"] = list(transitive - dependent_files)
-
-        return impact
+        return {
+            "direct_dependents": list(direct),
+            "transitive_dependents": list(transitive - direct - {file_path}),
+            "affected_tests": [name for name in references if "test" in name.lower()],
+        }
 
 
 class Plugin(SpecializedPluginBase):
@@ -234,11 +225,11 @@ class Plugin(SpecializedPluginBase):
         self._package_structure: Dict[str, Set[str]] = {}
         self._import_statements: Dict[str, List[JavaImportInfo]] = {}
 
-        # Initialize base class
+        # Initialize base class. It pre-indexes the Java files unless
+        # MCP_SKIP_PLUGIN_PREINDEX=true, and then resets the project context.
         super().__init__(language_config, sqlite_store, enable_semantic)
-
-        # Pre-index Java files
-        self._preindex()
+        self._project_root = Path.cwd()
+        self._discover_build_files()
 
     def _create_import_resolver(self) -> IImportResolver:
         """Create Java import resolver."""

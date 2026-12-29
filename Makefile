@@ -1,13 +1,16 @@
 .PHONY: help install test test-unit test-integration test-all test-parallel test-interfaces test-plugins test-performance test-resilience lint format clean coverage coverage-baseline coverage-artifact-guard benchmark security docker release-smoke release-smoke-container
 .PHONY: alpha-dependency-sync alpha-format-lint alpha-mypy-ratchet alpha-unit-release-smoke alpha-integration-smoke alpha-docs-truth alpha-production-matrix alpha-release-gates
 .PHONY: agent-doctor agent-fast agent-gate agent-full agent-fix agent-affected
-.PHONY: agent-fast-local agent-gate-local agent-full-local agent-fix-local
+.PHONY: agent-fast-local agent-lint-local agent-gate-local agent-full-local agent-fix-local
 .PHONY: docker-up docker-down docker-dev docker-prod docker-test docker-logs docker-health
 .PHONY: test-dormant test-real-world test-semantic test-redis test-advanced test-cross-lang
 .PHONY: setup-env setup-dev-env setup-prod-env backup restore clean-docker check-diagrams
 .PHONY: semantic-up semantic-down semantic-preflight semantic-setup
 
 UV_RUN := UV_LINK_MODE=copy uv run
+# Checked by agent-lint-local and formatted by agent-fix-local.
+LINT_PATHS := mcp_server tests scripts/agent_validation.py \
+	scripts/check_coverage_artifacts.py scripts/check_mypy_baseline.py
 COVERAGE_PYTEST_ADDOPTS := --override-ini=addopts="--verbose --strict-markers --tb=short --benchmark-disable -p no:warnings -m 'not integration and not slow'"
 COVERAGE_BASELINE_TESTS := \
 	tests/test_coverage_artifact_guard.py \
@@ -127,7 +130,7 @@ clean:
 	find . -type d -name __pycache__ -exec rm -rf {} +
 	find . -type f -name "*.pyc" -delete
 	find . -type f -name "*.pyo" -delete
-	find . -type f -name ".coverage*" -delete
+	find . -type f -name ".coverage*" ! -name ".coveragerc" -delete
 	find . -type d -name "*.egg-info" -exec rm -rf {} +
 	find . -type d -name ".pytest_cache" -exec rm -rf {} +
 	find . -type d -name ".mypy_cache" -exec rm -rf {} +
@@ -206,7 +209,7 @@ alpha-unit-release-smoke:
 	$(UV_RUN) --extra dev pytest tests/ \
 		--ignore=tests/integration \
 		--ignore=tests/test_git_integration.py \
-		-n auto \
+		-n 2 \
 		--timeout=60 \
 		--benchmark-skip \
 		--no-cov
@@ -329,7 +332,20 @@ agent-fast-local: alpha-dependency-sync coverage-artifact-guard
 		tests/docs/test_localci_validation_contract.py \
 		-q --no-cov
 
-agent-gate-local: agent-fast-local
+# Runs all four tools before it fails, so that one run shows every finding.
+agent-lint-local: alpha-dependency-sync
+	@status=0; style=0; \
+	$(UV_RUN) --extra dev black --check -W 2 $(LINT_PATHS) || style=1; \
+	$(UV_RUN) --extra dev isort --check-only -j 2 $(LINT_PATHS) || style=1; \
+	if [ $$style = 1 ]; then \
+		status=1; echo "Formatting or import order: run 'make agent-fix' and commit the result."; \
+	fi; \
+	$(UV_RUN) --extra dev flake8 -j 2 $(LINT_PATHS) || \
+		{ status=1; echo "flake8: correct the lines listed above by hand."; }; \
+	$(UV_RUN) --extra dev python scripts/check_mypy_baseline.py || status=1; \
+	exit $$status
+
+agent-gate-local: agent-fast-local agent-lint-local
 	BAML_REQUIRE_REGEN=1 $(UV_RUN) --extra dev pytest \
 		tests/test_sqlite_migrations.py tests/test_baml_contract.py \
 		tests/test_offline_providers.py tests/test_own_endpoint_http.py tests/test_summarization.py \
@@ -337,7 +353,7 @@ agent-gate-local: agent-fast-local
 		tests/test_dispatcher.py::TestEnhancedDispatcherProtocolConformance::test_direct_symbol_response_satisfies_http_contract \
 		tests/test_dispatcher.py::TestEnhancedDispatcherProtocolConformance::test_skip_cache_does_not_suppress_writes_to_another_store \
 		tests/docs/test_p8_historical_sweep.py tests/test_workflow_action_pins.py \
-		tests/test_semantic_canary.py \
+		tests/test_semantic_canary.py tests/test_mypy_baseline.py \
 		-q --no-cov
 	SEMANTIC_SEARCH_ENABLED=false $(UV_RUN) --extra dev pytest \
 		tests/test_v13_state.py tests/test_registry_concurrency.py \
@@ -352,6 +368,7 @@ agent-gate-local: agent-fast-local
 		tests/test_source_install_first_run.py \
 		tests/test_json_logs.py tests/test_repository_init_hooks.py \
 		tests/test_repository_status_read_only.py tests/test_repository_summarize.py \
+		tests/test_profile_without_summaries.py \
 		tests/test_semantic_first_build.py tests/test_index_admission_parity.py \
 		tests/test_semantic_failure_keeps_text.py tests/test_deployment_profiles.py \
 		tests/test_embedding_provider_provenance.py tests/test_semantic_preflight.py \
@@ -360,12 +377,30 @@ agent-gate-local: agent-fast-local
 		tests/test_preflight_commands.py tests/docs/test_readme_cli_commands.py \
 		tests/docs/test_shipped_names.py tests/test_lexical_profile.py tests/test_repo_context.py \
 		tests/test_retrieval_contract.py tests/test_gateway_search_contract.py \
+		tests/test_setup_cli.py tests/test_v13_pmcp_pilot.py \
+		tests/test_summary_decisions.py tests/test_collection_commands.py \
+		tests/test_markdown_incomplete_blocks.py tests/test_plaintext_sentence_splitter.py \
+		tests/test_document_edge_cases.py tests/test_malformed_documents.py \
+		tests/test_unicode_documents.py tests/test_non_ascii_sources.py \
+		tests/test_config_environment.py tests/test_failed_build_keeps_index.py \
+		tests/test_secret_redaction.py tests/test_history_issue_cli.py \
+		tests/integration/obs/test_obs_smoke.py \
+		tests/test_local_config_files.py tests/test_v13_safety.py \
+		tests/test_qdrant_autostart.py tests/test_history_issue_storage.py \
+		tests/test_benchmark_query_regressions.py \
+		tests/test_v13_data_storage.py tests/test_query_overtaken.py \
+		tests/test_handler_path_sandbox.py tests/security/test_allowed_roots_answers.py \
+		tests/security/test_gateway_access.py tests/security/test_token_scope.py \
 		-q --no-cov
 	SEMANTIC_SEARCH_ENABLED=false $(UV_RUN) --extra dev pytest \
-		tests/test_grammar_registry.py tests/test_chunker_v7_contract.py \
+		tests/test_grammar_registry.py tests/test_chunker_v8_contract.py \
+		tests/test_grammar_prefetch_retry.py \
 		tests/test_chunker_scheme_recovery.py tests/test_chunker_identity_migration.py \
 		tests/test_sandbox_default_on.py tests/integration/test_sigterm_shutdown.py \
-		tests/test_index_kit_workflow.py -q --no-cov
+		tests/test_index_kit_workflow.py tests/test_index_folder_out_of_git.py -q --no-cov
+	SEMANTIC_SEARCH_ENABLED=false $(UV_RUN) --extra dev pytest \
+		tests/test_claims_retained_identity.py tests/test_claims_successor.py \
+		tests/test_mcp_protocol_receipts.py -q --no-cov
 	$(MAKE) release-smoke
 	SEMANTIC_SEARCH_ENABLED=false $(UV_RUN) --extra dev pytest \
 		tests/test_multi_repo_production_matrix.py \
@@ -379,22 +414,14 @@ agent-gate-local: agent-fast-local
 		tests/test_v13_data_reconciliation.py \
 		tests/test_indexing_disabled_setting.py \
 		-q --no-cov
+# Last, because uv leaves the extra installed. Without javalang pytest fails here.
+	$(UV_RUN) --extra dev --extra java pytest tests/test_java_plugin.py -q --no-cov
 
 agent-full-local: agent-gate-local coverage release-smoke-container
 
 agent-fix-local:
-	$(UV_RUN) --extra dev black \
-		scripts/agent_validation.py \
-		tests/test_agent_validation.py \
-		tests/test_localci_workflow_posture.py \
-		tests/docs/test_localci_agent_validation_docs.py \
-		tests/docs/test_localci_validation_contract.py
-	$(UV_RUN) --extra dev isort \
-		scripts/agent_validation.py \
-		tests/test_agent_validation.py \
-		tests/test_localci_workflow_posture.py \
-		tests/docs/test_localci_agent_validation_docs.py \
-		tests/docs/test_localci_validation_contract.py
+	$(UV_RUN) --extra dev isort $(LINT_PATHS)
+	$(UV_RUN) --extra dev black -W 2 $(LINT_PATHS)
 
 # Docker operations
 docker-up:

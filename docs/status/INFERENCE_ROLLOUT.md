@@ -99,7 +99,7 @@ The gate's verifier (`verify_collection_provenance`, in
 
 - `provenance_version` is the accepted `collection-provenance.v1` schema, every
   required key is present, and `indexed_commit` / `profile_fingerprint` /
-  `provider_revision` are **recorded** (non-empty);
+  `provider_revision` / `point_set_id` are **recorded** (non-empty);
 - `indexed_commit` **matches** the frozen corpus commit (`f7c060b…`);
 - `corpus_sha256` is **recorded** (a null/absent corpus digest is *unbound*, not
   a mismatch) **and matches** the frozen dataset's corpus
@@ -107,17 +107,17 @@ The gate's verifier (`verify_collection_provenance`, in
 - the recorded `collection` **matches** the run's target collection (the driver
   always supplies it — this rejects a sentinel copied from another collection);
 - `profile_fingerprint`, `provider_id`, and `provider_revision` are **value-matched
-  only when the run supplies the corresponding expectation** (env
-  `EXPECTED_PROFILE_FINGERPRINT`, `SEMANTIC_EMBEDDING_MODEL` → expected
-  `provider_id`, `EXPECTED_PROVIDER_REVISION`). Without an expectation they are
-  only required to be recorded — the offline gate does not over-tighten; and
+  only when the run supplies the corresponding expectation**. The driver always
+  supplies two of them: the fingerprint of the current default profile, and a
+  `provider_id` (`EXPECTED_PROVIDER_ID`, else `SEMANTIC_EMBEDDING_MODEL`, else
+  `voyage-code-3`). It supplies `provider_revision` only from
+  `EXPECTED_PROVIDER_REVISION`; and
 - when the run declares an expected `point_set_id`, the collection's
   `point_set_id` **matches** it (so a run never scores a mixed index build).
 
 Identity fields for which no expectation is passed are recorded but **not**
-matched — so a collection indexed at the frozen commit/corpus but under a
-different embedding model verifies only when the run omits the model expectation;
-passing `SEMANTIC_EMBEDDING_MODEL` (the query-side model) rejects it.
+matched. The driver therefore rejects a collection indexed at the frozen
+commit/corpus under a different embedding model.
 
 Any binding that fails records the affected arm **`not_run`** with a distinct,
 per-case reason code — never invented metrics:
@@ -125,7 +125,7 @@ per-case reason code — never invented metrics:
 | Case | Meaning | `reason_code` |
 | --- | --- | --- |
 | **missing** | no resident binding was written into the collection (untagged / unreadable sentinel) | `provenance_missing` |
-| **tampered** | wrong/absent `provenance_version`, a missing required key, or an empty `indexed_commit` / `profile_fingerprint` / `provider_revision` | `provenance_tampered` |
+| **tampered** | wrong/absent `provenance_version`, a missing required key, or an empty `indexed_commit` / `profile_fingerprint` / `provider_revision` / `point_set_id` | `provenance_tampered` |
 | **stale** | `indexed_commit`, or a *recorded* `corpus_sha256`, does not match the frozen corpus | `provenance_stale` |
 | **corpus-unbound** | `corpus_sha256` is null/absent — the producer wrote a binding but never bound a corpus digest | `provenance_corpus_unbound` |
 | **collection-mismatch** | recorded `collection` differs from the run's target collection | `provenance_collection_mismatch` |
@@ -152,18 +152,20 @@ Only an operator with a reachable, provenance-verified collection may produce
 gate-counting numbers. Steps:
 
 > **Never score the live index.** The driver connects to Qdrant on
-> `localhost:6333`; the production MCP index lives in the `code-embeddings`
-> collection. Point this run at a **dedicated** `SEMANTIC_COLLECTION_NAME`
-> (e.g. `inferbound-v10-eval`) so indexing the frozen corpus can never
-> overwrite the live index.
+> `localhost:6333`. Production indexes use collections named `ci__...`, older
+> ones `code-embeddings`, and the driver refuses only the latter. Point this run
+> only at the collection that was built for the frozen corpus in step 1.
 
 1. **Index the frozen corpus with a provenance-writing producer.** Index the
    corpus **at the frozen commit** (`corpus_manifest.json` → `commit`
-   `f7c060b`; use a worktree/checkout at that revision so the file set and the
-   producer's recorded `indexed_commit` match the frozen contract) into the
-   dedicated collection. A normal full build now binds the corpus automatically:
-   `index_files_batch` computes `corpus_sha256` from the sorted+deduped indexed
-   relative paths (the same recipe as `corpus_manifest.json`) and writes the
+   `f7c060b`; use a separate clone whose default branch is at that revision, so
+   that the file set and the producer's recorded `indexed_commit` match the frozen
+   contract; a second worktree of a registered repository is refused).
+   `mcp-index repository sync` ignores `SEMANTIC_COLLECTION_NAME` and names the
+   collection itself (`ci__...`); `mcp-index repository collections list` shows
+   the name to use in step 2. A full build binds the corpus automatically: it
+   computes `corpus_sha256` from the sorted+deduped indexed relative paths (the
+   same recipe as `corpus_manifest.json`) and writes the
    `collection-provenance.v1` sentinel into the collection — recording
    `indexed_commit`, the full `corpus_sha256`, the embedding `profile_fingerprint`,
    `provider_id` / `provider_revision`, and a `point_set_id`. (Incremental
@@ -172,7 +174,7 @@ gate-counting numbers. Steps:
    index.)
 2. **Bring up the live services.** Qdrant on `localhost:6333`, the OpenAI-compatible
    embedding endpoint, and (for `hybrid_rerank`) a `rerank.v1` endpoint. Export:
-   - `SEMANTIC_COLLECTION_NAME` — a dedicated evaluation collection. The
+   - `SEMANTIC_COLLECTION_NAME` — the collection built in step 1. The
      December 12 driver refuses `code-embeddings`. Without a name the driver
      skips all network probes and runs only the path control.
    - `SEMANTIC_EMBEDDING_HOST` / `SEMANTIC_EMBEDDING_PORT` / `SEMANTIC_EMBEDDING_BASE_URL`;
@@ -215,15 +217,20 @@ cannot move here. What was verified:
   to the values recorded in `MANIFEST.json`; the driver's own corpus
   reconstruction verifies (`corpus_reconstruction_verified: true`, 872 docs at
   commit `f7c060b`).
-- **Offline gate is honest.** Re-running the driver on this host reproduces the
-  committed artifact: the lexical arm runs, `dense` / `hybrid` / `hybrid_rerank`
-  record `not_run` with truthful `embedding endpoint … unreachable` reasons,
-  `provenance_verified: not_applicable`, verdict `dark_opt_in`.
+- **Offline gate is honest.** Re-running the driver of that day on this host
+  reproduced the committed artifact: the lexical arm ran, `dense` / `hybrid` /
+  `hybrid_rerank` recorded `not_run` with truthful
+  `embedding endpoint … unreachable` reasons,
+  `provenance_verified: not_applicable`, verdict
+  `dark_opt_in`. Without `SEMANTIC_COLLECTION_NAME` the current driver probes no
+  service and gives this reason instead:
+  `Offline run. No dedicated SEMANTIC_COLLECTION_NAME supplied.`
 - **Provenance write → read → verify round-trips against live Qdrant.** Using a
   throwaway collection (never `code-embeddings`), the producer's
   `write_collection_provenance` persisted a `collection-provenance.v1` sentinel
-  bound to the frozen `corpus_sha256` and commit; the gate's module-level
-  `read_collection_provenance` round-tripped it; `verify_collection_provenance`
+  bound to the frozen `corpus_sha256` and commit; the producer module's
+  `read_collection_provenance`, which the gate calls, round-tripped it;
+  `verify_collection_provenance`
   returned **verified** against the frozen corpus; and every tampered manifest
   mapped to its exact reason code (`stale` for a wrong commit or corpus,
   `corpus_unbound` for a null corpus, `tampered` for a bad version, `missing`
@@ -263,7 +270,7 @@ Per-depth diagnostics are retained under their **true** names (`ndcg@d` /
 | 50 | 0.4011 | 0.6875 |
 | 100 | 0.4035 | 0.7000 |
 
-p95 latency: 0.86 ms · error rate: 0.0 · zero-result rate: 0.0 · commercial
+p95 latency: 0.69 ms · error rate: 0.0 · zero-result rate: 0.0 · commercial
 egress fraction: 0.0.
 
 The lexical arm clears its frozen ndcg@10 (0.3699 ≥ 0.30) and recall@50
@@ -287,18 +294,13 @@ The frozen corpus path list was independently **reconstructed from the pinned
 corpus commit and its digest matched `corpus_sha256`** (872 docs), confirming
 the lexical arm ran against the real frozen corpus.
 
-- code commit (this run): `6cb4d7163141a3601323a72482044b3fe47ae935`
+- code commit (this run): `16017c6ef92ae30e25d904d5230581e9dc68ae30`
 - corpus commit (pinned, distinct from code commit): `f7c060b4f145516a4629338e078d3b8b9c0c406a`
 - provider revision: none — no live embedding/rerank provider was exercised.
 
-The code commit above is stamped by the driver at generation time
-(`git rev-parse HEAD`), so `result.json` records the exact revision that produced
-the numbers. Note a deliberate **one-commit lag**: committing this report/driver
-change itself advances `HEAD`, so the recorded run commit trails live `HEAD` by
-(at most) the single commit that carries this update. The contract test therefore
-asserts the report records *a* valid 40-hex code commit, **not** equality with
-live `HEAD` (which moves the moment this fix lands). Re-running the driver after
-this commit re-stamps the recorded commit to the then-current `HEAD`.
+The driver stamps the code commit at generation time (`git rev-parse HEAD`). The
+contract test asserts that the report records *a* valid 40-hex code commit,
+**not** equality with live `HEAD`.
 
 ## Holdout
 

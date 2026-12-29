@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional
 from typing_extensions import TypedDict
 
 from .config.env_vars import QdrantAuthConfigError
+from .core.redaction import redact_secrets
 from .plugin_base import (
     IPlugin,
     SearchOpts,
@@ -113,7 +114,9 @@ class PluginWithSemanticSearch(IPlugin):
                 self._enable_semantic = False
                 self._semantic_indexer = None
             except Exception as e:
-                logger.debug(f"Failed to initialize semantic search for {self.lang}: {e}")
+                logger.debug(
+                    f"Failed to initialize semantic search for {self.lang}: {redact_secrets(str(e))}"
+                )
                 self._enable_semantic = False
                 self._semantic_indexer = None
 
@@ -165,7 +168,7 @@ class PluginWithSemanticSearch(IPlugin):
             logger.debug(f"Indexed {len(symbols)} symbols with embeddings for {path}")
 
         except Exception as e:
-            logger.error(f"Failed to create embeddings for {path}: {e}")
+            logger.error(f"Failed to create embeddings for {path}: {redact_secrets(str(e))}")
 
     def semantic_search(self, query: str, limit: int = 20) -> List[SemanticSearchResult]:
         """Perform semantic search using vector embeddings.
@@ -213,12 +216,14 @@ class PluginWithSemanticSearch(IPlugin):
                             )
                         )
                 except Exception as e:
-                    logger.warning(f"Failed to extract snippet for {result['file']}: {e}")
+                    logger.warning(
+                        f"Failed to extract snippet for {result['file']}: {redact_secrets(str(e))}"
+                    )
 
             return semantic_results
 
         except Exception as e:
-            logger.error(f"Semantic search failed: {e}")
+            logger.error(f"Semantic search failed: {redact_secrets(str(e))}")
             return []
 
     def search(self, query: str, opts: SearchOpts | None = None) -> Iterable[SearchResult]:

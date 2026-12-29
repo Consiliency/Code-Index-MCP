@@ -1,3 +1,9 @@
+> **Historical artifact — as-of 2025-06-28, may not reflect current behavior**
+>
+> This is not a working fix. An inherited tool only returns a fixed success
+> message and never calls the MCP server
+> (`mcp_server/utils/sub_agent_helper.py`), and no server code uses the propagator.
+
 # MCP Sub-Agent Tool Inheritance Fix
 
 ## Overview

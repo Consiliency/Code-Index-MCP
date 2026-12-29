@@ -224,11 +224,7 @@ def _to_rows(
 
 def run(args: argparse.Namespace) -> Dict[str, object]:
     args.iterations = max(1, int(args.iterations))
-    fireworks_api_key = (
-        args.fireworks_api_key
-        or os.getenv("FIREWORKS_API_KEY", "")
-        or os.getenv("OPENAI_API_KEY", "")
-    )
+    fireworks_api_key = args.fireworks_api_key or os.getenv("FIREWORKS_API_KEY", "")
     if not fireworks_api_key:
         raise RuntimeError(
             "Missing Fireworks API key. Set --fireworks-api-key or FIREWORKS_API_KEY."
@@ -256,7 +252,10 @@ def run(args: argparse.Namespace) -> Dict[str, object]:
                 "normalization_policy": "l2",
                 "chunk_schema_version": "1",
                 "chunker_version": CHUNKER_VERSION,
-                "build_metadata": {"openai_api_base": args.fireworks_base},
+                "build_metadata": {
+                    "openai_api_base": args.fireworks_base,
+                    "openai_api_key_env": "FIREWORKS_API_KEY",
+                },
             }
         }
         if args.enable_voyage:
@@ -271,8 +270,9 @@ def run(args: argparse.Namespace) -> Dict[str, object]:
                 "chunker_version": CHUNKER_VERSION,
             }
 
-        os.environ["OPENAI_API_BASE"] = args.fireworks_base
-        os.environ["OPENAI_API_KEY"] = fireworks_api_key
+        # Each profile names its own variable, so each endpoint gets only its own key.
+        os.environ["FIREWORKS_API_KEY"] = fireworks_api_key
+        os.environ["LOCAL_OPENAI_KEY"] = args.local_openai_key
         os.environ["QDRANT_URL"] = args.qdrant_url
 
         registry = SemanticProfileRegistry.from_raw(
@@ -463,7 +463,7 @@ def run(args: argparse.Namespace) -> Dict[str, object]:
                     "chunker_version": CHUNKER_VERSION,
                     "build_metadata": {
                         "openai_api_base": args.local_openai_base,
-                        "openai_api_key": args.local_openai_key or fireworks_api_key,
+                        "openai_api_key_env": "LOCAL_OPENAI_KEY",
                     },
                 }
             }

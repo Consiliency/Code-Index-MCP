@@ -172,8 +172,6 @@ def test_history_revision_only_invalidates_its_own_evidence(sqlite_store: SQLite
     revised = {**first, "title": "TODO: newtitle", "summary": "TODO: newtitle"}
     sqlite_store.upsert_history_issue_documents(repo_id, [revised])
     assert _history_ids(sqlite_store) == ids
-    evidence = sqlite_store.get_semantic_readiness_evidence("fixture")
-    assert evidence["missing_summaries"] == evidence["missing_vectors"] == 1
     assert not sqlite_store.get_chunk_summary(file_key)
     assert not sqlite_store.get_semantic_point_ids("extra", [changed_key + ":part:1"])
     assert {p["chunk_id"] for p in sqlite_store.get_pending_vector_deletions()} == {
@@ -241,5 +239,60 @@ def test_legacy_key_migration_covers_unfetched_issues_and_rolls_back(
     key, file_id = next((key, file_id) for (_, key), file_id in original.items())
     sqlite_store.store_chunk_summary(key, file_id, 0, 1, "one issue", "fixture")
     sqlite_store.upsert_semantic_point("fixture", key, 13, "main")
-    evidence = sqlite_store.get_semantic_readiness_evidence("fixture")
-    assert evidence["missing_summaries"] == evidence["missing_vectors"] == 1
+    assert len(sqlite_store.get_missing_summaries()) == 1
+    assert len(sqlite_store.get_semantic_point_ids("fixture", [key for _, key in original])) == 1
+
+
+@pytest.mark.parametrize("fingerprint", [None, "prompt"])
+def test_readiness_counts_ordinary_chunks_beside_history(
+    sqlite_store: SQLiteStore, fingerprint: str | None
+) -> None:
+    def counts() -> tuple[int, int, int]:
+        evidence = sqlite_store.get_semantic_readiness_evidence(
+            "fixture", expected_prompt_fingerprint=fingerprint
+        )
+        return tuple(
+            evidence[key] for key in ("total_chunks", "missing_summaries", "missing_vectors")
+        )
+
+    repo_id = sqlite_store.create_repository("/repo", "repo")
+    sqlite_store.upsert_history_issue_documents(
+        repo_id, [_history_record(11, "reflection", "2026-07-02T00:00:00Z")]
+    )
+    assert counts() == (0, 0, 0)
+    file_id = sqlite_store.store_file(repo_id, path="/repo/a.py", relative_path="a.py")
+    # Only the row's own type and key tell the two kinds apart, not its language.
+    sqlite_store.store_chunk(
+        file_id=file_id,
+        content="a = 1",
+        content_start=0,
+        content_end=5,
+        line_start=1,
+        line_end=1,
+        chunk_id="ordinary",
+        node_id="ordinary",
+        treesitter_file_id="a.py",
+        language="history",
+    )
+    assert counts() == (1, 1, 1)
+    sqlite_store.store_chunk_summary(
+        "ordinary",
+        file_id,
+        0,
+        1,
+        "summary",
+        "fixture",
+        is_authoritative=True,
+        profile_id="fixture",
+        prompt_fingerprint="prompt",
+    )
+    assert counts() == (1, 0, 1)
+    sqlite_store.upsert_semantic_point("fixture", "ordinary", 1, "main")
+    assert counts() == (1, 0, 0)
+    # Either the kind or the key of a row is enough to leave it out.
+    for change in ("chunk_type='code'", "chunk_type='document', chunk_id='legacy'"):
+        with sqlite_store._get_connection() as conn:
+            assert conn.execute(
+                f"UPDATE code_chunks SET {change} WHERE chunk_id != 'ordinary'"
+            ).rowcount
+        assert counts() == (1, 0, 0)

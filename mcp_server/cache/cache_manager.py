@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
 
+from ..core.redaction import redact_secrets
 from .backends import (
     CacheBackend,
     HybridCacheBackend,
@@ -174,7 +175,7 @@ class CacheManager(ICacheManager):
             logger.info(f"Cache manager initialized with {self.config.backend_type.value} backend")
 
         except Exception as e:
-            logger.error(f"Failed to initialize cache manager: {e}")
+            logger.error(f"Failed to initialize cache manager: {redact_secrets(str(e))}")
             raise
 
     def _start_cleanup_task(self):
@@ -188,7 +189,7 @@ class CacheManager(ICacheManager):
                 except asyncio.CancelledError:
                     break
                 except Exception as e:
-                    logger.error(f"Error in cache cleanup task: {e}")
+                    logger.error(f"Error in cache cleanup task: {redact_secrets(str(e))}")
 
         self._cleanup_task = asyncio.create_task(cleanup_loop())
 
@@ -254,7 +255,7 @@ class CacheManager(ICacheManager):
 
         except Exception as e:
             self._metrics.errors += 1
-            logger.error(f"Cache get error for key {key}: {e}")
+            logger.error(f"Cache get error for key {key}: {redact_secrets(str(e))}")
             return default
 
     async def set(
@@ -279,7 +280,7 @@ class CacheManager(ICacheManager):
 
         except Exception as e:
             self._metrics.errors += 1
-            logger.error(f"Cache set error for key {key}: {e}")
+            logger.error(f"Cache set error for key {key}: {redact_secrets(str(e))}")
             return False
 
     async def delete(self, key: str) -> bool:
@@ -297,7 +298,7 @@ class CacheManager(ICacheManager):
 
         except Exception as e:
             self._metrics.errors += 1
-            logger.error(f"Cache delete error for key {key}: {e}")
+            logger.error(f"Cache delete error for key {key}: {redact_secrets(str(e))}")
             return False
 
     async def exists(self, key: str) -> bool:
@@ -311,7 +312,7 @@ class CacheManager(ICacheManager):
             return await self._backend.exists(cache_key)
         except Exception as e:
             self._metrics.errors += 1
-            logger.error(f"Cache exists error for key {key}: {e}")
+            logger.error(f"Cache exists error for key {key}: {redact_secrets(str(e))}")
             return False
 
     async def clear(self) -> int:
@@ -325,7 +326,7 @@ class CacheManager(ICacheManager):
             return count
         except Exception as e:
             self._metrics.errors += 1
-            logger.error(f"Cache clear error: {e}")
+            logger.error(f"Cache clear error: {redact_secrets(str(e))}")
             return 0
 
     async def invalidate_by_tags(self, tags: Set[str]) -> int:
@@ -339,7 +340,7 @@ class CacheManager(ICacheManager):
             return count
         except Exception as e:
             self._metrics.errors += 1
-            logger.error(f"Cache invalidate by tags error: {e}")
+            logger.error(f"Cache invalidate by tags error: {redact_secrets(str(e))}")
             return 0
 
     async def get_or_set(
@@ -360,7 +361,7 @@ class CacheManager(ICacheManager):
             await self.set(key, value, ttl, tags)
             return value
         except Exception as e:
-            logger.error(f"Factory function error for key {key}: {e}")
+            logger.error(f"Factory function error for key {key}: {redact_secrets(str(e))}")
             raise
 
     async def mget(self, keys: List[str]) -> Dict[str, Any]:
@@ -413,7 +414,7 @@ class CacheManager(ICacheManager):
                     self._metrics.evictions = backend_stats["evictions"]
 
             except Exception as e:
-                logger.error(f"Error getting backend stats: {e}")
+                logger.error(f"Error getting backend stats: {redact_secrets(str(e))}")
 
         return self._metrics
 
@@ -447,7 +448,7 @@ class CacheManager(ICacheManager):
             value = await factory(key)
             return await self.set(key, value)
         except Exception as e:
-            logger.warning(f"Failed to warm cache key {key}: {e}")
+            logger.warning(f"Failed to warm cache key {key}: {redact_secrets(str(e))}")
             return False
 
     async def cleanup(self) -> int:
@@ -461,7 +462,7 @@ class CacheManager(ICacheManager):
                 logger.debug(f"Cleaned up {count} expired cache entries")
             return count
         except Exception as e:
-            logger.error(f"Cache cleanup error: {e}")
+            logger.error(f"Cache cleanup error: {redact_secrets(str(e))}")
             return 0
 
     async def get_backend_stats(self) -> Dict[str, Any]:
@@ -472,8 +473,8 @@ class CacheManager(ICacheManager):
         try:
             return await self._backend.get_stats()
         except Exception as e:
-            logger.error(f"Error getting backend stats: {e}")
-            return {"error": str(e)}
+            logger.error(f"Error getting backend stats: {redact_secrets(str(e))}")
+            return {"error": redact_secrets(str(e))}
 
 
 class CacheManagerFactory:

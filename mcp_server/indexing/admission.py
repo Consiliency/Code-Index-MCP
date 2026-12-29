@@ -186,6 +186,6 @@ def index_admission_reason(
 
 def is_plugin_admission_reason(reason: Optional[str]) -> bool:
     """Return True when ``reason`` means no plugin stores the file."""
-    return bool(reason) and (
+    return reason is not None and (
         reason == UNSUPPORTED_EXTENSION or reason.startswith(PLUGIN_REASON_PREFIX)
     )

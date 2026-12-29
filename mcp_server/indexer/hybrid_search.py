@@ -13,11 +13,13 @@ import re
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from typing import Any, Awaitable, Dict, List, Optional
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 # Import only what we need to avoid circular dependencies
 from ..config.settings import RerankingSettings
-from ..storage.search_readers import GenerationBM25
+from ..security.path_allowlist import configured_roots, shown_hits
+from ..storage.search_readers import GenerationBM25, GenerationFuzzy, shown_points
 from ..storage.sqlite_store import SQLiteStore
 from ..utils.retrieval_evidence import apply_overlap_bonus
 from ..utils.semantic_indexer import SemanticIndexer
@@ -82,6 +84,9 @@ class HybridSearch:
     combines their results using configurable fusion strategies.
     """
 
+    storage: Any = None
+    workspace_root: Optional[Path] = None
+
     def __init__(
         self,
         storage: SQLiteStore,
@@ -90,6 +95,7 @@ class HybridSearch:
         fuzzy_indexer: Optional[Any] = None,
         config: Optional[HybridSearchConfig] = None,
         reranking_settings: Optional[RerankingSettings] = None,
+        workspace_root: Optional[Path] = None,
     ):
         """
         Initialize hybrid search.
@@ -101,8 +107,10 @@ class HybridSearch:
             fuzzy_indexer: Fuzzy search indexer
             config: Hybrid search configuration
             reranking_settings: Settings for result reranking
+            workspace_root: Base of relative paths, for MCP_ALLOWED_ROOTS
         """
         self.storage = storage
+        self.workspace_root = workspace_root
         self.bm25_indexer = bm25_indexer
         self.semantic_indexer = semantic_indexer
         self.fuzzy_indexer = fuzzy_indexer
@@ -273,6 +281,20 @@ class HybridSearch:
 
         return all_results
 
+    def _shown(
+        self, reader: Any, search: Callable[[int], List[SearchResult]]
+    ) -> List[SearchResult]:
+        """One method's results, from files that may be shown."""
+        if isinstance(reader, (GenerationBM25, GenerationFuzzy)):
+            # These read more than their limit by themselves when the roots ask for it.
+            return search(self.config.individual_limit)
+        return shown_hits(
+            search,
+            self.config.individual_limit,
+            self.workspace_root,
+            lambda result: result.filepath,
+        )
+
     async def _search_bm25(
         self, query: str, filters: Optional[Dict[str, Any]]
     ) -> List[SearchResult]:
@@ -280,9 +302,9 @@ class HybridSearch:
         # Run BM25 search in thread pool since it's synchronous
         loop = asyncio.get_event_loop()
 
-        def run_search():
+        def run_search(limit):
             kwargs = filters or {}
-            results = self.bm25_indexer.search(query, limit=self.config.individual_limit, **kwargs)
+            results = self.bm25_indexer.search(query, limit=limit, **kwargs)
 
             search_results = []
             for r in results:
@@ -299,7 +321,7 @@ class HybridSearch:
                     )
             return search_results
 
-        results = await loop.run_in_executor(None, run_search)
+        results = await loop.run_in_executor(None, self._shown, self.bm25_indexer, run_search)
         self._search_stats["bm25_searches"] += 1
         return results
 
@@ -336,9 +358,12 @@ class HybridSearch:
         def run_search():
             try:
                 # Semantic search with filters
-                results = self.semantic_indexer.search(
-                    query,
-                    limit=self.config.individual_limit,
+                results = shown_points(
+                    lambda **scope: self.semantic_indexer.search(
+                        query, limit=self.config.individual_limit, **scope
+                    ),
+                    self.storage,
+                    self.workspace_root,
                 )
 
                 search_results = []
@@ -385,18 +410,18 @@ class HybridSearch:
         """Perform fuzzy search."""
         loop = asyncio.get_event_loop()
 
-        def run_search():
+        def run_search(limit):
             # Fuzzy search
             if hasattr(self.fuzzy_indexer, "search_fuzzy"):
                 results = self.fuzzy_indexer.search_fuzzy(
                     query,
-                    max_results=self.config.individual_limit,
+                    max_results=limit,
                     threshold=self.config.min_fuzzy_score,
                 )
             else:
                 results = self.fuzzy_indexer.search(
                     query,
-                    limit=self.config.individual_limit,
+                    limit=limit,
                 )
 
             search_results = []
@@ -422,7 +447,7 @@ class HybridSearch:
                     )
             return search_results
 
-        results = await loop.run_in_executor(None, run_search)
+        results = await loop.run_in_executor(None, self._shown, self.fuzzy_indexer, run_search)
         self._search_stats["fuzzy_searches"] += 1
         return results
 
@@ -910,7 +935,9 @@ class HybridSearch:
     ) -> str:
         """Key the selected (already limited) result by its complete routing policy."""
         identity = json.dumps(
-            [query, filters, limit, query_type, asdict(self.config)], sort_keys=True, default=str
+            [query, filters, limit, query_type, asdict(self.config), configured_roots()],
+            sort_keys=True,
+            default=str,
         )
         return hashlib.sha256(identity.encode()).hexdigest()
 

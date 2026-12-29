@@ -9,7 +9,7 @@ import os
 import subprocess
 from pathlib import Path
 from time import perf_counter
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 
 NATIVE_QUERIES = [
@@ -35,10 +35,12 @@ def _load_local_env_file() -> None:
             os.environ[key] = value
 
 
-def _run_cmd(cmd: List[str], cwd: Path) -> Dict[str, object]:
+def _run_cmd(
+    cmd: List[str], cwd: Path, env: Optional[Dict[str, str]] = None
+) -> Dict[str, object]:
     t0 = perf_counter()
     proc = subprocess.run(
-        cmd, cwd=str(cwd), capture_output=True, text=True, check=False
+        cmd, cwd=str(cwd), capture_output=True, text=True, check=False, env=env
     )
     elapsed = (perf_counter() - t0) * 1000.0
     return {
@@ -186,16 +188,12 @@ def benchmark_mcp(
         args.qdrant_url,
         "--fireworks-base",
         args.fireworks_base,
-        "--fireworks-api-key",
-        args.fireworks_api_key,
         "--qwen-model",
         args.qwen_model,
         "--qwen-dim",
         str(args.qwen_dim),
         "--local-openai-base",
         args.local_openai_base,
-        "--local-openai-key",
-        args.local_openai_key,
         "--local-qwen-model",
         args.local_qwen_model,
         "--json-out",
@@ -205,7 +203,11 @@ def benchmark_mcp(
     ]
     if args.enable_voyage:
         cmd.append("--enable-voyage")
-    out = _run_cmd(cmd, repo)
+    # Other users of this machine can read a command line, but not the environment.
+    env = {**os.environ, "LOCAL_OPENAI_KEY": args.local_openai_key}
+    if args.fireworks_api_key:
+        env["FIREWORKS_API_KEY"] = args.fireworks_api_key
+    out = _run_cmd(cmd, repo, env)
     if out["returncode"] != 0:
         return {"error": out["stderr"], "latency_ms": out["latency_ms"]}
 

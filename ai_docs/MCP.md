@@ -1,3 +1,5 @@
+> **Copy of modelcontextprotocol.io from mid 2025, not maintained here.** The current specification is at https://modelcontextprotocol.io. Relative links do not work in this copy, and its `mcp.server.fastmcp` examples do not run with the mcp 2.x SDK that this project uses.
+
 # Example Clients
 Source: https://modelcontextprotocol.io/clients
 
@@ -19322,4 +19324,3 @@ After Claude helps you build your server:
 Remember that Claude can help you modify and improve your server as requirements change over time.
 
 Need more guidance? Just ask Claude specific questions about implementing MCP features or troubleshooting issues that arise.
-

@@ -47,6 +47,7 @@ from mcp_server.cli.task_runtime import (
     tasks_capability,
 )
 from mcp_server.client_types import SEARCH_ERROR_LABELS
+from mcp_server.config.index_folder import keep_out_of_git
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
 from mcp_server.dispatcher.simple_dispatcher import SimpleDispatcher
 from mcp_server.health.repository_readiness import ReadinessClassifier, RepositoryReadinessState
@@ -384,7 +385,8 @@ _REINDEX_RETAINED_GENERATION = [
     {"properties": {"failed_history_recorded": {"const": True}}},
 ]
 _REINDEX_OWNER_OBSERVATIONS = {
-    key: value for key, value in _REINDEX_OWNER_CHANGED_EFFECT.items()
+    key: value
+    for key, value in _REINDEX_OWNER_CHANGED_EFFECT.items()
     if key not in _REINDEX_FAILURE_EFFECT
 }
 _REINDEX_HANDSHAKE_DENIAL_SCHEMA = _object_schema(
@@ -397,14 +399,18 @@ _REINDEX_HANDSHAKE_DENIAL_SCHEMA = _object_schema(
     required=_HANDSHAKE_REQUIRED_SCHEMA["required"],
 )
 _REINDEX_CONFLICT_SCHEMA = _object_schema(
-    {field: _CONFLICTING_SCOPE_SCHEMA["properties"][field]
-     for field in ("error", "code", "path", "repository", "hint")},
+    {
+        field: _CONFLICTING_SCOPE_SCHEMA["properties"][field]
+        for field in ("error", "code", "path", "repository", "hint")
+    },
     required=("error", "code", "path", "repository", "hint"),
 )
 _REINDEX_RESOLUTION_TRANSITION_SCHEMA = _object_schema(
     {
-        **{field: _INDEX_UNAVAILABLE_SCHEMA["properties"][field]
-           for field in ("error", "code", "safe_fallback", "message", "remediation")},
+        **{
+            field: _INDEX_UNAVAILABLE_SCHEMA["properties"][field]
+            for field in ("error", "code", "safe_fallback", "message", "remediation")
+        },
         "readiness": {"const": {"ready": False}},
         "tool": {"const": "reindex"},
         "mutation_performed": {"const": False},
@@ -413,17 +419,26 @@ _REINDEX_RESOLUTION_TRANSITION_SCHEMA = _object_schema(
 )
 _REINDEX_READINESS_REFUSAL_SCHEMA = _object_schema(
     {
-        **{field: _SECONDARY_READINESS_REFUSAL_SCHEMA["properties"][field]
-           for field in ("readiness", "message", "remediation")},
-        "code": {"enum": [
-            state.value for state in RepositoryReadinessState
-            if state != RepositoryReadinessState.READY
-        ]},
+        **{
+            field: _SECONDARY_READINESS_REFUSAL_SCHEMA["properties"][field]
+            for field in ("readiness", "message", "remediation")
+        },
+        "code": {
+            "enum": [
+                state.value
+                for state in RepositoryReadinessState
+                if state != RepositoryReadinessState.READY
+            ]
+        },
         "results": {"const": []},
         "tool": {"const": "reindex"},
         "mutation_performed": {"const": False},
     },
-    required=(*_SECONDARY_READINESS_REFUSAL_SCHEMA["required"], "mutation_performed", "remediation"),
+    required=(
+        *_SECONDARY_READINESS_REFUSAL_SCHEMA["required"],
+        "mutation_performed",
+        "remediation",
+    ),
 )
 
 
@@ -517,7 +532,7 @@ def _search_error_schema() -> dict[str, Any]:
                 )
                 for code, label in SEARCH_ERROR_LABELS.items()
             ),
-        ]
+        ],
     }
 
 
@@ -630,7 +645,7 @@ def _build_tool_list() -> list[types.Tool]:
         _tool(
             name="symbol_lookup",
             title="Symbol Lookup",
-            description="Look up a class, function, method, or variable definition from the index when repository readiness is ready. If the tool returns index_unavailable with safe_fallback=native_search, use native search and follow the readiness remediation, such as reindex. Ready misses return not_found with readiness metadata. Accepts optional repository param (registered repo name or filesystem path); filesystem paths must be inside MCP_ALLOWED_ROOTS or the tool returns path_outside_allowed_roots.",
+            description="Look up a class, function, method, or variable definition from the index when repository readiness is ready. If the tool returns index_unavailable with safe_fallback=native_search, use native search and follow the readiness remediation, such as reindex. Ready misses return not_found with readiness metadata. Accepts optional repository param (registered repo name or filesystem path); filesystem paths must be inside MCP_ALLOWED_ROOTS or the tool returns path_outside_allowed_roots. Answers leave out files outside MCP_ALLOWED_ROOTS, if it is set.",
             input_schema=_object_schema(
                 {
                     "symbol": {"type": "string", "description": "The symbol name to look up"},
@@ -693,6 +708,7 @@ def _build_tool_list() -> list[types.Tool]:
                 "remediation, such as reindex. Ready misses return results=[] with readiness "
                 "metadata. The optional repository selector accepts a registered name or a path "
                 "inside MCP_ALLOWED_ROOTS; other paths return path_outside_allowed_roots. "
+                "Answers leave out files outside MCP_ALLOWED_ROOTS, if it is set. "
                 "Semantic search can send the query to a configured "
                 "embedding provider. With an active summary writer and store, search hits can "
                 "queue up to five chunks. Search warmup drains these entries without provider "
@@ -766,7 +782,9 @@ def _build_tool_list() -> list[types.Tool]:
             output_schema={
                 "if": {
                     "required": ["code"],
-                    "properties": {"code": {"enum": ["semantic_not_ready", "semantic_search_failed"]}},
+                    "properties": {
+                        "code": {"enum": ["semantic_not_ready", "semantic_search_failed"]}
+                    },
                 },
                 "then": _SEMANTIC_REFUSAL_SCHEMA,
                 "oneOf": [
@@ -832,7 +850,7 @@ def _build_tool_list() -> list[types.Tool]:
                         },
                         required=("results",),
                     ),
-                ]
+                ],
             },
         ),
         _tool(
@@ -1022,10 +1040,12 @@ def _build_tool_list() -> list[types.Tool]:
                         {
                             "error": {"const": "Reindex failed"},
                             "code": {"type": "string"},
-                            "details": {"enum": [
-                                "The scoped update failed and the index requires a full rebuild.",
-                                "The staged repository rebuild did not publish an index.",
-                            ]},
+                            "details": {
+                                "enum": [
+                                    "The scoped update failed and the index requires a full rebuild.",
+                                    "The staged repository rebuild did not publish an index.",
+                                ]
+                            },
                             "readiness": {"type": ["object", "null"]},
                             **_REINDEX_FAILURE_EFFECT,
                         },
@@ -1093,7 +1113,9 @@ def _build_tool_list() -> list[types.Tool]:
                                 "merge_note": {"type": "string"},
                                 "cancelled": {"type": "boolean"},
                                 "error": {"type": "null"},
-                                "cause": {"enum": ["partial_index_failure", "repository_owner_changed"]},
+                                "cause": {
+                                    "enum": ["partial_index_failure", "repository_owner_changed"]
+                                },
                                 "hint": {"type": "string"},
                                 "generation_published": {"const": False},
                                 **_REINDEX_OWNER_OBSERVATIONS,
@@ -1108,11 +1130,13 @@ def _build_tool_list() -> list[types.Tool]:
                                 },
                                 "then": {
                                     "properties": {
-                                        "merge_note": {"enum": [
-                                            REINDEX_CANCELLED_UNPUBLISHED,
-                                            REINDEX_CANCELLED_NEEDS_REBUILD,
-                                            REINDEX_CANCELLED_PUBLISHED,
-                                        ]},
+                                        "merge_note": {
+                                            "enum": [
+                                                REINDEX_CANCELLED_UNPUBLISHED,
+                                                REINDEX_CANCELLED_NEEDS_REBUILD,
+                                                REINDEX_CANCELLED_PUBLISHED,
+                                            ]
+                                        },
                                     }
                                 },
                                 "else": {
@@ -1131,12 +1155,18 @@ def _build_tool_list() -> list[types.Tool]:
                                             if key != "mutation_performed"
                                         ),
                                         {
-                                            "properties": {"merge_note": {"const": REINDEX_CANCELLED_NEEDS_REBUILD}},
+                                            "properties": {
+                                                "merge_note": {
+                                                    "const": REINDEX_CANCELLED_NEEDS_REBUILD
+                                                }
+                                            },
                                             "required": ["merge_note"],
                                         },
                                         {
                                             "properties": {
-                                                "merge_note": {"const": REINDEX_CANCELLED_UNPUBLISHED},
+                                                "merge_note": {
+                                                    "const": REINDEX_CANCELLED_UNPUBLISHED
+                                                },
                                                 "mutation_performed": {"const": True},
                                             },
                                             "required": ["merge_note", "mutation_performed"],
@@ -1150,7 +1180,9 @@ def _build_tool_list() -> list[types.Tool]:
                                         {
                                             "properties": {
                                                 **_REINDEX_FAILURE_EFFECT,
-                                                "merge_note": {"const": REINDEX_CANCELLED_NEEDS_REBUILD},
+                                                "merge_note": {
+                                                    "const": REINDEX_CANCELLED_NEEDS_REBUILD
+                                                },
                                             },
                                             "required": list(_REINDEX_FAILURE_EFFECT),
                                             "not": {
@@ -1163,7 +1195,9 @@ def _build_tool_list() -> list[types.Tool]:
                                         {
                                             "properties": {
                                                 **_REINDEX_OWNER_CHANGED_EFFECT,
-                                                "merge_note": {"const": REINDEX_CANCELLED_UNPUBLISHED},
+                                                "merge_note": {
+                                                    "const": REINDEX_CANCELLED_UNPUBLISHED
+                                                },
                                             },
                                             "required": list(_REINDEX_OWNER_CHANGED_EFFECT),
                                             "anyOf": _REINDEX_RETAINED_GENERATION,
@@ -1173,7 +1207,9 @@ def _build_tool_list() -> list[types.Tool]:
                             },
                             {
                                 "if": {
-                                    "properties": {"merge_note": {"const": REINDEX_CANCELLED_PUBLISHED}},
+                                    "properties": {
+                                        "merge_note": {"const": REINDEX_CANCELLED_PUBLISHED}
+                                    },
                                 },
                                 "then": {
                                     "properties": {
@@ -1190,7 +1226,9 @@ def _build_tool_list() -> list[types.Tool]:
                             {
                                 "error": {"const": "Reindex failed"},
                                 "code": {"type": "string"},
-                                "details": {"const": "The staged repository rebuild did not publish an index."},
+                                "details": {
+                                    "const": "The staged repository rebuild did not publish an index."
+                                },
                                 "readiness": {"type": ["object", "null"]},
                                 **_REINDEX_OWNER_CHANGED_EFFECT,
                             },
@@ -1726,29 +1764,11 @@ async def initialize_services() -> None:
         else:
             index_dir = current_dir / ".mcp-index"
             index_dir.mkdir(exist_ok=True)
+            keep_out_of_git(index_dir)
             index_path = index_dir / "code_index.db"
             logger.info(f"No index found — creating new index at {index_path}")
             sqlite_store = SQLiteStore(str(index_path))
             _auto_index = True
-
-            gitignore_path = current_dir / ".gitignore"
-            gitignore_entries = [
-                ".mcp-index/code_index.db",
-                ".mcp-index/code_index.db-shm",
-                ".mcp-index/code_index.db-wal",
-                ".mcp-index/.index_metadata.json",
-            ]
-            try:
-                existing = (
-                    gitignore_path.read_text(encoding="utf-8") if gitignore_path.exists() else ""
-                )
-                missing = [e for e in gitignore_entries if e not in existing]
-                if missing:
-                    with gitignore_path.open("a", encoding="utf-8") as _gf:
-                        _gf.write("\n# MCP Index files\n")
-                        _gf.write("\n".join(missing) + "\n")
-            except Exception as _gi_err:
-                logger.debug(f"Could not update .gitignore: {type(_gi_err).__name__}")
 
         # Initialize dispatcher (simple or enhanced with plugins)
         if USE_SIMPLE_DISPATCHER:
@@ -2190,7 +2210,7 @@ async def call_tool(
                 current_session=_current_session,
                 client_name=_client_name,
             )
-    except (_UnknownToolError, SafeTaskProtocolError):
+    except _UnknownToolError, SafeTaskProtocolError:
         raise
     except Exception as e:
         _tool_status = "error"
@@ -2287,7 +2307,7 @@ def _make_call_tool_handler(task_runtime: TaskRuntime | None):
             result = await call_tool(
                 name, arguments, session=ctx.session, task_request=task_request
             )
-        except (_UnknownToolError, SafeTaskProtocolError):
+        except _UnknownToolError, SafeTaskProtocolError:
             raise
         except Exception as exc:
             logger.error("MCP tool request failed (%s)", type(exc).__name__)
@@ -2338,12 +2358,13 @@ def _initialization_options(server: Server[Any]) -> Any:
 
 def _startup_witness() -> dict[str, Any]:
     """Capture interpreter identity and applied limits for private smoke probes."""
-    import mcp
-    import mcp_server
-    import mcp_types
-    import psutil
     from importlib.metadata import version
 
+    import mcp
+    import mcp_types
+    import psutil
+
+    import mcp_server
     from mcp_server.plugins.memory_aware_manager import get_memory_aware_manager
 
     manager = get_memory_aware_manager()
@@ -2378,13 +2399,9 @@ async def _serve(registry_path=None, *, owns_process: bool = False) -> None:
     _shutdown_called = False
     lock_registry.allow_waits()
 
-    from dotenv import load_dotenv
+    from mcp_server.config.environment import load_local_env_files
 
-    from mcp_server.config.environment import local_env_files_disabled
-
-    # python-dotenv < 1.2 ignores PYTHON_DOTENV_DISABLED, so check it here too.
-    if not local_env_files_disabled():
-        load_dotenv()
+    load_local_env_files()
 
     logging.basicConfig(
         level=logging.INFO,

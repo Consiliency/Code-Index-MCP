@@ -5,12 +5,12 @@ import io
 import socketserver
 import threading
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib import error
 
 import pytest
 
-from mcp_server.config.settings import Settings
+from mcp_server.config.settings import HIDDEN_ADDRESS, Settings, shown_address, voyage_api_key
 from mcp_server.setup import semantic_preflight
 from mcp_server.setup.semantic_preflight import (
     ServiceStatus,
@@ -151,6 +151,7 @@ def test_run_semantic_preflight_prefers_profile_embedding_endpoint_over_global_f
         model="chat",
         api_key_env="ENRICHMENT_KEY",
         timeout_s=10.0,
+        connection_error=None,
     )
     assert report.effective_config["embedding"]["base_url"] == "http://profile-embed:8001/v1"
     assert report.effective_config["enrichment"]["base_url"] == "http://profile-enrich:8002/v1"
@@ -918,3 +919,317 @@ def test_a_malformed_address_does_not_show_its_credentials(monkeypatch, check, b
     result = check(base_url=base_url, model="m", api_key_env="OPENAI_API_KEY", timeout_s=1, **more)
     assert result.ok is False
     assert "hid" not in f"{result.message} {result.details.get('error', '')} {result.fixes}"
+
+
+_CREDENTIALS = [
+    ("http://user:hidden@localhost:9/v1?token=hidden", "http://localhost:9/v1"),
+    ("http://hid/den@localhost:9/v1", HIDDEN_ADDRESS),
+    ("http://user:hid/den@localhost:9/v1", HIDDEN_ADDRESS),
+    ("http://hid#den@localhost:9/v1", HIDDEN_ADDRESS),
+]
+
+
+@pytest.mark.parametrize(
+    "url, shown",
+    [
+        *_CREDENTIALS,
+        ("http://user:hid@den@[::1]:9/v1", "http://[::1]:9/v1"),
+        ("http://user:hid/den", HIDDEN_ADDRESS),
+        ("user:hidden@localhost:9", HIDDEN_ADDRESS),
+        ("localhost:6333", "localhost:6333"),
+        ("http://ai:8002/v1/", "http://ai:8002/v1/"),
+        ("", ""),
+    ],
+)
+def test_an_address_is_shown_without_its_credentials(url, shown):
+    assert shown_address(url) == shown
+
+
+@pytest.mark.parametrize("url, shown", _CREDENTIALS)
+def test_a_full_report_names_addresses_without_credentials(monkeypatch, url, shown):
+    monkeypatch.delenv("SEMANTIC_PROFILES_JSON", raising=False)
+    monkeypatch.setenv("QDRANT_URL", url)
+
+    def refuse(req, *args, **kwargs):
+        raise error.URLError("refused")
+
+    monkeypatch.setattr(semantic_preflight, "open_request", refuse)
+    settings = _semantic_settings()
+    raw = settings.semantic_profiles_json
+    for address in ("http://profile-embed:8001/v1", "http://profile-enrich:8002/v1"):
+        raw = raw.replace(address, url)
+    settings.semantic_profiles_json = raw
+
+    report = run_semantic_preflight(settings=settings).to_dict()
+    bootstrap = bootstrap_active_profile_collection(settings=settings).to_dict()
+    text = f"{report} {bootstrap}"
+    assert "hid/" not in text and "hid#" not in text and "hidden" not in text and "den@" not in text
+    config = report["effective_config"]
+    assert config["qdrant_url"] == bootstrap["qdrant_url"] == shown
+    assert config["embedding"]["base_url"] == config["enrichment"]["base_url"] == shown
+
+
+@pytest.mark.parametrize("url", ["http://qdrant.test:6333/ ", " http://qdrant.test:6333\n"])
+def test_spaces_around_the_qdrant_address_do_not_reach_the_probe(monkeypatch, url):
+    monkeypatch.setenv("QDRANT_URL", url)
+    asked = []
+
+    def refuse(req, setting, **_kwargs):
+        if setting == "QDRANT_URL":
+            asked.append(req.full_url)
+        raise error.URLError("refused")
+
+    monkeypatch.setattr(semantic_preflight, "open_request", refuse)
+    settings = _semantic_settings()
+    run_semantic_preflight(settings=settings)
+    bootstrap_active_profile_collection(settings=settings)
+    assert len(asked) >= 2
+    assert {address.partition("/collections")[0] for address in asked} == {
+        "http://qdrant.test:6333"
+    }
+
+
+@pytest.mark.parametrize("rest", ["hid/den@localhost", "hid\u2100den@localhost"])
+def test_an_unreadable_address_in_a_profile_is_reported_without_its_text(rest):
+    settings = _semantic_settings()
+    settings.semantic_profiles_json = settings.semantic_profiles_json.replace(
+        '"enrichment_model_name"',
+        f'"enrichment_base_url": "http://user:{rest}:9/v1", "enrichment_model_name"',
+    )
+    result = semantic_preflight.check_profile_registry(settings)
+    assert not result.ok and "address cannot be read" in result.message
+    assert "hid" not in repr(result) and "localhost" not in repr(result)
+
+
+@pytest.mark.parametrize("check", [check_embedding_smoke, check_enrichment_chat])
+def test_a_refusal_does_not_take_credentials_for_a_host(monkeypatch, check):
+    monkeypatch.delenv("PREFLIGHT_KEY", raising=False)
+    more = {"expected_dimension": 4} if check is check_embedding_smoke else {}
+    options = {"model": "m", "api_key_env": "PREFLIGHT_KEY", "timeout_s": 1, **more}
+    result = check(base_url="https://hid.den/x@llm.example.com/v1", **options)
+    assert "the configured host is not known to be private" in result.message
+    assert "hid.den" not in repr(result)
+    result = check(base_url="https://user:hid.den@llm.example.com/v1", **options)
+    assert "llm.example.com is not known to be private" in result.message
+    assert "hid.den" not in repr(result)
+
+
+def _check_collection(url, timeout_s=5):
+    return check_qdrant_collection(
+        qdrant_url=url,
+        collection_name="code",
+        expected_dimension=4,
+        expected_distance="cosine",
+        timeout_s=timeout_s,
+    )
+
+
+@pytest.mark.requires_network
+@pytest.mark.parametrize("check", [check_qdrant, check_openai_compatible, _check_collection])
+@pytest.mark.parametrize(
+    "body",
+    [None, "[]", "{", '{"result": [1], "data": 5}', '{"result": {"collections": 5, "config": 5}}'],
+)
+def test_other_probes_report_an_unusable_answer_too(check, body):
+    """As above, for the checks of the vector store and of a model list. None may raise."""
+    head = f"HTTP/1.1 200 OK\r\nContent-Length: {len(body or '')}\r\n\r\n"
+    answer = b"\x15\x03\x01\x00\x02\x02\x46" if body is None else (head + body).encode()
+
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.recv(65536)
+            self.request.sendall(answer)
+
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        result = check(f"http://127.0.0.1:{server.server_address[1]}", timeout_s=5)
+        server.shutdown()
+    if not (body or "").startswith('{"'):
+        assert result.status is ServiceStatus.UNREACHABLE
+    elif check is _check_collection:
+        assert result.details["failure_class"] == "collection_shape_mismatch"
+
+
+@pytest.mark.parametrize("check", [check_qdrant, _check_collection])
+@pytest.mark.parametrize("key", ["SECRET\nKEY", "SECRET-KEY\u2026", "SECRET-KEY"])
+def test_qdrant_checks_never_show_a_key(monkeypatch, check, key):
+    monkeypatch.setenv("QDRANT_API_KEY", key)
+
+    def answer(req, setting, **options):
+        value = req.get_header("Api-key")
+        if value != "SECRET-KEY":
+            raise ValueError(f"Invalid header value {value.encode()!r}")
+        raise error.HTTPError(req.full_url, 401, "no", {}, io.BytesIO(f"bad: {value}".encode()))
+
+    monkeypatch.setattr(semantic_preflight, "open_request", answer)
+    result = check("http://qdrant.test:6333", timeout_s=1)
+    assert not result.ok and "SECRET" not in repr(result)
+    if key == "SECRET-KEY":
+        assert result.details["error"] == "bad: [redacted]"
+    else:
+        assert result.message.startswith("Set QDRANT_API_KEY to the key alone")
+
+
+@pytest.mark.parametrize("variable", ["VOYAGE_API_KEY", "VOYAGE_API_KEY_PATH"])
+def test_a_voyage_key_that_cannot_be_sent_is_not_configured(monkeypatch, tmp_path, variable):
+    def set_key(key):
+        if variable == "VOYAGE_API_KEY_PATH":
+            path = tmp_path / "key"
+            path.write_text(key)
+            key = str(path)
+        monkeypatch.setenv(variable, key)
+        return semantic_preflight.check_voyage_key_present()
+
+    monkeypatch.delenv("MCP_DEPLOYMENT_PROFILE", raising=False)
+    result = set_key("SECRET\nKEY")
+    assert not result.ok and result.message.startswith(f"Set {variable} to the key alone")
+    assert "SECRET" not in repr(result)
+    # Surrounding white space is no part of a key, and is not sent.
+    assert set_key("SECRET-KEY\n").ok and voyage_api_key() == "SECRET-KEY"
+
+
+@pytest.mark.parametrize(
+    "pasted", ["sk-proj-SECRET", "SECRETAAAA0000", "AKIAEXAMPLE00000", "gsk_secret_key"]
+)
+def test_a_key_in_the_place_of_a_variable_name_is_not_shown(monkeypatch, pasted):
+    options = {"model": "m", "api_key_env": pasted, "timeout_s": 1}
+    monkeypatch.setattr(semantic_preflight, "open_request", Mock(side_effect=OSError("away")))
+    for url in ("https://llm.example.com/v1", "https://api.openai.com/v1", "http://ai:8002/v1"):
+        chat = check_enrichment_chat(base_url=url, **options)
+        vector = check_embedding_smoke(base_url=url, expected_dimension=4, **options)
+        for result in (chat, vector):
+            assert not result.ok and pasted not in repr(result)
+            assert url.startswith("http:") or result.message.startswith(
+                "Set the profile's api_key_env to the name of a key variable"
+            )
+    settings = _semantic_settings()
+    for name in ("EMBEDDING_KEY", "ENRICHMENT_KEY"):
+        settings.semantic_profiles_json = settings.semantic_profiles_json.replace(name, pasted)
+    assert pasted not in str(run_semantic_preflight(settings=settings).to_dict())
+
+
+@pytest.mark.parametrize("name", ["OPENAI_API_KEY", "HF_TOKEN", "CUSTOM"])
+def test_the_name_of_a_key_variable_is_still_shown(monkeypatch, name):
+    monkeypatch.setenv("CUSTOM", " ")  # Any name of a variable that is set.
+    result = check_enrichment_chat(
+        base_url="https://llm.example.com/v1", model="m", api_key_env=name, timeout_s=1
+    )
+    assert result.message.startswith(f"Set {name} to ")
+    assert result.details["api_key_env"] == name
+
+
+@pytest.mark.parametrize(
+    "url, key",
+    [("http://ai:8002/v1", "SECRET\nKEY"), ("http://hid/den@ai:8002/v1", "SECRET-KEY")],
+)
+def test_a_failed_model_probe_shows_neither_key_nor_address(monkeypatch, url, key):
+    """No connection is made: http.client refuses the key, and urllib the address."""
+    monkeypatch.setenv("PREFLIGHT_KEY", key)
+    monkeypatch.setattr("socket.create_connection", Mock(side_effect=OSError("no server")))
+    result = semantic_preflight.resolve_enrichment_model(
+        base_url=url, configured_model="chat", api_key_env="PREFLIGHT_KEY", timeout_s=1
+    )
+    assert not result.models_probe_verified and result.probe_failure
+    assert "SECRET" not in result.probe_failure and "hid" not in result.probe_failure
+
+
+@pytest.mark.parametrize("key, present", [(None, False), ("", False), (" \n", False), ("k", True)])
+def test_a_blank_key_is_reported_as_missing(monkeypatch, key, present):
+    monkeypatch.setattr(semantic_preflight, "open_request", Mock(side_effect=OSError("away")))
+    for name in ("EMBEDDING_KEY", "ENRICHMENT_KEY"):
+        monkeypatch.setenv(name, key) if key is not None else monkeypatch.delenv(name, False)
+    config = run_semantic_preflight(settings=_semantic_settings()).effective_config
+    assert config["embedding"]["api_key_present"] is present
+    assert config["enrichment"]["api_key_present"] is present
+
+
+def _same_address(settings):
+    settings.semantic_profiles_json = settings.semantic_profiles_json.replace(
+        "http://profile-enrich:8002/v1", "http://profile-embed:8001/chat/v1"
+    )
+    return settings
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_an_address_is_not_tried_again_after_a_failed_connection(monkeypatch, same):
+    """A host that drops packets costs the whole time limit on each try."""
+    tried = []
+
+    def refuse(req, setting, **options):
+        tried.append(req.full_url)
+        raise error.URLError("timed out")
+
+    monkeypatch.setattr(semantic_preflight, "open_request", refuse)
+    settings = _same_address(_semantic_settings()) if same else _semantic_settings()
+    report = run_semantic_preflight(settings=settings)
+    models = [url for url in tried if "profile-" in url]
+    assert models == ["http://profile-embed:8001/v1/embeddings"] + (
+        [] if same else ["http://profile-enrich:8002/v1/models"]
+    )
+    assert report.enrichment.status is ServiceStatus.UNREACHABLE
+    assert report.enrichment.message.endswith("timed out>")
+    assert report.enrichment.details["failure_class"] == "enrichment_endpoint_unreachable"
+
+
+def test_a_server_that_answered_is_still_asked_for_a_chat(monkeypatch):
+    """Only a failed connection ends the checks. A server may have no model list."""
+    tried = []
+
+    def answer(req, setting, **options):
+        tried.append(req.full_url.rpartition(":")[2])
+        if "/chat/v1/chat" in req.full_url:
+            return io.BytesIO(b'{"choices": [1]}')
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(semantic_preflight, "open_request", answer)
+    report = run_semantic_preflight(settings=_same_address(_semantic_settings()))
+    assert tried[:3] == [
+        "8001/v1/embeddings",
+        "8001/chat/v1/models",
+        "8001/chat/v1/chat/completions",
+    ]
+    assert report.enrichment.ok and not report.embedding.ok
+
+
+def test_a_repeated_preflight_asks_only_qdrant(monkeypatch):
+    tried = []
+
+    def refuse(req, setting, **options):
+        tried.append(setting)
+        raise error.URLError("refused")
+
+    monkeypatch.setattr(semantic_preflight, "open_request", refuse)
+    settings = _semantic_settings()
+    first = run_semantic_preflight(settings=settings)
+    tried.clear()
+    second = run_semantic_preflight(settings=settings, previous=first)
+    assert tried == ["QDRANT_URL"]
+    assert second.to_dict() == first.to_dict()
+
+
+@pytest.mark.requires_network
+@pytest.mark.parametrize("status", ["200 OK", "500 Broken"])
+def test_an_answer_that_does_not_end_is_given_up(status):
+    """The connection's limit applies to each wait, so it never ends this one."""
+    stop = threading.Event()
+
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.recv(65536)
+            self.request.sendall(f"HTTP/1.1 {status}\r\n\r\n".encode())
+            try:
+                while not stop.wait(0.05):
+                    self.request.sendall(b" ")
+            except OSError:
+                pass
+
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        timer = threading.Timer(8, stop.set)  # Ends the test if the check does not.
+        timer.start()
+        result = check_qdrant(f"http://127.0.0.1:{server.server_address[1]}", timeout_s=0.5)
+        timer.cancel()
+        in_time = not stop.is_set()
+        stop.set()
+        server.shutdown()
+    assert in_time and result.status is ServiceStatus.UNREACHABLE

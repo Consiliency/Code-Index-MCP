@@ -167,7 +167,6 @@ class TestMcpJsonTemplates:
     """Each .mcp.json* template parses as valid JSON and args no longer reference scripts/cli/mcp_server_cli.py."""
 
     _TEMPLATE_FILES = [
-        ".mcp.json",
         ".mcp.json.example",
         ".mcp.json.template",
         ".mcp.json.templates/native.json",

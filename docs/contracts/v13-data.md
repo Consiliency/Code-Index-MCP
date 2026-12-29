@@ -7,9 +7,10 @@ table ownership, STATE admission and SAFETY trust contracts.
 ## Generation Publication
 
 Full rebuild, committed incremental reconciliation, scoped repair and verified
-artifact restore use one registered writer. The writer fences readers, snapshots
-the active SQLite database with SQLite backup, and works in an unpublished
-generation. It reads regular committed Git blobs, not mutable working-tree bytes.
+artifact restore use one registered writer. The writer snapshots the active SQLite
+database with SQLite backup and works in an unpublished generation. While its process
+is provably alive and it indexes the current commit of a clean checkout, readers keep
+the published generation if that was healthy. The writer reads regular committed Git blobs, not mutable working-tree bytes.
 Nested Git ignore rules, rooted patterns, negations, index exclusions and file
 size policy apply before ordinary blobs are copied, parsed or embedded. Dirty
 tracked files, wrong branches and unsupported worktrees refuse admission.
@@ -27,12 +28,14 @@ identity. Retained vectors are copied to the new collection. Cleanup only drains
 debt owned by that stage after an acknowledged deletion, never debt targeting an
 admitted old collection. Finalization validates mappings and provenance before
 the durable registry compare-and-swap publishes the SQLite/vector generation.
+If only semantic work fails, a full build or commit update publishes its text and
+marks the generation semantic-incomplete; semantic queries are then refused.
 
 Failures before publication leave old bytes untouched and queries fenced or
 still coherently admitted. Commit/registration/generation drift cannot publish
 the stage. A successful retry creates a new stage; it does not repair correctness
-by deleting active files. Old generations are retained; automatic reclamation is
-not part of this contract.
+by deleting active files. Superseded generations are pruned as described in
+[the state contract](v13-state.md), together with their local vector files.
 
 ## Vector Ownership And Provenance
 
@@ -77,9 +80,12 @@ No routine hosted CI, new signing job or private index upload is implied.
 STDIO, HTTP, Python and legacy cross-repository paths check current registration,
 worktree, branch, live SHA-1/SHA-256 commit and generation before returning data.
 `master` remains `master`; branch identity is not an alias for `main`. A generation
-change during a query refuses the result. Non-ready paths return
+change during a query discards the result; the query runs once more where it can and
+is otherwise refused. Non-ready paths return
 `index_unavailable` and `safe_fallback: native_search`; HTTP uses its documented
-503 refusal. A ready empty result means no match, not unavailable.
+503 refusal. While a live build indexes the current commit, STDIO and the Python
+client serve the previous generation, labelled `stale_commit`; HTTP refuses it.
+A ready empty result means no match, not unavailable.
 
 Source metadata filters apply the actual query and ranking before the limit.
 Semantic readiness resolves the same generation-specific metadata directory and
@@ -101,6 +107,5 @@ loop while retaining mutation ownership through cancellation.
 DATA uses synthetic repositories and deterministic embedding responses, including
 real file-backed Qdrant and a pinned disposable server. It does not prove local
 inference quality, PMCP provisioning, browser workflows or fleet readiness.
-The pure PILOT estimate makes zero inference calls. Installed lifecycle probes
-still allow the existing 15-second in-flight fail-stop; PILOT must meet the frozen
-five-second threshold, not inherit a waiver. Controlled rollout remains the limit.
+The pure PILOT estimate makes zero inference calls. Installed lifecycle probes now
+enforce the frozen five-second threshold. Controlled rollout remains the limit.

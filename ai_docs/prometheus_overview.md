@@ -1,5 +1,7 @@
 # Prometheus Overview
 
+> **Background note, written in mid 2025.** The code below is generic example code, not code of this project. The project's metrics begin with `mcp_` and are defined in `mcp_server/metrics/prometheus_exporter.py`; the `code_index_` names, alert rules and dashboard below match nothing in it. `GET /metrics` on the admin gateway needs a token.
+
 ## Introduction
 
 Prometheus is an open-source monitoring and alerting toolkit designed for reliability and scalability. It excels at collecting time-series metrics from distributed systems and providing powerful querying capabilities through PromQL.
@@ -119,7 +121,7 @@ metrics_app = make_asgi_app()
 app.mount("/metrics", metrics_app)
 ```
 
-## MCP Server Specific Implementations
+## Example Implementations
 
 ### Code Indexing Metrics
 
@@ -569,5 +571,3 @@ async def index_file(language: str, file_path: str):
             ).inc()
             raise
 ```
-
-This comprehensive Prometheus setup provides complete observability for the Code Index MCP server, enabling proactive monitoring, alerting, and performance optimization.

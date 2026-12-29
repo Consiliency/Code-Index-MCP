@@ -1,10 +1,11 @@
 """FastAPI security middleware for authentication and authorization."""
 
+import json
 import logging
 import os
 import re
 from ipaddress import ip_address, ip_network
-from typing import Awaitable, Callable, Dict, List, Literal, Optional, cast
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, cast
 from urllib.parse import unquote
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, Security, status
@@ -14,6 +15,7 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.responses import JSONResponse
 from starlette.routing import Match
 
+from ..core.redaction import redact_secrets
 from .auth_manager import (
     AuthManager,
 )
@@ -495,12 +497,62 @@ def require_auth(
     return require_permission(permission)
 
 
-_REDACTION_PATTERNS = [
-    (re.compile(r"(Bearer\s+)\S+"), r"\1[REDACTED]"),
-    (re.compile(r"(JWT_SECRET_KEY=)\S+"), r"\1[REDACTED]"),
-    (re.compile(r"(GITHUB_TOKEN=)\S+"), r"\1[REDACTED]"),
-    (re.compile(r"(MCP_CLIENT_SECRET=)\S+"), r"\1[REDACTED]"),
-]
+# "Bearer" and the names of these settings stay readable. Line breaks count as part of a
+# value, because a JSON answer has them in escaped form.
+_BEARER_VALUE = re.compile(r"Bearer\s+(?:Bearer\s++|[\S\x00-\x1f])++")
+_SETTING_VALUE = re.compile(
+    r"((?:JWT_SECRET_KEY|GITHUB_TOKEN|MCP_CLIENT_SECRET)=)(?=[\S\x00-\x1f])"
+    r"(?:([\"'])(?:(?!\2)[\s\S])*\2)?[\S\x00-\x1f]*"
+)
+#: Marks a removed bearer value. The shared redaction leaves it alone, because it looks like
+#: a switch, unless it is part of something that is hidden as a whole.
+_BEARER_MARK = "\x1e\x1d"
+
+
+def _redact_answer_text(text: str) -> str:
+    text = _BEARER_VALUE.sub("false" + _BEARER_MARK, text)
+    text = redact_secrets(_SETTING_VALUE.sub(r"\1false", text)) or ""
+    text = _SETTING_VALUE.sub(r"\1[REDACTED]", text)
+    return text.replace("false" + _BEARER_MARK, "Bearer [REDACTED]").replace(_BEARER_MARK, "")
+
+
+def _redact_answer(value: Any) -> Any:
+    """Redact every text in a decoded JSON answer, and the value of a credential's name."""
+    if isinstance(value, str):
+        return _redact_answer_text(value)
+    if isinstance(value, list):
+        return [_redact_answer(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            _redact_answer_text(name): (
+                _hidden(item) if _is_credential(name, item) else _redact_answer(item)
+            )
+            for name, item in value.items()
+        }
+    return value
+
+
+def _hidden(value: Any) -> str:
+    if setting := _SETTING_VALUE.fullmatch(str(value)):
+        return f"{setting[1]}[REDACTED]"
+    return "Bearer [REDACTED]" if re.search(r"Bearer\s", str(value)) else "[REDACTED]"
+
+
+def _is_credential(name: str, value: Any) -> bool:
+    """Whether all of *value* is a credential, and not a switch or a count."""
+    # A name and its value are no header line, even if the name is "Authorization:".
+    if isinstance(value, str):
+        # Also under a neutral name: a redaction inside the name must not hide the answer. Quotes
+        # inside the value are escaped, so the pattern finds the one that opens it.
+        shown = (
+            redact_secrets(f"{label}={json.dumps(value)}", headers=False) or ""
+            for label in (name, "x")
+        )
+        return any(re.search(r'(?<!\\)"\[REDACTED\]"?\Z', text) for text in shown)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    number = redact_secrets(f'"{name}": {json.dumps(value)}', headers=False) or ""
+    return number.endswith(": [REDACTED]")
 
 
 class SecretRedactionResponseMiddleware(BaseHTTPMiddleware):
@@ -520,9 +572,22 @@ class SecretRedactionResponseMiddleware(BaseHTTPMiddleware):
         except Exception:
             return response
 
-        body = b"".join(chunks).decode("utf-8", errors="replace")
-        for pattern, replacement in _REDACTION_PATTERNS:
-            body = pattern.sub(replacement, body)
+        body: str | bytes = b"".join(chunks)
+        text = body.decode("utf-8", errors="replace")
+        try:
+            # With a name given twice, only the last value counts and is sent.
+            repeated: list[bool] = []
+
+            def read(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+                repeated.append(len(dict(pairs)) < len(pairs))
+                return dict(pairs)
+
+            answer = json.loads(text, object_pairs_hook=read)
+            redacted = _redact_answer(answer)
+            if redacted != answer or any(repeated):
+                body = json.dumps(redacted, separators=(",", ":"))
+        except ValueError, RecursionError:
+            body = _redact_answer_text(text)
 
         headers = dict(response.headers)
         headers.pop("content-length", None)
@@ -589,7 +654,7 @@ class SecurityMiddlewareStack:
             # This would be implemented in the gateway
 
         @self.app.post("/api/v1/auth/refresh")
-        async def refresh_token(refresh_token: str):
+        async def refresh_token(body: dict):
             """Refresh token endpoint."""
             # This would be implemented in the gateway
 

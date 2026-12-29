@@ -20,14 +20,17 @@ import threading
 import time
 import uuid
 from collections import deque
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 from ..artifacts.commit_artifacts import CommitArtifactManager
+from ..artifacts.semantic_namespace import VECTOR_CREATOR_FILE
+from ..artifacts.semantic_profiles import mismatch_advice
 from ..config.env_vars import (
+    QdrantAuthConfigError,
     get_index_generation_retention,
     get_index_git_timeout_seconds,
     get_max_file_size_bytes,
@@ -40,6 +43,7 @@ from ..config.index_config import (
 from ..config.settings import ModelEndpointRefused, loggable_failure
 from ..core.ignore_patterns import EXCLUDED_DIR_PARTS, build_walker_filter
 from ..core.path_resolver import PathResolver
+from ..core.redaction import redact_secrets
 from ..core.repo_context import RepoContext
 from ..core.repo_resolver import RepoResolver
 from ..dispatcher.dispatcher_enhanced import (
@@ -47,7 +51,6 @@ from ..dispatcher.dispatcher_enhanced import (
     IndexResult,
     IndexResultStatus,
     SemanticMutationIncomplete,
-    _redact_secrets,
     is_grammar_unavailable_result,
     is_unsupported_file_result,
 )
@@ -63,10 +66,16 @@ from ..health.repository_readiness import (
 from ..indexing.admission import BOUNDED_PATH_POLICY
 from ..indexing.change_detector import ChangeDetector, nul_fields, read_git_inventory
 from ..indexing.lock_registry import (
+    begin_semantic_work,
     clear_rebuild_owner,
-    interrupted_semantic_build,
+    end_rebuild_owner,
+    end_semantic_work,
+    index_identity,
+    kept_index,
     lock_registry,
     record_rebuild_owner,
+    risky_semantic_commit,
+    unpublished_build,
 )
 from ..plugins.language_registry import get_language_by_extension
 from ..utils import grammar_cache
@@ -268,7 +277,7 @@ def _safe_error_text(text: object, strip_prefixes: List[str]) -> str:
     for prefix in sorted(strip_prefixes, key=len, reverse=True):
         if prefix:
             value = value.replace(prefix.rstrip("/\\") + os.sep, "").replace(prefix, "")
-    value = _redact_secrets(value) or ""
+    value = redact_secrets(value) or ""
     value = " ".join(value.split())
     if len(value) > _SYNC_ERROR_ITEM_CHARS:
         value = value[: _SYNC_ERROR_ITEM_CHARS - 3] + "..."
@@ -305,12 +314,18 @@ _GENERATION_HISTORY_FILE = "generation-history.json"
 _GENERATION_HISTORY_VERSION = 2
 _GENERATION_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 _GENERATION_SIDECARS = ("-wal", "-shm", "-journal")
+#: Vector namespaces of generations removed here, one per line with the creator recorded
+#: when the namespace was made. Their Qdrant server collections still exist. The removal
+#: alone proves nothing: this index folder may be a copy of another machine's.
+_RETIRED_VECTORS_FILE = "retired-vector-namespaces.txt"
 #: An operator pin: ``generations/<id>.keep`` keeps that generation forever.
 _GENERATION_PIN_SUFFIX = ".keep"
 #: Files per batch when finishing vectors an earlier update left out.
 _SEMANTIC_REPAIR_BATCH = 64
 #: Failures in a row (a timeout counts twice) that end such a repair.
 _SEMANTIC_REPAIR_FAILURES = 4
+#: How often a repair may go on after such failures because the provider still works.
+_SEMANTIC_REPAIR_EXTENSIONS = 3
 #: Failed (never published) generations kept as evidence, newest first.
 _FAILED_GENERATION_RETENTION = 1
 
@@ -458,6 +473,37 @@ def _generations_held_open(databases: List[Path]) -> set:
     return held
 
 
+def _record_retired_vector_namespaces(database: Path) -> None:
+    """Remember a generation's vector namespaces and their creators before it is removed.
+
+    A failure or a missing creator only means that its collections are later reported
+    as unknown.
+    """
+    try:
+        lines = [
+            f"{path.parent.name} {path.read_text(encoding='utf-8').strip()}\n"
+            for path in sorted(database.with_suffix(".semantic").glob(f"*/*/{VECTOR_CREATOR_FILE}"))
+        ]
+        if not lines:
+            return
+        with (database.parent / _RETIRED_VECTORS_FILE).open("a", encoding="utf-8") as handle:
+            handle.writelines(lines)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.warning("Retired vector namespaces not recorded (%s)", type(exc).__name__)
+
+
+def read_retired_vector_namespaces(directory: Path) -> Set[Tuple[str, str]]:
+    """Return (namespace, creator) of the generations removed from this directory."""
+    try:
+        lines = (directory / _RETIRED_VECTORS_FILE).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError, UnicodeDecodeError:
+        return set()
+    pairs = (line.partition(" ") for line in lines)
+    return {(name, creator) for name, _, creator in pairs if _is_generation_id(name) and creator}
+
+
 def _remove_generation_files(database: Path) -> Optional[int]:
     """Remove one generation's semantic directory, sidecars and database.
 
@@ -536,6 +582,7 @@ class ArtifactIncompleteError(StagedRebuildError):
 #: only their type is reported; per-file detail comes from ``UpdateResult.errors``.
 _DESCRIBED_REBUILD_ERRORS = (
     ModelEndpointRefused,
+    QdrantAuthConfigError,
     RebuildShutdownRequested,
     SnapshotStalledError,
     StagedRebuildError,
@@ -550,8 +597,12 @@ class SemanticStageError(StagedRebuildError):
         self.stage = stage
 
 
-class RetainedVectorsLost(RuntimeError):
+class RetainedVectorsLost(StagedRebuildError):
     """The vector store answered, but no longer holds vectors the index refers to."""
+
+
+class RetainedVectorsUnmatched(StagedRebuildError):
+    """The stored vectors were written under other semantic settings."""
 
 
 #: How often a running git subprocess is checked for shutdown and its deadline.
@@ -684,12 +735,19 @@ class GitAwareIndexManager:
         expected_registration_id: Optional[str] = None,
         require_auto_sync: bool = False,
         reason: Optional[str] = None,
+        retry_semantics: bool = False,
+        operator_request: bool = False,
     ) -> IndexSyncResult:
         """Serialize repository synchronization through the shared per-repo lock.
 
         ``reason`` says why the caller asked; it is logged, and recorded in the
         force-full trace, whenever the sync ends up choosing a full rebuild
-        (Consiliency/Code-Index-MCP#145).
+        (Consiliency/Code-Index-MCP#145). ``retry_semantics`` lets an automatic
+        sync retry unfinished semantic work of a current index, where
+        :meth:`semantic_retry_wanted` allows it. ``operator_request`` marks a
+        forced build that an operator asked for although it also passes
+        ``require_auto_sync`` (``sync --all``): it does the semantic work even
+        if that may have ended the previous build's process.
         """
         repo = self.registry.get_repository(repo_id)
         refusal = self._disabled_refusal(repo)
@@ -703,6 +761,8 @@ class GitAwareIndexManager:
                 expected_registration_id=expected_registration_id,
                 require_auto_sync=require_auto_sync,
                 reason=reason,
+                **({"retry_semantics": True} if retry_semantics else {}),
+                **({"operator_request": True} if operator_request else {}),
             )
 
     def repair_repository_drift(
@@ -861,10 +921,20 @@ class GitAwareIndexManager:
         )
         result = self._rebuild_repository_index_locked(
             repo_id,
+            keep_index_on_failure=True,
             changes=ChangeSet(added=created, modified=modified, deleted=deleted, renamed=[]),
             changes_commit=current_commit,
             expected_registration_id=repo_info.registration_id,
             require_auto_sync=require_auto_sync,
+            text_only=require_auto_sync
+            and risky_semantic_commit(
+                unpublished_build(
+                    Path(repo_info.path),
+                    registration_id=repo_info.registration_id,
+                    published_generation=repo_info.index_generation,
+                )
+            )
+            is not None,
         )
         if result.action in {"incremental_update", "refused"}:
             return result
@@ -885,6 +955,8 @@ class GitAwareIndexManager:
         expected_registration_id: Optional[str] = None,
         require_auto_sync: bool = False,
         reason: Optional[str] = None,
+        retry_semantics: bool = False,
+        operator_request: bool = False,
     ) -> IndexSyncResult:
         """Sync under the repository lock; a force-full run owns a fresh trace.
 
@@ -899,6 +971,8 @@ class GitAwareIndexManager:
             "expected_registration_id": expected_registration_id,
             "require_auto_sync": require_auto_sync,
             "reason": reason,
+            **({"retry_semantics": True} if retry_semantics else {}),
+            **({"operator_request": True} if operator_request else {}),
         }
         repo_info = self.registry.get_repository(repo_id)
         refusal = self._disabled_refusal(repo_info)
@@ -1045,6 +1119,8 @@ class GitAwareIndexManager:
         expected_registration_id: Optional[str] = None,
         require_auto_sync: bool = False,
         reason: Optional[str] = None,
+        retry_semantics: bool = False,
+        operator_request: bool = False,
     ) -> IndexSyncResult:
         """Sync index with repository's current git state.
 
@@ -1137,6 +1213,20 @@ class GitAwareIndexManager:
                 duration_seconds=(datetime.now() - start_time).total_seconds(),
             )
 
+        # If semantic work may have ended the process of an earlier build, publish
+        # text first unless the operator forces a full build: repeating that work
+        # could end this process too. The warning stands until a build publishes,
+        # so it outlives a text build that fails or is stopped. An automatic
+        # full build, after a force-push, would repeat the work on every restart.
+        last_build = unpublished_build(
+            repo_path,
+            registration_id=repo_info.registration_id,
+            published_generation=repo_info.index_generation,
+        )
+        risky_commit = risky_semantic_commit(last_build)
+        text_only = risky_commit is not None and not (
+            force_full and (operator_request or not require_auto_sync)
+        )
         readiness = ReadinessClassifier.classify_registered(repo_info)
         if readiness.state not in {
             RepositoryReadinessState.READY,
@@ -1144,6 +1234,7 @@ class GitAwareIndexManager:
         }:
             return self._rebuild_repository_index_locked(
                 repo_id,
+                keep_index_on_failure=True,
                 force_full=force_full,
                 expected_registration_id=repo_info.registration_id,
                 require_auto_sync=require_auto_sync,
@@ -1151,19 +1242,20 @@ class GitAwareIndexManager:
                     f"readiness is {readiness.state.value}"
                     + (f"; forced: {reason}" if force_full and reason else "")
                 ),
+                text_only=text_only,
             )
 
-        # A build that died during semantic work left the published generation
-        # intact. Unless the operator forces a full build, publish text first:
-        # repeating the same semantic work could end the process again.
+        # A build or restore that died left the published generation intact, so
+        # only the changes since then are indexed, unless it followed a failed
+        # build: that failure stands until a full build succeeds.
+        index_file = index_identity(repo_info.index_path, repo_info.index_generation)
         interrupted = (
             repo_info.staleness_reason == "index_publication_pending"
-            and interrupted_semantic_build(
-                repo_path,
-                registration_id=repo_info.registration_id,
-                published_generation=repo_info.index_generation,
-            )
+            and kept_index(repo_info) is not None
         )
+        if interrupted and last_build is not None and last_build.get("after_failure") is True:
+            repo_info.staleness_reason = "partial_index_failure"
+            interrupted = False
         semantic_incomplete = (
             self._published_semantic_incomplete(repo_info)
             if getattr(self.dispatcher, "_semantic_enabled", False) is True
@@ -1174,16 +1266,16 @@ class GitAwareIndexManager:
             and not force_full
             and readiness.ready
             and current_commit == last_indexed_commit
-            and self.registry.release_generation_mutation(
-                repo_id,
-                error="The previous update did not finish",
-                expected_registration_id=repo_info.registration_id,
-                expected_generation=repo_info.index_generation,
-            )
         ):
             # Nothing is left to index, so the published generation simply
             # goes back into service. The next request may retry semantics.
-            repo_info.staleness_reason = None
+            if self._release_generation(
+                repo_info, index_file, error="The previous update did not finish"
+            ):
+                repo_info.staleness_reason = None
+            else:  # It is not the index that build left behind any more.
+                repo_info.staleness_reason = "partial_index_failure"
+                interrupted = False
 
         # Matching provenance is insufficient when the database is not ready.
         if (
@@ -1204,21 +1296,32 @@ class GitAwareIndexManager:
                 )
                 return self._rebuild_repository_index_locked(
                     repo_id,
+                    keep_index_on_failure=True,
                     changes=ChangeSet(added=[], modified=[], deleted=[], renamed=[]),
                     changes_commit=current_commit,
                     expected_registration_id=repo_info.registration_id,
                     require_auto_sync=require_auto_sync,
+                    text_only=text_only,
                 )
-            if semantic_incomplete and not require_auto_sync and not interrupted:
-                # Automatic same-commit syncs (one per file event) only report
-                # it: retrying there would repeat provider calls and create a
-                # vector collection each time. The next commit retries too.
+            if (
+                semantic_incomplete
+                and not interrupted
+                and (
+                    not require_auto_sync
+                    or (retry_semantics and self.semantic_retry_wanted(repo_info))
+                )
+            ):
+                # Other automatic same-commit syncs (one per file event) only
+                # report it: retrying there would repeat provider calls and
+                # create a vector collection each time. The ref poller asks a
+                # limited number of times, and the next commit retries too.
                 logger.info("Retrying unfinished semantic work of %s", repo_id)
                 return self._rebuild_repository_index_locked(
                     repo_id,
                     changes=ChangeSet(added=[], modified=[], deleted=[], renamed=[]),
                     changes_commit=current_commit,
                     expected_registration_id=repo_info.registration_id,
+                    require_auto_sync=require_auto_sync,
                     semantic_retry=True,
                 )
             return IndexSyncResult(
@@ -1278,15 +1381,21 @@ class GitAwareIndexManager:
                 )
             except OSError, subprocess.SubprocessError:
                 full_reason = "change inventory unavailable"
+        if changes is not None and risky_commit == last_indexed_commit != current_commit:
+            # That build's commit was already published, so the changes since then
+            # are new work. Text first would drop all vectors to avoid nothing. If
+            # this ends the process as well, the record names the new commit.
+            text_only = False
         return self._rebuild_repository_index_locked(
             repo_id,
+            keep_index_on_failure=True,
             changes=changes,
             changes_commit=current_commit if changes is not None else None,
             force_full=force_full,
             expected_registration_id=repo_info.registration_id,
             require_auto_sync=require_auto_sync,
             full_reason=full_reason,
-            text_only=interrupted and not force_full,
+            text_only=text_only,
         )
 
     def rebuild_repository_index(self, repo_id: str) -> IndexSyncResult:
@@ -1524,11 +1633,13 @@ class GitAwareIndexManager:
         expected_registration_id: Optional[str] = None,
         require_auto_sync: bool = False,
         expected_owner=None,
+        keep_index_on_failure: bool = False,
         verify_stage=None,
         changes_commit: Optional[str] = None,
         full_reason: Optional[str] = None,
         text_only: bool = False,
         semantic_retry: bool = False,
+        writes_vectors: bool = True,
     ) -> IndexSyncResult:
         """Build a sibling generation and publish it.
 
@@ -1539,7 +1650,9 @@ class GitAwareIndexManager:
         semantic work of a build whose predecessor may have died doing it.
         ``semantic_retry`` marks a build with no text to index: unless it makes
         progress, whatever stops it, the published generation goes back into
-        service.
+        service. ``writes_vectors=False`` is for a scoped update without
+        semantic work: it needs the vector store only if there are published
+        vectors to carry over.
         """
         start_time = datetime.now()
         repo_info = self.registry.get_repository(repo_id)
@@ -1609,6 +1722,9 @@ class GitAwareIndexManager:
         repo_info.current_commit = current_commit
         if current_branch:
             repo_info.current_branch = current_branch
+        # Before the check of its health, so that a file which replaces it later,
+        # or one that is not the published generation, is never vouched for.
+        index_file = index_identity(repo_info.index_path, repo_info.index_generation)
         readiness = ReadinessClassifier.classify_registered(repo_info)
         repo_path = Path(repo_info.path).resolve()
         source_unchanged = True
@@ -1670,14 +1786,67 @@ class GitAwareIndexManager:
         full_call_completed = False
         mutation_admitted = False
         build_owner = None
+        build_ended = False
         semantic_enabled = getattr(self.dispatcher, "_semantic_enabled", False) is True
         # Restores verify their vectors as part of the artifact: no partial result.
         semantic_optional = semantic_enabled and stage_operation is None
         # In these states the staged build never touches the published files.
-        published_intact = readiness.state in {
+        if readiness.state not in {
             RepositoryReadinessState.READY,
             RepositoryReadinessState.STALE_COMMIT,
-        }
+        }:
+            index_file = None
+        published_intact = index_file is not None
+        last_build = unpublished_build(
+            repo_path,
+            registration_id=repo_info.registration_id,
+            published_generation=repo_info.index_generation,
+        )
+        # A build that does not publish passes both on: that semantic work never
+        # finished, and that failure was never settled.
+        risky_commit = risky_semantic_commit(last_build)
+        after_failure = repo_info.staleness_reason == "partial_index_failure" or (
+            repo_info.staleness_reason == "index_publication_pending"
+            and (last_build or {}).get("after_failure") is True
+        )
+
+        def end_build(*, index_kept: bool, failed: bool) -> bool:
+            """Say in the build record how it ended; the last call decides."""
+            nonlocal build_ended
+            if build_owner is None:
+                return False
+            build_ended = True
+            return end_rebuild_owner(
+                repo_path,
+                build_owner["token"],
+                index_kept=index_kept,
+                semantic_commit=risky_commit,
+                after_failure=failed,
+            )
+
+        def release_index(error: str) -> bool:
+            """Put the untouched index back into service, without a gap for readers.
+
+            The record vouches for it until the registry does. If this process
+            is killed in between, the next one finds the same.
+            """
+            end_build(index_kept=True, failed=after_failure)
+            released = self._release_generation(
+                repo_info, index_file, error=error, after_failure=after_failure
+            )
+            # If somebody objected to the index meanwhile, nothing vouches for it.
+            end_build(index_kept=released and after_failure, failed=after_failure)
+            return released
+
+        def index_untouched() -> bool:
+            """Whether the admitted index file is still there and nobody objected."""
+            current = self.registry.get_repository(repo_id)
+            return (
+                published_intact
+                and getattr(current, "staleness_reason", None) == "index_publication_pending"
+                and index_identity(repo_info.index_path, repo_info.index_generation) == index_file
+            )
+
         semantic_retry = semantic_retry and semantic_optional and published_intact
         semantic_problem: Optional[Dict[str, Any]] = None
         previous_marker = (
@@ -1688,20 +1857,16 @@ class GitAwareIndexManager:
             # Recorded before the fence goes up, so readers keep serving the
             # published generation for the whole build while this owner is
             # alive; cleared in ``finally`` (#145). If it cannot be written,
-            # readers stay fail-closed exactly as before.
+            # readers stay fail-closed exactly as before. If this process is
+            # killed, the record says what the next build can rely on.
             build_owner = record_rebuild_owner(
                 repo_path,
                 registration_id=repo_info.registration_id,
                 published_generation=repo_info.index_generation,
                 target_commit=current_commit,
-                **(
-                    {"semantic": True}
-                    if semantic_enabled
-                    and published_intact
-                    and not replace_derived
-                    and not text_only
-                    else {}
-                ),
+                semantic_commit=risky_commit,
+                index_file=index_file,
+                after_failure=after_failure,
             )
             if semantic_retry and build_owner is None:
                 # Without the record readers could not use the index meanwhile.
@@ -1767,22 +1932,38 @@ class GitAwareIndexManager:
             stage_store = SQLiteStore(
                 str(generation_path), path_resolver=PathResolver(repo_path, source_root=source_root)
             )
-            from ..config.settings import get_settings
+            from ..config.settings import get_settings, profile_off_reason
 
             settings = get_settings()
             # Resolve as `repository summarize` does, or this build drops its summaries.
+            settings_unusable = False
             try:
                 profile = settings.get_semantic_default_profile()
+                if semantic_enabled:
+                    settings.get_profile_summarization_config(profile)
             except Exception as exc:  # YAML errors and wrongly shaped files, too
-                if getattr(self.dispatcher, "_semantic_enabled", False) is True:
+                problem = self._semantic_settings_problem(settings, exc)
+                if replace_derived and semantic_enabled:
                     raise
-                logger.warning(
-                    "Semantic profile settings are unusable (%s); check %s. "
-                    "Continuing with text only.",
-                    type(exc).__name__,
-                    os.environ.get("MCP_PROFILES_PATH") or "code-index-mcp.profiles.yaml",
+                published_profile = repo_info.index_profile or settings.semantic_default_profile
+                if semantic_retry or (
+                    semantic_enabled
+                    and not semantic_optional
+                    and (writes_vectors or self._has_vector_links(stage_store, published_profile))
+                ):
+                    # Publishing would only lose the vectors that still exist.
+                    raise SemanticStageError(problem["error"], stage=problem["stage"]) from exc
+                # The operator's log may show where the file is; the stored reason does not.
+                shown = self._semantic_settings_problem(
+                    settings, exc, file=os.environ.get("MCP_PROFILES_PATH")
                 )
+                logger.warning("%s. Continuing with text only.", shown["error"])
                 profile = settings.semantic_default_profile
+                if semantic_enabled:
+                    settings_unusable = True
+                    semantic_problem = problem
+                    # The rows to keep or drop belong to the profile that wrote them.
+                    profile = published_profile
             stage_info = replace(
                 repo_info,
                 index_path=generation_path,
@@ -1821,7 +2002,15 @@ class GitAwareIndexManager:
             prepared_sources = None
             if replace_derived or (changes is None and stage_operation is None):
                 contract_getter = getattr(self.dispatcher, "get_semantic_summary_contract", None)
-                contract = contract_getter(stage_ctx) if callable(contract_getter) else None
+                if settings_unusable:
+                    # The prompt in use is unknown. Keep the paid summaries: the next
+                    # update with usable settings compares their prompt again.
+                    contract = {
+                        "profile_id": profile,
+                        "prompt_fingerprint": self._latest_prompt_fingerprint(stage_store, profile),
+                    }
+                else:
+                    contract = contract_getter(stage_ctx) if callable(contract_getter) else None
                 prepared_sources = stage_store.prepare_generation(
                     admitted_hashes,
                     profile,
@@ -1836,16 +2025,28 @@ class GitAwareIndexManager:
                     connection.execute("DELETE FROM query_cache")
                     connection.execute("DELETE FROM parse_cache")
             self._rebuild_checkpoint("stage_created")
-            if semantic_enabled:
+            if settings_unusable:
+                self._drop_vector_links(stage_store, profile)
+                stage_ctx = replace(stage_ctx, text_only=True)
+            elif not writes_vectors and not self._has_vector_links(stage_store, profile):
+                stage_ctx = replace(stage_ctx, text_only=True)
+            elif semantic_enabled:
                 if not callable(getattr(self.dispatcher, "_semantic_lease", None)):
                     raise StagedRebuildError("Staged semantic integration unavailable")
                 assert self.dispatcher is not None
                 try:
+                    if profile_off := profile_off_reason(
+                        profile, settings.get_semantic_profiles_config().get(profile) or {}
+                    ):
+                        # Copying the vectors would ask the embedding model what it is.
+                        raise SemanticStageError(profile_off, stage="settings")
                     if semantic_optional and text_only:
                         raise SemanticStageError(
                             "The previous update did not finish, so this one updated text only",
                             stage="interrupted",
                         )
+                    if not replace_derived:  # The next build does not repeat a restore.
+                        begin_semantic_work(repo_path)
                     self._copy_retained_vectors(repo_id, stage_ctx)
                     if not replace_derived:
                         # Prove the vector store opens before indexing relies on it.
@@ -1875,11 +2076,20 @@ class GitAwareIndexManager:
                         self._discard_unowned_vectors(repo_id, stage_ctx)
                     elif semantic_retry or not semantic_optional:
                         # Publishing would only lose the vectors that still exist.
-                        raise SemanticStageError(problem["error"], stage=problem["stage"]) from exc
+                        error = problem["error"]
+                        if not semantic_retry and isinstance(exc, RetainedVectorsLost):
+                            # No gap is on record, so an ordinary sync would do nothing.
+                            error = (
+                                "The vector store no longer has this index's vectors. "
+                                "`mcp-index repository sync --force-full` embeds all files again"
+                            )
+                        raise SemanticStageError(error, stage=problem["stage"]) from exc
                     else:
                         semantic_problem = problem
                         self._drop_vector_links(stage_store, profile)
                         stage_ctx = replace(stage_ctx, text_only=True)
+                # The text comes next; a process killed there met no semantic work.
+                end_semantic_work(repo_path, risky_commit)
             # Per-language degradation is opt-in for staged full and incremental
             # builds only; gateway and subdirectory stage operations stay fail-
             # closed. Availability is decided once, here (#117).
@@ -2062,6 +2272,8 @@ class GitAwareIndexManager:
             if full_call_completed and result.indexed < len(admitted_hashes):
                 raise StagedRebuildError("Full walk did not index every admitted source file")
             if semantic_enabled and not stage_ctx.text_only:
+                if not replace_derived:
+                    begin_semantic_work(repo_path)
                 try:
                     if semantic_problem is not None:
                         self._discard_unowned_vectors(repo_id, stage_ctx)
@@ -2107,6 +2319,8 @@ class GitAwareIndexManager:
                     raise SemanticStageError(
                         semantic_problem["error"], stage=semantic_problem["stage"]
                     )
+                if semantic_problem is not None and risky_commit and stage_ctx.text_only:
+                    semantic_problem = self._not_retried(semantic_problem)
                 if semantic_problem is not None:
                     self._merge_semantic_result(
                         result,
@@ -2125,6 +2339,8 @@ class GitAwareIndexManager:
             elif previous_marker and not self._semantics_missing(stage_ctx, profile):
                 # A scoped update or a restored artifact filled the gap.
                 stage_store.set_semantic_incomplete(None)
+            elif risky_commit and (marker := stage_store.get_semantic_incomplete()):
+                stage_store.set_semantic_incomplete(self._not_retried(marker))
             stage_store.rebuild_generation_indexes(admitted_hashes=admitted_hashes)
             # Parser inputs are disposable; all published paths remain canonical.
             with stage_store._get_connection() as connection:
@@ -2251,29 +2467,40 @@ class GitAwareIndexManager:
             failed_database_retained = False
             failed_history_recorded = False
             previous_generation_serving = False
-            if mutation_admitted:
+            if not mutation_admitted:
+                # Our record took the place of one that the index may still need.
+                end_build(
+                    index_kept=published_intact and bool(repo_info.staleness_reason),
+                    failed=after_failure,
+                )
+            else:
+                untouched = index_untouched()
                 # Text work did not fail and nothing touched the published
                 # generation, so put it back into service as it was. An archive
                 # that cannot be restored says nothing about that generation.
-                if published_intact and (
+                if untouched and (
                     replace_derived
                     or semantic_retry
                     or isinstance(exc, SemanticStageError)
-                    or (semantic_enabled and isinstance(exc, RebuildShutdownRequested))
+                    or isinstance(exc, RebuildShutdownRequested)
                 ):
-                    previous_generation_serving = self.registry.release_generation_mutation(
-                        repo_id,
-                        error=error,
-                        expected_registration_id=repo_info.registration_id,
-                        expected_generation=repo_info.index_generation,
-                    )
+                    # If not, someone else has recorded a reason to refuse it.
+                    untouched = previous_generation_serving = release_index(error)
                 if not previous_generation_serving:
+                    # The failure stays recorded, so nothing repeats this build
+                    # at once, but it does not take the untouched index out of
+                    # service. The ``reindex`` tool promises that its failure
+                    # does, for a path as well as for the whole repository.
+                    index_kept = end_build(
+                        index_kept=untouched and keep_index_on_failure, failed=True
+                    )
                     failure_recorded = self.registry.fail_generation_mutation(
                         repo_id,
                         error=error,
                         expected_registration_id=repo_info.registration_id,
                         expected_generation=repo_info.index_generation,
                     )
+                    previous_generation_serving = failure_recorded and index_kept
                 if failure_recorded:
                     self.failed_builds[repo_id] = (repo_info.registration_id, current_commit)
                 if generation_path.exists():
@@ -2343,13 +2570,10 @@ class GitAwareIndexManager:
         except (KeyboardInterrupt, SystemExit) as exc:
             # Ctrl+C is a shutdown request. The owner record is about to go,
             # and without it readers would refuse the untouched generation.
-            if mutation_admitted and published_intact and (semantic_enabled or replace_derived):
-                self.registry.release_generation_mutation(
-                    repo_id,
-                    error=f"The update was interrupted ({type(exc).__name__})",
-                    expected_registration_id=repo_info.registration_id,
-                    expected_generation=repo_info.index_generation,
-                )
+            if mutation_admitted and index_untouched():
+                release_index(f"The update was interrupted ({type(exc).__name__})")
+            else:
+                end_build(index_kept=False, failed=after_failure)
             raise
         finally:
             if force_full:
@@ -2369,10 +2593,43 @@ class GitAwareIndexManager:
                     stage_store.close()
             if stage_dir is not None:
                 shutil.rmtree(stage_dir, ignore_errors=True)
-            if build_owner is not None:
+            if build_owner is not None and not build_ended:
                 clear_rebuild_owner(repo_path, build_owner["token"])
             if mutation_admitted:
                 release_rebuild_memory(repo_id)
+
+    def _release_generation(
+        self,
+        repo_info: Any,
+        index_file: Optional[int],
+        *,
+        error: str,
+        after_failure: bool = False,
+    ) -> bool:
+        """Put the published index back into service if it still is ``index_file``.
+
+        The last look has to come after the registry's write: before it, the file
+        could still change unnoticed. An untouched index is served throughout.
+        """
+        owner: Dict[str, Any] = {
+            "expected_registration_id": repo_info.registration_id,
+            "expected_generation": repo_info.index_generation,
+        }
+        if not self.registry.release_generation_mutation(
+            repo_info.repository_id,
+            error=error,
+            after_failure=after_failure,
+            **owner,
+        ):
+            return False
+        if index_identity(repo_info.index_path, repo_info.index_generation) == index_file:
+            return True
+        self.registry.fail_generation_mutation(
+            repo_info.repository_id,
+            error="Index file replaced outside generation publication; rebuild required",
+            **owner,
+        )
+        return False
 
     @staticmethod
     def _removable_source_paths(store: SQLiteStore) -> set[str]:
@@ -2515,6 +2772,34 @@ class GitAwareIndexManager:
             return frozenset()
         return frozenset(language for language in languages if language not in missing)
 
+    def semantic_retry_wanted(self, repo_info: Any) -> bool:
+        """Whether semantic work of a usable index may be retried automatically.
+
+        Not after a build that ended its process: the same work could end this
+        one too. The dead build's record says so, also after a restart, until
+        an operator's sync or the next commit replaces the generation. Nor after
+        the summary budget ran out: that is a chosen limit on paid work, not a
+        fault that may pass.
+        """
+        if getattr(self.dispatcher, "_semantic_enabled", False) is not True:
+            return False
+        if repo_info.staleness_reason:
+            return False  # Its sync could be a full rebuild.
+        problem = self._published_semantic_incomplete(repo_info)
+        return (
+            problem is not None
+            and problem.get("stage") != "interrupted"
+            and "SEMANTIC_SUMMARY_PASS_BUDGET" not in str(problem.get("error"))
+            and risky_semantic_commit(
+                unpublished_build(
+                    Path(repo_info.path),
+                    registration_id=repo_info.registration_id,
+                    published_generation=repo_info.index_generation,
+                )
+            )
+            is None
+        )
+
     @staticmethod
     def _read_generation_degradation(path: Path) -> Optional[Dict[str, Any]]:
         try:
@@ -2632,6 +2917,7 @@ class GitAwareIndexManager:
             if database in held:
                 logger.info("Superseded generation still open; kept: %s", database.name)
                 continue
+            _record_retired_vector_namespaces(database)
             freed = _remove_generation_files(database)
             if freed is None:
                 continue
@@ -2816,8 +3102,58 @@ class GitAwareIndexManager:
         if isinstance(exc, _DESCRIBED_REBUILD_ERRORS):
             stage = exc.stage if isinstance(exc, SemanticStageError) else stage
             return {"stage": stage, "error": _safe_error_text(exc, [str(repo_path)])}
+        if advice := mismatch_advice(exc):
+            return {"stage": "embedding", "error": advice}
         what = "The embedding provider" if stage == "embedding" else "The vector store"
         return {"stage": stage, "error": f"{what} could not be used ({type(exc).__name__})"}
+
+    @staticmethod
+    def _semantic_settings_problem(
+        settings: Any, exc: Exception, *, file: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Name the settings to check, the wrong one first.
+
+        The error itself can quote them, so only its type is shown.
+        """
+        if settings.semantic_profiles_json:
+            source = "SEMANTIC_PROFILES_JSON"
+        elif os.environ.get("MCP_PROFILES_PATH"):
+            source = file or "the file named by MCP_PROFILES_PATH"
+        else:
+            source = "code-index-mcp.profiles.yaml"
+        settings_to_check = [source, "SEMANTIC_DEFAULT_PROFILE"]
+        with suppress(Exception):  # If the profiles cannot be read, they are what is wrong.
+            if settings.semantic_default_profile not in settings.get_semantic_profiles_config():
+                settings_to_check.reverse()
+        return {
+            "stage": "settings",
+            "error": (
+                f"Semantic profile settings are unusable ({type(exc).__name__}); "
+                f"check {' and '.join(settings_to_check)}"
+            ),
+        }
+
+    @staticmethod
+    def _not_retried(problem: Dict[str, Any]) -> Dict[str, Any]:
+        """Name a gap so that no automatic retry repeats the work behind it.
+
+        Publishing removes the build record. If that warned of semantic work
+        this build did not do either, the published index has to pass it on.
+        """
+        if problem["stage"] == "interrupted":
+            return problem
+        return {
+            "stage": "interrupted",
+            "error": f"The previous update did not finish. {problem['error']}",
+        }
+
+    @staticmethod
+    def _latest_prompt_fingerprint(store: SQLiteStore, profile: str) -> Optional[str]:
+        """The prompt that most of the profile's stored summaries were written with."""
+        from ..indexing.summarization import stored_prompt_fingerprint
+
+        with store._get_connection() as connection:
+            return stored_prompt_fingerprint(connection, profile)
 
     @staticmethod
     def _semantic_problem_from_result(result: UpdateResult, repo_path: Path) -> Dict[str, Any]:
@@ -2830,6 +3166,14 @@ class GitAwareIndexManager:
             "stage": str(semantic.get("semantic_stage") or "failed"),
             "error": _safe_error_text(text, [str(repo_path)]),
         }
+
+    @staticmethod
+    def _has_vector_links(store: SQLiteStore, profile: str) -> bool:
+        with store._get_connection() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM semantic_points WHERE profile_id=? LIMIT 1", (profile,)
+            ).fetchone()
+        return row is not None
 
     @staticmethod
     def _drop_vector_links(store: SQLiteStore, profile: str) -> None:
@@ -2866,6 +3210,16 @@ class GitAwareIndexManager:
         except Exception:
             return False
 
+    def _provider_embeds(self, ctx: RepoContext) -> bool:
+        """Whether the embedding provider accepts a harmless text right now."""
+        assert self.dispatcher is not None
+        try:
+            with self.dispatcher._semantic_lease(ctx) as staged:
+                staged._embed_texts(["probe"])
+            return True
+        except Exception:
+            return False
+
     def _repair_missing_semantics(
         self, ctx: RepoContext, profile: str, attempted: set, result: UpdateResult
     ) -> None:
@@ -2874,9 +3228,12 @@ class GitAwareIndexManager:
         Files that lack nothing but vectors go first, in small batches: each
         has its own deadline and its vectors persist. A failed batch is retried
         file by file, so a rejected file does not hold up the others. Several
-        failures in a row look like an outage and end the repair. Files without
-        summaries form one batch, so the summary pass budget still limits
-        spending.
+        failures in a row look like an outage and end the repair. The last try
+        before that comes from the other end of the list, so that rejected files
+        next to each other do not stop it every time. If the provider then still
+        embeds a word, the files were rejected and the repair goes on, a few
+        times at most. Files without summaries form one batch, so the summary
+        pass budget still limits spending.
         """
         assert self.dispatcher is not None
         try:
@@ -2902,9 +3259,10 @@ class GitAwareIndexManager:
         )
         if no_summary:
             batches.append(no_summary)
-        failures = 0
+        failures = extensions = 0
+        from_end = False
         while batches:
-            batch = batches.popleft()
+            batch = batches.pop() if from_end else batches.popleft()
             if self._shutdown.is_set():
                 # Not clean, so the marker cannot be cleared by accident.
                 result.errors.append("Semantic repair stopped by shutdown")
@@ -2928,17 +3286,35 @@ class GitAwareIndexManager:
                 semantic = {
                     "semantic_failed": len(batch),
                     "semantic_stage": getattr(exc, "semantic_stage", "failed"),
-                    "semantic_error": f"Semantic repair failed ({loggable_failure(exc)})",
+                    "semantic_error": mismatch_advice(exc)
+                    or f"Semantic repair failed ({loggable_failure(exc)})",
                 }
-            self._merge_semantic_result(result, semantic)
             if not (semantic.get("semantic_failed") or semantic.get("semantic_blocked")):
-                failures = 0
+                self._merge_semantic_result(result, semantic)
+                failures, from_end = 0, False
                 continue
+            # A batch that runs out of time reports nothing, not even the files it stored.
+            missing, unsummarized = map(set, self._paths_missing_semantics(ctx, profile))
+            stored = len(set(batch) - missing - unsummarized)
+            semantic["semantic_indexed"] = max(semantic.get("semantic_indexed") or 0, stored)
+            self._merge_semantic_result(result, semantic)
+            if stored or semantic.get("summaries_written"):
+                failures = 0  # It got somewhere, so this is no outage.
             # A timeout is slow to repeat, so two of them are already enough.
-            failures += 2 if "timeout" in str(semantic.get("semantic_stage")) else 1
+            cost = 2 if "timeout" in str(semantic.get("semantic_stage")) else 1
+            failures += cost
+            if (
+                failures >= _SEMANTIC_REPAIR_FAILURES
+                and cost == 1
+                and (batches or len(batch) > 1)
+                and extensions < _SEMANTIC_REPAIR_EXTENSIONS
+                and self._provider_embeds(ctx)
+            ):
+                extensions += 1
+                failures = 0
+            from_end = failures + cost >= _SEMANTIC_REPAIR_FAILURES
             if len(batch) > 1 and batch is not no_summary and failures < _SEMANTIC_REPAIR_FAILURES:
                 # One rejected file fails its whole batch: try the rest without it.
-                missing = set(self._paths_missing_semantics(ctx, profile)[0])
                 batches.extendleft([path] for path in reversed(batch) if path in missing)
                 continue
             result.errors.append("Unfinished semantic work was not repaired")
@@ -3077,7 +3453,19 @@ class GitAwareIndexManager:
         with registry.lease(repo_id, ctx=published) as original:
             with registry.lease(repo_id, ctx=ctx) as staged:
                 if any(row["collection"] != original.collection for row in records):
-                    raise RuntimeError("Retained vectors have no matching generation owner")
+                    # The name covers every semantic setting, so one of them changed.
+                    raise RetainedVectorsUnmatched(
+                        "The embedding model, another semantic profile setting or the vector "
+                        "store address changed since the stored vectors were written. Undo the "
+                        "change, or embed all files again with "
+                        "`mcp-index repository sync --force-full`"
+                    )
+                collections = original.qdrant.get_collections().collections
+                if all(entry.name != original.collection for entry in collections):
+                    raise RetainedVectorsLost(
+                        "The vector store no longer has the collection with this index's vectors. "
+                        "The next `mcp-index repository sync` embeds all files again"
+                    )
                 attested = original._indexed_profile_record()
                 if not attested or not attested.get("attested"):
                     raise RuntimeError("Retained vectors lack attested provenance")
@@ -3554,6 +3942,9 @@ class GitAwareIndexManager:
 
             # Handle renames
             for old_path, new_path in changes.renamed:
+                if ctx.staging is True and not ctx.text_only and not result.text_clean:
+                    # This stage will not be published. Only look for more failures.
+                    ctx = replace(ctx, text_only=True)
                 try:
                     old_full = repo_path / old_path
                     new_full = repo_path / new_path
@@ -3606,6 +3997,9 @@ class GitAwareIndexManager:
 
             # Handle modifications and additions
             for path in changes.modified + changes.added:
+                if ctx.staging is True and not ctx.text_only and not result.text_clean:
+                    # This stage will not be published. Only look for more failures.
+                    ctx = replace(ctx, text_only=True)
                 try:
                     full_path = repo_path / path
                     if full_path.exists() and full_path.is_file():
@@ -4144,7 +4538,7 @@ class GitAwareIndexManager:
                 # is repository-wide, so a stale stage whose registration or
                 # generation was replaced must leave the replacement's workers.
                 release_workers = getattr(self.dispatcher, "release_staged_plugin_workers", None)
-                if callable(release_workers) and self._stage_owner_is_current(repo_id, repo_info):
+                if callable(release_workers) and self._stage_owns_workers(repo_id, repo_info):
                     release_workers(repo_id)
 
     def _deletions_present_in_tree(
@@ -4181,16 +4575,20 @@ class GitAwareIndexManager:
         reason = admission(repo_id, root / relative, root, is_excluded)
         return reason if isinstance(reason, str) else None
 
-    def _stage_owner_is_current(self, repo_id: str, owner: Any) -> bool:
-        """Return True while the registry still names the stage's admitted owner."""
+    def _stage_owns_workers(self, repo_id: str, owner: Any) -> bool:
+        """Return True unless the repository's workers may belong to a newer owner.
+
+        They are the stage's own while the registry names its admitted owner,
+        and also once the repository is unregistered: nobody else is left to
+        release them then.
+        """
         try:
             current = self.registry.get_repository(repo_id)
         except Exception as exc:
             logger.debug("Stage owner lookup failed: %s", type(exc).__name__)
             return False
-        return (
-            current is not None
-            and getattr(current, "registration_id", None) == getattr(owner, "registration_id", None)
+        return current is None or (
+            getattr(current, "registration_id", None) == getattr(owner, "registration_id", None)
             and getattr(current, "index_generation", None)
             == getattr(owner, "index_generation", None)
         )
@@ -4394,6 +4792,7 @@ class GitAwareIndexManager:
                 require_auto_sync=True,
                 force_full=force_full,
                 reason="operator requested --force-full" if force_full else None,
+                **({"operator_request": True} if force_full else {}),
             )
             yield repo_id, info.name, result
 
@@ -4479,6 +4878,6 @@ class GitAwareIndexManager:
         if trace is not None:
             status["force_full_exit_trace"] = trace
 
-        status.update(build_health_row(repo_info))
+        status.update(build_health_row(repo_info, registry=self.registry))
 
         return status

@@ -12,6 +12,8 @@
   `include_source_metadata`
 - Readiness contract: non-ready repos return typed `index_unavailable` data
   with `safe_fallback="native_search"` instead of querying stale indexes
+- Allowed roots: `search_code` and `symbol_lookup` leave out files outside
+  `MCP_ALLOWED_ROOTS` if it is set; `reindex` and `get_status` do not read it
 - Wrapper compatibility: MCP `search_code` and FastAPI `/search` use the same
   local search service for dispatcher-backed searches
 - Stability note: beta local API only; MCP tools remain the preferred LLM

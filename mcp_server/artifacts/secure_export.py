@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, Tuple
 
 from mcp_server.config.env_vars import resolve_qdrant_server_api_key
+from mcp_server.config.settings import HIDDEN_ADDRESS, is_server_address, shown_address
 from mcp_server.core.ignore_patterns import build_walker_filter
 from mcp_server.core.path_resolver import PathResolver
 
@@ -83,6 +84,11 @@ class SecureIndexExporter:
                     "UPDATE files SET path=relative_path WHERE relative_path IS NOT NULL"
                 )
                 connection.execute("UPDATE repositories SET path='.'")
+                connection.execute(
+                    "UPDATE chunk_summaries SET audit_metadata="
+                    "json_remove(audit_metadata, '$.base_url') "
+                    "WHERE json_valid(audit_metadata)"
+                )
                 if connection.execute("PRAGMA foreign_key_check").fetchall():
                     raise RuntimeError("Export contains dangling storage relationships")
             store.rebuild_generation_indexes()
@@ -137,11 +143,15 @@ class SecureIndexExporter:
             if client is None:
                 # File owners must be quiescent. A live lock is an error, never removed.
                 backend = str(metadata.get("qdrant_path") or "")
-                if backend.startswith(("http://", "https://")):
-                    if backend != os.environ.get("QDRANT_URL"):
+                if backend == HIDDEN_ADDRESS or is_server_address(backend):
+                    # The metadata holds the shown address, or in an older file the full one.
+                    server = (os.environ.get("QDRANT_URL") or "").strip()
+                    if backend.strip() != server and not (
+                        shown_address(backend) == shown_address(server) != HIDDEN_ADDRESS
+                    ):
                         raise RuntimeError("Export backend is not the configured server")
                     client = QdrantClient(
-                        url=backend, api_key=resolve_qdrant_server_api_key(), timeout=30
+                        url=server, api_key=resolve_qdrant_server_api_key(), timeout=30
                     )
                 elif backend and Path(backend).resolve().is_relative_to(
                     self.index_path.parent.resolve()

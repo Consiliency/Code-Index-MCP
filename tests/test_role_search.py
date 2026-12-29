@@ -469,9 +469,7 @@ async def test_role_symbol_expansion_uses_published_fts(
     store = search.ctx.sqlite_store
     with store._get_connection() as conn:
         conn.execute("CREATE VIRTUAL TABLE bm25_content USING fts5(filepath, content)")
-        conn.execute(
-            "INSERT INTO bm25_content VALUES (?, ?)", ("obsolete.py", "make_widget()")
-        )
+        conn.execute("INSERT INTO bm25_content VALUES (?, ?)", ("obsolete.py", "make_widget()"))
     payload = await wire_search(role="calls", limit=5)
     assert {Path(hit["file"]).name for hit in payload["results"]} == {
         name for name, _, _ in FILES.values()
@@ -946,6 +944,9 @@ def test_python_bootstrap_and_generation_swap(
         stale = client.search_code(options)
         assert stale.code == "index_unavailable" and stale.safe_fallback == "native_search"
         assert not stale.results and stale.rerank is None
+        # The role model was asked, so the query is not repeated; it names the state.
+        assert len(search.calls) == 4
+        assert stale.readiness["state"] == "ready"
 
 
 async def test_stdio_bootstrap(

@@ -1,11 +1,10 @@
 # mypy AI Context
-Last Updated: 2025-01-06
 
 ## Framework Overview
 mypy is a static type checker for Python that helps catch type-related bugs before runtime. It uses Python's type hints (PEP 484) to analyze code and ensure type safety.
 
 ## Current Version & Features
-- **Version**: mypy 1.5.1+ (configured in requirements.txt)
+- **Version**: mypy 1.5.1+ (`dev` extra in `pyproject.toml`)
 - **Python Support**: Full support for Python 3.8+
 - **Key Features**:
   - Gradual typing (mix typed and untyped code)
@@ -67,16 +66,20 @@ class PluginBase:
 ```
 
 ## Integration with Project
-- Configuration likely in `pyproject.toml` or `setup.cfg`
-- Run with `mypy mcp_server` or `make type-check`
+- Configuration: `[tool.mypy]` in `pyproject.toml`
+- Run with `mypy mcp_server`
+- `make alpha-mypy-ratchet` fails on errors that are not in the baseline
 - Type stubs in `.pyi` files if needed
 - Gradual adoption possible
 
 ## Common Configuration
+
+Example. This project sets only `python_version`, `warn_return_any`, `warn_unused_configs` and `ignore_missing_imports`, in `pyproject.toml`.
+
 ```ini
 # mypy.ini or setup.cfg
 [mypy]
-python_version = 3.11
+python_version = 3.14
 warn_return_any = True
 warn_unused_configs = True
 disallow_untyped_defs = True
@@ -97,7 +100,7 @@ ignore_errors = True
 ignore_missing_imports = True
 ```
 
-## Common Patterns in This Project
+## Example Patterns
 
 ### Plugin System Types
 ```python
@@ -211,6 +214,3 @@ def is_valid_result(obj: Any) -> TypeGuard[SearchResult]:
 - Don't over-annotate obvious cases
 - Run mypy in CI/CD pipeline
 - Fix type errors before merging
-
----
-*Updated via documentation analysis on 2025-01-06*

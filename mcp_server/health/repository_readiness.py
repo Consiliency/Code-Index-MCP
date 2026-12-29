@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import sqlite3
 import subprocess
 import threading
 from collections import OrderedDict
-import contextvars
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -16,7 +16,12 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
 
-from mcp_server.indexing.lock_registry import interrupted_semantic_build, live_rebuild_owner
+from mcp_server.indexing.lock_registry import (
+    failed_build_kept_index,
+    kept_index,
+    live_rebuild_owner,
+    names_index_file,
+)
 from mcp_server.storage.repo_identity import compute_repo_id
 from mcp_server.storage.sqlite_store import (
     evaluate_chunk_scheme,
@@ -28,6 +33,9 @@ from mcp_server.utils.subprocess_env import get_full_env
 #: ``coverage.state`` values (Consiliency/Code-Index-MCP#117).
 COVERAGE_COMPLETE = "complete"
 COVERAGE_DEGRADED = "degraded"
+
+#: The MCP tool, and what does the same on the command line, which has no ``reindex``.
+REINDEX = "reindex (`mcp-index repository sync`)"
 
 
 class RepositoryReadinessState(str, Enum):
@@ -46,6 +54,19 @@ class RepositoryReadinessState(str, Enum):
     MISSING_PROVENANCE = "missing_provenance"
     SCHEME_MISMATCH = "scheme_mismatch"
     INDEX_REBUILDING = "index_rebuilding"
+
+
+#: States that a successful build of the current commit ends.
+_SETTLED_BY_A_BUILD = {
+    RepositoryReadinessState.MISSING_INDEX,
+    RepositoryReadinessState.INDEX_EMPTY,
+    RepositoryReadinessState.STALE_COMMIT,
+    RepositoryReadinessState.CORRUPT_SQLITE,
+    RepositoryReadinessState.MISSING_SCHEMA,
+    RepositoryReadinessState.MISSING_PROVENANCE,
+    RepositoryReadinessState.SCHEME_MISMATCH,
+    RepositoryReadinessState.INDEX_REBUILDING,
+}
 
 
 class SemanticReadinessState(str, Enum):
@@ -80,7 +101,8 @@ class RepositoryReadiness:
     #: A staged rebuild whose owner is alive (Consiliency/Code-Index-MCP#145):
     #: ``{"in_progress": True, "target_commit": ..., "started_at": ...}``. The
     #: state above then describes the published generation, which keeps
-    #: serving queries until the build publishes. None when no live build runs.
+    #: serving queries until the build publishes, unless it was already refused
+    #: when the build began. None when no live build runs.
     rebuild: Optional[dict[str, Any]] = None
 
     @property
@@ -370,7 +392,7 @@ def coverage_from_marker(marker: Optional[dict]) -> dict[str, Any]:
     if unreadable:
         remediation = (
             "This index records left-out languages in a format this version cannot "
-            "read; run reindex to rebuild it."
+            f"read; run {REINDEX} to rebuild it."
         )
     elif recoverable:
         remediation = (
@@ -470,20 +492,21 @@ class ReadinessClassifier:
                 and owner.get("target_commit") == current_commit
                 and tracked_tree_clean
             ):
-                staleness_reason = None
+                if names_index_file(owner, repo_info):
+                    staleness_reason = None
+                # Else the index was refused before the build, and stays refused.
                 rebuild = {
                     "in_progress": True,
                     "target_commit": owner.get("target_commit"),
                     "started_at": owner.get("started_at"),
                 }
-            elif owner is None and interrupted_semantic_build(
-                registered_path,
-                registration_id=getattr(repo_info, "registration_id", None),
-                published_generation=getattr(repo_info, "index_generation", None),
-            ):
+            elif owner is None and kept_index(repo_info):
                 # The dead build never touched the published generation, so it
                 # is judged by its own commit: current text stays in service.
                 staleness_reason = None
+        elif failed_build_kept_index(repo_info):
+            # Nor did this failed one. Status still names the failure.
+            staleness_reason = None
 
         if live_git_required and (current_branch is None or current_commit is None):
             state = RepositoryReadinessState.UNREGISTERED_REPOSITORY
@@ -499,7 +522,7 @@ class ReadinessClassifier:
             )
         elif index_path is None or not index_path.exists():
             state = RepositoryReadinessState.MISSING_INDEX
-            remediation = "Run reindex or pull the latest artifact for this repository."
+            remediation = f"Run {REINDEX} or pull the latest artifact for this repository."
         else:
             db_state = cls._inspect_index(index_path)
             if db_state not in {
@@ -517,37 +540,47 @@ class ReadinessClassifier:
                 )
             elif db_state == RepositoryReadinessState.CORRUPT_SQLITE:
                 state = RepositoryReadinessState.CORRUPT_SQLITE
-                remediation = "Run reindex to quarantine the corrupt bytes and rebuild the index."
+                remediation = (
+                    f"Run {REINDEX} to quarantine the corrupt bytes and rebuild the index."
+                )
             elif db_state == RepositoryReadinessState.MISSING_SCHEMA:
                 state = RepositoryReadinessState.MISSING_SCHEMA
-                remediation = "Run reindex to quarantine the incomplete schema and rebuild it."
+                remediation = f"Run {REINDEX} to quarantine the incomplete schema and rebuild it."
             elif db_state == RepositoryReadinessState.INDEX_REBUILDING:
                 state = RepositoryReadinessState.INDEX_REBUILDING
                 remediation = (
                     "A chunk-scheme rebuild is in progress; wait for it to finalize "
-                    "or resume reindex before querying code chunks."
+                    f"or resume {REINDEX} before querying code chunks."
                 )
             elif db_state == RepositoryReadinessState.SCHEME_MISMATCH:
                 state = RepositoryReadinessState.SCHEME_MISMATCH
                 remediation = (
                     "The chunk-identity scheme is incompatible with the installed "
-                    "chunker; run reindex to rebuild the index under the current scheme."
+                    f"chunker; run {REINDEX} to rebuild the index under the current scheme."
                 )
             elif staleness_reason in {"index_publication_pending", "partial_index_failure"}:
                 state = RepositoryReadinessState.MISSING_PROVENANCE
-                remediation = "Run reindex to quarantine the interrupted generation and rebuild it."
+                remediation = (
+                    f"Run {REINDEX} to quarantine the interrupted generation and rebuild it."
+                )
             elif db_state == RepositoryReadinessState.INDEX_EMPTY:
                 state = RepositoryReadinessState.INDEX_EMPTY
-                remediation = "Run reindex to populate the repository index."
+                remediation = f"Run {REINDEX} to populate the repository index."
             elif last_indexed_commit is None or not str(last_indexed_commit).strip():
                 state = RepositoryReadinessState.MISSING_PROVENANCE
-                remediation = "Run reindex to quarantine the unproven index and rebuild it."
+                remediation = f"Run {REINDEX} to quarantine the unproven index and rebuild it."
             elif current_commit and last_indexed_commit and current_commit != last_indexed_commit:
                 state = RepositoryReadinessState.STALE_COMMIT
-                remediation = "Run reindex to update the repository index to the current commit."
+                remediation = f"Run {REINDEX} to update the repository index to the current commit."
             elif live_git_required and not tracked_tree_clean:
                 state = RepositoryReadinessState.STALE_COMMIT
                 remediation = "Commit or discard tracked edits before querying the committed index."
+
+        if rebuild and state in _SETTLED_BY_A_BUILD:
+            remediation = (
+                "An index build for the current commit is running. Wait for it to finish; "
+                "do not start another one."
+            )
 
         return RepositoryReadiness(
             state=state,
@@ -568,6 +601,30 @@ class ReadinessClassifier:
         )
 
     @classmethod
+    def classify_current(
+        cls,
+        registry: Any,
+        repo_info: Any,
+        requested_path: Optional[Path] = None,
+        indexing_active: bool = False,
+    ) -> tuple[Any, RepositoryReadiness]:
+        """Classify an entry of ``registry``; return the entry that was judged, too.
+
+        A build can end, or the next one begin, after the entry was read and
+        before the build record is. The two then do not belong together. So
+        before an entry that a build has marked is refused, the entry and git
+        are read again and judged once more; that answer stands.
+        """
+        readiness = cls.classify_registered(repo_info, requested_path, indexing_active)
+        if readiness.queryable or not getattr(repo_info, "staleness_reason", None):
+            return repo_info, readiness
+        current = registry.get(repo_info.repository_id)
+        if current is None or current.registration_id != repo_info.registration_id:
+            return repo_info, readiness
+        with fresh_readiness():
+            return current, cls.classify_registered(current, requested_path, indexing_active)
+
+    @classmethod
     def classify_path(
         cls,
         registry: Any,
@@ -585,9 +642,7 @@ class ReadinessClassifier:
                 remediation="Ambiguous selector: matches multiple repository IDs.",
             )
         if len(id_matches) == 1:
-            return cls.classify_registered(
-                id_matches[0], requested_path=None, indexing_active=indexing_active
-            )
+            return cls.classify_current(registry, id_matches[0], None, indexing_active)[1]
 
         # 2. Exact registered name match
         name_matches = [repo for repo in registry.list_all() if repo.name == selector_str]
@@ -598,9 +653,7 @@ class ReadinessClassifier:
                 remediation="Ambiguous selector: matches multiple repository names.",
             )
         if len(name_matches) == 1:
-            return cls.classify_registered(
-                name_matches[0], requested_path=None, indexing_active=indexing_active
-            )
+            return cls.classify_current(registry, name_matches[0], None, indexing_active)[1]
 
         # 3. Path-based matching
         is_path_like = (
@@ -635,9 +688,7 @@ class ReadinessClassifier:
         if repo_id:
             repo_info = registry.get(repo_id)
             if repo_info is not None:
-                return cls.classify_registered(
-                    repo_info, requested_path=resolved_path, indexing_active=indexing_active
-                )
+                return cls.classify_current(registry, repo_info, resolved_path, indexing_active)[1]
 
         git_root = _find_git_root(resolved_path)
         if git_root is None:
@@ -652,9 +703,7 @@ class ReadinessClassifier:
         if repo_id:
             repo_info = registry.get(repo_id)
             if repo_info is not None:
-                return cls.classify_registered(
-                    repo_info, requested_path=resolved_path, indexing_active=indexing_active
-                )
+                return cls.classify_current(registry, repo_info, resolved_path, indexing_active)[1]
 
         try:
             git_common_dir = compute_repo_id(git_root).git_common_dir
@@ -679,9 +728,8 @@ class ReadinessClassifier:
                     requested_path=str(resolved_path),
                     remediation="Ambiguous path selector: matches multiple registered repositories.",
                 )
-            return cls.classify_registered(
-                exact_matches[0], requested_path=resolved_path, indexing_active=indexing_active
-            )
+            match = exact_matches[0]
+            return cls.classify_current(registry, match, resolved_path, indexing_active)[1]
         elif worktree_matches:
             return cls._unsupported_worktree(worktree_matches[0], resolved_path)
         else:
@@ -714,13 +762,21 @@ class ReadinessClassifier:
                     "update finished. Resolve the index problem first."
                 ),
             )
+        switched_off = (
+            _summaries_off_reason(readiness.profile_id)
+            if readiness.state is SemanticReadinessState.SUMMARIES_MISSING
+            else None
+        )
+        if switched_off:
+            readiness = replace(readiness, remediation=switched_off)
         if not isinstance(marker, dict):
             return readiness
         return replace(
             readiness,
             # The recorded failure wins over evidence that looks complete.
             state=(SemanticReadinessState.VECTORS_MISSING if readiness.ready else readiness.state),
-            remediation=(
+            remediation=switched_off
+            or (
                 "The last semantic update did not finish "
                 f"({marker['stage']}: {marker['error']}). Fix the cause, then run "
                 "`mcp-index repository sync`; the next index update also retries it. If the "
@@ -743,7 +799,8 @@ class ReadinessClassifier:
         if profile is None:
             return SemanticReadiness(
                 state=SemanticReadinessState.ENRICHMENT_UNAVAILABLE,
-                remediation="Configure a semantic profile before treating semantic search as ready.",
+                remediation=_profile_off_reason()
+                or "Configure a semantic profile before treating semantic search as ready.",
             )
 
         metadata_root = Path(repo_info.path)
@@ -964,6 +1021,13 @@ def fresh_readiness():
         _GIT_STATE_SNAPSHOT.reset(token)
 
 
+@contextmanager
+def renewed_readiness_snapshot():
+    """Start a new request snapshot, for a query that is run a second time."""
+    with fresh_readiness(), readiness_snapshot():
+        yield
+
+
 def readiness_snapshot_context() -> contextvars.Context:
     """Return a copied context holding a new request snapshot.
 
@@ -1070,6 +1134,20 @@ def _current_semantic_profile() -> Any:
         return None
 
 
+def _profile_off_reason() -> Optional[str]:
+    """Say that the semantic profile in use is switched off, if it is."""
+    try:
+        from mcp_server.config.settings import get_settings, profile_off_reason
+
+        settings = get_settings()
+        if not settings.semantic_search_enabled:
+            return None
+        profile_id = settings.get_semantic_default_profile()
+        return profile_off_reason(profile_id, settings.get_semantic_profiles_config()[profile_id])
+    except Exception:
+        return None
+
+
 def _load_index_metadata(repo_root: Path) -> dict[str, Any]:
     metadata_path = repo_root / ".index_metadata.json"
     if not metadata_path.exists():
@@ -1079,6 +1157,20 @@ def _load_index_metadata(repo_root: Path) -> dict[str, Any]:
         return payload if isinstance(payload, dict) else {}
     except Exception:
         return {}
+
+
+def _summaries_off_reason(profile_id: Optional[str]) -> Optional[str]:
+    """Say that the profile switches summaries off, if it does."""
+    try:
+        from mcp_server.config.settings import reload_settings, summaries_off_reason
+
+        settings = reload_settings()
+        if profile_id not in settings.get_semantic_profiles_config():
+            return None  # Not switched off, so a recorded failure says more.
+        config = settings.get_profile_summarization_config(str(profile_id))
+        return summaries_off_reason({**config, "profile_id": profile_id})
+    except Exception:
+        return None
 
 
 def _semantic_evidence(

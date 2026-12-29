@@ -11,6 +11,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from qdrant_client import QdrantClient
 
 from ..artifacts.semantic_namespace import SemanticNamespaceResolver
+from ..core.redaction import redact_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +69,7 @@ class SemanticDatabaseDiscovery:
                 self._clients[qdrant_path] = client
                 logger.info(f"Connected to Qdrant: {qdrant_path}")
             except Exception as e:
-                logger.warning(f"Failed to connect to {qdrant_path}: {e}")
+                logger.warning(f"Failed to connect to {qdrant_path}: {redact_secrets(str(e))}")
                 return None
 
         return self._clients.get(qdrant_path)
@@ -177,10 +178,14 @@ class SemanticDatabaseDiscovery:
                             )
 
                     except Exception as e:
-                        logger.debug(f"Error sampling collection {collection.name}: {e}")
+                        logger.debug(
+                            f"Error sampling collection {collection.name}: {redact_secrets(str(e))}"
+                        )
 
             except Exception as e:
-                logger.warning(f"Error listing collections in {qdrant_path}: {e}")
+                logger.warning(
+                    f"Error listing collections in {qdrant_path}: {redact_secrets(str(e))}"
+                )
 
         # Sort by match score
         matches.sort(key=lambda x: x[2]["match_score"], reverse=True)
@@ -397,7 +402,7 @@ class SemanticDatabaseDiscovery:
             return (qdrant_path, collection_name)
 
         except Exception as e:
-            logger.error(f"Failed to create collection: {e}")
+            logger.error(f"Failed to create collection: {redact_secrets(str(e))}")
             raise
 
     def get_collection_summary(self) -> Dict:

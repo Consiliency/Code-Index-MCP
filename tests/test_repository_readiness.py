@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import subprocess
 from datetime import datetime
@@ -699,3 +700,14 @@ def test_uncached_inspection_closes_connection_on_early_return(tmp_path, monkeyp
     )
     with pytest.raises(sqlite3.ProgrammingError, match="closed"):
         connections[0].execute("SELECT 1")
+
+
+def test_advice_to_reindex_names_the_command():
+    """The command line has no ``reindex``, and shows this advice too."""
+    from mcp_server.health import repo_status, repository_readiness
+
+    advice = re.compile(r"(?i)\b(?:run|resume|then|full) (?:reindex\b|\{REINDEX\})")
+    for module in (repo_status, repository_readiness):
+        found = advice.findall(Path(module.__file__).read_text())
+        assert found and all("{REINDEX}" in text for text in found)
+    assert "mcp-index repository sync" in repository_readiness.REINDEX

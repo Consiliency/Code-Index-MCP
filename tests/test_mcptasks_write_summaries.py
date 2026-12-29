@@ -33,22 +33,29 @@ from mcp_server.indexing.summary_decisions import SummaryWork
 from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
 from tests.test_issue_145_serve_during_rebuild import _seed_chunk
-from tests.test_mcptasks_reindex import _probe_writer_lock
 from tests.test_mcp2_stdio_wire import _connected
+from tests.test_mcptasks_reindex import _probe_writer_lock
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("flag", "code"), [("write_busy", "writer_busy"), ("write_fenced", "rebuild_in_progress")],
+    ("flag", "code"),
+    [("write_busy", "writer_busy"), ("write_fenced", "rebuild_in_progress")],
 )
 async def test_cancelled_summary_retrieves_refusal_with_own_commits(monkeypatch, flag, code):
     entered = asyncio.Event()
     release = asyncio.Event()
     partial = SummaryGenerationResult(
-        chunks_attempted=1, summaries_written=1, remaining_chunks=2, summaries_committed=1,
+        chunks_attempted=1,
+        summaries_written=1,
+        remaining_chunks=2,
+        summaries_committed=1,
     )
     refusal = SummaryGenerationResult(
-        chunks_attempted=2, summaries_written=2, remaining_chunks=2, **{flag: True},
+        chunks_attempted=2,
+        summaries_written=2,
+        remaining_chunks=2,
+        **{flag: True},
     )
     calls = 0
 
@@ -62,11 +69,13 @@ async def test_cancelled_summary_retrieves_refusal_with_own_commits(monkeypatch,
         return refusal
 
     monkeypatch.setattr(
-        task_write_summaries, "ComprehensiveChunkWriter",
+        task_write_summaries,
+        "ComprehensiveChunkWriter",
         lambda **kwargs: SimpleNamespace(process_scope=process),
     )
     monkeypatch.setattr(
-        task_write_summaries.Settings, "from_environment",
+        task_write_summaries.Settings,
+        "from_environment",
         lambda: SimpleNamespace(
             get_semantic_default_profile=lambda: "fixture",
             get_profile_summarization_config=lambda _: {},
@@ -77,8 +86,13 @@ async def test_cancelled_summary_retrieves_refusal_with_own_commits(monkeypatch,
 
     async def work(task):
         return await run_write_summaries_task(
-            task=task, registry=registry, active_store=SimpleNamespace(db_path="fixture.db"),
-            current_session=None, client_name=None, limit_arg=5, model_used="fixture",
+            task=task,
+            registry=registry,
+            active_store=SimpleNamespace(db_path="fixture.db"),
+            current_session=None,
+            client_name=None,
+            limit_arg=5,
+            model_used="fixture",
         )
 
     async with runtime.running():
@@ -118,8 +132,15 @@ class _FakeTask:
 @pytest.mark.asyncio
 @pytest.mark.timeout(35)
 @pytest.mark.parametrize(
-    "outcome", ["commit-during-drain", "rollback-during-drain", "identical-keys",
-                "writer-busy", "rebuild-fenced", "zero-work"]
+    "outcome",
+    [
+        "commit-during-drain",
+        "rollback-during-drain",
+        "identical-keys",
+        "writer-busy",
+        "rebuild-fenced",
+        "zero-work",
+    ],
 )
 async def test_real_summary_batch_fence_and_visibility(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str, record_property
@@ -182,7 +203,9 @@ async def test_real_summary_batch_fence_and_visibility(
         target_file_id = None
         if zero_work:
             with closing(sqlite3.connect(published.as_uri() + "?mode=ro", uri=True)) as reader:
-                (file_id,) = reader.execute("SELECT id FROM files WHERE relative_path = 'a.py'").fetchone()
+                (file_id,) = reader.execute(
+                    "SELECT id FROM files WHERE relative_path = 'a.py'"
+                ).fetchone()
         else:
             file_id, _ = _seed_chunk(published, "a.py", "earlier")
             target_file_id, _ = _seed_chunk(published, "z.py", "target-1")
@@ -230,14 +253,21 @@ async def test_real_summary_batch_fence_and_visibility(
 
         monkeypatch.setattr(stdio_runner, "_gate", HandshakeGate(secret=""))
         monkeypatch.setattr(stdio_runner, "dispatcher", object())
-        monkeypatch.setattr(stdio_runner.tool_handlers, "handle_write_summaries", handle_write_summaries)
+        monkeypatch.setattr(
+            stdio_runner.tool_handlers, "handle_write_summaries", handle_write_summaries
+        )
 
         async def serve():
             nonlocal task_id
             async with _connected(registry=registry, raw_stdio=True) as (wire, _):
-                admission = await wire.request("tools/call", {
-                    "name": "write_summaries", "arguments": {}, "task": {},
-                })
+                admission = await wire.request(
+                    "tools/call",
+                    {
+                        "name": "write_summaries",
+                        "arguments": {},
+                        "task": {},
+                    },
+                )
                 task_id = admission["result"]["task"]["taskId"]
                 admitted.set()
                 assert await asyncio.to_thread(retrieve.wait, 12)
@@ -265,7 +295,8 @@ async def test_real_summary_batch_fence_and_visibility(
                     )
 
         refusal = {
-            "writer-busy": "writer_busy", "rebuild-fenced": "rebuild_in_progress",
+            "writer-busy": "writer_busy",
+            "rebuild-fenced": "rebuild_in_progress",
         }.get(outcome)
         competing_writer = ExitStack()
         parked_contender = transaction_contender = None
@@ -300,7 +331,8 @@ async def test_real_summary_batch_fence_and_visibility(
                     competing_writer.enter_context(lock_registry.acquire(repo_id, repo_path=repo))
                     if outcome == "rebuild-fenced":
                         owner = record_rebuild_owner(
-                            repo, registration_id=entry.registration_id,
+                            repo,
+                            registration_id=entry.registration_id,
                             published_generation=entry.index_generation,
                             target_commit=entry.current_commit,
                         )
@@ -371,26 +403,30 @@ async def test_real_summary_batch_fence_and_visibility(
         if not refusal and not zero_work:
             assert result["structuredContent"]["cancelled"] is True
 
-        record_property("tasks_observation", {
-            "observation_ids": {
-                "writer": f"summary-{outcome}:batch",
-                "reader": f"summary-{outcome}:fresh-sqlite",
-                "contender": f"summary-{outcome}:independent-lock",
-                "retrieval": f"summary-{outcome}:tasks-result",
+        record_property(
+            "tasks_observation",
+            {
+                "observation_ids": {
+                    "writer": f"summary-{outcome}:batch",
+                    "reader": f"summary-{outcome}:fresh-sqlite",
+                    "contender": f"summary-{outcome}:independent-lock",
+                    "retrieval": f"summary-{outcome}:tasks-result",
+                },
+                "request_ids": [admission["id"], retrieval["id"], terminal["id"]],
+                "related_task": result["_meta"]["io.modelcontextprotocol/related-task"]["taskId"]
+                == task_id,
+                "terminal": terminal["result"]["status"],
+                "is_error": result["isError"],
+                "domain_code": result["structuredContent"].get("code"),
+                "committed": result["structuredContent"]["chunks_summarized"],
+                "persisted": result["structuredContent"].get("persisted"),
+                "before_rows": {key: value[0] for key, value in before.items()},
+                "after_rows": {key: value[0] for key, value in after.items()},
+                "provider_contender": parked_contender,
+                "transaction_contender": transaction_contender,
+                "final_contender": final_contender,
             },
-            "request_ids": [admission["id"], retrieval["id"], terminal["id"]],
-            "related_task": result["_meta"]["io.modelcontextprotocol/related-task"]["taskId"] == task_id,
-            "terminal": terminal["result"]["status"],
-            "is_error": result["isError"],
-            "domain_code": result["structuredContent"].get("code"),
-            "committed": result["structuredContent"]["chunks_summarized"],
-            "persisted": result["structuredContent"].get("persisted"),
-            "before_rows": {key: value[0] for key, value in before.items()},
-            "after_rows": {key: value[0] for key, value in after.items()},
-            "provider_contender": parked_contender,
-            "transaction_contender": transaction_contender,
-            "final_contender": final_contender,
-        })
+        )
 
 
 @pytest.mark.asyncio
@@ -491,7 +527,8 @@ async def test_ordinary_and_task_summary_failure_match(
     repo, repo_id = build_temp_repo(tmp_path, "summary-failure-pair")
     registry = MCPTaskRegistry()
     lazy = SimpleNamespace(
-        can_summarize=lambda: True, _get_model_name=lambda: "fixture-model",
+        can_summarize=lambda: True,
+        _get_model_name=lambda: "fixture-model",
         update_session=lambda _: None,
     )
     observed = []
@@ -531,8 +568,12 @@ async def test_ordinary_and_task_summary_failure_match(
             monkeypatch.setattr(ComprehensiveChunkWriter, "process_scope", refuse)
 
         for name, value in {
-            "dispatcher": server.dispatcher, "_repo_resolver": resolver, "sqlite_store": None,
-            "_gate": HandshakeGate(secret=""), "_task_registry": registry, "_lazy_summarizer": lazy,
+            "dispatcher": server.dispatcher,
+            "_repo_resolver": resolver,
+            "sqlite_store": None,
+            "_gate": HandshakeGate(secret=""),
+            "_task_registry": registry,
+            "_lazy_summarizer": lazy,
         }.items():
             monkeypatch.setattr(stdio_runner, name, value)
         async with _connected(registry=registry, raw_stdio=True) as (wire, _):
@@ -554,20 +595,28 @@ async def test_ordinary_and_task_summary_failure_match(
         assert payload["error"] == "Tool execution failed: write_summaries"
         assert "database is locked" not in str(result)
     else:
-        assert payload["code"] == ("writer_busy" if case == "writer-busy" else "rebuild_in_progress")
+        assert payload["code"] == (
+            "writer_busy" if case == "writer-busy" else "rebuild_in_progress"
+        )
         assert payload["readiness"]["state"] == "ready"
         assert payload["summaries_committed"] == 0
-    record_property("tasks_observation", {
-        "request_ids": [frame["id"] for frame in (ordinary, admission, retrieval, terminal)],
-        "observation_ids": {
-            "writer": f"summary-pair-{case}:writer-outcomes",
-            "retrieval": f"summary-pair-{case}:tasks-result",
+    record_property(
+        "tasks_observation",
+        {
+            "request_ids": [frame["id"] for frame in (ordinary, admission, retrieval, terminal)],
+            "observation_ids": {
+                "writer": f"summary-pair-{case}:writer-outcomes",
+                "retrieval": f"summary-pair-{case}:tasks-result",
+            },
+            "writer_outcomes": observed,
+            "same_result": True,
+            "related_task": True,
+            "terminal": terminal["result"]["status"],
+            "code": payload.get("code"),
+            "committed": payload.get("summaries_committed"),
+            "readiness": (payload.get("readiness") or {}).get("state"),
         },
-        "writer_outcomes": observed, "same_result": True, "related_task": True,
-        "terminal": terminal["result"]["status"], "code": payload.get("code"),
-        "committed": payload.get("summaries_committed"),
-        "readiness": (payload.get("readiness") or {}).get("state"),
-    })
+    )
 
 
 @pytest.mark.asyncio
@@ -599,10 +648,12 @@ async def test_ordinary_and_task_attempted_missing_count_matches(
 
         def read_rows() -> list[int]:
             with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as reader:
-                return list(reader.execute(
-                    "SELECT (SELECT COUNT(*) FROM code_chunks), "
-                    "(SELECT COUNT(*) FROM chunk_summaries)"
-                ).fetchone())
+                return list(
+                    reader.execute(
+                        "SELECT (SELECT COUNT(*) FROM code_chunks), "
+                        "(SELECT COUNT(*) FROM chunk_summaries)"
+                    ).fetchone()
+                )
 
         before = read_rows()
         for name, value in {
@@ -654,20 +705,23 @@ async def test_ordinary_and_task_attempted_missing_count_matches(
             "summary_missing_chunks": 1,
         }
     )
-    record_property("tasks_observation", {
-        "request_ids": [frame["id"] for frame in (ordinary, admission, result, status)],
-        "observation_ids": {
-            "writer": "summary-attempted-missing:file-attempts",
-            "reader": "summary-attempted-missing:sqlite-counts",
-            "retrieval": "summary-attempted-missing:tasks-result",
+    record_property(
+        "tasks_observation",
+        {
+            "request_ids": [frame["id"] for frame in (ordinary, admission, result, status)],
+            "observation_ids": {
+                "writer": "summary-attempted-missing:file-attempts",
+                "reader": "summary-attempted-missing:sqlite-counts",
+                "retrieval": "summary-attempted-missing:tasks-result",
+            },
+            "attempted_work": attempted,
+            "row_counts": [before, between, after],
+            "ordinary": ordinary_result["structuredContent"],
+            "retrieved": retrieved_result["structuredContent"],
+            "related_task": True,
+            "terminal": status["result"]["status"],
         },
-        "attempted_work": attempted,
-        "row_counts": [before, between, after],
-        "ordinary": ordinary_result["structuredContent"],
-        "retrieved": retrieved_result["structuredContent"],
-        "related_task": True,
-        "terminal": status["result"]["status"],
-    })
+    )
 
 
 @pytest.mark.asyncio
@@ -685,9 +739,14 @@ async def test_ordinary_and_task_attempted_missing_count_matches(
     ids=["binding", "nonbinding", "mixed"],
 )
 async def test_ordinary_and_task_summary_budget_match(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record_property,
-    order: tuple[str, str], limit: int, mixed: bool,
-    expected_attempts: list[str], expected_keys: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    record_property,
+    order: tuple[str, str],
+    limit: int,
+    mixed: bool,
+    expected_attempts: list[str],
+    expected_keys: list[str],
 ) -> None:
     attempts: list[str] = []
 
@@ -726,7 +785,8 @@ async def test_ordinary_and_task_summary_budget_match(
 
     monkeypatch.setattr(FileBatchSummarizer, "_call_batch_api", fixture_batch)
     lazy = SimpleNamespace(
-        can_summarize=lambda: True, _get_model_name=lambda: "fixture-model",
+        can_summarize=lambda: True,
+        _get_model_name=lambda: "fixture-model",
         update_session=lambda _: None,
     )
     observed = {}
@@ -739,7 +799,9 @@ async def test_ordinary_and_task_summary_budget_match(
         base = tmp_path / route
         base.mkdir()
         repo, repo_id = build_temp_repo(
-            base, "summary-budget", seed_files={name: f"x = {idx}\n" for idx, name in enumerate(files)}
+            base,
+            "summary-budget",
+            seed_files={name: f"x = {idx}\n" for idx, name in enumerate(files)},
         )
         registry = MCPTaskRegistry()
         with boot_test_server(base, [repo]) as server:
@@ -749,7 +811,9 @@ async def test_ordinary_and_task_summary_budget_match(
 
             def read_rows() -> dict[str, str]:
                 with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as reader:
-                    return dict(reader.execute("SELECT chunk_hash, summary_text FROM chunk_summaries"))
+                    return dict(
+                        reader.execute("SELECT chunk_hash, summary_text FROM chunk_summaries")
+                    )
 
             before = read_rows()
             assert before == {}
@@ -763,13 +827,19 @@ async def test_ordinary_and_task_summary_budget_match(
             }.items():
                 monkeypatch.setattr(stdio_runner, name, value)
 
-            params = {"name": "write_summaries", "arguments": {"repository": str(repo), "limit": limit}}
+            params = {
+                "name": "write_summaries",
+                "arguments": {"repository": str(repo), "limit": limit},
+            }
             async with _connected(registry=registry, raw_stdio=True) as (wire, _):
                 if route == "task":
                     admission = await wire.request("tools/call", {**params, "task": {}})
                     task_id = admission["result"]["task"]["taskId"]
                     frame = await wire.request("tasks/result", {"taskId": task_id})
-                    assert frame["result"]["_meta"]["io.modelcontextprotocol/related-task"]["taskId"] == task_id
+                    assert (
+                        frame["result"]["_meta"]["io.modelcontextprotocol/related-task"]["taskId"]
+                        == task_id
+                    )
                     status = await wire.request("tasks/get", {"taskId": task_id})
                     assert status["result"]["taskId"] == task_id
                     assert status["result"]["status"] == "completed"
@@ -785,9 +855,9 @@ async def test_ordinary_and_task_summary_budget_match(
             after = read_rows()
             assert after == {key: f"fixture:{key}" for key in expected_keys}
             with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as reader:
-                assert dict(reader.execute(
-                    "SELECT chunk_hash, llm_model FROM chunk_summaries"
-                )) == {key: "fixture-model" for key in expected_keys}
+                assert dict(
+                    reader.execute("SELECT chunk_hash, llm_model FROM chunk_summaries")
+                ) == {key: "fixture-model" for key in expected_keys}
             assert attempts == expected_attempts
             assert payload == {
                 "chunks_summarized": len(after),
@@ -804,10 +874,19 @@ async def test_ordinary_and_task_summary_budget_match(
                 "summary_missing_chunks": len(expected_attempts) - len(after),
             }
             observed[route] = {
-                "request_ids": requests, "before": before, "after": after,
-                "payload": payload, "attempts": attempts.copy(),
+                "request_ids": requests,
+                "before": before,
+                "after": after,
+                "payload": payload,
+                "attempts": attempts.copy(),
             }
 
-    record_property("tasks_observation", {
-        "order": list(order), "routes": observed, "related_task": True, "terminal": "completed",
-    })
+    record_property(
+        "tasks_observation",
+        {
+            "order": list(order),
+            "routes": observed,
+            "related_task": True,
+            "terminal": "completed",
+        },
+    )

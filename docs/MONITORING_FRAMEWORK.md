@@ -1,232 +1,89 @@
-# Monitoring Framework Documentation
+# Monitoring
 
-## Overview
+The server exports Prometheus metrics. The repository also holds a sample Grafana
+dashboard and sample alert rules; most of them ask for metrics that the server does not
+fill yet (see below).
 
-The MCP Server includes a comprehensive monitoring framework built on Prometheus and Grafana, providing real-time metrics, alerting, and visualization capabilities.
+## Endpoints
 
-## Components
+| Source | Address | Access |
+|---|---|---|
+| HTTP gateway, Prometheus format | `/metrics` | Bearer token of an admin |
+| HTTP gateway, JSON (a separate set of metrics, `mcp_server_…`) | `/metrics/json` | Bearer token with READ permission |
+| STDIO server, Prometheus format | `http://127.0.0.1:$MCP_METRICS_PORT/metrics` | No login; loopback only; off unless `MCP_METRICS_PORT` is set |
 
-### 1. Prometheus Exporter
-The server exposes metrics in Prometheus format at `/metrics` endpoint.
+The Prometheus format needs the package `prometheus-client` (extras `semantic` and
+`production`). Without it `/metrics` answers 200 with an empty body, and the STDIO server
+starts no listener.
 
-#### Key Metrics
-
-**Request Metrics:**
-- `mcp_requests_total` - Total requests by method, endpoint, and status
-- `mcp_request_duration_seconds` - Request duration histogram
-
-**Plugin Metrics:**
-- `mcp_plugin_load_duration_seconds` - Plugin loading time
-- `mcp_plugin_status` - Plugin active/inactive status
-- `mcp_plugin_errors_total` - Plugin error counts
-
-**Indexing Metrics:**
-- `mcp_symbols_indexed_total` - Total symbols indexed by language and type
-- `mcp_files_indexed_total` - Total files indexed by language
-- `mcp_indexing_duration_seconds` - File indexing duration
-
-**Search Metrics:**
-- `mcp_search_requests_total` - Search requests by type and language
-- `mcp_search_duration_seconds` - Search query duration
-- `mcp_search_results_count` - Number of search results
-
-**Cache Metrics:**
-- `mcp_cache_hits_total` - Cache hit count
-- `mcp_cache_misses_total` - Cache miss count
-- `mcp_cache_evictions_total` - Cache evictions by reason
-
-**System Metrics:**
-- `mcp_memory_usage_bytes` - Memory usage (RSS/VMS)
-- `mcp_cpu_usage_percent` - CPU usage percentage
-- `mcp_active_threads` - Active thread count
-
-### 2. Grafana Dashboards
-
-Pre-configured dashboards provide visualization for:
-- Request rate and latency
-- Plugin status and performance
-- Cache hit rates
-- Memory and CPU usage
-- Error rates and alerts
-
-### 3. Alerting Rules
-
-Prometheus alerting rules monitor:
-- High error rates (> 0.1 errors/sec)
-- Plugin load failures
-- High memory usage (> 2GB)
-- Slow request latency (p95 > 1s)
-- Low cache hit rate (< 50%)
-- Database connection pool exhaustion
-- Service availability
-
-## Deployment
-
-### Using Docker Compose
+With `mcp-index serve` (default port 8765; the Compose files use 8000):
 
 ```bash
-# Start monitoring stack
-docker-compose -f docker-compose.monitoring.yml up -d
+TOKEN=$(curl -s -X POST http://localhost:8765/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username": "admin", "password": "<password>"}' | jq -r .access_token)
 
-# Access services
-# Prometheus: http://localhost:9090
-# Grafana: http://localhost:3000 (admin/admin)
-# Alertmanager: http://localhost:9093
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8765/metrics
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8765/metrics/json
 ```
 
-### Manual Configuration
+## Metrics with values
 
-1. **Configure Prometheus:**
+**Gateway**
+- `mcp_memory_usage_bytes`, `mcp_cpu_usage_percent`, `mcp_active_threads`
+- `mcp_plugin_status` - 1 for each loaded plugin
+- `mcp_build_info` - its `version` label is the package version
+
+**STDIO server**
+- `mcp_tool_calls_total` - Tool calls by tool and status
+
+**Both, once the event occurs**
+- `mcp_dispatcher_symbol_lookup_duration_seconds`,
+  `mcp_dispatcher_search_duration_seconds`,
+  `mcp_dispatcher_fallback_duration_seconds`
+- `mcp_errors_by_type_total` - Handled errors by module and exception
+- `mcp_storage_readonly_total` - Stores that became read-only after a disk failure
+- `mcp_watcher_sweep_errors_total`
+- `mcp_artifact_errors_by_class_total`, `mcp_rate_limit_sleeps_total`
+
+## Metrics without values
+
+The server defines these metrics but does not fill them. Do not build alerts on them:
+
+- `mcp_requests_total`, `mcp_request_duration_seconds`
+- `mcp_plugin_load_duration_seconds`, `mcp_plugin_errors_total`
+- `mcp_symbols_indexed_total`, `mcp_files_indexed_total`, `mcp_indexing_duration_seconds`
+- `mcp_search_requests_total`, `mcp_search_duration_seconds`, `mcp_search_results_count`
+- `mcp_cache_hits_total`, `mcp_cache_misses_total`, `mcp_cache_evictions_total`
+- `mcp_database_queries_total`, `mcp_database_query_duration_seconds`,
+  `mcp_database_connections`
+- `mcp_files_watched`, `mcp_file_changes_total`, `mcp_errors_total`
+
+## Prometheus
+
+The scrape job needs an admin token. Tokens expire after `ACCESS_TOKEN_EXPIRE_MINUTES`
+(default 30), so renew the file before that:
+
 ```yaml
-# prometheus.yml
-global:
-  scrape_interval: 15s
-
 scrape_configs:
   - job_name: 'mcp_server'
+    authorization:
+      credentials_file: /etc/prometheus/mcp-token
     static_configs:
       - targets: ['mcp-server:8000']
 ```
 
-2. **Import Grafana Dashboard:**
-- Login to Grafana
-- Go to Dashboards → Import
-- Upload `/monitoring/grafana/dashboards/mcp-server-dashboard.json`
+## Sample files
 
-3. **Configure Alerts:**
-- Copy alert rules to Prometheus config
-- Configure Alertmanager for notifications
-
-## Usage
-
-### Accessing Metrics
-
-```bash
-# Raw Prometheus metrics
-curl http://localhost:8000/metrics
-
-# JSON metrics (requires auth)
-curl -H "Authorization: Bearer $TOKEN" http://localhost:8000/metrics/json
-```
-
-### Custom Metrics
-
-Add custom metrics in your code:
-
-```python
-from mcp_server.metrics.prometheus_exporter import get_prometheus_exporter
-
-exporter = get_prometheus_exporter()
-
-# Record custom metric
-exporter.record_plugin_load("my_plugin", "python", 0.5, success=True)
-
-# Increment counter
-exporter.plugin_errors.labels(
-    plugin="my_plugin",
-    language="python",
-    error_type="parse_error"
-).inc()
-```
-
-### Dashboard Customization
-
-Edit dashboard JSON or use Grafana UI to:
-- Add new panels
-- Create custom queries
-- Set up annotations
-- Configure variables
-
-## Performance Impact
-
-The monitoring framework has minimal performance impact:
-- Metrics collection: < 1ms overhead
-- Memory usage: ~10MB for metric storage
-- CPU usage: < 1% for metric calculation
-
-## Best Practices
-
-1. **Metric Naming:**
-   - Use consistent prefixes (`mcp_`)
-   - Include units in metric names (`_seconds`, `_bytes`)
-   - Use labels for dimensions
-
-2. **Cardinality:**
-   - Avoid high-cardinality labels
-   - Use bounded label values
-   - Monitor metric count
-
-3. **Alerting:**
-   - Set appropriate thresholds
-   - Use multi-window alerts
-   - Configure notification channels
-
-4. **Dashboard Design:**
-   - Group related metrics
-   - Use appropriate visualizations
-   - Include helpful annotations
-
-## Troubleshooting
-
-### Missing Metrics
-- Check if MCP server is running
-- Verify Prometheus can reach the server
-- Check for authentication issues
-
-### High Memory Usage
-- Reduce metric retention
-- Decrease scrape frequency
-- Limit label cardinality
-
-### Alert Fatigue
-- Tune alert thresholds
-- Add alert dependencies
-- Use alert inhibition rules
-
-## Integration Examples
-
-### With Kubernetes
-```yaml
-apiVersion: v1
-kind: Service
-metadata:
-  name: mcp-server
-  annotations:
-    prometheus.io/scrape: "true"
-    prometheus.io/port: "8000"
-    prometheus.io/path: "/metrics"
-```
-
-### With CloudWatch
-```python
-# Export to CloudWatch
-import boto3
-cloudwatch = boto3.client('cloudwatch')
-
-# Send custom metric
-cloudwatch.put_metric_data(
-    Namespace='MCP',
-    MetricData=[{
-        'MetricName': 'RequestCount',
-        'Value': request_count,
-        'Unit': 'Count'
-    }]
-)
-```
-
-## Security Considerations
-
-1. **Metric Endpoint Access:**
-   - `/metrics` is public by default
-   - `/metrics/json` requires authentication
-   - Consider reverse proxy for production
-
-2. **Sensitive Data:**
-   - Don't expose secrets in labels
-   - Sanitize user-provided values
-   - Use aggregated metrics
-
-3. **Resource Limits:**
-   - Set metric count limits
-   - Configure retention policies
-   - Monitor storage usage
+- `monitoring/grafana/dashboards/mcp-server-dashboard.json` - only the memory panel gets data
+- `monitoring/prometheus/alerts.yml` - only `HighMemoryUsage` and `MCPServerDown` can work as
+  intended. `FileWatcherStopped` always fires, because `mcp_files_watched` stays 0.
+  `MCPServerDown` and `FileWatcherStopped` need the job name `mcp_server`;
+  `monitoring/config/prometheus.yml` uses `mcp-server` and loads no rule file
+- `docker-compose.yml`, services `prometheus` and `grafana` (profile `monitoring`) - the
+  Prometheus configuration sends no token, so the gateway refuses the scrape; the Grafana
+  folders that it mounts are not in the repository, so import the dashboard by hand
+- `docker/compose/production/docker-compose.monitoring.yml` - does not start as shipped:
+  the files that it mounts are not beside it, and it needs an existing Docker network
+  `mcp_network`. It also needs `GRAFANA_ADMIN_PASSWORD`; see
+  [ports and passwords](../docker/README.md#ports-and-passwords)

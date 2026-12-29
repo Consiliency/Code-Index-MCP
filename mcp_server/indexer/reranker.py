@@ -43,7 +43,6 @@ import hashlib
 import json
 import logging
 import os
-import re as _re
 import threading
 import time
 import uuid
@@ -57,6 +56,7 @@ from enum import Enum
 from typing import Any, Awaitable, Callable, Dict, List, Optional, TypeVar, cast
 
 from mcp_server.config import settings
+from mcp_server.core.redaction import redact_secrets
 from mcp_server.indexing.decision_policy import (
     ROLE_LAYOUT,
     Role,
@@ -992,17 +992,6 @@ class HybridReranker(BaseReranker):
         return capabilities
 
 
-# Substrings that look like secrets (bearer tokens / api keys) are scrubbed from
-# any error string exposed via ``last_error`` so the dispatcher lane never sees a
-# credential. Candidate/query text is NEVER put in ``last_error``.
-_SECRET_PATTERNS = [
-    _re.compile(r"(?i)bearer\s+[A-Za-z0-9._\-]+"),
-    _re.compile(r"(?i)(api[_-]?key|token|secret|authorization)\s*[=:]\s*[^\s,;]+"),
-    _re.compile(r"\bsk-[A-Za-z0-9._\-]{8,}"),
-    _re.compile(r"\bpa-[A-Za-z0-9._\-]{8,}"),
-]
-
-
 def _redact_error(exc: BaseException) -> str:
     """Return a redacted ``"<ExcType>: <message>"`` string safe for ``last_error``.
 
@@ -1017,12 +1006,7 @@ def _redact_text(text: Optional[str]) -> Optional[str]:
     Safe for error strings surfaced from provider ``Result.error`` fields or
     exception messages before they reach logs or diagnostics.
     """
-    if text is None:
-        return None
-    msg = str(text)
-    for pat in _SECRET_PATTERNS:
-        msg = pat.sub("[REDACTED]", msg)
-    return msg
+    return redact_secrets(text, strict=True)
 
 
 class VoyageReranker:

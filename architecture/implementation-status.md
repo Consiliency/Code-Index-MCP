@@ -1,3 +1,5 @@
+> **Historical artifact — as-of 2025-06-26, may not reflect current behavior**
+
 # Architecture Implementation Status
 Generated: 2025-06-26
 Mode: DOCUMENT_ONLY - Recording divergences without modifying architecture
@@ -135,7 +137,7 @@ Based on comprehensive codebase analysis versus architecture design:
 - Local index storage simplification
 
 ## Auto-Generated Notice
-This file is generated and updated by the update-docs command.
+An early version of the update-docs command generated this file. Nothing updates it now.
 Manual edits will be preserved in the "Manual Notes" section below.
 
 ---

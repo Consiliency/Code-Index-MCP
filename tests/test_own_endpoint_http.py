@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from mcp_server.config.settings import ModelEndpointRefused
+from mcp_server.config.settings import ModelEndpointRefused, Settings
 from mcp_server.indexing.summarization import FileBatchSummarizer
 from mcp_server.setup import semantic_preflight as preflight
 from mcp_server.setup.semantic_preflight import EnrichmentModelResolution
@@ -248,6 +248,20 @@ async def test_redirect_to_another_host_is_refused(
     assert message.startswith(f"Set {setting} to ")
     assert "127.0.0.1 redirected a request to localhost" in message
     assert KEY not in message and len(message) < 300
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("send", "setting"), MODEL_CLIENTS + QDRANT_CLIENTS)
+async def test_a_redirect_is_reported_without_a_misread_host(
+    serve, tmp_path, monkeypatch, send, setting
+):
+    """With an unescaped "/" in the credentials, what looks like the host is a part of them."""
+    own = serve(307, location=serve().url.replace("127.0.0.1", "localhost"))
+    with pytest.raises(ModelEndpointRefused) as refused:
+        await send(f"{own.url}/rest@model-server", tmp_path, monkeypatch)
+    message = str(refused.value)
+    assert "the configured host redirected a request to localhost" in message
+    assert "127.0.0.1" not in message and "rest" not in message
 
 
 PROFILE_CLIENTS = pytest.mark.parametrize(
@@ -639,6 +653,47 @@ async def test_own_server_that_really_fails_still_falls_back(
     session, sent = other_provider("ANTHROPIC")
     assert await summarize(_writer(tmp_path, own.url, session), tmp_path)
     assert set(sent()) == {"anthropic"}
+
+
+@pytest.mark.parametrize("source", ["yaml", "json"])
+@pytest.mark.asyncio
+async def test_summary_refusal_leaves_out_a_name_that_is_no_variable(
+    tmp_path, monkeypatch, caplog, source
+):
+    """The configured name belongs in the text only if it names a key's variable."""
+    pasted = "sk-proj-Synthetic0123456789"
+    url = "https://api.openai.com/v1"
+    for name in ("SEMANTIC_PROFILES_JSON", "SEMANTIC_ENRICHMENT_BASE_URL", "OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("VLLM_SUMMARIZATION_BASE_URL", raising=False)
+
+    def writer(api_key_env):
+        if source == "json":
+            enrichment = {"enrichment_api_base": url, "enrichment_api_key_env": api_key_env}
+            profiles = {"own": {"build_metadata": enrichment}}
+            monkeypatch.setenv("SEMANTIC_PROFILES_JSON", json.dumps(profiles))
+        else:
+            summary = {"base_url": url, "api_key_env": api_key_env, "model_name": "m"}
+            path = tmp_path / "profiles.yaml"
+            path.write_text(json.dumps({"profiles": {"own": {"summarization": summary}}}))
+            monkeypatch.setenv("MCP_PROFILES_PATH", str(path))
+        config = Settings.from_environment().get_profile_summarization_config("own")
+        assert (config["base_url"], config["api_key_env"]) == (url, api_key_env)
+        made = FileBatchSummarizer(str(tmp_path / "own.db"), None, summarization_config=config)
+        made._profile_model_resolution = EnrichmentModelResolution("m", "m", "configured")
+        return made
+
+    refused = writer(pasted)
+    with pytest.raises(ModelEndpointRefused) as raised:
+        await refused._call_profile_api("system", "SOURCE")
+    texts = [refused.profile_refusal(), refused.refusal(), str(raised.value)]
+    assert "Profile summarization is off." in caplog.text
+    for text in [*texts, caplog.text]:
+        assert "Set the profile's api_key_env to the name of a key variable" in text
+        assert pasted not in text and "Synthetic" not in text
+    assert all(pasted not in repr(vars(record)) for record in caplog.records)
+    # The name of a variable is still the most useful thing to say.
+    assert "Set OPENAI_API_KEY to a real key" in writer("OPENAI_API_KEY").refusal()
 
 
 @pytest.mark.parametrize("provenance", [True, False])

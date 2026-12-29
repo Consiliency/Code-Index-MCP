@@ -2,6 +2,8 @@
 
 P8 SL-3 sweep — 2026-04-18. All 49 files in scope bannered; 0 deleted. All 16 scout-candidate deletions downgraded due to nav-coupling hit in `docs/DOCUMENTATION_FILES_TO_CONSOLIDATE.md` (inside grep set `docs/`). No rewrite eligible (<100 LOC + active callers) files found.
 
+Rows were added after that sweep, up to 2026-04-25. The tables now list 57 bannered and 4 deleted files.
+
 ### docs/implementation/
 
 | Path | Disposition | Rationale | As-of |
@@ -63,12 +65,12 @@ P8 SL-3 sweep — 2026-04-18. All 49 files in scope bannered; 0 deleted. All 16 
 | `docs/validation/comprehensive-test-report.md` | bannered | Subject active in mcp_server/benchmarks and scripts; historical test report snapshot | 2026-04-18 |
 | `docs/validation/document-processing-validation.md` | bannered | Subject (document processing) active in mcp_server/plugins; historical validation snapshot | 2026-04-18 |
 | `docs/validation/ga-e2e-evidence.md` | bannered | GAE2E evidence artifact; current end-to-end release readiness and live workflow state must be rechecked before GA or follow-up release decisions | 2026-04-18 |
-| `docs/validation/ga-final-decision.md` | bannered | GAREL decision artifact; current GA release posture and recut dispatch readiness must be rechecked before release decisions | 2026-04-24 |
+| `docs/validation/ga-final-decision.md` | bannered | GAREL decision artifact; current GA release posture and recut dispatch readiness must be rechecked before release decisions | 2026-04-25 |
 | `docs/validation/private-alpha-decision.md` | bannered | P26 redacted private-alpha decision artifact; current release gating pointer is maintained by P26 tests | 2026-04-18 |
 | `docs/validation/ga-closeout-decision.md` | bannered | GACLOSE decision artifact; current release, governance, readiness, and production-matrix evidence must be rechecked before GA or follow-up release decisions | 2026-04-18 |
 | `docs/validation/ga-governance-evidence.md` | bannered | GAGOV governance evidence artifact; current branch protection, ruleset, release-channel, and required-gate state must be rechecked from GitHub before GA or follow-up release decisions | 2026-04-18 |
 | `docs/validation/ga-operations-evidence.md` | bannered | GAOPS evidence artifact; current operator preflight, observability, rollback, and support-boundary results must be rechecked before GA or follow-up release decisions | 2026-04-24 |
-| `docs/validation/ga-rc-evidence.md` | bannered | GARC evidence artifact; current RC soak and release-dispatch readiness must be rechecked before cutting or promoting a release candidate | 2026-04-24 |
+| `docs/validation/ga-rc-evidence.md` | bannered | GARC evidence artifact; current RC soak and release-dispatch readiness must be rechecked before cutting or promoting a release candidate | 2026-04-25 |
 | `docs/validation/ga-readiness-checklist.md` | bannered | GABASE checklist artifact; downstream GA-hardening phases consume its frozen release boundary, support-tier labels, evidence ownership, and rollback expectations | 2026-04-18 |
 | `docs/validation/ga-release-evidence.md` | bannered | GADISP release evidence artifact; current stable release, registry, and GitHub Latest state must be rechecked from live publication surfaces before future release decisions | 2026-04-25 |
 | `docs/validation/mrready-rollout-readiness.md` | bannered | MRREADY rollout readiness artifact; current multi-repo rollout posture must be rechecked before broader deployment decisions | 2026-04-25 |

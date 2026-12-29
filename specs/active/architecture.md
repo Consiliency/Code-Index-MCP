@@ -1,6 +1,6 @@
 # Code Index MCP architecture
 
-Implementation snapshot for the December 12 integration branch. The support
+Implementation snapshot of December 2026. The support
 matrix governs supported combinations. Multi-repository operation and STDIO
 remain in controlled beta. A local regression test does not qualify a release.
 
@@ -30,13 +30,15 @@ C4Container
     ContainerDb(registry, "RepositoryRegistry", "Local state", "Recorded branches and published generations")
     ContainerDb(store, "Generation", "SQLite and FTS5", "Files, symbols, source, imported text and mappings")
     ContainerDb(qdrant, "Optional vectors", "Qdrant", "Semantic points by collection")
-    Rel(stdio, registry, "Resolves registered checkouts")
-    Rel(admin, registry, "Resolves registered checkouts")
+    Rel(stdio, registry, "Resolves checkouts, publishes a verified generation")
+    Rel(admin, registry, "Resolves checkouts, publishes a verified generation")
     Rel(cli, registry, "Publishes a verified generation")
     Rel(cli, worker, "Requests parsing")
+    Rel(stdio, worker, "Requests parsing")
+    Rel(admin, worker, "Requests parsing")
     Rel(cli, store, "Writes staged rows")
-    Rel(stdio, store, "Queries a leased generation")
-    Rel(admin, store, "Queries a leased generation")
+    Rel(stdio, store, "Queries a leased generation, writes staged rows")
+    Rel(admin, store, "Queries a leased generation, writes staged rows")
     Rel(stdio, qdrant, "Queries the active profile when requested")
     Rel(admin, qdrant, "Queries the active profile when requested")
 ```
@@ -52,7 +54,7 @@ checkout, so a sibling worktree cannot silently borrow its results.
 C4Component
     Component(tools, "STDIO handlers", "Python", "Protocol conversion and task handling")
     Component(gate, "HandshakeGate", "Python", "Optional client handshake")
-    Component(client, "IndexItClient", "Python", "Admission and final readiness")
+    Component(client, "Search service", "Python", "execute_search_service: admission and final readiness")
     Component(resolver, "RepoResolver", "Python", "Resolves identity and readiness")
     Component(registry, "RepositoryRegistry", "Python", "Published generation and checkout")
     Component(stores, "StoreRegistry", "Python", "Manages generation leases")
@@ -64,15 +66,18 @@ C4Component
     Component(multi_repo_watcher, "MultiRepositoryWatcher", "Python", "Coordinates admitted updates")
     Component(manager, "GitAwareIndexManager", "Python", "Builds and validates a staged generation")
     Rel(tools, gate, "Checks configured handshake")
-    Rel(tools, client, "Executes admitted calls")
+    Rel(tools, client, "Executes searches")
+    Rel(tools, resolver, "Resolves repository state")
+    Rel(tools, dispatcher, "Looks up symbols")
     Rel(client, resolver, "Checks repository state")
     Rel(resolver, registry, "Reads the registration")
-    Rel(client, stores, "Acquires a generation")
+    Rel(resolver, stores, "Acquires a generation")
     Rel(stores, ctx, "Supplies the leased store")
     Rel(client, dispatcher, "Passes the bound context")
     Rel(dispatcher, readers, "Queries the selected generation")
     Rel(dispatcher, parser, "Requests admitted file parsing")
-    Rel(multi_repo_watcher, poller, "Tracks registered refs")
+    Rel(poller, registry, "Reads the recorded branch")
+    Rel(poller, manager, "Requests synchronization")
     Rel(multi_repo_watcher, manager, "Requests synchronization")
     Rel(manager, dispatcher, "Indexes the snapshot")
     Rel(manager, registry, "Publishes after validation")

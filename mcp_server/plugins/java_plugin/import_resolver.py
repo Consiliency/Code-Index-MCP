@@ -27,6 +27,7 @@ class JavaImportResolver(IImportResolver):
         self.import_graph: Dict[str, Set[str]] = {}
         self.package_to_file: Dict[str, Path] = {}
         self.class_to_package: Dict[str, str] = {}
+        self.class_to_file: Dict[str, Path] = {}
 
         # Standard Java source directories
         self.source_dirs = ["src/main/java", "src/test/java", "src", "test", "tests"]
@@ -61,6 +62,13 @@ class JavaImportResolver(IImportResolver):
                         full_name = f"{package}.{class_name}" if package else class_name
                         self.class_to_package[class_name] = package
                         self.class_to_package[full_name] = package
+                        if class_name == java_file.stem:
+                            # source_dirs lists the main code first, and the first file wins.
+                            named = self.class_to_file.get(full_name)
+                            if named is None or named.stem != class_name:
+                                self.class_to_file[full_name] = java_file
+                        else:  # Nested, or beside the class that names the file.
+                            self.class_to_file.setdefault(full_name, java_file)
 
             except Exception as e:
                 logger.warning(f"Failed to scan {java_file}: {e}")
@@ -108,20 +116,23 @@ class JavaImportResolver(IImportResolver):
 
     def resolve_import(self, import_info: ImportInfo, current_file: Path) -> Optional[Path]:
         """Resolve a Java import to its file path."""
-        if isinstance(import_info, JavaImportInfo):
-            return self._resolve_java_import(import_info)
-
-        # Handle simple import path
         import_path = import_info.module_path
+
+        # A wildcard import of a project package resolves to the package directory
+        if isinstance(import_info, JavaImportInfo) and import_info.is_wildcard:
+            if import_path in self.package_to_file:
+                return self.package_to_file[import_path].parent
 
         # Check if it's a class import (ends with uppercase letter typically)
         parts = import_path.split(".")
         if parts and parts[-1][0].isupper():
             # Class import - check our mappings
-            if import_path in self.class_to_package:
-                package = self.class_to_package[import_path]
-                if package in self.package_to_file:
-                    return self.package_to_file[package]
+            # A nested class is in the file of the outermost one.
+            for end in range(len(parts), 0, -1):
+                if not parts[end - 1][:1].isupper():
+                    break
+                if found := self.class_to_file.get(".".join(parts[:end])):
+                    return found
         else:
             # Package import - check if we have files in this package
             if import_path in self.package_to_file:
@@ -129,16 +140,6 @@ class JavaImportResolver(IImportResolver):
 
         # Try to find in project structure
         return self._find_in_source_dirs(import_path)
-
-    def _resolve_java_import(self, import_info: JavaImportInfo) -> Optional[Path]:
-        """Resolve a Java-specific import."""
-        if import_info.is_wildcard:
-            # For wildcard imports, return the package directory
-            package_path = import_info.module_path
-            if package_path in self.package_to_file:
-                return self.package_to_file[package_path].parent
-
-        return self.resolve_import(import_info, Path())
 
     def _find_in_source_dirs(self, import_path: str) -> Optional[Path]:
         """Try to find import in source directories."""

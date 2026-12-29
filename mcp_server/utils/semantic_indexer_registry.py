@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import threading
@@ -12,13 +13,22 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, Iterator
 
-from ..config.settings import get_settings
+from ..artifacts.semantic_namespace import VECTOR_CREATOR_FILE, vector_creator
+from ..config.settings import (
+    ModelEndpointRefused,
+    get_settings,
+    profile_off_reason,
+    profiles_with_switches_on,
+    profiles_without_switches,
+)
 
 if TYPE_CHECKING:
     from ..core.repo_context import RepoContext
     from ..storage.multi_repo_manager import RepositoryInfo
     from ..storage.repository_registry import RepositoryRegistry
     from .semantic_indexer import SemanticIndexer
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -57,24 +67,47 @@ class SemanticIndexerRegistry:
         from ..storage.store_registry import StoreRegistry
 
         settings = get_settings()
-        profile_key = hashlib.sha256(
-            json.dumps(
-                [
-                    settings.get_semantic_default_profile(),
-                    settings.get_semantic_profiles_config(),
-                    os.environ.get("QDRANT_URL"),
-                    os.environ.get("QDRANT_USE_SERVER"),
-                ],
-                sort_keys=True,
-                default=str,
-            ).encode()
-        ).hexdigest()
-        return (
-            StoreRegistry.binding(info),
-            info.last_indexed_commit or info.current_commit,
-            info.tracked_branch,
-            profile_key,
-        )
+        default_profile = settings.get_semantic_default_profile()
+        profiles = settings.get_semantic_profiles_config(for_identity=True)
+
+        def binding(identity: dict) -> tuple:
+            profile_key = hashlib.sha256(
+                json.dumps(
+                    [
+                        default_profile,
+                        identity,
+                        os.environ.get("QDRANT_URL"),
+                        os.environ.get("QDRANT_USE_SERVER"),
+                    ],
+                    sort_keys=True,
+                    default=str,
+                ).encode()
+            ).hexdigest()
+            return (
+                StoreRegistry.binding(info),
+                info.last_indexed_commit or info.current_commit,
+                info.tracked_branch,
+                profile_key,
+            )
+
+        # A switch leaves the existing vectors valid.
+        current = binding(profiles_without_switches(profiles))
+        root = SemanticIndexerRegistry.generation_root
+        if not root(info, current).exists():
+            # Vectors of an earlier version have the switches in their identity and keep it:
+            # as they are written, or as they were before someone switched something off.
+            for earlier in (binding(profiles), binding(profiles_with_switches_on(profiles))):
+                if earlier != current and root(info, earlier).exists():
+                    return earlier
+        return current
+
+    @staticmethod
+    def _require_usable_profile() -> None:
+        settings = get_settings()
+        profile_id = settings.get_semantic_default_profile()
+        profile = settings.get_semantic_profiles_config().get(profile_id) or {}
+        if reason := profile_off_reason(profile_id, profile):
+            raise ModelEndpointRefused(reason)
 
     def _resolve(
         self, repo_id: str, ctx: "RepoContext | None"
@@ -112,6 +145,26 @@ class SemanticIndexerRegistry:
         ).hexdigest()[:32]
         return database.parent / (database.stem + ".semantic") / generation / namespace
 
+    @staticmethod
+    def _create_root(root: Path, info: "RepositoryInfo", *, staging: bool) -> None:
+        """Create the namespace folder and, if it is certainly new, record its creator.
+
+        Only a staged generation has a fresh random ID, so only its namespace cannot
+        exist elsewhere. A folder that is already there may be a copy and stays as it is.
+        """
+        try:
+            root.mkdir(parents=True)
+        except FileExistsError:
+            return
+        creator = vector_creator(info.registration_id) if staging else None
+        if creator is None:
+            return
+        try:
+            (root / VECTOR_CREATOR_FILE).write_text(creator + "\n", encoding="utf-8")
+        except OSError as exc:
+            # Its collection is then reported as unknown, never as retired.
+            logger.warning("Vector namespace creator not recorded (%s)", type(exc).__name__)
+
     def _construct(
         self, repo_id: str, info: "RepositoryInfo", binding: tuple, ctx: "RepoContext | None"
     ) -> "SemanticIndexer":
@@ -126,7 +179,7 @@ class SemanticIndexerRegistry:
         branch = info.tracked_branch or info.current_branch or "unknown"
         commit = info.last_indexed_commit or info.current_commit
         root = self.generation_root(info, binding)
-        root.mkdir(parents=True, exist_ok=True)
+        self._create_root(root, info, staging=bool(ctx is not None and ctx.staging))
         server = os.environ.get("QDRANT_URL")
         use_server = os.environ.get("QDRANT_USE_SERVER", "true").lower() not in {"0", "false", "no"}
         # Everything but opening the vector store concerns the embedding provider.
@@ -220,6 +273,7 @@ class SemanticIndexerRegistry:
 
     def get(self, repo_id: str) -> "SemanticIndexer":
         """Legacy unscoped access; runtime queries and writes must use ``lease``."""
+        self._require_usable_profile()
         with self._build_lock(repo_id):
             key, entry = self._entry_for(repo_id, None)
             with self._lock:
@@ -234,7 +288,11 @@ class SemanticIndexerRegistry:
     def lease(
         self, repo_id: str, *, ctx: "RepoContext | None" = None
     ) -> Iterator["SemanticIndexer"]:
-        """Borrow exactly the supplied generation until the context exits."""
+        """Borrow exactly the supplied generation until the context exits.
+
+        Refused while the profile in use is switched off, also for an index that is open.
+        """
+        self._require_usable_profile()
         with self._build_lock(repo_id):
             key, entry = self._entry_for(repo_id, ctx)
             with self._lock:

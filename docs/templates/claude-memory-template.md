@@ -10,8 +10,8 @@ This template shows the standardized format for CLAUDE.md files after consolidat
 > **AI Agents:** All guidance has been consolidated into `AGENTS.md` in this directory.
 
 See @AGENTS.md for complete instructions.
-See @/ROADMAP.md for implementation priorities.
-See @/architecture/workspace.dsl for system design.
+See @ROADMAP.md for implementation priorities.
+See @architecture/workspace.dsl for system design.
 
 # important-instruction-reminders
 - Follow complexity ordering in Next Steps
@@ -50,15 +50,15 @@ Custom content moves to AGENTS.md with proper organization.
 
 ## Directory-Specific Context
 
-For subdirectories, the template remains the same but references are relative:
+For subdirectories, the template remains the same but references are relative to the file (one `../` per level):
 
 ```markdown
 # Claude Agent Instructions
 > **AI Agents:** All guidance has been consolidated into `AGENTS.md` in this directory.
 
 See @AGENTS.md for complete instructions.
-See @/ROADMAP.md for implementation priorities.
-See @/architecture/workspace.dsl for system design.
+See @../ROADMAP.md for implementation priorities.
+See @../architecture/workspace.dsl for system design.
 
 # important-instruction-reminders
 - Context-specific reminders for this directory

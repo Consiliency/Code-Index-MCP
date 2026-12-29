@@ -9,6 +9,24 @@ from typing import Any, Dict, List, Optional, Tuple
 logger = logging.getLogger(__name__)
 
 
+def opening_fence(line: str) -> Optional[Tuple[str, str]]:
+    """Return the fence and the text after it if ``line`` opens a fenced code block."""
+    # Text after a backtick fence cannot hold a backtick: that is inline code.
+    match = re.match(r"(`{3,})([^`]*)$|(~{3,})(.*)$", line)
+    if not match:
+        return None
+    return match.group(1) or match.group(3), match.group(2) or match.group(4) or ""
+
+
+def closes_fence(line: str, fence: str) -> bool:
+    """Tell if ``line`` closes ``fence``: same character, as long or longer, nothing after it.
+
+    Any indentation is accepted, because list parsing removes that of the opening fence.
+    """
+    line = line.strip()
+    return len(line) >= len(fence) and line == fence[0] * len(line)
+
+
 class MarkdownParser:
     """Parser for Markdown documents that creates an AST representation."""
 
@@ -80,8 +98,8 @@ class MarkdownParser:
             }
             return node, start + 1
 
-        # Setext-style headings
-        if start + 1 < len(lines):
+        # Setext-style headings; "---" can also be the first line of a code block
+        if start + 1 < len(lines) and not opening_fence(line):
             next_line = lines[start + 1]
             if re.match(r"^=+\s*$", next_line):
                 node = {
@@ -115,26 +133,26 @@ class MarkdownParser:
         line = lines[start]
 
         # Fenced code blocks
-        fence_match = re.match(r"^```(\w*)", line)
-        if fence_match:
-            lang = fence_match.group(1) or ""
+        opened = opening_fence(line)
+        if opened:
+            fence, info = opened
+            lang = re.split(r"\W", info, maxsplit=1)[0]
             code_lines = []
             i = start + 1
 
-            while i < len(lines):
-                if lines[i].strip() == "```":
-                    node = {
-                        "type": "code",
-                        "lang": lang,
-                        "value": "\n".join(code_lines),
-                        "position": {
-                            "start": {"line": start + 1},
-                            "end": {"line": i + 1},
-                        },
-                    }
-                    return node, i + 1
+            while i < len(lines) and not closes_fence(lines[i], fence):
                 code_lines.append(lines[i])
                 i += 1
+
+            # A block that is never closed runs to the end of the document.
+            end = min(i + 1, len(lines))
+            node = {
+                "type": "code",
+                "lang": lang,
+                "value": "\n".join(code_lines),
+                "position": {"start": {"line": start + 1}, "end": {"line": end}},
+            }
+            return node, end
 
         # Indented code blocks
         if line.startswith("    ") or line.startswith("\t"):
@@ -378,11 +396,12 @@ class MarkdownParser:
         while i < len(lines) and lines[i].strip():
             line = lines[i]
 
-            # Check if this line starts a different block type
-            if any(
+            # Check if this line starts a different block type. The first line does
+            # not: every block parser refused it, as with an empty heading or item.
+            if i > start and any(
                 [
                     re.match(r"^#{1,6}\s+", line),  # Heading
-                    re.match(r"^```", line),  # Code block
+                    opening_fence(line),  # Code block
                     re.match(r"^(\d+\.|-|\*|\+)\s+", line),  # List
                     line.startswith(">"),  # Blockquote
                     re.match(r"^([-*_])\s*\1\s*\1(\s*\1)*\s*$", line.strip()),  # HR

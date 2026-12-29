@@ -21,6 +21,7 @@ from watchdog.events import (
 )
 
 import mcp_server.watcher_multi_repo as watcher_module
+from mcp_server.cli import repository_commands
 from mcp_server.core.repo_resolver import RepoResolver
 from mcp_server.health import repository_readiness
 from mcp_server.indexing.lock_registry import lock_registry
@@ -28,6 +29,7 @@ from mcp_server.storage.git_index_manager import IndexSyncResult
 from mcp_server.storage.store_registry import StoreRegistry
 from mcp_server.watcher import sweeper as sweeper_module
 from mcp_server.watcher.file_watcher import _Handler
+from mcp_server.watcher.ref_poller import RefPoller
 from mcp_server.watcher.sweeper import WatcherSweeper
 from mcp_server.watcher_multi_repo import MultiRepositoryHandler, MultiRepositoryWatcher
 from tests.test_v13_data_storage import runtime  # noqa: F401 - fixture
@@ -203,7 +205,7 @@ def test_changes_during_reconciliation_become_one_follow_up(stalled):
 
 
 # ---------------------------------------------------------------------------
-# Recovery without a ref poller, as in ``repository watch``
+# Recovery by the rescans alone, without a ref poller
 # ---------------------------------------------------------------------------
 
 
@@ -503,6 +505,81 @@ def test_stop_ends_a_commit_sync_that_waits_for_the_writer_lock(idle, monkeypatc
         ended = not stopper.is_alive()
     stopper.join()
     assert ended
+    assert idle.info().last_indexed_commit != head
+
+
+@pytest.mark.parametrize("kind", ["RefPoller", "FileWatcher"])
+def test_stop_ends_a_sync_of_another_worker_that_waits_for_the_writer_lock(
+    idle, monkeypatch, caplog, kind
+):
+    head = idle.commit_file("added.py", "added_value = 1\n")
+    waiting = threading.Event()
+    check_wait = lock_registry._check_wait
+    monkeypatch.setattr(
+        lock_registry, "_check_wait", lambda *args: waiting.set() or check_wait(*args)
+    )
+    with lock_registry.acquire(idle.repo_id, repo_path=idle.repo):
+        if kind == "RefPoller":
+            worker = RefPoller(
+                idle.registry, idle.manager, idle.manager.dispatcher, idle.watcher.repo_resolver
+            )
+            worker.start()
+        else:
+            ctx = idle.watcher.repo_resolver.resolve(idle.repo)
+            worker = _Handler(idle.manager.dispatcher, ctx=ctx, index_manager=idle.manager)
+            worker.on_any_event(FileModifiedEvent(str(idle.repo / "added.py")))
+        assert waiting.wait(20)
+        stopper = threading.Thread(target=worker.stop)
+        stopper.start()
+        stopper.join(5)
+        ended = not stopper.is_alive()
+    stopper.join()
+    assert ended
+    assert idle.info().last_indexed_commit != head
+    assert "WriterWaitCancelled" not in caplog.text
+
+
+def test_repository_watch_indexes_a_commit_made_before_it_started(idle, monkeypatch):
+    head = idle.commit_file("added.py", "added_value = 1\n")
+    monkeypatch.setattr(repository_commands, "RepositoryRegistry", lambda: idle.registry)
+    monkeypatch.setattr(repository_commands, "GitAwareIndexManager", lambda *_, **__: idle.manager)
+    deadline, real_sleep = time.monotonic() + 20, time.sleep
+
+    def sleep(seconds):  # Ctrl+C once the commit is indexed
+        if threading.current_thread() is threading.main_thread() and (
+            idle.info().last_indexed_commit == head or time.monotonic() > deadline
+        ):
+            raise KeyboardInterrupt
+        real_sleep(min(seconds, 0.05))
+
+    monkeypatch.setattr(time, "sleep", sleep)
+    repository_commands.watch.callback(watch_all=True, daemon=True)
+    assert idle.info().last_indexed_commit == head
+    assert not [thread for thread in threading.enumerate() if thread.name == "RefPoller"]
+
+
+def test_stopping_repository_watch_stops_a_running_build(idle, monkeypatch):
+    head = idle.commit_file("added.py", "added_value = 1\n")
+    monkeypatch.setattr(repository_commands, "RepositoryRegistry", lambda: idle.registry)
+    monkeypatch.setattr(repository_commands, "GitAwareIndexManager", lambda *_, **__: idle.manager)
+    building, asked = threading.Event(), []
+
+    def build(*_args, **_kwargs):  # runs until the shutdown request, as a large build does
+        building.set()
+        asked.append(idle.manager._shutdown.wait(20))
+        raise RuntimeError("synthetic: stopped")
+
+    monkeypatch.setattr(idle.manager, "sync_repository_index", build)
+    real_sleep = time.sleep
+
+    def sleep(seconds):  # Ctrl+C as soon as the build runs
+        if threading.current_thread() is threading.main_thread() and building.wait(20):
+            raise KeyboardInterrupt
+        real_sleep(min(seconds, 0.05))
+
+    monkeypatch.setattr(time, "sleep", sleep)
+    repository_commands.watch.callback(watch_all=True, daemon=True)
+    assert asked == [True]
     assert idle.info().last_indexed_commit != head
 
 
@@ -976,6 +1053,52 @@ def test_file_watcher_rescan_is_repeated_until_the_ignore_file_is_usable(tmp_pat
         handler.stop()
 
 
+@pytest.mark.parametrize("relative", [False, True])
+def test_file_watcher_events_follow_the_ignore_rules(tmp_path, monkeypatch, relative):
+    root = tmp_path / "root"
+    (root / "gen").mkdir(parents=True)
+    (tmp_path / "elsewhere").mkdir()
+    (root / ".gitignore").write_text("/gen/\n")
+    if relative:
+        monkeypatch.chdir(tmp_path / "elsewhere")
+        root = Path("../root")
+    for name in ("plain.py", "gen/made.py", "shown.py", "gen/hidden.py", "target.py"):
+        (root / name).write_text(name)
+    (root / "link.py").symlink_to("target.py")
+    handler, index = _file_handler(root)
+    # Rows from before a rule was added, or before a file became a link.
+    index.rows = {"gen/shown.py": "old", "hidden.py": "old", "gen/made.py": "old", "link.py": "old"}
+    for event in (
+        FileModifiedEvent(str(root / "plain.py")),
+        FileModifiedEvent(str(root / "gen/made.py")),
+        FileModifiedEvent(str(root / "link.py")),
+        FileMovedEvent(str(root / "gen/shown.py"), str(root / "shown.py")),
+        FileMovedEvent(str(root / "hidden.py"), str(root / "gen/hidden.py")),
+    ):
+        handler.on_any_event(event)
+    handler.flush()
+    assert index.rows == {"plain.py": "plain.py", "shown.py": "shown.py"}
+
+
+def test_file_watcher_repeats_a_batch_whose_ignore_file_was_unusable(tmp_path, quick_retry):
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "policy").write_text("")
+    (tmp_path / "nested" / ".gitignore").symlink_to(tmp_path / "policy")
+    (tmp_path / "nested" / "added.py").write_text("added")
+    index = _FakeIndex(tmp_path)
+    handler = _Handler(
+        index, ctx=SimpleNamespace(workspace_root=tmp_path, sqlite_store=index, repo_id="r")
+    )
+    try:
+        handler.on_any_event(FileModifiedEvent(str(tmp_path / "nested" / "added.py")))
+        time.sleep(0.2)
+        assert index.rows == {}
+        (tmp_path / "nested" / ".gitignore").unlink()
+        assert _wait(lambda: index.rows == {"nested/added.py": "added"}, timeout=5)
+    finally:
+        handler.stop()
+
+
 def _managed_file_handler(root, monkeypatch, **kwargs):
     entry = SimpleNamespace(registration_id="r", staleness_reason=None)
     ctx = SimpleNamespace(repo_id="r", workspace_root=root, registry_entry=entry)
@@ -1198,6 +1321,23 @@ def test_new_requests_do_not_defeat_the_retry_backoff(tmp_path):
         sweeper.request_rescan("repo")
         now[0] += cooldown / 2
     assert attempts == [0, 1, 3, 7, 15]
+
+
+def test_failing_repair_waits_for_one_backoff_only(tmp_path):
+    now, repairs = [0.0], []
+    cooldown = sweeper_module.RESCAN_COOLDOWN_SECONDS
+    (tmp_path / "missed.py").write_text("x = 1\n")
+    sweeper = _sweeper(
+        tmp_path,
+        lambda: now[0],
+        on_repository_drift=lambda _repo: repairs.append(now[0] / cooldown) or False,
+    )
+    sweeper.request_rescan("repo")
+    while now[0] <= cooldown * 63:
+        sweeper._run_due_rescans(now[0])
+        now[0] += cooldown
+    assert repairs == [0, 1, 3, 7, 15, 31, 63]
+    assert sweeper.sweep_once() == []  # Full sweeps still skip.
 
 
 def test_request_during_a_successful_rescan_is_kept(tmp_path):

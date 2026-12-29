@@ -1,5 +1,7 @@
 # Celery Overview
 
+> **Celery is not used by Code-Index-MCP.** Background note from mid 2025; the modules, commands and settings below do not exist in this project.
+
 ## Introduction
 Celery is a distributed task queue system for Python that enables asynchronous task execution. It's designed to handle millions of tasks and is the de-facto standard for Python applications requiring background job processing.
 
@@ -508,5 +510,3 @@ CMD ["celery", "-A", "mcp_server.celery_app", "worker", "--loglevel=info"]
 3. **Access Control**: Limit worker access to specific queues
 4. **Network Security**: Use Redis AUTH and SSL/TLS
 5. **Resource Limits**: Set memory and CPU limits for workers
-
-Celery provides the robust task queue infrastructure needed for MCP Server's asynchronous operations, enabling efficient background processing of indexing, embedding generation, and maintenance tasks.

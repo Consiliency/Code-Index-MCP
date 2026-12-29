@@ -1,15 +1,17 @@
 """Build per-repository health rows for the get_status surface."""
 
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from mcp_server.health.repository_readiness import (
+    REINDEX,
     ReadinessClassifier,
     RepositoryReadiness,
     RepositoryReadinessState,
     SemanticReadiness,
     SemanticReadinessState,
 )
+from mcp_server.indexing.lock_registry import kept_index
 from mcp_server.storage.multi_repo_manager import RepositoryInfo
 
 
@@ -20,7 +22,12 @@ def _normalize_staleness_reason(
     index_path_exists: bool,
     git_dir_exists: bool,
 ) -> str | None:
-    if getattr(repo_info, "staleness_reason", None) == "partial_index_failure":
+    recorded = getattr(repo_info, "staleness_reason", None)
+    if recorded == "partial_index_failure" or (
+        # The build after the failed one was killed: the failure still stands.
+        recorded == "index_publication_pending"
+        and (kept_index(repo_info) or {}).get("after_failure") is True
+    ):
         return "partial_index_failure"
     if not git_dir_exists:
         return "missing_git_dir"
@@ -70,16 +77,23 @@ def _rollout_remediation(
             "Artifact publication failed. Re-run the publish path after fixing release or workflow access, "
             "then confirm workspace status reports ready."
         )
+    if rollout_status == "partial_index_failure" and readiness.ready:
+        return (
+            "The last build failed, so the previous index stays in service. It matches the current "
+            f"commit. `mcp-index repository status` shows the error; fix the cause, then {REINDEX}."
+        )
     if rollout_status == "partial_index_failure":
         return (
-            "A required incremental mutation failed. Run a full reindex or hydrate a known-good artifact, "
+            f"A required incremental mutation failed. Run a full {REINDEX} or hydrate a known-good artifact, "
             "then reconcile workspace status before trusting indexed results."
         )
+    if readiness.rebuild and rollout_status == readiness.state.value:
+        return readiness.remediation  # A second build would not help.
     if rollout_status == "missing_index":
-        return "Run reindex or fetch the latest artifact, then reconcile workspace status."
+        return f"Run {REINDEX} or fetch the latest artifact, then reconcile workspace status."
     if rollout_status == "stale_commit":
         return (
-            "The local index is behind HEAD. Run reindex or fetch the matching artifact, "
+            f"The local index is behind HEAD. Run {REINDEX} or fetch the matching artifact, "
             "then reconcile workspace status."
         )
     if rollout_status == "index_building":
@@ -93,8 +107,12 @@ def build_health_row(
     features: Optional[dict] = None,
     semantic_readiness: Optional[SemanticReadiness] = None,
     semantic_preflight: Optional[dict] = None,
+    registry: Any = None,
 ) -> dict:
-    if readiness is None:
+    """Build one row. With ``registry``, a build that just ended is not reported as a fault."""
+    if readiness is None and registry is not None:
+        repo_info, readiness = ReadinessClassifier.classify_current(registry, repo_info)
+    elif readiness is None:
         readiness = ReadinessClassifier.classify_registered(repo_info)
     if semantic_readiness is None:
         semantic_readiness = SemanticReadiness(

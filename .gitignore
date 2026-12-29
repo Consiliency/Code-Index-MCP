@@ -149,7 +149,7 @@ logs/
 # .mcp.json.example            - MCP server config template (safe to share)
 #
 # DO NOT add these to .gitignore - they are valuable for team collaboration
-# NOTE: .mcp.json itself IS gitignored as it may contain API keys
+# NOTE: .mcp.json itself IS gitignored: it holds your own paths and maybe API keys
 
 # =============================================================================
 # LOCAL AI SETTINGS - USER-SPECIFIC (DO IGNORE)
@@ -158,6 +158,9 @@ logs/
 .claude/user-*.json
 .mcp.local.json
 .mcp.json
+# The setup scripts copy the previous .mcp.json here
+.mcp.json.backup
+.mcp.json.backup.*
 !.mcp.json.example
 
 # Personal IDE configuration (user-specific - DO IGNORE)
@@ -228,3 +231,6 @@ index-archive.tar.gz
 .claude/worktrees/
 .claude/execute-phase-state.json
 /.dev-skills/
+
+# BAML recordings can contain source code
+.baml/

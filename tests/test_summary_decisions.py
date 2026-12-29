@@ -34,6 +34,34 @@ PLAIN = [
 ]
 
 
+@pytest.fixture
+def clock(monkeypatch):
+    """Let a time limit pass by moving the clock, for the product and for asyncio.
+
+    With the generous ``clock.limit``, a pause of the test process does not use it up.
+    Call ``pass_limit`` on the thread of the event loop that waits for the limit.
+    """
+    import asyncio
+    from types import SimpleNamespace
+
+    from mcp_server.indexing import decision_policy, summarization
+
+    late = 0
+
+    def pass_limit():
+        nonlocal late
+        late += 2 * moved.limit
+
+    def monotonic():
+        return time.monotonic() + late
+
+    moved = SimpleNamespace(limit=5, pass_limit=pass_limit, monotonic=monotonic)
+    for module in (decision_policy, summarization, summary_decisions):
+        monkeypatch.setattr(module, "time", moved)
+    monkeypatch.setattr(asyncio.BaseEventLoop, "time", lambda _loop: monotonic())
+    return moved
+
+
 def _rewrite(store, args, lines):
     """Index different one-line statements under the same four chunk IDs."""
     source = "\n".join(lines) + "\n"
@@ -1194,22 +1222,26 @@ async def test_concurrent_completion_is_coverage_not_a_commit(offline, monkeypat
 
 
 @pytest.mark.parametrize("mode", ["shadow", "enforce"])
-async def test_decision_exhausting_deadline_never_starts_generation(offline, monkeypatch, mode):
+async def test_decision_exhausting_deadline_never_starts_generation(
+    offline, monkeypatch, clock, mode
+):
     import asyncio
-    import time
     from dataclasses import replace
 
     _, writer, args, requests, generations = offline
     monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
     if mode == "enforce":
-        _around_decision(monkeypatch, before=lambda: time.sleep(0.06))
+        _around_decision(monkeypatch, before=clock.pass_limit)
 
     async def slow(state):
         requests.append(state)
+        clock.pass_limit()
         await asyncio.sleep(5)
 
     writer.decision_fixture = replace(writer.decision_fixture, predict=slow)
-    result = await writer.summarize_file_chunks(**args, call_timeout_seconds=0.05, persist=False)
+    result = await writer.summarize_file_chunks(
+        **args, call_timeout_seconds=clock.limit, persist=False
+    )
     assert result.blocked_call_reason == "timeout"
     assert len(requests) == int(mode == "shadow") and not generations
     assert not result.local_descriptions
@@ -1773,10 +1805,9 @@ async def test_preview_models_across_files(offline, tmp_path, monkeypatch, model
 
 
 @pytest.mark.parametrize("stage", ["prior", "batch", "recovery", "audit"])
-async def test_probe_budget(offline, monkeypatch, stage, record_property):
+async def test_probe_budget(offline, monkeypatch, clock, stage):
     import asyncio
     import threading
-    import time
     from types import SimpleNamespace
 
     from mcp_server.indexing import summarization
@@ -1785,11 +1816,13 @@ async def test_probe_budget(offline, monkeypatch, stage, record_property):
     store, writer, args, requests, calls = offline
     probes = []
     released, done = threading.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
 
     def slow_probe(**kwargs):
         probes.append(kwargs["timeout_s"])
+        loop.call_soon_threadsafe(clock.pass_limit)
         try:
-            released.wait(0.16)
+            released.wait(10)
             return EnrichmentModelResolution("fixture", "late-model", "configured")
         finally:
             done.set()
@@ -1806,17 +1839,16 @@ async def test_probe_budget(offline, monkeypatch, stage, record_property):
         monkeypatch.setenv("MCP_SUMMARY_DECISIONS", "off")
     if stage in {"audit", "recovery"}:
         monkeypatch.setattr(writer, "_call_profile_batch_api", batch)
-    started = time.monotonic()
     try:
-        result = await writer.summarize_file_chunks(**args, max_chunks=1, call_timeout_seconds=0.03)
-        elapsed = time.monotonic() - started
-        record_property("elapsed_ms", round(elapsed * 1000, 2))
-        assert elapsed < 0.12, elapsed
+        result = await writer.summarize_file_chunks(
+            **args, max_chunks=1, call_timeout_seconds=clock.limit
+        )
+        # It came back without waiting for the probe.
         assert not requests and not calls and not done.is_set()
         if stage == "audit":
             assert not probes and result.summaries_committed == 1
             return
-        assert len(probes) == 1 and 0 < probes[0] <= 0.03
+        assert len(probes) == 1 and 0 < probes[0] <= clock.limit
         assert result.blocked_call_reason == "timeout"
         assert result.work.generation_calls == result.summaries_committed == 0
     finally:
@@ -1879,9 +1911,7 @@ async def test_probe_capacity_and_late_cancellation(offline, monkeypatch):
     assert store.get_chunk_summary("id-1")["llm_model"] == "fixture"
 
 
-async def test_expiry_during_transaction_rolls_back_all_rows(offline, monkeypatch):
-    import time
-
+async def test_expiry_during_transaction_rolls_back_all_rows(offline, monkeypatch, clock):
     store, writer, args, _, calls = offline
     writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
     persist = writer._persist_summary
@@ -1890,11 +1920,11 @@ async def test_expiry_during_transaction_rolls_back_all_rows(offline, monkeypatc
     def delayed(**fields):
         writes.append(fields["chunk_hash"])
         result = persist(**fields)
-        time.sleep(0.07)
+        clock.pass_limit()
         return result
 
     monkeypatch.setattr(writer, "_persist_summary", delayed)
-    result = await writer.summarize_file_chunks(**args, call_timeout_seconds=0.04)
+    result = await writer.summarize_file_chunks(**args, call_timeout_seconds=clock.limit)
     assert writes == ["id-1"] and len(calls) == 1
     assert result.blocked_call_reason == "timeout"
     assert result.summaries_committed == result.summaries_written == 0
@@ -1984,10 +2014,9 @@ def test_closeout_drains_stopped_decision(
     assert retry["summaries_committed"] == retry["semantic_indexed"] == len(generations) == 1
 
 
-def test_closeout_capacity_and_late_generation(update, offline, monkeypatch, caplog):
+def test_closeout_capacity_and_late_generation(update, offline, monkeypatch, clock, caplog):
     import asyncio
     import threading
-    import time
 
     from mcp_server.dispatcher.dispatcher_enhanced import _run_coro_blocking
     from mcp_server.indexing import summarization
@@ -2005,11 +2034,12 @@ def test_closeout_capacity_and_late_generation(update, offline, monkeypatch, cap
     async def resistant(*pos, **kwargs):
         calls.append("batch")
         loops.append(asyncio.get_running_loop())
+        clock.pass_limit()
         try:
             await asyncio.sleep(5)
         except asyncio.CancelledError:
             cancelled.append(True)
-            async with asyncio.timeout(2):
+            async with asyncio.timeout(60):
                 while not release.is_set():
                     await asyncio.sleep(0.002)
         completed.append(True)
@@ -2019,7 +2049,7 @@ def test_closeout_capacity_and_late_generation(update, offline, monkeypatch, cap
     try:
         for _ in range(2):
             outcome = _run_coro_blocking(
-                writer.summarize_file_chunks(**args, max_chunks=1, call_timeout_seconds=0.03)
+                writer.summarize_file_chunks(**args, max_chunks=1, call_timeout_seconds=clock.limit)
             )
             assert outcome.blocked_call_reason == "timeout" and not outcome.summaries_committed
             assert outcome.work.generation_calls == 1
@@ -2048,7 +2078,7 @@ def test_closeout_capacity_and_late_generation(update, offline, monkeypatch, cap
     assert retry["summaries_committed"] == retry["semantic_indexed"] == 1
 
 
-def test_blocking_wait_keeps_writer_until_rollback(offline, monkeypatch):
+def test_blocking_wait_keeps_writer_until_rollback(offline, monkeypatch, clock):
     import threading
     from contextlib import contextmanager
 
@@ -2071,14 +2101,15 @@ def test_blocking_wait_keeps_writer_until_rollback(offline, monkeypatch):
 
     def paused(**fields):
         stored = persist(**fields)
+        clock.pass_limit()
         inside.set()
-        assert release.wait(2)
+        assert release.wait(10)
         return stored
 
     def owner():
         results.append(
             _run_coro_blocking(
-                writer.summarize_file_chunks(**args, max_chunks=1, call_timeout_seconds=0.05)
+                writer.summarize_file_chunks(**args, max_chunks=1, call_timeout_seconds=clock.limit)
             )
         )
         returned.set()
@@ -2088,7 +2119,7 @@ def test_blocking_wait_keeps_writer_until_rollback(offline, monkeypatch):
     thread = threading.Thread(target=owner)
     thread.start()
     try:
-        assert inside.wait(1)
+        assert inside.wait(clock.limit)
         assert not returned.wait(0.08)
         assert fenced.is_set() and thread.is_alive()
     finally:
@@ -2245,7 +2276,9 @@ def test_single_path_stage_stop(
     assert stats["summary_missing_chunks"] == stats["summary_remaining_chunks"] == 1
     assert not stats["summary_scope_drained"] and stats["semantic_blocked"] == 1
     assert stats["summary_call_timed_out"] is (outcome != "replace")
-    assert elapsed < 0.18
+    # Well below the provider's 2 s call and 1 s cleanup, which nothing may wait for,
+    # and far enough above the 30 ms stage for a busy host to be scheduled.
+    assert elapsed < 0.9
 
 
 @pytest.mark.parametrize("mode", ["off", "enforce"])
@@ -2543,10 +2576,11 @@ async def test_lazy_stop_keeps_storage_until_worker_cleanup(offline, monkeypatch
 @pytest.mark.parametrize("mode", ["off", "enforce"])
 @pytest.mark.parametrize("action", ["clean", "replace", "stop", "delay"])
 async def test_profile_dispatch_after_constructor(offline, monkeypatch, mode, action):
-    import time
     from types import SimpleNamespace
 
     import openai
+
+    from mcp_server.indexing import summarization
 
     store, base, args, _, calls = offline
     monkeypatch.setenv("MCP_SUMMARY_DECISIONS", mode)
@@ -2556,17 +2590,21 @@ async def test_profile_dispatch_after_constructor(offline, monkeypatch, mode, ac
     writer._profile_model_resolution = EnrichmentModelResolution("fixture", "fixture", "configured")
     stopped = False
     closed = []
+    late = 0
+    # Move the clock instead of waiting, or a pause of the test process uses up the limit.
+    clock = SimpleNamespace(monotonic=lambda: time.monotonic() + late)
+    monkeypatch.setattr(summarization, "time", clock)
 
     class Client:
         def __init__(self, **kwargs):
-            nonlocal stopped
+            nonlocal stopped, late
             self.chat = SimpleNamespace(completions=self)
             if action == "replace":
                 _replace_database(store.db_path)
             elif action == "stop":
                 stopped = True
             elif action == "delay":
-                time.sleep(0.055)
+                late = 10
 
         async def create(self, **kwargs):
             calls.append(kwargs["model"])
@@ -2579,10 +2617,8 @@ async def test_profile_dispatch_after_constructor(offline, monkeypatch, mode, ac
             closed.append(True)
 
     monkeypatch.setattr(openai, "AsyncOpenAI", Client)
-    # Only the delay may use up its time. Building the HTTP client also takes some.
-    timeout = 0.03 if action == "delay" else 5
     result = await writer.summarize_file_chunks(
-        **args, max_chunks=1, call_timeout_seconds=timeout, cancel_check=lambda: stopped
+        **args, max_chunks=1, call_timeout_seconds=5, cancel_check=lambda: stopped
     )
     assert closed == [True]
     assert (

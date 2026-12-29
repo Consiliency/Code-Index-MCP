@@ -14,14 +14,19 @@ including the title, URL, labels, dates and state. The optional
 text, which can itself be sensitive. Raw bodies are never stored. The command
 reports counts and the storage destination without printing issue content.
 
+One run fetches at most 200 issues and does not report when more match. Narrow it
+with `--label`, `--state open|closed|all` (default `all`), or `--since` and
+`--until` (last update, `YYYY-MM-DD`, inclusive), and run it again for the rest.
+
 ## Finding the imported records
 
-Search the local registration with `source_type="history"` and optionally
+Call `search_code` with a `query`, `source_type="history"` and optionally
 `history_repos=["owner/repo"]` or `history_labels=["reflection"]`. Use
-`include_source_metadata=true` to return the normalized records. The import
-creates lexical documents. It does not generate summaries or embeddings.
-New or changed records can leave semantic readiness incomplete until
-separate enrichment supplies current evidence.
+`include_source_metadata=true` to return the normalized records. These filters do
+not work with `fuzzy=true`. The import creates lexical documents. It does not
+generate summaries or embeddings, and semantic indexing skips these records.
+Semantic readiness does not count them, so an import does not block semantic search,
+and only text search finds them. In version 1.6.0 an import does block it.
 
 For a registered checkout, a nonempty import stages a copy, validates it
 and publishes a new generation. The JSON result reports

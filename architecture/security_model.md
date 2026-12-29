@@ -1,245 +1,77 @@
 # Security Model
 
 ## Overview
-The MCP Server follows a zero-trust, defense-in-depth security model with local-first design principles.
+The MCP server is made for local use by one trusted user. This document lists the controls that exist in the code. Details are in [docs/security/](../docs/security/).
 
-## Recent Security Enhancements (June 10, 2025)
+## What Is Indexed and Exported
 
-### Index Export Security
-New security measures for shared index artifacts:
+The same rules apply when an index is built and when it is exported:
 
-1. **Gitignore-Aware Filtering**
-   - Automatic exclusion of gitignored files from index exports
-   - Prevents accidental sharing of .env files, API keys, and secrets
-   - Configurable exclusion patterns via .mcp-index-ignore
+- `.gitignore`, including nested files
+- `.mcp-index-ignore`
+- built-in patterns, which also apply without a `.mcp-index-ignore` (a `!` line in that file can lift one), for example:
+  ```
+  *.env
+  .env*
+  *.key
+  *.pem
+  *.p12
+  *secret*
+  *password*
+  *.credentials
+  config/secrets/*
+  .aws/*
+  .ssh/*
+  ```
+- symbolic links are not followed
 
-2. **Security Analysis Tools**
-   - `analyze_gitignore_security.py`: Identifies sensitive files in current index
-   - `secure_index_export.py`: Creates filtered exports excluding sensitive data
-   - Audit logging of all excluded files for compliance tracking
+These rules look at file names only. **The content is not scanned: a credential in an ordinary source file is indexed and exported.** Check an index before you share it. See [IGNORE_PATTERNS_BEHAVIOR.md](../docs/IGNORE_PATTERNS_BEHAVIOR.md).
 
-3. **Default Security Patterns**
-   ```
-   *.env
-   .env*
-   *.key
-   *.pem
-   *secret*
-   *password*
-   .aws/*
-   .ssh/*
-   ```
+The export (`mcp_server/artifacts/secure_export.py`) writes a filtered copy of the database and prints how many files were included and excluded.
 
-## Security Principles
+## Access
 
-1. **Local-First**: Minimize attack surface by operating locally
-2. **Least Privilege**: Components have minimal required permissions
-3. **Defense in Depth**: Multiple layers of security controls
-4. **Secure by Default**: Safe defaults, opt-in for risky features
-5. **Zero Trust**: Verify everything, trust nothing
+### STDIO
+The client starts the server as its own process. There are no users or roles. If `MCP_CLIENT_SECRET` is set, a client must first call the `handshake` tool with that secret.
 
-## Authentication & Authorization
+`MCP_ALLOWED_ROOTS` limits the paths that tools accept and the files that answers show. A registered repository outside it can still be selected by name or ID, reindexed and summarized. See [path-guard.md](../docs/security/path-guard.md).
 
-### API Authentication
-- **Method**: JWT tokens or API keys
-- **Token Lifetime**: 24 hours
-- **Refresh Strategy**: Sliding window
-- **Storage**: Secure keyring, never in code
+### HTTP gateway
+It does not start without `JWT_SECRET_KEY`, and it needs `DEFAULT_ADMIN_PASSWORD` to create the admin user.
 
-### Authorization Model
-- **Read-Only by Default**: No file system modifications without explicit permission
-- **Scoped Access**: Plugins restricted to configured directories
-- **Role-Based**: Admin, Developer, Read-Only roles
-- **Audit Trail**: All access logged
+- **Authentication**: JWT bearer tokens; an access token is valid for 30 minutes, a refresh token for 7 days (`ACCESS_TOKEN_EXPIRE_MINUTES`, `REFRESH_TOKEN_EXPIRE_DAYS`)
+- **Roles**: `admin`, `user`, `readonly`, `guest`
+- **Allowed roots**: `MCP_ALLOWED_ROOTS` limits search, symbol and graph answers; without it there is no limit
+- **Rate limit**: 100 requests per minute and client address (`RATE_LIMIT_REQUESTS`, `RATE_LIMIT_WINDOW_MINUTES`)
+- **Request size**: at most 10 MB
+- **Address**: `mcp-index serve` listens on `127.0.0.1` by default, without TLS
+- **Security events**: kept in memory; admins read them at `GET /api/v1/security/events`
 
-## Input Validation
+If `GITHUB_TOKEN` is set, the gateway checks its scopes at startup; see [token-scopes.md](../docs/security/token-scopes.md).
 
-### API Layer
-- **Request Validation**: Pydantic models for all inputs
-- **Path Traversal Prevention**: Canonical path resolution
-- **Size Limits**: Max request size 10MB
-- **Rate Limiting**: 1000 requests/minute per client
+Users, sessions and events are lost on restart. See [auth-boundary.md](../docs/security/auth-boundary.md).
 
-### File System Access
-- **Sandboxing**: Plugins confined to workspace
-- **Symbolic Link Resolution**: Follow with restrictions
-- **File Type Validation**: Whitelist allowed extensions
-- **Content Scanning**: Detect malicious patterns
+## Shared Index Artifacts
 
-## Code Analysis Security
+The attestation of an artifact is verified on upload and download. `MCP_ATTESTATION_MODE` is `enforce` by default; `warn` and `skip` weaken this. See [attestation.md](../docs/security/attestation.md).
 
-### Plugin Isolation
-- **Process Isolation**: Plugins run in separate processes
-- **Resource Limits**: CPU, memory, time limits
-- **No Network Access**: Plugins cannot make external calls
-- **Capability Model**: Explicit permission grants
+## Plugins
 
-### Safe Parsing
-- **Timeout Protection**: Max 30s per file parse
-- **Memory Limits**: Max 100MB per parse operation
-- **Crash Recovery**: Isolated parser crashes don't affect system
-- **Input Sanitization**: Remove dangerous constructs
+By default each plugin runs in its own process with read access to the workspace, no write access, no network, no environment variables, and at most 30 seconds of CPU time and 2048 MB of memory per process.
+
+These limits are Python guards, not an operating system sandbox: do not run plugins you do not trust. `MCP_PLUGIN_SANDBOX_DISABLE=1` removes them. See [sandbox.md](../docs/security/sandbox.md).
 
 ## Data Protection
 
-### At Rest
-- **Index Encryption**: Optional AES-256 encryption
-- **Secure Storage**: File permissions 600
-- **Sensitive Data**: Redact secrets/keys from index
-- **Backup Security**: Encrypted backups
+- The index is not encrypted. Protect it with file permissions or disk encryption.
+- Text that looks like a credential is redacted in HTTP error answers and in many error messages, not in the index or in search results.
+- The server sends no usage data. Recording of summary calls, which contain source code, is off unless `MCP_BAML_TELEMETRY` is `low`, `medium` or `high`; see [SUPPORT_MATRIX.md](../docs/SUPPORT_MATRIX.md).
+- Semantic search sends code to the configured embedding and summary services and stores it in Qdrant. `SEMANTIC_SEARCH_ENABLED=false` turns this off.
 
-### In Transit
-- **Local Communication**: Unix sockets preferred
-- **API Encryption**: TLS 1.3 for network APIs
-- **Cloud Sync**: End-to-end encryption
-- **No Telemetry**: No data leaves system without consent
+## Dependencies
 
-## Secret Management
+`uv.lock` pins the dependencies. Trivy scans run in the CI and container workflows.
 
-### Detection
-- **Pattern Matching**: Detect common secret patterns
-- **Entropy Analysis**: High entropy string detection
-- **Known Formats**: API keys, passwords, tokens
-- **Custom Rules**: User-defined secret patterns
+## Reporting
 
-### Prevention
-- **Never Index Secrets**: Skip suspicious content
-- **Redaction**: Replace with placeholders
-- **Alerts**: Notify on detection
-- **Quarantine**: Isolate files with secrets
-
-## Vulnerability Prevention
-
-### Dependency Security
-- **Automated Scanning**: Daily vulnerability checks
-- **Minimal Dependencies**: Reduce attack surface
-- **Vendoring**: Pin and verify critical deps
-- **Update Policy**: Security patches within 48h
-
-### Code Injection
-- **No Dynamic Execution**: No eval() or exec()
-- **Template Sanitization**: Escape all outputs
-- **SQL Injection**: Parameterized queries only
-- **Command Injection**: No shell command construction
-
-## Access Control
-
-### File System
-```python
-# Allowed paths configuration
-allowed_paths = [
-    "/home/user/projects",
-    "/workspace"
-]
-
-# Denied patterns
-denied_patterns = [
-    "*.key",
-    "*.pem",
-    ".env*",
-    "*secrets*"
-]
-```
-
-### API Endpoints
-```python
-# Role-based endpoint access
-endpoints = {
-    "/api/search": ["read", "write", "admin"],
-    "/api/index": ["write", "admin"],
-    "/api/config": ["admin"]
-}
-```
-
-## Contextual Embeddings Security
-
-### API Key Protection
-- **Environment Variables**: Store Claude, Voyage, and Cohere API keys securely
-- **Key Rotation**: Regular rotation schedule for API keys
-- **Access Control**: Restrict API key access to embedding service only
-- **Audit Trail**: Log all API key usage
-
-### Content Security
-- **Pre-Processing Validation**: Scan chunks for sensitive data before API calls
-- **Prompt Injection Prevention**: Sanitize chunk content to prevent malicious prompts
-- **Context Isolation**: Separate context generation per project/workspace
-- **Data Minimization**: Only send necessary content to APIs
-
-### Cost & Usage Protection
-- **Token Budgets**: Configurable limits per project/user
-- **Rate Limiting**: Prevent API abuse and cost overruns
-- **Usage Monitoring**: Real-time tracking with alerts
-- **Fallback Mechanisms**: Graceful degradation without APIs
-
-### Cache Security
-- **Encryption**: AES-256 for cached contexts
-- **TTL Management**: Automatic expiration of cached data
-- **Access Control**: Restrict cache access by user/project
-- **Secure Deletion**: Proper cleanup of expired cache
-
-## Monitoring & Auditing
-
-### Security Events
-- Failed authentication attempts
-- Unauthorized access attempts
-- Suspicious file access patterns
-- Rate limit violations
-- Plugin crashes or timeouts
-- API usage anomalies
-- Context generation failures
-- Token budget exceeded
-
-### Audit Log Format
-```json
-{
-    "timestamp": "2024-01-01T00:00:00Z",
-    "event": "file_access",
-    "user": "developer",
-    "resource": "/path/to/file",
-    "action": "read",
-    "result": "allowed",
-    "metadata": {}
-}
-```
-
-## Incident Response
-
-### Detection
-- Real-time security event monitoring
-- Anomaly detection for unusual patterns
-- Health checks for system integrity
-- Regular security scans
-
-### Response Plan
-1. **Isolate**: Disable affected component
-2. **Investigate**: Analyze audit logs
-3. **Remediate**: Apply fixes
-4. **Recover**: Restore service
-5. **Review**: Post-mortem analysis
-
-## Security Checklist
-
-### Development
-- [ ] Input validation on all user inputs
-- [ ] Output encoding for all outputs
-- [ ] Secure defaults in configuration
-- [ ] Security tests in CI/CD
-- [ ] Dependency vulnerability scanning
-
-### Deployment
-- [ ] Minimal permissions
-- [ ] Encrypted storage
-- [ ] Secure configuration
-- [ ] Access logging enabled
-- [ ] Monitoring configured
-- [ ] API keys secured in environment
-- [ ] Context cache encryption enabled
-- [ ] Token budgets configured
-- [ ] Prompt injection detection active
-
-### Operations
-- [ ] Regular security updates
-- [ ] Access review quarterly
-- [ ] Security training
-- [ ] Incident drills
-- [ ] Compliance audits
+See [SECURITY.md](../SECURITY.md).

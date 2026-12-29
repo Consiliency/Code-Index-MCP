@@ -6,6 +6,7 @@ tracked .env.native that only works on one machine is invisible to them.
 
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -135,3 +136,24 @@ def test_setup_script_does_not_override_the_users_dotenv(setup_environment, tmp_
     values = dotenv_values(tmp_path / ".env.local")
     assert "MCP_INDEX_STORAGE_PATH" not in values
     assert values["MCP_DATA_PATH"]
+
+
+def test_setup_script_keeps_the_previous_client_configuration(setup_environment, tmp_path):
+    shutil.copy(ROOT / ".mcp.json.template", tmp_path)
+    config, backup = tmp_path / ".mcp.json", tmp_path / ".mcp.json.backup"
+    config.write_text("mine")
+    assert setup_environment.setup_mcp_config(force=True)
+    assert "MCP_REPO_REGISTRY" not in config.read_text()
+    config.write_text("edited later")
+    assert setup_environment.setup_mcp_config(force=True)
+    assert backup.read_text() == "mine"
+    assert (tmp_path / ".mcp.json.backup.1").read_text() == "edited later"
+
+
+def test_setup_script_reports_the_registry_that_the_cli_uses(monkeypatch, tmp_path):
+    from mcp_server.core.path_utils import PathUtils
+    from mcp_server.storage.repository_registry import RepositoryRegistry
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("MCP_REPO_REGISTRY")
+    assert PathUtils.get_repo_registry_path() == RepositoryRegistry().registry_path
