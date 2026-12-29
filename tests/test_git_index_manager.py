@@ -2298,6 +2298,43 @@ def test_force_full_progress_callback_preserves_last_progress_path_across_semant
     assert trace["in_flight_path"] is None
 
 
+def test_force_full_progress_callback_keeps_last_file_at_pathless_final_closeout(tmp_path):
+    repo = _make_git_repo(tmp_path)
+    commit = _get_head_commit(repo)
+    repo_info = _make_repo_info(repo, commit)
+    manager = GitAwareIndexManager(registry=MagicMock(), dispatcher=MagicMock())
+    callback = manager._make_force_full_progress_callback(
+        repo_info=repo_info,
+        current_commit=commit,
+        indexed_commit_before="older-indexed-commit",
+    )
+    last_file = str(repo / "mcp_server" / "cli" / "repository_commands.py")
+
+    callback(
+        {
+            "stage": "lexical_walking",
+            "stage_family": "lexical",
+            "last_progress_path": last_file,
+            "in_flight_path": None,
+        }
+    )
+    callback(
+        {
+            "stage": "force_full_closeout_handoff",
+            "stage_family": "final_closeout",
+            "last_progress_path": None,
+            "in_flight_path": None,
+        }
+    )
+
+    trace_path = Path(repo_info.index_location) / "force_full_exit_trace.json"
+    trace = json.loads(trace_path.read_text(encoding="utf-8"))
+    assert trace["stage"] == "force_full_closeout_handoff"
+    assert trace["stage_family"] == "final_closeout"
+    assert trace["last_progress_path"] == last_file
+    assert trace["in_flight_path"] is None
+
+
 def test_force_full_sync_terminalizes_running_trace_when_same_devcontainer_relapse_persists(
     tmp_path,
 ):
