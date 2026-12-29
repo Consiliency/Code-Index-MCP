@@ -1,11 +1,10 @@
 # pytest AI Context
-Last Updated: 2025-01-06
 
 ## Framework Overview
 pytest is a mature Python testing framework that makes it easy to write simple and scalable test cases. It's the de facto standard for Python testing with powerful features and extensive plugin ecosystem.
 
 ## Current Version & Features
-- **Latest Version**: pytest 7.4+ (as of 2025)
+- **Version**: 7.4.0+ (`dev` extra in `pyproject.toml`)
 - **Key Features**: 
   - Automatic test discovery
   - Powerful assertions with detailed failure reports
@@ -14,7 +13,7 @@ pytest is a mature Python testing framework that makes it easy to write simple a
   - Parallel execution with pytest-xdist
   - Extensive plugin architecture
 
-## Common Patterns in This Project
+## Example Patterns
 
 ### Test Structure
 ```python
@@ -63,7 +62,7 @@ def test_plugin_resolution(input, expected):
 
 ## Integration with Project
 - Test files in `tests/` directory
-- Base test class in `tests/base_test.py`
+- Base class for document-processing tests in `tests/base_test.py`
 - Fixtures in `tests/conftest.py`
 - Run with `pytest` or `make test`
 - Coverage reports with pytest-cov
@@ -77,17 +76,17 @@ def test_plugin_resolution(input, expected):
 
 ## Common Commands
 ```bash
-# Run all tests
+# Run the default tests (pytest.ini leaves out `integration`, `slow` and `tests/root_tests/`)
 pytest
 
-# Run specific test file
-pytest tests/test_module.py
+# Run a specific test file (--no-cov: one file misses the coverage minimum)
+pytest tests/test_module.py --no-cov
 
 # Run with coverage
 pytest --cov=mcp_server --cov-report=html
 
 # Run in parallel
-pytest -n auto
+pytest -n 2
 
 # Verbose output
 pytest -v
@@ -133,7 +132,4 @@ def test_conditional():
 - Mock external dependencies
 - Use descriptive test names
 - Group related tests in classes
-- Run tests before committing changes
-
----
-*Updated via documentation analysis on 2025-01-06*
+- Run the affected tests while working, `make agent-gate` once before a pull request

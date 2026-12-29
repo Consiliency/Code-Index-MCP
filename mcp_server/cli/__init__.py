@@ -8,6 +8,7 @@ including index management, diagnostics, and maintenance operations.
 import click
 
 from .. import __version__
+from ..config.environment import load_local_env_files
 from .grammar_commands import grammars
 from .server_commands import serve, stdio
 
@@ -16,6 +17,7 @@ from .server_commands import serve, stdio
 @click.version_option(version=__version__, prog_name="code-index-mcp")
 def cli():
     """MCP Server CLI utilities."""
+    load_local_env_files()
 
 
 # Lightweight commands registered eagerly
@@ -27,6 +29,7 @@ cli.add_command(grammars)
 def _register_heavy_commands():
     """Lazy-register commands with heavy import chains (avoids circular imports on module load)."""
     from .artifact_commands import artifact
+    from .collection_commands import collections
     from .history_commands import history
     from .index_management import index
     from .preflight_commands import preflight
@@ -37,6 +40,7 @@ def _register_heavy_commands():
     cli.add_command(history)
     cli.add_command(artifact)
     cli.add_command(preflight)
+    repository.add_command(collections)
     cli.add_command(repository)
     cli.add_command(setup)
 

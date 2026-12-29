@@ -10,13 +10,20 @@ from ..core.repo_context import RepoContext
 from ..graph import GraphCutResult
 from ..indexing.decision_policy import Role
 from ..plugin_base import IPlugin, SearchResult, SymbolDef
+from ..security.path_allowlist import may_show, shown_hits
 from ..storage.search_readers import (
     legacy_symbol_table_missing,
     lexical_candidate,
+    lexical_path,
     lexical_rows,
     lexical_terms,
 )
 from .protocol import RoleRequest
+
+REINDEX_UNSUPPORTED = (
+    "With MCP_USE_SIMPLE_DISPATCHER=true, indexes are only read. "
+    "Run `mcp-index repository sync` in the repository to update its index."
+)
 
 
 class SimpleDispatcher:
@@ -49,7 +56,11 @@ class SimpleDispatcher:
         if not ctx.sqlite_store:
             return None
         try:
-            rows = ctx.sqlite_store.get_symbol(symbol)
+            rows = [
+                row
+                for row in ctx.sqlite_store.get_symbol(symbol)
+                if may_show(row.get("file_path"), getattr(ctx, "workspace_root", None))
+            ]
         except sqlite3.OperationalError as exc:
             if legacy_symbol_table_missing(ctx.sqlite_store, exc):
                 return None
@@ -102,7 +113,13 @@ class SimpleDispatcher:
 
         self._search_count += 1
         words = lexical_terms(query)
-        for row in lexical_rows(ctx.sqlite_store, query, limit):
+        rows = shown_hits(
+            lambda n: lexical_rows(ctx.sqlite_store, query, n),
+            limit,
+            getattr(ctx, "workspace_root", None),
+            lexical_path,
+        )
+        for row in rows:
             item = lexical_candidate(ctx.sqlite_store, row, words)
             item.pop("_rerank_doc")
             self._total_results += 1

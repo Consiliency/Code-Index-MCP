@@ -33,6 +33,8 @@ except Exception:  # pragma: no cover - defensive: client layout drift
 from ..artifacts.semantic_namespace import SemanticNamespaceResolver
 from ..artifacts.semantic_profiles import (
     REINDEX_REMEDIATION,
+    EmbeddingProfileMismatch,
+    EmbeddingServerMismatch,
     ProfileAttestation,
     SemanticProfile,
     SemanticProfileRegistry,
@@ -41,11 +43,18 @@ from ..artifacts.semantic_profiles import (
     get_primary_semantic_profile_metadata,
 )
 from ..config.env_vars import resolve_qdrant_server_api_key
-from ..config.settings import ModelEndpointRefused
+from ..config.settings import (
+    ModelEndpointRefused,
+    embedding_endpoint,
+    is_server_address,
+    shown_address,
+)
 from ..core.path_resolver import PathResolver
+from ..core.redaction import redact_secrets
 from ..interfaces.inference_contracts import EmbeddingRole
 from ..plugins.language_registry import get_language_by_extension
 from .embedding_providers import create_embedding_provider
+from .query_model_use import kept_query_vector
 from .retrieval_evidence import apply_overlap_bonus
 
 if TYPE_CHECKING:
@@ -169,6 +178,11 @@ class CollectionEnsureResult:
             "actual_dimension": self.actual_dimension,
             "actual_distance_metric": self.actual_distance_metric,
         }
+
+
+def _recorded_store(location: str) -> str:
+    """Return a vector store's location for the metadata file: an address as messages show it."""
+    return shown_address(location) if "://" in location else location
 
 
 def _is_already_exists_error(exc: BaseException) -> bool:
@@ -371,19 +385,22 @@ class SemanticIndexer:
         # Resolve the embedding API key from the process environment only; the
         # profile may carry a secret-REFERENCE (an env var name), never a secret.
         _build_metadata = self.semantic_profile.build_metadata or {}
-        _api_key_env = _build_metadata.get("openai_api_key_env")
-        _resolved_api_key = os.environ.get(_api_key_env) if _api_key_env else None
         # Profile-gated commercial egress: only build a commercial (source-code
         # egress) embedding provider when the active deployment profile permits it
         # (explicit opt-in). Local / private-endpoint providers and the default
         # lexical_only profile are unaffected.
-        self._enforce_commercial_egress_policy(self.semantic_profile.provider)
+        provider_name = self.semantic_profile.provider
+        self._enforce_commercial_egress_policy(provider_name)
+        _base_url = _api_key_env = None
+        if provider_name.strip().lower() not in self._COMMERCIAL_EMBEDDING_PROVIDERS:
+            _base_url, _api_key_env = embedding_endpoint(_build_metadata)
+        _resolved_api_key = os.environ.get(_api_key_env) if _api_key_env else None
         self.embedding_client = create_embedding_provider(
-            provider_name=self.semantic_profile.provider,
+            provider_name=provider_name,
             model_name=self.embedding_model,
             vector_dimension=self.embedding_dimension,
             api_key=_resolved_api_key,
-            base_url=_build_metadata.get("openai_api_base"),
+            base_url=_base_url,
             api_key_env=_api_key_env,
         )
         self.embedding_provider = self.embedding_client.provider_name
@@ -420,7 +437,7 @@ class SemanticIndexer:
         profile_registry: Optional[SemanticProfileRegistry],
         semantic_profile_id: Optional[str],
     ) -> SemanticProfile:
-        """Resolve semantic profile with legacy-safe fallback behavior."""
+        """Resolve the semantic profile; without any, use the legacy defaults."""
         if profile is not None:
             return profile
 
@@ -428,10 +445,10 @@ class SemanticIndexer:
             return profile_registry.get(semantic_profile_id)
 
         if semantic_profile_id:
-            logger.warning(
-                "Semantic profile '%s' requested without a profile registry; "
-                "falling back to legacy defaults",
-                semantic_profile_id,
+            # The legacy defaults below name a hosted provider that nobody asked for.
+            raise ValueError(
+                f"Semantic profile {semantic_profile_id!r} was requested without the profile "
+                "settings that define it"
             )
 
         legacy_payload: Mapping[str, Any] = {
@@ -527,6 +544,19 @@ class SemanticIndexer:
         client = getattr(self, "embedding_client", None)
         return callable(getattr(client, "embed_with_provenance", None))
 
+    def _embedding_model_identity(self) -> tuple[Optional[str], str]:
+        """What decides a query vector, equal for each loading of one configuration.
+
+        The fingerprint covers the provider, the model and its version, but neither the
+        server address nor, on purpose, the profile's creation time.
+        """
+        profile = getattr(self, "semantic_profile", None)
+        client = getattr(getattr(self, "embedding_client", None), "client", None)
+        return (
+            getattr(profile, "compatibility_fingerprint", None),
+            str(getattr(client, "base_url", "")),
+        )
+
     def _validate_embedding_response(self, response: Any, expected_count: int) -> List[List[float]]:
         """Fail-closed request↔response index validation for a batch embed.
 
@@ -566,7 +596,7 @@ class SemanticIndexer:
                 )
             vector = list(item.vector)
             if expected_dim and len(vector) != expected_dim:
-                raise RuntimeError(
+                raise EmbeddingServerMismatch(
                     f"Embedding item {position} has dimension {len(vector)} but the "
                     f"collection expects {expected_dim}."
                 )
@@ -1087,9 +1117,9 @@ class SemanticIndexer:
         kwargs: Dict[str, Any]
         if qdrant_path == ":memory:":
             mode, kwargs = "memory", {"location": ":memory:"}
-        elif qdrant_path.startswith(("http://", "https://")):
+        elif is_server_address(qdrant_path):
             mode, kwargs = "server", {
-                "url": qdrant_path,
+                "url": qdrant_path.strip(),
                 "api_key": resolve_qdrant_server_api_key(),
                 "timeout": 5,
             }
@@ -1158,7 +1188,9 @@ class SemanticIndexer:
                 )
             return True
         except Exception as e:
-            logger.error(f"Qdrant connection validation failed: {type(e).__name__}: {e}")
+            logger.error(
+                f"Qdrant connection validation failed: {type(e).__name__}: {redact_secrets(str(e))}"
+            )
             self._qdrant_available = False
             return False
 
@@ -1206,11 +1238,13 @@ class SemanticIndexer:
                 logger.debug("Collection already exists: %s", self.collection)
         except Exception as e:
             logger.error(
-                f"Failed to ensure collection '{self.collection}': {type(e).__name__}: {e}"
+                f"Failed to ensure collection '{self.collection}': "
+                f"{type(e).__name__}: {redact_secrets(str(e))}"
             )
             self._qdrant_available = False
             raise RuntimeError(
-                f"Failed to create or verify Qdrant collection '{self.collection}': {e}"
+                f"Failed to create or verify Qdrant collection '{self.collection}': "
+                f"{redact_secrets(str(e))}"
             )
 
     # ------------------------------------------------------------------
@@ -1251,7 +1285,7 @@ class SemanticIndexer:
             "chunk_schema_version": self.chunk_schema_version,
             "created_at": existing_metadata.get("created_at", timestamp),
             "updated_at": timestamp,
-            "qdrant_path": self.qdrant_path,
+            "qdrant_path": _recorded_store(self.qdrant_path),
             "collection_name": self.collection,
             "compatibility_hash": self._generate_compatibility_hash(),
             "git_commit": self._get_git_commit_hash(),
@@ -1260,6 +1294,9 @@ class SemanticIndexer:
         if self._profile_active:
             # Preserve ALL existing profiles; current profile is merged/updated below
             semantic_profiles = dict(extract_semantic_profile_metadata(existing_metadata))
+            for record in semantic_profiles.values():
+                if record.get("qdrant_path"):
+                    record["qdrant_path"] = _recorded_store(str(record["qdrant_path"]))
             current_profile_metadata = {
                 "profile_id": self.semantic_profile.profile_id,
                 "compatibility_fingerprint": self.compatibility_fingerprint,
@@ -1272,7 +1309,7 @@ class SemanticIndexer:
                 "normalization_policy": self.normalization_policy,
                 "chunk_schema_version": self.chunk_schema_version,
                 "collection_name": self.collection,
-                "qdrant_path": self.qdrant_path,
+                "qdrant_path": _recorded_store(self.qdrant_path),
                 "created_at": semantic_profiles.get(self.semantic_profile.profile_id, {}).get(
                     "created_at", timestamp
                 ),
@@ -1399,7 +1436,7 @@ class SemanticIndexer:
             attestation = self._attest_active_profile()
             if not attestation.ok:
                 # Fail closed, naming the remediation (INFERSAFE blocked-path parity).
-                raise RuntimeError(
+                raise EmbeddingServerMismatch(
                     attestation.failure_reason(subject=f"collection '{self.collection}'")
                 )
 
@@ -1474,7 +1511,7 @@ class SemanticIndexer:
         indexed_dim = record.get("model_dimension")
         query_dim = attestation.derived.get("dimension", {}).get("value")
         if isinstance(indexed_dim, int) and isinstance(query_dim, int) and indexed_dim != query_dim:
-            raise RuntimeError(
+            raise EmbeddingProfileMismatch(
                 "Query embedding provenance is incompatible with the indexed "
                 f"vectors: index was built at dimension {indexed_dim} but the query "
                 f"model reports dimension {query_dim}. Refusing to search across "
@@ -1489,7 +1526,7 @@ class SemanticIndexer:
             and isinstance(query_model.get("value"), str)
             and indexed_model != query_model["value"]
         ):
-            raise RuntimeError(
+            raise EmbeddingProfileMismatch(
                 "Query embedding provenance is incompatible with the indexed "
                 f"vectors: index was built with model {indexed_model!r} but the "
                 f"query endpoint reports served model {query_model['value']!r}. "
@@ -1510,7 +1547,7 @@ class SemanticIndexer:
             and isinstance(query_revision, str)
             and indexed_revision != query_revision
         ):
-            raise RuntimeError(
+            raise EmbeddingProfileMismatch(
                 "Query embedding provenance is incompatible with the indexed "
                 f"vectors: index was built at model revision {indexed_revision!r} but "
                 f"the query model reports revision {query_revision!r}. Refusing to "
@@ -1524,7 +1561,7 @@ class SemanticIndexer:
             and isinstance(query_norm, str)
             and indexed_norm != query_norm
         ):
-            raise RuntimeError(
+            raise EmbeddingProfileMismatch(
                 "Query embedding provenance is incompatible with the indexed "
                 f"vectors: index was built under normalization {indexed_norm!r} but "
                 f"the query model reports normalization {query_norm!r}. Refusing to "
@@ -1538,7 +1575,7 @@ class SemanticIndexer:
             and isinstance(query_fingerprint, str)
             and indexed_fingerprint != query_fingerprint
         ):
-            raise RuntimeError(
+            raise EmbeddingProfileMismatch(
                 "Query embedding provenance is incompatible with the indexed "
                 f"vectors: index compatibility fingerprint {indexed_fingerprint!r} "
                 f"does not match the active query profile fingerprint "
@@ -1605,7 +1642,8 @@ class SemanticIndexer:
                 raise TransientCollectionReadError(
                     f"Could not read the shape of Qdrant collection "
                     f"'{self.collection}': the backend was unreachable or timed out "
-                    f"({type(exc).__name__}: {exc}). This is retryable — retry once "
+                    f"({type(exc).__name__}: {redact_secrets(str(exc))}). "
+                    "This is retryable — retry once "
                     "the Qdrant backend is reachable again; it is NOT a shape "
                     "mismatch requiring a reindex."
                 ) from exc
@@ -2716,7 +2754,12 @@ class SemanticIndexer:
 
     # ------------------------------------------------------------------
     def query(
-        self, text: str, limit: int = 5, *, source_chunk_ids: Optional[List[str]] = None
+        self,
+        text: str,
+        limit: int = 5,
+        *,
+        source_chunk_ids: Optional[List[str]] = None,
+        paths: Optional[List[str]] = None,
     ) -> Iterable[dict[str, Any]]:
         """Query indexed code snippets using a natural language description.
 
@@ -2724,6 +2767,7 @@ class SemanticIndexer:
             text: Natural language query
             limit: Maximum number of results
             source_chunk_ids: Restrict retrieval to these source chunks before ranking.
+            paths: Restrict retrieval to files with these relative paths before ranking.
 
         Yields:
             Search results with metadata and scores
@@ -2736,11 +2780,13 @@ class SemanticIndexer:
                 "Qdrant is not available - cannot perform semantic search. "
                 "Check connection status with validate_connection()."
             )
-        if limit <= 0 or source_chunk_ids == []:
+        if limit <= 0 or source_chunk_ids == [] or paths == []:
             return
 
         depth = max(limit, min(limit * 4, 50)) if self._looks_like_code_intent(text) else limit
-        candidates = self._live_query_candidates(text, depth, source_chunk_ids, min_files=limit)
+        candidates = self._live_query_candidates(
+            text, depth, source_chunk_ids, min_files=limit, paths=paths
+        )
         try:
             yield from self._rerank_query_results(text, candidates, limit)
         except Exception as exc:
@@ -2754,11 +2800,17 @@ class SemanticIndexer:
         source_chunk_ids: Optional[List[str]] = None,
         *,
         min_files: int = 0,
+        paths: Optional[List[str]] = None,
         doc_types: Optional[List[str]] = None,
         include_code: bool = True,
     ) -> List[dict[str, Any]]:
         """Retrieve live chunks, preserving their source identity for the final ranking."""
         query_filter = models.Filter(
+            must=(
+                [models.FieldCondition(key="relative_path", match=models.MatchAny(any=paths))]
+                if paths is not None
+                else None
+            ),
             must_not=[
                 models.FieldCondition(key=self.PROVENANCE_TAG, match=models.MatchValue(value=True)),
                 models.FieldCondition(key="is_deleted", match=models.MatchValue(value=True)),
@@ -2773,9 +2825,14 @@ class SemanticIndexer:
             ),
         )
 
+        # A repeated query reuses its vector, but checks it against the index it now reads.
+        vector_key = (*self._embedding_model_identity(), text)
         if self._provider_supports_provenance():
             try:
-                response = self.embedding_client.embed_with_provenance([text], input_type="query")
+                response = kept_query_vector(
+                    vector_key,
+                    lambda: self.embedding_client.embed_with_provenance([text], input_type="query"),
+                )
                 embedding = self._validate_embedding_response(response, 1)[0]
             except ModelEndpointRefused:
                 raise
@@ -2785,7 +2842,9 @@ class SemanticIndexer:
             self._check_query_provenance(response)
         else:
             try:
-                embedding = self._embed_texts([text], input_type="query")[0]
+                embedding = kept_query_vector(
+                    vector_key, lambda: self._embed_texts([text], input_type="query")
+                )[0]
             except ModelEndpointRefused:
                 raise
             except Exception:
@@ -3157,21 +3216,24 @@ class SemanticIndexer:
             except Exception as upsert_error:
                 logger.error(
                     f"Qdrant upsert failed for symbol '{name}': "
-                    f"{type(upsert_error).__name__}: {upsert_error}"
+                    f"{type(upsert_error).__name__}: {redact_secrets(str(upsert_error))}"
                 )
                 self._qdrant_available = False
-                raise RuntimeError(f"Failed to store symbol '{name}' in Qdrant: {upsert_error}")
+                raise RuntimeError(
+                    f"Failed to store symbol '{name}' in Qdrant: "
+                    f"{redact_secrets(str(upsert_error))}"
+                )
 
         except Exception as e:
             if "API key" in str(e) or "authentication" in str(e).lower():
                 raise RuntimeError(
-                    f"Semantic indexing failed due to API key issue: {e}\n"
+                    f"Semantic indexing failed due to API key issue: {redact_secrets(str(e))}\n"
                     "Configure Voyage AI API key using:\n"
                     "1. .mcp.json with env.VOYAGE_API_KEY for Claude Code\n"
                     "2. VOYAGE_API_KEY environment variable\n"
                     "3. VOYAGE_API_KEY in .env file"
                 )
-            raise RuntimeError(f"Failed to index symbol {name}: {e}")
+            raise RuntimeError(f"Failed to index symbol {name}: {redact_secrets(str(e))}")
 
     def delete_stale_vectors(
         self,
@@ -3301,7 +3363,12 @@ class SemanticIndexer:
 
     # ------------------------------------------------------------------
     def search(
-        self, query: str, limit: int = 20, *, source_chunk_ids: Optional[List[str]] = None
+        self,
+        query: str,
+        limit: int = 20,
+        *,
+        source_chunk_ids: Optional[List[str]] = None,
+        paths: Optional[List[str]] = None,
     ) -> list[dict[str, Any]]:
         """Search for code using semantic similarity.
 
@@ -3309,6 +3376,7 @@ class SemanticIndexer:
             query: Natural language search query
             limit: Maximum number of results
             source_chunk_ids: Restrict retrieval to these source chunks before ranking.
+            paths: Restrict retrieval to files with these relative paths before ranking.
 
         Returns:
             List of search results with metadata and scores
@@ -3321,7 +3389,7 @@ class SemanticIndexer:
                 "Qdrant is not available - semantic search unavailable. "
                 "Use is_available property to check before calling."
             )
-        return list(self.query(query, limit, source_chunk_ids=source_chunk_ids))
+        return list(self.query(query, limit, source_chunk_ids=source_chunk_ids, paths=paths))
 
     # ------------------------------------------------------------------
     # Document-specific methods
@@ -3415,7 +3483,7 @@ class SemanticIndexer:
             embedding = self._embed_texts([embedding_text], input_type=input_type)[0]
             return embedding
         except Exception as e:
-            raise RuntimeError(f"Failed to create document embedding: {e}")
+            raise RuntimeError(f"Failed to create document embedding: {redact_secrets(str(e))}")
 
     def index_document(
         self,
@@ -3537,10 +3605,12 @@ class SemanticIndexer:
             except Exception as e:
                 logger.error(
                     f"Failed to upsert {len(points)} sections for document {path}: "
-                    f"{type(e).__name__}: {e}"
+                    f"{type(e).__name__}: {redact_secrets(str(e))}"
                 )
                 self._qdrant_available = False
-                raise RuntimeError(f"Failed to store document sections for {path} in Qdrant: {e}")
+                raise RuntimeError(
+                    f"Failed to store document sections for {path} in Qdrant: {redact_secrets(str(e))}"
+                )
 
         return {
             "file": str(path),
@@ -3641,7 +3711,7 @@ class SemanticIndexer:
                         indexed_files.append(result["file"])
                         total_sections += result["total_sections"]
                     except Exception as e:
-                        print(f"Failed to index {file_path}: {e}")
+                        print(f"Failed to index {file_path}: {redact_secrets(str(e))}")
 
         return {
             "directory": str(directory),

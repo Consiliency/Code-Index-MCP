@@ -1,3 +1,7 @@
+> **Historical, June 2025.** The test batches are not in the repository and the
+> steps below no longer work. For benchmarks see
+> [End-to-End Testing and Benchmarking](guides/e2e-testing-and-benchmarking.md).
+
 # MCP vs Native Performance Test Execution Guide
 
 ## Overview

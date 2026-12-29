@@ -8,7 +8,7 @@ readiness remediation, such as `reindex`.
 
 ## Usage
 ```
-/find-symbol <symbol_name>
+/find-symbol <symbol_name> [repository=<ID, name or path>]
 ```
 
 ## Examples
@@ -17,10 +17,9 @@ readiness remediation, such as `reindex`.
 - `/find-symbol IndexDiscovery` - Find the IndexDiscovery class
 
 ## Implementation
-This command uses `mcp__code-index-mcp__symbol_lookup` to instantly locate symbol definitions.
+This command uses `mcp__code-index-mcp__symbol_lookup` to locate symbol definitions.
 
 Benefits:
-- **Speed**: <100ms lookup time
 - **Accuracy**: Exact definition location with line numbers
 - **Context**: Returns signature and documentation
 

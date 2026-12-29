@@ -1,5 +1,7 @@
 # gRPC Overview
 
+> **gRPC is not used by Code-Index-MCP.** Background note from mid 2025; the modules, commands and settings below do not exist in this project.
+
 ## Introduction
 
 gRPC (gRPC Remote Procedure Calls) is a high-performance, open-source framework developed by Google for building distributed systems. It uses Protocol Buffers (protobuf) as its interface definition language and data serialization format, enabling efficient communication between services across different languages and platforms.
@@ -1074,5 +1076,3 @@ if __name__ == '__main__':
     logging.basicConfig(level=logging.INFO)
     asyncio.run(main())
 ```
-
-This comprehensive gRPC implementation provides a complete solution for distributed code indexing with cloud synchronization, streaming support for large codebases, and robust error handling.

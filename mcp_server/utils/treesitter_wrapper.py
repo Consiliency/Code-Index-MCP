@@ -10,8 +10,29 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tree_sitter import Parser
+from tree_sitter import Node, Parser
 from tree_sitter_language_pack import get_language as _get_ts_language
+
+
+def node_text(node: Node) -> str:
+    """Return the source text of ``node``.
+
+    Node positions count UTF-8 bytes. Using them to slice the decoded source
+    returns the wrong text after the first non-ASCII character.
+    """
+    return (node.text or b"").decode("utf-8")
+
+
+def source_lines(content: str) -> list[str]:
+    """Split ``content`` into lines that match tree-sitter rows.
+
+    Rows end at a line feed only. ``str.splitlines`` also splits at characters
+    such as U+2028 or a form feed, and then every later row is off.
+    """
+    lines = [line.removesuffix("\r") for line in content.split("\n")]
+    if not lines[-1]:
+        lines.pop()
+    return lines
 
 
 class TreeSitterWrapper:

@@ -18,9 +18,9 @@ or follow the returned readiness remediation such as `reindex`.
 
 The v3 public-alpha repository model supports many unrelated repositories on one
 machine, with one registered worktree per git common directory. Only the
-tracked/default branch is indexed automatically; same-repo sibling worktrees and
-non-default branch queries are not authoritative indexed-search contexts until
-readiness is `ready`.
+tracked/default branch is indexed automatically. Same-repo sibling worktrees and
+non-default branches are not supported for indexed search: use the registered
+worktree on its tracked branch, or native search.
 
 # important-instruction-reminders
 Do what has been asked; nothing more, nothing less.

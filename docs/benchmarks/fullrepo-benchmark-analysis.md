@@ -90,6 +90,9 @@ Interpretation:
 ## Reproduction Commands
 
 ```bash
+# Both scripts read the key from the environment
+export FIREWORKS_API_KEY=...
+
 # Full-repo E2E (Fireworks Qwen + Voyage + Local Qwen)
 uv run python scripts/run_e2e_retrieval_validation.py \
   --repo . \
@@ -99,7 +102,6 @@ uv run python scripts/run_e2e_retrieval_validation.py \
   --limit 5 \
   --qdrant-url http://localhost:6333 \
   --fireworks-base https://api.fireworks.ai/inference/v1 \
-  --fireworks-api-key "$FIREWORKS_API_KEY" \
   --qwen-model fireworks/qwen3-embedding-8b \
   --qwen-dim 4096 \
   --enable-voyage \
@@ -114,7 +116,6 @@ uv run python scripts/run_mcp_vs_native_benchmark.py \
   --iterations 5 \
   --qdrant-url http://localhost:6333 \
   --fireworks-base https://api.fireworks.ai/inference/v1 \
-  --fireworks-api-key "$FIREWORKS_API_KEY" \
   --qwen-model fireworks/qwen3-embedding-8b \
   --qwen-dim 4096 \
   --enable-voyage \

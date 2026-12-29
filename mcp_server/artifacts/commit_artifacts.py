@@ -391,7 +391,9 @@ class CommitArtifactManager:
     def _compute_tree_checksum(self, index_path: Path) -> str:
         """Compute a deterministic checksum over index files."""
         sha = hashlib.sha256()
-        for path in sorted(p for p in index_path.rglob("*") if p.is_file()):
+        # The folder's own ignore file says nothing about the index.
+        own = index_path / ".gitignore"
+        for path in sorted(p for p in index_path.rglob("*") if p.is_file() and p != own):
             sha.update(str(path.relative_to(index_path)).encode("utf-8"))
             sha.update(path.read_bytes())
         return sha.hexdigest()

@@ -207,6 +207,19 @@ class IndexDiscovery:
             creation_commit=commit,
         )
 
+    def get_index_candidates(self) -> List[Path]:
+        """Return the files that get_local_index_path tries, in its order, without a look at them."""
+        candidates: List[Optional[Path]] = []
+        if self.storage_strategy == "centralized":
+            candidates.append(self.index_manager.get_current_index_path(self.workspace_root))
+        if self.path_config:
+            repo_id = self._get_repository_identifier()
+            for folder in self.path_config.get_search_paths(repo_id):
+                candidates += [folder / "code_index.db", folder / "current.db"]
+                candidates.append(folder / f"{repo_id}.db" if repo_id else None)
+        candidates.append(self.index_dir / "code_index.db")
+        return [path for path in candidates if path]
+
     def get_local_index_path(
         self,
         requested_schema_version: Optional[str] = None,
@@ -553,8 +566,28 @@ class IndexDiscovery:
         except Exception as exc:
             logger.error("Index download was not installed: %s: %s", type(exc).__name__, exc)
             return False
-        logger.info("Successfully downloaded and verified index")
+        metadata = self._read_artifact_metadata(self.index_dir)
+        logger.info(
+            "Installed the verified index archive %s: branch %s, commit %s",
+            (result.artifact or {}).get("name"),
+            metadata.get("tracked_branch") or metadata.get("branch"),
+            metadata.get("commit"),
+        )
         return True
+
+    def downloaded_commit(self, index_path: Path) -> Optional[str]:
+        """Return the commit of a downloaded index; no other index records one it can prove."""
+        commit = self._read_artifact_metadata(index_path.parent).get("commit")
+        return commit if isinstance(commit, str) else None
+
+    @staticmethod
+    def _read_artifact_metadata(folder: Path) -> Dict[str, Any]:
+        """Return the verified metadata installed with a downloaded index, or nothing."""
+        try:
+            metadata = json.loads((folder / "artifact-metadata.json").read_text(encoding="utf-8"))
+        except OSError, ValueError:
+            return {}
+        return metadata if isinstance(metadata, dict) else {}
 
     def _load_required_compatibility(
         self,

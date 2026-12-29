@@ -3,6 +3,8 @@
 import re
 from typing import List, Tuple
 
+PLACEHOLDER = re.compile(r"<<KEEP_(\d+)>>")
+
 
 class SentenceSplitter:
     """Handles intelligent sentence boundary detection."""
@@ -73,32 +75,26 @@ class SentenceSplitter:
         if not text:
             return []
 
-        # Preserve URLs and emails by replacing them temporarily
-        preserved_items = []
+        # Replace these temporarily: their dots do not end a sentence.
+        preserved_items: List[str] = []
 
-        # Preserve URLs
-        for match in self.url_pattern.finditer(text):
-            placeholder = f"<<URL_{len(preserved_items)}>>"
-            preserved_items.append(match.group())
-            text = text[: match.start()] + placeholder + text[match.end() :]
+        def keep(item: str) -> str:
+            preserved_items.append(item)
+            return f"<<KEEP_{len(preserved_items) - 1}>>"
 
-        # Preserve emails
-        for match in self.email_pattern.finditer(text):
-            placeholder = f"<<EMAIL_{len(preserved_items)}>>"
-            preserved_items.append(match.group())
-            text = text[: match.start()] + placeholder + text[match.end() :]
+        def restore(value: str) -> str:
+            return PLACEHOLDER.sub(lambda m: preserved_items[int(m.group(1))], value)
 
-        # Preserve decimal numbers
-        for match in self.decimal_pattern.finditer(text):
-            placeholder = f"<<DECIMAL_{len(preserved_items)}>>"
-            preserved_items.append(match.group())
-            text = text[: match.start()] + placeholder + text[match.end() :]
-
-        # Preserve ellipsis
-        for match in self.ellipsis_pattern.finditer(text):
-            placeholder = f"<<ELLIPSIS_{len(preserved_items)}>>"
-            preserved_items.append(match.group())
-            text = text[: match.start()] + placeholder + text[match.end() :]
+        # The text itself may contain something that looks like a placeholder.
+        text = PLACEHOLDER.sub(lambda m: keep(m.group()), text)
+        for pattern in (
+            self.url_pattern,
+            self.email_pattern,
+            self.decimal_pattern,
+            self.ellipsis_pattern,
+        ):
+            # A match can include an earlier placeholder: an email can touch a URL.
+            text = pattern.sub(lambda m: keep(restore(m.group())), text)
 
         sentences = []
         current_sentence = []
@@ -123,30 +119,12 @@ class SentenceSplitter:
                     continue
 
                 # This is likely a sentence boundary
-                sentence = " ".join(current_sentence)
-
-                # Restore preserved items
-                for j, item in enumerate(preserved_items):
-                    sentence = sentence.replace(f"<<URL_{j}>>", item)
-                    sentence = sentence.replace(f"<<EMAIL_{j}>>", item)
-                    sentence = sentence.replace(f"<<DECIMAL_{j}>>", item)
-                    sentence = sentence.replace(f"<<ELLIPSIS_{j}>>", item)
-
-                sentences.append(sentence.strip())
+                sentences.append(restore(" ".join(current_sentence)).strip())
                 current_sentence = []
 
         # Add remaining words as last sentence
         if current_sentence:
-            sentence = " ".join(current_sentence)
-
-            # Restore preserved items
-            for j, item in enumerate(preserved_items):
-                sentence = sentence.replace(f"<<URL_{j}>>", item)
-                sentence = sentence.replace(f"<<EMAIL_{j}>>", item)
-                sentence = sentence.replace(f"<<DECIMAL_{j}>>", item)
-                sentence = sentence.replace(f"<<ELLIPSIS_{j}>>", item)
-
-            sentences.append(sentence.strip())
+            sentences.append(restore(" ".join(current_sentence)).strip())
 
         return [s for s in sentences if s]
 

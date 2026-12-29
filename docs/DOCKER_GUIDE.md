@@ -3,7 +3,7 @@
 This guide documents the published stable-surface Docker path for Code-Index-MCP `1.6.0`.
 The documented container naming surface is `ghcr.io/consiliency/code-index-mcp`.
 MCP STDIO is the primary LLM surface; FastAPI remains a secondary admin
-surface. The pre-GA release boundary and evidence map are frozen in
+surface. The historical pre-GA release checklist is
 [validation/ga-readiness-checklist.md](validation/ga-readiness-checklist.md).
 The Docker path is one explicit support surface in
 [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md); it does not widen the documented
@@ -33,8 +33,10 @@ is `ready`; unavailable indexes return `index_unavailable` with
 6. [API Key Management](#api-key-management)
 7. [GitHub Artifact Sync](#github-artifact-sync)
 8. [MCP Integration](#mcp-integration)
-9. [Troubleshooting](#troubleshooting)
-10. [Advanced Topics](#advanced-topics)
+9. [Nested Container Scenarios](#nested-container-scenarios)
+10. [Troubleshooting](#troubleshooting)
+11. [Advanced Topics](#advanced-topics)
+12. [Support](#support)
 
 ## Overview
 
@@ -48,11 +50,11 @@ for the canonical support contract.
 - **Containerized setup**: Docker supplies the Python runtime and package install
 - **Consistency**: Same environment for all users
 - **Isolation**: No conflicts with system packages
-- **Portability**: Works identically on Linux, macOS, and Windows
+- **Portability**: Runs on Linux, macOS, and Windows
 
 ## Image Contract
 
-P23 documents one image package:
+There is one image package:
 
 ```bash
 # ghcr.io/consiliency/code-index-mcp@sha256:...
@@ -106,8 +108,9 @@ iwr -useb https://raw.githubusercontent.com/Consiliency/Code-Index-MCP/main/scri
 
 The container does not read `.env` from the workspace. The launcher sets the
 workspace, registry and environment, and passes on `VOYAGE_API_KEY`. To pass
-anything else, add `-e NAME` to the `docker run` lines in the launcher,
-`/usr/local/bin/mcp-index`.
+anything else, add `-e NAME` to the `docker run` lines in the launcher:
+`/usr/local/bin/mcp-index`, or on Windows
+`%USERPROFILE%\AppData\Local\Microsoft\WindowsApps\mcp-index.bat`.
 
 The launcher runs keyword search only. For semantic search, use a native install
 and see [Enable Semantic Search](../README.md#-enable-semantic-search).
@@ -144,8 +147,13 @@ needed:
 | Workspace mounted at `/workspace`, with `--workdir /workspace` | The repository to index |
 | A registry folder mounted at `/app/.mcp`, `HOME=/app/.mcp` and `MCP_REPO_REGISTRY` | Keeps the registration between runs |
 | `MCP_ENVIRONMENT=development` | The image defaults to `production`, where `repository sync` requires `DATABASE_URL`, `JWT_SECRET_KEY`, `DEFAULT_ADMIN_EMAIL` and `REDIS_URL` |
-| `--user "$(id -u):$(id -g)"` | Lets the container write the index as you |
+| `--user "$(id -u):$(id -g)"` (Linux and macOS) | Lets the container write the index as you |
 | `MCP_WORKSPACE_ROOT` and `MCP_ALLOWED_ROOTS` set to `/workspace` | Allows access to the mount |
+| The Git common directory mounted read-only at `/mcp-git`, and `MCP_GIT_COMMON_DIR=/mcp-git` | Identifies the repository. For a linked worktree, the launcher also mounts a `.git` file that points there |
+
+Because the launcher sets `MCP_ALLOWED_ROOTS`, a text search always reads at least its
+first 1000 hits. It is slower than without the variable, and lower-ranked files of a fuzzy
+search can differ. See [the path guard](security/path-guard.md).
 
 The launcher serves one repository. To serve many unrelated repositories from one
 server, use a native install, set `MCP_ALLOWED_ROOTS`, register each repo, and
@@ -158,6 +166,10 @@ non-default branch queries return `index_unavailable` with
 ## API Key Management
 
 ### Voyage AI Setup
+
+Only semantic search in a native install uses this key; the launcher runs keyword
+search. The key alone does not select Voyage AI: follow
+[Enable Semantic Search](../README.md#-enable-semantic-search).
 
 1. **Get an API Key**:
    - Visit https://www.voyageai.com/
@@ -172,18 +184,21 @@ non-default branch queries return `index_unavailable` with
 ## GitHub Artifact Sync
 
 No index is uploaded to GitHub unless you push an artifact. Semantic search sends
-source code to the providers you configure. Artifact commands need GitHub CLI
-authentication, so run them from a native install on the host:
+source code to the providers you configure. Downloading and publishing need the
+GitHub CLI (`gh`), signed in; the image does not contain it. Use a native install on
+the host. It has its own registry, so register the repository there first; a push
+also needs a synced index. Call it as `index-it-mcp`, the same CLI, because the
+launcher is also named `mcp-index`:
 
 ```bash
 # Check local artifact state
-mcp-index artifact workspace-status
+index-it-mcp artifact workspace-status
 
 # Download the latest index
-mcp-index artifact pull --latest --repository <name>
+index-it-mcp artifact pull --latest --repository <name>
 
 # Prepare your index for publishing
-mcp-index artifact push --repository <name> --prepare-only
+index-it-mcp artifact push --repository <name> --prepare-only
 ```
 
 To publish it, follow
@@ -193,7 +208,7 @@ To publish it, follow
 
 - Automatic .gitignore filtering
 - Additional patterns via .mcp-index-ignore
-- Audit logs of excluded files
+- Prints how many files were included and excluded
 - Filename filtering only; it is not a secret scanner
 
 ## MCP Integration
@@ -212,6 +227,9 @@ The installer writes this `.mcp.json`, which starts the launcher:
   }
 }
 ```
+
+On Windows it writes `"command": "cmd.exe"` with
+`"args": ["/c", "mcp-index", "stdio"]`; restart the terminal after the install.
 
 Register the repository first, with `mcp-index setup` and
 `mcp-index repository sync`.
@@ -233,20 +251,22 @@ Nested container scenarios occur when you're already running inside a container 
 
 #### Option 1: Native Python (Recommended for Dev Containers)
 
-If you're already in a development container with Python:
+If you're already in a development container with `index-it-mcp` installed, use this
+`.mcp.json`:
 
 ```json
-// .mcp.json
 {
   "mcpServers": {
     "code-index-native": {
       "command": "mcp-index",
-      "args": ["stdio"],
-      "cwd": "${workspace}"
+      "args": ["stdio"]
     }
   }
 }
 ```
+
+Register the repository first, with `mcp-index repository register .` and
+`mcp-index repository sync`.
 
 **Advantages:**
 - No nested Docker complexity
@@ -260,7 +280,8 @@ The Compose file `docker/compose/development/docker-compose.mcp-sidecar.yml` sta
 the published image next to your dev container, but the sidecar cannot build or
 search an index as it is. It has no registered repository, and the image runs in
 production mode without the [settings that mode needs](#docker-run-settings). Use
-Option 1 instead.
+Option 1 instead. For the ports and passwords of the other Compose files, see
+[Docker Support](../docker/README.md#ports-and-passwords).
 
 #### Option 3: Docker Socket Mounting
 
@@ -276,7 +297,8 @@ services:
       - .:/workspace
 ```
 
-Then use standard Docker commands inside the container.
+Then use standard Docker commands inside the container. `-v` paths name folders on
+the Docker host, so the launcher works only if the project has the same path there.
 
 **⚠️ Security Warning:** Mounting Docker socket grants root-equivalent access.
 
@@ -289,6 +311,8 @@ Connect to Docker running on the host:
 export DOCKER_HOST=tcp://host.docker.internal:2375
 docker version
 ```
+
+`-v` paths name folders on the host here too.
 
 **⚠️ Security Warning:** Port 2375 is an unauthenticated Docker daemon. Anyone who
 can reach it has root-equivalent access to the host.
@@ -304,16 +328,19 @@ For WSL2 with Docker Desktop:
 
 ### Automatic Configuration
 
-Use the setup script to auto-detect and configure:
+In a clone of this repository, the setup script picks a template for `.mcp.json` and
+backs up an existing file. Its Docker templates have no registered repository; for
+Docker, use [Quick Install](#quick-install-linuxmacos) instead. The templates use
+`${workspace}`, which Claude Code does not set: run `export workspace="$PWD"` before
+you start it.
 
 ```bash
-# Detects nested container environment
 ./scripts/setup-mcp-json.sh
 
-# Output:
-# Detected environment: devcontainer
-# Using native Python configuration for optimal performance
-# Created .mcp.json for devcontainer environment
+# Output in a dev container includes:
+# [INFO] Detected environment: devcontainer
+# [INFO] Using native Python execution (already in container)
+# [SUCCESS] Created .mcp.json for devcontainer environment
 ```
 
 ### Best Practices
@@ -337,14 +364,6 @@ Use the setup script to auto-detect and configure:
 4. **Handle permissions carefully:**
    - Match UID/GID between containers
    - Use named volumes for persistent data
-
-### Performance Considerations
-
-| Method | Startup Time | Resource Usage | Complexity |
-|--------|-------------|----------------|------------|
-| Native Python | Fast (1-2s) | Low | Low |
-| Docker-in-Docker | Slow (10-20s) | High | High |
-| Remote Docker | Fast (2-5s) | Low | Medium |
 
 ### Debugging Nested Containers
 
@@ -378,11 +397,9 @@ Error: docker: permission denied
 Solution: Add user to docker group: sudo usermod -aG docker $USER
 ```
 
-#### 3. API key not working
-```bash
-Warning: Semantic search requires VOYAGE_API_KEY
-Solution: Verify key is set: echo $VOYAGE_API_KEY
-```
+#### 3. No semantic results
+The launcher runs keyword search only, with or without `VOYAGE_API_KEY`. See
+[Environment Variables](#environment-variables).
 
 #### 4. Out of memory
 ```bash

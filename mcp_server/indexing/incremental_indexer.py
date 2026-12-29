@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from ..config.index_folder import keep_out_of_git
 from ..core.path_resolver import PathResolver
 from ..core.repo_context import RepoContext
 from ..dispatcher.dispatcher_enhanced import (
@@ -628,6 +629,7 @@ class IncrementalIndexer:
             if marker.parent.is_symlink():
                 raise OSError("Refusing redirected marker directory")
             marker.mkdir(parents=True, exist_ok=True)
+            keep_out_of_git(marker.parent)
         except OSError:
             _volatile_closeouts[marker] = None
             logger.error("Could not persist pending closeout. Retry in this process.")

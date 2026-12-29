@@ -8,7 +8,7 @@
         "--rm",
         "-v", "${workspace}:/workspace",
         "-v", "${HOME}/.mcp-index:/app/.mcp-index",
-        "-e", "VOYAGE_API_KEY=${VOYAGE_API_KEY:-}",
+        "-e", "VOYAGE_API_KEY",
         "-e", "MCP_ARTIFACT_SYNC=${MCP_ARTIFACT_SYNC:-true}",
         "-e", "AUTO_UPLOAD=${AUTO_UPLOAD:-true}",
         "-e", "AUTO_DOWNLOAD=${AUTO_DOWNLOAD:-true}",
@@ -17,6 +17,7 @@
         "stdio"
       ],
       "env": {
+        "VOYAGE_API_KEY": "${VOYAGE_API_KEY:-}",
         "MCP_LOG_LEVEL": "${MCP_LOG_LEVEL:-INFO}"
       }
     }

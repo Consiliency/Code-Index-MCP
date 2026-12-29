@@ -69,10 +69,36 @@ check_api_key() {
         print_info "Voyage AI API key found in .env file"
         return 0
     else
-        print_warn "No Voyage AI API key found. Semantic search will be disabled."
-        print_info "Get your free API key at: https://www.voyageai.com/"
+        print_info "No Voyage AI API key found"
         return 1
     fi
+}
+
+# Copy .mcp.json aside, and never over an earlier copy: that may be the user's only one
+backup_mcp_json() {
+    local backup=.mcp.json.backup n=1
+    while [ -e "$backup" ]; do
+        if cmp -s .mcp.json "$backup"; then
+            print_info "$backup already holds the existing .mcp.json"
+            return
+        fi
+        backup=".mcp.json.backup.$n"
+        n=$((n + 1))
+    done
+    print_info "Backing up existing .mcp.json to $backup"
+    cp .mcp.json "$backup"
+}
+
+# Replace .mcp.json with a template
+install_template() {
+    if [ ! -f ".mcp.json.templates/$1" ]; then
+        print_error "Template not found: .mcp.json.templates/$1"
+        exit 1
+    fi
+    if [ -f .mcp.json ]; then
+        backup_mcp_json
+    fi
+    cp ".mcp.json.templates/$1" .mcp.json
 }
 
 # Main setup function
@@ -91,7 +117,7 @@ setup_mcp_json() {
         docker)
             if check_api_key; then
                 TEMPLATE="docker-standard.json"
-                print_info "Using Docker with semantic search enabled"
+                print_info "Using Docker (keyword search; passes on your Voyage key)"
             else
                 TEMPLATE="docker-minimal.json"
                 print_info "Using Docker minimal version (no API key)"
@@ -111,20 +137,8 @@ setup_mcp_json() {
             ;;
     esac
     
-    # Backup existing .mcp.json if it exists
-    if [ -f .mcp.json ]; then
-        print_info "Backing up existing .mcp.json to .mcp.json.backup"
-        cp .mcp.json .mcp.json.backup
-    fi
-    
-    # Copy the appropriate template
-    if [ -f ".mcp.json.templates/$TEMPLATE" ]; then
-        cp ".mcp.json.templates/$TEMPLATE" .mcp.json
-        print_success "Created .mcp.json for $ENV environment"
-    else
-        print_error "Template not found: .mcp.json.templates/$TEMPLATE"
-        exit 1
-    fi
+    install_template "$TEMPLATE"
+    print_success "Created .mcp.json for $ENV environment"
     
     # Show next steps
     echo
@@ -133,8 +147,9 @@ setup_mcp_json() {
     case $ENV in
         docker|wsl-docker)
             echo "1. Ensure Docker Desktop is running"
-            echo "2. Build the Docker image (if using local images):"
-            echo "   make release-smoke-container"
+            echo "2. The template uses the published image and has no registered repository yet,"
+            echo "   so searches return index_unavailable. For a ready-to-use Docker setup, run"
+            echo "   scripts/install-mcp-docker.sh in your project instead."
             echo "3. Open your project in Claude Code"
             ;;
         devcontainer|native|wsl)
@@ -144,13 +159,9 @@ setup_mcp_json() {
             ;;
     esac
     
-    if ! check_api_key >/dev/null 2>&1; then
-        echo
-        echo "To enable semantic search:"
-        echo "1. Get an API key from https://www.voyageai.com/"
-        echo "2. Set it: export VOYAGE_API_KEY=your-key"
-        echo "3. Re-run this script"
-    fi
+    echo
+    echo "This sets up keyword search. For semantic search, use native Python, export"
+    echo "SEMANTIC_SEARCH_ENABLED=true and follow \"Enable Semantic Search\" in README.md."
 }
 
 # Interactive mode
@@ -161,22 +172,21 @@ interactive_setup() {
     echo "Available configurations:"
     echo "1. Auto-detect (recommended)"
     echo "2. Docker - Minimal (no API key needed)"
-    echo "3. Docker - Standard (with semantic search)"
-    echo "4. Docker - Sidecar (for nested containers)"
-    echo "5. Native Python"
+    echo "3. Docker - Standard (passes on a Voyage key)"
+    echo "5. Native Python (also for dev containers)"
     echo "6. WSL with Docker"
     echo
     
-    read -p "Select configuration (1-6) [1]: " choice
+    read -p "Select configuration (1, 2, 3, 5 or 6) [1]: " choice
     choice=${choice:-1}
     
     case $choice in
         1) setup_mcp_json ;;
-        2) cp .mcp.json.templates/docker-minimal.json .mcp.json ;;
-        3) cp .mcp.json.templates/docker-standard.json .mcp.json ;;
-        4) cp .mcp.json.templates/docker-sidecar.json .mcp.json ;;
-        5) cp .mcp.json.templates/native.json .mcp.json ;;
-        6) cp .mcp.json.templates/wsl-docker.json .mcp.json ;;
+        2) install_template docker-minimal.json ;;
+        3) install_template docker-standard.json ;;
+        4) print_error "The sidecar cannot build or search an index. In a dev container, use 5."; exit 1 ;;
+        5) install_template native.json ;;
+        6) install_template wsl-docker.json ;;
         *) print_error "Invalid choice"; exit 1 ;;
     esac
     

@@ -103,10 +103,23 @@ def test_rebuild_starts_during_query(
                 resume.set()
             response = pending.result(timeout=10)
 
-        if scenario in {"lost_owner", "dirty", "swapped"}:
+        if scenario == "swapped":
+            # The query was run again and answered from the published generation.
+            if tool == "search_code":
+                rows = response if isinstance(response, list) else response["results"]
+                assert [Path(row["file"]).name for row in rows] == ["alpha.py"]
+            else:
+                assert Path(response["defined_in"]).name == "alpha.py"
+            if surface == "python":
+                assert response["index_unavailable"] is None
+                assert response["readiness"]["state"] == "ready"
+                assert response["readiness"]["last_indexed_commit"] == target
+            return
+        if scenario in {"lost_owner", "dirty"}:
             refusal = response if surface == "stdio" else response["index_unavailable"]
             assert refusal["code"] == "index_unavailable"
             assert refusal["safe_fallback"] == "native_search"
+            assert refusal["readiness"]["state"] and not refusal["readiness"]["ready"]
             assert not response.get("results") and not response.get("found")
             return
 

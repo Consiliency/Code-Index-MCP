@@ -1,5 +1,4 @@
 # GitHub Actions AI Context
-Last Updated: 2025-01-06
 
 ## Framework Overview
 GitHub Actions is a CI/CD platform that automates build, test, and deployment pipelines directly in GitHub repositories. It uses YAML workflow files to define automation triggered by repository events.
@@ -24,14 +23,14 @@ on:
     - cron: '0 2 * * *'  # Daily at 2 AM
 
 env:
-  PYTHON_VERSION: '3.11'
+  PYTHON_VERSION: '3.14'
 
 jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ['3.9', '3.10', '3.11']
+        python-version: ['3.14']
     
     steps:
       - uses: actions/checkout@v4
@@ -43,19 +42,19 @@ jobs:
       
       - name: Install dependencies
         run: |
-          pip install -r requirements.txt
-          pip install -e .
+          python -m pip install --upgrade pip uv
+          uv sync --locked --extra dev
       
       - name: Run tests
-        run: pytest --cov=mcp_server
+        run: uv run pytest --cov=mcp_server
 ```
 
-## Common Patterns in This Project
+## Example Patterns
 
 ### Artifact Management
 ```yaml
 - name: Build indexes
-  run: python scripts/cli/mcp_cli.py index build
+  run: mcp-index repository sync  # once before: mcp-index repository register .
 
 - name: Upload artifacts
   uses: actions/upload-artifact@v3
@@ -94,19 +93,19 @@ jobs:
 
 ## Integration with Project
 - Workflows in `.github/workflows/`
-- Artifact system for index sharing
+- Index sharing: `mcp-index artifact push` and `pull`
 - Docker image publishing
 - Automated testing and linting
 - Release automation
 
-## Key Features Used
+## Key Features
 
 ### Matrix Builds
 ```yaml
 strategy:
   matrix:
     os: [ubuntu-latest, macos-latest, windows-latest]
-    python: ['3.9', '3.10', '3.11']
+    python: ['3.14']
 ```
 
 ### Conditional Execution
@@ -130,10 +129,10 @@ env:
 - name: Cache dependencies
   uses: actions/cache@v3
   with:
-    path: ~/.cache/pip
-    key: ${{ runner.os }}-pip-${{ hashFiles('requirements.txt') }}
+    path: ~/.cache/uv
+    key: ${{ runner.os }}-uv-${{ hashFiles('uv.lock') }}
     restore-keys: |
-      ${{ runner.os }}-pip-
+      ${{ runner.os }}-uv-
 ```
 
 ## Best Practices
@@ -163,13 +162,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: make test
-
-  build:
-    needs: test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: make build
 ```
 
 ### Release Workflow
@@ -228,12 +220,9 @@ jobs:
 - Best Practices: https://docs.github.com/en/actions/guides/best-practices-for-github-actions
 
 ## AI Agent Notes
-- Always use latest action versions (e.g., `@v4`)
+- In this project, pin every action to a full commit SHA with the version as a comment; `tests/test_workflow_action_pins.py` checks it. The tags above are only for reading
 - Test workflows in feature branches first
 - Use workflow dispatch for manual testing
 - Keep workflows DRY with reusable workflows
 - Monitor usage to avoid hitting limits
 - Use concurrency groups to prevent duplicate runs
-
----
-*Updated via documentation analysis on 2025-01-06*

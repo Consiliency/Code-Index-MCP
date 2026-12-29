@@ -1,3 +1,7 @@
+> **Historical artifact — as-of 2025-06-28, may not reflect current behavior**
+>
+> The consolidation was not carried out. Some of the files listed no longer exist.
+
 # Complete List of Documentation Files to Consolidate
 
 ## Total: 39 files across 7 directories

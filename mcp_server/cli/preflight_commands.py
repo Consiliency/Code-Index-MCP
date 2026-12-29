@@ -14,8 +14,14 @@ from typing import List, Optional
 import click
 
 from mcp_server.config.index_config import indexing_disabled, indexing_disabled_message
+from mcp_server.config.index_folder import UNTRACK_INDEX_COMMAND, tracked_index_message
 from mcp_server.config.settings import get_settings
-from mcp_server.health.repository_readiness import ReadinessClassifier, RepositoryReadinessState
+from mcp_server.core.repo_resolver import _find_git_root
+from mcp_server.health.repository_readiness import (
+    ReadinessClassifier,
+    RepositoryReadinessState,
+    _git_state,
+)
 from mcp_server.storage.repository_registry import RepositoryRegistry
 from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.utils.index_discovery import IndexDiscovery
@@ -83,42 +89,66 @@ def _get_ahead_behind(upstream_ref: str) -> tuple[int, int]:
 
 
 def _index_schema(path: Path) -> Optional[str]:
-    """Return the schema of an index without changing it, or None if *path* is not an index."""
+    """Return the schema of an index without changing it.
+
+    That is "" for a file that is damaged or no index, and None if it cannot be read now.
+    """
     # ``immutable`` also keeps SQLite from adding files, but it would ignore pending writes.
     mode = "mode=ro" if Path(f"{path}-wal").exists() else "mode=ro&immutable=1"
     try:
         with closing(sqlite3.connect(f"{path.resolve().as_uri()}?{mode}", uri=True)) as conn:
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
             if "files" not in tables:
-                return None
+                return ""
             if "schema_version" not in tables:
                 return "unknown"
             version = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+    except sqlite3.OperationalError:
+        return None  # Locked, or the folder may not be read.
     except sqlite3.Error:
-        return None
+        return ""
     return "unknown" if version is None else str(version)
 
 
+def _after_edits(rebuild: str, root: Path) -> str:
+    """Return the command for a rebuild, which is refused while there are tracked edits."""
+    _, _, clean = _git_state(root)
+    return rebuild if clean else f"Commit or discard tracked edits, then run: {rebuild}"
+
+
 def _startup_schema_check() -> Optional[PreflightCheck]:
-    """Report the unregistered index of this checkout if the gateway refuses its schema."""
+    """Report the unregistered index of this checkout if the gateway cannot use it."""
     settings = get_settings()
     discovery = IndexDiscovery(Path.cwd())
-    if not settings.strict_index_compatibility or not discovery.is_index_enabled():
+    if not discovery.is_index_enabled():
         return None
     required = settings.index_schema_version
-    refused = None
-    for path in (Path(".mcp-index") / "code_index.db", Path(".mcp-index") / "current.db"):
-        found = _index_schema(path)
+    refused = damaged = None
+    for path in discovery.get_index_candidates():
+        found = _index_schema(path) if path.is_file() else None
         if found is None:
+            continue
+        if path.is_relative_to(Path.cwd()):
+            path = path.relative_to(Path.cwd())
+        if not found:
+            damaged = damaged or path
             continue
         manifest = discovery.read_index_manifest(path)
         found = manifest.schema_version if manifest else found
-        if found == required:
+        if found == required or not settings.strict_index_compatibility:
             return None  # The gateway uses this one.
         refused = refused or (path, found)
+    command = _after_edits(
+        "mcp-index repository register . && mcp-index repository sync --force-full", Path.cwd()
+    )
     if refused is None:
-        return None
-    command = "mcp-index repository register . && mcp-index repository sync --force-full"
+        if damaged is None:
+            return None
+        return PreflightCheck(
+            level="warning",
+            message=f"The gateway cannot use {damaged} at startup: it is damaged or no index.",
+            command=command,
+        )
     reason = ""
     if required != str(SQLiteStore.SCHEMA_VERSION):
         command = "unset INDEX_SCHEMA_VERSION"
@@ -131,6 +161,20 @@ def _startup_schema_check() -> Optional[PreflightCheck]:
         ),
         command=command,
     )
+
+
+def _registered_index_exists(checkout: Path) -> bool:
+    """Whether this checkout's registered index, usually a staged generation, is on disk."""
+    try:
+        repo_info = RepositoryRegistry().get_repository_by_path(str(checkout))
+        return (
+            repo_info is not None
+            # Not a repository around this one, as for a submodule or a nested clone.
+            and Path(repo_info.path).resolve() == checkout.resolve()
+            and Path(repo_info.index_path).is_file()
+        )
+    except Exception:
+        return False  # The readiness check below reports the reason.
 
 
 def run_preflight() -> PreflightResult:
@@ -173,7 +217,18 @@ def run_preflight() -> PreflightResult:
             )
         )
 
-    if not _verify_local_index_restored():
+    checkout = _find_git_root(Path.cwd()) or Path.cwd()
+    if tracked := tracked_index_message(checkout):
+        checks.append(
+            PreflightCheck(
+                level="warning",
+                message=f"{tracked} To stop tracking it, run the next command in {checkout}, then commit.",
+                command=UNTRACK_INDEX_COMMAND,
+            )
+        )
+
+    restored = _verify_local_index_restored()
+    if not restored and not _registered_index_exists(checkout):
         checks.append(
             PreflightCheck(
                 level="warning",
@@ -181,7 +236,7 @@ def run_preflight() -> PreflightResult:
                 command="mcp-index artifact pull --latest",
             )
         )
-    else:
+    elif restored:  # Readiness below covers an index that this machine built.
         artifact_commit = artifact_identity.get("commit")
         head = git_info.get("head")
         if artifact_commit and head and artifact_commit != head:
@@ -192,7 +247,20 @@ def run_preflight() -> PreflightResult:
                     command="mcp-index artifact sync",
                 )
             )
-        detector, changes = _get_local_drift()
+        try:
+            detector, changes = _get_local_drift()
+        except OSError, subprocess.SubprocessError:
+            changes = []
+            checks.append(
+                PreflightCheck(
+                    level="warning",
+                    message=(
+                        "The restored artifact could not be compared with this checkout, "
+                        "for example because its commit is not here."
+                    ),
+                    command="git fetch",
+                )
+            )
         if changes:
             mode = (
                 "incremental reconcile" if detector.should_use_incremental(changes) else "rebuild"
@@ -204,7 +272,7 @@ def run_preflight() -> PreflightResult:
                     command=(
                         "mcp-index artifact sync"
                         if mode == "incremental reconcile"
-                        else "mcp-index repository sync --force-full"
+                        else _after_edits("mcp-index repository sync --force-full", Path.cwd())
                     ),
                 )
             )
@@ -227,12 +295,12 @@ def run_preflight() -> PreflightResult:
                     and readiness.current_commit != readiness.last_indexed_commit
                 )
                 command = readiness.remediation
-                if rebuild:
+                if rebuild and not readiness.rebuild:
                     root = getattr(repo_info, "path", ".")
                     command = (
                         indexing_disabled_message(root)
                         if indexing_disabled(root)
-                        else "mcp-index repository sync --force-full"
+                        else _after_edits("mcp-index repository sync --force-full", Path(root))
                     )
                 checks.append(
                     PreflightCheck(

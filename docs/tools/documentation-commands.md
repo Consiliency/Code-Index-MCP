@@ -3,245 +3,46 @@
 
 ## Overview
 
-This guide provides implementation details for the AI-optimized documentation maintenance system, consisting of two complementary commands that work together to keep documentation aligned with code.
+`/analyze-docs` and `/update-docs` are instructions for an agent, in
+`.claude/commands/`. Run them only when a person asks for it. Their shell blocks only
+print; every change to a document is an edit the agent makes by hand. The
+[workflow guide](../guides/documentation-workflow.md) shows how to use them.
 
 ## Command Summary
 
-### `/project:analyze-docs`
-Performs comprehensive documentation analysis and generates actionable insights.
+### `/analyze-docs`
 
-**Key Functions:**
-- Discovers and classifies all documentation
-- Analyzes architecture alignment (C4 levels)
-- Detects platform-specific AI guidance
-- Identifies stale framework documentation
-- Scores roadmap items by complexity
-- Generates `markdown-table-of-contents.md`
+- Sorts the tracked Markdown files into agent instructions, READMEs and others
+- Finds a `CLAUDE.md` without an `AGENTS.md` beside it
+- Lists the architecture files: Structurizr (`*.dsl`) for C4 levels 1 to 3, PlantUML
+  (`*.puml`) for level 4
+- Shows `ROADMAP.md` and `docs/status/V14_EXECUTION.md`
+- Lists the files in `ai_docs/` by the date of their last commit
 
-### `/project:update-docs`
-Executes documentation updates based on analysis while respecting governance rules.
+The result is in the agent's answer. No file is saved.
 
-**Key Functions:**
-- Plans updates before execution
-- Migrates custom guidance between files
-- Enhances roadmap with interface-first approach
-- Documents but doesn't modify architecture
-- Updates stale documentation via web search
-- Consolidates multi-platform AI guidance
+### `/update-docs`
 
-## Architecture & Governance
+- Shows uncommitted edits first
+- Prints the files to compare with the code, then has the agent correct them one by one
+- Moves no text between `CLAUDE.md` and `AGENTS.md`, adds no template to `ROADMAP.md`
+  and makes no backup copies: Git is the backup
+- Leaves the architecture files alone; a difference from the code is reported
+- Ends with the number of changed files and the diff summary
 
-### Governance Modes
+## Not Used
 
-**DOCUMENT_ONLY Mode:**
-- Triggered when existing architecture detected
-- Preserves all architectural decisions
-- Only documents divergences
-- Never modifies .dsl or .puml files
-- Creates `implementation-status.md`
+`docs/scripts/ai-guidance-consolidate.sh` rewrites every `AGENTS.md` and drops each line
+without one of its keywords. Neither command runs it.
 
-**CREATE_NEW Mode:**
-- Only for brand new projects
-- Safe to create initial structure
-- Generates starter templates
-- Sets up documentation hierarchy
+## Privacy
 
-### Architecture Alignment
+- The agent's model provider sees the files it reads
+- Web search sends queries to a search service
+- The commands list only files tracked by Git
 
-The commands understand C4 architecture model:
-- **Levels 1-3**: Structurizr DSL (`workspace.dsl`)
-- **Level 4**: PlantUML diagrams (`*.puml`)
+## Changing the Commands
 
-Alignment tracking:
-- Maps implementation to architecture
-- Calculates coverage percentages
-- Documents divergences without judgment
-- Provides recommendations for architects
-
-## AI Platform Integration
-
-### Supported Platforms
-
-**Claude Code:**
-- Memory file: `CLAUDE.md`
-- Uses @import syntax
-- Directory-scoped
-
-**Codex:**
-- Guidance file: `AGENTS.md`
-- Markdown format
-- Directory-scoped
-
-**Cursor:**
-- Rules: `.cursor/rules/*.mdc`
-- YAML/MDC format
-- Repository-scoped
-
-### Smart Consolidation
-
-Instead of duplicating content:
-1. Reads all platform files
-2. Identifies common guidance
-3. Deduplicates intelligently
-4. Generates unified content
-5. Formats for each platform
-
-Result: Single source of truth with platform-specific formatting.
-
-## Implementation Details
-
-### File Discovery
-
-Dynamic discovery approach:
-```bash
-# Find all markdown files
-find . -name "*.md" -type f
-
-# Classify by context
-# - AI_AGENT_CONTEXT: CLAUDE.md, AGENTS.md
-# - HUMAN_CONTEXT: README.md
-# - MIXED_CONTEXT: Other .md files
-
-# Find architecture files
-find . -name "*.dsl" -o -name "*.puml"
-```
-
-### Complexity Scoring
-
-Roadmap items scored 1-5 based on:
-- Integration requirements
-- Migration complexity
-- Refactoring scope
-- Architectural impact
-
-### Next Steps Generation
-
-Creates interface-first development plan:
-1. Container interfaces (external-facing)
-2. Module interfaces (boundaries)
-3. Internal interfaces (integration)
-4. Class design (structure)
-5. Implementation (logic)
-
-Each level includes:
-- File mappings
-- Complexity ratings
-- Parallel execution options
-- AI documentation needs
-
-## Workflow Integration
-
-### Development Iteration Cycle
-
-```mermaid
-graph TD
-    A[Start Iteration] --> B[/project:analyze-docs]
-    B --> C[Review Analysis]
-    C --> D[/project:update-docs]
-    D --> E[AI Development]
-    E --> F[Code Changes]
-    F --> G[End Iteration]
-    G --> A
-```
-
-### Continuous Improvement
-
-Each cycle:
-- Discovers new patterns
-- Updates documentation
-- Improves alignment
-- Reduces technical debt
-
-## Configuration & Customization
-
-### Project-Specific Settings
-
-No configuration files needed - commands adapt to:
-- Project structure
-- Programming languages
-- Architecture patterns
-- Team conventions
-
-### Extension Points
-
-To support new platforms:
-1. Add discovery logic in analyze phase
-2. Define consolidation rules
-3. Specify output format
-4. Test with sample files
-
-## Best Practices
-
-### Do's
-- Run analysis before major changes
-- Review alignment plans before executing
-- Preserve backup directories
-- Document architectural decisions
-- Keep roadmap Next Steps current
-
-### Don'ts
-- Don't modify architecture without architect approval
-- Don't delete backup files immediately
-- Don't skip analysis phase
-- Don't ignore divergence warnings
-
-## Troubleshooting
-
-### Common Scenarios
-
-**"No architecture found"**
-- Normal for new projects
-- CREATE_NEW mode activates
-- Templates will be generated
-
-**"Divergences detected"**
-- Expected as code evolves
-- Document for architect review
-- Don't auto-fix
-
-**"Stale documentation"**
-- Common for fast-moving frameworks
-- Web search updates available
-- Manual update option provided
-
-### Debug Mode
-
-For detailed output:
-```bash
-# Run with verbose logging
-set -x
-/project:analyze-docs
-set +x
-```
-
-## Performance Considerations
-
-- First run may be slower (full discovery)
-- Subsequent runs use cached structure
-- Large codebases: expect 30-60s analysis
-- Updates are incremental when possible
-
-## Security & Privacy
-
-- All operations are local
-- No data sent externally
-- Web search only for public docs
-- Respects .gitignore patterns
-
-## Future Enhancements
-
-Potential improvements:
-- Git integration for change detection
-- Automated PR generation
-- Architecture drift metrics
-- Team analytics dashboard
-
-## Support & Contribution
-
-These commands are part of your project's documentation system. To contribute improvements:
-1. Test changes thoroughly
-2. Update this guide
-3. Maintain backward compatibility
-4. Document new features
-
-Remember: The goal is to make documentation maintenance effortless while preserving human decision-making for architectural choices.
+1. Keep every block free of commands that change files
+2. Try the blocks in a clone and check that `git status` stays empty
+3. Update this guide and the workflow guide

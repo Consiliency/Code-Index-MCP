@@ -16,11 +16,11 @@ from jsonschema import Draft202012Validator
 
 from scripts import semantic_canary as canary
 from scripts.protocol_receipts import (
-    tools_matrix_invocation,
     digest,
     load,
     projection_digest,
     publish,
+    tools_matrix_invocation,
     verify_tools_installed_summary_refusal,
 )
 from tests.integration.test_qdrant_auth_container import authenticated_qdrant  # noqa: F401
@@ -73,15 +73,23 @@ def effect_services(request):
             record("qdrant_ingress")
             body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
             response = httpx.request(
-                self.command, qdrant + self.path, content=body,
-                headers={key: value for key, value in self.headers.items()
-                         if key.lower() in {"api-key", "content-type"}},
-                timeout=10, trust_env=False,
+                self.command,
+                qdrant + self.path,
+                content=body,
+                headers={
+                    key: value
+                    for key, value in self.headers.items()
+                    if key.lower() in {"api-key", "content-type"}
+                },
+                timeout=10,
+                trust_env=False,
             )
             if response.is_success:
                 record("qdrant")
             self.send_response(response.status_code)
-            self.send_header("Content-Type", response.headers.get("Content-Type", "application/json"))
+            self.send_header(
+                "Content-Type", response.headers.get("Content-Type", "application/json")
+            )
             self.send_header("Content-Length", str(len(response.content)))
             self.end_headers()
             self.wfile.write(response.content)
@@ -143,12 +151,28 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
     repo = canary.create_repository(root)
     nested = repo / "nested"
     nested.mkdir()
-    canary.run_quiet(["git", "mv", "catalog.py", "nested/catalog.py"], cwd=repo,
-                     env=canary.git_env(root), code="fixture_move")
     canary.run_quiet(
-        ["git", "-c", "user.name=Tools Test", "-c", "user.email=tools@example.invalid",
-         "-c", "commit.gpgsign=false", "commit", "-qm", "Nest synthetic source"],
-        cwd=repo, env=canary.git_env(root), code="fixture_commit",
+        ["git", "mv", "catalog.py", "nested/catalog.py"],
+        cwd=repo,
+        env=canary.git_env(root),
+        code="fixture_move",
+    )
+    canary.run_quiet(
+        [
+            "git",
+            "-c",
+            "user.name=Tools Test",
+            "-c",
+            "user.email=tools@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Nest synthetic source",
+        ],
+        cwd=repo,
+        env=canary.git_env(root),
+        code="fixture_commit",
     )
     profile_id = "tools-effects"
     env = canary.server_env(
@@ -157,21 +181,33 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
         qdrant_key=qdrant_key,
         profile_id=profile_id,
         profile=canary.build_profile(
-            model=MODEL, dimension=DIMENSION, embedder_url=provider,
-            enrichment_url=provider, enrichment_model="chat", key_env=canary.DEFAULT_EMBEDDER_KEY_ENV,
+            model=MODEL,
+            dimension=DIMENSION,
+            embedder_url=provider,
+            enrichment_url=provider,
+            enrichment_model="chat",
+            key_env=canary.DEFAULT_EMBEDDER_KEY_ENV,
         ),
         key_env=canary.DEFAULT_EMBEDDER_KEY_ENV,
         embedder_key=token,
     )
-    env.update({
-        "MCP_MAX_PLUGIN_WORKERS": "2", "MCP_MAX_MEMORY_MB": "512",
-        "PYTHONNOUSERSITE": "1", "MCP_PROTOCOL_STARTUP_WITNESS": "1",
-        "OMP_NUM_THREADS": "2", "OPENBLAS_NUM_THREADS": "2",
-        "MKL_NUM_THREADS": "2", "RAYON_NUM_THREADS": "2",
-    })
+    env.update(
+        {
+            "MCP_MAX_PLUGIN_WORKERS": "2",
+            "MCP_MAX_MEMORY_MB": "512",
+            "PYTHONNOUSERSITE": "1",
+            "MCP_PROTOCOL_STARTUP_WITNESS": "1",
+            "OMP_NUM_THREADS": "2",
+            "OPENBLAS_NUM_THREADS": "2",
+            "MKL_NUM_THREADS": "2",
+            "RAYON_NUM_THREADS": "2",
+        }
+    )
     canary.run_quiet(
         [entrypoint, "repository", "register", str(repo), "--no-auto-sync", "--no-artifacts"],
-        cwd=root, env=env, code="fixture_register",
+        cwd=root,
+        env=env,
+        code="fixture_register",
     )
     observations = {}
     sessions = {}
@@ -246,7 +282,9 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
                 assert readiness["state"] == "missing_index" and readiness["ready"] is False
                 assert payload["query"] == arguments["query"]
                 assert payload["safe_fallback"] == "native_search"
-                assert readiness["remediation"] and payload["remediation"] == readiness["remediation"]
+                assert (
+                    readiness["remediation"] and payload["remediation"] == readiness["remediation"]
+                )
                 record["readiness_state"] = readiness["state"]
                 record["query_matches"] = True
                 record["remediation_matches"] = True
@@ -254,7 +292,9 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
     session = "builder"
     async with open_effect_wire(install, root, env) as builder:
         schemas = await catalog(builder, session)
-        initial, record = await observe(builder, "reindex", "initial_embedding", {"repository": str(repo)})
+        initial, record = await observe(
+            builder, "reindex", "initial_embedding", {"repository": str(repo)}
+        )
         assert initial["mode"] == "staged_full" and initial["mutation_performed"]
         counts = record["provider_and_qdrant_requests"]
         assert counts.get("index_embedding", 0) > 0 and counts.get("qdrant", 0) > 0
@@ -288,8 +328,12 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
             }
         else:
             refusal, _ = await observe(
-                ready, "reindex", "whole_repository_refusal", {"repository": str(repo)},
-                error=True, task=True,
+                ready,
+                "reindex",
+                "whole_repository_refusal",
+                {"repository": str(repo)},
+                error=True,
+                task=True,
             )
             assert refusal["code"] == "task_scope_unsupported"
             assert refusal["mutation_performed"] is False
@@ -297,7 +341,9 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
         scoped = {"repository": str(repo)}
         missing_query = "zztoolsfixturemiss917206"
         empty, empty_record = await observe(
-            ready, "search_code", "ready_empty",
+            ready,
+            "search_code",
+            "ready_empty",
             {**scoped, "query": missing_query, "include_source_metadata": True},
         )
         assert empty["results"] == [] and empty["query"] == missing_query
@@ -307,26 +353,34 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
         empty_record["query_matches"] = True
         empty_record["readiness_state"] = "ready"
         empty_record["commits_match"] = True
-        lexical, record = await observe(ready, "search_code", "lexical_effects",
-                                        {**scoped, "query": "available_balance"})
+        lexical, record = await observe(
+            ready, "search_code", "lexical_effects", {**scoped, "query": "available_balance"}
+        )
         record["fixture_file_hits"] = sum(
             Path(hit["file"]).name == expected_file for hit in lexical["results"]
         )
         assert record["fixture_file_hits"] > 0
         assert record["provider_and_qdrant_requests"] == {}
-        semantic, record = await observe(ready, "search_code", "semantic_effects",
-                                         {**scoped, "query": query, "semantic": True})
+        semantic, record = await observe(
+            ready, "search_code", "semantic_effects", {**scoped, "query": query, "semantic": True}
+        )
         collection = canary.check_search(semantic, expected_file, profile_id)
-        assert semantic["query"] == query and semantic["semantic_fallback_status"] == "not_attempted"
+        assert (
+            semantic["query"] == query and semantic["semantic_fallback_status"] == "not_attempted"
+        )
         validator = Draft202012Validator(schemas["search_code"])
         for refusal_code, refusal_status in (
             ("semantic_not_ready", "refused_not_ready"),
             ("semantic_search_failed", "failed_runtime"),
         ):
-            assert not validator.is_valid({
-                "error": "Missing parameter", "details": "Query required",
-                "code": refusal_code, "results": semantic["results"],
-            })
+            assert not validator.is_valid(
+                {
+                    "error": "Missing parameter",
+                    "details": "Query required",
+                    "code": refusal_code,
+                    "results": semantic["results"],
+                }
+            )
             assert not validator.is_valid({**semantic, "semantic_fallback_status": refusal_status})
         success_without_code = {key: value for key, value in semantic.items() if key != "code"}
         assert validator.is_valid(success_without_code)
@@ -342,8 +396,13 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
         assert record["provider_and_qdrant_requests"].get("qdrant", 0) > 0
         refuse_query.set()
         try:
-            refused, record = await observe(ready, "search_code", "provider_refused",
-                                            {**scoped, "query": query, "semantic": True}, error=True)
+            refused, record = await observe(
+                ready,
+                "search_code",
+                "provider_refused",
+                {**scoped, "query": query, "semantic": True},
+                error=True,
+            )
         finally:
             refuse_query.clear()
         assert refused["code"] == "semantic_search_failed"
@@ -363,13 +422,17 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
             seed.commit()
             try:
                 not_ready, record = await observe(
-                    ready, "search_code", "vectors_unlinked",
-                    {**scoped, "query": query, "semantic": True}, error=True,
+                    ready,
+                    "search_code",
+                    "vectors_unlinked",
+                    {**scoped, "query": query, "semantic": True},
+                    error=True,
                 )
             finally:
                 seed.executemany(
                     "INSERT INTO semantic_points(profile_id, chunk_id, point_id, collection) "
-                    "VALUES (?, ?, ?, ?)", links,
+                    "VALUES (?, ?, ?, ?)",
+                    links,
                 )
                 seed.commit()
         assert not_ready["code"] == "semantic_not_ready" and not_ready["results"] == []
@@ -382,7 +445,9 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
             {**not_ready, "semantic_fallback_status": "failed_runtime"}
         )
 
-        [(file_id,)] = rows(database, "SELECT id FROM files WHERE relative_path = ?", (expected_file,))
+        [(file_id,)] = rows(
+            database, "SELECT id FROM files WHERE relative_path = ?", (expected_file,)
+        )
         keys = rows(database, "SELECT chunk_id FROM code_chunks WHERE file_id = ?", (file_id,))
         assert keys
         with closing(sqlite3.connect(database)) as seed:
@@ -393,11 +458,21 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
             seed.commit()
 
         def derived():
-            summaries = rows(database, "SELECT chunk_hash, summary_text, prompt_fingerprint "
-                             "FROM chunk_summaries WHERE file_id = ? ORDER BY chunk_hash", (file_id,))
-            mapping = rows(database, "SELECT chunk_id, point_id FROM semantic_points "
-                           "WHERE collection = ? ORDER BY chunk_id, point_id", (collection,))
-            vectors = qdrant_points(qdrant, qdrant_key, collection, sorted({pid for _, pid in mapping}))
+            summaries = rows(
+                database,
+                "SELECT chunk_hash, summary_text, prompt_fingerprint "
+                "FROM chunk_summaries WHERE file_id = ? ORDER BY chunk_hash",
+                (file_id,),
+            )
+            mapping = rows(
+                database,
+                "SELECT chunk_id, point_id FROM semantic_points "
+                "WHERE collection = ? ORDER BY chunk_id, point_id",
+                (collection,),
+            )
+            vectors = qdrant_points(
+                qdrant, qdrant_key, collection, sorted({pid for _, pid in mapping})
+            )
             return summaries, mapping, sorted(vectors, key=lambda point: point["id"])
 
         before = derived()
@@ -422,7 +497,9 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
             }
 
         warmup, record = await observe(
-            ready, "search_code", "configured_warmup_refusal",
+            ready,
+            "search_code",
+            "configured_warmup_refusal",
             {**scoped, "query": "available_balance"},
         )
         assert warmup["results"] and status["summarization"]["available"] is False
@@ -431,20 +508,37 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
         record["writer_available"] = False
         for name, outcome, args in (
             ("write_summaries", "configured_writer_refusal", scoped),
-            ("summarize_sample", "configured_read_refusal", {"paths": [str(source)], "persist": False}),
-            ("summarize_sample", "configured_write_refusal", {"paths": [str(source)], "persist": True}),
+            (
+                "summarize_sample",
+                "configured_read_refusal",
+                {"paths": [str(source)], "persist": False},
+            ),
+            (
+                "summarize_sample",
+                "configured_write_refusal",
+                {"paths": [str(source)], "persist": True},
+            ),
         ):
             _, record = await observe(ready, name, outcome, args, error=True)
-            verify_tools_installed_summary_refusal(f"tools.{name}.sync.{outcome}", record, schemas[name])
+            verify_tools_installed_summary_refusal(
+                f"tools.{name}.sync.{outcome}", record, schemas[name]
+            )
             assert record["provider_and_qdrant_requests"] == {}
             record_unchanged(record)
             record["refusal"] = "summarization_unavailable"
         if not modern:
             _, record = await observe(
-                ready, "write_summaries", "configured_writer_refusal", scoped, error=True, task=True,
+                ready,
+                "write_summaries",
+                "configured_writer_refusal",
+                scoped,
+                error=True,
+                task=True,
             )
             verify_tools_installed_summary_refusal(
-                "tools.write_summaries.task.configured_writer_refusal", record, schemas["write_summaries"],
+                "tools.write_summaries.task.configured_writer_refusal",
+                record,
+                schemas["write_summaries"],
             )
             assert record["provider_and_qdrant_requests"] == {}
             record_unchanged(record)
@@ -452,9 +546,21 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
 
         source.unlink()
         canary.run_quiet(
-            ["git", "-c", "user.name=Tools Test", "-c", "user.email=tools@example.invalid",
-             "-c", "commit.gpgsign=false", "commit", "-qam", "Remove synthetic source"],
-            cwd=repo, env=env, code="fixture_commit",
+            [
+                "git",
+                "-c",
+                "user.name=Tools Test",
+                "-c",
+                "user.email=tools@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qam",
+                "Remove synthetic source",
+            ],
+            cwd=repo,
+            env=env,
+            code="fixture_commit",
         )
         rebuilt, record = await observe(ready, "reindex", "delete_source", scoped)
         assert rebuilt["mode"] == "staged_full" and rebuilt["mutation_performed"]
@@ -462,40 +568,69 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
         replaced_generation = published_generation(root)
         assert replacement != database
         assert replaced_generation != generation
-        assert rows(replacement, "SELECT id FROM files WHERE relative_path = ?", (expected_file,)) == []
+        assert (
+            rows(replacement, "SELECT id FROM files WHERE relative_path = ?", (expected_file,))
+            == []
+        )
         for (chunk_id,) in keys:
-            assert rows(replacement, "SELECT 1 FROM chunk_summaries WHERE chunk_hash = ?", (chunk_id,)) == []
-            assert rows(replacement, "SELECT 1 FROM semantic_points WHERE chunk_id = ?", (chunk_id,)) == []
+            assert (
+                rows(replacement, "SELECT 1 FROM chunk_summaries WHERE chunk_hash = ?", (chunk_id,))
+                == []
+            )
+            assert (
+                rows(replacement, "SELECT 1 FROM semantic_points WHERE chunk_id = ?", (chunk_id,))
+                == []
+            )
         new_mapping = rows(replacement, "SELECT DISTINCT collection, point_id FROM semantic_points")
         assert new_mapping
         new_collections = {new_collection for new_collection, _ in new_mapping}
         assert collection not in new_collections
         for new_collection in new_collections:
             assert qdrant_points(qdrant, qdrant_key, new_collection, previous_ids) == []
-        record.update({
-            "generation_replaced": True,
-            "generation_before_sha256": generation,
-            "generation_after_sha256": replaced_generation,
-            "removed_summaries": len(before[0]),
-            "removed_source_points_from_active_generation": len(previous_ids),
-            "retained_old_generation_points": len(qdrant_points(qdrant, qdrant_key, collection, previous_ids)),
-        })
+        record.update(
+            {
+                "generation_replaced": True,
+                "generation_before_sha256": generation,
+                "generation_after_sha256": replaced_generation,
+                "removed_summaries": len(before[0]),
+                "removed_source_points_from_active_generation": len(previous_ids),
+                "retained_old_generation_points": len(
+                    qdrant_points(qdrant, qdrant_key, collection, previous_ids)
+                ),
+            }
+        )
 
         def catalog_derivatives(index):
-            return rows(index, """
+            return rows(
+                index,
+                """
                 SELECT c.chunk_id, c.content, s.prompt_fingerprint, p.collection, p.point_id
                 FROM files f JOIN code_chunks c ON c.file_id = f.id
                 JOIN chunk_summaries s ON s.chunk_hash = c.chunk_id
                 JOIN semantic_points p ON p.chunk_id = c.chunk_id
                 WHERE f.relative_path = 'nested/catalog.py' AND p.profile_id = ?
                 ORDER BY c.line_start, c.line_end, c.chunk_id
-            """, (profile_id,))
+            """,
+                (profile_id,),
+            )
 
         def catalog_points(derivatives):
             return {
-                name: sorted(qdrant_points(qdrant, qdrant_key, name, sorted({
-                    point_id for _, _, _, collection_name, point_id in derivatives if collection_name == name
-                })), key=lambda point: point["id"])
+                name: sorted(
+                    qdrant_points(
+                        qdrant,
+                        qdrant_key,
+                        name,
+                        sorted(
+                            {
+                                point_id
+                                for _, _, _, collection_name, point_id in derivatives
+                                if collection_name == name
+                            }
+                        ),
+                    ),
+                    key=lambda point: point["id"],
+                )
                 for name in {row[3] for row in derivatives}
             }
 
@@ -505,9 +640,21 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
         target = nested / "catalog.py"
         target.write_text(target.read_text() + "\ndef tools_amended_source():\n    return 917206\n")
         canary.run_quiet(
-            ["git", "-c", "user.name=Tools Test", "-c", "user.email=tools@example.invalid",
-             "-c", "commit.gpgsign=false", "commit", "-qam", "Amend synthetic source"],
-            cwd=repo, env=env, code="fixture_commit",
+            [
+                "git",
+                "-c",
+                "user.name=Tools Test",
+                "-c",
+                "user.email=tools@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qam",
+                "Amend synthetic source",
+            ],
+            cwd=repo,
+            env=env,
+            code="fixture_commit",
         )
         amended, record = await observe(ready, "reindex", "amend_source", scoped)
         assert amended["mode"] == "staged_full" and amended["mutation_performed"]
@@ -523,10 +670,13 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
         previous_catalog_ids = {row[4] for row in original_catalog}
         replacement_ids = {row[4] for row in amended_rows} - previous_catalog_ids
         assert replacement_ids
-        assert replacement_ids <= {point["id"] for points in amended_points.values() for point in points}
+        assert replacement_ids <= {
+            point["id"] for points in amended_points.values() for point in points
+        }
         assert catalog_points(original_catalog) == original_points
         record.update(
-            generation_replaced=True, generation_before_sha256=replaced_generation,
+            generation_replaced=True,
+            generation_before_sha256=replaced_generation,
             generation_after_sha256=amended_generation,
             original_collections_sha256=projection_digest(sorted(original_points)),
             amended_collections_sha256=projection_digest(sorted(amended_points)),
@@ -544,7 +694,9 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
         merged_generation = published_generation(root)
         assert merged_database != amended_database
         assert merged_generation != amended_generation
-        assert rows(merged_database, "SELECT 1 FROM files WHERE relative_path = 'nested/catalog.py'")
+        assert rows(
+            merged_database, "SELECT 1 FROM files WHERE relative_path = 'nested/catalog.py'"
+        )
         record["generation_replaced"] = True
         record["generation_before_sha256"] = amended_generation
         record["generation_after_sha256"] = merged_generation
@@ -552,26 +704,36 @@ async def test_packaged_tool_effects(tmp_path, era, effect_services):
         merged_points = catalog_points(merged_catalog)
         assert merged_catalog and merged_points and published_commit(root) == amended_commit
         assert {row[0] for row in amended_rows} <= {row[0] for row in merged_catalog}
-        assert replacement_ids <= {point["id"] for points in merged_points.values() for point in points}
+        assert replacement_ids <= {
+            point["id"] for points in merged_points.values() for point in points
+        }
         record["collections_sha256"] = projection_digest(sorted(merged_points))
         record["collections_reused"] = merged_points.keys() == amended_points.keys()
         record["same_commit"] = True
         record["same_commit_point_membership"] = True
         for label, points_by_collection in (("amended", amended_points), ("merged", merged_points)):
             matching = sorted(
-                (point for points in points_by_collection.values() for point in points
-                 if point["id"] in replacement_ids), key=lambda point: point["id"]
+                (
+                    point
+                    for points in points_by_collection.values()
+                    for point in points
+                    if point["id"] in replacement_ids
+                ),
+                key=lambda point: point["id"],
             )
             assert {point["id"] for point in matching} == replacement_ids
             record[f"{label}_point_values_sha256"] = projection_digest(matching)
 
         if not modern:
             before_task_requests = counters()
-            reply = await ready.call("tools/call", {
-                "name": "reindex",
-                "arguments": {"path": str(nested / "catalog.py")},
-                "task": {"ttl": 60_000},
-            })
+            reply = await ready.call(
+                "tools/call",
+                {
+                    "name": "reindex",
+                    "arguments": {"path": str(nested / "catalog.py")},
+                    "task": {"ttl": 60_000},
+                },
+            )
             assert "task" in reply["result"], {
                 "fields": sorted(reply["result"]),
                 "code": reply["result"].get("structuredContent", {}).get("code"),

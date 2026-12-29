@@ -39,7 +39,7 @@ caps `mcp>=1.27,<2`, and `release_smoke.py --unconstrained` (part of
 `1.4.1`) were yanked on PyPI for the unbounded `mcp` requirement. After
 `1.6.0` was published, `1.2.0` and its release candidates were yanked for the
 same reason, and the abandoned `2.14.x`/`2.15.0a1` line is yanked. Only `1.5.1`
-and `1.6.0` remain installable.
+and `1.6.0` are not yanked; an exact `==` pin still installs a yanked version.
 
 The previous fully accepted release, `v1.4.1` (Code-Index-MCP#97), was published
 October 13, 2026 and delivered-accepted as recorded in
@@ -77,8 +77,8 @@ repairs are NOT version-only, so that comparator must refuse inheritance of
 the old pilot. A fresh candidate-bound pilot and metadata-signature validation
 are required before acceptance. The owner approved one replacement synthetic-local
 pilot and one digest-only signing validation on September 15, 2026. The pilot
-allowance was consumed by its first admission; signing remains unused. The
-old ledger and consumed signing job are not reusable authorizations.
+allowance was consumed by its first admission. The old ledger and
+consumed signing job are not reusable authorizations.
 
 The September 15 pilot admitted one 33-unit request before an unknown provider
 transport outcome. Its ledger remains blocked and read-only. The owner approved
@@ -90,8 +90,8 @@ pilot failed the semantic search p95 limit and its allowance is consumed. The
 owner later amended concurrency to one in-flight request per provider role and
 conditionally approved one more pilot under
 `v13-prep-178b8328-20261012-synthetic-local` and
-`.phase-loop/runs/v13-PILOT-allowance-20261012/`. It runs only after every gate
-and four new exact-candidate approvals pass. The
+`.phase-loop/runs/v13-PILOT-allowance-20261012/`. That pilot passed on October 12
+for candidate `799d9e8`. Its allowance and the one signing dispatch are consumed. The
 distinct `--renewed-pilot-root` validator requires matching clean source, wheel,
 lock, offline/browser/rehearsal/live proof and the canonical ledger. The legacy
 version-only comparator must still reject these runtime repairs. Signing is
@@ -146,7 +146,7 @@ an approval substitute. Any candidate edit after review requires renewed review.
    available. Fetch protected main, confirm merge/source content and version
    inputs, and record independent publication authorization outside that tree.
 4. Check PyPI, GHCR, GitHub release and tag state for collisions or partial effects.
-   Dispatch `Release Automation` once with `mode=publish`, `version=v1.6.0`,
+   Dispatch `Release Automation` once with `mode=publish`, `version=v<new-version>`,
    `auto_merge=false`, `expected_commit=<recorded-main-sha>`,
    `expected_tree=<accepted-tree-sha>`, and `--ref main` only after the SHIP gate.
 5. Record workflow/run, tag/source, wheel/sdist/image digests and attestations.
@@ -189,7 +189,9 @@ interpreter and gateway first. Historical replay requires the delivered
 bytes and a compatible reviewed harness. A new build cannot complete a
 historical evidence gap. For PMCP, run `v13_pmcp_pilot.py --mode prepare --root <owned-root> --wheel
 <downloaded-wheel> --wheel-sha256 <registry-sha256>`, then offline, rehearsal and
-browser modes against that manifest. These supplied-artifact paths never build
+browser modes against that manifest. `<owned-root>` must be a new directory
+`.phase-loop/runs/v13-PILOT-<name>` in the checkout, and browser mode also needs
+`--inspector <path>`. These supplied-artifact paths never build
 a replacement wheel or image. Record the registry digest independently before
 passing it to the runner; a locally calculated checksum alone is not registry proof.
 For an older image signed after publication by `sign-published-image.yml`, run
@@ -457,17 +459,20 @@ reranking safety. Fleet indexing needs a separate budget and cohort decision.
 
 Index authority covers committed content on the registered tracked branch only.
 Tracked local edits refuse indexed queries until committed and reconciled; use
-native search during that interval. Failed staged builds also remain fenced until
-a successful rebuild. Unregistered watcher contexts refuse mutation explicitly.
+native search during that interval. A failed or interrupted staged build publishes
+nothing. If the published index was healthy and is untouched, it stays in service and
+is judged by its own commit. A failed `reindex` tool call or a replaced index file
+leaves it refused until a rebuild; see [the support matrix](../SUPPORT_MATRIX.md) for
+the exact cases. Unregistered watcher contexts refuse mutation explicitly.
 Older registries that recorded `main` for an actual `master` repository need
 re-registration with the correct tracked branch.
 
-In this release, old and failed generations are retained deliberately. Rebuilds snapshot the whole
+Through `1.5.1`, old and failed generations are retained deliberately. Rebuilds snapshot the whole
 committed tree and may copy retained vectors; capacity and latency must be measured
 before scaling. The first generation rebuild after upgrading legacy vector storage
-may re-embed the corpus and needs a separate inference budget. No automatic garbage
-collection or fleet indexing is authorized by this release. Later builds that include
-Consiliency/Code-Index-MCP#114 bound retention instead: each successful publication
+may re-embed the corpus and needs a separate inference budget. Fleet indexing is not
+authorized. `1.6.0` and later builds, which include
+Consiliency/Code-Index-MCP#114, bound retention instead: each successful publication
 keeps the live generation plus `MCP_INDEX_GENERATION_RETENTION` (default 2) previous
 generations and prunes older generations that build recorded. Generations from before
 the upgrade, registry-referenced, pinned (`<id>.keep`) and still-open generations are

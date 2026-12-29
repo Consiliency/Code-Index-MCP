@@ -1,7 +1,9 @@
 # Dynamic Plugin Loading System
 
-> **Beta status**: Current release-surface examples should assume the
-> `1.2.0-rc8` prerelease channel unless a section is explicitly historical.
+> **Historical.** This page was last updated for `1.2.0-rc8`. The discovery and
+> loader described here find no bundled plugins and load none. The server loads
+> plugins with `PluginFactory` (`mcp_server/plugins/plugin_factory.py`). For
+> current language support see [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md).
 
 ## Overview
 

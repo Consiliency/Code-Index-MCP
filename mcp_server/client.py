@@ -6,7 +6,7 @@ import sqlite3
 import subprocess
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from mcp_server.cli.bootstrap import initialize_stateless_services
 from mcp_server.config.env_vars import get_index_git_timeout_seconds
@@ -16,17 +16,22 @@ from mcp_server.core.ignore_patterns import build_walker_filter
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.core.repo_resolver import RepoResolver, run_repository_mutation
 from mcp_server.dispatcher.protocol import DispatcherProtocol, RoleRequest
+from mcp_server.dispatcher.simple_dispatcher import REINDEX_UNSUPPORTED, SimpleDispatcher
 from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadiness,
     SemanticReadiness,
     SemanticReadinessState,
+    fresh_readiness,
     readiness_queryable,
     readiness_snapshot,
+    renewed_readiness_snapshot,
 )
 from mcp_server.indexing.decision_policy import ROLES, Role
+from mcp_server.security.path_allowlist import nothing_found
 from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.storage.store_registry import StoreRegistry
+from mcp_server.utils.query_model_use import track_model_use
 
 from .client_types import (
     ClientReindexResult,
@@ -124,7 +129,10 @@ def _check_query_generation(
     *,
     fresh: bool,
 ) -> tuple[RepositoryReadiness | None, IndexUnavailable | None]:
-    """Keep admission in the snapshot and use the final observation for results."""
+    """Keep admission in the snapshot and use the final observation for results.
+
+    A refusal from here has an empty readiness; see ``query_was_overtaken``.
+    """
     if not isinstance(repo_resolver, RepoResolver):
         return readiness, None
     if ctx is not None:
@@ -139,6 +147,56 @@ def _check_query_generation(
         message="Repository generation changed during query admission or execution.",
         remediation="Re-check readiness and retry against the current generation.",
     )
+
+
+def query_was_overtaken(unavailable: IndexUnavailable | None) -> bool:
+    """Whether the index or the checkout changed under the query, whose state is not yet known."""
+    return unavailable is not None and not unavailable.readiness
+
+
+def current_readiness(repo_resolver: Any, selector: str) -> RepositoryReadiness | None:
+    """Observe the state that a refused query names, if it can be read."""
+    try:
+        with fresh_readiness():
+            readiness = repo_resolver.classify(selector)
+    except Exception:
+        return None
+    return readiness if isinstance(readiness, RepositoryReadiness) else None
+
+
+def _answer_from_current_generation[Answer: (ClientSearchResult, ClientSymbolResult)](
+    run: Callable[[], Answer],
+    repo_resolver: Any,
+    selector: str,
+    cancelled: Callable[[], bool] | None = None,
+) -> Answer:
+    """Run a read-only query, and once more if its index or checkout changed meanwhile.
+
+    Each run resolves the repository itself, so an answer never mixes generations.
+    One git observation per checkout admits a run and builds its context; only the
+    recheck after the query observes git again (#145).
+    """
+    with track_model_use() as use:
+        with readiness_snapshot():
+            answer = run()
+        if cancelled is not None and cancelled():
+            return answer
+        if query_was_overtaken(answer.index_unavailable) and use.repeatable:
+            with renewed_readiness_snapshot():
+                answer = run()
+    unavailable = answer.index_unavailable
+    if unavailable is None or not query_was_overtaken(unavailable):
+        return answer
+    current = current_readiness(repo_resolver, selector)
+    if current is None:
+        return answer
+    state = current.to_dict()
+    # A state of ``ready`` needs no repair, only another try.
+    remediation = (not current.ready and current.remediation) or unavailable.remediation
+    unavailable = replace(unavailable, readiness=state, remediation=remediation)
+    if isinstance(answer, ClientSearchResult):
+        answer = replace(answer, remediation=remediation)
+    return replace(answer, readiness=state, index_unavailable=unavailable)
 
 
 def _unavailable_search(
@@ -290,7 +348,9 @@ def execute_search_service(
     workspace_root: Path | None = None,
     ctx: RepoContext | None = None,
     role_request: RoleRequest | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> ClientSearchResult:
+    """Search one repository; ``cancelled`` says that nobody waits for a second run."""
     if options.role is not None:
         if type(options.role) is not str or options.role not in ROLES:
             raise ClientValidationError("Invalid query", "Invalid search role")
@@ -313,9 +373,11 @@ def execute_search_service(
         )
     except SearchRequestError as exc:
         return _search_error(options, exc.code, str(exc))
-    # One git observation per checkout admits the query and builds its
-    # context; only the post-query recheck observes git again (#145).
-    with readiness_snapshot():
+    skipped = role_request.diagnostics if role_request is not None else None
+
+    def run() -> ClientSearchResult:
+        if role_request is not None:
+            role_request.diagnostics = skipped
         return _execute_search_service(
             dispatcher=dispatcher,
             repo_resolver=repo_resolver,
@@ -324,6 +386,17 @@ def execute_search_service(
             ctx=ctx,
             role_request=role_request,
         )
+
+    if ctx is not None:
+        # Only the caller that resolved this context can resolve it again.
+        with readiness_snapshot():
+            return run()
+    return _answer_from_current_generation(
+        run,
+        repo_resolver,
+        options.repository or str(workspace_root or Path.cwd()),
+        cancelled,
+    )
 
 
 def _execute_search_service(
@@ -482,7 +555,7 @@ def _search_in_generation(
     return ClientSearchResult(
         query=options.query,
         results=matches,
-        message=None if matches else "No results found in index",
+        message=None if matches else nothing_found("No results found in index"),
         readiness=readiness.to_dict() if readiness is not None else None,
         semantic_requested=options.semantic,
         semantic_source="semantic" if options.semantic else None,
@@ -647,9 +720,11 @@ class IndexItClient:
         *,
         repository: str | Path | None = None,
     ) -> ClientSymbolResult:
-        # Same single-observation admission as search (#145).
-        with readiness_snapshot():
-            return self._symbol_lookup(symbol, repository=repository)
+        return _answer_from_current_generation(
+            lambda: self._symbol_lookup(symbol, repository=repository),
+            self.repo_resolver,
+            str(repository or self.workspace_root or Path.cwd()),
+        )
 
     def _symbol_lookup(
         self,
@@ -715,7 +790,7 @@ class IndexItClient:
             return ClientSymbolResult(
                 symbol=symbol,
                 found=False,
-                message=f"Symbol '{symbol}' not found in index",
+                message=nothing_found(f"Symbol '{symbol}' not found in index"),
                 readiness=readiness.to_dict() if readiness is not None else None,
             )
         if isinstance(result, dict):
@@ -757,6 +832,14 @@ class IndexItClient:
             scope = str(requested)
         else:
             scope = str(self.workspace_root or Path.cwd())
+        if isinstance(self.dispatcher, SimpleDispatcher):
+            # A build would take the index out of service before it fails.
+            return ClientReindexResult(
+                path=str(path) if path is not None else scope,
+                mode=None,
+                mutation_performed=False,
+                message=REINDEX_UNSUPPORTED,
+            )
         readiness = self.repo_resolver.classify(scope)
         if readiness is not None and not readiness.ready:
             return ClientReindexResult(

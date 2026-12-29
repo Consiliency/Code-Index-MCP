@@ -214,3 +214,9 @@ def test_tool_input_schemas_are_explicit_about_additional_properties_and_default
     summarize_schema = tools["summarize_sample"].input_schema["properties"]
     assert summarize_schema["n"]["default"] == 3
     assert summarize_schema["persist"]["default"] is False
+
+
+def test_search_descriptions_say_that_the_answers_are_limited_to_the_allowed_roots():
+    tools = _tools_by_name()
+    for tool_name in ("search_code", "symbol_lookup"):
+        assert "leave out files outside MCP_ALLOWED_ROOTS" in tools[tool_name].description

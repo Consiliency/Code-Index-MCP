@@ -1,5 +1,7 @@
 # Qdrant Documentation
 
+> **Background note, written in mid 2025.** The code below is generic example code, not code of this project. Some snippets leave out imports. `client.search` was removed from the locked qdrant-client; use `client.query_points(...).points`, with `query=` for `query_vector=` and `using=` for `vector_name=`.
+
 ## Overview and Key Features
 
 Qdrant is a vector similarity search engine designed to work with high-dimensional vectors produced by neural networks. It provides a production-ready service for storing, searching, and managing vectors with additional payload, making it ideal for semantic search, recommendation systems, and similarity matching applications.
@@ -20,26 +22,12 @@ Qdrant is a vector similarity search engine designed to work with high-dimension
 ### Installing Qdrant
 
 ```bash
-# Using Docker (recommended)
-docker run -p 6333:6333 -v $(pwd)/qdrant_storage:/qdrant/storage qdrant/qdrant
-
-# Using Docker Compose
-cat > docker-compose.yml << EOF
-version: '3.4'
-services:
-  qdrant:
-    image: qdrant/qdrant
-    ports:
-      - "6333:6333"
-      - "6334:6334"
-    volumes:
-      - ./qdrant_storage:/qdrant/storage
-    environment:
-      - QDRANT__SERVICE__GRPC_PORT=6334
-EOF
-
-docker-compose up -d
+# From the repository root; needs an API key
+export QDRANT_API_KEY="<your-key>"
+docker compose -f docker-compose.qdrant.yml up -d
 ```
+
+See [Qdrant authentication](../docs/operations/qdrant-authentication.md).
 
 ### Python Client Installation
 
@@ -54,11 +42,13 @@ pip install "qdrant-client[fastembed]"
 ### Basic Configuration
 
 ```python
+import os
+
 from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, VectorParams, PointStruct
 
 # Local connection
-client = QdrantClient(host="localhost", port=6333)
+client = QdrantClient(url="http://localhost:6333", api_key=os.environ["QDRANT_API_KEY"])
 
 # In-memory mode (for testing)
 client = QdrantClient(":memory:")
@@ -76,7 +66,7 @@ client.create_collection(
 )
 ```
 
-## MCP Server Use Cases
+## Example Use Cases
 
 ### 1. Semantic Code Search
 
@@ -312,7 +302,7 @@ from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, VectorParams, PointStruct
 import re
 from typing import List, Dict, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 
 class DocumentationSearch:
     """Search engine for code documentation."""
@@ -365,7 +355,7 @@ class DocumentationSearch:
             "title": title,
             "content": content,
             "doc_type": doc_type,
-            "indexed_at": datetime.utcnow().isoformat(),
+            "indexed_at": datetime.now(timezone.utc).isoformat(),
             **metadata
         }
         
@@ -532,7 +522,8 @@ class CodeCloneDetector:
                 if isinstance(node, (ast.FunctionDef, ast.ClassDef, ast.Module)):
                     if (node.body and 
                         isinstance(node.body[0], ast.Expr) and
-                        isinstance(node.body[0].value, ast.Str)):
+                        isinstance(node.body[0].value, ast.Constant) and
+                        isinstance(node.body[0].value.value, str)):
                         node.body = node.body[1:]
             
             return ast.unparse(tree)
@@ -1505,7 +1496,6 @@ class QdrantMonitor:
         
         return {
             "status": info.status,
-            "vectors_count": info.vectors_count,
             "indexed_vectors_count": info.indexed_vectors_count,
             "points_count": info.points_count,
             "segments_count": info.segments_count,

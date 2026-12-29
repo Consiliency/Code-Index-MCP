@@ -4,6 +4,8 @@ This directory contains the comprehensive test suite for the Code-Index-MCP proj
 
 ## Test Structure
 
+The main files, out of about 300:
+
 - `conftest.py` - Pytest configuration and shared fixtures
 - `test_gateway.py` - Tests for FastAPI endpoints and API gateway
 - `test_dispatcher.py` - Tests for plugin routing and caching logic
@@ -16,81 +18,66 @@ This directory contains the comprehensive test suite for the Code-Index-MCP proj
 ### Quick Start
 
 ```bash
-# Install dependencies
-pip install -r requirements.txt
-pip install -e .
+# Install dependencies (Python 3.14) and activate the environment
+uv sync --locked --extra dev
+source .venv/bin/activate
 
-# Run all tests
+# Run the default tests: all except `integration` and `slow`, with coverage
 pytest
 
-# Run with coverage
-pytest --cov=mcp_server --cov-report=html
+# Run one file
+pytest --no-cov tests/test_dispatcher.py
 ```
 
 ### Using Make
 
 ```bash
-# Run unit tests only
+# Run the default tests without `benchmark`
 make test
 
-# Run all tests with coverage
+# Run the default tests with an HTML coverage report
 make test-all
-
-# Run specific test categories
-make test-unit
-make test-integration
-make benchmark
 ```
 
 ### Test Categories
 
-Tests are marked with the following categories:
+Markers in use:
 
-- `unit` - Fast, isolated unit tests
 - `integration` - Tests requiring external resources
 - `slow` - Tests that take >1s to run
 - `benchmark` - Performance benchmarks
-- `e2e` - End-to-end tests
-- `requires_db` - Tests requiring database
-- `requires_network` - Tests requiring network
+- `performance` - See `performance/README.md`
+- `requires_network` - May open network connections; in other tests they are refused
+- `live_provider` - May call a hosted provider; needs `RUN_REAL_WORLD_TESTS=1`
+- `requires_gh_auth` - Needs a logged-in `gh`; set `RUN_GH_AUTHENTICATED_TESTS=1`
 
 Run specific categories:
 
 ```bash
-# Only unit tests
-pytest -m "unit"
-
-# Integration tests only
-pytest -m "integration"
-
-# Exclude slow tests
-pytest -m "not slow"
+pytest --no-cov -m integration
+pytest --no-cov -m slow
+pytest --no-cov -m benchmark --benchmark-enable
 ```
+
+`-m` replaces the default filter, so `-m "not slow"` adds the integration tests.
+Without `--no-cov` a partial run usually fails the coverage threshold.
 
 ## Coverage Requirements
 
-The project maintains >80% code coverage. Coverage reports are generated in:
+A run with coverage fails below 35%. Coverage reports are generated in:
 
 - Terminal: Use `--cov-report=term-missing`
 - HTML: `htmlcov/index.html`
-- XML: `coverage.xml` (for CI integration)
+- XML: `coverage.xml`
 
 ## CI/CD Integration
 
-Tests run automatically on:
-
-- Every push to `main` and `develop` branches
-- All pull requests
-- Daily at 2 AM UTC
-
-The CI pipeline includes:
-
-1. **Linting** - Black, isort, flake8, mypy
-2. **Testing** - Multi-OS, multi-Python version matrix
-3. **Coverage** - Upload to Codecov
-4. **Security** - Safety and Bandit scans
-5. **Performance** - Benchmark tests
-6. **Docker** - Build verification
+`ci-cd-pipeline.yml` runs on pushes to `main` and `develop`, on `v*` tags and on pull
+requests to `main`. Its required job runs `make agent-gate` on Ubuntu with Python 3.14.
+The semantic canary test runs beside it against a Qdrant container.
+Tests on macOS and Windows, the real-world and performance suites, benchmarks and a
+Trivy scan run only when started by hand, and cannot fail the run.
+`container-registry.yml` builds and smoke-tests the image.
 
 ## Writing Tests
 
@@ -131,7 +118,7 @@ def test_with_temp_files(temp_code_directory):
 @pytest.mark.benchmark
 def test_performance(benchmark_results):
     """Benchmark critical operations."""
-    from conftest import measure_time
+    from tests.conftest import measure_time
     
     with measure_time("operation_name", benchmark_results):
         # Code to benchmark
@@ -142,10 +129,10 @@ def test_performance(benchmark_results):
 
 ### Common Issues
 
-1. **Import errors**: Ensure package is installed with `pip install -e .`
-2. **Fixture not found**: Check if test file imports from conftest
-3. **Slow tests**: Use `-m "not slow"` to skip slow tests
-4. **Database errors**: Tests use in-memory SQLite by default
+1. **Import errors**: Run `uv sync --locked --extra dev`
+2. **Fixture not found**: Shared fixtures are in `tests/conftest.py`; do not import them
+3. **Slow tests**: Skipped by default
+4. **Database errors**: `sqlite_store` is a new database file under `tmp_path` for each test
 
 ### Debug Mode
 
@@ -166,7 +153,6 @@ pytest --pdb
 When adding new tests:
 
 1. Follow existing naming conventions
-2. Add appropriate markers (`@pytest.mark.unit`, etc.)
+2. Add appropriate markers (`@pytest.mark.slow`, etc.)
 3. Include docstrings explaining what is tested
-4. Aim for >80% coverage of new code
-5. Run `make lint` before committing
+4. Run `make agent-lint-local` before committing

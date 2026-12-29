@@ -8,13 +8,23 @@ import threading
 from pathlib import Path
 from typing import Dict
 
+from mcp_server.config.index_folder import INDEX_FOLDER_NAME, keep_out_of_git
 from mcp_server.core.path_resolver import PathResolver
-from mcp_server.indexing.lock_registry import interrupted_semantic_build, live_rebuild_owner
+from mcp_server.indexing.lock_registry import (
+    distrust_index,
+    failed_build_kept_index,
+    kept_index,
+    serving_rebuild_owner,
+)
 from mcp_server.storage.connection_pool import ConnectionPool
 from mcp_server.storage.repository_registry import RepositoryRegistry
 from mcp_server.storage.sqlite_store import SQLiteStore
 
 logger = logging.getLogger(__name__)
+
+
+class IndexChangedWhileOpening(RuntimeError):
+    """The index file or generation is no longer the registered one."""
 
 
 class StoreRegistry:
@@ -73,29 +83,27 @@ class StoreRegistry:
 
     def is_current(self, repo_id: str, store: SQLiteStore) -> bool:
         """Recheck a borrowed generation before returning authoritative results."""
-        info = self._registry.get(repo_id)
-        return (
-            info is not None
-            and (not info.staleness_reason or self._serving_during_rebuild(info))
-            and store.registry_binding == self.binding(info)
-        )
+        for _attempt in range(2):  # A build can end between the reads of entry and record.
+            info = self._registry.get(repo_id)
+            if info is None:
+                return False
+            if (
+                not info.staleness_reason
+                or failed_build_kept_index(info)
+                or self._serving_during_rebuild(info)
+            ):
+                return store.registry_binding == self.binding(info)
+        return False
 
     @staticmethod
     def _serving_during_rebuild(info) -> bool:
         """The published generation stays current while a live owner rebuilds it (#145).
 
-        So does one whose rebuild died during semantic work, which never
-        touches the published files.
+        So does one whose rebuild or restore died: neither touches the published files.
         """
-        if info.staleness_reason != "index_publication_pending":
-            return False
-        owner = {
-            "registration_id": getattr(info, "registration_id", None),
-            "published_generation": getattr(info, "index_generation", None),
-        }
-        return live_rebuild_owner(
-            Path(info.path), **owner
-        ) is not None or interrupted_semantic_build(Path(info.path), **owner)
+        return info.staleness_reason == "index_publication_pending" and (
+            serving_rebuild_owner(info) is not None or kept_index(info) is not None
+        )
 
     def get(self, repo_id: str) -> SQLiteStore:
         """Return a store bound to the current registration and physical generation."""
@@ -118,13 +126,20 @@ class StoreRegistry:
                 )
                 try:
                     if replaced:
+                        assert info is not None
                         self._registry.update_staleness_reason(
                             repo_id, "partial_index_failure", expected_owner=info
+                        )
+                        # Putting the old file back later proves nothing.
+                        distrust_index(
+                            Path(info.path),
+                            registration_id=info.registration_id,
+                            published_generation=info.index_generation,
                         )
                 finally:
                     retired.close()
                 if replaced:
-                    raise RuntimeError(
+                    raise IndexChangedWhileOpening(
                         "Index file replaced outside generation publication; rebuild required"
                     )
             if info is None:
@@ -132,6 +147,7 @@ class StoreRegistry:
             assert expected is not None
             index_path = str(info.index_path)
             Path(index_path).parent.mkdir(parents=True, exist_ok=True)
+            keep_out_of_git(Path(info.path) / INDEX_FOLDER_NAME)
             pool = ConnectionPool(
                 factory=lambda p=index_path: sqlite3.connect(p, check_same_thread=False),
                 size=4,
@@ -145,7 +161,9 @@ class StoreRegistry:
                     or actual[:-1] != expected[:-1]
                     or (expected[-1] is not None and expected[-1] != actual[-1])
                 ):
-                    raise RuntimeError("Repository generation changed while opening its index")
+                    raise IndexChangedWhileOpening(
+                        "Repository generation changed while opening its index"
+                    )
                 store.registry_binding = actual
             except BaseException:
                 pool.close_all()

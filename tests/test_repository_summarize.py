@@ -16,7 +16,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -215,9 +215,9 @@ def _summaries(ctx) -> dict[str, tuple]:
 def _summarize(ctx, *args: str, selector: str | None = None, as_json: bool = True):
     """Run the command in-process.
 
-    pytest.ini enables ``log_cli``, whose live logging resets ``sys.stdout``
-    around every record and so defeats ``CliRunner``'s stream swap; fixture
-    capture (``capsys``) is restored correctly, so the command runs under it.
+    Live logging (``-o log_cli=true``) resets ``sys.stdout`` around every record
+    and so defeats ``CliRunner``'s stream swap; fixture capture (``capsys``) is
+    restored correctly, so the command runs under it.
     """
     capsys = ctx["capsys"]
     capsys.readouterr()
@@ -324,6 +324,57 @@ def test_prefilled_summaries_are_reused_by_the_next_staged_rebuild(prefill):
         published.registry_entry, published.sqlite_store
     )
     assert semantic.ready, semantic.to_dict()
+
+
+def test_imported_history_leaves_semantic_readiness_as_it_was(prefill, monkeypatch):
+    from mcp_server.cli import history_commands
+    from mcp_server.core.repo_resolver import RepoResolver
+    from mcp_server.indexing.github_issues import GitHubIssueFetchOptions
+    from tests.test_history_issue_cli import _issue
+
+    ctx = prefill
+    manager, repo_id = ctx["manager"], ctx["repo_id"]
+
+    def readiness():
+        ReadinessClassifier.clear_index_inspection_cache()
+        published = manager._resolve_ctx(repo_id)
+        return ReadinessClassifier.classify_semantic_registered(
+            published.registry_entry, published.sqlite_store
+        )
+
+    rebuilt, _provider = _semantic_force_full(ctx)
+    assert rebuilt.action == "full_index", (rebuilt.error, rebuilt.semantic)
+    before = readiness()
+    assert before.ready, before.to_dict()
+
+    monkeypatch.setattr(history_commands, "fetch_github_issues", lambda _: [_issue(7, "token")])
+    client = SimpleNamespace(repo_resolver=RepoResolver(ctx["registry"], manager.store_registry))
+    client.repo_resolver._index_manager = manager
+    monkeypatch.setattr("mcp_server.client.open_client", lambda **_: nullcontext(client))
+    monkeypatch.setenv("MCP_REPO_REGISTRY", str(ctx["registry"].registry_path))
+    monkeypatch.chdir(ctx["repo"])
+    assert history_commands._import_history(GitHubIssueFetchOptions(repo="owner/repo"))["stored"]
+    assert any(chunk.startswith("history:") for chunk in _chunk_ids(ctx))
+
+    # Nothing uses a summary of an imported issue, so none is made.
+    ctx["summarizer"].calls.clear()
+    result, _payload = _summarize(ctx)
+    assert result.exit_code == 0, result.output
+    assert ctx["summarizer"].calls == []
+    assert not any(chunk.startswith("history:") for chunk in _summaries(ctx))
+
+    after = readiness()
+    assert after.ready, after.to_dict()
+    # Every generation has its own collection; the counts stay the same.
+    assert after.evidence == {**before.evidence, "collection": after.evidence["collection"]}
+
+    # A source chunk without its summary or vector still counts.
+    ordinary = min(chunk for chunk in _chunk_ids(ctx) if not chunk.startswith("history:"))
+    store = manager._resolve_ctx(repo_id).sqlite_store
+    for table, column in (("semantic_points", "chunk_id"), ("chunk_summaries", "chunk_hash")):
+        with store._get_connection() as conn:
+            conn.execute(f"DELETE FROM {table} WHERE {column} = ?", (ordinary,))
+        assert not readiness().ready
 
 
 def test_documented_first_build_survives_a_commit_and_a_stopped_build(prefill, monkeypatch):
@@ -471,8 +522,31 @@ def test_text_only_sync_keeps_summaries_without_a_profile_file(tmp_path):
 
     succeed("sync")
     assert summaries() == prefilled
-    succeed("sync", "--force-full")
+    kept = command("sync", "--force-full")
     assert summaries() == prefilled
+    assert kept.returncode == 0 and "saved summaries" not in kept.stderr
+
+    # With other settings they are dropped, and the command says so.
+    other = {
+        "provider": "voyage",
+        "model_name": "fixture",
+        "model_version": "1",
+        "vector_dimension": 1024,
+        "distance_metric": "cosine",
+        "normalization_policy": "provider-default",
+        "chunk_schema_version": "2.0",
+        "chunker_version": "fixture",
+    }
+    dropped = command(
+        "sync",
+        "--force-full",
+        SEMANTIC_PROFILES_JSON=json.dumps({"other": other}),
+        SEMANTIC_DEFAULT_PROFILE="other",
+    )
+    assert dropped.returncode == 0, dropped.stdout + dropped.stderr
+    assert summaries() == set()
+    assert f"drops {len(prefilled)} saved summaries of unchanged files" in dropped.stderr
+    assert "from semantic profile 'legacy-default', not 'other'" in dropped.stderr
 
 
 def test_broken_profile_file_does_not_stop_an_incremental_text_only_sync(prefill, caplog):
@@ -493,13 +567,14 @@ def test_broken_profile_file_does_not_stop_an_incremental_text_only_sync(prefill
     assert ReadinessClassifier.classify_registered(published).ready
     assert f"(ParserError); check {broken}" in caplog.text
 
-    # A semantic build must still refuse the file instead of guessing a profile.
-    caplog.clear()
+    # A semantic build publishes its text too, but guesses no profile and embeds nothing.
     ctx["settings"].semantic_search_enabled = True
-    refused, _provider = _semantic_force_full(ctx)
-    assert refused.action == "failed"
-    assert "ParserError" in refused.error
-    assert "Continuing with text only" not in caplog.text
+    built, provider = _semantic_force_full(ctx)
+    assert built.action == "full_index", built.error
+    assert built.semantic_incomplete["stage"] == "settings"
+    assert "(ParserError)" in built.semantic_incomplete["error"]
+    assert ctx["registry"].get(ctx["repo_id"]).index_profile == published.index_profile
+    assert not provider.calls
 
 
 def test_limit_windows_resume_with_only_the_missing_chunks(prefill):

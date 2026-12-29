@@ -69,9 +69,9 @@ def demo_cli_commands():
     commands = [
         ("mcp-index init", "Initialize index management in any repo"),
         ("mcp-index build", "Build index locally"),
-        ("mcp-index push", "Upload to GitHub artifacts"),
+        ("mcp-index push", "Not available: the GitHub workflow uploads the archive"),
         ("mcp-index pull", "Download latest index"),
-        ("mcp-index sync", "Smart sync (pull if needed, push if newer)"),
+        ("mcp-index sync", "Pull if there is no local index, else say whether it is up to date"),
         ("mcp-index info", "Show current index status"),
         ("mcp-index list", "List available artifacts"),
         ("mcp-index toggle --disable", "Disable indexing")

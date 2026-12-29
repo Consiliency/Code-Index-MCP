@@ -48,39 +48,131 @@ This guide shows how to set up semantic search for Code-Index-MCP with:
 ## Quick Start
 
 ```bash
-python scripts/cli/mcp_cli.py setup semantic
+mcp-index setup semantic
 ```
 
 The command performs preflight checks and, by default, starts local Qdrant if it is not reachable.
-For the active profile, the preflight is fail-closed: it can block semantic
-vector writes before `SEMPIPE` if chat reachability, embedding dimension, or
-collection shape do not match the configured contract.
-When the only blocker is `collection_missing`, the non-dry-run setup path now
+Starting Qdrant needs Docker, `QDRANT_API_KEY` set, and the file
+`docker-compose.qdrant.yml` in the current folder, as in a source checkout, or
+named by `QDRANT_COMPOSE_FILE`.
+Without the key nothing is started. Set `QDRANT_URL` as well, or index builds
+do not use this server.
+
+If the chat endpoint, the embedding dimension or the collection does not match
+the active profile, the command names the blocker. The HTTP gateway
+(`mcp-index serve`) then turns semantic search off, and updates written directly
+to the current index write no vectors. Staged builds, such as
+`mcp-index repository sync`, do not use this result: they check the embedding
+endpoint and their own collection.
+When the only blocker is `collection_missing`, the non-dry-run setup path
 reports a `collection bootstrap` outcome and creates the active profile
-collection before re-running semantic preflight.
+collection before re-running semantic preflight. Staged builds do not store
+their vectors in that collection: each index generation gets its own.
 
 ## Where Settings Live
 
-Configuration precedence:
+Semantic profiles come from the first of these that is set:
 
-1. CLI flags (`setup semantic --qdrant-url ...`)
-2. Environment variables (`.env`)
-3. `SEMANTIC_PROFILES_JSON`
-4. `code-index-mcp.profiles.yaml` (not read when `SEMANTIC_PROFILES_JSON` is set)
-5. Built-in defaults
+1. `SEMANTIC_PROFILES_JSON`. The profile file is then not read, and the
+   endpoint and model variables below do not change these profiles.
+2. `code-index-mcp.profiles.yaml`: the file named by `MCP_PROFILES_PATH`, else
+   the one in the current folder, else the one in the source checkout.
+   `SEMANTIC_ENRICHMENT_BASE_URL` and `SEMANTIC_EMBEDDING_BASE_URL`, or the older
+   `VLLM_*` variables, replace its addresses. An empty variable counts as unset.
+3. A built-in Voyage profile, `legacy-default`.
+
+`SEMANTIC_DEFAULT_PROFILE` selects the profile by its ID. Unset or empty, it means
+`oss_high`, or the built-in profile if there is no profile file. The value
+`legacy-default` selects the first profile of the file, which in the bundled one is
+the Voyage profile `commercial_high`. An ID that no profile has is refused.
+
+Variables can also be set in `.env.local`, `.env` or `.env.native` in the root of
+the Code-Index-MCP checkout; a variable that is already set wins. A `.env` in an
+indexed repository is not read. `setup semantic --qdrant-url` works only while
+`QDRANT_URL` is unset, and `--openai-api-base` only for a profile that has no
+embedding address of its own.
 
 > **Tip**: Keep profile-local endpoints in `code-index-mcp.profiles.yaml`. Global
 > `OPENAI_API_BASE` remains only a fallback for older flows and should not be the
 > primary way to steer `oss_high`.
 
+### Write Your Own Profile
+
+Copy `code-index-mcp.profiles.yaml` and set `MCP_PROFILES_PATH` to the copy. These
+rules hold for a profile file:
+
+- A profile with its own server needs `provider: openai_compatible` and the address
+  in `serving.vllm.base_url`. An address under `serving.ollama` is not used.
+- `summarization.base_url` is the address for summaries, and
+  `summarization.api_key_env` names the variable with its key (`OPENAI_API_KEY` if
+  you name none).
+- `SEMANTIC_ENRICHMENT_BASE_URL` replaces the summary address of every profile in the
+  file that has settings under `summarization`, but not the name of its key. Unset it
+  when you change from your own server to a hosted one.
+- An address that is there but blank is refused, for example `base_url: "${MY_SERVER}"`
+  with that variable unset.
+- Quote a profile ID that is a number, `yes` or `no`. Without quotes, `no` becomes
+  `False` and `1.50` becomes `1.5`. Two profiles with the same ID are refused.
+
+In `SEMANTIC_PROFILES_JSON`, addresses and the names of the key variables are in
+`build_metadata`. Name an address and its key in the same pair:
+
+| Use | Address | Variable with the key |
+|---|---|---|
+| Embeddings | `openai_api_base` | `openai_api_key_env` |
+| Embeddings, if `openai_api_base` is missing | `embedding_api_base` | `embedding_api_key_env` |
+| Summaries | `enrichment_api_base` | `enrichment_api_key_env` |
+
+An embedding address whose key is named only in the other pair is refused. So is a
+summary address in `summarization.base_url`, unless `enrichment_api_base` has the same
+one.
+
+A profile without an embedding address uses `OPENAI_API_BASE`, or else
+`http://localhost:8001/v1`. A JSON profile also tries `OPENAI_BASE_URL` before that
+last address, but refuses it if the profile names a key other than `OPENAI_API_KEY`.
+
+### Switch Summaries or a Profile Off
+
+| Setting in the profile | Effect |
+|---|---|
+| `enabled: false` beside other settings under `summarization` | No code goes to a summary model. Stored summaries and vectors are kept, so a complete index stays searchable |
+| `summarization: false` | No code goes to a summary model. In a profile file this also removes a summary address named there, and semantic search is then unavailable until `mcp-index repository sync --force-full` has embedded every file again; stored summaries are reused |
+| `enabled: false` on the profile itself | Nothing goes to its summary or embedding model, and semantic search is unavailable. The next index update drops its vectors and keeps the summaries of unchanged code |
+
+If only summaries should stop, prefer the first form for a profile that has settings
+under `summarization`:
+
+```yaml
+summarization:
+  enabled: false
+  # leave the other settings as they are
+```
+
+- Semantic search needs a summary of every chunk. Once new or changed code is indexed
+  with summaries off, it is unavailable for the whole repository until you switch them
+  on again. Text search goes on.
+- After you switch a profile on again, the next `mcp-index repository sync` embeds all
+  files.
+- A value that is neither true nor false counts as off. `enabled:` with nothing after it
+  counts as missing, so it stays on.
+- A profile without a `summarization` section, or with plain `summarization: true`,
+  names no summary address, and `SEMANTIC_ENRICHMENT_BASE_URL` does not apply to it. Its
+  summaries go to a hosted provider if its key is set and the deployment profile allows
+  it. To stop that, name your endpoint or switch summaries off. In a profile file, plain
+  `summarization: false` keeps the existing vectors of such a profile.
+  `summarization: {enabled: false}` gives it a summary address, so an existing index has
+  no semantic search until you run `mcp-index repository sync --force-full`.
+- An empty profile in a profile file (`p: {}`) gets no summaries from a hosted provider,
+  but its embeddings still go to Voyage.
+
 ## Key Environment Variables
 
 - `SEMANTIC_SEARCH_ENABLED=true`
-- `SEMANTIC_AUTOSTART_QDRANT=true`
+- `SEMANTIC_AUTOSTART_QDRANT=true`  # only for `mcp-index serve`; for `setup semantic` use `--no-autostart-qdrant`
 - `SEMANTIC_STRICT_MODE=false`  # with `true`, `repository sync` and `artifact sync` exit 1 if semantic work does not finish, although the text is published
 - `SEMANTIC_PREFLIGHT_TIMEOUT_SECONDS=10`
 - `SEMANTIC_STAGE_TIMEOUT_SECONDS=`  # time limit for one build's semantic stage; default 120, see "Large First Semantic Build"
-- `QDRANT_URL=http://localhost:6333`
+- `QDRANT_URL=http://localhost:6333`  # no default for staged builds: without it they store vectors as files in the index folder
 - `QDRANT_API_KEY=`  # required for server-mode Qdrant; must match the server's `QDRANT__SERVICE__API_KEY` (see `docs/operations/qdrant-authentication.md`)
 - `QDRANT_COMPOSE_FILE=docker-compose.qdrant.yml`
 - `SEMANTIC_ENRICHMENT_BASE_URL=http://ai:8002/v1`
@@ -89,29 +181,29 @@ Configuration precedence:
 - `VLLM_SUMMARIZATION_BASE_URL=http://ai:8002/v1`  # compatibility shim only
 - `VLLM_EMBEDDING_BASE_URL=http://ai:8001/v1`  # compatibility shim only
 - `OPENAI_API_BASE=http://localhost:8001/v1`  # legacy fallback only
-- `OPENAI_API_KEY=vllm-local`
+- `OPENAI_API_KEY=`  # not needed for your own server on a private address; elsewhere a placeholder such as `vllm-local` is refused
 - `VOYAGE_API_KEY`
 
 ## CLI Examples
 
 ```bash
 # Validate only
-python scripts/cli/mcp_cli.py setup semantic --dry-run
+mcp-index setup semantic --dry-run
 
 # Strict mode
-python scripts/cli/mcp_cli.py setup semantic --strict
+mcp-index setup semantic --strict
 
 # JSON output for CI
-python scripts/cli/mcp_cli.py setup semantic --json
+mcp-index setup semantic --json
 
 # Select profile
-python scripts/cli/mcp_cli.py setup semantic --profile commercial_high
+mcp-index setup semantic --profile commercial_high
 ```
 
 ## Verify Services
 
 ```bash
-curl http://localhost:6333/collections
+curl -H "api-key: $QDRANT_API_KEY" http://localhost:6333/collections
 curl http://ai:8002/v1/models   # oss_high enrichment proxy
 curl http://ai:8001/v1/models   # oss_high embedding endpoint
 ```
@@ -125,7 +217,7 @@ and vectors:
 - an enrichment chat smoke sends a redacted OpenAI-compatible chat request to
   the selected enrichment endpoint using the configured chat model
 - an embedding smoke verifies the returned vector dimension matches the active
-  profile
+  profile; for a Voyage profile only the key is checked
 - a Qdrant collection check verifies collection existence, namespace identity,
   vector dimension, and distance metric without creating or mutating the
   collection
@@ -143,6 +235,10 @@ and vectors:
 
 ## Default `oss_high` Layout
 
+- This profile comes from `code-index-mcp.profiles.yaml`, which an installed
+  package does not include. Without a profile file, the only profile is
+  `legacy-default` (Voyage `voyage-code-3`, 1024 dimensions). It has no summary
+  endpoint, so the preflight cannot report it as ready.
 - Enrichment uses `${SEMANTIC_ENRICHMENT_BASE_URL:http://ai:8002/v1}` with
   `${SEMANTIC_ENRICHMENT_MODEL:chat}`.
 - Embeddings use `${SEMANTIC_EMBEDDING_BASE_URL:http://ai:8001/v1}` with
@@ -177,50 +273,9 @@ and vectors:
 - Semantic search remains experimental and provider-aware; do not treat a
   lexically ready repository as semantically query-ready unless the semantic
   readiness surface reports `ready`.
-- `docs/status/SEMANTIC_DOGFOOD_REBUILD.md` is the stable rebuild artifact for
-- Normalized path reference for contract checks:
-  `docs/status/semantic_dogfood_rebuild.md`.
-  local dogfood evidence. Use it alongside `repository status` and preflight
-  output when you need to confirm semantic readiness after a clean rebuild.
-- The current SEMREADYFIX evidence shows the enrichment compatibility repair can
-  succeed while semantic dogfood still remains blocked on `collection_missing`;
-  the SEMCOLLECT evidence then shows collection bootstrap can succeed while the
-  repo is still blocked downstream on summary generation; the SEMSUMFIX
-  evidence then shows the direct authoritative summary runtime can recover;
-  the SEMSYNCFIX evidence then shows the full-sync path can recover its scoped
-  summary selection and retry behavior while still remaining blocked on
-  summary throughput; the SEMTHROUGHPUT evidence then shows oversized-file
-  profile batching can increase summary coverage while the live force-full
-  rebuild still stalls short of a fresh indexed commit; the SEMSTALLFIX
-  evidence then shows bounded semantic-stage blocker vocabulary and fail-closed
-  full-index closeout without fully clearing the live repo-local stall; the
-  SEMIOWAIT evidence then narrows that residual state to a lexical/storage
-  blocker, `blocked_file_timeout` on `CHANGELOG.md`, with storage diagnostics
-  attached; and the SEMCHANGELOG evidence then shows the bounded changelog
-  repair clears that exact file path while exposing `ROADMAP.md` as the next
-  exact lexical/storage blocker; the SEMROADMAP evidence then shows the
-  bounded roadmap repair clears that exact file path while exposing
-  `FINAL_COMPREHENSIVE_MCP_ANALYSIS.md` as the next exact lexical/storage
-  blocker; the SEMANALYSIS evidence then shows the bounded final-analysis
-  repair clears that exact file path while exposing `AGENTS.md` as the next
-  exact lexical/storage blocker; and the SEMAGENTS evidence then shows the
-  bounded AGENTS repair clears that exact file path while exposing
-  `README.md` as the next exact lexical/storage blocker; and the SEMREADME
-  evidence then shows the bounded README repair clears that final lexical
-  blocker, restores indexed-commit freshness, and leaves the repo blocked
-  downstream on semantic readiness `summaries_missing`. The SEMCLOSEOUT
-  evidence then shows the registered-context semantic stage starts persisting
-  authoritative summaries on the live repo-local index, and the current
-  SEMTIMEOUT evidence shows the dispatcher now uses bounded one-batch passes,
-  deeper timeout backoff, deterministic profile-client closure, and smaller
-  doc-style fallback prompts. Even with those repairs, the repo still remains
-  blocked on repo-wide summary drain before strict vector linkage can start.
-  That leaves the repo at `stale_commit` with non-zero `chunk_summaries`,
-  zero `semantic_points`, and a hot unsummarized backlog rooted in
-  `.claude/agents/lane-executer.md` plus related `.claude/commands/*.md`
-  documents. If that later blocker remains live, keep routing execution
-  through `SEMTIMEOUT` instead of reusing the older SEMCLOSEOUT handoff. Use
-  the report to separate those states.
+- `docs/status/SEMANTIC_DOGFOOD_REBUILD.md` records past rebuilds of this
+  project's own repository, up to 2026-04-30. It says nothing about your index.
+  Use `mcp-index repository status` for that.
 
 ## Full Reindex Pipeline
 
@@ -240,34 +295,36 @@ whether summaries were written, whether semantic vectors were written, and
 whether the semantic stage was blocked before any vector write or failed after
 lexical persistence.
 
-The bounded semantic-stage vocabulary now includes:
+The bounded semantic-stage vocabulary includes:
 
 - `blocked_missing_summaries`
 - `blocked_summary_plateau`
 - `blocked_summary_timeout`
+- `blocked_summary_call_timeout`
+- `blocked_summary_generation`
+- `blocked_summary_ownership`
 - `blocked_preflight`
 - `blocked_semantic_batch`
 - `blocked_semantic_batch_timeout`
+- `blocked_storage_error`
+- `failed_semantic_batch`
 
 If a live force-full rerun still hangs without surfacing one of those stages,
 the remaining blocker is below the semantic-stage accounting layer.
 
-Below-semantic lexical/storage blockers are now reported separately. Operators
-should look for:
+Below-semantic lexical/storage blockers are reported separately. After
+`mcp-index repository sync --force-full`, read them in the file
+`force_full_exit_trace.json` in the index folder:
 
 - `lexical_stage`
-- `lexical_files_attempted`
-- `lexical_files_completed`
 - `last_progress_path`
 - `in_flight_path`
+- `storage_diagnostics`, when the lower path blocks: the result of
+  `SQLiteStore.health_check()`, with `journal_mode`, `busy_timeout_ms`,
+  `wal_checkpoint` and the SQLite/WAL/SHM file sizes
 
-When the lower path blocks, storage diagnostics are also reported from
-`SQLiteStore.health_check()`:
-
-- `journal_mode`
-- `busy_timeout_ms`
-- `wal_checkpoint`
-- SQLite/WAL/SHM file sizes
+`mcp-index repository status` prints the paths and part of the diagnostics under
+"Force-full exit trace".
 
 Manual summary tools stay separate from the full-sync contract:
 
@@ -276,7 +333,8 @@ Manual summary tools stay separate from the full-sync contract:
 - `summarize_sample` is a diagnostic/sample tool for inspecting summary output
   and does not satisfy the full-sync semantic build contract by itself.
 
-When a chunk is summarized on its own, the configured profile endpoint is tried
+If the profile switches summaries off, none of these ways is tried. Otherwise, when a
+chunk is summarized on its own, the configured profile endpoint is tried
 first, with the surrounding file as context. If it gives no summary and
 `CEREBRAS_API_KEY` is set, BAML tries Cerebras next. One direct provider follows:
 the first of Cerebras, Anthropic and OpenAI that has a key. A failure there does
@@ -285,9 +343,10 @@ deployment profile must permit commercial egress for all of these fallbacks.
 
 The same permission covers the profile endpoint itself. If the profile names a
 known hosted API, such as the OpenAI endpoint in the bundled `commercial_high`
-profile, any `MCP_DEPLOYMENT_PROFILE` other than an opted-in `commercial` refuses
-it before the model probe, the semantic preflight chat check and each summary
-request. Private and local hosts still require permission to use learned models.
+profile, any `MCP_DEPLOYMENT_PROFILE` other than `commercial` with
+`MCP_ALLOW_COMMERCIAL_EGRESS=1` refuses it before the model probe, the semantic
+preflight chat check and each summary request. Private and local hosts still
+require permission to use learned models.
 Selecting `lexical_only` stops both the enrichment model probe and the chat
 check. Leaving the variable unset keeps the earlier unrestricted behavior.
 The check cannot detect unlisted providers or private forwarding proxies.
@@ -302,6 +361,10 @@ unlisted host when `MCP_DEPLOYMENT_PROFILE` is `fleet_local` or
 variable to set. If your own server checks no key, any value that is not a
 placeholder works. If your own server is refused, its summary requests are not
 passed to another provider. Semantic preflight reports the same refusal.
+
+An endpoint gets only the key that its profile names. `OPENAI_API_KEY` is used if the
+profile names it or names none. If the variable that the profile names is empty, your
+own server is called without a real key and a hosted API is refused.
 
 After a connection failure, that endpoint is skipped for the rest of the file
 call, or of the single-chunk call when a chunk is summarized on its own. This
@@ -330,22 +393,25 @@ verified evidence.
 
 ## Large First Semantic Build
 
-A full semantic build summarizes every chunk before it writes any vector, and
-it does that inside a staged generation. If it
-reaches a limit or the endpoint fails, the build still
-publishes its text and the summaries written so far. Text search works, and
-semantic search reports that it is not ready and why. The next
+A full semantic build summarizes every chunk before it writes any vector, and it
+does that inside a staged generation. If it reaches a limit or the endpoint
+fails, the build still publishes its text and the summaries written so far. Text
+search works, and semantic search reports that it is not ready and why. The next
 `mcp-index repository sync` for that repository, or the next commit, continues
-with the missing summaries and vectors. `repository sync --all` only reports
-the gap. If a repeated sync makes no progress, the published index stays in use
-unchanged. If the process is stopped, the staged generation is discarded with
-every summary written in it.
+with the missing summaries and vectors. A running server also tries again by
+itself, after 5 minutes, then 15 minutes, 1, 4 and 12 hours later, and stops
+after the fifth try. A restart starts the count again, and each running server
+counts for itself. It does not try again if a process ended during the semantic
+work, or if the summary passes ran out (`SEMANTIC_SUMMARY_PASS_BUDGET`).
+`repository sync --all` only reports the gap. If a repeated sync makes no
+progress, the published index stays in use unchanged. If the process is stopped,
+the staged generation is discarded with every summary written in it.
 
 Three limits can stop a build. The warning names the one that was reached:
 
 | Limit | Default | Setting that raises it |
 |---|---|---|
-| Summary passes in one build (one file, or one Markdown chunk, per pass) | 8 | `SEMANTIC_SUMMARY_PASS_BUDGET` (`0` removes the limit) |
+| Summary passes in one build of more than one file (one file, or one Markdown chunk, per pass) | 8 | `SEMANTIC_SUMMARY_PASS_BUDGET` (`0` removes the limit) |
 | Time for one summary call (one pass over a file, with its model check, requests and fallbacks) | 180 seconds for the bundled `oss_high` profile, otherwise 30 seconds | `timeout_s` under the profile's `summarization` section in `code-index-mcp.profiles.yaml`. The limit is three times that value and at least 15 seconds |
 | Time for the whole semantic stage: summaries, embedding and vector writes | 120 seconds | `SEMANTIC_STAGE_TIMEOUT_SECONDS` |
 
@@ -358,11 +424,21 @@ without them are not reused. Profiles defined with
 `SEMANTIC_PROFILES_JSON` cannot set it and use the 30-second limit.
 
 Existing vectors are not always kept. If an update to a new commit cannot reach
-the embedding provider or the vector store when it starts, or if the process is
-killed while it works, the next repair embeds the whole repository again. So
-does a repair that finds some stored vectors missing from the vector store. That
-costs as many embedding calls as a full rebuild. If the whole collection is gone,
-or the embedding model or its settings changed, run
+the embedding provider or the vector store when it starts, or if its process is
+killed during the semantic work, the next repair embeds the whole repository
+again. So does a repair that finds some stored vectors missing from the vector
+store. That costs as many embedding calls as a full rebuild. That also happens
+if the whole collection is gone, or if the embedding model or its settings
+changed and a new commit was indexed since. It does not happen if the process
+was killed before the semantic work began, or while it built an already indexed
+commit again: the next commit with a few changed files then embeds only what is
+new or missing. In that last case, an automatic full build, for example after a
+force-push, an automatic repair of the same commit, or a plain sync that has to
+rebuild everything publishes only the text, and the commit after it embeds the
+whole repository. `mcp-index repository sync --force-full` and a `reindex` of the
+whole repository embed everything at once.
+
+If the embedding model or its settings changed and there is no new commit, run
 `mcp-index repository sync --force-full`.
 
 Finishing a large repository with repeated syncs can take many of them.
@@ -426,6 +502,8 @@ written, when:
   (`repository_not_ready`): sync it first;
 - no semantic profile or summarization endpoint is configured
   (`summarization_unconfigured`);
+- the profile is switched off, cannot be used, or switches summaries off
+  (`summarization_disabled`);
 - another writer holds the repository writer lock (`writer_lock_held`);
 - a staged rebuild is running or left a publication marker
   (`staged_rebuild_in_progress`). It never writes to a staged generation.
@@ -488,6 +566,94 @@ build is acceptable. Raise `SEMANTIC_STAGE_TIMEOUT_SECONDS` with it, because the
 summaries then count against the same time limit. The prefill is the resumable
 option.
 
+### Embed Again After a Chunker Change
+
+A new version of the chunker makes the stored vectors incompatible, and
+semantic search stays off until the repository is embedded again. If
+`mcp-index repository status` reports `scheme_mismatch`, text search is refused
+too until the index is rebuilt.
+
+- **An index from chunker 6 or 7** (1.5.0 and later) that moves to chunker 8, and
+  any index without `scheme_mismatch`, keeps the summaries of unchanged files. A
+  summary counts only for the endpoint and model it was written with, so export
+  the settings of step 2 first. Then start with step 4. To have text search back
+  sooner, run `SEMANTIC_SEARCH_ENABLED=false mcp-index repository sync
+  --force-full` before it, with the same settings exported.
+- **After any other `scheme_mismatch`** no old summary can be reused, so this is a
+  first build again. Run `SEMANTIC_SEARCH_ENABLED=false mcp-index repository sync
+  --force-full`, then continue with step 2 of the procedure above.
+
+### Retire Old Qdrant Collections
+
+On a Qdrant server, each index generation that writes vectors gets its own
+collection. Removing an old generation does not remove its collection. These
+commands do that. They use `QDRANT_URL` and `QDRANT_API_KEY`:
+
+```bash
+mcp-index repository collections list
+mcp-index repository collections delete NAME [NAME ...]        # shows the plan only
+mcp-index repository collections delete NAME [NAME ...] --yes  # deletes
+```
+
+`list` changes nothing. It shows the point count and vector size of each
+collection, and one of these states:
+
+| State | Meaning | Can be deleted |
+|---|---|---|
+| `keep` | An index generation on this machine refers to it (live, pinned with `<id>.keep`, or still on disk), a quarantined copy of an index does, or a semantic profile names it | No |
+| `candidate` | It was created on this machine under a repository registration that still exists, and its generation was removed | Yes |
+| `unknown` | This machine cannot tell who uses it | Only with `--include-unknown` |
+
+`unknown` does not mean unused. The server may be shared, and this machine sees
+only its own indexes. Check the other machines and projects first. Collections
+of generations built or removed before this command existed, such as all those
+of 1.6.0, are `unknown` too and always need `--include-unknown`.
+So are those of a repository that was unregistered, and those named like an old
+plugin's collections (`code-embeddings-<language>`), because any machine or
+project may have written them.
+
+After a full rebuild the old collection stays on `keep` for a while:
+
+1. The previous generation is kept for a rollback. With the default
+   `MCP_INDEX_GENERATION_RETENTION=2` it is removed at the second indexed commit
+   after the rebuild, or later if a running process still has it open. A
+   generation that is pinned, or that retention has no record of, stays until
+   you remove it.
+2. If the rebuild replaced an index of an older chunker or schema, a copy of that
+   index stays in a `quarantine` folder. It is never removed automatically, and
+   it keeps the collection. `list` shows its full path. If you will not go back
+   to that index, move the copy and any `-wal` and `-shm` file beside it
+   elsewhere, or delete them. The same applies to an earlier index file outside
+   the `generations` folder.
+
+Then run `list` again. The index also keeps a list of replaced vectors that are
+still to be deleted. That list does not keep a collection. Once the server shows
+that the collection is gone, `delete` removes its entries from the live index.
+
+The proof for a `candidate` is a mark that a build leaves next to its vectors:
+a hash of the machine ID (`/etc/machine-id`) and the registration of the
+repository. A checkout copied to another machine therefore proves nothing
+there, even if the registry was copied too. Where there is no machine ID, as on
+macOS and in many containers, retired collections stay `unknown`. Two cases
+cannot be told apart, so check the other machine before you delete a
+`candidate`:
+
+- a cloned disk or a container image that keeps its machine ID, if the registry
+  was cloned too
+- a copy of this index, with its registry, that still searches a collection
+  after this machine has retired it
+
+- Names must be exact. Patterns are not accepted, and one refused name stops the
+  whole command before anything is deleted.
+- Nothing is deleted while a registry or index on this machine cannot be read.
+  The message says which one. Name further registries with `--registry PATH`.
+- Before each deletion the command checks again that the collection is not in use
+  and has the same number of points. It stops at the first failure.
+- Afterwards it reads the server again and reports each name as deleted, still
+  there or not attempted. The exit code is `0` only if all of them are gone.
+- Deleted vectors cannot be restored, only built again. Keep the output of
+  `list` from before the deletion.
+
 ## Incremental Mutation Contract
 
 Incremental mutation follows the same ordered semantic contract as full sync:
@@ -509,14 +675,12 @@ is rotated through the same summary-first rebuild path so path-sensitive
 semantic context does not go stale.
 
 Watcher-triggered repair uses the same summary-first mutation contract as
-direct incremental sync. This phase is limited to mutation durability and
-watcher repair; it does not change semantic query routing and does not claim
-dogfood rebuild evidence.
+direct incremental sync.
 
 ## Troubleshooting
 
 - Qdrant unreachable
-  - run `docker compose -f docker-compose.qdrant.yml up -d qdrant`
+  - set `QDRANT_API_KEY`, then run `docker compose -f docker-compose.qdrant.yml up -d qdrant`
   - ensure port `6333` is free
 - OpenAI-compatible endpoint unreachable
   - check the selected profile's enrichment or embedding host/port
@@ -528,31 +692,23 @@ dogfood rebuild evidence.
     the report shows both the configured model and the effective model
 - Collection bootstrap succeeded but summaries are still zero
   - run `uv run mcp-index repository status` and confirm active-profile preflight is `ready`
-  - probe `ComprehensiveChunkWriter.process_scope(...)` or the summary path directly
-    if semantic readiness remains `summaries_missing`
-  - if the batch runtime reports a BAML generator/runtime mismatch, confirm the
-    direct authoritative fallback still writes `is_authoritative=1` rows with
-    the expected configured model, effective model, and profile metadata
-  - if direct probes succeed but `repository sync --force-full` still leaves
-    semantic readiness at `summaries_missing`, treat that as a full-sync
-    summary throughput blocker rather than a preflight or collection bootstrap
-    blocker; the current roadmap follow-up for that state is `SEMTHROUGHPUT`
+  - run `mcp-index repository summarize REPO --limit 5`: it stores a few summaries
+    or names the cause
+  - if that works but `repository sync --force-full` still ends with
+    `summaries_missing`, the build reached a limit or the endpoint failed. The
+    warning says which; see "Large First Semantic Build"
 - Repository status stays `stale_commit` after a long force-full rebuild
   - compare `Current commit` and `Indexed commit` in `uv run mcp-index repository status`
-  - if summary counts improved but the indexed commit did not refresh, treat
-    that as a force-full completion blocker rather than only a semantic query
-    blocker
+  - if the indexed commit did not change, the build itself failed: a build that
+    only misses semantic work still publishes its text. Read `Last sync error` in
+    the same output
   - if `search_code(semantic=true)` returns `index_unavailable` with
     `safe_fallback: "native_search"`, the indexed query surface is still
     blocked before semantic-path acceptance can be re-checked
   - if the bounded semantic-stage strings above never appear, read
-    `lexical_stage`, `last_progress_path`, and `in_flight_path` from the
-    SEMDOGFOOD report before assuming the semantic stage is at fault
-  - if storage posture might be involved, inspect `journal_mode`,
-    `busy_timeout_ms`, and `wal_checkpoint` from the same report
-  - the current SEMREADME evidence shows lexical readiness `ready` with
-    semantic readiness `summaries_missing`, so the remaining blocker is in
-    semantic closeout rather than a lower-level README timeout
+    `lexical_stage`, `last_progress_path`, `in_flight_path` and
+    `storage_diagnostics` in `force_full_exit_trace.json` before assuming the
+    semantic stage is at fault
 - Voyage provider failing
   - verify `VOYAGE_API_KEY`
 - Preflight output

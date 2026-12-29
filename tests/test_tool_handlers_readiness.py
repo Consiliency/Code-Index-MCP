@@ -467,6 +467,7 @@ def test_search_code_semantic_ready_returns_metadata_envelope(tmp_path, monkeypa
             state=RepositoryReadinessState.READY,
             repository_id="repo-1",
             repository_name="repo",
+            registered_path=str(worktree),
             requested_path=str(worktree),
         )
     )
@@ -622,6 +623,7 @@ def test_search_code_explicit_lexical_request_keeps_legacy_shape(tmp_path, monke
             state=RepositoryReadinessState.READY,
             repository_id="repo-1",
             repository_name="repo",
+            registered_path=str(worktree),
             requested_path=str(worktree),
         )
     )
@@ -986,6 +988,7 @@ def _ready_resolver(worktree: Path, coverage):
             state=RepositoryReadinessState.READY,
             repository_id="repo-1",
             repository_name="repo",
+            registered_path=str(worktree),
             requested_path=str(worktree),
             coverage=coverage,
         )

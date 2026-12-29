@@ -64,6 +64,9 @@ CHUNKER_V4_SCHEME = "treesitter_chunk_id_v4"
 # The marker a treesitter-chunker 6.x runtime stamped (the deployed 1.5/1.6
 # fleet). Under chunker 7.x it must likewise force a full rebuild.
 CHUNKER_V6_SCHEME = "treesitter_chunk_id_v6"
+# The marker a treesitter-chunker 7.x runtime stamped (the dev0 candidate and
+# every index built from main since #148). Under 8.x it forces a full rebuild.
+CHUNKER_V7_SCHEME = "treesitter_chunk_id_v7"
 
 
 # --------------------------------------------------------------------------- #
@@ -278,8 +281,13 @@ def test_tripped_states_are_recoverable_everywhere(state):
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize(
     "built_scheme",
-    [FOREIGN_SCHEME, CHUNKER_V4_SCHEME, CHUNKER_V6_SCHEME],
-    ids=["foreign-scheme", "chunker-v4-built-index", "chunker-v6-built-index"],
+    [FOREIGN_SCHEME, CHUNKER_V4_SCHEME, CHUNKER_V6_SCHEME, CHUNKER_V7_SCHEME],
+    ids=[
+        "foreign-scheme",
+        "chunker-v4-built-index",
+        "chunker-v6-built-index",
+        "chunker-v7-built-index",
+    ],
 )
 def test_scheme_mismatch_is_refused_then_recovered_by_staged_rebuild(tmp_path, built_scheme):
     if built_scheme == current_chunk_id_scheme():

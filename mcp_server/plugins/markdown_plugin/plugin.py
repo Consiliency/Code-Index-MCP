@@ -20,7 +20,7 @@ from mcp_server.document_processing import (
 from mcp_server.plugin_base import IndexShard
 
 from .chunk_strategies import MarkdownChunkStrategy
-from .document_parser import MarkdownParser
+from .document_parser import MarkdownParser, closes_fence, opening_fence
 from .frontmatter_parser import FrontmatterParser
 from .section_extractor import SectionExtractor
 
@@ -147,7 +147,7 @@ class MarkdownPlugin(BaseDocumentPlugin):
         lines = content.splitlines()
         frontmatter_open = False
         frontmatter_closed = False
-        in_fenced_code_block = False
+        fence: Optional[str] = None
         guard_fenced_code_headings = reason in _EXACT_FENCED_CODE_HEADING_GUARD_REASONS
         parent_by_level: Dict[int, str] = {}
 
@@ -161,10 +161,13 @@ class MarkdownPlugin(BaseDocumentPlugin):
                     frontmatter_closed = True
                 continue
 
-            if guard_fenced_code_headings and re.match(r"^(```|~~~)", stripped):
-                in_fenced_code_block = not in_fenced_code_block
+            if fence:
+                if closes_fence(stripped, fence):
+                    fence = None
                 continue
-            if in_fenced_code_block:
+            opened = opening_fence(stripped) if guard_fenced_code_headings else None
+            if opened:
+                fence = opened[0]
                 continue
 
             match = re.match(r"^\s{0,3}(#{1,6})\s+(.+?)\s*$", line)

@@ -1,19 +1,25 @@
 # Code-Index-MCP Architecture Documentation
 
 ## Overview
-This directory contains the comprehensive architecture documentation for Code-Index-MCP using the C4 model. The system now supports **48 programming languages** through a combination of enhanced specific plugins and a generic tree-sitter based plugin system.
+This directory contains the C4 model, the PlantUML diagrams and the design documents of
+Code-Index-MCP. Most of them date from 2025, and some describe designs that have changed since.
+For what the current version supports, see [docs/SUPPORT_MATRIX.md](../docs/SUPPORT_MATRIX.md).
 
 ## Current Architecture Status
-- **Implementation**: 95% Complete - PRODUCTION READY
-- **Languages Supported**: 48 (13 specialized plugins + 35 via generic plugin)
-- **Semantic Search**: Voyage AI embeddings with Qdrant server/file mode
-- **Storage**: SQLite with FTS5 + optional Qdrant for vectors
-- **Real-time Updates**: File system monitoring with Watchdog
-- **Performance**: Sub-100ms queries with timeout protection & BM25 bypass
-- **Index Management**: Centralized storage at `~/.mcp/indexes/`
-- **Git Integration**: Repository tracking and synchronization
+- **Languages**: 47 in the registry (`mcp_server/plugins/language_registry.py`). 15 have a
+  plugin that runs in the default sandbox mode; the others need `MCP_PLUGIN_SANDBOX_DISABLE=1`.
+- **Interfaces**: MCP over STDIO is the primary interface; the FastAPI gateway is for
+  administration and debugging.
+- **Storage**: one SQLite index with FTS5 per repository, in `<repository>/.mcp-index/`
+- **Semantic Search**: optional; a configured embedding provider and Qdrant in
+  server or file mode
+- **Updates**: file watching with Watchdog and polling of the tracked git branch
 
 ## Recent Architectural Updates (January 2025)
+
+> **Historical record — January 2025 — may not reflect current behavior**
+
+Registered repositories now keep their index in `<repository>/.mcp-index/`.
 
 ### Local Index Storage
 The system now uses local index storage architecture:
@@ -26,13 +32,15 @@ The system now uses local index storage architecture:
 - **Configurable**: Can override location with MCP_INDEX_STORAGE_PATH environment variable
 
 Benefits:
-- Indexes never accidentally committed to git (added to .gitignore)
+- Indexes stay out of git (`.indexes/` is in this repository's .gitignore)
 - Self-contained MCP server with all data in one place
 - Easy to backup or move entire MCP installation
 - No dependency on home directory or user-specific paths
 - Simplified deployment and distribution
 
 ## Recent Architectural Updates (June 10, 2025)
+
+> **Historical record — June 2025 — may not reflect current behavior**
 
 ### Enhanced Search Pipeline
 The system now includes a sophisticated multi-stage search pipeline:
@@ -66,8 +74,8 @@ Advanced document understanding capabilities:
   - Level 2: Container Diagram
   - Level 3: Component Diagrams
   - Level 4: Code (see PlantUML diagrams)
-  - Dynamic Views: Indexing and Search flows
-  - Deployment View: Production setup
+  - Dynamic Views: Indexing, Search and MCP request flows
+  - System Landscape
 
 ### 📋 Supporting Documentation
 - **data_model.md** - Data structures, schemas, and storage design
@@ -75,14 +83,17 @@ Advanced document understanding capabilities:
 - **security_model.md** - Security architecture and considerations
 - **document_processing_architecture.md** - Document processing plugin architecture
 - **specialized_plugins_architecture.md** - Specialized language plugin details
-- **path_management_architecture.md** - 🆕 Path management and file tracking system
+- **path_management_architecture.md** - Path management and file tracking (historical design)
 - **portable_index_architecture.md** - Index artifact portability and sharing
 - **index_artifact_architecture.md** - GitHub artifact-based index distribution
+- **multi_repository_architecture.md** - Multi-repository search and management (historical design)
+- **CONTEXTUAL_EMBEDDINGS_ARCHITECTURE_SUMMARY.md** - Contextual embeddings summary
+- **implementation-status.md** - Implementation status of June 2025 (historical)
 - **AGENTS.md** - AI agent-specific architecture guidance
 - **CLAUDE.md** - Navigation stub for AI agents
 
 ### 📊 Level 4 - Code Diagrams (PlantUML)
-The `level4/` directory contains detailed class and interface diagrams:
+The `level4/` directory contains 43 class and interface diagrams, among them:
 
 #### Core System Components
 - **api_gateway_actual.puml** - FastAPI/MCP gateway implementation
@@ -105,51 +116,27 @@ The `level4/` directory contains detailed class and interface diagrams:
 ## Key Architectural Components
 
 ### 1. Language Support Architecture
-```
-┌─────────────────────────────────────────────────────┐
-│                 Plugin Framework                      │
-├─────────────────────────────────────────────────────┤
-│  Plugin Factory → Language Registry → Plugin Cache   │
-├─────────────────┬─────────────────┬─────────────────┤
-│ Enhanced Plugins │ Specialized     │ Generic Plugin  │
-├─────────────────┼─────────────────┼─────────────────┤
-│ • Python        │ • Java          │ • Ruby          │
-│ • JavaScript    │ • Go            │ • PHP           │
-│ • C/C++         │ • Rust          │ • Scala         │
-│ • Dart          │ • C#            │ • Haskell       │
-│ • HTML/CSS      │ • Swift         │ • Elixir        │
-│                 │ • Kotlin        │ • Erlang        │
-│                 │ • TypeScript    │ • F#            │
-│                 │                 │ • ... 28 more   │
-├─────────────────┼─────────────────┼─────────────────┤
-│ Document Plugins│                 │                 │
-├─────────────────┤                 │                 │
-│ • Markdown      │                 │                 │
-│ • PlainText     │                 │                 │
-└─────────────────┴─────────────────┴─────────────────┘
-```
+- **Specific plugins, default sandbox mode**: Python, JavaScript, TypeScript, C, C++, Dart,
+  HTML, CSS, Java (needs the `java` extra), Go, Rust, C#, Swift, Kotlin, Markdown
+- **Only with `MCP_PLUGIN_SANDBOX_DISABLE=1`**: plain text and 31 languages through
+  `GenericTreeSitterPlugin`, such as Ruby, PHP, Scala, Haskell, Elixir and Erlang
 
 ### 2. Plugin Factory Pattern
 - **Dynamic Loading**: Plugins loaded on-demand based on file type
-- **Caching**: Plugin instances cached for performance
+- **Caching**: Plugin instances cached per repository
 - **Configuration**: Language-specific settings in registry
-- **Fallback**: Generic tree-sitter plugin for unsupported extensions
+- **Fallback**: Generic tree-sitter plugin for registry languages without a specific plugin;
+  a file extension outside the registry gets no plugin
 
 ### 3. Semantic Search Integration
-- **Embeddings**: Voyage AI (voyage-code-3 model) with contextual enhancements
-- **Vector Storage**: Qdrant for similarity search
-- **Hybrid Search**: Combines FTS5 lexical + vector semantic search
-- **Cross-language**: Unified search across all 48 languages
-- **Contextual Understanding**: Language-specific context improves search relevance
-  - Type-aware embeddings for better code understanding
-  - Import/dependency context for related code discovery
-  - Framework-specific patterns for domain-aware search
-  - Cross-file relationships for comprehensive results
+- **Embeddings**: Configurable by profile. The default is `oss_high`, or a built-in Voyage
+  profile (`voyage-code-3`) if there is no profile file
+- **Vector Storage**: Qdrant, with a separate collection per repository, profile and index generation
+- **Search modes**: `search_code` runs lexical (FTS5), semantic or fuzzy search, one per
+  request. The gateway's `hybrid` mode fuses BM25 and fuzzy results.
 
 ### 4. Performance Optimizations
 - **Lazy Loading**: Parsers loaded only when needed
-- **Query Caching**: AST queries cached per language
-- **Parallel Processing**: Multi-threaded indexing
 - **Incremental Updates**: Only changed files re-indexed
 
 ## Viewing the Architecture
@@ -160,7 +147,7 @@ To view the C4 diagrams from workspace.dsl:
 1. **Using Structurizr Lite** (recommended):
    ```bash
    docker run -it --rm -p 8080:8080 \
-     -v /app/architecture:/usr/local/structurizr \
+     -v "$(pwd)/architecture":/usr/local/structurizr \
      structurizr/lite
    ```
    Then open http://localhost:8080
@@ -181,12 +168,15 @@ View the Level 4 diagrams in the `level4/` directory using:
 ## Architecture Principles
 
 1. **Plugin-Based Extensibility**: Easy to add new language support
-2. **Local-First Processing**: All indexing happens locally
+2. **Local-First Processing**: Parsing and text indexing happen locally; semantic indexing
+   sends content to the configured model endpoints
 3. **Performance at Scale**: Handles large codebases efficiently
 4. **Language Agnostic Core**: Same interfaces for all languages
 5. **Semantic Understanding**: AI-powered code comprehension
 
 ## Project Organization Updates (January 2025)
+
+> **Historical record — January 2025 — may not reflect current behavior**
 
 ### Directory Structure Refactoring
 The project underwent a major directory reorganization for improved maintainability:
@@ -215,6 +205,8 @@ Following the directory refactoring, the test suite was updated to maintain full
 
 ## Recent Updates (June 2025)
 
+> **Historical record — June 2025 — may not reflect current behavior**
+
 ### Dispatcher Performance Fixes (June 24)
 - **Timeout Protection**: Added 5-second timeout to prevent plugin loading hangs
 - **BM25 Bypass**: Direct SQLite search when plugins unavailable (< 100ms)
@@ -223,7 +215,7 @@ Following the directory refactoring, the test suite was updated to maintain full
 - **Git Synchronization**: Index metadata tracks commits and branches
 - **Environment Configuration**: 
   - `MCP_USE_SIMPLE_DISPATCHER=true` for lightweight mode
-  - `MCP_PLUGIN_TIMEOUT=5` to configure timeout
+  - `MCP_PLUGIN_TIMEOUT=5` to configure timeout (no effect at present)
   - `QDRANT_USE_SERVER=true` for server mode
 
 ### Major Enhancements (June 10)

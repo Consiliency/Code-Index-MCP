@@ -1,15 +1,17 @@
 # SQLite FTS5 Comprehensive Guide for Code Indexing
 
-## Table of Contents
-1. [Introduction to FTS5](#introduction)
-2. [FTS5 Basics and Setup](#fts5-basics-and-setup)
-3. [Python sqlite3 Integration](#python-integration)
-4. [Creating and Querying FTS Tables](#creating-and-querying)
-5. [Indexing Strategies for Code](#indexing-strategies)
-6. [Performance Optimization](#performance-optimization)
-7. [MCP Server Implementation Patterns](#mcp-server-implementation)
+> **Background note, written in mid 2025.** The code below is generic example code, not code of this project. The project's own tables are in `mcp_server/storage/` and `mcp_server/indexer/bm25_indexer.py`.
 
-## Introduction to FTS5 {#introduction}
+## Table of Contents
+1. [Introduction to FTS5](#introduction-to-fts5)
+2. [FTS5 Basics and Setup](#fts5-basics-and-setup)
+3. [Python sqlite3 Integration](#python-sqlite3-integration)
+4. [Creating and Querying FTS Tables](#creating-and-querying-fts-tables)
+5. [Indexing Strategies for Code](#indexing-strategies-for-code)
+6. [Performance Optimization](#performance-optimization)
+7. [MCP Server Implementation Patterns](#mcp-server-implementation-patterns)
+
+## Introduction to FTS5
 
 SQLite FTS5 (Full-Text Search 5) is a virtual table module that provides full-text search functionality to database applications. It's particularly useful for implementing search capabilities in applications that need to search through large amounts of text data, including source code.
 
@@ -24,7 +26,7 @@ SQLite FTS5 (Full-Text Search 5) is a virtual table module that provides full-te
 - SQLite version 3.9.0 or later (FTS5 is included in the amalgamation)
 - Python with sqlite3 module (included in standard library)
 
-## FTS5 Basics and Setup {#fts5-basics-and-setup}
+## FTS5 Basics and Setup
 
 ### Creating an FTS5 Virtual Table
 
@@ -69,7 +71,7 @@ CREATE VIRTUAL TABLE code_index USING fts5(
 );
 ```
 
-## Python sqlite3 Integration {#python-integration}
+## Python sqlite3 Integration
 
 ### Basic Setup
 
@@ -169,7 +171,7 @@ for filepath, filename, snippet in results:
 indexer.close()
 ```
 
-## Creating and Querying FTS Tables {#creating-and-querying}
+## Creating and Querying FTS Tables
 
 ### Basic Queries
 
@@ -306,7 +308,7 @@ cursor.execute("""
 """, (query,))
 ```
 
-## Indexing Strategies for Code {#indexing-strategies}
+## Indexing Strategies for Code
 
 ### 1. Language-Specific Tokenization
 
@@ -453,7 +455,7 @@ class IncrementalIndexer:
         return True
 ```
 
-## Performance Optimization {#performance-optimization}
+## Performance Optimization
 
 ### 1. Index Configuration
 
@@ -509,18 +511,6 @@ def optimize_index(conn):
     # cursor.execute("INSERT INTO code_index(code_index) VALUES('rebuild')")
     
     conn.commit()
-
-def analyze_index(conn):
-    """Analyze index statistics"""
-    cursor = conn.cursor()
-    
-    # Get index statistics
-    cursor.execute("""
-        SELECT * FROM code_index_stat
-    """)
-    
-    stats = cursor.fetchall()
-    return stats
 ```
 
 ### 4. Batch Operations
@@ -571,7 +561,7 @@ conn.execute("PRAGMA cache_size = -64000")  # 64MB cache
 conn.execute("PRAGMA temp_store = MEMORY")  # Use memory for temp tables
 ```
 
-## MCP Server Implementation Patterns {#mcp-server-implementation}
+## MCP Server Implementation Patterns
 
 ### 1. Basic MCP Server Structure
 
@@ -874,14 +864,8 @@ class AdvancedCodeIndexMCP:
 {
   "mcpServers": {
     "code-index": {
-      "command": "python",
-      "args": [
-        "/path/to/code_index_mcp_server.py",
-        "--db-path",
-        "/path/to/code_index.db",
-        "--watch-dirs",
-        "/path/to/project1,/path/to/project2"
-      ]
+      "command": "mcp-index",
+      "args": ["stdio"]
     }
   }
 }
@@ -965,8 +949,10 @@ def safe_index_file(filepath, conn):
     # Index the content
     cursor = conn.cursor()
     try:
+        # FTS5 has no unique columns, so remove the old row first
+        cursor.execute("DELETE FROM code_index WHERE filepath = ?", (filepath,))
         cursor.execute("""
-            INSERT OR REPLACE INTO code_index (filepath, content)
+            INSERT INTO code_index (filepath, content)
             VALUES (?, ?)
         """, (filepath, content))
         conn.commit()

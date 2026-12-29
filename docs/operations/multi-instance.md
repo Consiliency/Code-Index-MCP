@@ -6,45 +6,46 @@ a lock.
 
 > **Scope**: Two MCP server processes on the **same host** sharing a single
 > `repository_registry.json` file are fully supported.  Cross-host multi-instance (NFS,
-> distributed filesystems, shared network mounts) is **not in scope** for P17 and is not
+> distributed filesystems, shared network mounts) is **not supported** and is not
 > safe with the file-based flock protocol described here.
 
 ---
 
 ## 1. File-locking protocol
 
-`RepositoryRegistry.save()` uses a POSIX advisory exclusive lock before every write.
+`RepositoryRegistry` takes a POSIX advisory lock for every read and every change of the
+registry file (default `~/.mcp/repository_registry.json`, or `MCP_REPO_REGISTRY`).
 
 | Detail | Value |
 |---|---|
-| Lock file | `<registry_path>.lock` (sibling of `registry.json`) |
-| Lock type | `fcntl.LOCK_EX` (blocking exclusive) |
+| Lock file | The registry path with the suffix `.lock` instead of `.json`: `repository_registry.lock` |
+| Lock type | `fcntl.LOCK_EX` (blocking exclusive) for changes and at startup, `fcntl.LOCK_SH` for other reads |
 | File mode | `0o600` (owner read/write only) |
 | Unlock | `fcntl.LOCK_UN` in a `finally` block — always released |
 
-**Write protocol (read-merge-write)**
+**Write protocol**
 
-1. `open(lock_path, O_CREAT|O_RDWR, 0o600)` → obtain the lock fd.
-2. `fcntl.flock(fd, LOCK_EX)` — blocks until no other process holds LOCK_EX.
-3. Read the on-disk JSON (catches writes from concurrent processes since our last read).
-4. Merge: `{**on_disk, **in_memory}` — our new entries win; concurrent entries are preserved.
-5. Write to `.tmp`, then `rename()` into the final path (atomic on Linux).
-6. `fcntl.flock(fd, LOCK_UN)` + `close(fd)` — always in the `finally` block.
+1. Open the lock file and wait for `LOCK_EX`.
+2. Read the on-disk JSON again, so that changes of other processes are included.
+3. Apply the change. `save()` applies only the entries and fields that this process
+   changed or removed since its last read; other changes on disk are kept.
+4. Write to a temporary file `repository_registry.json.<random>` in the same directory,
+   `fsync` it, then rename it to the final path (atomic).
+5. Unlock and close, always in the `finally` block.
 
-This prevents the lost-write hazard: if two processes call `save()` simultaneously, both
-updates are preserved in the merged file.
+This prevents the lost-write hazard: if two processes change different entries or fields
+at the same time, both changes are preserved.
 
 ---
 
 ## 2. Singleton reset semantics
 
 `reset_process_singletons()` (`mcp_server/cli/bootstrap.py`) is called at the top of
-`initialize_stateless_services()` before any service is constructed.  It nulls nine
+`initialize_stateless_services()` before any service is constructed.  It nulls eight
 module-level singletons:
 
 | Module | Attribute nulled |
 |---|---|
-| `mcp_server.metrics.prometheus_exporter` | `_exporter` |
 | `mcp_server.gateway` | `_repo_registry` |
 | `mcp_server.plugin_system.loader` | `_loader` |
 | `mcp_server.plugin_system.discovery` | `_discovery` |
@@ -54,10 +55,13 @@ module-level singletons:
 | `mcp_server.dispatcher.cross_repo_coordinator` | `_coordinator_instance` |
 | `mcp_server.plugins.repository_plugin_loader` | `_loader_instance` |
 
+The Prometheus exporter is not reset: metrics live as long as the process.
+
 **Why this matters for multi-instance**: each process initializes fresh managers from
 its own environment.  There is no shared in-memory state between processes; the only
-shared state is the `registry.json` file (serialized via flock) and the SQLite index
-files (one per repository, opened independently).
+shared state is the registry file (serialized via flock), the index files of each repository
+and, if configured, a Qdrant server. Index writers of all processes take turns through
+`<checkout>/.mcp-index/writer.lock`.
 
 ---
 
@@ -71,16 +75,15 @@ OOM kill, crash).
 
 1. **Do nothing** — the OS cleans up the flock.  The next call to `save()` from any
    surviving process will successfully acquire `LOCK_EX` and proceed.
-2. Verify the lock is gone: `flock --exclusive --nonblock <registry_path>.lock echo ok`
+2. Verify the lock is gone: `flock --exclusive --nonblock ~/.mcp/repository_registry.lock echo ok`
    should succeed immediately after the crashed process exits.
-3. If the registry JSON is corrupt (crash mid-write to the `.tmp` file before the
-   `rename`), the `.tmp` file will be present alongside `registry.json`.  In this case:
-   - The `.tmp` file is incomplete and should be removed: `rm <registry_path>.tmp`
-   - The original `registry.json` is intact (rename is atomic; the tmp was never moved).
+3. A crash during a write can leave a temporary file `repository_registry.json.<random>`
+   beside the registry.  The registry itself is intact, because the rename is atomic.
+   Remove the leftover while no process uses the registry.
 4. Restart the server process normally.
 
-**The `.lock` file itself**: it is safe to `rm` the `.lock` file after confirming no
-process holds it.  The next `save()` will recreate it via `O_CREAT`.
+**The `.lock` file itself**: leave it in place.  It is never in the way, and removing it
+while processes run can let two of them write at the same time.
 
 ---
 
@@ -88,10 +91,10 @@ process holds it.  The next `save()` will recreate it via `O_CREAT`.
 
 | Scenario | Supported? | Notes |
 |---|---|---|
-| Two processes, same host, same `registry.json` | Yes | flock serializes writes; reads are merge-safe |
+| Two processes, same host, same registry file | Yes | flock serializes writes; reads take a shared lock |
 | Same process, re-init via `initialize_stateless_services` | Yes | `reset_process_singletons` ensures clean slate |
-| Process restart on ENOSPC | Yes | Store enters read-only mode; reads continue; see `docs/operations/` for disk-full recovery |
-| Cross-host NFS share | **No** | NFS advisory locks are unreliable; not supported in P17 |
+| Disk full or disk I/O error during an index write | Reads only | The store becomes read-only; reads continue. Free space or fix the disk, then restart the server; see `ARCHITECTURE.md`, "ENOSPC → read-only store" |
+| Cross-host NFS share | **No** | NFS advisory locks are unreliable; not supported |
 | Distributed store (etcd/Redis) | **No** | Out of scope; file-based registry only |
 
 ---
@@ -100,5 +103,4 @@ process holds it.  The next `save()` will recreate it via `O_CREAT`.
 
 - `mcp_server/storage/repository_registry.py` — `save()` implementation
 - `mcp_server/cli/bootstrap.py` — `reset_process_singletons()`, `initialize_stateless_services()`
-- `docs/operations/known-test-debt.md` — residual test failures and resolution paths
 - `ARCHITECTURE.md` — Concurrency & Multi-Instance Safety section

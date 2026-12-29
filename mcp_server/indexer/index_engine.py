@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Union
 
 from ..core.ignore_patterns import get_ignore_manager
+from ..core.redaction import redact_secrets
 from ..plugin_system.interfaces import IPluginManager
 from ..storage.sqlite_store import SQLiteStore
 from ..utils.fuzzy_indexer import FuzzyIndexer
@@ -249,7 +250,10 @@ class IndexEngine:
                     _ = self.semantic_indexer.index_file(path_obj)
                     logger.debug(f"Generated semantic embeddings for {file_path}")
                 except Exception as e:
-                    logger.warning(f"Failed to generate semantic embeddings for {file_path}: {e}")
+                    logger.warning(
+                        f"Failed to generate semantic embeddings for {file_path}: "
+                        f"{redact_secrets(str(e))}"
+                    )
 
             symbols_count = len(parse_result.get("symbols", []))
             references_count = len(parse_result.get("references", []))

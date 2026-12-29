@@ -1,6 +1,6 @@
 """
 Tests for mcp_server_cli.py — auto-index, deferred FileWatcher, MCP_AUTO_INDEX
-escape hatch, indexing_in_progress response flag, and WAL gitignore writes.
+escape hatch, indexing_in_progress response flag, and the ignore file of the index folder.
 """
 
 import asyncio
@@ -129,12 +129,12 @@ def _structured_and_text_payload(result: types.CallToolResult) -> tuple[dict, ob
 
 
 # ---------------------------------------------------------------------------
-# 1. Gitignore WAL entries written on auto-init
+# 1. The index folder ignores itself on auto-init
 # ---------------------------------------------------------------------------
 
 
 class TestAutoInitGitignore:
-    """WAL sidecar entries must be added to .gitignore when a new index is created."""
+    """A new index is ignored by a file in its own folder, not in the user's .gitignore."""
 
     def _run_init(self, tmp_path, monkeypatch):
         """Run initialize_services() in a fresh tmp dir with no existing index."""
@@ -151,37 +151,15 @@ class TestAutoInitGitignore:
 
         return cli, tmp_path
 
-    def test_creates_wal_and_shm_entries(self, tmp_path, monkeypatch):
+    def test_ignores_the_folder_from_inside(self, tmp_path, monkeypatch):
         self._run_init(tmp_path, monkeypatch)
-        content = (tmp_path / ".gitignore").read_text()
-        assert ".mcp-index/code_index.db-wal" in content
-        assert ".mcp-index/code_index.db-shm" in content
+        assert (tmp_path / ".mcp-index" / ".gitignore").read_text() == "*\n"
+        assert not (tmp_path / ".gitignore").exists()
 
-    def test_creates_db_and_metadata_entries(self, tmp_path, monkeypatch):
-        self._run_init(tmp_path, monkeypatch)
-        content = (tmp_path / ".gitignore").read_text()
-        assert ".mcp-index/code_index.db" in content
-        assert ".mcp-index/.index_metadata.json" in content
-
-    def test_idempotent_when_entries_already_present(self, tmp_path, monkeypatch):
-        """Running init twice must not duplicate gitignore entries."""
-        pre = (
-            ".mcp-index/code_index.db\n"
-            ".mcp-index/code_index.db-shm\n"
-            ".mcp-index/code_index.db-wal\n"
-            ".mcp-index/.index_metadata.json\n"
-        )
-        (tmp_path / ".gitignore").write_text(pre)
-        self._run_init(tmp_path, monkeypatch)
-        content = (tmp_path / ".gitignore").read_text()
-        assert content.count(".mcp-index/code_index.db\n") == 1
-
-    def test_appends_to_existing_gitignore(self, tmp_path, monkeypatch):
+    def test_keeps_an_existing_gitignore(self, tmp_path, monkeypatch):
         (tmp_path / ".gitignore").write_text("*.pyc\n__pycache__/\n")
         self._run_init(tmp_path, monkeypatch)
-        content = (tmp_path / ".gitignore").read_text()
-        assert "*.pyc" in content
-        assert ".mcp-index/code_index.db-wal" in content
+        assert (tmp_path / ".gitignore").read_text() == "*.pyc\n__pycache__/\n"
 
     def test_no_write_when_index_already_exists(self, tmp_path, monkeypatch):
         """No gitignore changes when the index already existed."""

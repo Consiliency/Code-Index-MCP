@@ -1,5 +1,7 @@
 # Redis Documentation
 
+> **Background note, written in mid 2025.** The code below is generic example code, not code of this project. Some snippets leave out imports. The project uses Redis only as an optional query cache (`mcp_server/cache/backends.py`), not as a queue or session store.
+
 ## Overview and Key Features
 
 Redis (Remote Dictionary Server) is an open-source, in-memory data structure store that can be used as a database, cache, message broker, and queue. It supports various data structures and provides high performance through memory-based operations.
@@ -27,7 +29,7 @@ sudo apt install redis-server
 brew install redis
 
 # Docker
-docker run -d -p 6379:6379 redis:latest
+docker run -d -p 127.0.0.1:6379:6379 redis:latest
 ```
 
 ### Python Client Installation
@@ -60,7 +62,7 @@ r = redis.Redis(
 )
 ```
 
-## MCP Server Use Cases
+## Example Use Cases
 
 ### 1. Caching Code Analysis Results
 
@@ -109,7 +111,7 @@ class CodeAnalysisCache:
 import redis
 import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List
 
 class TaskQueue:
@@ -127,7 +129,7 @@ class TaskQueue:
             'id': task_id,
             'type': task_type,
             'payload': payload,
-            'created_at': datetime.utcnow().isoformat(),
+            'created_at': datetime.now(timezone.utc).isoformat(),
             'priority': priority
         }
         
@@ -161,7 +163,7 @@ class TaskQueue:
         if task_json:
             task = json.loads(task_json)
             task['error'] = error
-            task['failed_at'] = datetime.utcnow().isoformat()
+            task['failed_at'] = datetime.now(timezone.utc).isoformat()
             
             self.redis.hset(self.failed_queue, task_id, json.dumps(task))
             self.redis.hdel(self.processing_queue, task_id)
@@ -173,7 +175,7 @@ class TaskQueue:
 import redis
 import json
 from typing import Dict, Any, Optional
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 class SessionManager:
     def __init__(self, redis_client: redis.Redis):
@@ -188,7 +190,7 @@ class SessionManager:
         
         session_data = {
             'user_id': user_id,
-            'created_at': datetime.utcnow().isoformat(),
+            'created_at': datetime.now(timezone.utc).isoformat(),
             'data': data
         }
         
@@ -210,7 +212,7 @@ class SessionManager:
         session = self.get_session(session_id)
         if session:
             session['data'].update(data)
-            session['updated_at'] = datetime.utcnow().isoformat()
+            session['updated_at'] = datetime.now(timezone.utc).isoformat()
             
             key = f"{self.prefix}{session_id}"
             self.redis.setex(

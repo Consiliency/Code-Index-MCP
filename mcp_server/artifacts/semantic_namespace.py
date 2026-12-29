@@ -4,8 +4,35 @@ from __future__ import annotations
 
 import hashlib
 import re
+from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
+
+#: File in a vector namespace folder that names who created the namespace.
+VECTOR_CREATOR_FILE = ".created-by"
+_MACHINE_ID_FILES = (Path("/etc/machine-id"), Path("/var/lib/dbus/machine-id"))
+
+
+def vector_creator(registration_id: Optional[str]) -> Optional[str]:
+    """Identify this machine together with one registration of a repository.
+
+    A copied index folder is registered again under a new random ID. The machine ID
+    covers a registry that was copied as well. Without either one there is no identity,
+    so nothing can later be shown to come from here. A cloned disk that keeps its machine
+    ID cannot be told apart.
+    """
+    if not registration_id:
+        return None
+    for path in _MACHINE_ID_FILES:
+        try:
+            machine = path.read_text(encoding="ascii").strip()
+        except OSError, UnicodeDecodeError:
+            continue
+        if re.fullmatch(r"[0-9a-f]{32}", machine):
+            # Hashed, because the machine ID itself should not be passed around.
+            identity = f"code-index-vectors:{machine}:{registration_id}"
+            return hashlib.sha256(identity.encode()).hexdigest()
+    return None
 
 
 class SemanticNamespaceResolver:
@@ -89,7 +116,15 @@ class SemanticNamespaceResolver:
         raw = endpoint.strip()
         if not raw:
             return None
-        parsed = urlsplit(raw)
+        try:
+            parsed = urlsplit(raw)
+            _ = parsed.port
+        except ValueError:
+            # The standard text quotes the address, which can hold a password.
+            raise ValueError(
+                "A model server address cannot be read. Check its port, and write '/', '?', "
+                "'#' and '@' in a user name or password as %2F, %3F, %23 and %40."
+            ) from None
         scheme = parsed.scheme.lower() if parsed.scheme else "http"
         hostname = (parsed.hostname or "").lower()
         if not hostname:
