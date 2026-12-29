@@ -1,19 +1,14 @@
 # Code-Index-MCP Architecture Agent Configuration
 
-This file defines the capabilities and constraints for AI agents working with the Code-Index-MCP architecture documentation. The system now supports 48 programming languages through enhanced and generic plugins.
+This file defines the capabilities and constraints for AI agents working with the Code-Index-MCP architecture documentation.
 
 ## ARCHITECTURE_STATUS
-**C4 Model Maturity**: COMPLETE (100% complete) 🎉
-**Implementation Alignment**: 100% (Perfect alignment between design and implementation)
-**Last Updated**: 2025-06-09
-**Complexity Score**: 5/5 (Distributed system with ML/AI, 136k lines, 48 plugins)
+Most diagrams date from June 2025 and may not match the current code. Check the source before
+you rely on one. `docs/SUPPORT_MATRIX.md` states what is supported.
 
-### C4_LEVELS_STATUS
-- **Workspace Definition**: architecture/workspace.dsl | status:CURRENT | c4_levels:4 | implementation_match:100%
-- **System Context (L1)**: Claude Code integration | status:CURRENT | systems:3 | external_deps:2
-- **Container Level (L2)**: 6 main containers | status:CURRENT | containers:[API,Dispatcher,Plugins,Index,Storage,Watcher]
-- **Component Level (L3)**: Plugin system detail | status:CURRENT | components:15 | well_defined:YES
-- **Code Level (L4)**: 25 PlantUML diagrams | status:CURRENT | coverage:100% | implementation_match:100%
+- **workspace.dsl**: system context, containers, 3 component views, 3 dynamic views and a
+  system landscape. It has no deployment view.
+- **level4/**: 43 PlantUML diagrams, 8 of them named `*_actual.puml`
 
 ## Agent Capabilities
 
@@ -49,10 +44,10 @@ This file defines the capabilities and constraints for AI agents working with th
 docker run --rm -p 8080:8080 -v "$(pwd)/architecture":/usr/local/structurizr structurizr/lite
 
 # Validate DSL syntax
-docker run --rm -v "$(pwd)/architecture":/workspace structurizr/cli validate /workspace/workspace.dsl
+docker run --rm -v "$(pwd)/architecture":/workspace structurizr/cli validate -workspace /workspace/workspace.dsl
 
 # Export diagrams
-docker run --rm -v "$(pwd)/architecture":/workspace -v "$(pwd)/output":/output structurizr/cli export /workspace/workspace.dsl
+docker run --rm -v "$(pwd)/architecture":/workspace -v "$(pwd)/output":/output structurizr/cli export -workspace /workspace/workspace.dsl -format plantuml -output /output
 ```
 
 ### PLANTUML_COMMANDS
@@ -67,34 +62,7 @@ find architecture/level4 -name "*.puml" -exec plantuml -tsvg {} \;
 find architecture/level4 -name "*.puml" -exec plantuml -syntax {} \;
 ```
 
-## ARCHITECTURE_ALIGNMENT_STATUS
-
-### ALIGNED_COMPONENTS (85% implementation match)
-- ✅ Plugin Factory pattern → GenericTreeSitterPlugin + 48 languages implemented
-- ✅ Enhanced Dispatcher → Caching, routing, error handling operational  
-- ✅ Storage abstraction → SQLite + FTS5 with optional Qdrant integration
-- ✅ API Gateway → FastAPI with all documented endpoints functional
-- ✅ File Watcher → Real-time monitoring with Watchdog implemented
-
-### RECENTLY_IMPLEMENTED (validation needed)
-- ⚠️ Document Processing plugins → Markdown/PlainText created, testing in progress
-- ⚠️ Specialized Language plugins → 7 plugins implemented, production validation needed
-- ⚠️ Semantic Search integration → Voyage AI integrated with graceful fallback
-
-### ARCHITECTURE_WORK_NEEDED
-- Missing PlantUML for newer components (document processing, specialized plugins)
-- Some diagrams need updates to match latest implementations
-- Performance benchmark results architecture documentation needed
-
-## DEVELOPMENT_ITERATION_GUIDANCE
-
-### IMMEDIATE_ARCHITECTURE_TASKS
-1. **Update PlantUML diagrams** - Match recent implementations (Complexity: 2)
-2. **Document processing architecture** - Add Level 4 diagrams (Complexity: 3)
-3. **Validate alignment** - Ensure architecture matches 85% implementation (Complexity: 2)
-
-### ARCHITECTURE_ALIGNMENT_MAINTENANCE
-- Update implementation percentages in workspace.dsl when features are completed
+## ARCHITECTURE_ALIGNMENT_MAINTENANCE
 - Maintain PlantUML diagrams when new components are added
 - Ensure C4 levels remain synchronized with actual system structure
 
@@ -103,21 +71,19 @@ find architecture/level4 -name "*.puml" -exec plantuml -syntax {} \;
 1. **Unified C4 Model**
    - All levels in `workspace.dsl` (Structurizr DSL)
    - System Context, Container, Component views
-   - Dynamic views for indexing and search flows
-   - Deployment view for production setup
+   - Dynamic views for indexing, search and MCP request flows
 
-2. **48-Language Support**
-   - 6 enhanced plugins (Python, JS, C, C++, Dart, HTML/CSS)
-   - 42 generic plugins via tree-sitter
+2. **Language Support**
+   - 47 languages in the registry (`mcp_server/plugins/language_registry.py`)
+   - 15 of them have a plugin that runs in the default sandbox mode
+   - Generic tree-sitter plugins need `MCP_PLUGIN_SANDBOX_DISABLE=1`
    - Plugin factory with lazy loading
-   - Language registry for configuration
 
 3. **Key Components**
-   - FastAPI gateway for MCP protocol
-   - Enhanced dispatcher with caching
-   - SQLite + FTS5 for symbol storage
-   - Qdrant for vector embeddings
-   - Voyage AI for semantic search
+   - STDIO server as the primary MCP interface; FastAPI gateway for administration
+   - Enhanced dispatcher with per-repository plugins
+   - SQLite + FTS5 for symbols and text
+   - Optional semantic search with Qdrant and a configured embedding provider
 
 ## Agent Constraints
 
@@ -135,7 +101,6 @@ find architecture/level4 -name "*.puml" -exec plantuml -syntax {} \;
 
 3. **Performance Considerations**
    - Lazy loading for all plugins
-   - Query caching per language
    - Parallel processing support
    - Memory limits for parsers
 
@@ -169,7 +134,7 @@ find architecture/ -name "*.dsl" -o -name "*.puml" | sort
 ```dsl
 # Structurizr DSL Style (discovered patterns)
 # - Use descriptive identifiers
-# - Consistent indentation (2 spaces)
+# - Consistent indentation (4 spaces)
 # - Group related elements
 # - Document relationships clearly
 
@@ -177,7 +142,7 @@ workspace "MCP Server" {
     model {
         person = person "Developer" "Uses Code-Index-MCP"
         softwareSystem = softwareSystem "Code-Index-MCP" {
-            // Components follow snake_case
+            // Identifiers are camelCase
             apiGateway = container "API Gateway"
             dispatcher = container "Dispatcher"
         }
@@ -202,9 +167,7 @@ skinparam linetype ortho
 # Level 4: Code - Implementation details (PlantUML)
 
 # Architecture File Patterns
-level1_context.dsl          # System boundaries
-level2_containers.dsl       # Container architecture
-level3_mcp_components.dsl   # Component details
+workspace.dsl              # Levels 1 to 3 and the dynamic views
 level4/*.puml              # Detailed component designs
 
 # Dual Pattern: Planned vs Actual
@@ -215,10 +178,8 @@ api_gateway_actual.puml    # Current implementation
 ## NAMING_CONVENTIONS
 
 ```bash
-# DSL Files: level{N}_{purpose}.dsl
-level1_context.dsl
-level2_containers.dsl  
-level3_mcp_components.dsl
+# DSL File: all levels are in one file
+workspace.dsl
 
 # PlantUML Files: {component}.puml, {component}_actual.puml
 api_gateway.puml, api_gateway_actual.puml
@@ -246,9 +207,7 @@ java -jar plantuml.jar
 
 # File Organization
 architecture/
-├── level1_context.dsl
-├── level2_containers.dsl  
-├── level3_mcp_components.dsl
+├── workspace.dsl
 ├── level4/
 │   ├── {component}.puml
 │   └── {component}_actual.puml
@@ -258,7 +217,7 @@ architecture/
 ## TEAM_SHARED_PRACTICES
 
 ```bash
-# Architecture Updates: Always update both planned and actual diagrams
+# Architecture Updates: Where both exist, update the planned and the actual diagram
 # DSL Editing: Validate syntax by checking browser refresh
 # Documentation: Keep architecture docs in sync with implementation
 # Version Control: Commit architecture changes with code changes

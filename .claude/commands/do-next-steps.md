@@ -4,21 +4,21 @@ Execute the next implementation steps for any codebase using interface-driven pa
 
 ## METHODOLOGY: INTERFACE-DRIVEN PARALLEL DEVELOPMENT
 
-This command analyzes any codebase's documentation structure (README.md, ROADMAP.md, architecture/ directory, AGENTS.md files) to create and execute a comprehensive implementation plan that maximizes parallelism through interface-based development.
+This command analyzes any codebase's documentation structure (README.md, `specs/phase-plans-v14.md`, `docs/status/V14_EXECUTION.md`, architecture/ directory, AGENTS.md files) to create and execute a comprehensive implementation plan that maximizes parallelism through interface-based development.
 
 ## DISCOVERY PHASE
 
 ### 1. Analyze Project Documentation
 ```bash
 # Discover current project state dynamically
-find . -name "README.md" -o -name "ROADMAP.md" -o -name "*.md" | head -20
+cat docs/status/V14_EXECUTION.md specs/phase-plans-v14.md
 find . -type d -name "architecture" -o -name "docs" -o -name "design"
 find . -name "AGENTS.md" -o -name "CLAUDE.md" | sort
 ```
 
 **Extract Key Information:**
 - **Project purpose and scope** (from README.md)
-- **Implementation status and next steps** (from ROADMAP.md)
+- **Next steps** (from `specs/phase-plans-v14.md`) and **their state** (from `docs/status/V14_EXECUTION.md`)
 - **Architecture components and gaps** (from architecture/ directory)
 - **Current implementation percentage** (from status indicators)
 - **Critical path items** (blocking other work)
@@ -145,8 +145,7 @@ echo "- Configuration management"
 **Phase 1: Interface Definition**
 ```bash
 # Single agent creates interface framework
-mkdir -p interfaces/ contracts/ protocols/
-# Define all interface contracts
+# Define all interface contracts in mcp_server/interfaces/
 # Establish type definitions
 # Document interaction patterns
 ```
@@ -174,25 +173,23 @@ Agent3: "Implement Group C interfaces in parallel"
 - [ ] Implement complete interface (no partial implementations)
 - [ ] Follow exact type contracts (input/output types)
 - [ ] Use established error handling patterns
-- [ ] Include comprehensive tests (>80% coverage)
+- [ ] Include tests; a full `pytest` run fails below 35% total coverage
 - [ ] Update relevant documentation
 - [ ] Verify integration points
 
 ### 2. Cross-Agent Coordination
 ```bash
 # Shared coordination mechanisms
-interfaces/README.md          # Interface registry and status
-docs/agent-coordination.md    # Handoff protocols
-tests/integration/           # Contract verification tests
+mcp_server/interfaces/       # Interface definitions
+tests/integration/           # Integration tests
 ```
 
 ### 3. Quality Gates
 ```bash
 # Automated validation for each interface
-make test-interfaces         # Interface compliance tests
-make test-integration       # Cross-component integration
-make benchmark             # Performance validation
-make security-scan         # Security compliance check
+make test-integration       # Integration tests
+pytest tests -m benchmark --benchmark-enable --benchmark-only --no-cov  # Benchmarks
+make security               # Dependency and code security checks
 ```
 
 ## DYNAMIC EXECUTION COMMAND
@@ -200,7 +197,7 @@ make security-scan         # Security compliance check
 ### Step 1: Project Analysis
 ```bash
 # Run discovery commands to understand current state
-# Read README.md, ROADMAP.md, architecture/ docs
+# Read README.md, specs/phase-plans-v14.md, docs/status/V14_EXECUTION.md, architecture/ docs
 # Identify implementation gaps and next steps
 # Determine critical path and parallel opportunities
 ```
@@ -264,7 +261,7 @@ make security-scan         # Security compliance check
 - [ ] Documentation updated to reflect implementations
 
 ### 3. Project Advancement
-- [ ] All identified next steps from ROADMAP.md completed
+- [ ] All identified next steps from `specs/phase-plans-v14.md` completed
 - [ ] Critical path items resolved (unblocking other work)
 - [ ] Implementation percentage significantly increased
 - [ ] Production readiness enhanced

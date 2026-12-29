@@ -2,6 +2,7 @@
 Environment detection and management for production deployments.
 """
 
+import logging
 import os
 from enum import Enum
 from pathlib import Path
@@ -9,7 +10,10 @@ from typing import Mapping, Optional
 
 from dotenv import dotenv_values, load_dotenv
 
+logger = logging.getLogger(__name__)
+
 _DOTENV_LOADED = False
+REPO_REGISTRY_ENV = "MCP_REPO_REGISTRY"
 ACTIVE_PROFILE_ENV = "MCP_DEPLOYMENT_PROFILE"
 LEXICAL_ONLY_PROFILE = "lexical_only"
 
@@ -25,10 +29,13 @@ def local_env_files_disabled() -> bool:
 
 
 def load_local_env_files() -> None:
-    """Load local env files once for CLI and development workflows.
+    """Load local env files once. The CLI, both servers and the client all use this.
 
-    Copies ``.env.local``, ``.env`` and ``.env.native`` from the checkout root
-    into ``os.environ`` without overriding values already set. Set
+    Copies ``.env.local``, ``.env`` and ``.env.native`` from the root of the
+    checkout this package runs from into ``os.environ``. The first value wins,
+    and a value already set is never overridden. The current folder and parent
+    folders are not searched, so a ``.env`` in an indexed repository has no
+    effect. Set
     ``PYTHON_DOTENV_DISABLED=1`` to skip the load; the test suite does so in
     ``tests/conftest.py`` so that the tracked ``.env.native`` cannot leak into
     a test process. A skipped load is not recorded as done, so clearing the
@@ -44,6 +51,7 @@ def load_local_env_files() -> None:
         env_path = repo_root / name
         if not env_path.exists():
             continue
+        registry_was_set = REPO_REGISTRY_ENV in os.environ
         profile = (deployment_profile_name() or "").strip().lower()
         if name == ".env.native" and profile == LEXICAL_ONLY_PROFILE:
             # The tracked native file supplies the legacy semantic default.
@@ -54,8 +62,20 @@ def load_local_env_files() -> None:
                     os.environ.setdefault(key, value)
         else:
             load_dotenv(env_path, override=False)
+        if not registry_was_set and os.environ.get(REPO_REGISTRY_ENV):
+            # Relative to the file, not to whichever repository a command runs in.
+            registry = repo_root / Path(os.environ[REPO_REGISTRY_ENV]).expanduser()
+            os.environ[REPO_REGISTRY_ENV] = str(registry)
+            logger.warning("MCP_REPO_REGISTRY is %s, set in %s", registry, env_path)
 
     _DOTENV_LOADED = True
+
+
+def repo_registry_path() -> Path:
+    """Return the registry that the CLI, the servers and the client share by default."""
+    load_local_env_files()
+    configured = os.environ.get(REPO_REGISTRY_ENV)
+    return Path(configured) if configured else Path.home() / ".mcp" / "repository_registry.json"
 
 
 class Environment(str, Enum):

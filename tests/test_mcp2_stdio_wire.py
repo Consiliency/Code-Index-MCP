@@ -9,12 +9,11 @@ behaviour the mcp 1.x SDK gave clients and that the 2.x port keeps
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from copy import deepcopy
 from importlib.metadata import version
-import json
 from typing import Any
 
 import anyio
@@ -398,7 +397,8 @@ async def test_failed_task_work_marks_the_task_failed(monkeypatch):
         task_id = created["task"]["taskId"]
         reply = await wire.request("tasks/result", {"taskId": task_id})
         assert reply["error"] == {
-            "code": -32603, "message": "The server could not complete the tool call."
+            "code": -32603,
+            "message": "The server could not complete the tool call.",
         }
         task = await wire.result("tasks/get", {"taskId": task_id})
     assert task["status"] == "failed"
@@ -539,8 +539,8 @@ async def test_legacy_inventory(monkeypatch, era, record_property):
     from scripts.protocol_receipts import (
         CATALOG,
         legacy_frame_schema,
-        require,
         projection_digest,
+        require,
         verify_legacy_inventory,
     )
 

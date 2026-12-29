@@ -12,14 +12,16 @@ Added in P17 — Durability & Multi-Instance Safety.
 
 ### Registry flock protocol
 
-`RepositoryRegistry.save()` uses a **POSIX advisory exclusive lock** to serialize
-concurrent writers.
+`RepositoryRegistry` (`mcp_server/storage/repository_registry.py`) loads and changes
+the registry inside a transaction that holds a **POSIX advisory lock**.
 
-- Lock file: `<registry_path>.lock` (sibling of `registry.json`), mode `0o600`.
-- Lock type: `fcntl.LOCK_EX` (blocking) — writers queue; no write is dropped.
-- Read-merge-write: each writer re-reads the on-disk JSON after acquiring the lock,
-  merges its in-memory entries over the disk state, then writes atomically via
-  `rename()`.  This prevents the lost-write hazard when two processes save concurrently.
+- Lock file: the registry path with its suffix replaced by `.lock`, mode `0o600`. For the
+  default registry `~/.mcp/repository_registry.json` that is `~/.mcp/repository_registry.lock`.
+- Lock type: blocking `fcntl.flock`, `LOCK_EX` for writers and `LOCK_SH` for readers.
+- Each transaction re-reads the on-disk JSON after acquiring the lock. A changed registry is
+  written to a temporary file, synced and renamed over the old one.
+- `save()` applies only the fields changed in memory since the last read. It skips a
+  repository that was unregistered or registered again in the meantime.
 - The flock is released by the kernel on process exit (including crash), so there is no
   permanent lock-file cleanup needed after an abnormal termination.
 - Boundary: this protocol is safe for **same-host** processes only.  NFS/cross-host
@@ -29,36 +31,40 @@ See `docs/operations/multi-instance.md` for the full operator runbook.
 
 ### Singleton reset rule
 
-`reset_process_singletons()` (`mcp_server/cli/bootstrap.py`) is invoked at the
-**top** of `initialize_stateless_services()` before any manager is constructed.  It
-nulls nine module-level singletons so that re-initialization in the same Python process
+`initialize_stateless_services()` calls `reset_process_singletons()` (both in
+`mcp_server/cli/bootstrap.py`) before any manager is constructed.  It
+nulls eight module-level singletons so that re-initialization in the same Python process
 (test teardown, hot-reload, fork) yields fresh, independent managers rather than
-inheriting stale state from a previous initialization cycle.
+inheriting stale state from a previous initialization cycle.  The Prometheus exporter is
+not reset: it lives as long as the process.
 
 This is the authoritative reset point — callers must not null these attributes
 individually; they must call `initialize_stateless_services()`.
 
 ### Ref-poller edge-case semantics
 
-`RefPoller` (`mcp_server/watcher/ref_poller.py`) detects three edge cases that signal
-a branch has diverged non-incrementally from the last-indexed state:
+`RefPoller` (`mcp_server/watcher/ref_poller.py`) compares the tip of the tracked branch with
+the last indexed commit:
 
-1. **Detached HEAD** — current commit cannot be resolved to a branch tip.
-2. **Force-push** — commit hash changed without a fast-forward relationship.
-3. **Branch rename** — the tracked branch no longer exists.
+1. **Detached HEAD, or another branch checked out** — the poll skips the repository.
+2. **Tracked branch missing** (for example renamed) — the poll logs a warning and skips the
+   repository.
+3. **Force-push** — the last indexed commit is not an ancestor of the new tip. The poller
+   calls `enqueue_full_rescan(repo_id)` on the `GitAwareIndexManager`, which rebuilds the
+   index from scratch.
 
-In all three cases the poller calls `enqueue_full_rescan(repo_id)` on the
-`GitIndexManager`, discarding the incremental checkpoint and re-indexing the repository
-from scratch.  This is conservative but correct: incremental indexing on a rewritten
-history would produce inconsistent symbol tables.
+A normal fast-forward is indexed incrementally.  A build that keeps failing is retried with
+growing waits of at most 30 minutes.
 
 ### ENOSPC → read-only store
 
-When a SQLite `commit()` raises `OSError(ENOSPC)`, `SQLiteStore`
+When SQLite reports `database or disk is full` or `disk I/O error`, `SQLiteStore`
 (`mcp_server/storage/sqlite_store.py`) transitions to **read-only mode**:
 
-- All subsequent write operations raise `TransientArtifactError("store is read-only after ENOSPC")`.
+- Writes that check the flag, such as `store_file()` and code-chunk writes, raise
+  `TransientArtifactError("store is read-only after ENOSPC")`. Some write methods, such as
+  `store_symbol()`, do not check it.
 - The `mcp_storage_readonly_total` Prometheus counter is incremented.
 - Read operations continue to succeed — the server keeps serving search queries.
-- Recovery requires freeing disk space and restarting the server process (the read-only
-  flag is in-memory; there is no automatic recovery without a restart).
+- The flag is in memory, belongs to one open store and is never cleared. Free disk space, then
+  restart the server. A newly published index generation also opens a new store without the flag.

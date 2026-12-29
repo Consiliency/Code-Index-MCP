@@ -27,6 +27,7 @@ from mcp_server.config.env_vars import (  # noqa: E402
     QdrantAuthConfigError,
     resolve_qdrant_server_api_key,
 )
+from mcp_server.config.settings import shown_address  # noqa: E402
 from mcp_server.setup.semantic_preflight import run_semantic_preflight  # noqa: E402
 from mcp_server.storage.sqlite_store import SQLiteStore  # noqa: E402
 
@@ -111,7 +112,7 @@ def _get_vector_backend_status() -> Dict[str, Any]:
             storage_hint = "qdrant_storage"
             return {
                 "backend": "server",
-                "location": server_url,
+                "location": shown_address(server_url),
                 "collections": details,
                 "size_mb": _directory_size_mb(storage_hint),
             }

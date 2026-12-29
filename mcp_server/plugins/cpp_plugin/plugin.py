@@ -31,6 +31,7 @@ from ...plugin_base import (
 )
 from ...storage.sqlite_store import SQLiteStore
 from ...utils.fuzzy_indexer import FuzzyIndexer
+from ...utils.treesitter_wrapper import node_text, source_lines
 
 logger = logging.getLogger(__name__)
 
@@ -189,7 +190,7 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
         elif node.type == "namespace_definition":
             name_node = node.child_by_field_name("name")
             if name_node:
-                namespace_name = content[name_node.start_byte : name_node.end_byte]
+                namespace_name = node_text(name_node)
                 self._namespace_stack.append(namespace_name)
 
                 # Add namespace as a symbol (use just the name, not qualified)
@@ -274,7 +275,7 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
         elif node.type in ["class_specifier", "struct_specifier", "union_specifier"]:
             name_node = node.child_by_field_name("name")
             if name_node:
-                name = content[name_node.start_byte : name_node.end_byte]
+                name = node_text(name_node)
                 kind = node.type.replace("_specifier", "")
                 # Check for template in parent or current node
                 is_template = self._has_template_parameters(node, content) or (
@@ -332,7 +333,7 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
         elif node.type == "enum_specifier":
             name_node = node.child_by_field_name("name")
             if name_node:
-                name = content[name_node.start_byte : name_node.end_byte]
+                name = node_text(name_node)
                 is_scoped = self._is_enum_class(node, content)
 
                 signature = f"enum{'class' if is_scoped else ''} {name}"
@@ -370,9 +371,7 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
                         if child.type == "enumerator":
                             enum_name_node = child.child_by_field_name("name")
                             if enum_name_node:
-                                enum_value = content[
-                                    enum_name_node.start_byte : enum_name_node.end_byte
-                                ]
+                                enum_value = node_text(enum_name_node)
                                 enum_symbol_info = {
                                     "symbol": f"{self._get_qualified_name(name)}::{enum_value}",
                                     "kind": "enumerator",
@@ -388,9 +387,7 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
                 name = self._extract_typedef_name(declarator, content)
                 if name:
                     type_spec = node.child_by_field_name("type")
-                    type_str = (
-                        content[type_spec.start_byte : type_spec.end_byte] if type_spec else "..."
-                    )
+                    type_str = node_text(type_spec) if type_spec else "..."
 
                     signature = f"typedef {type_str} {name}"
 
@@ -406,11 +403,9 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
         elif node.type == "alias_declaration":
             name_node = node.child_by_field_name("name")
             if name_node:
-                name = content[name_node.start_byte : name_node.end_byte]
+                name = node_text(name_node)
                 value_node = node.child_by_field_name("value")
-                value_str = (
-                    content[value_node.start_byte : value_node.end_byte] if value_node else "..."
-                )
+                value_str = node_text(value_node) if value_node else "..."
 
                 signature = f"using {name} = {value_str}"
 
@@ -492,9 +487,7 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
                 name = self._extract_field_name(declarator, content)
                 if name:
                     type_node = node.child_by_field_name("type")
-                    type_str = (
-                        content[type_node.start_byte : type_node.end_byte] if type_node else "auto"
-                    )
+                    type_str = node_text(type_node) if type_node else "auto"
                     is_static = self._has_storage_class(node, content, "static")
 
                     signature = f"{'static ' if is_static else ''}{type_str} {name}"
@@ -600,7 +593,7 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
             # For member functions, look for field_identifier
             for child in declarator.children:
                 if child.type == "field_identifier":
-                    return content[child.start_byte : child.end_byte]
+                    return node_text(child)
             # Otherwise, look for the regular declarator
             child_declarator = declarator.child_by_field_name("declarator")
             if child_declarator:
@@ -616,18 +609,18 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
             if child_declarator:
                 return self._extract_function_name(child_declarator, content)
         elif declarator.type == "identifier":
-            return content[declarator.start_byte : declarator.end_byte]
+            return node_text(declarator)
         elif declarator.type == "field_identifier":
-            return content[declarator.start_byte : declarator.end_byte]
+            return node_text(declarator)
         elif declarator.type == "qualified_identifier":
             # Handle qualified names like Class::method
             name_node = declarator.child_by_field_name("name")
             if name_node:
-                return content[name_node.start_byte : name_node.end_byte]
+                return node_text(name_node)
         elif declarator.type == "destructor_name":
-            return content[declarator.start_byte : declarator.end_byte]
+            return node_text(declarator)
         elif declarator.type == "operator_name":
-            return content[declarator.start_byte : declarator.end_byte]
+            return node_text(declarator)
 
         return None
 
@@ -644,16 +637,16 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
             if child_declarator:
                 return self._extract_field_name(child_declarator, content)
         elif declarator.type == "identifier":
-            return content[declarator.start_byte : declarator.end_byte]
+            return node_text(declarator)
         elif declarator.type == "field_identifier":
-            return content[declarator.start_byte : declarator.end_byte]
+            return node_text(declarator)
 
         return None
 
     def _extract_typedef_name(self, declarator: Node, content: str) -> Optional[str]:
         """Extract typedef name from declarator."""
         if declarator.type == "type_identifier":
-            return content[declarator.start_byte : declarator.end_byte]
+            return node_text(declarator)
         elif declarator.type == "pointer_declarator":
             # Skip pointer and get the actual declarator
             child_declarator = declarator.child_by_field_name("declarator")
@@ -665,7 +658,7 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
             if child_declarator:
                 return self._extract_typedef_name(child_declarator, content)
         elif declarator.type == "identifier":
-            return content[declarator.start_byte : declarator.end_byte]
+            return node_text(declarator)
 
         return None
 
@@ -679,9 +672,7 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
                     if child.type == "parameter_declaration":
                         # Get parameter type
                         type_node = child.child_by_field_name("type")
-                        type_str = (
-                            content[type_node.start_byte : type_node.end_byte] if type_node else ""
-                        )
+                        type_str = node_text(type_node) if type_node else ""
 
                         # Get parameter name if present
                         declarator_node = child.child_by_field_name("declarator")
@@ -723,7 +714,7 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
                 "enum_specifier",
                 "union_specifier",
             ]:
-                return_type_parts.append(content[child.start_byte : child.end_byte])
+                return_type_parts.append(node_text(child))
             elif child.type == "storage_class_specifier":
                 # Skip storage class specifiers like static, virtual
                 continue
@@ -731,7 +722,7 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
                 # Skip virtual specifier for return type
                 continue
             elif not child.is_named and child.type in ["const", "volatile"]:
-                return_type_parts.append(content[child.start_byte : child.end_byte])
+                return_type_parts.append(node_text(child))
 
         return " ".join(return_type_parts) if return_type_parts else "void"
 
@@ -745,7 +736,7 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
                 # Parse the base classes
                 for subchild in child.named_children:
                     if subchild.type in ["type_identifier", "qualified_identifier"]:
-                        base_classes.append(content[subchild.start_byte : subchild.end_byte])
+                        base_classes.append(node_text(subchild))
                     elif subchild.type == "access_specifier":
                         # Skip access specifiers like public/private/protected
                         continue
@@ -785,14 +776,14 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
         if node.type == "template_declaration":
             params_node = node.child_by_field_name("parameters")
             if params_node:
-                return f"template<{content[params_node.start_byte+1:params_node.end_byte-1]}> "
+                return f"template<{node_text(params_node)[1:-1]}> "
 
         # Look for template_declaration as parent
         parent = node.parent
         if parent and parent.type == "template_declaration":
             params_node = parent.child_by_field_name("parameters")
             if params_node:
-                return f"template<{content[params_node.start_byte+1:params_node.end_byte-1]}> "
+                return f"template<{node_text(params_node)[1:-1]}> "
 
         # Look for template parameters in previous siblings
         if node.parent:
@@ -800,7 +791,7 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
                 if child == node:
                     break
                 if child.type == "template_parameter_list":
-                    return f"template<{content[child.start_byte+1:child.end_byte-1]}> "
+                    return f"template<{node_text(child)[1:-1]}> "
 
         return ""
 
@@ -810,7 +801,7 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
             # Look for type_qualifier child with 'const'
             for child in declarator.children:
                 if child.type == "type_qualifier":
-                    text = content[child.start_byte : child.end_byte].strip()
+                    text = node_text(child).strip()
                     if text == "const":
                         return True
         return False
@@ -819,11 +810,11 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
         """Check if a declaration has a specific storage class."""
         for child in node.children:
             if child.type == "storage_class_specifier":
-                text = content[child.start_byte : child.end_byte].strip()
+                text = node_text(child).strip()
                 if text == storage_class:
                     return True
             elif not child.is_named:
-                text = content[child.start_byte : child.end_byte].strip()
+                text = node_text(child).strip()
                 if text == storage_class:
                     return True
         return False
@@ -841,7 +832,7 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
         found_enum = False
         for child in node.children:
             if not child.is_named:
-                text = content[child.start_byte : child.end_byte].strip()
+                text = node_text(child).strip()
                 if text == "enum":
                     found_enum = True
                 elif found_enum and text == "class":
@@ -861,7 +852,7 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
         doc = None
         if "line" in symbol:
             # Try to extract documentation comment above the symbol
-            lines = content.splitlines()
+            lines = source_lines(content)
             line_idx = symbol["line"] - 1
             if line_idx > 0:
                 # Look for C++ style comments
@@ -952,7 +943,7 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
         seen: Set[Tuple[str, int]] = set()
 
         def _search_in(path_str: str, content: str) -> None:
-            lines = content.splitlines()
+            lines = source_lines(content)
             for i, line in enumerate(lines):
                 patterns_to_check = [symbol]
                 if "::" in symbol:
@@ -1294,7 +1285,7 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
                     # Extract the include path
                     for child in node.children:
                         if child.type in ["string_literal", "system_lib_string"]:
-                            include_path = content[child.start_byte : child.end_byte]
+                            include_path = node_text(child)
                             # Remove quotes or angle brackets
                             include_path = include_path.strip('"<>')
                             includes.append(include_path)
@@ -1321,6 +1312,7 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
             root = tree.root_node
 
             templates = []
+            lines = source_lines(content)
 
             def extract_templates(node: Node) -> None:
                 if node.type == "template_declaration":
@@ -1344,19 +1336,20 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
                         if name:
                             template_params = ""
                             if params_node:
-                                template_params = content[
-                                    params_node.start_byte : params_node.end_byte
-                                ]
+                                template_params = node_text(params_node)
 
                             _tline = node.start_point[0] + 1
+                            line = lines[node.start_point[0]]
                             symbol_def = SymbolDefinition(
                                 symbol=name,
                                 file_path="",  # Will be set by caller
                                 start_line=_tline,
                                 end_line=node.end_point[0] + 1,
-                                column=node.start_point[1],
+                                column=len(
+                                    line.encode("utf-8")[: node.start_point[1]].decode("utf-8")
+                                ),
                                 symbol_type="template",
-                                signature=f"template{template_params} {content[decl_node.start_byte:decl_node.end_byte][:100]}...",
+                                signature=f"template{template_params} {node_text(decl_node)[:100]}...",
                                 docstring=None,
                                 scope=None,
                             )
@@ -1394,7 +1387,7 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
                 if node.type == "preproc_include":
                     for child in node.children:
                         if child.type in ["string_literal", "system_lib_string"]:
-                            include_path = content[child.start_byte : child.end_byte]
+                            include_path = node_text(child)
                             include_path = include_path.strip('"<>')
                             includes.append(include_path)
 
@@ -1527,7 +1520,7 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
         if node.type in ["class_specifier", "struct_specifier"]:
             name_node = node.child_by_field_name("name")
             if name_node:
-                return content[name_node.start_byte : name_node.end_byte]
+                return node_text(name_node)
         elif node.type in ["function_declaration", "function_definition"]:
             declarator = node.child_by_field_name("declarator")
             if declarator:

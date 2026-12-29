@@ -22,16 +22,16 @@ Following C4 architecture model from outside-in approach to minimize integration
   - AI Docs: `@/ai_docs/[framework].md`
   
 **Stream B - [Interface Type]:**
-- [ ] Create interfaces in `architecture/code/[name].puml`
+- [ ] Create interfaces in `architecture/level4/[name].puml`
   - Complexity: X/5
   - Pattern: [Pattern name]
-  - Example: See `architecture/examples/[template].puml`
+  - Example: See `architecture/level4/shared_interfaces.puml`
 
 #### Phase 2: Module Boundaries [Complexity: X/5] ⏱️ X days
 
 **[Module Name]** (`src/[path]/`)
 - [ ] Interface definition: `src/[module]/interfaces.[ext]`
-- [ ] PlantUML diagram: `architecture/code/[module]-module.puml`
+- [ ] PlantUML diagram: `architecture/level4/[module].puml`
 - [ ] Integration tests: `tests/integration/[module]/`
 - Complexity: X/5
 - AI Docs: `@/ai_docs/[relevant].md`
@@ -63,18 +63,15 @@ graph TD
 
 After completing each task:
 1. Check the box in this file
-2. Update `architecture/implementation-status.md` with percentage
-3. If you found issues, add to `architecture/divergences.md`
-4. Run tests: `[test command]`
-5. Update relevant PlantUML if design changed
+2. Run tests: `[test command]`
+3. Update relevant PlantUML if design changed
 
 ### Architecture Sync Points
 
 Before implementing:
 1. Check `architecture/workspace.dsl` for component definition
-2. Verify PlantUML exists in `architecture/code/`
+2. Verify PlantUML exists in `architecture/level4/`
 3. Ensure interfaces are defined
-4. Confirm no divergences in `architecture/divergences.md`
 ```
 
 ## Key Elements to Include
@@ -107,9 +104,6 @@ Before implementing:
 ## Example Usage
 
 ```bash
-# After running analyze-docs, check if Next Steps exists
-if ! grep -q "## Next Steps" ROADMAP.md; then
-    # Append this template structure
-    # Customize with your project specifics
-fi
+# In a project whose ROADMAP.md holds the next steps: does the section exist?
+grep -n "## Next Steps" ROADMAP.md
 ```

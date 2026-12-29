@@ -1,5 +1,10 @@
 # P2B Known Limits — Deferred Per-Repo Global State
 
+> **Historical artifact — as-of 2026-04-18, may not reflect current behavior.** Plugins
+> (`PluginSetRegistry`), semantic indexers (`SemanticIndexerRegistry`) and call graphs
+> (`_graph_state`) are now kept per repository. The reranker and the file cache, which is keyed
+> by file path, are still shared by the whole process.
+
 ## Status
 
 These items were intentionally deferred from Phase 2B per the consensus decision

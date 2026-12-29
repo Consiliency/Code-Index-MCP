@@ -68,6 +68,14 @@ def test_expanded_local_quality_gate_does_not_add_pull_request_compute() -> None
     assert "if: github.event_name == 'workflow_dispatch'" in matrix_job
 
 
+def test_make_targets_limit_their_test_workers() -> None:
+    """Hosts are shared, so no target starts one worker per core."""
+    makefile = (REPO / "Makefile").read_text(encoding="utf-8")
+    assert "-n auto" not in makefile
+    target = makefile.split("\nalpha-unit-release-smoke:\n", 1)[1].split("\n\n", 1)[0]
+    assert "-n 2 " in target
+
+
 def test_agent_gate_runs_on_python_314_and_keeps_required_name() -> None:
     import yaml
 

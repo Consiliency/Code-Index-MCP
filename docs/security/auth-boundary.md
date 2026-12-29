@@ -2,11 +2,11 @@
 
 FastAPI protected routes accept only validated JWT bearer tokens. Arbitrary bearer headers are rejected, and no dependency or middleware creates `fallback-user`, grants `admin`, or grants every permission from header presence alone.
 
-The public allowlist is explicit: `/docs`, `/redoc`, `/openapi.json`, `/health`, `/ready`, and `/liveness`. All other FastAPI admin/debug routes require validated JWT authentication and then enforce role or permission checks.
+The public allowlist is explicit: `/docs`, `/redoc`, `/openapi.json`, `/health`, `/ready`, and `/liveness`. `POST /api/v1/auth/login` and `POST /api/v1/auth/refresh` also work without a JWT; they check the password or the refresh token. All other FastAPI admin/debug routes require validated JWT authentication and then enforce role or permission checks.
 
 Startup and request handling fail closed. Missing or invalid JWT signing configuration, missing default admin password, or weak blocklisted admin password do not enable a permissive mode. When auth state is unavailable, protected routes stay unavailable instead of trusting headers.
 
-This phase does not change the STDIO `MCP_CLIENT_SECRET` handshake. The HTTP admin/debug boundary and the STDIO handshake remain separate contracts.
+The HTTP admin/debug boundary and the STDIO `MCP_CLIENT_SECRET` handshake are separate contracts.
 
 ## Local And Ephemeral
 
@@ -47,4 +47,5 @@ payloads. Plugin stderr is not a trusted log channel; typed IPC error envelopes
 provide diagnostics. Cooperative plugin guards are not hostile-code isolation.
 HTTP access logs omit URL query strings, including legacy query-token inputs.
 External MCP SDK diagnostics retain event location/severity without replaying
-invalid request payloads. Debug logging does not opt back into payload logging.
+invalid request payloads. `MCP_DEBUG=1` is an exception: STDIO then logs the
+first 200 characters of each tool response, which can contain source code.

@@ -1,3 +1,5 @@
+> **Historical artifact — as-of 2025-06-28, may not reflect current behavior**
+
 # Root Directory Consolidation Summary
 Date: 2025-01-06
 Status: COMPLETED ✅
@@ -60,7 +62,7 @@ Successfully consolidated and organized the Code-Index-MCP root directory, reduc
 - `ROADMAP.md`, `SECURITY.md`, `TROUBLESHOOTING.md`
 
 #### Python Configuration
-- `pyproject.toml`, `pyproject.toml production extra`
+- `requirements.txt`, `requirements-production.txt`
 - `pyproject.toml`, `pytest.ini`, `tox.ini`
 
 #### Build & Deploy

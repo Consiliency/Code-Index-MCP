@@ -16,9 +16,14 @@ from mcp_server.health.repository_readiness import (
     RepositoryReadinessState,
     fresh_readiness,
 )
-from mcp_server.indexing.lock_registry import WriteGate, live_rebuild_owner, lock_registry
+from mcp_server.indexing.lock_registry import (
+    WriteGate,
+    failed_build_kept_index,
+    live_rebuild_owner,
+    lock_registry,
+)
 from mcp_server.storage.repository_registry import RepositoryRegistry
-from mcp_server.storage.store_registry import StoreRegistry
+from mcp_server.storage.store_registry import IndexChangedWhileOpening, StoreRegistry
 
 if TYPE_CHECKING:
     from mcp_server.storage.git_index_manager import GitAwareIndexManager, IndexSyncResult
@@ -166,7 +171,10 @@ class RepoResolver:
         readiness = self.classify(selector)
         if not readiness.queryable:
             return None
-        ctx = self._context_from_readiness(readiness)
+        try:
+            ctx = self._context_from_readiness(readiness)
+        except IndexChangedWhileOpening:
+            return None
         return ctx if ctx is not None and self.is_current(ctx) else None
 
     def is_current(self, ctx: RepoContext) -> bool:
@@ -199,7 +207,7 @@ class RepoResolver:
                 != self._store_registry.binding(ctx.registry_entry)
             ):
                 return None
-            readiness = ReadinessClassifier.classify_registered(info)
+            _info, readiness = ReadinessClassifier.classify_current(self._registry, info)
             # Check the store last so a swap during the Git observation also refuses the read.
             if readiness.queryable and self._store_registry.is_current(
                 ctx.repo_id, ctx.sqlite_store
@@ -227,7 +235,7 @@ class RepoResolver:
             info = self._registry.get(repo_id)
             return (
                 info is not None
-                and not info.staleness_reason
+                and (not info.staleness_reason or failed_build_kept_index(info))
                 and self._store_registry.binding(info) == self._store_registry.binding(expected)
             )
         except Exception as exc:
@@ -307,7 +315,7 @@ class RepoResolver:
         info = self._registry.get(target.repo_id)
         return (
             info is not None
-            and not info.staleness_reason
+            and (not info.staleness_reason or failed_build_kept_index(info))
             and self._store_registry.binding(info) == target.binding
         )
 
@@ -360,9 +368,17 @@ class RepoResolver:
                 raise RepositoryWriteRefused(WriteGate.FENCED, committed=True)
 
     def mutate(
-        self, ctx: RepoContext, operation: Callable[[RepoContext], _MutationResult]
+        self,
+        ctx: RepoContext,
+        operation: Callable[[RepoContext], _MutationResult],
+        *,
+        writes_vectors: bool = True,
     ) -> _MutationResult:
-        """Run a scoped mutation in the same staged boundary as full rebuilds."""
+        """Run a scoped mutation in the same staged boundary as full rebuilds.
+
+        ``writes_vectors=False`` promises that ``operation`` does no semantic
+        work, so an index without vectors is updated without the vector store.
+        """
         with lock_registry.acquire(ctx.repo_id, repo_path=ctx.workspace_root):
             if not self.is_current(ctx):
                 raise RuntimeError("Repository generation changed before mutation")
@@ -413,7 +429,10 @@ class RepoResolver:
                 )
 
             sync = self._index_manager._rebuild_repository_index_locked(
-                ctx.repo_id, stage_operation=staged_operation, expected_owner=ctx.registry_entry
+                ctx.repo_id,
+                stage_operation=staged_operation,
+                expected_owner=ctx.registry_entry,
+                **({} if writes_vectors else {"writes_vectors": False}),
             )
             if sync.action != "full_index":
                 if sync.code == INDEXING_DISABLED:
@@ -421,7 +440,9 @@ class RepoResolver:
                 if outcome and isinstance(outcome[0], dict) and outcome[0].get("cancelled"):
                     raise RepositoryMutationCancelled(outcome[0], sync=sync)
                 if sync.failure_recorded:
-                    raise RepositoryMutationNeedsRebuild("Scoped index update requires a full rebuild")
+                    raise RepositoryMutationNeedsRebuild(
+                        "Scoped index update requires a full rebuild"
+                    )
                 if (
                     getattr(sync, "previous_generation_serving", False) is True
                     or sync.failed_database_retained

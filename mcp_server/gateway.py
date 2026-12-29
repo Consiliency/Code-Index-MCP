@@ -1,4 +1,5 @@
 import dataclasses
+import functools
 import hashlib
 import json
 import logging
@@ -13,6 +14,8 @@ from typing import Any, Callable, Dict, List, Optional
 import anyio
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, ConfigDict, ValidationError
+from starlette.convertors import StringConvertor, register_url_convertor
 
 from . import __version__
 from .artifacts.semantic_profiles import SemanticProfileRegistry
@@ -26,13 +29,16 @@ from .cli.preflight_commands import format_preflight_report, run_startup_preflig
 from .client import (
     ClientValidationError,
     build_search_options,
+    current_readiness,
     execute_search_service,
+    query_was_overtaken,
     search_result_for_gateway,
 )
 from .client_types import ClientSearchResult, SearchRequestError
 from .config.environment import is_production as _is_production
+from .config.environment import load_local_env_files
 from .config.index_config import INDEXING_DISABLED
-from .config.settings import get_settings
+from .config.settings import get_settings, shown_address
 from .config.validation import (
     WEAK_CREDENTIAL_BLOCKLIST,
     render_validation_errors_to_stderr,
@@ -53,6 +59,7 @@ from .health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadiness,
     RepositoryReadinessState,
+    _git_state,
 )
 from .indexer.bm25_indexer import BM25Indexer
 from .indexer.hybrid_search import HybridSearch, HybridSearchConfig
@@ -80,6 +87,7 @@ from .security import (
     require_permission,
     require_role,
 )
+from .security.path_allowlist import configured_roots, hit_path, may_show, shown_hits
 from .security.path_guard import PathTraversalError, PathTraversalGuard
 from .security.security_middleware import SecretRedactionResponseMiddleware
 from .security.token_validator import TokenValidator
@@ -91,8 +99,12 @@ from .storage.store_registry import StoreRegistry
 from .utils.fuzzy_indexer import FuzzyIndexer
 from .utils.index_discovery import IndexDiscovery
 from .utils.language_detector import detect_repository_languages
+from .utils.query_model_use import track_model_use
 from .watcher.ref_poller import RefPoller
 from .watcher_multi_repo import MultiRepositoryWatcher
+
+# `mcp-index serve` has done this already; uvicorn and gunicorn import this module directly.
+load_local_env_files()
 
 # Set up logging
 setup_logging(log_level="INFO")
@@ -243,6 +255,9 @@ profile_hydration_status: Dict[str, Any] | None = None
 semantic_setup_status: Dict[str, Any] | None = None
 _repo_registry = None
 _store_registry: StoreRegistry | None = None
+# Set only if the registry could not be loaded at startup: the commit of the startup index,
+# or "" if nothing says which commit it was built from.
+_startup_index_commit: Optional[str] = None
 security_config, auth_manager = _build_boot_auth_manager()
 
 
@@ -395,6 +410,29 @@ def _normalize_search_result(
     return normalized
 
 
+def _shown_rows(ctx: RepoContext, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The rows whose file MCP_ALLOWED_ROOTS lets an answer include."""
+    return [row for row in rows if may_show(hit_path(row), ctx.workspace_root)]
+
+
+def _roots_cache_key() -> Dict[str, Any]:
+    """Keep answers given under different MCP_ALLOWED_ROOTS apart; empty when it is unset."""
+    roots = configured_roots()
+    return {"allowed_roots": [str(root) for root in roots]} if roots else {}
+
+
+def _shown_symbol(ctx: RepoContext, result: Any) -> Any:
+    """The definition, or None if MCP_ALLOWED_ROOTS excludes its file."""
+    if not result:
+        return result
+    defined_in = (
+        result.get("defined_in")
+        if isinstance(result, dict)
+        else getattr(result, "defined_in", None)
+    )
+    return result if may_show(defined_in, ctx.workspace_root) else None
+
+
 def _normalize_source_metadata_categories(value: Optional[str]) -> list[str]:
     if not value:
         return []
@@ -480,14 +518,15 @@ def _search_backends_for_repo(
         if cached is not None and cached[0] is ctx.sqlite_store and cached[3].config == config:
             return cached[1], cached[2], cached[3]
 
-        repo_bm25 = GenerationBM25(ctx.sqlite_store)
-        repo_fuzzy = GenerationFuzzy(ctx.sqlite_store)
+        repo_bm25 = GenerationBM25(ctx.sqlite_store, ctx.workspace_root)
+        repo_fuzzy = GenerationFuzzy(ctx.sqlite_store, ctx.workspace_root)
         repo_hybrid = HybridSearch(
             storage=ctx.sqlite_store,
             bm25_indexer=repo_bm25,
             semantic_indexer=None,
             fuzzy_indexer=repo_fuzzy,
             config=config,
+            workspace_root=ctx.workspace_root,
         )
         _repo_search_backends[ctx.repo_id] = (
             ctx.sqlite_store,
@@ -496,6 +535,14 @@ def _search_backends_for_repo(
             repo_hybrid,
         )
         return repo_bm25, repo_fuzzy, repo_hybrid
+
+
+class _QueryOvertaken(HTTPException):
+    """The index or the checkout changed under this request, so it has no answer."""
+
+    def __init__(self, selector: str, detail: dict[str, Any]) -> None:
+        super().__init__(503, detail=detail)
+        self.selector = selector
 
 
 def get_repo_ctx(request: Request) -> RepoContext:
@@ -543,7 +590,9 @@ def get_repo_ctx(request: Request) -> RepoContext:
         )
         if resolved is not None:
             return resolved
-        raise HTTPException(503, detail=_repository_unavailable_detail(candidate_selector))
+        raise _QueryOvertaken(
+            candidate_selector, _repository_unavailable_detail(candidate_selector)
+        )
 
     if repo_resolver is not None:
         cwd_selector = str(Path.cwd())
@@ -569,10 +618,16 @@ def get_repo_ctx(request: Request) -> RepoContext:
         if resolved is not None:
             return resolved
         if isinstance(repo_resolver, RepoResolver):
-            raise HTTPException(503, detail=_repository_unavailable_detail(cwd_selector))
+            raise _QueryOvertaken(cwd_selector, _repository_unavailable_detail(cwd_selector))
 
     if sqlite_store is None:
         raise HTTPException(503, detail="Repository resolver and fallback store are unavailable")
+
+    if repo_resolver is None and _startup_index_commit is not None:
+        # Without a registry nothing else says that this index describes the checkout.
+        _branch, commit, clean = _git_state(Path.cwd())
+        if not commit or not clean or commit != _startup_index_commit:
+            raise HTTPException(503, detail=_repository_unavailable_detail(str(Path.cwd())))
 
     # Final fallback: wrap the gateway-global sqlite_store in a minimal context.
     from datetime import datetime
@@ -618,7 +673,7 @@ app.state.security_config = security_config
 @app.on_event("startup")
 async def startup_event():
     """Initialize the dispatcher and register plugins on startup."""
-    global dispatcher, repo_resolver, sqlite_store, multi_watcher, ref_poller, plugin_manager, plugin_loader, auth_manager, security_config, cache_manager, query_cache, bm25_indexer, hybrid_search, fuzzy_indexer, git_index_manager, semantic_generation_scoped_ready, profile_hydration_status, semantic_setup_status, language_detection_status, _store_registry
+    global dispatcher, repo_resolver, sqlite_store, multi_watcher, ref_poller, plugin_manager, plugin_loader, auth_manager, security_config, cache_manager, query_cache, bm25_indexer, hybrid_search, fuzzy_indexer, git_index_manager, semantic_generation_scoped_ready, profile_hydration_status, semantic_setup_status, language_detection_status, _store_registry, _startup_index_commit
 
     app.state.startup_time = time.monotonic()
     background_startup_complete = False
@@ -650,7 +705,8 @@ async def startup_event():
         app.state.auth_manager = auth_manager
         app.state.security_config = security_config
 
-        # Validate GitHub token scopes (warns and continues if token absent; raises only if MCP_REQUIRE_TOKEN_SCOPES=1)
+        # Stops the start if GitHub rejects the token or reports too few scopes. A missing token
+        # or unreadable permissions only cause a warning, unless MCP_REQUIRE_TOKEN_SCOPES=1.
         TokenValidator.validate_scopes(
             required=[
                 "contents:read",
@@ -731,6 +787,7 @@ async def startup_event():
         # Check for portable index first
         workspace_root = Path(".")
         discovery = IndexDiscovery(workspace_root)
+        index_path: Optional[Path] = None
 
         if discovery.is_index_enabled():
             logger.info("MCP portable index detected")
@@ -805,6 +862,7 @@ async def startup_event():
 
         # Initialize RepoResolver for per-request repo context resolution.
         _local_repo_registry = None
+        _startup_index_commit = None
         try:
             from .storage.repository_registry import RepositoryRegistry
 
@@ -819,10 +877,14 @@ async def startup_event():
             logger.warning(
                 "The repository registry could not be loaded (%s). Requests that select a "
                 "repository, and all search index maintenance, are refused with 503. Repair the "
-                "registry file and restart the gateway. Other searches use the startup index.",
+                "registry file and restart the gateway. Other searches use the startup index "
+                "while it was downloaded for the commit that is checked out; if not, they are "
+                "refused too.",
                 type(_e).__name__,
             )
             repo_resolver = None
+            found_commit = discovery.downloaded_commit(index_path) if index_path else None
+            _startup_index_commit = found_commit or ""
 
         profile_registry = None
         requested_profiles: Dict[str, Optional[str]] = {}
@@ -998,6 +1060,7 @@ async def startup_event():
                 settings=settings,
                 profile=settings.get_semantic_default_profile(),
                 strict=settings.semantic_strict_mode,
+                previous=semantic_setup_report,
             )
 
         semantic_setup_status = semantic_setup_report.to_dict()
@@ -1209,6 +1272,10 @@ async def shutdown_event():
 
     with retirement_watchdog():
         cleanup_errors = []
+        # Without this, stopping the watchers waits until a running build is finished.
+        request_shutdown = getattr(git_index_manager, "request_shutdown", None)
+        if callable(request_shutdown):
+            request_shutdown()
         for owner, stop in ((ref_poller, "stop"), (multi_watcher, "stop_watching_all")):
             if owner is not None:
                 try:
@@ -1267,14 +1334,74 @@ async def login(credentials: AuthCredentials) -> Dict[str, Any]:
         raise HTTPException(401, "Authentication failed")
 
 
-@app.post("/api/v1/auth/refresh")
-async def refresh_token(refresh_token: str) -> Dict[str, Any]:
+class _RefreshBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    refresh_token: str
+
+
+class _LogoutBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    refresh_token: Optional[str] = None
+
+
+def _json_body(model: type[BaseModel], *, required: bool) -> Dict[str, Any]:
+    """Describe a body that the route reads itself, so that no error repeats its content."""
+    schema = {"application/json": {"schema": model.model_json_schema()}}
+    return {"requestBody": {"required": required, "content": schema}}
+
+
+async def _read_refresh_token(
+    request: Request, model: type[_RefreshBody] | type[_LogoutBody]
+) -> str:
+    """Take the refresh token from the JSON body; URLs end up in logs and histories.
+
+    Empty if a logout sends none.
+    """
+    if "refresh_token" in request.query_params:
+        raise HTTPException(
+            400,
+            detail={
+                "error": "Refresh token in the URL",
+                "code": "refresh_token_in_url",
+                "message": "Send refresh_token in a JSON request body, not in the URL.",
+            },
+        )
+    body = await request.body()
+    if not body and model is _LogoutBody:
+        return ""
+    try:
+        return model.model_validate_json(body).refresh_token or ""
+    except ValidationError:
+        raise HTTPException(
+            422,
+            detail={
+                "error": "Invalid request body",
+                "code": "invalid_refresh_body",
+                "message": "Send a JSON object whose only field is refresh_token, a string.",
+            },
+        ) from None
+
+
+class _Slashes(StringConvertor):
+    regex = "/+"
+
+
+register_url_convertor("slashes", _Slashes())
+
+
+# With trailing slashes too: the framework's redirect would repeat the query.
+@app.post("/api/v1/auth/refresh{_:slashes}", include_in_schema=False)
+@app.post("/api/v1/auth/refresh", openapi_extra=_json_body(_RefreshBody, required=True))
+async def refresh_token(request: Request) -> Dict[str, Any]:
     """Refresh access token."""
+    token = await _read_refresh_token(request, _RefreshBody)
     if auth_manager is None:
         raise HTTPException(503, "Authentication service not ready")
 
     try:
-        new_access_token = await auth_manager.refresh_access_token(refresh_token)
+        new_access_token = await auth_manager.refresh_access_token(token)
         if not new_access_token:
             raise HTTPException(401, "Invalid refresh token")
 
@@ -1288,18 +1415,20 @@ async def refresh_token(refresh_token: str) -> Dict[str, Any]:
         raise HTTPException(401, "Token refresh failed")
 
 
-@app.post("/api/v1/auth/logout")
+@app.post("/api/v1/auth/logout{_:slashes}", include_in_schema=False)
+@app.post("/api/v1/auth/logout", openapi_extra=_json_body(_LogoutBody, required=False))
 async def logout(
-    refresh_token: Optional[str] = None,
+    request: Request,
     current_user: User = Depends(get_current_active_user),
 ) -> Dict[str, str]:
-    """User logout endpoint."""
+    """User logout endpoint. Revokes the refresh token in the body, if there is one."""
+    token = await _read_refresh_token(request, _LogoutBody)
     if auth_manager is None:
         raise HTTPException(503, "Authentication service not ready")
 
     try:
-        if refresh_token:
-            await auth_manager.revoke_refresh_token(refresh_token)
+        if token:
+            await auth_manager.revoke_refresh_token(token)
 
         await auth_manager._log_security_event(
             "user_logout", user_id=current_user.id, username=current_user.username
@@ -1316,15 +1445,22 @@ async def get_current_user_info(
     current_user: User = Depends(get_current_active_user),
 ) -> Dict[str, Any]:
     """Get current user information."""
+    if auth_manager is None:
+        raise HTTPException(503, "Authentication service not ready")
+
+    # current_user carries only what authorization needs; the rest is in the account.
+    account = await auth_manager.get_user_by_id(current_user.id)
+    if account is None:
+        raise HTTPException(401, "Invalid or expired token")
     return {
-        "id": current_user.id,
-        "username": current_user.username,
-        "email": current_user.email,
-        "role": current_user.role.value,
-        "permissions": [p.value for p in current_user.permissions],
-        "is_active": current_user.is_active,
-        "created_at": current_user.created_at.isoformat(),
-        "last_login": (current_user.last_login.isoformat() if current_user.last_login else None),
+        "id": account.id,
+        "username": account.username,
+        "email": account.email,
+        "role": account.role.value,
+        "permissions": [p.value for p in account.permissions],
+        "is_active": account.is_active,
+        "created_at": account.created_at.isoformat(),
+        "last_login": account.last_login.isoformat() if account.last_login else None,
     }
 
 
@@ -1393,14 +1529,14 @@ async def get_security_events(
         raise HTTPException(500, "Failed to retrieve security events")
 
 
-# Health check endpoints (public)
+# Health check endpoints: /health is public, the details are for administrators
 @app.get("/health")
 async def health_check() -> Dict[str, Any]:
     """Basic health check endpoint."""
     return {"status": "healthy", "service": "mcp-server", "timestamp": time.time()}
 
 
-@app.get("/health/detailed")
+@app.get("/health/detailed", dependencies=[Depends(require_role(UserRole.ADMIN))])
 async def detailed_health_check() -> Dict[str, Any]:
     """Detailed health check endpoint."""
     try:
@@ -1431,7 +1567,7 @@ async def detailed_health_check() -> Dict[str, Any]:
         }
 
 
-@app.get("/health/{component}")
+@app.get("/health/{component}", dependencies=[Depends(require_role(UserRole.ADMIN))])
 async def component_health_check(component: str) -> Dict[str, Any]:
     """Health check for a specific component."""
     try:
@@ -1486,7 +1622,7 @@ def get_prometheus_metrics() -> Response:
 
         # Update build info
         prometheus_exporter.set_build_info(
-            version="1.0.0",
+            version=__version__,
             commit=os.getenv("GIT_COMMIT", "unknown"),
             build_time=os.getenv("BUILD_TIME", "unknown"),
         )
@@ -1545,9 +1681,9 @@ def _require_current_generation(ctx: RepoContext) -> None:
         # remains queryable through Python or STDIO during a rebuild.
         current = repo_resolver.fresh_query_readiness(ctx)
         if current is None or not current.ready:
-            raise HTTPException(
-                503,
-                detail={
+            raise _QueryOvertaken(
+                ctx.repo_id,
+                {
                     "code": "index_unavailable",
                     "safe_fallback": "native_search",
                     "remediation": "Repository generation changed; re-check readiness and retry.",
@@ -1555,7 +1691,47 @@ def _require_current_generation(ctx: RepoContext) -> None:
             )
 
 
+def _require_answer(ctx: RepoContext, result: ClientSearchResult) -> None:
+    unavailable = result.index_unavailable
+    if unavailable is None:
+        return
+    detail = {"error": "Index unavailable", **dataclasses.asdict(unavailable)}
+    if query_was_overtaken(unavailable):
+        raise _QueryOvertaken(ctx.repo_id, detail)
+    raise HTTPException(503, detail=detail)
+
+
+def _from_current_generation(route):
+    """Run a read-only query route, and once more if its index or checkout changed.
+
+    Each run resolves the repository itself, so an answer never mixes generations.
+    """
+
+    @functools.wraps(route)
+    async def wrapper(*args, **kwargs):
+        with track_model_use() as use:
+            try:
+                return await route(*args, **kwargs)
+            except _QueryOvertaken as exc:
+                selector, detail = exc.selector, exc.detail
+            if use.repeatable:
+                try:
+                    return await route(*args, **kwargs)
+                except _QueryOvertaken as exc:
+                    selector, detail = exc.selector, exc.detail
+        detail = {**detail, "code": "index_unavailable"}
+        current = current_readiness(repo_resolver, selector)
+        if current is not None:
+            detail["readiness"] = current.to_dict()
+            if not current.ready and current.remediation:
+                detail["remediation"] = current.remediation
+        raise HTTPException(503, detail=detail)
+
+    return wrapper
+
+
 @app.get("/symbol", response_model=SymbolDef | None)
+@_from_current_generation
 async def symbol(
     request: Request,
     symbol: str,
@@ -1581,14 +1757,19 @@ async def symbol(
                 repo_id=ctx.repo_id,
                 generation=ctx.generation_key,
                 maintenance=maintenance_mark,
+                **_roots_cache_key(),
             )
 
         if cached_result is not None:
             _require_current_generation(ctx)
             logger.debug("Found cached symbol")
+            cached_result = _shown_symbol(ctx, cached_result)
             duration = time.time() - start_time
             business_metrics.record_search_performed(
-                query=symbol, semantic=False, results_count=1, duration=duration
+                query=symbol,
+                semantic=False,
+                results_count=1 if cached_result else 0,
+                duration=duration,
             )
             return cached_result
 
@@ -1606,7 +1787,9 @@ async def symbol(
                 repo_id=ctx.repo_id,
                 generation=ctx.generation_key,
                 maintenance=maintenance_mark,
+                **_roots_cache_key(),
             )
+        result = _shown_symbol(ctx, result)
 
         # Record business metrics
         duration = time.time() - start_time
@@ -1651,6 +1834,7 @@ def _gateway_search_rows(result: ClientSearchResult) -> list[dict[str, Any]]:
 
 
 @app.get("/search", response_model=list[dict[str, Any]])
+@_from_current_generation
 async def search(
     request: Request,
     q: str,
@@ -1795,6 +1979,7 @@ async def search(
             "history_labels": options.history_labels,
             "history_repos": options.history_repos,
             "include_source_metadata": options.include_source_metadata,
+            **_roots_cache_key(),
         }
         if effective_mode == "hybrid":
             if isinstance(repo_hybrid, HybridSearch):
@@ -1851,26 +2036,38 @@ async def search(
 
         elif effective_mode == "bm25" and repo_bm25:
             # Direct BM25 search
+            def bm25_rows(limit: int) -> Any:
+                return repo_bm25.search(q, limit=limit, **filters)
+
+            def fts_rows(limit: int) -> Any:
+                return ctx.sqlite_store.search_bm25(
+                    q,
+                    table="fts_code",
+                    limit=limit,
+                    languages=[language] if language else None,
+                    file_like=f"%{file_filter}%" if file_filter else None,
+                )
+
             with metrics_collector.time_function("search", labels={"mode": "bm25"}):
-                bm25_results = repo_bm25.search(q, limit=limit, **filters)
-                if not bm25_results and not isinstance(repo_bm25, GenerationBM25):
-                    bm25_results = ctx.sqlite_store.search_bm25(
-                        q,
-                        table="fts_code",
-                        limit=limit,
-                        languages=[language] if language else None,
-                        file_like=f"%{file_filter}%" if file_filter else None,
-                    )
-                results = bm25_results
+                if isinstance(repo_bm25, GenerationBM25):
+                    results = bm25_rows(limit)
+                else:
+                    results = shown_hits(bm25_rows, limit, ctx.workspace_root)
+                    if not results:
+                        results = shown_hits(fts_rows, limit, ctx.workspace_root)
 
         elif effective_mode == "fuzzy" and repo_fuzzy:
             # Direct fuzzy search
-            with metrics_collector.time_function("search", labels={"mode": "fuzzy"}):
+            def fuzzy_rows(limit: int) -> Any:
                 if hasattr(repo_fuzzy, "search_fuzzy"):
-                    fuzzy_results = repo_fuzzy.search_fuzzy(q, max_results=limit)
+                    return repo_fuzzy.search_fuzzy(q, max_results=limit)
+                return repo_fuzzy.search(q, limit=limit)
+
+            with metrics_collector.time_function("search", labels={"mode": "fuzzy"}):
+                if isinstance(repo_fuzzy, GenerationFuzzy):
+                    results = fuzzy_rows(limit)
                 else:
-                    fuzzy_results = repo_fuzzy.search(q, limit=limit)
-                results = fuzzy_results
+                    results = shown_hits(fuzzy_rows, limit, ctx.workspace_root)
 
         elif effective_mode in _LEXICAL_SEARCH_MODES:
             raise HTTPException(503, detail={"code": "search_backend_unavailable"})
@@ -1886,18 +2083,7 @@ async def search(
                         workspace_root=ctx.workspace_root,
                         ctx=ctx,
                     )
-                    if result.index_unavailable is not None:
-                        raise HTTPException(
-                            503,
-                            detail={
-                                "error": "Index unavailable",
-                                "code": result.index_unavailable.code,
-                                "safe_fallback": result.index_unavailable.safe_fallback,
-                                "readiness": result.index_unavailable.readiness,
-                                "message": result.index_unavailable.message,
-                                "remediation": result.index_unavailable.remediation,
-                            },
-                        )
+                    _require_answer(ctx, result)
                     if result.code == "semantic_not_ready":
                         raise HTTPException(
                             503,
@@ -1976,18 +2162,7 @@ async def search(
                         workspace_root=ctx.workspace_root,
                         ctx=ctx,
                     )
-                    if result.index_unavailable is not None:
-                        raise HTTPException(
-                            503,
-                            detail={
-                                "error": "Index unavailable",
-                                "code": result.index_unavailable.code,
-                                "safe_fallback": result.index_unavailable.safe_fallback,
-                                "readiness": result.index_unavailable.readiness,
-                                "message": result.index_unavailable.message,
-                                "remediation": result.index_unavailable.remediation,
-                            },
-                        )
+                    _require_answer(ctx, result)
                     results = _gateway_search_rows(result)
             else:
                 raise HTTPException(503, "Classic search not available")
@@ -2063,8 +2238,8 @@ async def get_search_capabilities(
         },
         "semantic_config": {
             "enabled": semantic_generation_scoped_ready,
-            "api_key_configured": bool(voyage_key),
-            "openai_api_base": openai_base,
+            "api_key_configured": bool((voyage_key or "").strip()),
+            "openai_api_base": openai_base and shown_address(openai_base),
             "semantic_enabled_flag": semantic_enabled,
             "status": "ready" if semantic_generation_scoped_ready else "not_configured",
             # Semantic queries go through the dispatcher's generation-scoped
@@ -2110,7 +2285,7 @@ async def get_status(
             "plugins": 0,
             "indexed_files": {"total": 0, "by_language": {}},
             "profile_hydration": profile_hydration_status,
-            "version": "0.1.0",
+            "version": __version__,
             "message": "Dispatcher not initialized",
         }
 
@@ -2191,7 +2366,9 @@ async def get_status(
                                     _features = dispatcher.get_runtime_feature_status(_ctx)
                         except Exception:
                             _features = None
-                    _repositories.append(_build_health_row(info, features=_features))
+                    _repositories.append(
+                        _build_health_row(info, features=_features, registry=_repo_registry)
+                    )
             except Exception as _repo_err:
                 logger.warning(
                     "Failed to build repository health rows: %s", type(_repo_err).__name__
@@ -2207,7 +2384,7 @@ async def get_status(
             "profile_hydration": profile_hydration_status,
             "semantic_setup": semantic_setup_status,
             "language_detection": language_detection_status,
-            "version": "0.1.0",
+            "version": __version__,
             "repositories": _repositories,
         }
 
@@ -2237,7 +2414,7 @@ async def get_status(
             "plugins": 0,
             "indexed_files": {"total": 0, "by_language": {}},
             "profile_hydration": profile_hydration_status,
-            "version": "0.1.0",
+            "version": __version__,
             "message": "Failed to get server status",
         }
 
@@ -3129,20 +3306,32 @@ async def optimize_search_indexes(
 
 @app.get("/search/term/{term}/stats")
 async def get_term_statistics(
-    term: str, current_user: User = Depends(require_permission(Permission.READ))
+    term: str,
+    request: Request = None,  # type: ignore[assignment]  # FastAPI always injects it
+    current_user: User = Depends(require_permission(Permission.READ)),
 ) -> Dict[str, Any]:
-    """Get statistics for a specific search term."""
-    stats = {}
+    """Get statistics for a search term in the index that ``/search`` would use."""
+    ctx = get_repo_ctx(request)
+    store = ctx.sqlite_store
 
-    try:
-        # BM25 term statistics
-        if bm25_indexer:
-            stats["bm25"] = bm25_indexer.get_term_statistics(term)
+    def count(**only: Any) -> Dict[str, Any]:
+        stats = {}
+        # The BM25 indexer reads the startup index only.
+        if bm25_indexer and store is sqlite_store:
+            stats["bm25"] = bm25_indexer.get_term_statistics(term, **only)
 
         # SQLite FTS5 statistics
-        if sqlite_store:
-            stats["fts5"] = sqlite_store.get_bm25_term_statistics(term)
+        stats["fts5"] = store.get_bm25_term_statistics(term, **only)
+        return stats
 
+    try:
+        if configured_roots():
+            # Every indexed path is checked, so do not hold up other requests.
+            stats = await anyio.to_thread.run_sync(
+                lambda: count(counts=lambda path: may_show(path, ctx.workspace_root))
+            )
+        else:
+            stats = count()
         return {"term": term, "statistics": stats}
     except Exception as e:
         logger.error(f"Failed to get term statistics: {type(e).__name__}")
@@ -3237,7 +3426,7 @@ async def get_symbol_dependencies(
 
     ctx = get_repo_ctx(request)
     try:
-        dependencies = dispatcher.find_symbol_dependencies(ctx, symbol, max_depth)
+        dependencies = _shown_rows(ctx, dispatcher.find_symbol_dependencies(ctx, symbol, max_depth))
 
         return {
             "symbol": symbol,
@@ -3267,7 +3456,7 @@ async def get_symbol_dependents(
 
     ctx = get_repo_ctx(request)
     try:
-        dependents = dispatcher.find_symbol_dependents(ctx, symbol, max_depth)
+        dependents = _shown_rows(ctx, dispatcher.find_symbol_dependents(ctx, symbol, max_depth))
 
         return {
             "symbol": symbol,
@@ -3296,7 +3485,9 @@ async def get_code_hotspots(
 
     ctx = get_repo_ctx(request)
     try:
-        hotspots = dispatcher.get_code_hotspots(ctx, top_n)
+        hotspots = shown_hits(
+            lambda n: dispatcher.get_code_hotspots(ctx, n), top_n, ctx.workspace_root
+        )
 
         return {
             "hotspots": hotspots,
@@ -3334,6 +3525,22 @@ async def get_context_for_symbols(
                 "available": False,
                 "message": "Graph features not available. Install treesitter-chunker.",
             }
+
+        hidden = {
+            node.id
+            for node in result.selected_nodes
+            if not may_show(node.file_path, ctx.workspace_root)
+        }
+        if hidden:
+            # Node IDs name files too, so edges and seeds go with their nodes.
+            result = dataclasses.replace(
+                result,
+                selected_nodes=[n for n in result.selected_nodes if n.id not in hidden],
+                induced_edges=[
+                    e for e in result.induced_edges if not {e.source_id, e.target_id} & hidden
+                ],
+                seed_nodes=[seed for seed in result.seed_nodes if seed not in hidden],
+            )
 
         return {
             "available": True,
@@ -3394,16 +3601,23 @@ async def graph_search(
 
     ctx = get_repo_ctx(request)
     try:
-        results = list(
-            dispatcher.graph_search(
-                ctx,
-                query=q,
-                expansion_radius=expansion_radius,
-                max_context_nodes=max_context_nodes,
-                semantic=semantic,
-                limit=limit,
-            )
+        results = _shown_rows(
+            ctx,
+            list(
+                dispatcher.graph_search(
+                    ctx,
+                    query=q,
+                    expansion_radius=expansion_radius,
+                    max_context_nodes=max_context_nodes,
+                    semantic=semantic,
+                    limit=limit,
+                )
+            ),
         )
+
+        if configured_roots():
+            # A score is weighed with the words of all files, also of those left out.
+            results = [{k: v for k, v in row.items() if k != "score"} for row in results]
 
         # Separate context results from search results
         search_results = [r for r in results if not r.get("context", False)]
@@ -3487,9 +3701,17 @@ async def initialize_graph(
         if file_paths is None:
             if ctx.sqlite_store:
                 files = ctx.sqlite_store.get_all_files()
-                file_paths = [f["path"] for f in files]
+                file_paths = [f["path"] for f in files if may_show(f["path"])]
             else:
                 raise HTTPException(400, "No file paths provided and no store available")
+        elif not all(may_show(path) for path in file_paths):
+            raise HTTPException(
+                403,
+                detail={
+                    "error": "Graph file path is outside MCP_ALLOWED_ROOTS",
+                    "code": "path_outside_allowed_roots",
+                },
+            )
 
         # Trigger graph initialization via a bulk index_directory call as a proxy.
         # The dispatcher's graph is built lazily; priming it via index_directory

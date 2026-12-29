@@ -268,7 +268,7 @@ void test_method_{idx}(TestStruct{idx}* s) {{
         metrics = {}
 
         # Test different search types
-        search_tests = [
+        search_tests: List[Tuple[str, Dict[str, Any]]] = [
             ("fuzzy_search", {"query": "test", "semantic": False}),
             ("semantic_search", {"query": "calculate sum", "semantic": True}),
             ("regex_search", {"query": "function_[0-9]+", "semantic": False}),

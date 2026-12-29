@@ -10,10 +10,12 @@ Thank you for your interest in contributing to Code-Index-MCP! This document pro
 - [Coding Standards](#coding-standards)
 - [Testing](#testing)
 - [Documentation](#documentation)
+- [Adding a New Language Plugin](#adding-a-new-language-plugin)
+- [Questions?](#questions)
 
 ## Code of Conduct
 
-By participating in this project, you agree to abide by our Code of Conduct:
+By participating in this project, you agree to abide by our [Code of Conduct](CODE_OF_CONDUCT.md):
 - Be respectful and inclusive
 - Welcome newcomers and help them get started
 - Focus on constructive criticism
@@ -24,6 +26,7 @@ By participating in this project, you agree to abide by our Code of Conduct:
 ### Prerequisites
 - Python 3.14 or higher
 - Git
+- [uv](https://docs.astral.sh/uv/) and `make`
 - Basic understanding of language parsing and indexing
 
 ### Setting Up Development Environment
@@ -33,30 +36,20 @@ By participating in this project, you agree to abide by our Code of Conduct:
    # Click "Fork" button on GitHub
    git clone https://github.com/<your-username>/Code-Index-MCP.git
    cd Code-Index-MCP
+   git remote add upstream https://github.com/Consiliency/Code-Index-MCP.git
    ```
 
-2. **Create a virtual environment**
+2. **Install the locked dependencies and development tools**
    ```bash
-   python -m venv venv
-   source venv/bin/activate  # Linux/Mac
+   uv sync --locked --extra dev
+   source .venv/bin/activate  # Linux/Mac
    # or
-   venv\Scripts\activate  # Windows
+   .venv\Scripts\activate  # Windows
    ```
 
-3. **Install development dependencies**
+3. **Verify the setup**
    ```bash
-   pip install -r requirements.txt
-   pip install -r requirements-dev.txt  # Additional dev tools
-   ```
-
-4. **Set up pre-commit hooks**
-   ```bash
-   pre-commit install
-   ```
-
-5. **Run tests to verify setup**
-   ```bash
-   pytest
+   make agent-fast
    ```
 
 ## Development Process
@@ -86,20 +79,21 @@ git checkout -b fix/issue-number-description
 
 ### 4. Test Your Changes
 ```bash
-# Run all tests
-pytest
+# While working: run the affected tests (--no-cov: the coverage limit is meant for the whole suite)
+pytest tests/test_python_plugin.py --no-cov
 
-# Run specific tests
-pytest test_python_plugin.py
+# Check formatting, import order, flake8 and new mypy findings
+make agent-lint-local
 
-# Check code coverage
-pytest --cov=mcp_server --cov-report=html
+# Repair formatting and import order
+make agent-fix
 
-# Run linting
-flake8 mcp_server/
-black --check mcp_server/
-mypy mcp_server/
+# Once before a pull request: the gate that CI runs. It covers a fixed list of test
+# files, not all of them, so run the tests your change affects as well
+make agent-gate
 ```
+
+`make agent-gate` also needs the BAML 0.28.0 toolchain: set `BAML_TOOLCHAIN` to its `baml-cli`. The [CI workflow](.github/workflows/ci-cd-pipeline.yml) shows the download. See [agent validation](docs/development/agent-validation.md) for all `make agent-*` commands.
 
 ### 5. Commit Your Changes
 ```bash
@@ -117,7 +111,7 @@ Fixes #123"
 ```
 
 #### Commit Message Format
-We follow [Conventional Commits](https://www.conventionalcommits.org/):
+[Conventional Commits](https://www.conventionalcommits.org/) prefixes are welcome, not required:
 - `feat:` new feature
 - `fix:` bug fix
 - `docs:` documentation changes
@@ -148,92 +142,76 @@ git push origin feature/your-feature-name
 ## Coding Standards
 
 ### Python Style Guide
-- Follow [PEP 8](https://www.python.org/dev/peps/pep-0008/)
+- Follow [PEP 8](https://peps.python.org/pep-0008/)
 - Use type hints for all functions
-- Maximum line length: 88 characters (Black default)
+- Maximum line length: 100 characters (set for Black and isort in `pyproject.toml`)
 
 ### Code Organization
 ```python
 # Good example
-from typing import Dict, List, Optional
+from pathlib import Path
 
-class LanguagePlugin(PluginBase):
-    """Plugin for analyzing a specific language.
-    
-    This plugin provides language-specific parsing and analysis
-    capabilities for the MCP server.
+from mcp_server.plugin_base import IndexShard, IPlugin
+
+
+class Plugin(IPlugin):
+    """Plugin for one language.
+
+    IPlugin also requires getDefinition, findReferences and search.
     """
-    
-    def __init__(self, language: str) -> None:
-        """Initialize the plugin.
-        
+
+    lang = "lang"
+
+    def supports(self, path: str | Path) -> bool:
+        """Return whether this plugin handles the file."""
+        return Path(path).suffix == ".ext"
+
+    def indexFile(self, path: str | Path, content: str) -> IndexShard:
+        """Extract the symbols of a file.
+
         Args:
-            language: The programming language this plugin handles
-        """
-        self.language = language
-        self._parser = self._init_parser()
-    
-    def index(self, file_path: str) -> Dict[str, Any]:
-        """Index a file and extract symbols.
-        
-        Args:
-            file_path: Path to the file to index
-            
+            path: Path to the file
+            content: Text of the file
+
         Returns:
-            Dictionary containing indexed symbols and metadata
-            
-        Raises:
-            FileNotFoundError: If file doesn't exist
-            ParseError: If file cannot be parsed
+            The file, its symbols and its language
         """
-        # Implementation here
-        pass
+        symbols = self._extract_symbols(content)
+        return IndexShard(file=str(path), symbols=symbols, language=self.lang)
 ```
 
 ### Error Handling
 ```python
-# Good error handling
+# Good error handling: log the problem and return what was found
 try:
-    result = parse_file(file_path)
-except FileNotFoundError:
-    logger.error(f"File not found: {file_path}")
-    raise
-except ParseError as e:
-    logger.warning(f"Failed to parse {file_path}: {e}")
-    return {"error": str(e), "partial": True}
+    symbols = self._extract_symbols(content)
+except Exception as e:
+    logger.error(f"Parsing failed for {path}: {e}")
+    symbols = []
 ```
 
 ## Testing
 
 ### Writing Tests
 ```python
-# test_my_plugin.py
+# tests/test_lang_plugin.py
 import pytest
-from mcp_server.plugins.my_plugin import MyPlugin
+from mcp_server.plugins.lang_plugin import Plugin
 
-class TestMyPlugin:
+class TestLangPlugin:
     @pytest.fixture
     def plugin(self):
-        return MyPlugin()
-    
-    def test_index_simple_file(self, plugin, tmp_path):
-        # Create test file
-        test_file = tmp_path / "test.ext"
-        test_file.write_text("test content")
-        
-        # Test indexing
-        result = plugin.index(str(test_file))
-        
-        assert "symbols" in result
-        assert result["language"] == "my_language"
-    
-    def test_handles_invalid_syntax(self, plugin):
-        with pytest.raises(ParseError):
-            plugin.parse("invalid syntax {{{")
+        return Plugin()
+
+    def test_index_simple_file(self, plugin):
+        shard = plugin.indexFile("test.ext", "test content")
+
+        assert "symbols" in shard
+        assert shard["language"] == "lang"
 ```
 
 ### Test Coverage
-- Aim for 90%+ test coverage
+- A full `pytest` run fails below 35% total coverage (`pytest.ini`)
 - Test edge cases and error conditions
 - Include integration tests
 
@@ -247,9 +225,8 @@ class TestMyPlugin:
 ### Updating Documentation
 When making changes:
 1. Update relevant AGENTS.md files
-2. Update CLAUDE.md if needed
-3. Update API documentation
-4. Add entries to CHANGELOG.md
+2. Update API documentation
+3. Add entries to CHANGELOG.md
 
 ### Architecture Changes
 If your changes affect architecture:
@@ -270,29 +247,30 @@ If your changes affect architecture:
 
 2. **Implement plugin class**
    ```python
-   from mcp_server.plugin_base import PluginBase
-   
-   class LangPlugin(PluginBase):
-       # Implementation
+   from mcp_server.plugin_base import IPlugin
+
+   class Plugin(IPlugin):
+       lang = "lang"
+       # Implement supports, indexFile, getDefinition, findReferences and search
    ```
+   Export the class in `__init__.py`: `from .plugin import Plugin`
 
 3. **Add tests**
    ```bash
-   touch test_lang_plugin.py
+   touch tests/test_lang_plugin.py
    ```
 
 4. **Update documentation**
-   - Add AGENTS.md and CLAUDE.md in plugin directory
-   - Update main README.md
+   - Update `AGENTS.md` and `CLAUDE.md` in the plugin directory, where present
+   - Add a row for a new language to `docs/SUPPORT_MATRIX.md`
 
 5. **Register plugin**
-   - Add to dispatcher.py
-   - Update plugin registry
+   - Add the language and its file extensions to `LANGUAGE_CONFIGS` in `mcp_server/plugins/language_registry.py`
+   - Import the class in `mcp_server/plugins/plugin_factory.py`, and add it to `SPECIFIC_PLUGINS` and its module to `SPECIFIC_PLUGIN_MODULES`
 
 ## Questions?
 
 - Check [existing issues](https://github.com/Consiliency/Code-Index-MCP/issues)
-- Join [discussions](https://github.com/Consiliency/Code-Index-MCP/discussions)
 - Read the [documentation](./docs/)
 
 Thank you for contributing!

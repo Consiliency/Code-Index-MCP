@@ -22,6 +22,7 @@ from ...plugin_base_enhanced import plugin_level_semantic_opted_in
 from ...storage.sqlite_store import SQLiteStore
 from ...utils.fuzzy_indexer import FuzzyIndexer
 from ...utils.semantic_indexer import SemanticIndexer
+from ...utils.treesitter_wrapper import node_text, source_lines
 from ..language_registry import get_language_by_extension
 from .declaration_handler import DeclarationHandler
 from .tsconfig_parser import TSConfigParser
@@ -346,7 +347,7 @@ class Plugin(IPlugin):
         if not name_node:
             return
 
-        name = content[name_node.start_byte : name_node.end_byte]
+        name = node_text(name_node)
 
         # Extract type parameters
         type_params = []
@@ -368,7 +369,7 @@ class Plugin(IPlugin):
                 return_type_node.named_children[0] if return_type_node.named_children else None
             )
             if type_node:
-                return_type = content[type_node.start_byte : type_node.end_byte]
+                return_type = node_text(type_node)
         else:
             # Infer return type
             body_node = node.child_by_field_name("body")
@@ -445,7 +446,7 @@ class Plugin(IPlugin):
                 type_annotation = child.child_by_field_name("type")
 
                 if name_node:
-                    name = content[name_node.start_byte : name_node.end_byte]
+                    name = node_text(name_node)
 
                     # Extract explicit type annotation
                     explicit_type = None
@@ -456,7 +457,7 @@ class Plugin(IPlugin):
                             else None
                         )
                         if type_node:
-                            explicit_type = content[type_node.start_byte : type_node.end_byte]
+                            explicit_type = node_text(type_node)
 
                     # Infer type from value if no explicit type
                     inferred_type = None
@@ -532,7 +533,7 @@ class Plugin(IPlugin):
         if not name_node:
             return
 
-        name = content[name_node.start_byte : name_node.end_byte]
+        name = node_text(name_node)
 
         # Extract type parameters
         type_params = []
@@ -549,12 +550,10 @@ class Plugin(IPlugin):
                 if child.type == "extends_clause":
                     type_node = child.named_children[0] if child.named_children else None
                     if type_node:
-                        extends_clause = content[type_node.start_byte : type_node.end_byte]
+                        extends_clause = node_text(type_node)
                 elif child.type == "implements_clause":
                     for impl_child in child.named_children:
-                        implements_clause.append(
-                            content[impl_child.start_byte : impl_child.end_byte]
-                        )
+                        implements_clause.append(node_text(impl_child))
 
         # Build class signature
         signature_parts = ["class", name]
@@ -612,7 +611,7 @@ class Plugin(IPlugin):
         if not name_node:
             return
 
-        name = content[name_node.start_byte : name_node.end_byte]
+        name = node_text(name_node)
 
         # Extract type parameters
         type_params = []
@@ -627,7 +626,7 @@ class Plugin(IPlugin):
             for child in heritage_node.named_children:
                 if child.type == "extends_clause":
                     for ext_child in child.named_children:
-                        heritage.append(content[ext_child.start_byte : ext_child.end_byte])
+                        heritage.append(node_text(ext_child))
 
         # Build signature
         signature_parts = ["interface", name]
@@ -672,7 +671,7 @@ class Plugin(IPlugin):
         if not name_node:
             return
 
-        name = content[name_node.start_byte : name_node.end_byte]
+        name = node_text(name_node)
 
         # Extract type parameters
         type_params = []
@@ -684,7 +683,7 @@ class Plugin(IPlugin):
         type_node = node.child_by_field_name("type")
         type_def = "any"
         if type_node:
-            type_def = content[type_node.start_byte : type_node.end_byte]
+            type_def = node_text(type_node)
 
         # Build signature
         signature_parts = ["type", name]
@@ -728,7 +727,7 @@ class Plugin(IPlugin):
         if not name_node:
             return
 
-        name = content[name_node.start_byte : name_node.end_byte]
+        name = node_text(name_node)
 
         # Extract enum members
         body_node = node.child_by_field_name("body")
@@ -737,12 +736,12 @@ class Plugin(IPlugin):
         if body_node:
             for child in body_node.named_children:
                 if child.type == "property_identifier":
-                    member_name = content[child.start_byte : child.end_byte]
+                    member_name = node_text(child)
                     members.append(member_name)
                 elif child.type == "enum_assignment":
                     name_child = child.child_by_field_name("name")
                     if name_child:
-                        member_name = content[name_child.start_byte : name_child.end_byte]
+                        member_name = node_text(name_child)
                         members.append(member_name)
 
         signature = f"enum {name} {{ {', '.join(members)} }}"
@@ -779,7 +778,7 @@ class Plugin(IPlugin):
         if not name_node:
             return
 
-        name = content[name_node.start_byte : name_node.end_byte]
+        name = node_text(name_node)
         signature = f"namespace {name}"
 
         # Extract documentation
@@ -818,7 +817,7 @@ class Plugin(IPlugin):
         if not name_node:
             return
 
-        name = content[name_node.start_byte : name_node.end_byte]
+        name = node_text(name_node)
 
         # Extract parameters with types
         params = []
@@ -834,7 +833,7 @@ class Plugin(IPlugin):
                 return_type_node.named_children[0] if return_type_node.named_children else None
             )
             if type_node:
-                return_type = content[type_node.start_byte : type_node.end_byte]
+                return_type = node_text(type_node)
 
         # Check for modifiers
         is_static = self._has_modifier(node, content, "static")
@@ -912,7 +911,7 @@ class Plugin(IPlugin):
                 default_node = child.child_by_field_name("default_type")
 
                 if name_node:
-                    param_name = content[name_node.start_byte : name_node.end_byte]
+                    param_name = node_text(name_node)
                     constraint = None
                     default_type = None
 
@@ -924,10 +923,10 @@ class Plugin(IPlugin):
                             else None
                         )
                         if type_node:
-                            constraint = content[type_node.start_byte : type_node.end_byte]
+                            constraint = node_text(type_node)
 
                     if default_node:
-                        default_type = content[default_node.start_byte : default_node.end_byte]
+                        default_type = node_text(default_node)
 
                     type_params.append(
                         {
@@ -953,7 +952,7 @@ class Plugin(IPlugin):
                 type_annotation = child.child_by_field_name("type")
 
                 if pattern_node:
-                    param_name = content[pattern_node.start_byte : pattern_node.end_byte]
+                    param_name = node_text(pattern_node)
                     param_type = "any"
 
                     if type_annotation:
@@ -963,7 +962,7 @@ class Plugin(IPlugin):
                             else None
                         )
                         if type_node:
-                            param_type = content[type_node.start_byte : type_node.end_byte]
+                            param_type = node_text(type_node)
 
                     is_optional = child.type == "optional_parameter"
                     is_rest = child.type == "rest_parameter"
@@ -1046,14 +1045,12 @@ class Plugin(IPlugin):
                         "optional_parameter",
                     ]:
                         if param_child.type == "identifier":
-                            params.append(content[param_child.start_byte : param_child.end_byte])
+                            params.append(node_text(param_child))
                         else:
                             pattern_node = param_child.child_by_field_name("pattern")
                             type_annotation = param_child.child_by_field_name("type")
                             if pattern_node:
-                                param_name = content[
-                                    pattern_node.start_byte : pattern_node.end_byte
-                                ]
+                                param_name = node_text(pattern_node)
                                 if type_annotation:
                                     type_node = (
                                         type_annotation.named_children[0]
@@ -1061,16 +1058,14 @@ class Plugin(IPlugin):
                                         else None
                                     )
                                     if type_node:
-                                        param_type = content[
-                                            type_node.start_byte : type_node.end_byte
-                                        ]
+                                        param_type = node_text(type_node)
                                         param_name += f": {param_type}"
                                 if param_child.type == "optional_parameter":
                                     param_name += "?"
                                 params.append(param_name)
             elif child.type == "identifier":
                 # Single parameter arrow function
-                params.append(content[child.start_byte : child.end_byte])
+                params.append(node_text(child))
                 break
 
         # Extract return type
@@ -1081,7 +1076,7 @@ class Plugin(IPlugin):
                 return_type_node.named_children[0] if return_type_node.named_children else None
             )
             if type_node:
-                return_type = content[type_node.start_byte : type_node.end_byte]
+                return_type = node_text(type_node)
 
         # Check for async
         is_async = self._has_modifier(node, content, "async")
@@ -1121,7 +1116,7 @@ class Plugin(IPlugin):
                 return_type_node.named_children[0] if return_type_node.named_children else None
             )
             if type_node:
-                return_type = content[type_node.start_byte : type_node.end_byte]
+                return_type = node_text(type_node)
 
         # Check for async
         is_async = self._has_modifier(node, content, "async")
@@ -1143,7 +1138,7 @@ class Plugin(IPlugin):
 
     def _extract_jsdoc(self, node: Node, content: str) -> Optional[str]:
         """Extract JSDoc comment above a node."""
-        lines = content.splitlines()
+        lines = source_lines(content)
         line_idx = node.start_point[0]
 
         if line_idx > 0:
@@ -1252,15 +1247,12 @@ class Plugin(IPlugin):
             if node.type in ["import_statement", "import_declaration"]:
                 source_node = node.child_by_field_name("source")
                 if source_node:
-                    source = content[source_node.start_byte : source_node.end_byte].strip("\"'`")
+                    source = node_text(source_node).strip("\"'`")
 
                     # Check if it's a type-only import
                     is_type_only = False
                     for child in node.children:
-                        if (
-                            not child.is_named
-                            and content[child.start_byte : child.end_byte].strip() == "type"
-                        ):
+                        if not child.is_named and node_text(child).strip() == "type":
                             is_type_only = True
                             break
 
@@ -1273,26 +1265,20 @@ class Plugin(IPlugin):
                     if import_clause:
                         for child in import_clause.named_children:
                             if child.type == "identifier":
-                                default_import = content[child.start_byte : child.end_byte]
+                                default_import = node_text(child)
                             elif child.type == "namespace_import":
                                 name_node = child.child_by_field_name("name")
                                 if name_node:
-                                    namespace_import = content[
-                                        name_node.start_byte : name_node.end_byte
-                                    ]
+                                    namespace_import = node_text(name_node)
                             elif child.type == "named_imports":
                                 for spec in child.named_children:
                                     if spec.type == "import_specifier":
                                         name_node = spec.child_by_field_name("name")
                                         alias_node = spec.child_by_field_name("alias")
                                         if name_node:
-                                            name = content[
-                                                name_node.start_byte : name_node.end_byte
-                                            ]
+                                            name = node_text(name_node)
                                             if alias_node:
-                                                alias = content[
-                                                    alias_node.start_byte : alias_node.end_byte
-                                                ]
+                                                alias = node_text(alias_node)
                                                 imported_names.append(f"{name} as {alias}")
                                             else:
                                                 imported_names.append(name)
@@ -1325,20 +1311,14 @@ class Plugin(IPlugin):
                 # Check for type-only export
                 is_type_only = False
                 for child in node.children:
-                    if (
-                        not child.is_named
-                        and content[child.start_byte : child.end_byte].strip() == "type"
-                    ):
+                    if not child.is_named and node_text(child).strip() == "type":
                         is_type_only = True
                         break
 
                 # Check for default export
                 is_default = False
                 for child in node.children:
-                    if (
-                        not child.is_named
-                        and content[child.start_byte : child.end_byte].strip() == "default"
-                    ):
+                    if not child.is_named and node_text(child).strip() == "default":
                         is_default = True
                         break
 
@@ -1357,7 +1337,7 @@ class Plugin(IPlugin):
                     ]:
                         name_node = declaration.child_by_field_name("name")
                         if name_node:
-                            name = content[name_node.start_byte : name_node.end_byte]
+                            name = node_text(name_node)
                             exported_names.append(
                                 {
                                     "name": name,
@@ -1374,12 +1354,10 @@ class Plugin(IPlugin):
                                     name_node = spec.child_by_field_name("name")
                                     alias_node = spec.child_by_field_name("alias")
                                     if name_node:
-                                        name = content[name_node.start_byte : name_node.end_byte]
+                                        name = node_text(name_node)
                                         export_name = name
                                         if alias_node:
-                                            export_name = content[
-                                                alias_node.start_byte : alias_node.end_byte
-                                            ]
+                                            export_name = node_text(alias_node)
                                         exported_names.append(
                                             {
                                                 "name": export_name,
@@ -1436,7 +1414,7 @@ class Plugin(IPlugin):
         """Check if a node has a specific modifier."""
         for child in node.children:
             if not child.is_named:
-                text = content[child.start_byte : child.end_byte].strip()
+                text = node_text(child).strip()
                 if text == modifier:
                     return True
         return False
@@ -1445,7 +1423,7 @@ class Plugin(IPlugin):
         """Get the declaration keyword (var, let, const)."""
         for child in node.children:
             if not child.is_named:
-                text = content[child.start_byte : child.end_byte].strip()
+                text = node_text(child).strip()
                 if text in ["var", "let", "const"]:
                     return text
         return "const"
@@ -1543,7 +1521,7 @@ class Plugin(IPlugin):
                     content = path.read_text(encoding="utf-8")
 
                     # Enhanced reference search considering TypeScript syntax
-                    lines = content.splitlines()
+                    lines = source_lines(content)
                     for i, line in enumerate(lines):
                         # Look for whole word matches
                         import re
@@ -1598,7 +1576,7 @@ class Plugin(IPlugin):
                         file_path = Path(result["file"])
                         if file_path.exists():
                             content = file_path.read_text(encoding="utf-8")
-                            lines = content.splitlines()
+                            lines = source_lines(content)
                             line_num = result["line"]
 
                             # Get context around the symbol

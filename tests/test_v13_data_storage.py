@@ -15,6 +15,10 @@ import pytest
 from mcp_server.core.path_resolver import PathResolver
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
+from mcp_server.health.repository_readiness import (
+    ReadinessClassifier,
+    RepositoryReadinessState,
+)
 from mcp_server.storage.git_index_manager import GitAwareIndexManager
 from mcp_server.storage.repository_registry import RepositoryRegistry
 from mcp_server.storage.sqlite_store import (
@@ -380,7 +384,43 @@ def test_shutdown_request_abandons_the_unpublished_generation(runtime, stage):
     assert current.index_path == original.index_path
     assert current.index_generation == original.index_generation
     assert original.index_path.read_bytes() == before
-    assert current.staleness_reason == "partial_index_failure"
+    # A stop is no failure: the untouched index goes back into service.
+    assert current.staleness_reason is None
+    assert "RebuildShutdownRequested" in current.last_sync_error
+
+
+@pytest.mark.parametrize("stop", ["request", "ctrl_c"])
+def test_stopping_a_text_only_update_keeps_the_ready_index_in_service(runtime, stop):
+    """With semantic search off, a stop during an update of a ready index used
+    to refuse every search until the next full rebuild."""
+    repo, registry, repo_id, _store, manager = runtime
+    assert manager.rebuild_repository_index(repo_id).action == "full_index"
+    before = registry.get(repo_id)
+    (repo / "added.py").write_text("def added_later():\n    return 1\n")
+    subprocess.run(["git", "add", "added.py"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "Add a file"], cwd=repo, check=True)
+    checkpoint = manager._rebuild_checkpoint
+
+    def stop_before_publish(point):
+        if point == "before_publish":
+            if stop == "ctrl_c":
+                raise KeyboardInterrupt
+            manager.request_shutdown()
+        checkpoint(point)
+
+    manager._rebuild_checkpoint = stop_before_publish
+    if stop == "ctrl_c":
+        with pytest.raises(KeyboardInterrupt):
+            manager.sync_repository_index(repo_id)
+    else:
+        assert "RebuildShutdownRequested" in manager.sync_repository_index(repo_id).error
+
+    current = RepositoryRegistry(registry.registry_path).get(repo_id)
+    assert current.index_generation == before.index_generation
+    assert current.staleness_reason is None
+    assert ReadinessClassifier.classify_registered(current).state is (
+        RepositoryReadinessState.STALE_COMMIT
+    )
 
 
 def test_shutdown_during_the_walk_is_recorded_as_abandoned(runtime, monkeypatch):
@@ -675,10 +715,13 @@ def _build_semantic_fixture(runtime, monkeypatch):
     monkeypatch.setenv("SEMANTIC_SEARCH_ENABLED", "true")
     # Building the profile caches settings from this environment, so save the old ones first.
     monkeypatch.setattr("mcp_server.config.settings._settings", None)
+    # Like a written configuration: loading it gives every profile its own creation time.
+    profile = _profile().to_dict()
+    del profile["build_metadata"]["created_at"]
     settings = Settings(
         semantic_search_enabled=True,
         semantic_default_profile="fixture",
-        semantic_profiles_json=json.dumps({"fixture": _profile().to_dict()}),
+        semantic_profiles_json=json.dumps({"fixture": profile}),
     )
     # Code under test can cache settings from this environment. Restore the cache afterwards.
     monkeypatch.setattr("mcp_server.config.settings._settings", None)
@@ -1138,7 +1181,10 @@ def test_export_snapshots_wal_and_filters_owned_rows_without_leaking_paths(runti
             node_id=name,
             treesitter_file_id=name,
         )
-        store.store_chunk_summary(name, file_id, 0, len(name), name, "fixture")
+        audit = {"base_url": "http://user:hidden-pw@model.test/v1", "origin": "kept"}
+        store.store_chunk_summary(
+            name, file_id, 0, len(name), name, "fixture", audit_metadata=audit
+        )
         store.upsert_semantic_point("fixture", name, file_id, "fixture")
     target = repo.parent / "export.db"
     exporter = SecureIndexExporter(repo_path=repo, index_path=store.db_path)
@@ -1148,12 +1194,13 @@ def test_export_snapshots_wal_and_filters_owned_rows_without_leaking_paths(runti
         assert connection.execute("SELECT relative_path FROM files").fetchall() == [
             ("nested/public.py",)
         ]
-        assert connection.execute("SELECT chunk_hash FROM chunk_summaries").fetchall() == [
-            ("nested/public.py",)
-        ]
+        assert connection.execute(
+            "SELECT chunk_hash, audit_metadata FROM chunk_summaries"
+        ).fetchall() == [("nested/public.py", '{"origin":"kept"}')]
         assert (
             connection.execute("SELECT COUNT(*) FROM pending_vector_deletions").fetchone()[0] == 0
         )
+    assert b"hidden-pw" not in target.read_bytes()
     assert not (Path.cwd() / "excluded_files.log").exists()
     assert (
         len(store.get_semantic_point_ids("fixture", ["nested/hidden.py", "nested/public.py"])) == 2
@@ -1324,7 +1371,7 @@ def test_hard_delete_records_vector_debt_and_clears_inbound_references(runtime):
 
 
 @pytest.mark.parametrize("drift", ["none", "content", "profile", "prompt", "non_authoritative"])
-def test_snapshot_retains_documents_and_only_valid_code_summaries(runtime, tmp_path, drift):
+def test_snapshot_retains_documents_and_only_valid_code_summaries(runtime, tmp_path, drift, caplog):
     repo, registry, repo_id, original, _manager = runtime
     document_id, _ = _seed_retained(original, repo)
     repo_row = original.ensure_repository_row(repo)
@@ -1368,6 +1415,14 @@ def test_snapshot_retains_documents_and_only_valid_code_summaries(runtime, tmp_p
             "other" if drift == "profile" else "fixture",
             "fingerprint-b" if drift == "prompt" else "fingerprint-a",
         )
+        reasons = {
+            "profile": "1 from semantic profile 'fixture', not 'other'",
+            "prompt": "1 made with another summary model, endpoint or prompt",
+        }
+        assert [r.getMessage() for r in caplog.records if "saved summaries" in r.getMessage()] == [
+            f"Publishing this build drops 1 saved summaries of unchanged files: {reasons[drift]}"
+            for _ in range(drift in reasons)
+        ]
         assert Path(original.db_path).read_bytes() == before
         assert bool(stage.get_chunk_summary("code:fixture")) is (drift == "none")
         assert stage.get_chunk_summary("document:fixture")["file_id"] == document_id

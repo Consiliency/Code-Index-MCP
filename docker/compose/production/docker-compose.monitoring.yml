@@ -5,7 +5,7 @@ services:
     image: prom/prometheus:latest
     container_name: mcp-prometheus
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml
       - prometheus_data:/prometheus
@@ -22,9 +22,9 @@ services:
     image: grafana/grafana:latest
     container_name: mcp-grafana
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
-      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?Set a password for Grafana}
       - GF_USERS_ALLOW_SIGN_UP=false
     volumes:
       - grafana_data:/var/lib/grafana
@@ -40,7 +40,7 @@ services:
     image: prom/alertmanager:latest
     container_name: mcp-alertmanager
     ports:
-      - "9093:9093"
+      - "127.0.0.1:9093:9093"
     volumes:
       - ./monitoring/alertmanager/config.yml:/etc/alertmanager/config.yml
       - alertmanager_data:/alertmanager
@@ -55,7 +55,7 @@ services:
     image: prom/node-exporter:latest
     container_name: mcp-node-exporter
     ports:
-      - "9100:9100"
+      - "127.0.0.1:9100:9100"
     volumes:
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro

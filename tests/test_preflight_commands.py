@@ -1,11 +1,14 @@
+import json
 import sqlite3
 import subprocess
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
 
 from mcp_server.cli.preflight_commands import PreflightResult, preflight, run_preflight
+from mcp_server.cli.repository_commands import repository as repository_cli
 from mcp_server.config.index_config import INDEX_CONFIG_NAME, indexing_disabled_message
 from mcp_server.config.settings import get_settings
 from mcp_server.health.repository_readiness import (
@@ -344,6 +347,61 @@ def test_preflight_reports_a_registered_repository_that_is_not_ready(checkout, c
     assert "at startup" not in output
 
 
+@pytest.mark.parametrize("folder", [".", "sub"])
+def test_preflight_after_a_sync_finds_nothing_missing(checkout, monkeypatch, capsys, folder):
+    """A sync stores its index as a generation, not as ``.mcp-index/current.db``."""
+    monkeypatch.setenv("SEMANTIC_SEARCH_ENABLED", "false")
+    (checkout / "sub").mkdir()
+    (checkout / "sub" / "app.py").write_text("marker = 1\n")
+    for args in (["add", "sub"], ["commit", "-qm", "code"]):
+        subprocess.run(["git", *args], cwd=checkout, check=True)
+    registry = RepositoryRegistry()
+    repo_id = registry.register_repository(str(checkout))
+    with pytest.raises(SystemExit) as exited:
+        repository_cli.main(["sync"], prog_name="repository")
+    assert not exited.value.code
+    index = Path(RepositoryRegistry().get_repository(repo_id).index_path)
+    assert index.parent.name == "generations"
+
+    monkeypatch.chdir(checkout / folder)
+    output = _printed(capsys)
+    assert "Preflight status: ready" in output and "⚠️" not in output
+
+    index.unlink()
+    output = _printed(capsys)
+    assert "Local runtime index files are missing." in output
+    assert "Registered repository readiness is missing_index." in output
+
+
+@pytest.mark.parametrize("kind", ["submodule", "clone"])
+def test_preflight_does_not_count_the_index_of_a_surrounding_repository(
+    checkout, tmp_path, monkeypatch, capsys, kind
+):
+    """The registry finds the outer repository for every folder in it."""
+    monkeypatch.setenv("SEMANTIC_SEARCH_ENABLED", "false")
+    source = tmp_path / "source"
+    subprocess.run(["git", "clone", "-q", str(checkout), str(source)], check=True)
+    if kind == "submodule":
+        add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q", str(source), "inner"]
+        subprocess.run(["git", *add], cwd=checkout, check=True, capture_output=True)
+    else:
+        subprocess.run(["git", "clone", "-q", str(source), "inner"], cwd=checkout, check=True)
+        (checkout / ".gitignore").write_text("inner/\n")
+    (checkout / "app.py").write_text("marker = 1\n")
+    for args in (["add", "app.py"], ["commit", "-qam", "code"]):
+        subprocess.run(["git", *args], cwd=checkout, check=True)
+    RepositoryRegistry().register_repository(str(checkout))
+    with pytest.raises(SystemExit) as exited:
+        repository_cli.main(["sync"], prog_name="repository")
+    assert not exited.value.code
+    assert "Local runtime index files are missing." not in _printed(capsys)
+
+    monkeypatch.chdir(checkout / "inner")
+    output = _printed(capsys)
+    assert "Preflight status: warning" in output
+    assert "Local runtime index files are missing." in output
+
+
 def test_preflight_does_not_call_an_upgradable_registered_index_refused(checkout, capsys):
     """The server upgrades a registered index when it opens it."""
     RepositoryRegistry().register_repository(str(checkout))
@@ -395,3 +453,72 @@ def test_preflight_says_when_it_could_not_check_the_index(checkout, monkeypatch)
     result = run_preflight()
     assert result.status == "warning"
     assert any("could not be checked (JSONDecodeError)" in c.message for c in result.checks)
+
+
+EDITS = "Commit or discard tracked edits, then run: "
+
+
+def _tracked_edit(repo):
+    (repo / "a.py").write_text("a = 1\n")
+    for args in (["add", "a.py"], ["commit", "-qm", "second"]):
+        subprocess.run(["git", *args], cwd=repo, check=True)
+    (repo / "a.py").write_text("a = 2\n")
+
+
+def test_preflight_names_tracked_edits_before_a_rebuild(checkout, monkeypatch, capsys):
+    """The rebuild is refused while there are any."""
+    _index(checkout, "2")
+    _tracked_edit(checkout)
+    assert f"\n   Next: {EDITS}mcp-index repository register . && {SYNC}\n" in _printed(capsys)
+
+    RepositoryRegistry().register_repository(str(checkout))
+    with pytest.raises(SystemExit) as refused:
+        repository_cli.main(["sync", "--force-full"], prog_name="repository")
+    captured = capsys.readouterr()
+    assert refused.value.code == 1 and "tracked edits" in captured.out + captured.err
+    output = _printed(capsys)
+    assert f"\n   Next: {EDITS}{SYNC}\n" in output and f"\n   Next: {SYNC}\n" not in output
+
+
+@pytest.mark.parametrize("strict", ["true", "false"])
+@pytest.mark.parametrize("content", [b"not a database" * 100, b""], ids=["damaged", "empty"])
+def test_preflight_reports_a_damaged_unregistered_index(
+    checkout, monkeypatch, capsys, content, strict
+):
+    monkeypatch.setenv("STRICT_INDEX_COMPATIBILITY", strict)
+    path = _index(checkout, SCHEMA)
+    path.write_bytes(content)
+    before = _files(checkout)
+    output = _printed(capsys)
+    assert "Preflight status: warning" in output
+    assert "cannot use .mcp-index/current.db at startup: it is damaged or no index" in output
+    assert f"\n   Next: mcp-index repository register . && {SYNC}\n" in output
+    assert _files(checkout) == before, "Preflight only reads"
+    assert not _startup_accepts(checkout)
+
+    _index(checkout, SCHEMA, "code_index.db")
+    assert "at startup" not in _printed(capsys)
+
+
+@pytest.mark.parametrize("schema, reported", [(SCHEMA, False), ("2", True)])
+def test_preflight_looks_where_startup_looks(checkout, monkeypatch, capsys, schema, reported):
+    """A good index in another folder of MCP_INDEX_PATHS is used in place of an old one."""
+    _index(checkout, "2")
+    monkeypatch.setenv("MCP_INDEX_PATHS", ".mcp-index:alt")
+    (checkout / "alt").mkdir()
+    (checkout / ".mcp-index" / "../alt/code_index.db").write_bytes(
+        _index(checkout, schema, "other.db").read_bytes()
+    )
+    assert ("The gateway refuses .mcp-index/current.db" in _printed(capsys)) is reported
+    assert _startup_accepts(checkout) is not reported
+
+
+def test_preflight_survives_a_restored_commit_that_is_not_here(checkout, capsys):
+    """For example an archive of a commit that was never fetched."""
+    _index(checkout, SCHEMA)
+    metadata = checkout / ".mcp-index" / "artifact-metadata.json"
+    metadata.write_text(json.dumps({"commit": "1" * 40}))
+    output = _printed(capsys)
+    assert "Preflight status: warning" in output
+    assert "Restored artifact commit differs from local HEAD" in output
+    assert "could not be compared" in output

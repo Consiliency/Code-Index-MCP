@@ -373,7 +373,7 @@ def verified_evidence(
         ]
         # Keep comments, directives, indentation, signatures and all other bodies.
         context = _digest(_REVISION, file[0], file[1], path, ast.dump(tree), tokens)
-        nodes = [(node, None) for node in tree.body]
+        nodes: list[tuple[ast.stmt, ast.ClassDef | None]] = [(node, None) for node in tree.body]
         nodes.extend(
             (child, node)
             for node in tree.body

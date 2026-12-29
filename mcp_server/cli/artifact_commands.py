@@ -68,7 +68,7 @@ def _resolve_repository(repository: Optional[str]) -> RepositoryInfo | None:
     raise click.ClickException(f"Registered repository not found: {repository}")
 
 
-def _commit_to_restore(repo_info: RepositoryInfo) -> Optional[str]:
+def _commit_to_restore(repo_info: RepositoryInfo) -> str:
     """Return HEAD of the registered checkout, before any download.
 
     The registry has the commit of the last sync; `git pull` does not change it.
@@ -84,6 +84,10 @@ def _commit_to_restore(repo_info: RepositoryInfo) -> Optional[str]:
         RepositoryReadinessState.UNREGISTERED_REPOSITORY,
     }:
         raise click.ClickException(readiness.remediation or readiness.code)
+    if not readiness.current_commit:
+        raise click.ClickException(
+            "Git did not say which commit is checked out, so no archive can be matched to it"
+        )
     return readiness.current_commit
 
 

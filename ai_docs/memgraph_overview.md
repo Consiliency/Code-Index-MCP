@@ -1,5 +1,7 @@
 # Memgraph Overview for Code-Index-MCP
 
+> **Memgraph is not used by Code-Index-MCP.** Background note from mid 2025; the modules, commands and settings below do not exist in this project.
+
 ## What is Memgraph?
 
 Memgraph is an open-source, in-memory graph database built for real-time streaming and high-performance graph analytics. It's designed for teams that need advanced analytical insights with Neo4j compatibility but up to 8x faster performance.
@@ -147,7 +149,7 @@ RETURN ref.file, ref.line
 
 ### Architecture Integration
 
-Memgraph can be integrated as a new container in the Level 2 architecture:
+An idea from 2025 that was not built. The project keeps its graph in memory (`mcp_server/graph/`).
 
 ```
 ┌─────────────────┐     ┌──────────────┐     ┌─────────────┐

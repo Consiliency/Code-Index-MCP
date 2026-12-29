@@ -13,6 +13,7 @@ import logging
 import os
 import threading
 import time
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
@@ -24,8 +25,8 @@ from mcp_server.cli.task_reindex import (
     _file_mutation_count,
     _record_reindexed_files,
     reindex_failure_effect,
-    staged_reindex_failure_effect,
     run_reindex_task,
+    staged_reindex_failure_effect,
 )
 from mcp_server.cli.task_write_summaries import (
     REBUILD_IN_PROGRESS,
@@ -34,7 +35,12 @@ from mcp_server.cli.task_write_summaries import (
     run_write_summaries_task,
     summary_write_refusal,
 )
-from mcp_server.client import ClientValidationError, build_search_options, execute_search_service
+from mcp_server.client import (
+    ClientValidationError,
+    build_search_options,
+    current_readiness,
+    execute_search_service,
+)
 from mcp_server.client_types import SEARCH_ERROR_LABELS
 from mcp_server.config.index_config import INDEXING_DISABLED
 from mcp_server.core.repo_context import RepoContext
@@ -46,6 +52,7 @@ from mcp_server.core.repo_resolver import (
     run_repository_mutation,
 )
 from mcp_server.dispatcher.protocol import DispatcherProtocol, RoleRequest
+from mcp_server.dispatcher.simple_dispatcher import REINDEX_UNSUPPORTED, SimpleDispatcher
 from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadiness,
@@ -54,9 +61,11 @@ from mcp_server.health.repository_readiness import (
     readiness_serving_stale,
     readiness_snapshot,
     readiness_snapshot_context,
+    renewed_readiness_snapshot,
 )
 from mcp_server.indexing.source_metadata import normalize_friction_category
 from mcp_server.indexing.summary_decisions import SummaryWork
+from mcp_server.security.path_allowlist import configured_roots, may_show, nothing_found
 
 if TYPE_CHECKING:
     from mcp_server.storage.git_index_manager import GitAwareIndexManager, IndexSyncResult
@@ -144,11 +153,19 @@ def _json_text_response(data: Any) -> list[types.TextContent]:
     return [types.TextContent(type="text", text=_ensure_response(data))]
 
 
+_WORKSPACE_PREFIX = "PathUtils.get_workspace_root() / "
+
+
+def _may_show_hit(path: Any, workspace_root: Optional[str]) -> bool:
+    """Whether MCP_ALLOWED_ROOTS lets an answer include this hit, however it was selected."""
+    return may_show(str(path or "").removeprefix(_WORKSPACE_PREFIX), workspace_root)
+
+
 def _translate_path(path: str, workspace_root: Optional[str] = None) -> str:
     """Resolve relative hits only against the checkout that produced them."""
     if not path:
         return ""
-    relative = path.removeprefix("PathUtils.get_workspace_root() / ")
+    relative = path.removeprefix(_WORKSPACE_PREFIX)
     if Path(relative).is_absolute():
         return relative
     root = Path(workspace_root) if workspace_root else Path.cwd()
@@ -182,6 +199,10 @@ def _normalize_string_list_argument(value: Any, name: str) -> list[str]:
     return sorted(set(raw_items), key=str.lower)
 
 
+def _query_target(path_arg: Optional[str]) -> str:
+    return path_arg or os.environ.get("MCP_WORKSPACE_ROOT", "") or str(Path.cwd())
+
+
 def _resolve_ctx(
     repo_resolver: RepoResolver,
     path_arg: Optional[str],
@@ -195,12 +216,7 @@ def _resolve_ctx(
     if readiness is not None and not readiness_queryable(readiness):
         return None
 
-    if path_arg:
-        target = path_arg
-    else:
-        target = os.environ.get("MCP_WORKSPACE_ROOT", "")
-        if not target:
-            target = str(Path.cwd())
+    target = _query_target(path_arg)
     try:
         return (
             repo_resolver.resolve_ready(target)
@@ -217,12 +233,7 @@ def _classify_ctx(
     path_arg: Optional[str],
 ) -> Optional[RepositoryReadiness]:
     """Classify a tool repository/path target when the resolver supports it."""
-    if path_arg:
-        target = path_arg
-    else:
-        target = os.environ.get("MCP_WORKSPACE_ROOT", "")
-        if not target:
-            target = str(Path.cwd())
+    target = _query_target(path_arg)
     classifier = getattr(repo_resolver, "classify", None)
     if not callable(classifier):
         return None
@@ -336,7 +347,13 @@ def _write_blocked(repo_resolver: Any, ctx: Optional[RepoContext]) -> bool:
     return isinstance(repo_resolver, RepoResolver) and not repo_resolver.accepts_writes(ctx)
 
 
-def _resolution_transition_response(tool: str) -> list[types.TextContent]:
+def _resolution_transition_response(
+    tool: str, current: Optional[RepositoryReadiness] = None
+) -> list[types.TextContent]:
+    """Refuse because the repository changed under the request, naming its state if known."""
+    remediation = "Re-check repository readiness and rebuild or refresh the index."
+    if current is not None:
+        remediation = "Retry the request." if current.ready else current.remediation or remediation
     return _json_text_response(
         {
             "error": "Index unavailable",
@@ -344,9 +361,9 @@ def _resolution_transition_response(tool: str) -> list[types.TextContent]:
             "tool": tool,
             "safe_fallback": "native_search",
             "mutation_performed": False,
-            "readiness": {"ready": False},
+            "readiness": current.to_dict() if current is not None else {"ready": False},
             "message": "Repository context changed during this request; re-check readiness.",
-            "remediation": "Re-check repository readiness and rebuild or refresh the index.",
+            "remediation": remediation,
         }
     )
 
@@ -391,29 +408,40 @@ def _semantic_not_ready_response(
     return _json_text_response(response)
 
 
-def _with_readiness_snapshot(handler):
-    """Run a query handler inside one request readiness snapshot (#145).
+def _from_current_generation(tool: str):
+    """Run a read-only query handler, and once more if its index or checkout changed.
 
-    One git observation per checkout admits the query and builds its context;
-    only the post-query recheck observes git again.
+    The handler then returns None. One git observation per checkout admits a run
+    and builds its context; only the post-query recheck observes git again (#145).
     """
 
-    @functools.wraps(handler)
-    async def wrapper(**kwargs):
-        with readiness_snapshot():
-            return await handler(**kwargs)
+    def decorate(handler):
+        @functools.wraps(handler)
+        async def wrapper(**kwargs):
+            with readiness_snapshot():
+                response = await handler(**kwargs)
+            if response is None:
+                with renewed_readiness_snapshot():
+                    response = await handler(**kwargs)
+            if response is None:
+                target = _query_target((kwargs["arguments"] or {}).get("repository"))
+                current = current_readiness(kwargs["repo_resolver"], target)
+                response = _resolution_transition_response(tool, current)
+            return response
 
-    return wrapper
+        return wrapper
+
+    return decorate
 
 
-@_with_readiness_snapshot
+@_from_current_generation("symbol_lookup")
 async def handle_symbol_lookup(
     *,
     arguments: dict,
     dispatcher: DispatcherProtocol,
     repo_resolver: RepoResolver,
     sqlite_store: Any = None,
-) -> Sequence[types.TextContent]:
+) -> Optional[Sequence[types.TextContent]]:
     symbol = (arguments or {}).get("symbol")
     if not symbol:
         return [
@@ -446,7 +474,7 @@ async def handle_symbol_lookup(
 
     ctx = _resolve_ctx(repo_resolver, repository)
     if ctx is None and isinstance(repo_resolver, RepoResolver):
-        return _resolution_transition_response("symbol_lookup")
+        return None
 
     try:
         if ctx is not None:
@@ -460,21 +488,22 @@ async def handle_symbol_lookup(
             and ctx is not None
             and repo_resolver.fresh_query_readiness(ctx, readiness) is None
         ):
-            return _resolution_transition_response("symbol_lookup")
+            return None
         raise
 
     if isinstance(repo_resolver, RepoResolver) and ctx is not None:
         readiness = repo_resolver.fresh_query_readiness(ctx, readiness)
         if readiness is None:
-            return _resolution_transition_response("symbol_lookup")
+            return None
 
-    if result:
-        defined_in = (
-            result.get("defined_in", "")
-            if isinstance(result, dict)
-            else getattr(result, "defined_in", "")
-        )
-        translated_path = _translate_path(defined_in, getattr(readiness, "registered_path", None))
+    registered_path = getattr(readiness, "registered_path", None)
+    defined_in = (
+        result.get("defined_in", "")
+        if isinstance(result, dict)
+        else getattr(result, "defined_in", "")
+    )
+    if result and _may_show_hit(defined_in, registered_path):
+        translated_path = _translate_path(defined_in, registered_path)
         line = result.get("line") if isinstance(result, dict) else getattr(result, "line", None)
         response_data: dict = {
             "symbol": (
@@ -515,7 +544,7 @@ async def handle_symbol_lookup(
         response_data = {
             "result": "not_found",
             "symbol": symbol,
-            "message": f"Symbol '{symbol}' not found in index",
+            "message": nothing_found(f"Symbol '{symbol}' not found in index"),
         }
         if readiness is not None:
             response_data["readiness"] = readiness.to_dict()
@@ -655,6 +684,7 @@ async def handle_search_code(
                     dispatcher=dispatcher,
                     repo_resolver=repo_resolver,
                     options=options,
+                    cancelled=cancel.is_set,
                 ),
             ),
             timeout=search_timeout,
@@ -777,12 +807,15 @@ async def handle_search_code(
             }
         )
 
-    if result.results:
+    registered_path = readiness.get("registered_path") if isinstance(readiness, dict) else None
+    matches = [item for item in result.results if _may_show_hit(item.file, registered_path)]
+    hidden = len(result.results) - len(matches)
+    if hidden and rerank is not None:
+        rerank = {**rerank, "returned_count": len(matches)}
+    if matches:
         results_data = []
-        for item in result.results:
-            file_path = _translate_path(
-                item.file, readiness.get("registered_path") if isinstance(readiness, dict) else None
-            )
+        for item in matches:
+            file_path = _translate_path(item.file, registered_path)
             line = item.line
             result_item = {
                 "file": file_path,
@@ -843,7 +876,7 @@ async def handle_search_code(
                 scheme_readable = False
             if scheme_readable:
                 enqueued = set()
-                for item in result.results[:5]:
+                for item in matches[:5]:
                     raw_file = item.file
                     raw_line = item.line or 1
                     if raw_file and raw_line:
@@ -927,7 +960,7 @@ async def handle_search_code(
             "message": (
                 "No results yet — initial index is still building"
                 if _indexing_active
-                else (result.message or "No results found in index")
+                else result.message or nothing_found("No results found in index")
             ),
         }
         if rerank is not None:
@@ -1004,6 +1037,7 @@ def _build_repositories(repo_resolver: Any, dispatcher: Any = None) -> list:
                 info,
                 features=features,
                 semantic_readiness=semantic_readiness,
+                registry=registry,
             )
         )
     return rows
@@ -1257,9 +1291,11 @@ def _staged_rebuild_failure(sync_result: IndexSyncResult) -> list[types.TextCont
         {
             "error": "Reindex failed",
             "code": sync_result.code or "reindex_failed",
+            # The cause is the redacted text that `repository sync` prints.
             "details": (
                 "Only semantic work failed, so this update was not published. "
-                "The previous index stays in service."
+                "The previous index stays in service. "
+                f"Cause: {sync_result.semantic_incomplete['error']}"
                 if only_semantic
                 else "The staged repository rebuild did not publish an index."
             ),
@@ -1302,6 +1338,16 @@ async def handle_reindex(
     task_registry: Any = None,
     git_index_manager: Optional["GitAwareIndexManager"] = None,
 ) -> Sequence[types.TextContent] | types.CreateTaskResult:
+    if isinstance(dispatcher, SimpleDispatcher):
+        # It only reads. A build would take the index out of service before it fails.
+        return _json_text_response(
+            {
+                "error": "Reindex failed",
+                "code": "reindex_unsupported",
+                "message": REINDEX_UNSUPPORTED,
+                "mutation_performed": False,
+            }
+        )
     path = (arguments or {}).get("path")
     repository = (arguments or {}).get("repository")
     repository_readiness = _classify_ctx(repo_resolver, repository) if repository else None
@@ -1590,7 +1636,11 @@ async def handle_reindex(
 
         try:
             stats = await anyio.to_thread.run_sync(
-                run_repository_mutation, repo_resolver, ctx, index_directory, abandon_on_cancel=False
+                run_repository_mutation,
+                repo_resolver,
+                ctx,
+                index_directory,
+                abandon_on_cancel=False,
             )
         except RepositoryMutationNeedsRebuild:
             return _scoped_rebuild_required()
@@ -1971,8 +2021,14 @@ async def handle_summarize_sample(
         else:
             file_rows = _conn.execute(
                 "SELECT id, path, language FROM files ORDER BY RANDOM() LIMIT ?",
-                (n_arg,),
+                # With roots, choose among the files that may be shown; -1 means all.
+                (-1 if configured_roots() else n_arg,),
             ).fetchall()
+    # A stored path is relative to the repository, but is opened from the working directory.
+    root = ctx.workspace_root if ctx is not None else None
+    allowed_rows = (row for row in file_rows if may_show(row[1], root) and may_show(row[1]))
+    # Stop checking after n files; the rows are in random order already.
+    file_rows = list(islice(allowed_rows, None if paths_arg or n_arg < 0 else n_arg))
 
     file_results = []
     total_chunks = 0

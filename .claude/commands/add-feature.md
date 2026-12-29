@@ -17,7 +17,7 @@ Add a new feature to Code-Index-MCP following the plugin-based architecture.
 mcp_server/
 ├── plugins/
 │   └── $ARGUMENTS[0]_plugin/
-│       ├── __init__.py
+│       ├── __init__.py        # from .plugin import Plugin
 │       ├── plugin.py           # Implements IPlugin interface
 │       ├── AGENTS.md          # AI agent configuration
 │       └── CLAUDE.md          # Points to AGENTS.md for instructions
@@ -29,8 +29,8 @@ mcp_server/
 ├── $ARGUMENTS[0].py           # Core implementation
 ├── utils/
 │   └── $ARGUMENTS[0]_helper.py # Supporting utilities
-└── tests/
-    └── test_$ARGUMENTS[0].py  # Unit tests
+tests/
+└── test_$ARGUMENTS[0].py      # Unit tests
 ```
 
 ### 3. **Plugin Implementation Template**
@@ -43,13 +43,14 @@ from ...plugin_base import (
     IPlugin, IndexShard, SymbolDef, 
     Reference, SearchResult, SearchOpts
 )
-from ...utils.treesitter_wrapper import TreeSitterWrapper
+from tree_sitter import Parser
+from tree_sitter_language_pack import get_language
 
 class Plugin(IPlugin):
     lang = "$ARGUMENTS[0]"
     
     def __init__(self) -> None:
-        self._ts = TreeSitterWrapper()
+        self._parser = Parser(get_language("$ARGUMENTS[0]"))
         # Initialize language-specific components
     
     def supports(self, path: str | Path) -> bool:
@@ -74,33 +75,33 @@ class Plugin(IPlugin):
         pass
 ```
 
-### 4. **Integration with Dispatcher**
+### 4. **Registration**
 ```python
-# Update mcp_server/gateway.py or initialization code
-from mcp_server.plugins.$ARGUMENTS[0]_plugin.plugin import Plugin as $ARGUMENTS[0]Plugin
+# mcp_server/plugins/plugin_factory.py, beside the other plugins
+try:
+    from .$ARGUMENTS[0]_plugin import Plugin as NewPlugin
 
-# Add to plugin list
-plugins = [
-    PythonPlugin(),
-    $ARGUMENTS[0]Plugin(),  # New plugin
-    # ... other plugins
-]
+    SPECIFIC_PLUGINS["$ARGUMENTS[0]"] = NewPlugin
+except ImportError:
+    logger.info("$ARGUMENTS[0] plugin not available, will use generic")
+
+# New entry in SPECIFIC_PLUGIN_MODULES of the same file (sandboxed mode)
+"$ARGUMENTS[0]": "mcp_server.plugins.$ARGUMENTS[0]_plugin",
 ```
 
 ### 5. **Tree-sitter Grammar Setup**
 ```python
-# If language needs tree-sitter support
-# Update mcp_server/utils/treesitter_wrapper.py
-
-# Add grammar installation
-Language.build_library(
-    'build/languages.so',
-    [
-        'vendor/tree-sitter-python',
-        'vendor/tree-sitter-$ARGUMENTS[0]',  # New grammar
-    ]
-)
+# New entry in LANGUAGE_CONFIGS, mcp_server/plugins/language_registry.py
+"$ARGUMENTS[0]": {
+    "code": "$ARGUMENTS[0]",
+    "name": "$ARGUMENTS[0]",
+    "extensions": [".ext", ".extension"],
+    # "grammar": "...",  # only if tree-sitter-language-pack uses another name
+},
 ```
+
+Grammars come from `tree-sitter-language-pack`. Download them with
+`mcp-index grammars prefetch`.
 
 ### 6. **Architecture Documentation**
 ```plantuml
@@ -112,7 +113,7 @@ package "mcp_server.plugins.$ARGUMENTS[0]_plugin" <<Component>> {
     
     class Plugin implements IPlugin {
         +lang: str = "$ARGUMENTS[0]"
-        -_ts: TreeSitterWrapper
+        -_parser: Parser
         
         +supports(path: str | Path): bool
         +indexFile(path: str | Path, content: str): IndexShard
@@ -126,23 +127,15 @@ package "mcp_server.plugins.$ARGUMENTS[0]_plugin" <<Component>> {
 
 ### 7. **Update Architecture DSL**
 ```dsl
-# Update architecture/level3_mcp_components.dsl
-$ARGUMENTS[0]_plugin = container "$ARGUMENTS[0] Plugin" {
-    $ARGUMENTS[0]_analyzer = component "$ARGUMENTS[0] Analyzer" {
-        description "$ARGUMENTS[0] code analysis"
-        technology "Python, Tree-sitter"
-        tags "Plugin"
-        properties {
-            "interfaces" "I$ARGUMENTS[0]Plugin"
-            "level4" "architecture/level4/$ARGUMENTS[0]_plugin.puml"
-        }
-    }
+# In architecture/workspace.dsl, inside the pluginFramework container
+$ARGUMENTS[0]Plugin = component "$ARGUMENTS[0] Plugin" "$ARGUMENTS[0] code analysis" "Python Class" {
+    tags "Language Plugin"
 }
 ```
 
 ### 8. **Testing Implementation**
 ```python
-# test_$ARGUMENTS[0]_plugin.py
+# tests/test_$ARGUMENTS[0]_plugin.py
 import pytest
 from mcp_server.plugins.$ARGUMENTS[0]_plugin.plugin import Plugin
 
@@ -201,15 +194,15 @@ Please read `AGENTS.md` in this directory for full details.
 - [ ] Create plugin directory structure
 - [ ] Implement IPlugin interface
 - [ ] Add tree-sitter grammar if needed
-- [ ] Register plugin with dispatcher
+- [ ] Register the plugin in plugin_factory.py and language_registry.py
 - [ ] Create test file
 - [ ] Add AGENTS.md configuration
 - [ ] Add CLAUDE.md reference pointing to AGENTS.md
 - [ ] Update architecture diagrams
-- [ ] Update level3_mcp_components.dsl
+- [ ] Update architecture/workspace.dsl
 - [ ] Test with sample files
 - [ ] Update main documentation
-- [ ] Add to plugin status in README.md
+- [ ] Add the language to docs/SUPPORT_MATRIX.md
 
 ### 11. **Core Feature Alternative**
 
@@ -237,34 +230,27 @@ feature = $ARGUMENTS[0](config)
 
 ### 12. **Current Project Structure Reference**
 ```
-/workspaces/Code-Index-MCP/
+Code-Index-MCP/
 ├── mcp_server/
 │   ├── plugins/
-│   │   ├── python_plugin/ (✅ implemented)
-│   │   ├── c_plugin/ (❌ stub)
-│   │   ├── cpp_plugin/ (❌ stub)
-│   │   ├── js_plugin/ (❌ stub)
-│   │   ├── dart_plugin/ (❌ stub)
-│   │   └── html_css_plugin/ (❌ stub)
+│   │   ├── <language>_plugin/
+│   │   ├── generic_treesitter_plugin.py
+│   │   ├── language_registry.py
+│   │   └── plugin_factory.py
+│   ├── cli/          (commands and the stdio MCP server)
+│   ├── dispatcher/
+│   ├── storage/
 │   ├── utils/
-│   │   ├── fuzzy_indexer.py
-│   │   ├── semantic_indexer.py
-│   │   └── treesitter_wrapper.py
-│   ├── dispatcher.py
-│   ├── gateway.py
-│   ├── plugin_base.py
-│   ├── sync.py (stub)
-│   └── watcher.py (partial)
+│   ├── watcher/
+│   ├── gateway.py    (HTTP server)
+│   └── plugin_base.py
 ├── architecture/
 │   ├── level4/ (PlantUML diagrams)
-│   └── *.dsl (Structurizr files)
+│   └── workspace.dsl (Structurizr)
 ├── docs/
 ├── ai_docs/
 └── tests/
 ```
 
 ### Notes:
-- Only Python plugin is currently implemented
-- File watcher exists but doesn't trigger indexing (TODO)
-- About 20% of designed architecture is implemented
-- Focus on completing existing stubs before adding new features
+- A language without its own plugin uses the generic tree-sitter plugin. Its entry in `language_registry.py` is enough.

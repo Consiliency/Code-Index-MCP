@@ -11,7 +11,7 @@ import time
 import warnings
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextlib import asynccontextmanager, closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import wraps
@@ -51,6 +51,8 @@ from ..config.settings import (
     learned_models_allowed,
     permitted_api_key,
     profile_endpoint_setting,
+    shown_address,
+    summaries_off_reason,
 )
 from ..indexing.lock_registry import WriteGate
 from ..setup.semantic_preflight import (
@@ -58,7 +60,7 @@ from ..setup.semantic_preflight import (
     chat_token_limit,
     resolve_enrichment_model,
 )
-from ..storage.sqlite_store import SQLiteStore, assert_chunk_scheme_readable
+from ..storage.sqlite_store import SOURCE_CHUNKS, SQLiteStore, assert_chunk_scheme_readable
 from .decision_policy import SummaryFixture
 from .summary_decisions import (
     Evidence,
@@ -531,6 +533,29 @@ def _database_identity(path: str) -> tuple[int, int] | None:
     return stat.st_dev, stat.st_ino
 
 
+def stored_prompt_fingerprint(connection: sqlite3.Connection, profile_id: str) -> str | None:
+    """Return the prompt that most of the profile's stored summaries were written with."""
+    row = connection.execute(
+        "SELECT prompt_fingerprint FROM chunk_summaries "
+        "WHERE profile_id=? AND is_authoritative=1 AND prompt_fingerprint IS NOT NULL "
+        "GROUP BY prompt_fingerprint ORDER BY COUNT(*) DESC LIMIT 1",
+        (profile_id,),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def _stored_prompt_fingerprint(db_path: str, profile_id: str) -> str | None:
+    """The same for an index file, which may not exist yet."""
+    if _database_identity(db_path) is None:
+        return None
+    with closing(sqlite3.connect(db_path)) as connection:
+        if not connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunk_summaries'"
+        ).fetchone():
+            return None
+        return stored_prompt_fingerprint(connection, profile_id)
+
+
 class _SummaryGuard:
     """Bind sends and a later transaction to one admission, without holding a lock over I/O."""
 
@@ -587,7 +612,8 @@ class ChunkWriter:
        sampling capability (e.g. Cursor).
 
     If the operator's own server is refused, for its key or for redirecting a request to
-    another host, no other path is tried.
+    another host, no other path is tried. If the profile sets ``summarization.enabled`` to
+    false, no path is tried at all.
 
     A busy or timed-out model probe stops the attempt. A batch timeout or
     server error still permits a smaller single-chunk request.
@@ -663,19 +689,37 @@ class ChunkWriter:
         return self._sqlite_store
 
     def _prompt_fingerprint(self) -> str:
+        """Return the prompt that stored summaries must have been written with.
+
+        With summaries switched off nothing can write new ones, and the settings may no longer
+        name the endpoint. The stored summaries stay valid then, whatever is left there.
+        """
+        profile_id = self.summarization_config.get("profile_id")
+        if profile_id and self.switched_off():
+            if stored := _stored_prompt_fingerprint(self.db_path, str(profile_id)):
+                return stored
+        base_url = str(self.summarization_config.get("base_url", ""))
+        if "@" in base_url or "?" in base_url:
+            base_url = shown_address(base_url)  # Others stay exactly as stored summaries have them.
         payload = "\n".join(
             [
                 _SYSTEM_PROMPT,
                 _USER_PROMPT_TEMPLATE,
-                str(self.summarization_config.get("base_url", "")),
+                base_url,
                 str(self.summarization_config.get("model_name", "")),
                 str(self.summarization_config.get("profile_id", "")),
             ]
         )
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
+    def switched_off(self) -> str | None:
+        """Say that the profile switches summaries off, if it does."""
+        return summaries_off_reason(self.summarization_config)
+
     def _profile_allowed(self) -> bool:
-        """Whether policy permits learned models and any configured endpoint right now."""
+        """Whether profile and policy permit learned models and any configured endpoint now."""
+        if self.switched_off():
+            return False
         base_url = self.summarization_config.get("base_url")
         return learned_models_allowed() and (not base_url or endpoint_egress_allowed(str(base_url)))
 
@@ -697,7 +741,7 @@ class ChunkWriter:
         return resolve_enrichment_model(
             base_url=str(cfg["base_url"]),
             configured_model=str(cfg.get("model_name", "gpt-4o-mini")),
-            api_key_env=str(cfg.get("api_key_env", "OPENAI_API_KEY")),
+            api_key_env=str(cfg.get("api_key_env") or "OPENAI_API_KEY"),
             timeout_s=timeout,
         )
 
@@ -752,7 +796,7 @@ class ChunkWriter:
             "origin": origin,
             "llm_model": model_name,
             "profile_id": self.summarization_config.get("profile_id"),
-            "base_url": base_url,
+            "base_url": shown_address(str(base_url)) if base_url else None,
             "prompt_fingerprint": self._prompt_fingerprint(),
         }
         resolution = self._profile_model_resolution
@@ -803,6 +847,8 @@ class ChunkWriter:
         move on, or the refusal itself would send the text to somebody else. A known hosted
         API without a key could never answer, so its text may still go to the next provider.
         """
+        if self.switched_off():
+            return False
         tally = _CALL_TALLY.get()
         if self._probe_redirected or (tally and tally.redirected):
             return False
@@ -867,11 +913,13 @@ class ChunkWriter:
 
     def can_summarize(self) -> bool:
         """Return True if any summarization path is available."""
-        return self._has_sampling_capability() or self._has_direct_api()
+        return not self.switched_off() and (
+            self._has_sampling_capability() or self._has_direct_api()
+        )
 
     def refusal(self) -> str | None:
-        """Say which setting keeps a configured summary endpoint from being used."""
-        return self.profile_refusal() or self._direct_refusal()
+        """Say which setting keeps summaries, or a configured summary endpoint, from working."""
+        return self.switched_off() or self.profile_refusal() or self._direct_refusal()
 
     async def _call_cerebras_api(self, system: str, prompt: str) -> str:
         """Call Cerebras inference API via the openai SDK (OpenAI-compatible)."""
@@ -2094,7 +2142,7 @@ class FileBatchSummarizer(ChunkWriter):
             not self.summarization_config.get("base_url") and not commercial_egress_allowed()
         ):
             return self._blocked_call_result(
-                reason="deployment_policy",
+                reason="disabled_by_profile" if self.switched_off() else "deployment_policy",
                 file_path=file_path,
                 selected_chunks=active_chunks,
                 remaining_chunks=to_summarize,
@@ -2495,7 +2543,7 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
                     JOIN files f ON c.file_id = f.id
                     LEFT JOIN symbols s ON c.symbol_id = s.id
                     LEFT JOIN chunk_summaries cs ON c.chunk_id = cs.chunk_hash
-                    WHERE {" AND ".join(where_clauses)}
+                    WHERE {SOURCE_CHUNKS} AND {" AND ".join(where_clauses)}
                     ORDER BY f.path, c.line_start, c.line_end, c.chunk_id
                     LIMIT ?""",
                 tuple(params),
@@ -2527,7 +2575,7 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
                     FROM code_chunks c
                     JOIN files f ON c.file_id = f.id
                     LEFT JOIN chunk_summaries cs ON c.chunk_id = cs.chunk_hash
-                    WHERE {" AND ".join(where_clauses)}""",
+                    WHERE {SOURCE_CHUNKS} AND {" AND ".join(where_clauses)}""",
                 tuple(params),
             )
             row = cursor.fetchone()
@@ -2584,7 +2632,11 @@ class ComprehensiveChunkWriter(FileBatchSummarizer):
             return SummaryGenerationResult(
                 remaining_chunks=remaining,
                 scope_drained=not remaining,
-                blocked_call_reason="unavailable" if remaining else None,
+                blocked_call_reason=(
+                    None
+                    if not remaining
+                    else "disabled_by_profile" if self.switched_off() else "unavailable"
+                ),
             )
 
         work = SummaryWork()

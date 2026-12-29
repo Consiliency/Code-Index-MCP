@@ -103,6 +103,7 @@ def test_docker_launcher_registers_and_reuses_mounted_workspace(tmp_path):
         "WORKSPACE": str(workspace),
         "MCP_REGISTRY_DIR": str(tmp_path / "registry"),
         "DOCKER_ARGS": str(tmp_path / "args"),
+        "VOYAGE_API_KEY": "synthetic-voyage",
     }
     for command, suffix in (
         ("setup", ["repository", "register", "/workspace"]),
@@ -116,6 +117,9 @@ def test_docker_launcher_registers_and_reuses_mounted_workspace(tmp_path):
         assert f"{workspace}:/workspace" in args
         assert f"{tmp_path / 'registry'}:/app/.mcp" in args
         assert args[args.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+        # Docker takes the value from the environment; arguments show in the process list.
+        assert "synthetic-voyage" not in "".join(args)
+        assert ("VOYAGE_API_KEY" in args) == (command == "stdio")
         assert "HOME=/app/.mcp" in args
         assert "MCP_ENVIRONMENT=development" in args
         assert "MCP_REPO_REGISTRY=/app/.mcp/repository_registry.json" in args

@@ -285,9 +285,10 @@ async def test_registered_relative_result_uses_selected_root_on_cold_and_cached_
     cold = await search(mode="fuzzy")
     assert cold[0]["file"] == str(ctx.workspace_root / "src/example.py")
     assert cold == await search(mode="fuzzy")
+    fuzzy.search_fuzzy.assert_called_once()
+    # An answer kept from other roots is not used.
     monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(cwd))
     assert await search(mode="fuzzy") == []
-    fuzzy.search_fuzzy.assert_called_once()
 
 
 async def test_http_semantic_refuses_a_different_ready_profile(route, search_cache, monkeypatch):

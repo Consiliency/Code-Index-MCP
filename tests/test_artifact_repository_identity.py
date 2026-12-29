@@ -12,10 +12,12 @@ import json
 import logging
 import os
 import shutil
+import signal
 import sqlite3
 import sys
+import time
 from contextlib import closing
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -34,6 +36,7 @@ from mcp_server.cli.artifact_commands import artifact as artifact_cli
 from mcp_server.cli.repository_commands import repository as repository_cli
 from mcp_server.health.repository_readiness import ReadinessClassifier
 from mcp_server.storage.repository_registry import RepositoryRegistry
+from mcp_server.storage.sqlite_store import SQLiteStore
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo, git, git_head
 from tests.test_startup_index_download import github  # noqa: F401
 from tests.test_v13_data_storage import _build_semantic_fixture, runtime  # noqa: F401
@@ -460,6 +463,23 @@ def test_nothing_is_restored_outside_the_tracked_branch(world, command, checkout
     assert _state(world) == before
 
 
+@pytest.mark.parametrize("command", [PULL, RECOVER, SYNC, FETCH], ids=lambda c: c[0])
+def test_nothing_is_restored_when_git_does_not_name_the_commit(world, monkeypatch, command):
+    world.export()
+    original = ReadinessClassifier.classify_registered.__func__
+
+    def unknown(cls, repo_info, *args, **kwargs):
+        readiness = original(cls, repo_info, *args, **kwargs)
+        return replace(readiness, current_commit=None)
+
+    monkeypatch.setattr(ReadinessClassifier, "classify_registered", classmethod(unknown))
+    result = _run(world, command)
+    assert result.exit_code != 0
+    assert "Git did not say which commit" in result.output
+    assert not _downloaded(world)
+    assert world.installed() is None
+
+
 @pytest.mark.parametrize("command", [PULL, RECOVER, FETCH], ids=lambda c: c[0])
 def test_a_failed_restore_leaves_the_index_in_service(world, command):
     world.export()
@@ -481,6 +501,71 @@ def test_a_failed_restore_leaves_the_index_in_service(world, command):
     assert _state(world) == before
     world.export(name="second")
     assert _run(world, command).exit_code == 0
+    assert _state(world)[2] == "ready"
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["same-commit", "later-commit"])
+@pytest.mark.parametrize("command", [PULL, FETCH], ids=lambda c: c[0])
+def test_ctrl_c_during_a_restore_leaves_the_index_in_service(world, monkeypatch, command, later):
+    world.export()
+    assert world.pull().exit_code == 0
+    if later:
+        world.advance()
+        world.export(name="second")
+    before = _state(world)
+    reached = []
+
+    def interrupt(*_args):
+        reached.append(True)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SQLiteStore, "import_artifact_rows", interrupt)
+        assert _run(world, command).exit_code != 0
+    assert reached == [True]
+    assert _state(world) == before
+    assert before[2] == ("stale_commit" if later else "ready")
+    assert _run(world, command).exit_code == 0
+    assert _state(world)[2] == "ready"
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["same-commit", "later-commit"])
+def test_a_process_killed_during_a_restore_leaves_the_index_in_service(world, later):
+    world.export()
+    assert world.pull().exit_code == 0
+    if later:
+        world.advance()
+        world.export(name="second")
+    row, digest, state = _state(world)
+    pid = os.fork()
+    if pid == 0:
+        try:
+            SQLiteStore.import_artifact_rows = lambda *_args: os._exit(41)
+            _run(world, PULL)
+        finally:
+            os._exit(42)
+    # A child that hangs is ended, so this test cannot block the run.
+    deadline = time.monotonic() + 120
+    ended, status = os.waitpid(pid, os.WNOHANG)
+    while not ended and time.monotonic() < deadline:
+        time.sleep(0.05)
+        ended, status = os.waitpid(pid, os.WNOHANG)
+    if not ended:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        pytest.fail("The child process did not reach the restore in 120 seconds")
+    assert os.waitstatus_to_exitcode(status) == 41
+
+    after, after_digest, after_state = _state(world)
+    assert after["staleness_reason"] == "index_publication_pending"
+    assert (after["index_generation"], after_digest) == (row["index_generation"], digest)
+    assert after_state == state == ("stale_commit" if later else "ready")
+
+    result = _invoke(repository_cli, ["sync", "--repo-id", world.receiver_id])
+    assert result.exit_code == 0, result.output
+    row = RepositoryRegistry().get(world.receiver_id)
+    assert row.staleness_reason is None
+    assert (row.index_generation != after["index_generation"]) is later
     assert _state(world)[2] == "ready"
 
 
@@ -592,10 +677,10 @@ def several(world, monkeypatch, tmp_path):
     (bindir / "gh").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
 
-    def keep(number, name, commit=None):
+    def keep(number, name, commit=None, newest=True):
         shutil.copyfile(root / "artifact.zip", root / f"{number}.zip")
         item = json.loads((root / "item.json").read_text())
-        created = f"2026-01-01T00:00:{len(items):02}Z"
+        created = f"202{6 if newest else 5}-01-01T00:00:{len(items):02}Z"
         items.append({**item, "id": number, "name": name, "created_at": created})
         if commit:
             items[-1]["workflow_run"] = {"head_sha": commit}
@@ -636,6 +721,74 @@ def test_this_clones_own_unusable_archive_does_not_hide_a_newer_one(world, sever
     assert result.exit_code == 0, result.output
     assert world.installed() is not None
     assert several.downloads() == ["2"]
+
+
+@pytest.mark.parametrize("fault", ["unsigned", "expired", "damaged", "content", "gone"])
+@pytest.mark.parametrize(
+    "command", [PULL, RECOVER, ["recover", "--commit", "HEAD", *RECEIVER]], ids=["p", "b", "c"]
+)
+def test_an_unusable_newest_archive_does_not_hide_an_older_one(world, several, command, fault):
+    change = {"timestamp": "2020-01-01T00:00:00+00:00"} if fault == "expired" else {}
+    newest = world.export(change, name="newest")
+    commit = world.advance() if fault == "content" else git_head(world.receiver)
+    command = [commit if part == "HEAD" else part for part in command]
+    archive = world.github.root / "mcp-index-newest.tar.gz"
+    if fault == "unsigned":
+        world.github.offer(world.publisher, archive, json.dumps(newest), signed=False)
+    elif fault == "content":  # Signed as this commit's, but it lacks one of its files.
+        newest["commit"] = commit
+        del newest["manifest_v2"]
+        world.github.offer(world.publisher, archive, json.dumps(newest))
+    several.keep(2, f"mcp-index-{commit}-main-2", commit=commit)
+    world.export()
+    several.keep(1, f"mcp-index-{commit}-main", newest=False)
+    if fault == "damaged":
+        (world.github.root / "2.zip").write_bytes(b"not a zip")
+    elif fault == "gone":
+        (world.github.root / "2.zip").unlink()
+
+    result = _run(world, command)
+
+    assert result.exit_code == 0, result.output
+    assert several.downloads() == ["2", "1"]
+    assert _state(world)[2] == "ready"
+    (line,) = [text for text in result.output.splitlines() if "was not used" in text]
+    assert f"mcp-index-{commit}-main-2 was not used" in line
+    reasons = {
+        "unsigned": "ATTESTATION_PREREQ",
+        "expired": "stale_age",
+        "damaged": "BadZipFile",
+        "content": "lacks 1 committed file",
+        "gone": "the download failed",
+    }
+    assert reasons[fault] in line
+
+
+@pytest.mark.parametrize("command", [PULL, RECOVER], ids=["pull", "recover"])
+def test_no_signature_is_waived_when_every_archive_is_unsigned(world, several, command):
+    for number in (1, 2):
+        metadata = world.export(name=str(number))
+        archive = world.github.root / f"mcp-index-{number}.tar.gz"
+        world.github.offer(world.publisher, archive, json.dumps(metadata), signed=False)
+        several.keep(number, f"mcp-index-main-{number}")
+    result = _run(world, command)
+    assert result.exit_code != 0
+    assert several.downloads() == ["2", "1"]
+    assert "Error: ATTESTATION_PREREQ" in result.output
+    assert world.installed() is None
+
+
+def test_the_search_stops_after_a_newer_index_was_published(world, monkeypatch):
+    newer = artifact_download.ArtifactSuperseded("superseded")
+    result, tried = _candidates(world, monkeypatch, {"mcp-index-x": newer, "mcp-index-y": None})
+    assert result is newer
+    assert tried == ["mcp-index-x"]
+
+
+def test_the_search_ends_at_its_time_limit(world, monkeypatch):
+    monkeypatch.setattr(artifact_download, "CANDIDATE_SEARCH_SECONDS", -1)
+    result, tried = _candidates(world, monkeypatch, {"mcp-index-x": None})
+    assert isinstance(result, ArtifactIdentityMismatch) and tried == []
 
 
 def test_an_archive_with_embeddings_does_not_hide_a_text_only_one(world, several):

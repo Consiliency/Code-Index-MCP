@@ -1,5 +1,7 @@
 # Watchdog Documentation
 
+> **Background note, written in mid 2025.** The code below is generic example code, not code of this project. Some snippets leave out imports. The project's watcher is `mcp_server/watcher_multi_repo.py`; it indexes new commits, not uncommitted edits.
+
 ## Overview and Key Features
 
 Watchdog is a Python library and shell utilities for monitoring file system events. It provides a cross-platform API to monitor file system changes in real-time, making it ideal for applications that need to respond to file modifications, creations, deletions, or moves.
@@ -62,7 +64,7 @@ except KeyboardInterrupt:
 observer.join()
 ```
 
-## MCP Server Use Cases
+## Example Use Cases
 
 ### 1. Auto-Indexing Code Changes
 

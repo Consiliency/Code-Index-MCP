@@ -275,9 +275,11 @@ def test_shutdown_needs_no_semantic_client(monkeypatch):
     asyncio.run(gateway.shutdown_event())
 
 
-@pytest.mark.parametrize("registry_available", [True, False])
+@pytest.mark.parametrize(
+    "registry_available, autostart", [(True, False), (False, False), (True, True)]
+)
 def test_startup_routes_semantic_through_registry_only(
-    monkeypatch, no_semantic_indexer, registry_available
+    monkeypatch, no_semantic_indexer, registry_available, autostart
 ):
     from fastapi.testclient import TestClient
 
@@ -287,7 +289,7 @@ def test_startup_routes_semantic_through_registry_only(
         update={
             "semantic_search_enabled": True,
             "semantic_strict_mode": False,
-            "semantic_autostart_qdrant": False,
+            "semantic_autostart_qdrant": autostart,
         }
     )
     monkeypatch.setattr(gateway, "get_settings", lambda: settings)
@@ -297,12 +299,12 @@ def test_startup_routes_semantic_through_registry_only(
     report.qdrant.ok = True
     report.warnings = []
     report.to_dict.return_value = {"overall_ready": True}
-    monkeypatch.setattr(gateway, "run_semantic_preflight", Mock(return_value=report))
-    monkeypatch.setattr(
-        gateway,
-        "ensure_qdrant_running",
-        Mock(side_effect=AssertionError("Qdrant autostart attempted")),
-    )
+    before = Mock()
+    before.qdrant.ok = False
+    semantic_preflight = Mock(side_effect=[before, report] if autostart else [report])
+    monkeypatch.setattr(gateway, "run_semantic_preflight", semantic_preflight)
+    start = Mock() if autostart else Mock(side_effect=AssertionError("Autostart attempted"))
+    monkeypatch.setattr(gateway, "ensure_qdrant_running", start)
 
     registry_cls = Mock(name="SemanticIndexerRegistry")
     if not registry_available:
@@ -323,6 +325,9 @@ def test_startup_routes_semantic_through_registry_only(
             ready = gateway.semantic_generation_scoped_ready
             dispatcher_kwargs = dispatcher_cls.call_args.kwargs
 
+    # The checks after a start of Qdrant do not wait for the model servers again.
+    earlier = [call.kwargs.get("previous") for call in semantic_preflight.call_args_list]
+    assert earlier == ([None, before] if autostart else [None])
     assert hybrid is not None
     assert hybrid.semantic_indexer is None
     assert hybrid.config.enable_semantic is False

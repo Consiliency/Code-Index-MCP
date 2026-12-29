@@ -323,7 +323,8 @@ def test_generation_publication_with_external_reader_and_restart(tmp_path, crash
             assert writer.exitcode == 37
             restarted = RepositoryRegistry(registry.registry_path).get(repo_id)
             assert restarted.staleness_reason == "index_publication_pending"
-            assert not ReadinessClassifier.classify_registered(restarted).ready
+            # The killed build never touched the published index, so it stays in service.
+            assert ReadinessClassifier.classify_registered(restarted).ready
             assert restarted.index_path == original_path
         else:
             manager = GitAwareIndexManager(registry, DurableFullIndexDispatcher())

@@ -9,9 +9,6 @@ import sys
 from pathlib import Path
 from typing import Optional, Dict, Any
 import shutil
-import tempfile
-import tarfile
-import hashlib
 
 
 @click.group()
@@ -137,57 +134,16 @@ def build(semantic: bool, output: str, config: str, stats: bool):
 
 
 @cli.command()
-@click.option('--validate', is_flag=True, help='Validate after upload')
+@click.option('--validate', is_flag=True, hidden=True)
 def push(validate: bool):
-    """Upload local index to GitHub Artifacts"""
-    click.echo(click.style('Pushing index to GitHub...', fg='blue'))
-    
-    # Check if index exists
-    index_path = Path('.mcp-index/code_index.db')
-    if not index_path.exists():
-        click.echo(click.style('✗ No index found. Run "mcp-index build" first.', fg='red'))
-        sys.exit(1)
-    
-    # Create archive
-    archive_path = Path('mcp-index-archive.tar.gz')
-    click.echo('Creating archive...')
-    
-    with tarfile.open(archive_path, 'w:gz') as tar:
-        tar.add('.mcp-index', arcname='.')
-    
-    # Calculate checksum
-    checksum = hashlib.sha256()
-    with open(archive_path, 'rb') as f:
-        checksum.update(f.read())
-    
-    checksum_path = Path('mcp-index-archive.tar.gz.sha256')
-    with open(checksum_path, 'w') as f:
-        f.write(f'{checksum.hexdigest()}  mcp-index-archive.tar.gz\n')
-    
-    # Get git info
-    try:
-        commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
-        branch = subprocess.check_output(['git', 'rev-parse', '--abbrev-ref', 'HEAD'], text=True).strip()
-    except:
-        click.echo(click.style('✗ Failed to get git info', fg='red'))
-        sys.exit(1)
-    
-    # Upload using GitHub CLI
-    artifact_name = f'mcp-index-{commit[:7]}'
-    
-    try:
-        # This would use gh CLI in real implementation
-        click.echo(f'Uploading as artifact: {artifact_name}')
-        # gh workflow run .github/workflows/mcp-index.yml
-        click.echo(click.style('✓ Upload triggered!', fg='green'))
-        click.echo('Check GitHub Actions for status.')
-    except Exception as e:
-        click.echo(click.style(f'✗ Upload failed: {e}', fg='red'))
-        sys.exit(1)
-    finally:
-        # Cleanup
-        archive_path.unlink(missing_ok=True)
-        checksum_path.unlink(missing_ok=True)
+    """Not available: the GitHub workflow uploads the index archive"""
+    click.echo(click.style('✗ Nothing was uploaded: this command cannot upload an index.', fg='red'), err=True)
+    click.echo(
+        'The workflow in .github/workflows/mcp-index.yml builds an index and uploads it '
+        'when you push to the default branch or open a pull request.',
+        err=True,
+    )
+    sys.exit(1)
 
 
 @cli.command()
@@ -300,7 +256,7 @@ def sync():
         
         # In real implementation, would check remote artifacts
         # and decide whether to push or pull
-        click.echo('Index needs updating. Run "mcp-index build && mcp-index push"')
+        click.echo('Index needs updating. Run "mcp-index build"')
 
 
 @cli.command()

@@ -14,8 +14,9 @@ separate protected-main workflow mode.
    For registered repositories the installed entry point is
    `mcp-index artifact push --repository NAME --prepare-only --metadata-output artifact-metadata.json`.
 2. Explicitly dispatch `sign-published-image.yml` in the trusted signing
-   repository with `mode=index-attestation` and the printed `sha256` digest of
-   the metadata file, NOT the separate `archive_sha256`.
+   repository with `mode=index-attestation` and `subject_digest` set to the
+   printed `sha256` digest of the metadata file, NOT the separate
+   `archive_sha256`.
    The manual job is capped at five minutes. It has no checkout, index build,
    source upload or private archive upload. Only the digest and descriptive
    metadata are sent. Signing is never dispatched by a watcher or library.
@@ -53,8 +54,9 @@ The signing repository must provide the approved workflow. Its OIDC identity
 must match the expected repository and workflow used by the verifier. A local
 personal access token cannot create that workflow identity. Automatic reindex
 publication in enforce mode stops before compression or remote calls; use the
-explicit prepare and upload flow. Later preparations use unique archive names so they cannot
-overwrite an archive awaiting signature.
+explicit prepare and upload flow. `mcp-index artifact push` gives each prepared
+archive a unique name; the Python module refuses an `--output` file that already
+exists. Neither overwrites an archive awaiting signature.
 Workspace-wide automatic publication also refuses before compression in enforce
 mode; prepare and upload each repository explicitly. `artifact pull --latest`
 discovers index Release assets as well as legacy Actions artifacts; assetless
@@ -99,10 +101,12 @@ indexes must use the registered restore path, not an in-place overwrite.
 
 `MCP_ATTESTATION_MODE` accepts exactly:
 
-- `enforce` (default): missing metadata/bundle, digest mismatch, invalid producer
-  or failed verification raises `AttestationError` before extraction/upload.
+- `enforce` (default): a missing bundle, invalid producer or failed verification
+  raises `AttestationError` before extraction/upload.
 - `warn`: explicit operator opt-out; logs a metadata-only warning and continues.
 - `skip`: explicit operator opt-out; no attestation verification.
+
+Missing metadata and an archive checksum mismatch are refused in every mode.
 
 Unknown modes fail closed. Metadata URLs and `allow_unsafe` cannot disable the
 configured policy. Enforce mode verifies the metadata bundle, digest, repository,
