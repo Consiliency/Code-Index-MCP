@@ -1326,6 +1326,45 @@ _STATUS_BOUNDARY_CASES = [
         id="legacy_codex_phase_loop_heartbeat_pair",
     ),
     pytest.param(
+        [
+            ".codex/phase-loop/archive/20260424T211515Z/events.jsonl",
+            ".codex/phase-loop/archive/20260424T211515Z/state.json",
+            ".codex/phase-loop/runs/20260424T190651Z-01-garc-plan/launch.json",
+            ".codex/phase-loop/runs/20260427T075236Z-05-idxsafe-repair/terminal-summary.json",
+        ],
+        "interrupted",
+        ".codex/phase-loop/runs/20260424T190651Z-01-garc-plan/launch.json",
+        ".codex/phase-loop/runs/20260427T075236Z-05-idxsafe-repair/terminal-summary.json",
+        [],
+        id="later_legacy_codex_phase_loop_rebound_pair",
+    ),
+    pytest.param(
+        [
+            ".codex/phase-loop/archive/20260424T211515Z/events.jsonl",
+            ".codex/phase-loop/archive/20260424T211515Z/state.json",
+            ".codex/phase-loop/runs/20260427T081704Z-09-ciflow-execute/launch.json",
+            ".codex/phase-loop/runs/20260427T081704Z-09-ciflow-execute/terminal-summary.json",
+        ],
+        "interrupted",
+        ".codex/phase-loop/runs/20260427T081704Z-09-ciflow-execute/terminal-summary.json",
+        ".codex/phase-loop/runs/20260427T081704Z-09-ciflow-execute/launch.json",
+        [],
+        id="legacy_codex_phase_loop_ciflow_execute_relapse_pair",
+    ),
+    pytest.param(
+        [
+            ".codex/phase-loop/archive/20260424T211515Z/events.jsonl",
+            ".codex/phase-loop/archive/20260424T211515Z/state.json",
+            ".codex/phase-loop/runs/20260425T051448Z-01-garecut-execute/heartbeat.json",
+            ".codex/phase-loop/runs/20260425T051448Z-01-garecut-execute/launch.json",
+        ],
+        "interrupted",
+        ".codex/phase-loop/runs/20260425T051448Z-01-garecut-execute/launch.json",
+        ".codex/phase-loop/runs/20260425T051448Z-01-garecut-execute/heartbeat.json",
+        [],
+        id="legacy_codex_phase_loop_garecut_heartbeat_pair",
+    ),
+    pytest.param(
         [".devcontainer/devcontainer.json"],
         "interrupted",
         ".devcontainer/devcontainer.json",
@@ -1544,13 +1583,6 @@ _STATUS_BOUNDARY_CASES = [
         id="semjedi_p4_phase_plan_markdown_boundary",
     ),
 ]
-# A row may show only the paths in its own trace and expected lines, anywhere in the output.
-_STATUS_PATHS = {
-    path
-    for files, _, last_progress, in_flight, _ in (case.values for case in _STATUS_BOUNDARY_CASES)
-    for path in (*files, last_progress, in_flight)
-    if path
-} | {".phase-loop/runs/", "tests/fixtures/multi_repo.py", "tests/test_reindex_resume.py"}
 
 
 @pytest.mark.parametrize(
@@ -1561,6 +1593,10 @@ def test_status_reports_exactly_the_boundaries_present(
 ):
     repo_info = _repo_info(tmp_path)
     repo = repo_info.path
+    current_commit = "748d4b870b7a68408260745d0777f108a197dc37"
+    indexed_commit_before = "e2e9519858c3683c06b152c94a99e52098beaec6"
+    semantic_remediation = "Run semantic summary/vector generation for the current profile."
+    query_remediation = 'Query tools stay fail-closed with safe_fallback: "native_search".'
     for relative in files:
         path = repo / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1597,18 +1633,19 @@ def test_status_reports_exactly_the_boundaries_present(
                 "rollout_status": "partial_index_failure",
                 "rollout_remediation": "A required lexical mutation failed.",
                 "query_status": "index_unavailable",
-                "query_remediation": "Use native search.",
+                "query_remediation": query_remediation,
                 "staleness_reason": "partial_index_failure",
                 "ready": False,
                 "semantic_readiness": "summaries_missing",
                 "semantic_ready": False,
+                "semantic_remediation": semantic_remediation,
                 "force_full_exit_trace": {
                     "status": trace_status,
                     "stage": "lexical_walking",
                     "stage_family": "lexical",
                     "trace_timestamp": "2026-04-29T18:52:55Z",
-                    "current_commit": "abcdef123456",
-                    "indexed_commit_before": "oldercommit",
+                    "current_commit": current_commit,
+                    "indexed_commit_before": indexed_commit_before,
                     "last_progress_path": last_progress and str(repo / last_progress),
                     "in_flight_path": in_flight and str(repo / in_flight),
                     "blocker_source": "lexical_mutation",
@@ -1642,29 +1679,56 @@ def test_status_reports_exactly_the_boundaries_present(
     expected = [line.format(repo=repo) for line in expected]
     lexical = [line for line in expected if line.startswith("Lexical boundary: ")]
     handoffs = [line for line in expected if line not in lexical]
-    trace_lines = [
-        f"Trace status: {trace_status}",
-        "Trace stage: lexical_walking",
-        "Trace stage family: lexical",
-        "Trace timestamp: 2026-04-29T18:52:55Z",
-        *(["Trace freshness: stale-running snapshot"] if trace_status == "running" else []),
-        "Trace blocker source: lexical_mutation",
-        "Trace current commit: abcdef123456",
-        "Trace indexed commit before: oldercommit",
-        *([f"Last progress path: {repo / last_progress}"] if last_progress else []),
-        *([f"In-flight path: {repo / in_flight}"] if in_flight else []),
-        *handoffs,
+    # The complete output, so a line or path that does not belong is caught wherever it is printed.
+    assert result.output.splitlines() == [
+        "Repository: repo",
+        f"Path: {repo}",
+        "ID: repo-1",
+        "",
+        "Git Status:",
+        "  Current commit: abcdef12",
+        "  Indexed commit: abcdef12",
+        "  Readiness: stale_commit",
+        "  Remediation: Run reindex to update the repository index to the current commit.",
+        "  Semantic readiness: summaries_missing",
+        f"  Semantic remediation: {semantic_remediation}",
+        "  Rollout status: partial_index_failure",
+        "  Rollout remediation: A required lexical mutation failed.",
+        "  Query surface: index_unavailable",
+        f"  Query remediation: {query_remediation}",
+        "",
+        "Index Status:",
+        "  Index size: 0.1 MB",
+        "  Last indexed: Unknown",
+        "  Staleness reason: partial_index_failure",
+        *(f"  {line}" for line in lexical),
+        "",
+        "Force-full exit trace:",
+        f"  Trace status: {trace_status}",
+        "  Trace stage: lexical_walking",
+        "  Trace stage family: lexical",
+        "  Trace timestamp: 2026-04-29T18:52:55Z",
+        *(["  Trace freshness: stale-running snapshot"] if trace_status == "running" else []),
+        "  Trace blocker source: lexical_mutation",
+        f"  Trace current commit: {current_commit}",
+        f"  Trace indexed commit before: {indexed_commit_before}",
+        *([f"  Last progress path: {repo / last_progress}"] if last_progress else []),
+        *([f"  In-flight path: {repo / in_flight}"] if in_flight else []),
+        *(f"  {line}" for line in handoffs),
+        "",
+        "Semantic Preflight:",
+        "  Active-profile preflight: ready",
+        "  Can write semantic vectors: yes",
+        "  Active profile: oss_high",
+        "  Active collection: code_index__oss_high__v1",
+        "  Collection bootstrap state: reused",
+        "",
+        "Settings:",
+        "  Auto-sync: Yes",
+        "  Artifacts: Yes",
+        "  Artifact backend: local_workspace",
+        "  Artifact health: ready",
     ]
-    _, _, sections = result.output.partition("\nIndex Status:\n")
-    sections, _, _ = sections.partition("\n\nSemantic Preflight:\n")
-    index_section, _, trace_section = sections.partition("\n\nForce-full exit trace:\n")
-    assert index_section.splitlines()[3:] == [f"  {line}" for line in lexical]
-    assert trace_section.splitlines() == [f"  {line}" for line in trace_lines]
-
-    allowed = "\n".join(lexical + trace_lines)
-    assert [
-        path for path in sorted(_STATUS_PATHS) if path not in allowed and path in result.output
-    ] == []
 
 
 def test_force_full_trace_staleness_covers_snapshot_heartbeat_spacing(monkeypatch):

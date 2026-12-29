@@ -1315,9 +1315,1612 @@ _BOUNDED_MARKDOWN_REASONS = {
     "plans/phase-plan-v7-SEMGARELTAIL.md": "roadmap_path",
 }
 
+# Sources written the way each file really looks, with the exact symbols stored for them. A path
+# that is not in _BOUNDED_PYTHON_REASONS is an ordinary file and must be stored with chunks.
+_PYTHON_SOURCES = {
+    "scripts/create_multi_repo_visual_report.py": (
+        ["setup_style", "main"],
+        """\
+def setup_style():
+    return 'ok'
 
-def _index_and_read_rows(tmp_path, contents):
-    """Index real files into a real store; return {path: (symbols, chunk count, metadata, fts)}."""
+
+def main():
+    return setup_style()
+""",
+    ),
+    "scripts/quick_mcp_vs_native_validation.py": (
+        ["compare_results", "main"],
+        """\
+def compare_results():
+    return 'ok'
+
+
+def main():
+    return compare_results()
+""",
+    ),
+    "tests/test_artifact_publish_race.py": (
+        ["TestArtifactPublishRace", "test_publish_race_boundary"],
+        """\
+class TestArtifactPublishRace:
+    def test_publish_race_boundary(self):
+        return 'ok'
+""",
+    ),
+    "tests/root_tests/run_reranking_tests.py": (
+        ["TestRerankingBoundary", "test_root_contract"],
+        """\
+class TestRerankingBoundary:
+    def test_root_contract(self):
+        return 'ok'
+""",
+    ),
+    "tests/root_tests/test_control.py": (
+        ["test_control"],
+        """\
+def test_control():
+    assert True
+""",
+    ),
+    "tests/root_tests/test_mcp_database_efficiency.py": (
+        ["DatabaseEfficiencyTester", "main"],
+        """\
+class DatabaseEfficiencyTester:
+    pass
+
+def main():
+    return DatabaseEfficiencyTester()
+""",
+    ),
+    "tests/root_tests/test_swift_plugin.py": (
+        ["test_swift_plugin_basic", "test_swift_package_analysis"],
+        """\
+def test_swift_plugin_basic():
+    assert True
+
+def test_swift_package_analysis():
+    assert True
+""",
+    ),
+    "tests/security/test_control.py": (
+        ["test_control"],
+        """\
+def test_control():
+    assert True
+""",
+    ),
+    "tests/security/test_p24_sandbox_degradation.py": (
+        [
+            "_caps",
+            "test_worker_missing_extra_failure_has_capability_state",
+            "test_csharp_aliases_construct_in_sandbox",
+            "test_specific_plugin_alias_exports_construct_in_sandbox",
+        ],
+        """\
+def _caps():
+    return {'network': False}
+
+def test_worker_missing_extra_failure_has_capability_state():
+    assert _caps()['network'] is False
+
+def test_csharp_aliases_construct_in_sandbox():
+    assert True
+
+def test_specific_plugin_alias_exports_construct_in_sandbox():
+    assert True
+""",
+    ),
+    "tests/security/test_route_auth_coverage.py": (
+        [
+            "_protected_routes",
+            "_has_auth_dependency",
+            "test_search_capabilities_requires_auth",
+            "test_all_protected_routes_return_401_without_token",
+        ],
+        """\
+def _protected_routes():
+    return [('GET', '/search/capabilities')]
+
+def _has_auth_dependency(route):
+    return bool(route)
+
+def test_search_capabilities_requires_auth():
+    assert True
+
+def test_all_protected_routes_return_401_without_token():
+    assert True
+""",
+    ),
+    "tests/integration/__init__.py": ([], '"""Integration tests for Code-Index-MCP."""\n'),
+    "tests/integration/obs/test_control.py": (
+        ["test_control_boundary"],
+        """\
+def test_control_boundary():
+    assert True
+""",
+    ),
+    "tests/integration/obs/test_obs_smoke.py": (
+        [
+            "_find_repo_root",
+            "gateway_proc",
+            "admin_token",
+            "test_json_log_parse_rate",
+            "test_metrics_endpoint_reachable",
+            "test_secret_redaction_via_http",
+        ],
+        """\
+import pytest
+
+def _find_repo_root():
+    return 'repo'
+
+@pytest.fixture(scope='module')
+def gateway_proc():
+    return ('proc', 'http://127.0.0.1:8000', 8000)
+
+@pytest.fixture(scope='module')
+def admin_token(gateway_proc):
+    return 'token'
+
+def test_json_log_parse_rate(gateway_proc):
+    assert gateway_proc[1].startswith('http')
+
+def test_metrics_endpoint_reachable(gateway_proc):
+    assert gateway_proc[2] == 8000
+
+def test_secret_redaction_via_http(admin_token):
+    assert admin_token == 'token'
+""",
+    ),
+    "scripts/migrate_large_index_to_multi_repo.py": (
+        ["RepositoryMigration", "LargeIndexMigrator", "migrate_repository", "main"],
+        """\
+class RepositoryMigration:
+    pass
+
+class LargeIndexMigrator:
+    def migrate_repository(self):
+        return 'ok'
+
+def main():
+    return LargeIndexMigrator()
+""",
+    ),
+    "scripts/check_index_languages.py": (
+        [],
+        """\
+print('Checking languages')
+tables = ['files']
+for table in tables:
+    print(table)
+""",
+    ),
+    "scripts/claude_code_behavior_simulator.py": (
+        ["ClaudeCodeSimulator", "run_scenario"],
+        """\
+class ClaudeCodeSimulator:
+    def run_scenario(self):
+        return 'simulated'
+""",
+    ),
+    "scripts/helper.py": (
+        ["helper"],
+        """\
+def helper():
+    return 'helper'
+""",
+    ),
+    "scripts/verify_embeddings.py": (
+        ["verify_embeddings"],
+        """\
+def verify_embeddings():
+    return 'verified'
+""",
+    ),
+    "scripts/consolidate_real_performance_data.py": (
+        ["ConsolidatedResult", "PerformanceDataConsolidator", "consolidate"],
+        """\
+class ConsolidatedResult:
+    pass
+
+class PerformanceDataConsolidator:
+    def consolidate(self):
+        return ConsolidatedResult()
+""",
+    ),
+    "scripts/create_semantic_embeddings.py": (
+        ["get_repository_info", "process_repository"],
+        """\
+def get_repository_info():
+    return {}
+
+def process_repository():
+    return get_repository_info()
+""",
+    ),
+    "scripts/check_test_index_schema.py": (
+        ["check_schema", "main"],
+        """\
+def check_schema(db_path):
+    return db_path
+
+def main():
+    return check_schema('db')
+""",
+    ),
+    "scripts/ensure_test_repos_indexed.py": (
+        ["check_index_exists", "index_repository", "main"],
+        """\
+def check_index_exists(repo_info):
+    return bool(repo_info)
+
+def index_repository(repo_info):
+    return repo_info
+
+def main():
+    return index_repository({})
+""",
+    ),
+    "scripts/identify_working_indexes.py": (
+        ["get_repo_hash", "check_index_health", "find_test_repos", "main"],
+        """\
+def get_repo_hash(repo_path):
+    return str(repo_path)
+
+def check_index_health(db_path):
+    return True, {'path': str(db_path)}
+
+def find_test_repos():
+    return []
+
+def main():
+    return find_test_repos()
+""",
+    ),
+    "scripts/index_missing_repos_semantic.py": (
+        ["get_existing_collections", "find_missing_repositories", "estimate_repo_size", "main"],
+        """\
+def get_existing_collections():
+    return {}
+
+def find_missing_repositories():
+    return []
+
+def estimate_repo_size(repo_name):
+    return len(repo_name)
+
+def main():
+    return find_missing_repositories()
+""",
+    ),
+    "scripts/utilities/helper.py": (
+        ["helper"],
+        """\
+def helper():
+    return 'helper'
+""",
+    ),
+    "scripts/utilities/prepare_index_for_upload.py": (
+        ["get_repo_hash", "find_current_index", "prepare_for_upload", "main"],
+        """\
+def get_repo_hash():
+    return 'hash'
+
+def find_current_index(indexes_dir, repo_hash):
+    return indexes_dir / repo_hash
+
+def prepare_for_upload(index_dir, staging_dir):
+    return True, f'{index_dir}:{staging_dir}'
+
+def main():
+    return prepare_for_upload('index', 'staging')
+""",
+    ),
+    "scripts/utilities/verify_tool_usage.py": (
+        ["ToolUsageAnalyzer", "parse_tool_sequence", "create_mock_session_log"],
+        """\
+class ToolUsageAnalyzer:
+    def parse_tool_sequence(self, session_log):
+        return [session_log]
+
+def create_mock_session_log():
+    return 'mock-session-log'
+""",
+    ),
+    "scripts/create_claude_code_aware_report.py": (
+        [
+            "setup_style",
+            "load_benchmark_data",
+            "create_claude_code_pipeline_comparison",
+            "create_real_world_examples",
+            "create_token_breakdown_analysis",
+            "create_claude_code_instructions_visual",
+            "create_comprehensive_report",
+            "main",
+        ],
+        """\
+def setup_style():
+    return 'style'
+
+def load_benchmark_data():
+    return {'repos': 1}
+
+def create_claude_code_pipeline_comparison():
+    return 'pipeline'
+
+def create_real_world_examples(data):
+    return data
+
+def create_token_breakdown_analysis(data):
+    return data
+
+def create_claude_code_instructions_visual():
+    return 'instructions'
+
+def create_comprehensive_report():
+    return 'report'
+
+def main():
+    return create_comprehensive_report()
+""",
+    ),
+    "scripts/map_repos_to_qdrant.py": (
+        ["find_all_repositories", "summarize_collection_points"],
+        """\
+def find_all_repositories():
+    return ['repo-a']
+
+def summarize_collection_points(collections):
+    return len(collections)
+""",
+    ),
+    "scripts/execute_optimized_analysis.py": (
+        [
+            "OptimizedAnalysisMetrics",
+            "as_dict",
+            "OptimizedAnalysisExecutor",
+            "execute_optimized_analysis",
+            "_generate_final_results",
+            "_generate_executive_summary_markdown",
+            "main",
+        ],
+        """\
+class OptimizedAnalysisMetrics:
+    def as_dict(self):
+        return {'ok': True}
+
+class OptimizedAnalysisExecutor:
+    async def execute_optimized_analysis(self):
+        return {'status': 'ok'}
+
+    def _generate_final_results(self):
+        return {'final': True}
+
+    def _generate_executive_summary_markdown(self):
+        return '# Summary'
+
+async def main():
+    return await OptimizedAnalysisExecutor().execute_optimized_analysis()
+""",
+    ),
+    "scripts/index-artifact-upload-v2.py": (
+        [
+            "CompatibilityAwareUploader",
+            "generate_compatibility_hash",
+            "compress_indexes",
+            "create_metadata",
+            "trigger_workflow_upload",
+            "main",
+        ],
+        """\
+class CompatibilityAwareUploader:
+    def generate_compatibility_hash(self):
+        return 'hash'
+
+    def compress_indexes(self):
+        return ('archive', 'checksum', 1)
+
+    def create_metadata(self):
+        return {'ok': True}
+
+    def trigger_workflow_upload(self):
+        return True
+
+def main():
+    return CompatibilityAwareUploader().create_metadata()
+""",
+    ),
+    "scripts/analyze_claude_code_edits.py": (
+        [
+            "ClaudeCodeTranscriptAnalyzer",
+            "parse_jsonl_chunk",
+            "extract_tool_sequence",
+            "identify_edit_patterns",
+            "calculate_edit_metrics",
+            "analyze_transcript_file",
+            "analyze_all_transcripts",
+            "aggregate_results",
+            "generate_insights",
+            "main",
+        ],
+        """\
+class ClaudeCodeTranscriptAnalyzer:
+    def parse_jsonl_chunk(self, chunk):
+        return [chunk]
+
+    def extract_tool_sequence(self, events):
+        return events
+
+    def identify_edit_patterns(self, tool_sequence):
+        return tool_sequence
+
+    def calculate_edit_metrics(self, patterns):
+        return {'count': len(patterns)}
+
+    async def analyze_transcript_file(self, file_path):
+        return {'path': str(file_path)}
+
+    async def analyze_all_transcripts(self, transcript_dir):
+        return {'dir': str(transcript_dir)}
+
+    def aggregate_results(self, results):
+        return {'results': len(results)}
+
+    def generate_insights(self, metrics):
+        return metrics
+
+async def main():
+    return await ClaudeCodeTranscriptAnalyzer().analyze_all_transcripts('logs')
+""",
+    ),
+    "scripts/verify_mcp_retrieval.py": (
+        [
+            "test_mcp_tool",
+            "verify_sql_search",
+            "verify_semantic_search",
+            "verify_hybrid_search",
+            "test_direct_mcp_api",
+            "verify_index_availability",
+            "main",
+        ],
+        """\
+def test_mcp_tool(tool_name, args):
+    return {'tool': tool_name, 'args': args}
+
+def verify_sql_search():
+    return {'mode': 'sql'}
+
+def verify_semantic_search():
+    return {'mode': 'semantic'}
+
+def verify_hybrid_search():
+    return {'mode': 'hybrid'}
+
+def test_direct_mcp_api():
+    return {'api': 'direct'}
+
+def verify_index_availability():
+    return True
+
+def main():
+    return verify_hybrid_search()
+""",
+    ),
+    "scripts/index_all_repos_semantic_full.py": (
+        [
+            "get_all_code_files",
+            "create_embeddings_batch",
+            "process_repository",
+            "find_test_repositories",
+            "main",
+        ],
+        """\
+def get_all_code_files():
+    return []
+
+def create_embeddings_batch():
+    return []
+
+def process_repository():
+    return {}
+
+def find_test_repositories():
+    return []
+
+def main():
+    return find_test_repositories()
+""",
+    ),
+    "scripts/run_comprehensive_query_test.py": (
+        [
+            "ParallelQueryTester",
+            "test_bm25_query",
+            "test_semantic_query",
+            "test_queries_batch",
+            "test_repository",
+            "run_all_repository_tests",
+            "aggregate_results",
+            "main",
+        ],
+        """\
+class ParallelQueryTester:
+    async def test_bm25_query(self):
+        return {}
+
+    async def test_semantic_query(self):
+        return {}
+
+    async def test_queries_batch(self):
+        return []
+
+    async def test_repository(self):
+        return {}
+
+def run_all_repository_tests():
+    return []
+
+def aggregate_results():
+    return {}
+
+def main():
+    return ParallelQueryTester()
+""",
+    ),
+    "scripts/migrate_to_centralized.py": (
+        ["migrate_repository_index", "main"],
+        """\
+from pathlib import Path
+
+def migrate_repository_index(repo_path: Path, dry_run: bool = False):
+    return repo_path, dry_run
+
+def main():
+    return migrate_repository_index(Path('.'))
+""",
+    ),
+    "scripts/real_strategic_recommendations.py": (
+        [
+            "RecommendationPriority",
+            "RecommendationCategory",
+            "StrategicRecommendation",
+            "ImplementationRoadmap",
+            "RealStrategicRecommendationGenerator",
+            "build",
+            "main",
+        ],
+        """\
+from dataclasses import dataclass
+from enum import Enum
+
+class RecommendationPriority(Enum):
+    CRITICAL = 'critical'
+
+class RecommendationCategory(Enum):
+    IMPLEMENTATION = 'implementation'
+
+@dataclass
+class StrategicRecommendation:
+    id: str
+
+@dataclass
+class ImplementationRoadmap:
+    phase_name: str
+
+class RealStrategicRecommendationGenerator:
+    def build(self):
+        return []
+
+def main():
+    return RealStrategicRecommendationGenerator()
+""",
+    ),
+    "scripts/demo_centralized_indexes.py": (
+        ["demo_centralized_storage", "demo_storage_strategies"],
+        """\
+from pathlib import Path
+
+def demo_centralized_storage():
+    return Path('.').name
+
+def demo_storage_strategies():
+    return ['centralized', 'portable', 'inline']
+""",
+    ),
+    "scripts/reindex_current_repository.py": (
+        ["reindex_current_repo", "update_registry"],
+        """\
+from pathlib import Path
+
+def reindex_current_repo():
+    return Path('.').resolve()
+
+def update_registry(repo_hash: str, repo_path: Path):
+    return repo_hash, repo_path
+""",
+    ),
+    "mcp_server/visualization/quick_charts.py": (
+        ["QuickCharts", "latency_comparison", "build_chart"],
+        """\
+class QuickCharts:
+    def latency_comparison(self):
+        return 1
+
+def build_chart():
+    return QuickCharts()
+""",
+    ),
+    "tests/docs/test_gagov_governance_contract.py": (
+        ["TestGovernanceContract", "test_gagov_contract"],
+        """\
+class TestGovernanceContract:
+    def test_gagov_contract(self):
+        assert True
+""",
+    ),
+    "tests/docs/test_mre2e_evidence_contract.py": (
+        ["test_mre2e_contract"],
+        """\
+def test_mre2e_contract():
+    assert True
+""",
+    ),
+    "tests/docs/test_gaclose_evidence_closeout.py": (
+        [
+            "test_decision_artifact_links_prerequisite_evidence_and_verification",
+            "test_support_matrix_freezes_claim_tiers_and_topology_limits",
+        ],
+        """\
+def test_decision_artifact_links_prerequisite_evidence_and_verification():
+    assert True
+
+def test_support_matrix_freezes_claim_tiers_and_topology_limits():
+    assert True
+""",
+    ),
+    "tests/docs/test_p8_deployment_security.py": (
+        ["test_security_heading_present", "test_mcp_access_controls_subsection_present"],
+        """\
+def test_security_heading_present():
+    assert True
+
+def test_mcp_access_controls_subsection_present():
+    assert True
+""",
+    ),
+    "tests/docs/test_gabase_ga_readiness_contract.py": (
+        [
+            "test_checklist_exists_with_required_sections_and_baseline",
+            "test_public_docs_remain_pre_ga_and_route_to_canonical_artifacts",
+        ],
+        """\
+def test_checklist_exists_with_required_sections_and_baseline():
+    assert True
+
+def test_public_docs_remain_pre_ga_and_route_to_canonical_artifacts():
+    assert True
+""",
+    ),
+    "tests/docs/test_semincr_contract.py": (
+        [
+            "test_semincr_docs_freeze_incremental_mutation_contract",
+            "test_semincr_docs_stay_out_of_query_routing_and_dogfood_claims",
+        ],
+        """\
+def test_semincr_docs_freeze_incremental_mutation_contract():
+    assert True
+
+def test_semincr_docs_stay_out_of_query_routing_and_dogfood_claims():
+    assert True
+""",
+    ),
+    "tests/docs/test_garc_rc_soak_contract.py": (
+        [
+            "test_rc8_contract_surfaces_are_frozen",
+            "test_runbooks_freeze_pre_dispatch_and_observation_commands",
+        ],
+        """\
+def test_rc8_contract_surfaces_are_frozen():
+    assert True
+
+def test_runbooks_freeze_pre_dispatch_and_observation_commands():
+    assert True
+""",
+    ),
+    "tests/docs/test_garel_ga_release_contract.py": (
+        [
+            "test_final_decision_exists_and_cites_all_ga_inputs",
+            "test_workflow_runtime_warning_is_remediated_before_any_future_ga_dispatch",
+        ],
+        """\
+def test_final_decision_exists_and_cites_all_ga_inputs():
+    assert True
+
+def test_workflow_runtime_warning_is_remediated_before_any_future_ga_dispatch():
+    assert True
+""",
+    ),
+    "tests/test_dispatcher_extension_gating.py": (
+        [
+            "_make_db",
+            "_make_ctx",
+            "FakePyPlugin",
+            "SpyPlugin",
+            "test_py_extension_gating_no_plugin_instantiation",
+        ],
+        """\
+REPO_ID = 'test-gating-repo'
+
+def _make_db():
+    return None
+
+def _make_ctx():
+    return None
+
+class FakePyPlugin:
+    pass
+
+class SpyPlugin:
+    pass
+
+def test_py_extension_gating_no_plugin_instantiation():
+    assert True
+""",
+    ),
+    "tests/test_p24_plugin_availability.py": (
+        [
+            "test_availability_has_one_stable_row_per_supported_language",
+            "test_missing_optional_dependency_is_machine_readable",
+        ],
+        """\
+P24_FIELDS = {'language', 'state'}
+
+def test_availability_has_one_stable_row_per_supported_language():
+    assert P24_FIELDS
+
+def test_missing_optional_dependency_is_machine_readable():
+    assert True
+""",
+    ),
+    "tests/docs/test_p23_doc_truth.py": (
+        [
+            "test_active_docs_do_not_contain_stale_strings",
+            "test_active_release_docs_name_stable_surface_and_support_status",
+            "test_agent_docs_point_to_support_matrix_and_current_install_path",
+        ],
+        """\
+def test_active_docs_do_not_contain_stale_strings():
+    assert True
+
+def test_active_release_docs_name_stable_surface_and_support_status():
+    assert True
+
+def test_agent_docs_point_to_support_matrix_and_current_install_path():
+    assert True
+""",
+    ),
+    "tests/docs/test_semdogfood_evidence_contract.py": (
+        [
+            "test_semdogfood_report_exists_and_names_required_evidence_sections",
+            "test_semdogfood_report_records_trace_freshness_recovery_and_roadmap_steering",
+            "test_semdogfood_report_preserves_command_level_verification_and_runtime_paths",
+        ],
+        """\
+def test_semdogfood_report_exists_and_names_required_evidence_sections():
+    assert True
+
+def test_semdogfood_report_records_trace_freshness_recovery_and_roadmap_steering():
+    assert True
+
+def test_semdogfood_report_preserves_command_level_verification_and_runtime_paths():
+    assert True
+""",
+    ),
+    "tests/security/fixtures/mock_plugin/__init__.py": (
+        [],
+        """\
+from .plugin import Plugin
+
+__all__ = ["Plugin"]
+""",
+    ),
+    "tests/security/fixtures/mock_plugin/plugin.py": (
+        [
+            "Plugin",
+            "__init__",
+            "bind",
+            "supports",
+            "indexFile",
+            "getDefinition",
+            "findReferences",
+            "search",
+        ],
+        """\
+from __future__ import annotations
+
+from typing import Iterable
+
+from mcp_server.plugin_base import IndexShard, IPlugin, Reference, SearchOpts, SearchResult
+
+class Plugin(IPlugin):
+    lang = "mock"
+
+    def __init__(self, sqlite_store=None, enable_semantic=False):
+        self._ctx = None
+
+    def bind(self, ctx) -> None:
+        self._ctx = ctx
+
+    def supports(self, path) -> bool:
+        return True
+
+    def indexFile(self, path, content: str) -> IndexShard:
+        return {"file": str(path), "symbols": [{"name": "echo", "len": len(content)}], "language": self.lang}
+
+    def getDefinition(self, symbol: str):
+        return {"symbol": symbol, "kind": "function", "language": self.lang, "signature": f"def {symbol}()", "doc": None, "defined_in": "mock.py", "start_line": 1, "end_line": 1, "span": [1, 1]}
+
+    def findReferences(self, symbol: str) -> Iterable[Reference]:
+        return [Reference(file="mock.py", start_line=1, end_line=1)]
+
+    def search(self, query: str, opts: SearchOpts | None = None) -> Iterable[SearchResult]:
+        return [{"file": "mock.py", "start_line": 1, "end_line": 1, "snippet": query}]
+""",
+    ),
+}
+# The same kind of files in a repository without the bounded-path marker: all are ordinary.
+_UNMARKED_PYTHON_SOURCES = {
+    "tests/test_deployment_runbook_shape.py": (
+        ["test_runbook_shape"],
+        """\
+def test_runbook_shape():
+    assert True
+""",
+    ),
+    "tests/test_reindex_resume.py": (
+        ["test_reindex_resume"],
+        """\
+def test_reindex_resume():
+    assert True
+""",
+    ),
+    "scripts/run_test_batch.py": (
+        ["main"],
+        """\
+def main():
+    return 1
+""",
+    ),
+    "scripts/validate_mcp_comprehensive.py": (
+        ["validate_mcp"],
+        """\
+def validate_mcp():
+    return True
+""",
+    ),
+    "tests/root_tests/run_reranking_tests.py": (
+        ["main"],
+        """\
+def main():
+    return 1
+""",
+    ),
+    "tests/root_tests/test_voyage_api.py": (
+        ["test_voyage_api"],
+        """\
+def test_voyage_api():
+    assert True
+""",
+    ),
+}
+# path: (stored reason or None for an ordinary file, exact symbols, source)
+_MARKDOWN_SOURCES = {
+    "CHANGELOG.md": (
+        "changelog_path",
+        ["Changelog", "Changelog", "[Unreleased]", "Added"],
+        """\
+# Changelog
+
+## [Unreleased]
+
+### Added
+- Bounded lexical repair
+""",
+    ),
+    "ROADMAP.md": (
+        "roadmap_path",
+        ["Roadmap", "Roadmap", "Current Phase", "Next Up"],
+        """\
+# Roadmap
+
+## Current Phase
+
+### Next Up
+- Repair roadmap lexical timeout
+""",
+    ),
+    "FINAL_COMPREHENSIVE_MCP_ANALYSIS.md": (
+        "analysis_report_path",
+        [
+            "Final Comprehensive MCP Analysis",
+            "Final Comprehensive MCP Analysis",
+            "Executive Summary",
+            "Timeout Evidence",
+        ],
+        """\
+# Final Comprehensive MCP Analysis
+
+## Executive Summary
+
+### Timeout Evidence
+- Repair final-analysis lexical timeout
+""",
+    ),
+    "AGENTS.md": (
+        "agent_instructions_path",
+        [
+            "MCP Server Agent Configuration",
+            "MCP Server Agent Configuration",
+            "Current State",
+            "Search Strategy",
+        ],
+        """\
+# MCP Server Agent Configuration
+
+## Current State
+
+### Search Strategy
+- Preserve AGENTS heading discoverability
+""",
+    ),
+    "README.md": (
+        "readme_path",
+        ["Code Index MCP", "Code Index MCP", "Overview", "Local-first search"],
+        """\
+# Code Index MCP
+
+## Overview
+
+### Local-first search
+- Preserve README heading discoverability
+""",
+    ),
+    "ai_docs/pytest_overview.md": (
+        "ai_docs_overview_path",
+        ["pytest AI Context", "pytest AI Context", "Framework Overview", "Test Structure"],
+        """\
+# pytest AI Context
+
+## Framework Overview
+
+### Test Structure
+- Preserve overview heading discoverability
+""",
+    ),
+    "ai_docs/black_isort_overview.md": (
+        "ai_docs_overview_path",
+        [
+            "Black & isort AI Context",
+            "Black & isort AI Context",
+            "Framework Overview",
+            "Tooling Contract",
+        ],
+        """\
+# Black & isort AI Context
+
+## Framework Overview
+
+### Tooling Contract
+- Preserve lexical discoverability
+""",
+    ),
+    "ai_docs/jedi.md": (
+        "ai_docs_jedi_path",
+        [
+            "Jedi Documentation",
+            "Jedi Documentation",
+            "Overview and Key Features",
+            "Code Completion",
+        ],
+        """\
+# Jedi Documentation
+
+## Overview and Key Features
+
+### Code Completion
+- Preserve the exact bounded path
+""",
+    ),
+    "ai_docs/qdrant.md": (
+        None,
+        [
+            "Qdrant Notes",
+            "Qdrant Notes",
+            "Heavy Path",
+            "Guardrail",
+            "Qdrant Notes",
+            "Heavy Path",
+            "Guardrail",
+        ],
+        """\
+# Qdrant Notes
+
+## Heavy Path
+
+### Guardrail
+- Do not broaden ai_docs bounds
+""",
+    ),
+    "ai_docs/sqlite_fts5_overview.md": (
+        "ai_docs_overview_path",
+        [
+            "SQLite FTS5 Comprehensive Guide for Code Indexing",
+            "SQLite FTS5 Comprehensive Guide for Code Indexing",
+            "Table of Contents",
+            "Introduction to FTS5",
+        ],
+        """\
+# SQLite FTS5 Comprehensive Guide for Code Indexing
+
+## Table of Contents
+
+### Introduction to FTS5
+- Keep the later overview seam on the bounded path
+""",
+    ),
+    "docs/validation/ga-closeout-decision.md": (
+        "validation_ga_closeout_path",
+        ["GA Closeout Decision", "GA Closeout Decision", "Summary", "Final decision"],
+        """\
+# GA Closeout Decision
+
+## Summary
+
+### Final decision
+- stay on RC/public-alpha
+""",
+    ),
+    "docs/validation/mre2e-evidence.md": (
+        "validation_mre2e_path",
+        [
+            "MRE2E Evidence",
+            "MRE2E Evidence",
+            "Fresh-State Multi-Repo Lifecycle",
+            "Frozen command set",
+        ],
+        """\
+# MRE2E Evidence
+
+## Fresh-State Multi-Repo Lifecycle
+
+### Frozen command set
+- preserve lifecycle evidence
+""",
+    ),
+    ".claude/commands/execute-lane.md": (
+        "claude_execute_lane_path",
+        ["Execute Lane", "Execute Lane", "Workflow", "Lane execution"],
+        """\
+# Execute Lane
+
+## Workflow
+
+### Lane execution
+- preserve lexical progress
+""",
+    ),
+    ".claude/commands/plan-phase.md": (
+        "claude_plan_phase_path",
+        ["Plan Phase", "Plan Phase", "Planning Rules", "Dependency freeze"],
+        """\
+# Plan Phase
+
+## Planning Rules
+
+### Dependency freeze
+- preserve heading discoverability
+""",
+    ),
+    ".claude/commands/review-phase.md": (
+        None,
+        [
+            "Review Phase",
+            "Review Phase",
+            "Review Rules",
+            "Manual follow-up",
+            "Review Phase",
+            "Review Rules",
+            "Manual follow-up",
+        ],
+        """\
+# Review Phase
+
+## Review Rules
+
+### Manual follow-up
+- stay on heavy Markdown path
+""",
+    ),
+    "docs/benchmarks/mcp_vs_native_benchmark_fullrepo_fireworks_qwen_voyage_local_iter5_rerun.md": (
+        "benchmark_fullrepo_rerun_path",
+        ["MCP vs Native Benchmark", "MCP vs Native Benchmark", "Native Tools", "ripgrep"],
+        """\
+# MCP vs Native Benchmark
+
+## Native Tools
+
+### ripgrep
+- Preserve benchmark evidence
+""",
+    ),
+    "docs/benchmarks/production_benchmark.md": (
+        "production_benchmark_path",
+        [
+            "Production Retrieval Benchmark",
+            "Production Retrieval Benchmark",
+            "MCP Dispatcher Results",
+            "Hybrid search",
+        ],
+        """\
+# Production Retrieval Benchmark
+
+## MCP Dispatcher Results
+
+### Hybrid search
+- Preserve production benchmark evidence
+""",
+    ),
+    "plans/phase-plan-v7-SEMCODEXLOOPRELAPSETAIL.md": (
+        "roadmap_path",
+        [
+            "Phase Plan v7 SEMCODEXLOOPRELAPSETAIL",
+            "SEMCODEXLOOPRELAPSETAIL Recovery",
+            "Context",
+            "Legacy loop rebound",
+            "Automation Handoff",
+            "Phase-loop compatibility",
+        ],
+        """\
+---
+title: Phase Plan v7 SEMCODEXLOOPRELAPSETAIL
+---
+# SEMCODEXLOOPRELAPSETAIL Recovery
+
+## Context
+
+### Legacy loop rebound
+- Preserve bounded discoverability
+
+## Automation Handoff
+
+### Phase-loop compatibility
+- Preserve heading discoverability
+""",
+    ),
+    "plans/phase-plan-v7-SEMGARELTAIL.md": (
+        "roadmap_path",
+        [
+            "Phase Plan v7 SEMGARELTAIL",
+            "SEMGARELTAIL Follow-up",
+            "Verification",
+            "Later blocker",
+            "Acceptance Criteria",
+            "Release docs seam",
+        ],
+        """\
+---
+title: Phase Plan v7 SEMGARELTAIL
+---
+# SEMGARELTAIL Follow-up
+
+## Verification
+
+### Later blocker
+- Preserve bounded discoverability
+
+## Acceptance Criteria
+
+### Release docs seam
+- Preserve heading discoverability
+""",
+    ),
+    "plans/phase-plan-v7-SEMUNRELATED.md": (
+        "roadmap_path",
+        ["SEMUNRELATED Notes", "SEMUNRELATED Notes", "Scope", "Guardrail"],
+        """\
+# SEMUNRELATED Notes
+
+## Scope
+
+### Guardrail
+- Keep generic phase-plan handling intact
+""",
+    ),
+    "plans/phase-plan-v1-p19.md": (
+        "historical_p19_phase_plan_path",
+        [
+            "P19: Release Readiness",
+            "P19: Release Readiness",
+            "Context",
+            "What actually exists today",
+            "Lane Index & Dependencies",
+            "Wave plan",
+        ],
+        """\
+# P19: Release Readiness
+
+## Context
+
+### What actually exists today
+- Preserve bounded discoverability
+
+## Lane Index & Dependencies
+
+### Wave plan
+- Keep legacy heading discoverability
+""",
+    ),
+    "plans/phase-plan-v6-WATCH.md": (
+        "historical_watch_phase_plan_path",
+        [
+            "Phase Plan v6 WATCH",
+            "WATCH: Multi-Repo Watcher Event Correctness",
+            "Context",
+            "Watch truth",
+        ],
+        """\
+---
+title: Phase Plan v6 WATCH
+---
+# WATCH: Multi-Repo Watcher Event Correctness
+
+## Context
+
+### Watch truth
+- Preserve bounded discoverability
+""",
+    ),
+    "plans/phase-plan-v1-p13.md": (
+        "historical_p13_phase_plan_path",
+        [
+            "P13: Reindex Durability + Artifact Automation",
+            "P13: Reindex Durability + Artifact Automation",
+            "Context",
+            "What exists today",
+            "Interface Freeze Gates",
+            "Gate contract",
+        ],
+        """\
+# P13: Reindex Durability + Artifact Automation
+
+## Context
+
+### What exists today
+- Preserve bounded discoverability
+
+## Interface Freeze Gates
+
+### Gate contract
+- Keep interface-freeze prose searchable
+""",
+    ),
+    "plans/phase-plan-v1-p17.md": (
+        "roadmap_path",
+        ["P17: Another Historical Plan", "P17: Another Historical Plan", "Context", "Guardrail"],
+        """\
+# P17: Another Historical Plan
+
+## Context
+
+### Guardrail
+- Keep generic phase-plan handling intact
+""",
+    ),
+    "plans/phase-plan-v1-p3.md": (
+        "historical_p3_phase_plan_path",
+        [
+            "PHASE-3-per-repo-plugins-stores-memory",
+            "PHASE-3-per-repo-plugins-stores-memory",
+            "Context",
+            "What exists",
+            "Lane Index & Dependencies",
+            "Wave plan",
+        ],
+        """\
+> Plan doc produced by `/plan-phase P3 --consensus`
+
+# PHASE-3-per-repo-plugins-stores-memory
+
+## Context
+
+### What exists
+- Preserve quoted preamble discoverability
+
+## Lane Index & Dependencies
+
+### Wave plan
+- Keep lane-table structure searchable
+""",
+    ),
+    "plans/phase-plan-v5-gagov.md": (
+        "mixed_gagov_phase_plan_path",
+        ["Phase Plan v5 GAGOV", "GAGOV: Governance Recovery", "Context", "Legacy loop note"],
+        """\
+---
+title: Phase Plan v5 GAGOV
+---
+# GAGOV: Governance Recovery
+
+## Context
+
+### Legacy loop note
+- Keep `.codex/phase-loop/` prose discoverable
+""",
+    ),
+    "plans/phase-plan-v7-SEMPHASETAIL.md": (
+        "mixed_semphasetail_phase_plan_path",
+        ["Phase Plan v7 SEMPHASETAIL", "SEMPHASETAIL Tail Recovery", "Context", "Later blocker"],
+        """\
+---
+title: Phase Plan v7 SEMPHASETAIL
+---
+# SEMPHASETAIL Tail Recovery
+
+## Context
+
+### Later blocker
+- Preserve bounded discoverability
+""",
+    ),
+    "plans/phase-plan-v1-p4.md": (
+        "mixed_p4_phase_plan_path",
+        ["PHASE-4-legacy-plan", "PHASE-4-legacy-plan", "Context", "Execution notes"],
+        """\
+"Historical phase plan"
+
+# PHASE-4-legacy-plan
+
+## Context
+
+### Execution notes
+- Keep quoted preamble discoverable
+""",
+    ),
+    "plans/phase-plan-v7-SEMJEDI.md": (
+        "mixed_semjedi_phase_plan_path",
+        ["Phase Plan v7 SEMJEDI", "SEMJEDI Tail Recovery", "Context", "Later blocker"],
+        """\
+---
+title: Phase Plan v7 SEMJEDI
+---
+# SEMJEDI Tail Recovery
+
+## Context
+
+### Later blocker
+- Preserve bounded frontmatter and heading discoverability
+""",
+    ),
+    "docs/OTHER.md": (
+        None,
+        ["Other Doc", "Other Doc", "Scope", "Guardrail", "Other Doc", "Scope", "Guardrail"],
+        """\
+# Other Doc
+
+## Scope
+
+### Guardrail
+- Keep generic Markdown handling intact
+""",
+    ),
+    "docs/SUPPORT_MATRIX.md": (
+        "docs_support_matrix_path",
+        [
+            "Code-Index-MCP Support Matrix",
+            "Code-Index-MCP Support Matrix",
+            "Claim tiers",
+            "Machine-checkable support facts",
+        ],
+        """\
+# Code-Index-MCP Support Matrix
+
+## Claim tiers
+
+## Machine-checkable support facts
+
+| Language | Support tier | Runtime behavior | Parser status | Sandbox support | Required extras | Symbol quality | Semantic support | Known limitations |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Python | GA-supported | Specialized plugin | Tree-sitter plus Jedi | Default sandbox module | Core | High for Python symbols | Optional provider/API key | Dynamic runtime behavior is best effort |
+""",
+    ),
+    "docs/markdown-table-of-contents.md": (
+        "docs_markdown_index_path",
+        [
+            "Code-Index-MCP Documentation Table of Contents",
+            "Code-Index-MCP Documentation Table of Contents",
+            "Executive Summary",
+            "Project Overview",
+        ],
+        """\
+# Code-Index-MCP Documentation Table of Contents
+
+## Executive Summary
+
+### Project Overview
+- Preserve navigation headings
+""",
+    ),
+    "plans/phase-plan-v7-SEMAPIDOCSTAIL.md": (
+        "roadmap_path",
+        [
+            "Phase Plan v7 SEMAPIDOCSTAIL",
+            "SEMAPIDOCSTAIL Live Rerun Check",
+            "Context",
+            "Earlier docs blocker",
+            "Interface Freeze Gates",
+            "Exact seam",
+            "Lane Index & Dependencies",
+            "Sequential proof",
+            "Verification",
+            "Status proof",
+            "Acceptance Criteria",
+            "Rebound verdict",
+            "Automation Handoff",
+            "Stale downstream warning",
+        ],
+        """\
+---
+title: Phase Plan v7 SEMAPIDOCSTAIL
+---
+# SEMAPIDOCSTAIL Live Rerun Check
+
+## Context
+
+### Earlier docs blocker
+- Preserve bounded discoverability
+
+## Interface Freeze Gates
+
+### Exact seam
+- Preserve title and heading discoverability
+
+## Lane Index & Dependencies
+
+### Sequential proof
+- Keep lexical storage discoverable
+
+## Verification
+
+### Status proof
+- Preserve operator headings
+
+## Acceptance Criteria
+
+### Rebound verdict
+- Keep file-level storage discoverable
+
+## Automation Handoff
+
+### Stale downstream warning
+- Preserve rebound phase context
+""",
+    ),
+    "plans/phase-plan-v7-SEMVERIFYSIMTAIL.md": (
+        "roadmap_path",
+        [
+            "Phase Plan v7 SEMVERIFYSIMTAIL",
+            "SEMVERIFYSIMTAIL Live Rerun Check",
+            "Context",
+            "Later Python-script blocker",
+            "Interface Freeze Gates",
+            "Tight contract",
+            "Lane Index & Dependencies",
+            "Serial recovery",
+            "Verification",
+            "Rerun proof",
+            "Acceptance Criteria",
+            "Steering",
+            "Automation Handoff",
+            "Downstream note",
+        ],
+        """\
+---
+title: Phase Plan v7 SEMVERIFYSIMTAIL
+---
+# SEMVERIFYSIMTAIL Live Rerun Check
+
+## Context
+
+### Later Python-script blocker
+- Preserve bounded discoverability
+
+## Interface Freeze Gates
+
+### Tight contract
+- Keep frontmatter-derived title discoverable
+
+## Lane Index & Dependencies
+
+### Serial recovery
+- Keep heading discoverability bounded
+
+## Verification
+
+### Rerun proof
+- Preserve lexical evidence
+
+## Acceptance Criteria
+
+### Steering
+- Keep document-level discoverability
+
+## Automation Handoff
+
+### Downstream note
+- Preserve rebound phase context
+""",
+    ),
+}
+# Two neighbouring files, in the order they are walked.
+_HANDOFF_PAIRS = [
+    ("tests/test_deployment_runbook_shape.py", "tests/test_reindex_resume.py"),
+    ("scripts/run_test_batch.py", "scripts/validate_mcp_comprehensive.py"),
+    ("tests/root_tests/test_voyage_api.py", "tests/root_tests/run_reranking_tests.py"),
+    ("scripts/migrate_large_index_to_multi_repo.py", "scripts/check_index_languages.py"),
+    ("tests/docs/test_mre2e_evidence_contract.py", "tests/docs/test_gagov_governance_contract.py"),
+    ("tests/docs/test_gaclose_evidence_closeout.py", "tests/docs/test_p8_deployment_security.py"),
+    ("tests/docs/test_semincr_contract.py", "tests/docs/test_gabase_ga_readiness_contract.py"),
+    ("tests/docs/test_garc_rc_soak_contract.py", "tests/docs/test_garel_ga_release_contract.py"),
+    ("tests/test_p24_plugin_availability.py", "tests/test_dispatcher_extension_gating.py"),
+    ("scripts/check_test_index_schema.py", "scripts/ensure_test_repos_indexed.py"),
+    ("scripts/index_missing_repos_semantic.py", "scripts/identify_working_indexes.py"),
+    ("scripts/utilities/prepare_index_for_upload.py", "scripts/utilities/verify_tool_usage.py"),
+    ("scripts/map_repos_to_qdrant.py", "scripts/create_claude_code_aware_report.py"),
+    ("scripts/analyze_claude_code_edits.py", "scripts/verify_mcp_retrieval.py"),
+    ("tests/docs/test_p23_doc_truth.py", "tests/docs/test_semdogfood_evidence_contract.py"),
+    (
+        "tests/security/fixtures/mock_plugin/plugin.py",
+        "tests/security/fixtures/mock_plugin/__init__.py",
+    ),
+]
+_LEGACY_RUN_FILES = [
+    pytest.param(
+        {
+            "20260424T190651Z-01-garc-plan/launch.json": '{"command": ["codex", "plan"], "phase": "GARC", ".codex/phase-loop": "legacy"}\n',
+            "20260427T075236Z-05-idxsafe-repair/terminal-summary.json": '{"artifact_paths": {"terminal": "terminal-summary.json"}, "terminal_status": "interrupted", "next_action": "repair"}\n',
+        },
+        id="later_rebound",
+    ),
+    pytest.param(
+        {
+            "20260427T081107Z-08-ciflow-plan/launch.json": '{"command": ["codex", "plan"], "phase": "SEMCODEXLOOPRELAPSETAIL", ".codex/phase-loop": "legacy"}\n',
+            "20260427T081107Z-08-ciflow-plan/terminal-summary.json": '{"artifact_paths": {"terminal": "terminal-summary.json"}, "terminal_status": "interrupted", "next_action": "repair", "current_phase": "SEMQUERYFULLREBOUNDTAIL"}\n',
+        },
+        id="plan_relapse",
+    ),
+    pytest.param(
+        {
+            "20260424T190651Z-01-garc-plan/launch.json": '{"command": ["codex", "plan"], "phase": "GARC", ".codex/phase-loop": "legacy"}\n',
+            "20260427T075236Z-05-idxsafe-repair/terminal-summary.json": '{"artifact_paths": {"terminal": "terminal-summary.json"}, "terminal_status": "interrupted", "next_action": "repair"}\n',
+            "20260427T081704Z-09-ciflow-execute/launch.json": '{"command": ["codex", "exec"], "phase": "SEMCODEXLOOPCIFLOWEXECRELAPSETAIL", ".codex/phase-loop": "legacy"}\n',
+            "20260427T081704Z-09-ciflow-execute/terminal-summary.json": '{"artifact_paths": {"terminal": "terminal-summary.json"}, "terminal_status": "interrupted", "next_action": "repair", "current_phase": "SEMCODEXLOOPCIFLOWEXECRELAPSETAIL"}\n',
+        },
+        id="execute_relapse",
+    ),
+    pytest.param(
+        {
+            "20260425T051448Z-01-garecut-execute/heartbeat.json": '{"phase": "GARECUT", "current_phase": "SEMCODEXLOOPGARECUTHEARTBEATTAIL", "status": "interrupted", "trace": "legacy-heartbeat", "heartbeat": {"status": "pending"}}\n',
+            "20260425T051448Z-01-garecut-execute/launch.json": '{"command": ["codex", "exec"], "phase": "GARECUT", ".codex/phase-loop": "legacy"}\n',
+            "20260427T071207Z-01-artpub-plan/heartbeat.json": '{"phase": "ARTPUB", "current_phase": "ARTPUB", "status": "exited"}\n',
+            "20260427T081107Z-08-ciflow-plan/terminal-summary.json": '{"artifact_paths": {"terminal": "terminal-summary.json"}, "terminal_status": "interrupted", "current_phase": "SEMQUERYFULLREBOUNDTAIL"}\n',
+        },
+        id="execute_heartbeat",
+    ),
+]
+
+
+def _index_and_read_rows(tmp_path, contents, **options):
+    """Index real files into a real store; return the result and each path's stored row."""
     repo = tmp_path / "repo"
     for relative, content in contents.items():
         path = repo / relative
@@ -1333,7 +2936,7 @@ def _index_and_read_rows(tmp_path, contents):
         tracked_branch="main",
         registry_entry=entry,
     )
-    result = Dispatcher([]).index_directory(ctx, repo)
+    result = Dispatcher([]).index_directory(ctx, repo, **options)
     rows = {}
     with store._get_connection() as conn:
         for file_id, relative, metadata in conn.execute(
@@ -1556,96 +3159,199 @@ class TestEnhancedDispatcherProtocolConformance:
         assert snapshots[-1]["last_progress_path"] == str(second.resolve())
         assert snapshots[-1]["in_flight_path"] is None
 
-    def test_bounded_python_paths_store_symbols_and_text_without_chunks(
-        self, tmp_path, monkeypatch
-    ):
+    def _assert_python_rows(self, tmp_path, files, marked=True, **options):
+        """Index {path: (symbols, source)} and compare every stored row exactly."""
+        contents = {path: source for path, (_, source) in files.items()}
+        reasons = {path: _BOUNDED_PYTHON_REASONS.get(path) if marked else None for path in files}
+        if marked:
+            contents[".mcp-index-bounded"] = "code-index-mcp-v1\n"
+        result, rows = _index_and_read_rows(tmp_path, contents, **options)
+
+        assert result["indexed_files"] == len(files)
+        assert result["failed_files"] == 0
+        assert result["lexical_stage"] == "completed"
+        assert result["last_progress_path"] in {
+            str((tmp_path / "repo" / path).resolve()) for path in files
+        }
+        assert {
+            path: (symbols, chunks > 0, metadata.get("bounded_path_reason"), fts)
+            for path, (symbols, chunks, metadata, fts) in rows.items()
+        } == {
+            path: (symbols, reasons[path] is None, reasons[path], [source])
+            for path, (symbols, source) in files.items()
+        }
+        return result
+
+    def test_python_files_store_exactly_the_expected_rows(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: None)
+        self._assert_python_rows(tmp_path, _PYTHON_SOURCES)
+
+    def test_every_bounded_python_path_handles_other_source_shapes(self, tmp_path, monkeypatch):
         assert _EXACT_BOUNDED_PYTHON_PATHS == _BOUNDED_PYTHON_REASONS
-        source = (
+        mixed = (
+            ["Sample", "run", "arun", "fetch", "main"],
             "class Sample:\n    def run(self):\n        return 1\n\n"
             "    async def arun(self):\n        return 2\n\n"
-            "async def fetch():\n    return 3\n\ndef main():\n    return 4\n"
+            "async def fetch():\n    return 3\n\ndef main():\n    return 4\n",
         )
         methods = [f"method_{number}" for number in range(8)]
         functions = [f"function_{number}" for number in range(8)]
-        special = {
-            "tests/integration/__init__.py": ('"""Integration tests."""\n', []),
-            "scripts/check_index_languages.py": (
-                "print('Checking')\nfor table in ['files']:\n    print(table)\n",
-                [],
+        files = {
+            path: mixed
+            for path in [
+                *_BOUNDED_PYTHON_REASONS,
+                "scripts/utilities/helper.py",
+                "tests/docs/test_control.py",
+                "tests/integration/obs/test_control.py",
+                "tests/root_tests/test_control.py",
+                "tests/security/test_control.py",
+            ]
+        } | {
+            "scripts/helper.py": (["helper"], "def helper():\n    return True\n"),
+            "tests/integration/__init__.py": ([], '"""Integration tests."""\n'),
+            "tests/docs/test_gagov_governance_contract.py": (
+                ["test_gagov_contract"],
+                "def test_gagov_contract():\n    assert True\n",
             ),
             "tests/integration/obs/test_obs_smoke.py": (
+                ["gateway", "token", "TestObs", "test_log"],
                 "import pytest\n\n@pytest.fixture(scope='module')\ndef gateway():\n    return 1\n\n"
                 "@pytest.fixture\nasync def token():\n    return 2\n\n"
                 "@pytest.mark.slow\nclass TestObs:\n"
                 "    @staticmethod\n    def test_log():\n        assert True\n",
-                ["gateway", "token", "TestObs", "test_log"],
             ),
             "scripts/index-artifact-upload-v2.py": (
+                ["Uploader", *methods, *functions],
                 "class Uploader:\n"
                 + "".join(f"    def {name}(self):\n        return 1\n\n" for name in methods)
                 + "".join(f"def {name}():\n    return 1\n\n" for name in functions),
-                ["Uploader", *methods, *functions],
             ),
         }
-        neighbours = [
-            "scripts/helper.py",
-            "scripts/utilities/helper.py",
-            "tests/docs/test_control.py",
-            "tests/integration/obs/test_control.py",
-            "tests/root_tests/test_control.py",
-            "tests/security/test_control.py",
+        monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: None)
+        self._assert_python_rows(tmp_path, files)
+
+    @pytest.mark.parametrize("prior, blocked", _HANDOFF_PAIRS)
+    def test_python_pair_reports_each_step_before_the_closeout_handoff(
+        self, tmp_path, monkeypatch, prior, blocked
+    ):
+        marked = prior not in _UNMARKED_PYTHON_SOURCES
+        sources = _PYTHON_SOURCES if marked else _UNMARKED_PYTHON_SOURCES
+        first, second = (str((tmp_path / "repo" / path).resolve()) for path in (prior, blocked))
+        snapshots = []
+
+        def _fake_walk(_directory, followlinks=False, onerror=None):
+            assert callable(onerror)
+            assert followlinks is False
+            yield str(Path(first).parent), [], [Path(first).name, Path(second).name]
+
+        def _explode_before_semantic_progress(self, _ctx, _paths, **_options):
+            raise RuntimeError("semantic closeout entry stalled before emitting progress")
+
+        monkeypatch.setattr("mcp_server.dispatcher.dispatcher_enhanced.os.walk", _fake_walk)
+        monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: object())
+        monkeypatch.setattr(
+            Dispatcher, "rebuild_semantic_for_paths", _explode_before_semantic_progress
+        )
+
+        result = self._assert_python_rows(
+            tmp_path,
+            {path: sources[path] for path in (prior, blocked)},
+            marked=marked,
+            progress_callback=lambda snapshot: snapshots.append(dict(snapshot)),
+        )
+
+        assert result["semantic_stage"] == "failed"
+        assert [
+            tuple(
+                snapshot[key]
+                for key in ("stage", "stage_family", "last_progress_path", "in_flight_path")
+            )
+            for snapshot in snapshots
+        ] == [
+            ("lexical_walking", "lexical", None, first),
+            ("lexical_walking", "lexical", first, None),
+            ("lexical_walking", "lexical", first, second),
+            ("lexical_walking", "lexical", second, None),
+            ("force_full_closeout_handoff", "final_closeout", second, None),
         ]
-        contents = {path: source for path in [*_BOUNDED_PYTHON_REASONS, *neighbours]}
-        contents.update({path: content for path, (content, _) in special.items()})
-        contents[".mcp-index-bounded"] = "code-index-mcp-v1\n"
+
+    def _assert_markdown_rows(self, tmp_path, monkeypatch, files):
+        """Index {path: (reason, symbols, source)} and compare every stored row exactly."""
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: None)
 
-        result, rows = _index_and_read_rows(tmp_path, contents)
+        result, rows = _index_and_read_rows(
+            tmp_path, {path: source for path, (_, _, source) in files.items()}
+        )
 
-        assert result["indexed_files"] == len(_BOUNDED_PYTHON_REASONS) + len(neighbours)
+        assert result["indexed_files"] == len(files)
         assert result["failed_files"] == 0
         assert result["lexical_stage"] == "completed"
-        names = ["Sample", "run", "arun", "fetch", "main"]
-        for path in neighbours:
-            symbols, chunks, metadata, _ = rows.pop(path)
-            assert set(names) <= set(symbols), path
-            assert chunks > 0, path
-            assert "bounded_path_reason" not in metadata, path
-        assert {
-            path: metadata["bounded_path_reason"] for path, (_, _, metadata, _) in rows.items()
-        } == _BOUNDED_PYTHON_REASONS
-        for path, (symbols, chunks, _, fts) in rows.items():
-            _, expected = special.get(path, (source, names))
-            assert (symbols, chunks) == (expected, 0), path
-            assert fts == [contents[path]], path
-
-    def test_bounded_markdown_paths_store_headings_without_chunks(self, tmp_path, monkeypatch):
-        source = "# Title\n\n## Context\n\n### Detail\n- Keep headings searchable\n"
-        front_matter = "---\n# Not a heading\ntitle: Plan title\n---\n" + source
-        # One exact path and one path matched by a name rule.
-        titled = {"plans/phase-plan-v7-SEMJEDI.md", "plans/phase-plan-v7-SEMGARELTAIL.md"}
-        ordinary = ".claude/commands/review-phase.md"
-        contents = {
-            path: front_matter if path in titled else source
-            for path in [*_BOUNDED_MARKDOWN_REASONS, ordinary]
+        assert result["last_progress_path"] in {
+            str((tmp_path / "repo" / path).resolve()) for path in files
         }
+        assert {
+            path: (metadata.get("lightweight_reason"), symbols, chunks > 0, fts)
+            for path, (symbols, chunks, metadata, fts) in rows.items()
+        } == {
+            path: (reason, symbols, reason is None, [source])
+            for path, (reason, symbols, source) in files.items()
+        }
+
+    def test_markdown_files_store_exactly_the_expected_rows(self, tmp_path, monkeypatch):
+        self._assert_markdown_rows(tmp_path, monkeypatch, _MARKDOWN_SOURCES)
+
+    def test_every_bounded_markdown_path_handles_plain_and_front_matter_text(
+        self, tmp_path, monkeypatch
+    ):
+        source = "# Title\n\n## Context\n\n### Detail\n- Keep headings searchable\n"
+        headings = ["Title", "Context", "Detail"]
+        files = {
+            path: (reason, ["Title", *headings], source)
+            for path, reason in _BOUNDED_MARKDOWN_REASONS.items()
+        }
+        # One exact path and one path matched by a name rule.
+        for path in ("plans/phase-plan-v7-SEMJEDI.md", "plans/phase-plan-v7-SEMGARELTAIL.md"):
+            files[path] = (
+                _BOUNDED_MARKDOWN_REASONS[path],
+                ["Plan title", *headings],
+                "---\n# Not a heading\ntitle: Plan title\n---\n" + source,
+            )
+        files[".claude/commands/review-phase.md"] = (None, ["Title", *headings, *headings], source)
+        # A second text for a path that is also in _MARKDOWN_SOURCES.
+        files["ai_docs/jedi.md"] = (
+            "ai_docs_jedi_path",
+            [
+                "Jedi Documentation",
+                "Jedi Documentation",
+                "Overview and Key Features",
+                "Code Completion",
+            ],
+            "# Jedi Documentation\n\n## Overview and Key Features\n\n### Code Completion\n"
+            "- Preserve heading discoverability\n",
+        )
+        self._assert_markdown_rows(tmp_path, monkeypatch, files)
+
+    @pytest.mark.parametrize("files", _LEGACY_RUN_FILES)
+    def test_legacy_codex_run_files_keep_their_text_without_chunks(
+        self, tmp_path, monkeypatch, files
+    ):
+        contents = {f".codex/phase-loop/runs/{path}": text for path, text in files.items()}
+
+        def _unexpected_json_plugin_load(_self, language):
+            if language == "json":
+                raise AssertionError("legacy run files should bypass plugin load")
+            return None
+
+        monkeypatch.setattr(Dispatcher, "_ensure_plugin_loaded", _unexpected_json_plugin_load)
         monkeypatch.setattr(Dispatcher, "_get_semantic_indexer", lambda self, _ctx: None)
 
         result, rows = _index_and_read_rows(tmp_path, contents)
 
-        assert result["indexed_files"] == len(_BOUNDED_MARKDOWN_REASONS) + 1
+        assert result["indexed_files"] == len(files)
         assert result["failed_files"] == 0
-        assert result["lexical_stage"] == "completed"
-        _, ordinary_chunks, ordinary_metadata, _ = rows.pop(ordinary)
-        assert ordinary_chunks > 0
-        assert "lightweight_reason" not in ordinary_metadata
         assert {
-            path: metadata["lightweight_reason"] for path, (_, _, metadata, _) in rows.items()
-        } == _BOUNDED_MARKDOWN_REASONS
-        for path, (symbols, chunks, _, fts) in rows.items():
-            title = "Plan title" if path in titled else "Title"
-            assert (symbols, chunks) == ([title, "Title", "Context", "Detail"], 0), path
-            assert fts == [contents[path]], path
+            path: (symbols, chunks, fts) for path, (symbols, chunks, _, fts) in rows.items()
+        } == {path: ([], 0, [text]) for path, text in contents.items()}
 
     def test_index_directory_persists_bounded_readme_without_per_symbol_store_calls(
         self, tmp_path, monkeypatch
