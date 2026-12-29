@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 REPO = Path(__file__).parent.parent.parent
@@ -25,6 +26,12 @@ PUBLIC_SURFACES = [
     "CHANGELOG.md",
 ]
 
+ALLOWED_DECISIONS = [
+    "stay on RC/public-alpha",
+    "cut a follow-up RC",
+    "start a GA hardening roadmap",
+]
+
 
 def _read(relative: str | Path) -> str:
     path = REPO / relative if isinstance(relative, str) else relative
@@ -33,6 +40,19 @@ def _read(relative: str | Path) -> str:
 
 def _normalized(relative: str | Path) -> str:
     return " ".join(_read(relative).split())
+
+
+def test_decision_artifact_states_one_allowed_decision_and_lists_its_evidence():
+    text = _read(DECISION)
+
+    assert [decision for decision in ALLOWED_DECISIONS if decision in text] == [
+        "stay on RC/public-alpha"
+    ]
+    assert re.findall(r"Final decision: (.*)", text) == ["`stay on RC/public-alpha`."] * 2
+    assert "Next command: `codex-phase-roadmap-builder specs/phase-plans-v4.md`" in text
+    for path in (RC5_EVIDENCE, RELGOV_EVIDENCE, TOOLRDY_EVIDENCE):
+        assert f"(`{path.relative_to(REPO)}`) |" in text
+    assert re.search(r"`make alpha-production-matrix` \| 2026-04-24T\S+ \| Result: passed", text)
 
 
 def test_active_release_surfaces_are_stable_prepared_and_not_latest_driven():

@@ -9,7 +9,7 @@ Search filter surface: `search_code(source_type="friction", friction_categories,
 Semantic determinism: friction extraction sorts records by line/category/description/pattern/reference and does not introduce provider calls or nondeterministic enrichment
 Verification commands:
 - `uv run pytest tests/test_source_metadata_contract.py tests/test_friction_extractor.py tests/test_friction_storage.py tests/test_friction_search_filters.py tests/test_friction_tool_handlers.py tests/test_friction_language_coverage.py tests/test_friction_document_coverage.py -q --no-cov`
-- `uv run pytest tests/docs/test_friction_api_contract.py tests/docs/test_friction_evidence_contract.py -q --no-cov`
+- `uv run pytest tests/docs/test_friction_api_contract.py tests/docs/test_friction_evidence_contract.py -q --no-cov` (historical: `test_friction_evidence_contract.py` has been retired; run `test_friction_api_contract.py` alone)
 - `uv run pytest tests/test_sqlite_store.py tests/test_stdio_tool_descriptions.py tests/test_gateway.py -q --no-cov`
 - `make agent-full`
 - `phase-loop validate-roadmap specs/phase-plans-v9.md`

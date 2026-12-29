@@ -12,6 +12,16 @@ def _text() -> str:
     return STATUS.read_text(encoding="utf-8")
 
 
+def test_status_record_is_truthful_about_unpublished_version() -> None:
+    text = _text()
+
+    assert "1.3.1" in text
+    assert "prepared" in text.lower()
+    assert "unpublished" in text.lower()
+    assert "no broad fleet indexing" in text.lower()
+    assert "no external release dispatch" in text.lower()
+
+
 def test_status_record_contains_no_secret_values() -> None:
     text = _text()
 
