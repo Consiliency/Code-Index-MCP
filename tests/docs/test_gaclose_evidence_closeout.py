@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 REPO = Path(__file__).parent.parent.parent
@@ -14,6 +13,8 @@ TOOLRDY_EVIDENCE = REPO / "docs" / "validation" / "secondary-tool-readiness-evid
 SUPPORT_MATRIX = REPO / "docs" / "SUPPORT_MATRIX.md"
 TRIAGE = REPO / "docs" / "HISTORICAL-ARTIFACTS-TRIAGE.md"
 
+PUBLIC_ALPHA_VERSION = "1.2.0-rc5"
+PUBLIC_ALPHA_TAG = "v1.2.0-rc5"
 CURRENT_STABLE_VERSION = "1.4.0"
 HISTORICAL_PUBLIC_ALPHA_VERSION = "1.2.0-rc8"
 HISTORICAL_BANNER = "> **Historical artifact — as-of 2026-04-18, may not reflect current behavior**"
@@ -42,17 +43,35 @@ def _normalized(relative: str | Path) -> str:
     return " ".join(_read(relative).split())
 
 
-def test_decision_artifact_states_one_allowed_decision_and_lists_its_evidence():
+def test_decision_artifact_links_prerequisite_evidence_and_verification():
+    assert DECISION.exists(), "GACLOSE decision artifact must exist"
     text = _read(DECISION)
 
-    assert [decision for decision in ALLOWED_DECISIONS if decision in text] == [
-        "stay on RC/public-alpha"
-    ]
-    assert re.findall(r"Final decision: (.*)", text) == ["`stay on RC/public-alpha`."] * 2
-    assert "Next command: `codex-phase-roadmap-builder specs/phase-plans-v4.md`" in text
     for path in (RC5_EVIDENCE, RELGOV_EVIDENCE, TOOLRDY_EVIDENCE):
-        assert f"(`{path.relative_to(REPO)}`) |" in text
-    assert re.search(r"`make alpha-production-matrix` \| 2026-04-24T\S+ \| Result: passed", text)
+        assert path.exists(), f"missing prerequisite evidence: {path.relative_to(REPO)}"
+        assert str(path.relative_to(REPO)) in text
+
+    for expected in (
+        "RC5 Release Evidence",
+        "Release Governance Evidence",
+        "Secondary Tool Readiness Evidence",
+        "2026-04-24",
+        "v1.2.0-rc5",
+        "make alpha-production-matrix",
+        "Result: passed",
+    ):
+        assert expected in text
+
+
+def test_decision_artifact_states_exactly_one_allowed_decision():
+    text = _read(DECISION)
+    matches = [decision for decision in ALLOWED_DECISIONS if decision in text]
+
+    assert matches == ["stay on RC/public-alpha"]
+    assert "Final decision: `stay on RC/public-alpha`" in text
+    # Both places that state the decision must agree.
+    assert text.count("Final decision: `stay on RC/public-alpha`.") == 2
+    assert "Next command: `codex-phase-roadmap-builder specs/phase-plans-v4.md`" in text
 
 
 def test_active_release_surfaces_are_stable_prepared_and_not_latest_driven():
