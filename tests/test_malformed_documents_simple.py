@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Simple test for handling of malformed documents."""
 
 from pathlib import Path
@@ -25,19 +24,16 @@ def test_empty_documents():
     result = markdown_plugin.indexFile("empty.md", "")
     # Markdown always has at least a document symbol
     assert len(result["symbols"]) <= 1
-    print("✓ Empty markdown handled correctly")
 
     # Test empty plaintext
     result = plaintext_plugin.indexFile("empty.txt", "")
     # Plaintext also has at least a document symbol
     assert len(result["symbols"]) <= 1
-    print("✓ Empty plaintext handled correctly")
 
     # Test empty Python
     result = python_plugin.indexFile("empty.py", "")
     # Should have no symbols for truly empty Python file
     assert len(result["symbols"]) == 0
-    print("✓ Empty Python handled correctly")
 
 
 def test_malformed_markdown():
@@ -55,13 +51,9 @@ def test():
 # Next section
 More content"""
 
-    try:
-        result1 = plugin.indexFile("test1.md", content1)
-        assert result1 is not None
-        assert len(result1["symbols"]) > 0
-        print("✓ Unclosed code block handled")
-    except Exception as e:
-        print(f"✓ Unclosed code block error caught: {type(e).__name__}")
+    result1 = plugin.indexFile("test1.md", content1)
+    symbols1 = {(symbol["kind"], symbol["symbol"]) for symbol in result1["symbols"]}
+    assert {("heading", "Test"), ("function", "test")} <= symbols1
 
     # Invalid frontmatter
     content2 = """---
@@ -72,13 +64,9 @@ author: [Invalid: YAML: Structure
 # Valid Content
 This should still be processed."""
 
-    try:
-        result2 = plugin.indexFile("test2.md", content2)
-        assert result2 is not None
-        assert len(result2["symbols"]) > 0
-        print("✓ Invalid frontmatter handled")
-    except Exception as e:
-        print(f"✓ Invalid frontmatter error caught: {type(e).__name__}")
+    result2 = plugin.indexFile("test2.md", content2)
+    symbols2 = {(symbol["kind"], symbol["symbol"]) for symbol in result2["symbols"]}
+    assert ("heading", "Valid Content") in symbols2
 
 
 def test_malformed_python():
@@ -93,12 +81,8 @@ class TestClass
     def method(self):
         pass"""
 
-    try:
-        result = plugin.indexFile("test.py", content)
-        assert result is not None
-        print("✓ Python syntax errors handled")
-    except Exception as e:
-        print(f"✓ Python syntax error caught: {type(e).__name__}")
+    result = plugin.indexFile("test.py", content)
+    assert "TestClass" in [symbol["symbol"] for symbol in result["symbols"]]
 
 
 def test_unicode_handling():
@@ -115,15 +99,13 @@ Content with emojis: 😀 😎 🎉 🔥 💯
 Café, naïve, résumé"""
 
     result = markdown_plugin.indexFile("unicode.md", content)
-    assert result is not None
-    assert len(result["symbols"]) > 0
+    assert "Unicode Test 🚀" in [symbol["symbol"] for symbol in result["symbols"]]
 
-    try:
-        chunks = markdown_plugin.chunk_document(content, Path("unicode.md"))
-        assert any("🚀" in chunk.content for chunk in chunks)
-        print("✓ Unicode content handled correctly")
-    except Exception as e:
-        print(f"✓ Unicode chunking handled: {type(e).__name__}")
+    # A heading without text of its own is kept in the hierarchy, not in the chunk text
+    chunks = markdown_plugin.chunk_document(content, Path("unicode.md"))
+    assert chunks[0].metadata.section_hierarchy == ["Unicode Test 🚀"]
+    assert "😀 😎 🎉 🔥 💯" in chunks[0].content
+    assert "Café, naïve, résumé" in chunks[0].content
 
 
 def test_extreme_cases():
@@ -139,19 +121,15 @@ def test_extreme_cases():
 ## Section
 Normal content."""
 
-    try:
-        result = markdown_plugin.indexFile("long.md", content)
-        assert result is not None
-        chunks = markdown_plugin.chunk_document(content, Path("long.md"))
-        assert len(chunks) > 0
-        print("✓ Very long lines handled")
-    except Exception as e:
-        print(f"✓ Long lines handled with error: {type(e).__name__}")
+    result = markdown_plugin.indexFile("long.md", content)
+    assert "Section" in [symbol["symbol"] for symbol in result["symbols"]]
+    chunks = markdown_plugin.chunk_document(content, Path("long.md"))
+    assert len(chunks) > 1
+    assert "Normal content." in chunks[-1].content
 
     # Single character file
     result = markdown_plugin.indexFile("single.md", "#")
-    assert result is not None
-    print("✓ Single character file handled")
+    assert [symbol["kind"] for symbol in result["symbols"]] == ["document"]
 
 
 def test_error_recovery():
@@ -167,35 +145,10 @@ def test_error_recovery():
     # Binary content
     binary_content = "Some text\x00\x00\x00More text\xff\xff\xff"
     result = plugin.indexFile("binary.txt", binary_content)
-    assert result is not None
-    print("✓ Binary content in text file handled")
+    assert [chunk["content"] for chunk in result["chunks"]] == [binary_content]
 
     # Mixed line endings
     mixed_endings = "Line 1\r\nLine 2\rLine 3\nLine 4"
     result = plugin.indexFile("endings.txt", mixed_endings)
-    assert result is not None
-    print("✓ Mixed line endings handled")
-
-
-if __name__ == "__main__":
-    print("Testing malformed document handling...\n")
-
-    test_empty_documents()
-    print()
-
-    test_malformed_markdown()
-    print()
-
-    test_malformed_python()
-    print()
-
-    test_unicode_handling()
-    print()
-
-    test_extreme_cases()
-    print()
-
-    test_error_recovery()
-    print()
-
-    print("All tests passed! ✅")
+    text = "".join(chunk["content"] for chunk in result["chunks"])
+    assert all(f"Line {number}" in text for number in range(1, 5))

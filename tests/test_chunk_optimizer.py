@@ -219,9 +219,9 @@ In conclusion, we have covered several points."""
 
         boundaries = self.analyzer.find_topic_boundaries(text)
 
-        assert len(boundaries) > 0
         # Should find boundaries at transition words and headings
-        assert any(pos < len(text) for pos in boundaries)
+        assert text.index("However") in boundaries
+        assert text.index("## New Section") in boundaries
 
     def test_calculate_coherence_score(self):
         """Test coherence score calculation."""
@@ -324,7 +324,8 @@ Another paragraph with different content."""
         coherent = self.optimizer.maintain_semantic_coherence(chunks)
 
         assert len(coherent) == len(chunks)
-        # The optimizer might adjust boundaries to improve coherence
+        # The optimizer might adjust boundaries to improve coherence, but keeps every word
+        assert " ".join(coherent).split() == " ".join(chunks).split()
 
 
 class TestChunkingStrategies:
@@ -575,8 +576,7 @@ class TestEdgeCases:
         strategy = FixedSizeChunkingStrategy(self.optimizer)
         chunks = strategy.chunk(long_word, self.structure)
 
-        assert len(chunks) >= 1
-        # Should handle without error
+        assert "".join(chunk.content for chunk in chunks) == long_word
 
     def test_unicode_content(self):
         """Test handling of Unicode content."""
@@ -599,8 +599,4 @@ class TestEdgeCases:
         strategy = HybridChunkingStrategy(self.optimizer)
         # Should handle without infinite loop
         chunks = strategy.chunk("Content", bad_structure)
-        assert len(chunks) >= 0
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+        assert [chunk.content for chunk in chunks] == ["Content"]

@@ -323,13 +323,11 @@ tags = ["test", "toml"]
 """
         frontmatter, body = self.parser.parse(content)
 
-        # Note: This may return empty dict if toml not installed
-        if frontmatter:
-            assert frontmatter["title"] == "Test Document"
-            assert frontmatter["authors"] == ["Jane Doe"]
+        assert frontmatter["title"] == "Test Document"
+        assert frontmatter["authors"] == ["Jane Doe"]
 
-        # Body should have frontmatter removed regardless
-        assert not body.startswith("+++")
+        # Body should have frontmatter removed
+        assert body.strip() == "# Document Content"
 
     def test_parse_no_frontmatter(self):
         """Test parsing document without frontmatter."""
@@ -354,7 +352,7 @@ invalid yaml content
         frontmatter, body = self.parser.parse(content)
 
         # Should handle gracefully
-        assert isinstance(frontmatter, dict)
+        assert frontmatter == {}
         # Body should still have frontmatter removed
         assert body.strip().startswith("# Document")
 
@@ -533,7 +531,7 @@ If you have issues with installation, check your Python version.
 title: Only Frontmatter
 ---"""
         chunks = self.plugin.chunk_document(only_frontmatter, Path("frontmatter.md"))
-        assert len(chunks) >= 0  # Should handle gracefully
+        assert chunks == []
 
         # Very large document
         large_content = "# Title\n\n" + ("This is a paragraph. " * 1000)
@@ -547,8 +545,4 @@ Content with special chars: → ← ↑ ↓ • © ® ™
 """
         chunks = self.plugin.chunk_document(special_content, Path("special.md"))
         assert len(chunks) > 0
-        assert chunks[0].content  # Should preserve special characters
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+        assert "→ ← ↑ ↓ • © ® ™" in chunks[0].content  # Should preserve special characters

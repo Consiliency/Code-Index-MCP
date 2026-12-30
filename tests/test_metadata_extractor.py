@@ -79,13 +79,10 @@ status = "draft"
 
         frontmatter = self.extractor.extract_frontmatter(content)
 
-        # Will be None if tomllib not available
-        if frontmatter:
-            assert frontmatter["title"] == "Test Document"
-            assert frontmatter["author"] == "Jane Doe"
-            assert "rust" in frontmatter.get("tags", [])
-            if "metadata" in frontmatter:
-                assert frontmatter["metadata"]["version"] == "1.0.0"
+        assert frontmatter["title"] == "Test Document"
+        assert frontmatter["author"] == "Jane Doe"
+        assert "rust" in frontmatter["tags"]
+        assert frontmatter["metadata"]["version"] == "1.0.0"
 
     def test_remove_frontmatter(self):
         """Test removing frontmatter from content."""
@@ -575,7 +572,3 @@ Always structure your Python projects with clear module separation...
         assert "keywords" in metadata
         assert "summary" in metadata
         assert metadata["summary"] == content  # Short enough to be the summary
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

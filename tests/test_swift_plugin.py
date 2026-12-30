@@ -1,8 +1,9 @@
-#!/usr/bin/env python3
 """Test Swift plugin implementation."""
 
 import tempfile
 from pathlib import Path
+
+import pytest
 
 from mcp_server.plugins.swift_plugin.plugin import Plugin
 
@@ -169,22 +170,32 @@ class MyView: UIView {
 
         # Test search functionality
         search_results = list(plugin.search("Circle"))
-        print(f"Search results for 'Circle': {len(search_results)}")
-        assert len(search_results) > 0, "Should find search results for 'Circle'"
-
-        # Test semantic search for protocol conformance
-        protocol_results = list(plugin.search("protocol:Drawable", {"semantic": True}))
-        print(f"Protocol conformance search results: {len(protocol_results)}")
+        assert str(temp_file) in {result["file"] for result in search_results}
 
         # Test property wrapper search
         wrapper_results = list(plugin.search("@State", {"semantic": True}))
-        print(f"Property wrapper search results: {len(wrapper_results)}")
-
-        print("✅ All Swift plugin tests passed!")
+        assert str(temp_file) in {result["file"] for result in wrapper_results}
 
     finally:
         # Cleanup
         temp_file.unlink()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="nothing fills the protocol_conformances table that a protocol: search reads",
+)
+def test_swift_protocol_search(tmp_path):
+    """A protocol: search finds the file of a conforming type."""
+    source = tmp_path / "Shape.swift"
+    source.write_text("protocol Drawable {}\nclass Shape: Drawable {}\n")
+    plugin = Plugin()
+    assert plugin.type_analyzer  # Created on first use
+    plugin.indexFile(source, source.read_text())
+
+    results = list(plugin.search("protocol:Drawable", {"semantic": True}))
+    assert str(source) in {result["file"] for result in results}
 
 
 def test_swift_package_analysis():
@@ -251,16 +262,7 @@ let package = Package(
 
         assert structure["type"] == "swift_package", "Should identify as Swift package"
 
-        print("✅ Swift Package Manager tests passed!")
-
     finally:
         import shutil
 
         shutil.rmtree(temp_dir)
-
-
-if __name__ == "__main__":
-    print("Testing Swift plugin...")
-    test_swift_plugin_basic()
-    test_swift_package_analysis()
-    print("All tests completed successfully! 🎉")
