@@ -355,7 +355,8 @@ uv sync --locked --extra dev --extra semantic
 # the checked-in SDK after editing baml_src/; never hand-edit baml_sdk/. The
 # script rebuilds baml_sdk/ from scratch and bakes BAML run recording off
 # (opt in with MCP_BAML_TELEMETRY; see docs/SUPPORT_MATRIX.md). It needs the
-# baml 0.28.0 toolchain on PATH or in BAML_TOOLCHAIN.
+# baml 0.28.0 toolchain on PATH or in BAML_TOOLCHAIN. When the BAML version changes,
+# run `baml agent install` too, and commit both baml-core skill files.
 uv run --locked --extra dev python scripts/generate_baml_sdk.py
 
 # No pre-commit hooks are configured; run these before committing
