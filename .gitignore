@@ -234,3 +234,5 @@ index-archive.tar.gz
 
 # BAML recordings can contain source code
 .baml/
+# Old skill copies kept by `baml agent install`
+baml-old_skills/
