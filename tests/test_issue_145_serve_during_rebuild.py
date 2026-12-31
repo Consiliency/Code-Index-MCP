@@ -451,6 +451,11 @@ class _Abort(BaseException):
 
 @pytest.mark.parametrize("outcome", ["error", "exception", "abort"])
 def test_failed_or_aborted_build_clears_the_owner_and_stays_fail_closed(tmp_path, outcome):
+    """No outcome leaves a live owner. Only an aborted build takes the index out of service.
+
+    A failed one vouches for the index that it did not touch (#208). The name of
+    this test is part of a pinned collection in ``scripts/protocol_receipts.py``.
+    """
     path, repo_id = build_temp_repo(tmp_path, f"fail-{outcome}", seed_files=SEED)
     with boot_test_server(tmp_path, [path]) as server:
         resolver = server.repo_resolver
@@ -471,11 +476,17 @@ def test_failed_or_aborted_build_clears_the_owner_and_stays_fail_closed(tmp_path
             run_repository_mutation(resolver, ctx, operation)
 
         assert seen == {"owner": True, "ready": True}
-        assert not _owner_file(path).exists()
         after = resolver.classify(path)
-        assert after.state == RepositoryReadinessState.MISSING_PROVENANCE
         assert after.rebuild is None
-        assert _search(server, path, "alpha_token")["code"] == "index_unavailable"
+        if outcome == "abort":
+            assert not _owner_file(path).exists()
+            assert after.state == RepositoryReadinessState.MISSING_PROVENANCE
+            assert _search(server, path, "alpha_token")["code"] == "index_unavailable"
+        else:
+            assert json.loads(_owner_file(path).read_text())["ended"] is True
+            assert after.state == RepositoryReadinessState.READY
+            assert server.registry.get(repo_id).staleness_reason == "partial_index_failure"
+            assert "code" not in _search(server, path, "alpha_token")
 
 
 # ---------------------------------------------------------------------------

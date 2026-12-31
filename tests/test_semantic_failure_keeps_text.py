@@ -1491,7 +1491,7 @@ def test_redaction_time_grows_with_the_text_only(unit, strict):
 
 
 @pytest.mark.parametrize("text_failed", [False, True])
-def test_scoped_update_keeps_the_previous_index_only_when_text_succeeded(index, text_failed):
+def test_scoped_update_keeps_the_previous_index_and_records_a_text_failure(index, text_failed):
     before = index.registry.get(index.repo_id)
     resolver = RepoResolver(index.registry, index.manager.store_registry)
     resolver._index_manager = index.manager
@@ -1509,10 +1509,10 @@ def test_scoped_update_keeps_the_previous_index_only_when_text_succeeded(index, 
     info = index.registry.get(index.repo_id)
     assert info.index_generation == before.index_generation
     assert info.staleness_reason == ("partial_index_failure" if text_failed else None)
-    if not text_failed:
-        assert failure.value.sync.previous_generation_serving
-        assert _state(index) == RepositoryReadinessState.READY
-        assert _semantic(index).ready
+    assert failure.value.sync.previous_generation_serving
+    assert "stays in service" in str(failure.value) or not text_failed
+    assert _state(index) == RepositoryReadinessState.READY
+    assert _semantic(index).ready
 
 
 def _die_during_build(index, monkeypatch, *, semantic, indexed=False):

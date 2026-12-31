@@ -22,6 +22,8 @@ from mcp_server.storage.sqlite_store import SQLiteStore
 
 logger = logging.getLogger(__name__)
 
+INDEX_FILE_REPLACED = "Index file replaced outside generation publication; rebuild required"
+
 
 class IndexChangedWhileOpening(RuntimeError):
     """The index file or generation is no longer the registered one."""
@@ -139,9 +141,7 @@ class StoreRegistry:
                 finally:
                     retired.close()
                 if replaced:
-                    raise IndexChangedWhileOpening(
-                        "Index file replaced outside generation publication; rebuild required"
-                    )
+                    raise IndexChangedWhileOpening(INDEX_FILE_REPLACED)
             if info is None:
                 raise KeyError(f"repo_id {repo_id!r} is not registered")
             assert expected is not None

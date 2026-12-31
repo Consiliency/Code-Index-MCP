@@ -461,8 +461,8 @@ Index authority covers committed content on the registered tracked branch only.
 Tracked local edits refuse indexed queries until committed and reconciled; use
 native search during that interval. A failed or interrupted staged build publishes
 nothing. If the published index was healthy and is untouched, it stays in service and
-is judged by its own commit. A failed `reindex` tool call or a replaced index file
-leaves it refused until a rebuild; see [the support matrix](../SUPPORT_MATRIX.md) for
+is judged by its own commit, also after a failed `reindex` call. A replaced index file
+is refused until a rebuild; see [the support matrix](../SUPPORT_MATRIX.md) for
 the exact cases. Unregistered watcher contexts refuse mutation explicitly.
 Older registries that recorded `main` for an actual `master` repository need
 re-registration with the correct tracked branch.

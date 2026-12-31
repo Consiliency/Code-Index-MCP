@@ -305,11 +305,16 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
                 assert generation == initial_generation
                 assert not any(path.startswith("first/") for path in markers)
                 assert ("first", "cancelled-stage") in events
+                settled_checkpoint = _without_start_time(
+                    await asyncio.to_thread(_checkpoint_snapshot, repo)
+                )
+                # The cancelled writer left the index in service, so the waiting one is
+                # admitted. Its scope does not cover the commit: it publishes nothing.
+                assert state == "ready" and reason == "partial_index_failure"
                 release_contender.set()
                 release["second"].set()
                 (second_result,) = await asyncio.gather(jobs[1], return_exceptions=True)
-                assert state != "ready" and reason == "partial_index_failure"
-                assert second_result.is_error and not progress["second"].is_set()
+                assert second_result.is_error and progress["second"].is_set()
                 final_generation, _, _, final_markers = await asyncio.to_thread(observe_generation)
                 assert final_generation == initial_generation
                 assert not final_markers
@@ -318,9 +323,6 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
                 assert (
                     held_checkpoint == first_checkpoint
                 ), "waiting writer changed checkpoint files"
-                settled_checkpoint = _without_start_time(
-                    await asyncio.to_thread(_checkpoint_snapshot, repo)
-                )
                 assert settled_checkpoint == first_checkpoint
                 record_property(
                     "tasks_observation",
@@ -328,10 +330,10 @@ async def test_checkpoint_ownership_across_real_reindex_writers(
                         "observation_ids": {
                             "writer": "waiting-writer:first-progress",
                             "reader": "waiting-writer:final-checkpoint-and-generation",
-                            "contender": "waiting-writer:second-refusal",
+                            "contender": "waiting-writer:second-failure",
                             "retrieval": "waiting-writer:first-worker-return",
                         },
-                        "contender_disposition": "refused",
+                        "contender_disposition": "failed",
                         "checkpoints": [
                             _checkpoint_observation(snapshot)
                             for snapshot in (first_checkpoint, held_checkpoint, settled_checkpoint)

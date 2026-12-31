@@ -13,10 +13,12 @@ import mcp.types as types
 
 from mcp_server.cli.task_runtime import SafeTaskProtocolError, TaskContext
 from mcp_server.core.repo_resolver import (
+    INDEX_KEPT_IN_SERVICE,
     RepositoryMutationCancelled,
     RepositoryMutationDisabled,
     RepositoryMutationNeedsRebuild,
     RepositoryMutationOwnerChanged,
+    kept_index_note,
     run_repository_mutation,
 )
 from mcp_server.dispatcher.dispatcher_enhanced import (
@@ -42,6 +44,7 @@ REINDEX_OWNER_CHANGED_HINT = "Check the current repository status before retryin
 REINDEX_CANCELLED_NEEDS_REBUILD = (
     "Reindex cancelled without publishing a generation; a full rebuild is required."
 )
+REINDEX_CANCELLED_INDEX_KEPT = f"{REINDEX_CANCELLED_UNPUBLISHED} {INDEX_KEPT_IN_SERVICE}"
 
 
 def reindex_failure_effect() -> dict[str, Any]:
@@ -280,9 +283,10 @@ async def run_reindex_task(
         return outcome
 
     mutation_returned = False
+    index_kept = False
 
     def mutate_with_checkpoint() -> tuple[dict[str, Any], dict[str, Any]] | types.CallToolResult:
-        nonlocal mutation_returned
+        nonlocal index_kept, mutation_returned
         with lock_registry.acquire(ctx.repo_id, repo_path=ctx.workspace_root):
             effect: dict[str, Any] = {}
 
@@ -300,6 +304,7 @@ async def run_reindex_task(
             except RepositoryMutationCancelled as exc:
                 outcome = exc.outcome
                 effect = staged_reindex_failure_effect(exc.sync)
+                index_kept = kept_index_note(exc.sync) == INDEX_KEPT_IN_SERVICE
             except (
                 RepositoryMutationDisabled,
                 RepositoryMutationNeedsRebuild,
@@ -308,12 +313,12 @@ async def run_reindex_task(
                 # The ordinary dispatcher owns the public refusal envelopes.
                 from mcp_server.cli.stdio_runner import _to_call_tool_result
                 from mcp_server.cli.tool_handlers import (
-                    _scoped_rebuild_required,
+                    _scoped_reindex_failure,
                     _staged_rebuild_failure,
                 )
 
                 refusal = (
-                    _scoped_rebuild_required()
+                    _scoped_reindex_failure(exc.sync)
                     if isinstance(exc, RepositoryMutationNeedsRebuild)
                     else _staged_rebuild_failure(exc.sync)
                 )
@@ -368,7 +373,9 @@ async def run_reindex_task(
             status_message = REINDEX_CANCELLED_PUBLISHED
         merge_note = status_message
         if staged_effect.get("cause") == "partial_index_failure":
-            merge_note = REINDEX_CANCELLED_NEEDS_REBUILD
+            merge_note = (
+                REINDEX_CANCELLED_INDEX_KEPT if index_kept else REINDEX_CANCELLED_NEEDS_REBUILD
+            )
         payload = {
             **staged_effect,
             "path": str(target_path),

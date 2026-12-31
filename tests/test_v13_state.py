@@ -235,7 +235,8 @@ def test_scoped_mutation_serves_published_reads_and_publishes_only_clean_outcome
         else:
             with pytest.raises((RuntimeError, ValueError)):
                 run_repository_mutation(resolver, ctx, mutate)
-            assert not resolver.classify(path).ready
+            # A failure stays on record, but the published index was not touched.
+            assert resolver.classify(path).ready is (outcome != "unregister")
             after = RepositoryRegistry(server.registry.registry_path).get(repo_id)
             if outcome == "unregister":
                 assert after is None

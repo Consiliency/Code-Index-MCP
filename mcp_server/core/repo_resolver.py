@@ -41,8 +41,39 @@ class RepositoryMutationCancelled(RuntimeError):
         self.sync = sync
 
 
+INDEX_KEPT_IN_SERVICE = "The previous index was not changed and stays in service."
+INDEX_KEPT_NOT_CURRENT = (
+    "The previous index was not changed, but it does not match the current checkout."
+)
+
+
+def kept_index_note(sync: Any) -> Optional[str]:
+    """What to say of the previous index after a failed update; None if it needs a rebuild."""
+    if getattr(sync, "previous_generation_serving", False) is not True:
+        return None
+    readiness = getattr(sync, "readiness", None) or {}
+    if readiness.get("ready") is True:
+        return INDEX_KEPT_IN_SERVICE
+    outdated = (
+        RepositoryReadinessState.STALE_COMMIT.value,
+        RepositoryReadinessState.WRONG_BRANCH.value,
+    )
+    return INDEX_KEPT_NOT_CURRENT if readiness.get("state") in outdated else None
+
+
 class RepositoryMutationNeedsRebuild(RuntimeError):
-    """A failed scoped mutation recorded persistent failure on the active generation."""
+    """A failed scoped mutation was not published, and its failure is on record.
+
+    ``kept_index_note(sync)`` says whether the previous index stays in service.
+    Without one, only a rebuild of the whole repository helps.
+    """
+
+    def __init__(self, sync: IndexSyncResult):
+        super().__init__(
+            "Scoped index update failed. "
+            f"{kept_index_note(sync) or 'The index requires a full rebuild.'}"
+        )
+        self.sync = sync
 
 
 class RepositoryMutationOwnerChanged(RuntimeError):
@@ -440,9 +471,7 @@ class RepoResolver:
                 if outcome and isinstance(outcome[0], dict) and outcome[0].get("cancelled"):
                     raise RepositoryMutationCancelled(outcome[0], sync=sync)
                 if sync.failure_recorded:
-                    raise RepositoryMutationNeedsRebuild(
-                        "Scoped index update requires a full rebuild"
-                    )
+                    raise RepositoryMutationNeedsRebuild(sync)
                 if (
                     getattr(sync, "previous_generation_serving", False) is True
                     or sync.failed_database_retained

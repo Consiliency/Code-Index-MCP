@@ -3398,7 +3398,7 @@ def verify_tools_worker_shapes(observation: dict, variant: str, catalogs: dict) 
     verify_tools_projection(observation)
     case_id = f"tools.reindex.task_result.{variant}"
     require(
-        observation["schema"] == "mcp_protocol_tools_worker_shape.v2"
+        observation["schema"] == "mcp_protocol_tools_worker_shape.v3"
         and observation["case_id"] == case_id
         and observation["evidence_kind"] == "injected_handler"
         and observation["fixture"] == "direct_reindex_worker"
@@ -3411,7 +3411,7 @@ def verify_tools_worker_shapes(observation: dict, variant: str, catalogs: dict) 
     before = observation["storage_before"]
     after = observation["storage_after"]
     if cancelled:
-        verify_tools_reindex_failure_effect(before, after, retry=False)
+        verify_tools_reindex_failure_effect(before, after, served=True)
     else:
         verify_tools_reindex_publication(before, after)
     rows = []
@@ -3427,7 +3427,8 @@ def verify_tools_worker_shapes(observation: dict, variant: str, catalogs: dict) 
             and (payload.get("error") is None if not cancelled else
                  payload["lexical_rows"] is None and payload["durable_files"] is None
                  and payload["cause"] == "partial_index_failure"
-                 and payload["generation_published"] is False)
+                 and payload["generation_published"] is False
+                 and payload["merge_note"].endswith(TOOLS_INDEX_KEPT))
             and (cancelled or payload["indexed_files"] == int(variant == "file")),
             "tools_worker_shape",
         )
@@ -3587,17 +3588,25 @@ def tools_generation_files(state: dict) -> set[str]:
     return set(files)
 
 
+TOOLS_INDEX_KEPT = "The previous index was not changed and stays in service."
+
+
 def verify_tools_reindex_failure_effect(
-    before: dict, after: dict, *, retry: bool, replaced_files: frozenset[str] = frozenset(),
+    before: dict, after: dict, *, served: bool, replaced_files: frozenset[str] = frozenset(),
 ) -> frozenset[str]:
+    """A failed call leaves the index as it found it: ``served`` before and after, or neither.
+
+    The failure is on record in both cases. An index that is not served before
+    carries an earlier failure.
+    """
+    readiness = "ready" if served else "missing_provenance"
     previous = tools_generation_files(before)
     current = tools_generation_files(after)
     require(
-        before["reason"] == ("partial_index_failure" if retry else None)
-        and before["readiness"] == ("missing_provenance" if retry else "ready")
-        and before["queryable"] is (not retry)
+        before["reason"] == (None if served else "partial_index_failure")
+        and before["readiness"] == after["readiness"] == readiness
+        and before["queryable"] is after["queryable"] is served
         and after["reason"] == "partial_index_failure"
-        and after["readiness"] == "missing_provenance" and after["queryable"] is False
         and before["selected_generation_sha256"] == after["selected_generation_sha256"]
         and before["selected_file_sha256"] == after["selected_file_sha256"]
         and len(current - previous) == 1 and previous - current == replaced_files,
@@ -3620,7 +3629,7 @@ def verify_tools_reindex_publication(before: dict, after: dict) -> None:
 def verify_tools_reindex_file_outcomes(observation: dict, era: str) -> None:
     verify_tools_projection(observation)
     require(
-        observation["schema"] == "mcp_protocol_tools_reindex_file.v3"
+        observation["schema"] == "mcp_protocol_tools_reindex_file.v4"
         and observation["fixture"] == "sdk_stdio_file_mutation"
         and observation["evidence_kind"] == "injected_handler"
         and observation["protocol"] == era
@@ -3672,16 +3681,19 @@ def verify_tools_reindex_file_outcomes(observation: dict, era: str) -> None:
         previous_after = after
         if branch == 11:
             verify_tools_output_schema(schema, payload, malformed=({}, {**payload, "mutation_performed": False}))
+            # The fixture replaces the index file before ``staged_failed``.
+            served = variant != "staged_failed"
             require(
                 case["code"] == payload.get("code") == "reindex_failed"
                 and payload["error"] == "Reindex failed"
+                and payload["details"].endswith(TOOLS_INDEX_KEPT) is served
                 and payload["cause"] == "partial_index_failure"
                 and payload["generation_published"] is False
                 and payload["hint"] == "Reindex the registered repository without a file or nested path scope.",
                 "tools_reindex_failed_outcome",
             )
             failed_files = verify_tools_reindex_failure_effect(
-                before, after, retry=variant == "staged_failed", replaced_files=failed_files,
+                before, after, served=served, replaced_files=failed_files,
             )
         elif variant == "staged_stale_source":
             tools_generation_files(before)
@@ -5218,7 +5230,7 @@ TASKS_OBSERVATIONS = {
         _TASK_WRITER_PREFIX + "[waiting-writer]": {
             "checkpoint_unchanged": True, "generation_unchanged": True,
             "unpublished_marker_absent": True, "fence_reacquired": True,
-            "contender_disposition": "refused",
+            "contender_disposition": "failed",
         },
         _TASK_WRITER_PREFIX + "[late-finalizer]": {
             "checkpoint_unchanged": True, "owner_clear_preceded_next_lock": True,
@@ -7822,7 +7834,7 @@ CLAIMS_MATRIX_REVIEWED_TEXT = (
     (
         "staged builds",
         b"\nDuring a staged rebuild or incremental update ", b" Mutating tools\n(`reindex`, ",
-        "0a5d2c431eaf5d13f89799c6604ec6b88812a911903e74b2fe9cc091af234c15",
+        "b5ee8e01bf7cc2c565981436d79a2a928c08d77b7c69833baf655b083848ad2e",
     ),
     (
         "summarization runtime",

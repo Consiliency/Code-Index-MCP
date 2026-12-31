@@ -467,6 +467,7 @@ def test_classifies_stale_commit(tmp_path):
         )
     )
     assert readiness.state == RepositoryReadinessState.STALE_COMMIT
+    assert readiness.remediation.startswith("Run `mcp-index repository sync` ")
 
 
 def test_classifies_wrong_branch(tmp_path):

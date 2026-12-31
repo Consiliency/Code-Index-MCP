@@ -60,6 +60,7 @@ from ..health.repository_readiness import (
     RepositoryReadiness,
     RepositoryReadinessState,
     coverage_from_marker,
+    fresh_readiness,
     published_grammar_degradation,
     published_semantic_incomplete,
 )
@@ -87,7 +88,7 @@ from .sqlite_store import (
     SQLiteStore,
     read_grammar_degradation,
 )
-from .store_registry import StoreRegistry
+from .store_registry import INDEX_FILE_REPLACED, StoreRegistry
 
 
 def should_reindex_for_branch(current: Optional[str], tracked: Optional[str]) -> bool:
@@ -174,7 +175,8 @@ class IndexSyncResult:
     #: published generation, whose text is complete, or of a scoped update that
     #: was dropped for that reason alone. None when nothing is missing.
     semantic_incomplete: Optional[Dict[str, Any]] = None
-    #: Nothing was published, and the intact previous generation still serves.
+    #: Nothing was published, and the intact previous generation was kept. Its
+    #: own commit decides whether it serves; a failed build says so in ``readiness``.
     previous_generation_serving: bool = False
     #: The registry recorded failure against the admitted owner.
     failure_recorded: bool = False
@@ -921,7 +923,6 @@ class GitAwareIndexManager:
         )
         result = self._rebuild_repository_index_locked(
             repo_id,
-            keep_index_on_failure=True,
             changes=ChangeSet(added=created, modified=modified, deleted=deleted, renamed=[]),
             changes_commit=current_commit,
             expected_registration_id=repo_info.registration_id,
@@ -1234,7 +1235,6 @@ class GitAwareIndexManager:
         }:
             return self._rebuild_repository_index_locked(
                 repo_id,
-                keep_index_on_failure=True,
                 force_full=force_full,
                 expected_registration_id=repo_info.registration_id,
                 require_auto_sync=require_auto_sync,
@@ -1296,7 +1296,6 @@ class GitAwareIndexManager:
                 )
                 return self._rebuild_repository_index_locked(
                     repo_id,
-                    keep_index_on_failure=True,
                     changes=ChangeSet(added=[], modified=[], deleted=[], renamed=[]),
                     changes_commit=current_commit,
                     expected_registration_id=repo_info.registration_id,
@@ -1388,7 +1387,6 @@ class GitAwareIndexManager:
             text_only = False
         return self._rebuild_repository_index_locked(
             repo_id,
-            keep_index_on_failure=True,
             changes=changes,
             changes_commit=current_commit if changes is not None else None,
             force_full=force_full,
@@ -1633,7 +1631,6 @@ class GitAwareIndexManager:
         expected_registration_id: Optional[str] = None,
         require_auto_sync: bool = False,
         expected_owner=None,
-        keep_index_on_failure: bool = False,
         verify_stage=None,
         changes_commit: Optional[str] = None,
         full_reason: Optional[str] = None,
@@ -1646,7 +1643,9 @@ class GitAwareIndexManager:
         When only semantic work fails, a full or incremental build still
         publishes its complete text, marked semantic-incomplete. A scoped
         update, or a build stopped by shutdown, is dropped instead and the
-        published generation goes back into service. ``text_only`` skips the
+        published generation goes back into service. After any other failure the
+        published generation stays in service too, if it was healthy before and
+        its file is untouched, but the failure stays on record. ``text_only`` skips the
         semantic work of a build whose predecessor may have died doing it.
         ``semantic_retry`` marks a build with no text to index: unless it makes
         progress, whatever stops it, the published generation goes back into
@@ -1845,6 +1844,21 @@ class GitAwareIndexManager:
                 published_intact
                 and getattr(current, "staleness_reason", None) == "index_publication_pending"
                 and index_identity(repo_info.index_path, repo_info.index_generation) == index_file
+            )
+
+        def index_replaced() -> bool:
+            """Whether the healthy index file that the build began with was replaced."""
+            current = self.registry.get_repository(repo_id)
+            if (
+                current is None
+                or not published_intact
+                or current.index_generation != repo_info.index_generation
+            ):
+                return False
+            # A reader that noticed it has recorded this over the build's own fence.
+            return (
+                current.staleness_reason == "partial_index_failure"
+                or index_identity(repo_info.index_path, repo_info.index_generation) != index_file
             )
 
         semantic_retry = semantic_retry and semantic_optional and published_intact
@@ -2489,11 +2503,10 @@ class GitAwareIndexManager:
                 if not previous_generation_serving:
                     # The failure stays recorded, so nothing repeats this build
                     # at once, but it does not take the untouched index out of
-                    # service. The ``reindex`` tool promises that its failure
-                    # does, for a path as well as for the whole repository.
-                    index_kept = end_build(
-                        index_kept=untouched and keep_index_on_failure, failed=True
-                    )
+                    # service.
+                    if index_replaced():
+                        error = f"{INDEX_FILE_REPLACED}. The update ended with: {error}"
+                    index_kept = end_build(index_kept=untouched, failed=True)
                     failure_recorded = self.registry.fail_generation_mutation(
                         repo_id,
                         error=error,
@@ -2558,6 +2571,9 @@ class GitAwareIndexManager:
                 commit=current_commit,
                 error=error,
                 files_processed=result.files_processed,
+                readiness=(
+                    self._kept_index_readiness(repo_id) if previous_generation_serving else None
+                ),
                 semantic=result.semantic,
                 duration_seconds=(datetime.now() - start_time).total_seconds(),
                 code=exc.code if isinstance(exc, StagedRebuildError) else None,
@@ -2570,10 +2586,18 @@ class GitAwareIndexManager:
         except (KeyboardInterrupt, SystemExit) as exc:
             # Ctrl+C is a shutdown request. The owner record is about to go,
             # and without it readers would refuse the untouched generation.
+            interrupted = f"The update was interrupted ({type(exc).__name__})"
             if mutation_admitted and index_untouched():
-                release_index(f"The update was interrupted ({type(exc).__name__})")
+                release_index(interrupted)
             else:
                 end_build(index_kept=False, failed=after_failure)
+                if mutation_admitted and index_replaced():
+                    self.registry.fail_generation_mutation(
+                        repo_id,
+                        error=f"{INDEX_FILE_REPLACED}. {interrupted}",
+                        expected_registration_id=repo_info.registration_id,
+                        expected_generation=repo_info.index_generation,
+                    )
             raise
         finally:
             if force_full:
@@ -2597,6 +2621,14 @@ class GitAwareIndexManager:
                 clear_rebuild_owner(repo_path, build_owner["token"])
             if mutation_admitted:
                 release_rebuild_memory(repo_id)
+
+    def _kept_index_readiness(self, repo_id: str) -> Optional[Dict[str, Any]]:
+        """Whether the index that a failed build left alone is in service now."""
+        current = self.registry.get_repository(repo_id)
+        if current is None:
+            return None
+        with fresh_readiness():
+            return ReadinessClassifier.classify_registered(current).to_dict()
 
     def _release_generation(
         self,
@@ -2626,7 +2658,7 @@ class GitAwareIndexManager:
             return True
         self.registry.fail_generation_mutation(
             repo_info.repository_id,
-            error="Index file replaced outside generation publication; rebuild required",
+            error=INDEX_FILE_REPLACED,
             **owner,
         )
         return False

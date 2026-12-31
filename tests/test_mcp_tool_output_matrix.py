@@ -540,6 +540,11 @@ async def test_reindex_serializes_file_failure_safely(tmp_path, monkeypatch, era
                 finally:
                     source.write_bytes(committed)
                 await observe("staged_ready_failed", whole)
+                # The untouched index still serves. A file put in its place does not.
+                published = Path(backend.registry.get(repo_id).index_path)
+                copy = published.with_name("replacement.tmp")
+                copy.write_bytes(published.read_bytes())
+                copy.replace(published)
                 await observe("scoped_recovery_refused", {"path": str(source)})
                 await observe("staged_failed", whole)
             await observe("staged_recovered", whole)
@@ -553,7 +558,7 @@ async def test_reindex_serializes_file_failure_safely(tmp_path, monkeypatch, era
                 await observe("directory_failed", {"path": str(directory)})
 
     evidence = {
-        "schema": "mcp_protocol_tools_reindex_file.v3",
+        "schema": "mcp_protocol_tools_reindex_file.v4",
         "protocol": era,
         "fixture": "sdk_stdio_file_mutation",
         "evidence_kind": "injected_handler",
@@ -1011,10 +1016,11 @@ async def test_known_reindex_task_payload_shapes(tmp_path, monkeypatch, variant)
         assert payload["cancelled"] is cancelled
         if cancelled:
             assert payload["lexical_rows"] is None and payload["durable_files"] is None
-            assert (
-                payload["merge_note"]
-                == "Reindex cancelled without publishing a generation; a full rebuild is required."
+            assert payload["merge_note"] == (
+                "Reindex cancelled without publishing a generation. "
+                "The previous index was not changed and stays in service."
             )
+            assert after["readiness"] == "ready"
             assert payload["mutation_performed"] is True
             assert payload["generation_published"] is False
             assert payload["cause"] == after["reason"] == "partial_index_failure"
@@ -1063,7 +1069,7 @@ async def test_known_reindex_task_payload_shapes(tmp_path, monkeypatch, variant)
                     "text_matches": True,
                 }
         observation = {
-            "schema": "mcp_protocol_tools_worker_shape.v2",
+            "schema": "mcp_protocol_tools_worker_shape.v3",
             "case_id": f"tools.reindex.task_result.{variant}",
             "evidence_kind": "injected_handler",
             "fixture": "direct_reindex_worker",

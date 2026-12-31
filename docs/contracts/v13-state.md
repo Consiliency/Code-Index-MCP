@@ -47,9 +47,9 @@ closed read-only reader leaves them behind). A generation whose sidecars remain,
 that any process the server can inspect through `/proc` has open, is skipped; on POSIX an unlinked file
 stays readable to existing descriptors; and the immediately previous generation is
 always retained. After an interrupted or failed build, a published generation that
-was healthy and is untouched stays in service and is judged by its own commit.
-Otherwise, and after a failed `reindex` tool call, it is refused until a validated
-rebuild succeeds. The exact cases are in
+was healthy and is untouched stays in service and is judged by its own commit. The
+same holds after a failed or cancelled `reindex` call; the failure stays on record.
+Otherwise it is refused until a validated rebuild succeeds. The exact cases are in
 [the support matrix](../SUPPORT_MATRIX.md). Recovery never deletes
 live SQLite/Qdrant data to simulate rollback.
 

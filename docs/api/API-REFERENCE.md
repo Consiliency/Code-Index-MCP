@@ -326,7 +326,9 @@ The request returns when the work is finished. There is no job to query.
 contains `status` and `message`.
 
 **Errors:** 403 for a path outside the repository or `MCP_ALLOWED_ROOTS`, 404 for a missing path, 409
-if the rebuild was refused or failed, 503 if the repository is not available.
+if the rebuild was refused or failed, 500 if indexing `path` failed, 503 if the
+repository is not available. After a failure the previous index stays in service if
+it was ready before, its file was not changed and it matches the current commit.
 
 ### System Status and Health
 

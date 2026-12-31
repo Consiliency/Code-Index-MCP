@@ -33,6 +33,7 @@ from mcp_server.cli import tool_handlers
 from mcp_server.cli.bootstrap import initialize_stateless_services, timeout, validate_index
 from mcp_server.cli.handshake import HandshakeGate
 from mcp_server.cli.task_reindex import (
+    REINDEX_CANCELLED_INDEX_KEPT,
     REINDEX_CANCELLED_NEEDS_REBUILD,
     REINDEX_CANCELLED_PUBLISHED,
     REINDEX_CANCELLED_UNPUBLISHED,
@@ -48,6 +49,7 @@ from mcp_server.cli.task_runtime import (
 )
 from mcp_server.client_types import SEARCH_ERROR_LABELS
 from mcp_server.config.index_folder import keep_out_of_git
+from mcp_server.core.repo_resolver import INDEX_KEPT_IN_SERVICE, INDEX_KEPT_NOT_CURRENT
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
 from mcp_server.dispatcher.simple_dispatcher import SimpleDispatcher
 from mcp_server.health.repository_readiness import ReadinessClassifier, RepositoryReadinessState
@@ -371,6 +373,7 @@ _REINDEX_FAILURE_EFFECT = {
     "mutation_performed": {"const": True},
     "generation_published": {"const": False},
 }
+_REINDEX_CANCELLED_FAILED = [REINDEX_CANCELLED_NEEDS_REBUILD, REINDEX_CANCELLED_INDEX_KEPT]
 _REINDEX_OWNER_CHANGED_EFFECT = {
     "cause": {"const": "repository_owner_changed"},
     "hint": {"const": REINDEX_OWNER_CHANGED_HINT},
@@ -1044,6 +1047,14 @@ def _build_tool_list() -> list[types.Tool]:
                                 "enum": [
                                     "The scoped update failed and the index requires a full rebuild.",
                                     "The staged repository rebuild did not publish an index.",
+                                    *(
+                                        f"{failed} {kept}"
+                                        for failed in (
+                                            "The scoped update failed.",
+                                            "The staged repository rebuild did not publish an index.",
+                                        )
+                                        for kept in (INDEX_KEPT_IN_SERVICE, INDEX_KEPT_NOT_CURRENT)
+                                    ),
                                 ]
                             },
                             "readiness": {"type": ["object", "null"]},
@@ -1134,6 +1145,7 @@ def _build_tool_list() -> list[types.Tool]:
                                             "enum": [
                                                 REINDEX_CANCELLED_UNPUBLISHED,
                                                 REINDEX_CANCELLED_NEEDS_REBUILD,
+                                                REINDEX_CANCELLED_INDEX_KEPT,
                                                 REINDEX_CANCELLED_PUBLISHED,
                                             ]
                                         },
@@ -1156,9 +1168,7 @@ def _build_tool_list() -> list[types.Tool]:
                                         ),
                                         {
                                             "properties": {
-                                                "merge_note": {
-                                                    "const": REINDEX_CANCELLED_NEEDS_REBUILD
-                                                }
+                                                "merge_note": {"enum": _REINDEX_CANCELLED_FAILED}
                                             },
                                             "required": ["merge_note"],
                                         },
@@ -1180,9 +1190,7 @@ def _build_tool_list() -> list[types.Tool]:
                                         {
                                             "properties": {
                                                 **_REINDEX_FAILURE_EFFECT,
-                                                "merge_note": {
-                                                    "const": REINDEX_CANCELLED_NEEDS_REBUILD
-                                                },
+                                                "merge_note": {"enum": _REINDEX_CANCELLED_FAILED},
                                             },
                                             "required": list(_REINDEX_FAILURE_EFFECT),
                                             "not": {

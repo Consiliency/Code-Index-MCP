@@ -833,7 +833,7 @@ class IndexItClient:
         else:
             scope = str(self.workspace_root or Path.cwd())
         if isinstance(self.dispatcher, SimpleDispatcher):
-            # A build would take the index out of service before it fails.
+            # It only reads, so a build could only fail.
             return ClientReindexResult(
                 path=str(path) if path is not None else scope,
                 mode=None,

@@ -571,7 +571,10 @@ class ReadinessClassifier:
                 remediation = f"Run {REINDEX} to quarantine the unproven index and rebuild it."
             elif current_commit and last_indexed_commit and current_commit != last_indexed_commit:
                 state = RepositoryReadinessState.STALE_COMMIT
-                remediation = f"Run {REINDEX} to update the repository index to the current commit."
+                remediation = (
+                    "Run `mcp-index repository sync` to update the repository index to the "
+                    "current commit. If that does not help, reindex the whole repository."
+                )
             elif live_git_required and not tracked_tree_clean:
                 state = RepositoryReadinessState.STALE_COMMIT
                 remediation = "Commit or discard tracked edits before querying the committed index."
