@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sqlite3
@@ -12,10 +13,17 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 
+from mcp_server import gateway
 from mcp_server.artifacts.artifact_upload import IndexArtifactUploader
+from mcp_server.cache import CacheManagerFactory, QueryResultCache
 from mcp_server.core import parse_failures
-from mcp_server.core.parse_failures import MAX_PARSE_FAILURES_PER_PLUGIN, parse_failure_reason
+from mcp_server.core.parse_failures import (
+    MAX_PARSE_FAILURES_PER_PLUGIN,
+    parse_failure_reason,
+    shown_names,
+)
 from mcp_server.plugins.csharp_plugin.plugin import Plugin as CSharpPlugin
 from mcp_server.plugins.generic_treesitter_plugin import GenericTreeSitterPlugin
 from mcp_server.plugins.language_registry import LANGUAGE_CONFIGS
@@ -23,7 +31,9 @@ from mcp_server.plugins.python_plugin.plugin import Plugin as PythonPlugin
 from mcp_server.plugins.sandboxed_plugin import SandboxedPlugin
 from mcp_server.sandbox.capabilities import CapabilitySet
 from mcp_server.sandbox.supervisor import SandboxCallError, SandboxTimeout
+from mcp_server.security import AuthManager, SecurityConfig, UserRole
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
+from tests.test_embedding_provenance import _FakeProvenanceProvider
 from tests.test_v13_data_storage import _build_semantic_fixture, runtime  # noqa: F401
 
 NESTED = "\n" + ">" * 2000 + " deep\n"
@@ -126,12 +136,14 @@ def test_nested_markdown_does_not_block_the_index(server):
     assert status["grammars"]["repositories_degraded"] == []
 
 
-def test_first_build_and_later_commits_and_repair(server):
+def test_first_build_and_later_commits_and_repair(server, caplog):
     _commit(server.repo, {"deep.md": "# Deep\n" + NESTED})
     first = server.sync()
     assert first.action == "full_index", first.error
     assert first.degraded_languages is None
     assert _listed(first.readiness) == ["deep.md"]
+    # `mcp-index repository sync` prints warnings of the build, as for a missing grammar.
+    assert "1 file(s) could not be parsed: deep.md" in caplog.text
 
     # A later commit publishes, and keeps the notice.
     _commit(server.repo, {"new.py": "def later():\n    return 1\n"})
@@ -181,13 +193,32 @@ def test_another_parser_version_tries_the_file_again_once(server, monkeypatch):
     monkeypatch.setattr(parse_failures, "parser_versions", lambda: "next")
     monkeypatch.setattr("mcp_server.storage.sqlite_store.parser_versions", lambda: "next")
     assert server.manager.recoverable_degraded_languages(server.info()) == {"markdown"}
-    again = server.sync()
+    parsed = []
+    index_file = SandboxedPlugin.indexFile
+
+    def record(self, path, content):
+        parsed.append(Path(path).name)
+        return index_file(self, path, content)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(SandboxedPlugin, "indexFile", record)
+        again = server.sync()
+    assert parsed == ["deep.md"]
     assert again.action == "incremental_update" and _listed(again.readiness) == ["deep.md"]
     # It failed there too. Neither version starts another build, so two servers
     # of different versions do not take turns.
     assert server.sync().action == "up_to_date"
     monkeypatch.undo()
     assert server.manager.recoverable_degraded_languages(server.info()) == frozenset()
+
+
+def test_a_parser_version_that_can_read_the_file_ends_the_notice(server, monkeypatch):
+    _commit(server.repo, {"deep.md": "# Deep\n" + NESTED})
+    assert _listed(server.sync().readiness) == ["deep.md"]
+    monkeypatch.setattr(parse_failures, "parser_versions", lambda: "next")
+    monkeypatch.setattr("mcp_server.storage.sqlite_store.parser_versions", lambda: "next")
+    monkeypatch.setattr(SandboxedPlugin, "indexFile", _any_text)
+    assert server.sync().readiness["coverage"] == {"state": "complete"}
 
 
 def test_limit_counts_the_whole_index(server):
@@ -201,8 +232,14 @@ def test_limit_counts_the_whole_index(server):
     _commit(server.repo, {"onemore.md": "# One more\n" + NESTED})
     refused = server.sync()
     assert refused.action == "failed"
-    assert "markdown_plugin could not parse 6 of its 8 files" in refused.error
+    reason = "markdown_plugin could not parse 6 of its 8 files"
+    assert reason in refused.error
     assert server.sync(force_full=True).action == "failed"
+    # Next to the advice to build again, which alone would not help.
+    answer = server.call("search_code", query="giraffe")
+    assert answer["code"] == "index_unavailable" and reason in answer["remediation"]
+    (row,) = server.call("get_status")["repositories"]
+    assert reason in row["remediation"] and "onemore.md" not in row["remediation"]
 
     # A repair in the same commit as a new bad file makes room for it.
     _commit(server.repo, {"deep0.md": "# Fine\n"})
@@ -223,11 +260,37 @@ def test_plugin_that_fails_on_all_of_several_files_fails_the_build(server):
     assert _listed(result.readiness) == ["guide.md"]
 
 
+def test_deleting_the_last_good_file_of_a_plugin_does_not_block(server):
+    _commit(server.repo, {"guide.md": "# A\n" + NESTED, "other.md": "# B\n" + NESTED})
+    assert server.sync().action == "full_index"
+    _commit(server.repo, {"good.md": None})
+    result = server.sync()
+    assert result.action == "incremental_update", result.error
+    assert _listed(result.readiness) == ["guide.md", "other.md"]
+    # Nor does any later build, also with a file under a new name.
+    _git(server.repo, "mv", "other.md", "renamed.md")
+    _commit(server.repo, {"new.py": "x = 1\n"})
+    assert server.sync().action == "incremental_update"
+    result = server.sync(force_full=True)
+    assert result.action == "full_index", result.error
+    assert _listed(result.readiness) == ["guide.md", "renamed.md"]
+
+
 def test_html_and_css_share_the_limit_of_their_plugin():
     failures = [{"path": "a.html", "language": "html"}, {"path": "a.css", "language": "css"}]
-    refusal = parse_failures.too_many_parse_failures(failures, {"html": 1, "css": 1})
+    refuse = parse_failures.too_many_parse_failures
+    refusal = refuse(failures, {"html": 1, "css": 1}, first_build=True)
     assert refusal and "html_css_plugin could not parse 2 of its 2" in refusal
-    assert parse_failures.too_many_parse_failures(failures, {"html": 2, "css": 1}) is None
+    assert refuse(failures, {"html": 2, "css": 1}, first_build=True) is None
+    assert refuse(failures, {"html": 1, "css": 1}, first_build=False) is None
+
+
+def test_names_in_a_message_stay_on_one_line_and_short():
+    assert shown_names(["a.md", "b\r\nc\u2028.md"]) == "a.md, b\\r\\nc\\u2028.md"
+    assert shown_names([f"{n}.md" for n in range(7)]) == "0.md, 1.md, 2.md, 3.md, 4.md and 2 more"
+    assert shown_names(["a.md"], total=3) == "a.md and 2 more"
+    assert shown_names([], total=3) == ""
+    assert len(shown_names(["x" * 5000])) < 120
 
 
 def _wrapped_disk_error() -> Exception:
@@ -359,6 +422,9 @@ def test_reindex_of_one_file_keeps_the_notice(server):
     assert _listed(server.sync().readiness) == ["guide.md"]
     answer = server.call("reindex", path=str(server.repo / "guide.md"))
     assert answer.get("mutation_performed") is True, answer
+    assert answer["incomplete_file_count"] == 1 and "(guide.md)" in answer["note"]
+    good = server.call("reindex", path=str(server.repo / "good.md"))
+    assert good.get("mutation_performed") is True and "note" not in good
     assert _listed(server.call("search_code", query="nothinghere")) == ["guide.md"]
 
 
@@ -413,6 +479,39 @@ def _no_memory(*_args, **_kwargs):
     raise MemoryError()
 
 
+@pytest.mark.parametrize("bad", [MAX_PARSE_FAILURES_PER_PLUGIN, MAX_PARSE_FAILURES_PER_PLUGIN + 1])
+def test_no_paid_work_starts_for_an_index_over_the_limit(runtime, monkeypatch, bad):  # noqa: F811
+    monkeypatch.setenv("MCP_PLUGIN_SANDBOX_DISABLE", "1")
+    repo, _registry, repo_id, _store, manager = runtime
+    _commit(repo, SEED)
+    _build_semantic_fixture(runtime, monkeypatch)
+    embedded = []
+    embed = _FakeProvenanceProvider.embed_with_provenance
+    index_file = PythonPlugin.indexFile
+
+    def record(self, texts, input_type="document"):
+        embedded.extend(texts)
+        return embed(self, texts, input_type)
+
+    def fail(self, path, content):
+        return _boom() if "newsentinel" in content else index_file(self, path, content)
+
+    monkeypatch.setattr(_FakeProvenanceProvider, "embed_with_provenance", record)
+    monkeypatch.setattr(PythonPlugin, "indexFile", fail)
+    _commit(
+        repo,
+        {
+            **{f"bad{n}.py": "newsentinel = 1\n" for n in range(bad)},
+            "ok.py": "def okfile():\n    return 1\n",
+        },
+    )
+    result = manager.sync_repository_index(repo_id, force_full=True)
+
+    over = bad > MAX_PARSE_FAILURES_PER_PLUGIN
+    assert result.action == ("failed" if over else "full_index"), result.error
+    assert any("okfile" in text for text in embedded) is not over
+
+
 @pytest.mark.parametrize("kind", ["generic", "csharp"])
 def test_plugins_that_go_on_after_a_failure_report_it(monkeypatch, kind):
     if kind == "generic":
@@ -423,37 +522,41 @@ def test_plugins_that_go_on_after_a_failure_report_it(monkeypatch, kind):
         target = "mcp_server.plugins.csharp_plugin.plugin.Plugin._extract_type_symbols"
         plugin = CSharpPlugin()
         name, text = "a.cs", "class Kept { }\n"
-    assert "parse_failure" not in plugin.indexFile(name, text)
+    assert "chunk_failure" not in plugin.indexFile(name, text)
 
-    monkeypatch.setattr(target, _boom)
-    shard = plugin.indexFile(name, text)
-    assert shard["parse_failure"] == "RecursionError"
-    assert "Kept" in [symbol["symbol"] for symbol in shard["symbols"]]
-
-    monkeypatch.setattr(target, _no_memory)
-    with pytest.raises(MemoryError):
-        plugin.indexFile(name, text)
+    # These failures never failed a build, whatever the error is.
+    for fail, reason in ((_boom, "RecursionError"), (_no_memory, "MemoryError")):
+        monkeypatch.setattr(target, fail)
+        shard = plugin.indexFile(name, text)
+        assert shard["chunk_failure"] == reason and "parse_failure" not in shard
+        assert "Kept" in [symbol["symbol"] for symbol in shard["symbols"]]
 
 
-def test_file_without_chunks_is_listed(server, monkeypatch):
-    """The host makes the chunks of most languages. It used to ignore a failure there."""
-    _commit(
-        server.repo,
-        {"a.go": "package a\nfunc Kept() int { return 1 }\n", "b.go": "package a\n// marker\n"},
-    )
+@pytest.mark.parametrize("fail_with", [_boom, _no_memory])
+def test_files_without_chunks_are_listed_but_not_counted(server, monkeypatch, fail_with):
+    """The host makes the chunks of most languages. A failure there never failed a build."""
+    names = [f"kept{n}.go" for n in range(MAX_PARSE_FAILURES_PER_PLUGIN + 2)]
+    _commit(server.repo, {name: "package a\nfunc Kept() int { return 1 }\n" for name in names})
     import chunker
 
     chunk_text = chunker.chunk_text
 
     def fail(text, language, **options):
-        return _boom() if "Kept" in text else chunk_text(text, language, **options)
+        return fail_with() if "Kept" in text else chunk_text(text, language, **options)
 
     monkeypatch.setattr(chunker, "chunk_text", fail)
     result = server.sync()
     assert result.action == "full_index", result.error
-    assert _listed(result.readiness) == ["a.go"]
-    rows = _rows(server, "a.go")
+    assert _listed(result.readiness) == names
+    rows = _rows(server, names[0])
     assert rows["chunks"] == [] and rows["symbols"] and len(rows["text"]) == 1
+    # An answer names the first few and counts the rest; the status names all.
+    answer = server.call("symbol_lookup", symbol="NoSuchSymbol")
+    assert answer["coverage"]["incomplete_file_count"] == len(names)
+    assert _listed(answer) == _listed(answer["readiness"]) == names[:5]
+    assert "kept4.go and 2 more" in answer["note"]
+    (row,) = server.call("get_status")["repositories"]
+    assert _listed(row) == names
 
 
 def test_marker_of_an_unknown_form_is_not_read_as_complete(server):
@@ -469,3 +572,85 @@ def test_marker_of_an_unknown_form_is_not_read_as_complete(server):
     os.utime(index)
     answer = server.call("search_code", query="nothinghere")
     assert answer["coverage"]["state"] == "degraded" and answer["coverage"]["unreadable"] is True
+
+
+@pytest.fixture
+def http(server, monkeypatch):
+    """GET routes of the gateway on the same repository, with its query cache."""
+    config = SecurityConfig(jwt_secret_key="k" * 32, rate_limit_requests=10_000)
+    auth = AuthManager(config)
+    resolver = server.manager.repo_resolver
+    cache = CacheManagerFactory.create_memory_cache()
+    asyncio.run(cache.initialize())
+    for name, value in {
+        "auth_manager": auth,
+        "security_config": config,
+        "get_repo_ctx": lambda request: resolver.resolve_ready(server.repo),
+        "repo_resolver": resolver,
+        "query_cache": QueryResultCache(cache),
+        "dispatcher": server.manager.dispatcher,
+    }.items():
+        monkeypatch.setattr(gateway, name, value)
+    monkeypatch.setattr(gateway.app.state, "auth_manager", auth, raising=False)
+    user = asyncio.run(
+        auth.create_user("reader", "Account-Pass-123!", email="r@test.local", role=UserRole.ADMIN)
+    )
+    client = TestClient(gateway.app, raise_server_exceptions=False)
+    client.headers["Authorization"] = f"Bearer {asyncio.run(auth.create_access_token(user))}"
+
+    def get(route: str, **params):
+        answer = client.get(route, params=params)
+        assert answer.status_code == 200, answer.text
+        header = answer.headers.get("X-Index-Coverage")
+        assert header is None or (header.isascii() and header.isprintable())
+        return answer.json(), header and json.loads(header)
+
+    yield get
+    asyncio.run(cache.shutdown())
+
+
+def test_http_answers_carry_the_notice_in_a_header(server, http):
+    assert server.sync().action == "full_index"
+    assert http("/search", q="giraffe")[1] is None
+
+    odd = "caf\u00e9\nx-evil: 1\x7f.md"
+    _commit(server.repo, {odd: "# Deep\nnewzebra\n" + NESTED})
+    result = server.sync()
+    assert _listed(result.readiness) == [odd], result.error
+    expected = {"state": "degraded", "incomplete_file_count": 1, "incomplete_files": [odd]}
+    for _cached in range(2):
+        for mode in ("auto", "bm25"):
+            hits, header = http("/search", q="giraffe", mode=mode)
+            assert [Path(hit["file"]).name for hit in hits] == ["good.md"]
+            assert header == expected
+        assert http("/search", q="nothinghere") == ([], expected)
+        found, header = http("/symbol", symbol="pad1")
+        assert found["symbol"] == "pad1" and header == expected
+        assert http("/symbol", symbol="NoSuchSymbol") == (None, expected)
+    # The note of the tools keeps such a name on one line.
+    note = server.call("search_code", query="nothinghere")["note"]
+    assert "caf\u00e9\\nx-evil: 1\\x7f.md" in note and note.isprintable()
+
+
+def test_http_header_names_a_missing_grammar_and_stays_short(server, http, monkeypatch):
+    assert server.sync().action == "full_index"
+    marker = {
+        "version": 1,
+        "languages": {"rust": {"grammars": ["rust"], "deferred_files": 3}},
+        "files": [
+            {"path": f"open/{n}{'\u00e9' * 100}.md", "language": "markdown", "reason": "x"}
+            for n in range(40)
+        ],
+    }
+    with closing(sqlite3.connect(server.info().index_path)) as conn, conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO index_config (config_key, config_value) VALUES (?, ?)",
+            ("grammar_degradation", json.dumps(marker)),
+        )
+    header = http("/search", q="nothinghere")[1]
+    assert header["unavailable_languages"] == ["rust"] and header["deferred_files"] == 3
+    assert header["incomplete_file_count"] == 40 and 0 < len(header["incomplete_files"]) <= 5
+    assert len(json.dumps(header)) <= 2000
+    monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(server.repo / "closed"))
+    header = http("/symbol", symbol="NoSuchSymbol")[1]
+    assert header["incomplete_file_count"] == 40 and "incomplete_files" not in header

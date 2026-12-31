@@ -48,6 +48,23 @@ answer is HTTP 503 with a `detail` object that contains `code`, `readiness` and
 `safe_fallback: "native_search"`. Exceptions: `/status` without a selector still
 answers, and `/reindex` without `path` rebuilds a missing, stale or damaged index.
 
+If the index is ready but lacks something, `/search` and `/symbol` answers have an
+`X-Index-Coverage` header, empty answers too. Then "not found" may only mean "not
+indexed", so search natively as well. The value is one line of ASCII JSON:
+
+```http
+X-Index-Coverage: {"state": "degraded", "incomplete_file_count": 1, "incomplete_files": ["docs/deep.md"]}
+```
+
+- `unavailable_languages` and `deferred_files`: languages left out because their
+  grammar is missing, and how many files that is
+- `incomplete_file_count` and `incomplete_files`: files that could not be parsed.
+  Text search finds them, but symbols and semantic results are missing. The count
+  is exact; at most 5 are named, and none outside `MCP_ALLOWED_ROOTS`
+- `unreadable`: `true` if another version recorded the gaps in an unknown form
+
+Fields without a value are left out. A complete index has no such header.
+
 If `MCP_ALLOWED_ROOTS` is set, `/symbol`, `/search`, `/search/term/{term}/stats`
 and the `/graph` routes leave out files outside it. See
 [the path guard](../security/path-guard.md).

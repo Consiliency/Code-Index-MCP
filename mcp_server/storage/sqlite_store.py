@@ -25,7 +25,12 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optio
 
 from ..config.env_vars import get_index_snapshot_stall_seconds
 from ..core.errors import TransientArtifactError
-from ..core.parse_failures import PARSE_FAILURE_KEY, parser_versions, too_many_parse_failures
+from ..core.parse_failures import (
+    CHUNK_FAILURE_KEY,
+    PARSE_FAILURE_KEY,
+    parser_versions,
+    too_many_parse_failures,
+)
 from ..core.path_resolver import PathResolver
 from ..indexing.friction import extract_friction_markers
 from ..indexing.github_issues import issue_history_dedupe_key
@@ -312,10 +317,9 @@ CHUNK_SCHEME_REBUILD_KEY = "chunk_scheme_rebuild_target"
 #: {language: {"grammars": [...], "deferred_files": n}}}``. Absent on a
 #: complete generation. Binaries older than #117 ignore it.
 #: Files their plugin could not parse, stored without some or all of their symbols
-#: and chunks (Consiliency/Code-Index-MCP#208), are listed in the same marker, so that
-#: older binaries treat the index as degraded too: ``"files": [{"path", "language",
-#: "reason"}]`` and ``"tried_with"``, the parser versions that failed on them. Both
-#: keys are absent when there are none.
+#: and chunks (Consiliency/Code-Index-MCP#208), are listed in the same marker:
+#: ``"files": [{"path", "language", "reason"}]`` and ``"tried_with"``, the parser
+#: versions that failed on them. Both keys are absent when there are none.
 GRAMMAR_DEGRADATION_KEY = "grammar_degradation"
 GRAMMAR_DEGRADATION_VERSION = 1
 
@@ -2671,35 +2675,38 @@ class SQLiteStore:
             "Languages left out for missing grammars, and files that could not be parsed",
         )
 
-    def files_with_parse_failure(self) -> List[Dict[str, str]]:
-        """Return the stored files their plugin could not parse, by path (#208)."""
+    def _files_with_failure(self, key: str) -> List[Dict[str, str]]:
+        """Return the stored files whose row records a failure under ``key``, by path."""
         with self._get_connection() as conn:
             rows = conn.execute(
                 "SELECT relative_path, language, metadata FROM files "
                 "WHERE COALESCE(is_deleted, 0) = 0 AND instr(metadata, ?) ORDER BY 1",
-                (f'"{PARSE_FAILURE_KEY}"',),
+                (f'"{key}"',),
             ).fetchall()
-        failures = []
-        for path, language, raw in rows:
-            reason = json.loads(raw).get(PARSE_FAILURE_KEY)
-            if reason:
-                failures.append(
-                    {
-                        "path": str(path),
-                        "language": str(language or "unknown"),
-                        "reason": str(reason),
-                    }
-                )
-        return failures
+        return [
+            {"path": str(path), "language": str(language or "unknown"), "reason": str(reason)}
+            for path, language, raw in rows
+            if (reason := json.loads(raw).get(key))
+        ]
 
-    def parse_failure_refusal(self) -> Optional[str]:
-        """Say why this index has too many such files to be published, or None."""
-        failures = self.files_with_parse_failure()
-        return too_many_parse_failures(failures, self.indexed_file_counts()) if failures else None
+    def parse_failure_refusal(self, *, first_build: bool) -> Optional[str]:
+        """Say why too many files of this index failed for it to be published, or None."""
+        failures = self._files_with_failure(PARSE_FAILURE_KEY)
+        if not failures:
+            return None
+        return too_many_parse_failures(
+            failures, self.indexed_file_counts(), first_build=first_build
+        )
 
     def record_parse_failures(self, tried_with: Iterable[str]) -> List[Dict[str, str]]:
         """List those files in the degradation marker, or clear the list if none are left."""
-        failures = self.files_with_parse_failure()
+        failures = self._files_with_failure(PARSE_FAILURE_KEY)
+        named = {entry["path"] for entry in failures}
+        failures += [
+            entry
+            for entry in self._files_with_failure(CHUNK_FAILURE_KEY)
+            if entry["path"] not in named
+        ]
         marker = self.get_grammar_degradation()
         if marker and marker.get("unreadable"):
             return failures  # Only a full rebuild may replace it, and that one did.

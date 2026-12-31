@@ -18,6 +18,8 @@ class IndexShard(TypedDict):
     metadata: NotRequired[dict]
     #: Set when the file is kept although it could not be parsed: the error's name (#208).
     parse_failure: NotRequired[str]
+    #: The same when the plugin went on after the error, without some symbols or chunks.
+    chunk_failure: NotRequired[str]
 
 
 class Reference:

@@ -116,7 +116,7 @@ class Plugin(PluginWithSemanticSearch):
     def _index_source_file(self, path: Path, content: str) -> IndexShard:
         """Index a C# source file (.cs)."""
         symbols = []
-        parse_failure = None
+        chunk_failure = None
 
         try:
             # Perform comprehensive analysis
@@ -197,14 +197,14 @@ class Plugin(PluginWithSemanticSearch):
                 self.index_with_embeddings(path, content, symbols)
 
         except Exception as e:
-            parse_failure = chunking_failure_reason(e)
+            chunk_failure = chunking_failure_reason(e)
             logger.error(f"Error indexing C# file {path}: {e}")
             # Fallback to basic symbol extraction
             symbols = self._extract_basic_symbols(content)
 
         shard = IndexShard(file=str(path), symbols=symbols, language=self.lang)
-        if parse_failure:
-            shard["parse_failure"] = parse_failure
+        if chunk_failure:
+            shard["chunk_failure"] = chunk_failure
         return shard
 
     def _index_project_file(self, path: Path, content: str) -> IndexShard:

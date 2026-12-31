@@ -122,3 +122,15 @@ def test_java_plugin_preindexes_only_when_asked(monkeypatch, project, skip, runs
 def test_java_plugin_knows_the_files_it_preindexed(monkeypatch, project):
     monkeypatch.setenv("MCP_SKIP_PLUGIN_PREINDEX", "false")
     assert sorted(Plugin()._file_symbols) == sorted(str(project / name) for name in SOURCES)
+
+
+@pytest.mark.parametrize("error", [MemoryError(), OSError(5, "Input/output error")])
+def test_failure_of_the_machine_is_not_taken_for_a_bad_file(project, monkeypatch, error):
+    plugin = Plugin()
+
+    def fail(_content):
+        raise error
+
+    monkeypatch.setattr("javalang.parse.parse", fail)
+    with pytest.raises(type(error)):
+        plugin.indexFile("A.java", "class A {}")
