@@ -1141,9 +1141,10 @@ def show_semantic_incomplete(result: IndexSyncResult, repo_id: str, *, name: str
 
 def _warn_known_gap(result: IndexSyncResult, repo_info: Any) -> None:
     """Repeat what the index lacks when a sync had nothing to do; a build says it itself."""
-    if result.action != "up_to_date" or not repo_info.index_path:
+    index_path = getattr(repo_info, "index_path", None)
+    if result.action != "up_to_date" or not index_path:
         return
-    coverage = classify_coverage(Path(repo_info.index_path), Path(repo_info.path))
+    coverage = classify_coverage(Path(index_path), Path(repo_info.path))
     if coverage and coverage["state"] == "degraded":
         click.echo(click.style(f"⚠ {coverage_note(coverage)}", fg="yellow"), err=True)
 
