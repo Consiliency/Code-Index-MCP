@@ -14,9 +14,9 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
-from mcp_server.core.parse_failures import files_to_retry, refusal_reason
+from mcp_server.core.parse_failures import files_to_retry, refusal_reason, shown_names
 from mcp_server.indexing.lock_registry import (
     failed_build_kept_index,
     kept_index,
@@ -448,6 +448,30 @@ def coverage_from_marker(marker: Optional[dict], root: Optional[Path] = None) ->
             if may_show(entry["path"], root)
         ][:_LISTED_FILES]
     return coverage
+
+
+def coverage_note(coverage: dict[str, Any]) -> str:
+    """Say in a sentence or two what a degraded index lacks."""
+    unparsed = coverage.get("incomplete_file_count") or 0
+    languages = ", ".join(coverage.get("unavailable_languages") or [])
+    parts = []
+    if languages or not unparsed:
+        parts.append(
+            f"files in {languages or 'unknown'} are not indexed because "
+            "their tree-sitter grammars are unavailable, so results never include them."
+        )
+    if unparsed:
+        files = [item["file"] for item in coverage.get("incomplete_files") or []]
+        parts.append(unparsed_note(files, unparsed))
+    return "Index coverage is degraded: " + " Also, ".join(parts)
+
+
+def unparsed_note(files: Sequence[str], count: int) -> str:
+    names = shown_names(files, count)
+    return (
+        f"{count} file(s) could not be parsed{f' ({names})' if names else ''}. Text search "
+        "covers them, but their symbols and semantic search results are missing or incomplete."
+    )
 
 
 def classify_coverage(

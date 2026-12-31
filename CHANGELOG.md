@@ -319,8 +319,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `symbol_lookup` list the file under `coverage.incomplete_files`, with a `note`
     in answers, empty ones too. A successful `symbol_lookup` now carries
     `coverage` and `note` as well, also for a missing grammar.
-  - HTTP `/search` and `/symbol` have a new response header `X-Index-Coverage`
-    with the same facts, also for a missing grammar. The body is unchanged.
+  - HTTP `/search`, `/symbol` and `/graph/search` have a new response header
+    `X-Index-Coverage` with the same facts, also for a missing grammar. The body
+    is unchanged.
+  - `mcp-index repository status` names the gap and the files, and no longer
+    suggests publishing artifacts of such an index. `repository sync` names them
+    too, also when the index is already up to date.
   - A plugin may fail on at most 5 files of the whole index. With more, the build
     still fails, and `search_code` and `get_status` now say why. So does the first
     build of an index if a plugin fails on all of its files and has more than one.

@@ -36,9 +36,10 @@ Rebuilds write a sibling staging database, validate durable rows, and publish a
 unique `generations/<generation>.db` path. They do not replace an active database
 or unlink its WAL/SHM. Old files and held reader transactions survive. No eager
 generation reclamation is promised. A generation may be published with a few files
-that their plugin could not parse, stored as plain text and listed in its degradation
-marker; every other failed file still fails the build
-(Consiliency/Code-Index-MCP#208). Since Consiliency/Code-Index-MCP#114, pruning
+that their plugin could not parse, and with any number whose chunks alone could not be
+made. Both are stored as plain text and listed in its degradation marker; every other
+failed file still fails the build (Consiliency/Code-Index-MCP#208).
+Since Consiliency/Code-Index-MCP#114, pruning
 removes only generations recorded in `generations/generation-history.json` as
 published and since superseded beyond the live generation plus
 `MCP_INDEX_GENERATION_RETENTION` previous generations, or as failed beyond the newest

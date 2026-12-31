@@ -186,8 +186,8 @@ def _build_boot_auth_manager() -> tuple[SecurityConfig | None, AuthManager | Non
     return config, AuthManager(config)
 
 
-#: Says on ``/symbol`` and ``/search`` what the index lacks, as ``coverage`` does for the
-#: tools (#208). A header, because the body is a bare result.
+#: Says on ``/symbol``, ``/search`` and ``/graph/search`` what the index lacks, as ``coverage`` does for the
+#: tools (#208). A header, because most of these bodies are bare results.
 _COVERAGE_HEADER = "X-Index-Coverage"
 _COVERAGE_HEADER_CHARS = 2000
 
@@ -1702,7 +1702,6 @@ def _note_coverage(response: Optional[Response], readiness: Optional[RepositoryR
             "unreadable": coverage.get("unreadable"),
         }
         value = json.dumps({key: fact for key, fact in facts.items() if fact})
-        value = value.replace("\x7f", "\\u007f")
         if len(value) <= _COVERAGE_HEADER_CHARS or not files:
             break
         files.pop()
@@ -3638,6 +3637,7 @@ async def graph_search(
     semantic: bool = False,
     limit: int = 20,
     current_user: User = Depends(require_permission(Permission.READ)),
+    response: Response = None,  # type: ignore[assignment]  # FastAPI fills it in.
 ) -> Dict[str, Any]:
     """Search with graph-based context expansion."""
     if dispatcher is None:
@@ -3685,7 +3685,7 @@ async def graph_search(
         logger.error(f"Error in graph search: {type(e).__name__}")
         raise HTTPException(500, "Graph search failed")
     finally:
-        _require_current_generation(ctx)
+        _note_coverage(response, _require_current_generation(ctx))
 
 
 @app.get("/graph/status")

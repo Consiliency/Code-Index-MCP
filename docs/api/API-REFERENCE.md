@@ -48,8 +48,8 @@ answer is HTTP 503 with a `detail` object that contains `code`, `readiness` and
 `safe_fallback: "native_search"`. Exceptions: `/status` without a selector still
 answers, and `/reindex` without `path` rebuilds a missing, stale or damaged index.
 
-If the index is ready but lacks something, `/search` and `/symbol` answers have an
-`X-Index-Coverage` header, empty answers too. Then "not found" may only mean "not
+If the index is ready but lacks something, `/search`, `/symbol` and `/graph/search`
+answers have an `X-Index-Coverage` header, empty answers too. Then "not found" may only mean "not
 indexed", so search natively as well. The value is one line of ASCII JSON:
 
 ```http
