@@ -21,10 +21,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from importlib.resources import files
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple, Union
 
 from ..config.env_vars import get_index_snapshot_stall_seconds
 from ..core.errors import TransientArtifactError
+from ..core.parse_failures import PARSE_FAILURE_KEY, parser_versions, too_many_parse_failures
 from ..core.path_resolver import PathResolver
 from ..indexing.friction import extract_friction_markers
 from ..indexing.github_issues import issue_history_dedupe_key
@@ -310,6 +311,11 @@ CHUNK_SCHEME_REBUILD_KEY = "chunk_scheme_rebuild_target"
 #: (Consiliency/Code-Index-MCP#117). Value: ``{"version": 1, "languages":
 #: {language: {"grammars": [...], "deferred_files": n}}}``. Absent on a
 #: complete generation. Binaries older than #117 ignore it.
+#: Files their plugin could not parse, stored without some or all of their symbols
+#: and chunks (Consiliency/Code-Index-MCP#208), are listed in the same marker, so that
+#: older binaries treat the index as degraded too: ``"files": [{"path", "language",
+#: "reason"}]`` and ``"tried_with"``, the parser versions that failed on them. Both
+#: keys are absent when there are none.
 GRAMMAR_DEGRADATION_KEY = "grammar_degradation"
 GRAMMAR_DEGRADATION_VERSION = 1
 
@@ -336,6 +342,12 @@ def read_grammar_degradation(conn: sqlite3.Connection) -> Optional[Dict[str, Any
         or not all(
             isinstance(name, str) and isinstance(entry, dict) for name, entry in languages.items()
         )
+        or not isinstance(value.get("files", []), list)
+        or not all(
+            isinstance(entry, dict)
+            and all(isinstance(entry.get(key), str) for key in ("path", "language", "reason"))
+            for entry in value.get("files", [])
+        )
     ):
         return {"version": None, "languages": {}, "unreadable": True}
     normalized: Dict[str, Dict[str, Any]] = {}
@@ -348,7 +360,14 @@ def read_grammar_degradation(conn: sqlite3.Connection) -> Optional[Dict[str, Any
             ),
             "deferred_files": deferred if isinstance(deferred, int) and deferred >= 0 else 0,
         }
-    return {"version": GRAMMAR_DEGRADATION_VERSION, "languages": normalized}
+    marker: Dict[str, Any] = {"version": GRAMMAR_DEGRADATION_VERSION, "languages": normalized}
+    if value.get("files"):
+        marker["files"] = [
+            {key: entry[key] for key in ("path", "language", "reason")} for entry in value["files"]
+        ]
+        tried = value.get("tried_with")
+        marker["tried_with"] = [str(item) for item in tried] if isinstance(tried, list) else []
+    return marker
 
 
 #: ``index_config`` key set when a staged build published complete text while its
@@ -2634,18 +2653,67 @@ class SQLiteStore:
         self, conn: sqlite3.Connection, value: Optional[Dict[str, Any]]
     ) -> None:
         """Write (or, with None, clear) the grammar-degradation marker (#117)."""
-        if not value or not value.get("languages"):
+        if not value or not (value.get("languages") or value.get("files")):
             self._delete_config(conn, GRAMMAR_DEGRADATION_KEY)
             return
+        unparsed = {key: value[key] for key in ("files", "tried_with") if value.get("files")}
         self._set_config(
             conn,
             GRAMMAR_DEGRADATION_KEY,
             json.dumps(
-                {"version": GRAMMAR_DEGRADATION_VERSION, "languages": value["languages"]},
+                {
+                    "version": GRAMMAR_DEGRADATION_VERSION,
+                    "languages": value["languages"],
+                    **unparsed,
+                },
                 sort_keys=True,
             ),
-            "Languages left out because their tree-sitter grammars were unavailable",
+            "Languages left out for missing grammars, and files that could not be parsed",
         )
+
+    def files_with_parse_failure(self) -> List[Dict[str, str]]:
+        """Return the stored files their plugin could not parse, by path (#208)."""
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                "SELECT relative_path, language, metadata FROM files "
+                "WHERE COALESCE(is_deleted, 0) = 0 AND instr(metadata, ?) ORDER BY 1",
+                (f'"{PARSE_FAILURE_KEY}"',),
+            ).fetchall()
+        failures = []
+        for path, language, raw in rows:
+            reason = json.loads(raw).get(PARSE_FAILURE_KEY)
+            if reason:
+                failures.append(
+                    {
+                        "path": str(path),
+                        "language": str(language or "unknown"),
+                        "reason": str(reason),
+                    }
+                )
+        return failures
+
+    def parse_failure_refusal(self) -> Optional[str]:
+        """Say why this index has too many such files to be published, or None."""
+        failures = self.files_with_parse_failure()
+        return too_many_parse_failures(failures, self.indexed_file_counts()) if failures else None
+
+    def record_parse_failures(self, tried_with: Iterable[str]) -> List[Dict[str, str]]:
+        """List those files in the degradation marker, or clear the list if none are left."""
+        failures = self.files_with_parse_failure()
+        marker = self.get_grammar_degradation()
+        if marker and marker.get("unreadable"):
+            return failures  # Only a full rebuild may replace it, and that one did.
+        if failures or (marker and marker.get("files")):
+            with self._get_connection() as conn:
+                self.set_grammar_degradation(
+                    conn,
+                    {
+                        "languages": (marker or {}).get("languages") or {},
+                        "files": failures,
+                        "tried_with": sorted({*tried_with, parser_versions()}),
+                    },
+                )
+        return failures
 
     def get_semantic_incomplete(self) -> Optional[Dict[str, Any]]:
         """Return this generation's semantic-incomplete marker (None: absent)."""

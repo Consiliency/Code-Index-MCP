@@ -541,6 +541,9 @@ async def handle_symbol_lookup(
         if readiness is not None and readiness_serving_stale(readiness):
             response_data["readiness"] = readiness.to_dict()
             response_data["note"] = _stale_note(readiness.to_dict())
+        if readiness is not None and readiness.coverage_degraded:
+            # Another definition may be in a file that is missing or incomplete.
+            _add_coverage(response_data, readiness.coverage)
         return [types.TextContent(type="text", text=_ensure_response(response_data))]
     else:
         response_data = {
@@ -554,12 +557,9 @@ async def handle_symbol_lookup(
                 response_data["note"] = _stale_note(readiness.to_dict())
             if readiness.coverage_degraded:
                 # The symbol may live in a language this generation left out
-                # because its grammar was unavailable (#117).
-                response_data["coverage"] = readiness.coverage
-                note = _coverage_note(readiness.coverage)
-                response_data["note"] = (
-                    f"{response_data['note']}; {note}" if response_data.get("note") else note
-                )
+                # because its grammar was unavailable (#117), or in a file its
+                # plugin could not parse (#208).
+                _add_coverage(response_data, readiness.coverage)
         if sqlite_store is not None:
             validation_result = validate_index(sqlite_store, Path.cwd())
             if not validation_result["valid"]:
@@ -579,11 +579,29 @@ def _stale_note(readiness: dict) -> str:
 
 
 def _coverage_note(coverage: dict) -> str:
-    languages = ", ".join(coverage.get("unavailable_languages") or []) or "unknown"
-    return (
-        f"Index coverage is degraded: files in {languages} are not indexed because "
-        "their tree-sitter grammars are unavailable, so results never include them."
-    )
+    unparsed = coverage.get("incomplete_file_count") or 0
+    languages = ", ".join(coverage.get("unavailable_languages") or [])
+    parts = []
+    if languages or not unparsed:
+        parts.append(
+            f"files in {languages or 'unknown'} are not indexed because "
+            "their tree-sitter grammars are unavailable, so results never include them."
+        )
+    if unparsed:
+        names = ", ".join(item["file"] for item in coverage.get("incomplete_files") or [])
+        parts.append(
+            f"{unparsed} file(s) could not be parsed{f' ({names})' if names else ''}. Text "
+            "search covers them, but their symbols and semantic search results are missing "
+            "or incomplete."
+        )
+    return "Index coverage is degraded: " + " Also, ".join(parts)
+
+
+def _add_coverage(response: dict, coverage: Optional[dict]) -> None:
+    """Say in an answer what the index lacks, after any note already there."""
+    note = _coverage_note(coverage or {})
+    response["coverage"] = coverage
+    response["note"] = f"{response['note']}; {note}" if response.get("note") else note
 
 
 async def handle_search_code(
@@ -949,11 +967,7 @@ async def handle_search_code(
                 f"{search_response['note']}; {note}" if search_response.get("note") else note
             )
         if coverage is not None and isinstance(search_response, dict):
-            search_response["coverage"] = coverage
-            note = _coverage_note(coverage)
-            search_response["note"] = (
-                f"{search_response['note']}; {note}" if search_response.get("note") else note
-            )
+            _add_coverage(search_response, coverage)
         return search_response_text(search_response)
     else:
         response_data: dict = {
@@ -992,11 +1006,7 @@ async def handle_search_code(
         if stale_readiness is not None:
             response_data["note"] = _stale_note(stale_readiness)
         if coverage is not None:
-            response_data["coverage"] = coverage
-            note = _coverage_note(coverage)
-            response_data["note"] = (
-                f"{response_data['note']}; {note}" if response_data.get("note") else note
-            )
+            _add_coverage(response_data, coverage)
         return search_response_text(response_data)
 
 
@@ -1166,7 +1176,7 @@ async def handle_get_status(
             [
                 str(row.get("repo_id"))
                 for row in repositories
-                if isinstance(row, dict) and row.get("coverage_status") == "degraded"
+                if isinstance(row, dict) and _lacks_languages(row.get("coverage"))
             ]
         ),
     }
@@ -1177,6 +1187,15 @@ async def handle_get_status(
         counts[state] = counts.get(state, 0) + 1
     status_data["plugins"]["availability_counts"] = counts
     return [types.TextContent(type="text", text=_ensure_response(status_data))]
+
+
+def _lacks_languages(coverage: Any) -> bool:
+    """Degraded for a missing grammar, not only for files that cannot be parsed."""
+    return (
+        isinstance(coverage, dict)
+        and coverage.get("state") == "degraded"
+        and bool(coverage.get("unavailable_languages") or not coverage.get("incomplete_file_count"))
+    )
 
 
 def _grammar_status(repositories_degraded: Optional[list] = None) -> dict:

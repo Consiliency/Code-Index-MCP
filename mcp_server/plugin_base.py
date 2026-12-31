@@ -16,6 +16,8 @@ class IndexShard(TypedDict):
     language: str
     chunks: NotRequired[list[dict]]
     metadata: NotRequired[dict]
+    #: Set when the file is kept although it could not be parsed: the error's name (#208).
+    parse_failure: NotRequired[str]
 
 
 class Reference:

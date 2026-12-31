@@ -16,12 +16,14 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
 
+from mcp_server.core.parse_failures import files_to_retry
 from mcp_server.indexing.lock_registry import (
     failed_build_kept_index,
     kept_index,
     live_rebuild_owner,
     names_index_file,
 )
+from mcp_server.security.path_allowlist import may_show
 from mcp_server.storage.repo_identity import compute_repo_id
 from mcp_server.storage.sqlite_store import (
     evaluate_chunk_scheme,
@@ -97,7 +99,8 @@ class RepositoryReadiness:
     #: Language coverage of the published generation
     #: (Consiliency/Code-Index-MCP#117): ``{"state": "complete"}``, or
     #: ``{"state": "degraded", ...}`` when languages were left out because
-    #: their grammars were unavailable. Additive: ``state`` stays ``ready``.
+    #: their grammars were unavailable, or files are incomplete because their
+    #: plugin could not parse them (#208). Additive: ``state`` stays ``ready``.
     #: None when no index could be inspected.
     coverage: Optional[dict[str, Any]] = None
     #: A staged rebuild whose owner is alive (Consiliency/Code-Index-MCP#145):
@@ -369,13 +372,25 @@ def published_semantic_incomplete(index_path: Path) -> Optional[dict]:
         return None
 
 
-def coverage_from_marker(marker: Optional[dict]) -> dict[str, Any]:
+_UNPARSED_REMEDIATION = (
+    "Some files could not be parsed. Their text is searchable, but their symbols and "
+    "their semantic search results are missing or incomplete, so read these files "
+    "directly. They are tried again when they change, on a full rebuild "
+    "(`mcp-index repository sync --force-full`) and after an upgrade."
+)
+
+
+def coverage_from_marker(marker: Optional[dict], root: Optional[Path] = None) -> dict[str, Any]:
     """Build the readiness ``coverage`` object from a degradation marker.
 
     ``recoverable`` is true when every left-out language's grammars load now,
     so the next sync re-indexes those files. It reads the grammar set the
     process last loaded and never re-reads the cache itself: the ref poller
     and sync do that.
+
+    Files that could not be parsed add ``incomplete_files`` and
+    ``incomplete_file_count`` (#208). The list leaves out files outside
+    ``MCP_ALLOWED_ROOTS``, like every answer; ``root`` is the checkout.
     """
     if not marker:
         return {"state": COVERAGE_COMPLETE}
@@ -386,9 +401,11 @@ def coverage_from_marker(marker: Optional[dict]) -> dict[str, Any]:
     missing = sorted({grammar for entry in entries.values() for grammar in entry["grammars"]})
     deferred = sum(entry["deferred_files"] for entry in entries.values())
     unreadable = bool(marker.get("unreadable"))
+    unparsed = marker.get("files") or []
+    retry = bool(files_to_retry(marker))
     recoverable = (
         not unreadable
-        and bool(languages)
+        and (bool(languages) or retry)
         and not grammar_cache.unavailable_languages(languages, refresh=False)
     )
     if unreadable:
@@ -396,6 +413,8 @@ def coverage_from_marker(marker: Optional[dict]) -> dict[str, Any]:
             "This index records left-out languages in a format this version cannot "
             f"read; run {REINDEX} to rebuild it."
         )
+    elif not languages:
+        remediation = _UNPARSED_REMEDIATION
     elif recoverable:
         remediation = (
             "The missing grammars now load; the next sync or reindex indexes the " "deferred files."
@@ -406,6 +425,8 @@ def coverage_from_marker(marker: Optional[dict]) -> dict[str, Any]:
             "`mcp-index grammars prefetch` as the service user (or set "
             "TREE_SITTER_LANGUAGE_PACK_LIBS_DIR); the next sync then indexes them."
         )
+    if languages and unparsed:
+        remediation = f"{remediation} {_UNPARSED_REMEDIATION}"
     coverage: dict[str, Any] = {
         "state": COVERAGE_DEGRADED,
         "unavailable_languages": languages,
@@ -416,17 +437,26 @@ def coverage_from_marker(marker: Optional[dict]) -> dict[str, Any]:
     }
     if unreadable:
         coverage["unreadable"] = True
+    if unparsed:
+        coverage["incomplete_file_count"] = len(unparsed)
+        coverage["incomplete_files"] = [
+            {"file": entry["path"], "language": entry["language"], "reason": entry["reason"]}
+            for entry in unparsed
+            if may_show(entry["path"], root)
+        ]
     return coverage
 
 
-def classify_coverage(index_path: Optional[Path]) -> Optional[dict[str, Any]]:
+def classify_coverage(
+    index_path: Optional[Path], root: Optional[Path] = None
+) -> Optional[dict[str, Any]]:
     """Return the coverage object for a published index (None if unreadable)."""
     if index_path is None or not index_path.exists():
         return None
     marker = _read_coverage_marker(index_path)
     if marker is _UNREAD:
         return None
-    return coverage_from_marker(marker)
+    return coverage_from_marker(marker, root)
 
 
 def _clear_index_inspection_cache() -> None:
@@ -532,7 +562,7 @@ class ReadinessClassifier:
                 RepositoryReadinessState.CORRUPT_SQLITE,
                 RepositoryReadinessState.MISSING_SCHEMA,
             }:
-                coverage = classify_coverage(index_path)
+                coverage = classify_coverage(index_path, registered_path)
 
             if db_state == RepositoryReadinessState.INDEX_LOCKED:
                 state = RepositoryReadinessState.INDEX_LOCKED

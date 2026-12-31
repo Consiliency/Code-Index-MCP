@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from functools import wraps
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple, Union, cast
 
 from ..artifacts.semantic_profiles import mismatch_advice
 from ..client_types import SearchRequestError, validate_search_mode
@@ -39,6 +39,11 @@ from ..config.settings import (
 from ..core.errors import IndexingError, TransientArtifactError, record_handled_error
 from ..core.ignore_patterns import EXCLUDED_DIR_PARTS as _INDEX_EXCLUDED_DIRS
 from ..core.ignore_patterns import build_walker_filter
+from ..core.parse_failures import (
+    PARSE_FAILURE_KEY,
+    chunking_failure_reason,
+    parse_failure_reason,
+)
 from ..core.redaction import redact_secrets
 from ..core.repo_context import RepoContext, index_generation_key
 from ..graph import (
@@ -2859,7 +2864,7 @@ class EnhancedDispatcher:
                 and bounded_json_shard is None
                 and bounded_jsonl_shard is None
             ):
-                shard = plugin.indexFile(path, content)
+                shard = self._plugin_shard(ctx, plugin, path, content)
                 grammar_error = self._grammar_unavailable_error(plugin_language)
                 if grammar_error is not None:
                     return IndexResult(
@@ -2973,6 +2978,24 @@ class EnhancedDispatcher:
                 actual_hash=None,
                 error=str(e),
             )
+
+    def _plugin_shard(
+        self, ctx: RepoContext, plugin: IPlugin, path: Path, content: str
+    ) -> Dict[str, Any]:
+        """Run the plugin; keep the plain text of a file that it cannot parse (#208).
+
+        Only a staged build does so: it lists the file in the degradation marker and
+        refuses to publish when a plugin fails too often. Every other failure, and
+        any failure outside a staged build, is raised as before.
+        """
+        try:
+            return cast(Dict[str, Any], plugin.indexFile(path, content))
+        except Exception as exc:
+            reason = parse_failure_reason(exc) if ctx.staging is True else None
+            if reason is None or self._grammar_unavailable_result(path, exc) is not None:
+                raise
+            logger.warning("Could not parse %s (%s); keeping its plain text only", path, reason)
+            return {"symbols": [], "chunks": [], PARSE_FAILURE_KEY: reason}
 
     def _grammar_unavailable_result(self, path: Path, exc: BaseException) -> Optional[IndexResult]:
         """Report a plugin failure caused by a missing grammar as ``grammar_unavailable``.
@@ -3229,7 +3252,7 @@ class EnhancedDispatcher:
         try:
             start_time = time.time()
             logger.info(f"Indexing {path} with {plugin.lang} plugin (guarded)")
-            shard = plugin.indexFile(path, content)
+            shard = self._plugin_shard(ctx, plugin, path, content)
             language = get_language_by_extension(path.suffix.lower()) or plugin.language
             grammar_error = self._grammar_unavailable_error(language)
             if grammar_error is not None:
@@ -3948,6 +3971,21 @@ class EnhancedDispatcher:
         except ValueError:
             relative_path = sqlite_store.path_resolver.normalize_path(path)
         content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        metadata = shard.get("metadata") if isinstance(shard, dict) else None
+        parse_failure = shard.get(PARSE_FAILURE_KEY) if isinstance(shard, dict) else None
+        shard_chunks = shard.get("chunks") if isinstance(shard, dict) else None
+        if shard_chunks is None:
+            try:
+                from chunker import chunk_text
+
+                shard_chunks = [chunk.__dict__ for chunk in chunk_text(content, language)]
+            except Exception as exc:
+                logger.debug("Host chunk derivation failed for %s: %s", path, type(exc).__name__)
+                parse_failure = chunking_failure_reason(exc) or parse_failure
+                shard_chunks = []
+        if parse_failure:
+            # The row is the record: replacing, moving or removing the file updates it.
+            metadata = {**(metadata or {}), PARSE_FAILURE_KEY: parse_failure}
         with sqlite_store._get_connection() as conn:
             # Take the writer lock before reading the old owner. A failed shard
             # must roll back its file metadata along with the derived rows.
@@ -3965,7 +4003,7 @@ class EnhancedDispatcher:
                 size=len(content.encode("utf-8")),
                 hash=content_hash,
                 content_hash=content_hash,
-                metadata=shard.get("metadata") if isinstance(shard, dict) else None,
+                metadata=metadata,
             )
             # Central chunk-scheme guard (CHUNKERSAFE Lane A): the dispatcher raw
             # upsert bypasses SQLiteStore.store_chunk, so route it through the same
@@ -4024,18 +4062,6 @@ class EnhancedDispatcher:
                 key = (line_start, line_end)
                 symbols_by_span[key] = cursor.lastrowid if key not in symbols_by_span else None
                 sqlite_store._store_trigrams(conn, cursor.lastrowid, str(name))
-
-            shard_chunks = shard.get("chunks") if isinstance(shard, dict) else None
-            if shard_chunks is None:
-                try:
-                    from chunker import chunk_text
-
-                    shard_chunks = [chunk.__dict__ for chunk in chunk_text(content, language)]
-                except Exception as exc:
-                    logger.debug(
-                        "Host chunk derivation failed for %s: %s", path, type(exc).__name__
-                    )
-                    shard_chunks = []
 
             if ctx.staging:
                 from chunker.types import compute_definition_id, compute_file_id, compute_node_id
@@ -4367,7 +4393,7 @@ class EnhancedDispatcher:
         # recovery failure can never block the reindex.
         self._drain_pending_vector_deletions(ctx)
 
-        stats = {
+        stats: Dict[str, Any] = {
             "total_files": 0,
             "indexed_files": 0,
             "ignored_files": 0,
@@ -4583,6 +4609,14 @@ class EnhancedDispatcher:
                     "final_closeout",
                     "final_closeout",
                 )
+
+        if ctx.staging is True and isinstance(ctx.sqlite_store, SQLiteStore):
+            # The build checks this again. Checked here so that no paid work starts
+            # for an index that will not be published (#208).
+            refusal = ctx.sqlite_store.parse_failure_refusal()
+            if refusal:
+                stats["failed_files"] += 1
+                stats.setdefault("errors", []).append(refusal)
 
         # Batch semantic embedding — O(n/1000) API calls instead of O(n)
         _sem = self._get_semantic_indexer(ctx)
