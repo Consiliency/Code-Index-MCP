@@ -16,7 +16,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-from mcp_server.core.parse_failures import files_to_retry, refusal_reason, shown_names
+from mcp_server.core.parse_failures import files_to_retry, refusal_advice, shown_names
 from mcp_server.indexing.lock_registry import (
     failed_build_kept_index,
     kept_index,
@@ -648,13 +648,8 @@ class ReadinessClassifier:
         elif remediation and getattr(repo_info, "staleness_reason", None) == (
             "partial_index_failure"
         ):
-            # Another build would fail the same way until files change (#208).
-            if reason := refusal_reason(getattr(repo_info, "last_sync_error", None)):
-                remediation = (
-                    f"{remediation} The last build stopped because {reason}. Change these "
-                    "files or exclude them with `.mcp-index-ignore`, and commit; "
-                    "`mcp-index repository status` names the first few."
-                )
+            if refused := refusal_advice(getattr(repo_info, "last_sync_error", None)):
+                remediation = f"{remediation} {refused}"
 
         return RepositoryReadiness(
             state=state,

@@ -21,6 +21,7 @@ from mcp_server.cli.task_reindex import run_reindex_task
 from mcp_server.cli.tool_handlers import _build_repositories, handle_reindex
 from mcp_server.client import IndexItClient
 from mcp_server.client_types import ClientSearchOptions
+from mcp_server.core.parse_failures import MAX_PARSE_FAILURES_PER_PLUGIN
 from mcp_server.dispatcher.simple_dispatcher import SimpleDispatcher
 from mcp_server.health.repo_status import build_health_row
 from mcp_server.health.repository_readiness import (
@@ -122,7 +123,7 @@ def _rebuild(live, patch, step):
 
 
 def _raising(error):
-    def step():
+    def step(*_args, **_kwargs):
         raise error
 
     return step
@@ -244,10 +245,12 @@ def _reindex(live, scope):
     return payload
 
 
-def _break_the_parser(patch, step=lambda: None):
+def _break_the_parser(patch, step=lambda: None, error=RuntimeError):
+    """Fail every file; an ``error`` about the content is tolerated for a few (#208)."""
+
     def broken(*_args):
         step()
-        raise ValueError("synthetic parser fault")
+        raise error("synthetic parser fault")
 
     patch.setattr(PythonPlugin, "indexFile", broken)
 
@@ -474,6 +477,144 @@ def test_interrupt_right_after_publication_keeps_the_new_index(live, monkeypatch
     assert (after.staleness_reason, after.last_sync_error) == (None, None)
     assert live.state() == READY
     assert live.search("stable_3") == {"stable3.py"}
+
+
+def _start_degraded(live, patch, odd=1):
+    """An index at the current commit in which the parser gave up on ``odd`` files."""
+    parse = PythonPlugin.indexFile
+
+    def give_up(self, path, content):
+        if "ODD" in content:
+            raise ValueError("synthetic parser fault")
+        return parse(self, path, content)
+
+    patch.setattr(PythonPlugin, "indexFile", give_up)
+    names = [f"part/odd{number}.py" for number in range(odd)]
+    for name in names:
+        live.commit(name, "ODD = 1\n")
+    live.commit("part/inner.py", "inner_marker = 1\n")
+    built = live.manager.sync_repository_index(live.repo_id)
+    assert built.action == "full_index", built.error
+    _assert_serves_degraded(live, names)
+    return live.info(), names
+
+
+def _assert_serves_degraded(live, names):
+    """Search works, and its answers and the status say which files are incomplete."""
+    assert live.state() == READY
+    for word, files in (("stable_3", {"stable3.py"}), ("nothinghere", set())):
+        answer = live.search(word)
+        assert {Path(hit["file"]).name for hit in answer["results"]} == files
+        assert f"{len(names)} file(s) could not be parsed ({names[0]}" in answer["note"]
+        _assert_names(answer["coverage"], names)
+    _assert_names(_status_row(live)["coverage"], names)
+
+
+def _assert_names(coverage, names):
+    assert coverage["state"] == "degraded"
+    assert [entry["file"] for entry in coverage["incomplete_files"]] == names
+
+
+@pytest.mark.parametrize(
+    "end, scope",
+    [
+        ("failed", "repository"),
+        ("failed", "file"),
+        ("failed", "folder"),
+        ("cancelled", "file"),
+        ("cancelled", "folder"),
+    ],
+)
+def test_degraded_index_stays_in_service_after_a_reindex_that_ends(live, monkeypatch, end, scope):
+    before, names = _start_degraded(live, monkeypatch)
+    with monkeypatch.context() as patch:
+        if end == "failed":
+            _break_the_parser(patch)
+            answer = _reindex(live, scope)
+        else:
+            answer = asyncio.run(_run_task(live, scope, patch))
+    assert answer["generation_published"] is False
+    assert answer["details" if end == "failed" else "merge_note"].endswith(KEPT)
+    # What it says of the kept index is true: unchanged, and not complete.
+    if scope == "repository":
+        _assert_names(answer["readiness"]["coverage"], names)
+    assert "complete" not in json.dumps(answer).replace("incomplete", "")
+
+    assert live.info().index_generation == before.index_generation
+    _assert_serves_degraded(live, names)
+    row = _status_row(live)
+    assert (row["ready"], row["staleness_reason"]) == (True, "partial_index_failure")
+    assert f"The last build {'failed' if end == 'failed' else 'was cancelled'}" in (
+        row["rollout_remediation"]
+    )
+    # The next build settles the failure, not the gap.
+    assert "error" not in _reindex(live, scope)
+    assert live.info().staleness_reason is None
+    _assert_serves_degraded(live, names)
+
+
+@pytest.mark.parametrize("scope", ["repository", "file", "folder"])
+def test_reindex_over_the_limit_keeps_a_current_index(live, monkeypatch, scope):
+    before, names = _start_degraded(live, monkeypatch, odd=MAX_PARSE_FAILURES_PER_PLUGIN)
+    with monkeypatch.context() as patch:
+        _break_the_parser(patch, error=ValueError)
+        answer = _reindex(live, scope)
+    assert answer["code"] == "reindex_failed" and answer["details"].endswith(KEPT)
+    assert live.info().index_generation == before.index_generation
+    _assert_serves_degraded(live, names)
+    # The advice says why, because another build would be refused as well.
+    advice = _status_row(live)["rollout_remediation"]
+    assert "previous index stays in service" in advice
+    assert "python_plugin could not parse" in advice and "at most 5" in advice
+
+
+def test_reindex_over_the_limit_does_not_serve_an_outdated_index(live, monkeypatch):
+    before, _names = _start_degraded(live, monkeypatch, odd=MAX_PARSE_FAILURES_PER_PLUGIN)
+    live.commit("part/onemore.py", "ODD = 1\n")
+    answer = _reindex(live, "repository")
+    assert answer["details"].endswith("it does not match the current checkout.")
+    assert live.info().index_generation == before.index_generation
+    assert live.state() == STALE
+    refusal = live.search("stable_3")
+    row = _status_row(live)
+    assert refusal["code"] == "index_unavailable" and row["ready"] is False
+    for advice in (answer["readiness"]["remediation"], refusal["remediation"], row["remediation"]):
+        assert "python_plugin could not parse 6 of its 15 files" in advice
+    assert "python_plugin could not parse 6 of its 15 files" in row["rollout_remediation"]
+
+
+@pytest.mark.parametrize("task", [False, True])
+@pytest.mark.parametrize("scope", ["file", "folder"])
+def test_scoped_reindex_names_a_file_that_cannot_be_parsed(live, monkeypatch, scope, task):
+    _start_from(live, "ready")
+    with monkeypatch.context() as patch:
+        _break_the_parser(patch, error=ValueError)
+        if task:
+            answer = asyncio.run(_run_task(live, scope, patch, cancel=False))
+        else:
+            answer = _reindex(live, scope)
+    assert answer.get("error") is None and answer["mutation_performed"] is True
+    assert answer["incomplete_file_count"] == 1
+    assert "1 file(s) could not be parsed (part/inner.py)" in answer["note"]
+    _assert_serves_degraded(live, ["part/inner.py"])
+
+
+@pytest.mark.parametrize("scope", ["repository", "file"])
+def test_interrupt_right_after_publishing_a_degraded_index_keeps_it(live, monkeypatch, scope):
+    before, names = _start_degraded(live, monkeypatch)
+    target = live.repo / names[0] if scope == "file" else None
+    registry_path = live.server.registry.registry_path
+    with IndexItClient(workspace_root=live.repo, registry_path=registry_path) as client:
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                GitAwareIndexManager, "_prune_superseded_generations", _raising(KeyboardInterrupt())
+            )
+            with pytest.raises(KeyboardInterrupt):
+                client.reindex(path=target)
+    after = live.info()
+    assert after.index_generation != before.index_generation
+    assert (after.staleness_reason, after.last_sync_error) == (None, None)
+    _assert_serves_degraded(live, names)
 
 
 def test_failed_rebuild_of_a_damaged_index_does_not_call_it_replaced(live, monkeypatch):

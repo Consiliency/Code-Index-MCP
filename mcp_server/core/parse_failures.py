@@ -158,10 +158,18 @@ def too_many_parse_failures(
     return None
 
 
-def refusal_reason(error: Optional[str]) -> Optional[str]:
-    """The refusal above within a recorded build error, without the file names."""
+def refusal_advice(error: Optional[str]) -> Optional[str]:
+    """What to do if a recorded build error is the refusal above; leaves out file names.
+
+    Another build would fail the same way until files change.
+    """
     found = re.search(r"\w+ could not parse \d+ of its \d+ files \([^()]*\)", error or "")
-    return found.group() if found else None
+    if found is None:
+        return None
+    return (
+        f"The last build stopped because {found.group()}. Change these files or exclude them "
+        "with `.mcp-index-ignore`, and commit; `mcp-index repository status` names the first few."
+    )
 
 
 @lru_cache(maxsize=1)

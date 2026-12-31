@@ -455,12 +455,14 @@ tiers above are unchanged by the upgrade.
     `reindex` and `mcp-index repository sync` name such files too.
   - *Limit.* A plugin may fail on at most 5 files, counted over the whole index
     and not per update; with more, the build fails as before, and the readiness
-    advice says why. A few odd files, such as a parser's own test data, stay below
-    the limit; more suggest a broken plugin. HTML and CSS share one plugin. The
-    first build of an index also fails if a plugin fails on all of its files and
-    has more than one. Later builds do not ask that, so deleting the last good
-    file does not block the index. A new clone of such a repository is a first
-    build again: change or exclude the files there.
+    advice says why. As after any failed build, the previous index then serves only
+    while it matches the current commit; if it is degraded, its answers still say
+    so. A few odd files, such as a parser's own test data, stay below the limit;
+    more suggest a broken plugin. HTML and CSS share one plugin. The first build of
+    an index also fails if a plugin fails on all of its files and has more than one.
+    Later builds do not ask that, so deleting the last good file does not block the
+    index. A new clone of such a repository is a first build again: change or
+    exclude the files there.
   - *Listed but not counted.* A file is also listed if only its chunks could not
     be made, or if the C# plugin fell back to simple patterns. Such a file never
     failed a build, whatever the error was, and still does not.
