@@ -501,21 +501,9 @@ class TestTopicExtractor:
         # The TopicExtractor has _extract_special_terms method
         special_terms = self.extractor._extract_special_terms(content)
 
-        assert len(special_terms) > 0
-
-        # Check for different types of special terms
-        # Check for different types of special terms
-        # Some of these should be found
-        all_found = " ".join(special_terms)
-
-        # At least some special terms should be extracted
-        has_camelcase = any("APIGateway" in term for term in special_terms)
-        has_snakecase = any("user_management" in term for term in special_terms)
-        has_kebabcase = any("data-processor" in term for term in special_terms)
-        has_acronyms = any(term in ["HTTP", "SQL", "JSON", "CEO", "MVP"] for term in special_terms)
-
-        # At least one type should be found
-        assert has_camelcase or has_snakecase or has_kebabcase or has_acronyms
+        # Snake case, kebab case and acronyms
+        assert {"user_management", "data-processor"} <= set(special_terms)
+        assert {"HTTP", "SQL", "JSON", "CEO", "MVP"} <= set(special_terms)
 
 
 class TestPlainTextPlugin:
@@ -682,18 +670,10 @@ Final thoughts.
         self.plugin._chunk_cache[str(Path("ml.txt"))] = chunks
 
         # Test search
-        results = self.plugin.search("neural network frameworks", {"semantic": False})
+        results = list(self.plugin.search("neural network frameworks", {"semantic": False}))
 
-        # Should return some results
-        if len(results) > 0:
-            # Check that results are relevant
-            all_snippets = " ".join(r.get("snippet", "") for r in results)
-            # Should contain some relevant content
-            assert (
-                "neural" in all_snippets.lower()
-                or "deep" in all_snippets.lower()
-                or "learning" in all_snippets.lower()
-            )
+        assert results
+        assert "Neural Networks" in results[0]["snippet"]
 
     def test_text_type_specific_processing(self):
         """Test different processing for different text types."""
@@ -763,7 +743,3 @@ Final thoughts.
             TextType.TECHNICAL.value,
             TextType.MIXED.value,
         ]
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

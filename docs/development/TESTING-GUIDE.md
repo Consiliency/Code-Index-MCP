@@ -92,7 +92,7 @@ tests/
 ├── performance/     # Skipped unless RUN_PERFORMANCE_TESTS=1
 ├── post_migration/
 ├── real_world/      # Skipped unless RUN_REAL_WORLD_TESTS=1
-├── root_tests/      # Old scripts, not collected
+├── root_tests/      # One old runner script, no tests
 ├── security/
 └── smoke/
 ```

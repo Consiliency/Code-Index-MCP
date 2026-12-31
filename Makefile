@@ -381,6 +381,11 @@ agent-gate-local: agent-fast-local agent-lint-local
 		tests/test_summary_decisions.py tests/test_collection_commands.py \
 		tests/test_markdown_incomplete_blocks.py tests/test_plaintext_sentence_splitter.py \
 		tests/test_document_edge_cases.py tests/test_malformed_documents.py \
+		tests/test_malformed_documents_simple.py tests/test_markdown_parser.py \
+		tests/test_markdown_plugin.py tests/test_markdown_production_scenarios.py \
+		tests/test_metadata_extractor.py tests/test_chunk_optimizer.py \
+		tests/test_contextual_embeddings.py tests/test_plaintext_nlp.py \
+		tests/test_swift_plugin.py \
 		tests/test_unicode_documents.py tests/test_non_ascii_sources.py \
 		tests/test_config_environment.py tests/test_failed_build_keeps_index.py \
 		tests/test_secret_redaction.py tests/test_history_issue_cli.py \
@@ -415,7 +420,8 @@ agent-gate-local: agent-fast-local agent-lint-local
 		tests/test_indexing_disabled_setting.py \
 		-q --no-cov
 # Last, because uv leaves the extra installed. Without javalang pytest fails here.
-	$(UV_RUN) --extra dev --extra java pytest tests/test_java_plugin.py -q --no-cov
+	$(UV_RUN) --extra dev --extra java pytest tests/test_java_plugin.py \
+		tests/test_java_plugin_project.py tests/test_java_plugin_simple.py -q --no-cov
 
 agent-full-local: agent-gate-local coverage release-smoke-container
 

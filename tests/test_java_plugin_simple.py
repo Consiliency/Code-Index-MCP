@@ -1,7 +1,10 @@
-#!/usr/bin/env python3
-"""Simple test for Java plugin."""
+"""One Java file through the Java plugin."""
 
-from mcp_server.plugins.java_plugin import Plugin
+import pytest
+
+pytest.importorskip("javalang")
+
+from mcp_server.plugins.java_plugin import Plugin  # noqa: E402
 
 
 def test_java_plugin_simple():
@@ -33,28 +36,16 @@ public class HelloWorld {
     # Create plugin without semantic search to simplify
     plugin = Plugin(enable_semantic=False)
 
-    print("1. Testing file support:")
     assert plugin.supports("HelloWorld.java")
     assert not plugin.supports("hello.py")
-    print("✓ File support works")
 
-    print("\n2. Testing indexing:")
     shard = plugin.indexFile("HelloWorld.java", java_code)
-    print(f"✓ Found {len(shard['symbols'])} symbols:")
-    for sym in shard["symbols"]:
-        print(f"  - {sym['kind']}: {sym['symbol']}")
+    assert [(symbol["kind"], symbol["symbol"]) for symbol in shard["symbols"]] == [
+        ("class", "com.example.HelloWorld"),
+        ("method", "sayHello"),
+        ("method", "main"),
+        ("field", "message"),
+    ]
 
-    print("\n3. Testing getDefinition:")
-    definition = plugin.getDefinition("HelloWorld")
-    if definition:
-        print(f"✓ Found definition: {definition.get('signature', 'N/A')}")
-
-    print("\n4. Testing search:")
-    results = list(plugin.search("HelloWorld"))
-    print(f"✓ Search returned {len(results)} results")
-
-    print("\n✅ Basic test passed!")
-
-
-if __name__ == "__main__":
-    test_java_plugin_simple()
+    lines = [result["line"] for result in plugin.search("HelloWorld")]
+    assert lines == [6, 9, 18]

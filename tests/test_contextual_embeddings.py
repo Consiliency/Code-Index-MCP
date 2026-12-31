@@ -1,12 +1,6 @@
-#!/usr/bin/env python3
-"""Tests for the contextual embeddings service (mock version without anthropic dependency)."""
+"""Tests for the contextual embeddings service, without an Anthropic client."""
 
-import sys
-from pathlib import Path
-from unittest.mock import MagicMock
-
-# Mock the anthropic module before importing our code
-sys.modules["anthropic"] = MagicMock()
+import pytest
 
 from mcp_server.document_processing import (
     ChunkMetadata,
@@ -16,15 +10,22 @@ from mcp_server.document_processing import (
     DocumentCategory,
     DocumentChunk,
     PromptTemplateRegistry,
+    contextual_embeddings,
 )
+
+
+@pytest.fixture(autouse=True)
+def no_anthropic_client(monkeypatch):
+    """Build the service without a client, whether or not anthropic is installed."""
+    monkeypatch.setattr(contextual_embeddings, "ANTHROPIC_AVAILABLE", False)
 
 
 class TestDocumentCategoryDetection:
     """Test document category detection."""
 
-    def test_detect_code_by_extension(self):
+    def test_detect_code_by_extension(self, tmp_path):
         """Test detection of code files by extension."""
-        service = ContextualEmbeddingService(api_key="test")
+        service = ContextualEmbeddingService(api_key="test", cache_dir=tmp_path)
 
         chunk = DocumentChunk(
             id="test",
@@ -42,9 +43,9 @@ class TestDocumentCategoryDetection:
         category = service.detect_document_category(chunk, chunk.metadata.document_path)
         assert category == DocumentCategory.CODE
 
-    def test_detect_documentation_by_extension(self):
+    def test_detect_documentation_by_extension(self, tmp_path):
         """Test detection of documentation files."""
-        service = ContextualEmbeddingService(api_key="test")
+        service = ContextualEmbeddingService(api_key="test", cache_dir=tmp_path)
 
         chunk = DocumentChunk(
             id="test",
@@ -62,9 +63,9 @@ class TestDocumentCategoryDetection:
         category = service.detect_document_category(chunk, chunk.metadata.document_path)
         assert category == DocumentCategory.DOCUMENTATION
 
-    def test_detect_tutorial_by_name(self):
+    def test_detect_tutorial_by_name(self, tmp_path):
         """Test detection of tutorial files."""
-        service = ContextualEmbeddingService(api_key="test")
+        service = ContextualEmbeddingService(api_key="test", cache_dir=tmp_path)
 
         chunk = DocumentChunk(
             id="test",
@@ -82,9 +83,9 @@ class TestDocumentCategoryDetection:
         category = service.detect_document_category(chunk, chunk.metadata.document_path)
         assert category == DocumentCategory.TUTORIAL
 
-    def test_detect_configuration(self):
+    def test_detect_configuration(self, tmp_path):
         """Test detection of configuration files."""
-        service = ContextualEmbeddingService(api_key="test")
+        service = ContextualEmbeddingService(api_key="test", cache_dir=tmp_path)
 
         chunk = DocumentChunk(
             id="test",
@@ -102,9 +103,9 @@ class TestDocumentCategoryDetection:
         category = service.detect_document_category(chunk, chunk.metadata.document_path)
         assert category == DocumentCategory.CONFIGURATION
 
-    def test_detect_by_content(self):
+    def test_detect_by_content(self, tmp_path):
         """Test detection by content patterns."""
-        service = ContextualEmbeddingService(api_key="test")
+        service = ContextualEmbeddingService(api_key="test", cache_dir=tmp_path)
 
         # Code block should be detected as code
         chunk = DocumentChunk(
@@ -348,40 +349,3 @@ class TestContextGenerationMetrics:
         metrics.add_usage(500, 250)
         assert metrics.total_tokens_input == 1500
         assert metrics.total_tokens_output == 750
-
-
-if __name__ == "__main__":
-    # Run all tests
-    import tempfile
-
-    print("Running document category detection tests...")
-    test_category = TestDocumentCategoryDetection()
-    test_category.test_detect_code_by_extension()
-    test_category.test_detect_documentation_by_extension()
-    test_category.test_detect_tutorial_by_name()
-    test_category.test_detect_configuration()
-    test_category.test_detect_by_content()
-    print("✓ All category detection tests passed")
-
-    print("\nRunning cache tests...")
-    with tempfile.TemporaryDirectory() as tmpdir:
-        test_cache = TestContextCache()
-        test_cache.test_cache_key_generation(Path(tmpdir))
-        test_cache.test_cache_set_and_get(Path(tmpdir))
-        test_cache.test_cache_different_categories(Path(tmpdir))
-    print("✓ All cache tests passed")
-
-    print("\nRunning prompt template tests...")
-    test_templates = TestPromptTemplates()
-    test_templates.test_template_registry_initialization()
-    test_templates.test_template_formatting()
-    test_templates.test_all_templates_format_correctly()
-    print("✓ All template tests passed")
-
-    print("\nRunning metrics tests...")
-    test_metrics = TestContextGenerationMetrics()
-    test_metrics.test_metrics_initialization()
-    test_metrics.test_metrics_add_usage()
-    print("✓ All metrics tests passed")
-
-    print("\n🎉 All tests passed successfully!")

@@ -1018,7 +1018,3 @@ See [authentication](../auth.md) for API key setup.
         search_api_hits = [item for item in discovered_symbols if item[1] == "Search API"]
         assert len(search_api_hits) > 0
         assert any("api/" in filepath for filepath, _ in search_api_hits)
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
