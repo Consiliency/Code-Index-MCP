@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Private, fail-closed input and receipt checks for the WIRE phase."""
+"""Private, fail-closed input and receipt checks for the WIRE phase.
+
+Only the current form of each receipt is accepted. Verify older evidence with the
+checker at the revision its manifest names; `docs/operations/v13-release.md` lists
+the forms that changed.
+"""
 
 from __future__ import annotations
 
@@ -5574,7 +5579,7 @@ def verify_tasks_collection(root: Path, manifest_path: Path, manifest: dict, nam
     }, "tasks_pytest_fields")
     selectors = TASKS_SELECTORS[name]
     require(
-        suite["schema"] == "mcp_protocol_tasks_pytest.v1"
+        suite["schema"] == "mcp_protocol_tasks_pytest.v2"
         and suite["manifest_sha256"] == digest(manifest_path)
         and suite["binding"] == binding(manifest) and suite["invocation"] == name
         and type(suite["exit_status"]) is int and suite["exit_status"] == 0,
@@ -5933,7 +5938,7 @@ def verify_tasks_pmcp(root: Path, manifest_path: Path, manifest: dict) -> dict:
 def tasks_observation_receipt(manifest_path: Path, report: dict, suite_path: Path) -> dict:
     """Project validated input observations with their exact run and suite identity."""
     return {
-        "schema": "mcp_protocol_tasks_observations.v2",
+        "schema": "mcp_protocol_tasks_observations.v3",
         "binding": report["binding"],
         "manifest_sha256": digest(manifest_path),
         "suite_sha256": digest(suite_path),
@@ -7834,7 +7839,7 @@ CLAIMS_MATRIX_REVIEWED_TEXT = (
     (
         "staged builds",
         b"\nDuring a staged rebuild or incremental update ", b" Mutating tools\n(`reindex`, ",
-        "b5ee8e01bf7cc2c565981436d79a2a928c08d77b7c69833baf655b083848ad2e",
+        "9f4ae6e9377ef2472216b5cd69fca8b73aa5a9c262cf11a050b53a6f551e1297",
     ),
     (
         "summarization runtime",

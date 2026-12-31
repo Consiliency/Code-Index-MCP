@@ -2141,5 +2141,8 @@ def test_offline_fixture_env_reindexes_with_network_denied_only_from_a_prefetche
         assert payload["mutation_performed"] is True
         assert payload["generation_published"] is False
         assert payload["cause"] == "partial_index_failure"
-        assert payload["details"] == "The staged repository rebuild did not publish an index."
+        assert payload["details"] == (
+            "The staged repository rebuild did not publish an index. "
+            "No index is in service until a full rebuild succeeds."
+        )
         assert not any(Path(cache).iterdir()), "a network-denied run wrote the cold cache"

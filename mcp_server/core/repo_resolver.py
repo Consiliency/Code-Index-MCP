@@ -47,6 +47,9 @@ INDEX_KEPT_NOT_CURRENT = (
 )
 
 
+NO_INDEX_IN_SERVICE = "No index is in service until a full rebuild succeeds."
+
+
 def kept_index_note(sync: Any) -> Optional[str]:
     """What to say of the previous index after a failed update; None if it needs a rebuild."""
     if getattr(sync, "previous_generation_serving", False) is not True:
@@ -423,12 +426,16 @@ class RepoResolver:
                 raise RuntimeError("Repository became unavailable before mutation")
             if self._index_manager is None:
                 raise RuntimeError("Staged repository mutation owner is unavailable")
+            from mcp_server.dispatcher.dispatcher_enhanced import FileMutationFailed
             from mcp_server.storage.git_index_manager import UpdateResult
 
             outcome: list[_MutationResult] = []
 
             def staged_operation(stage):
-                result = operation(stage)
+                try:
+                    result = operation(stage)
+                except FileMutationFailed as exc:
+                    return UpdateResult(failed=1, errors=[f"Failed to index {exc}"])
                 outcome.append(result)
                 if isinstance(result, dict):
                     failed = any(
@@ -444,19 +451,28 @@ class RepoResolver:
                         )
                     )
                     indexed = result.get("indexed_files", 0)
+                    errors = result.get("errors")
+                    cancelled = bool(result.get("cancelled"))
                 else:
                     status = getattr(result, "status", None)
                     failed = status not in {"indexed", "deleted", "moved", "skipped_unchanged"}
                     indexed = int(status == "indexed")
+                    error = getattr(result, "error", None)
+                    errors = [f"{getattr(result, 'path', 'file')}: {error}"] if error else None
+                    cancelled = False
                     semantic = getattr(result, "semantic", None) or {}
                     failed = failed or bool(
                         semantic.get("semantic_failed") or semantic.get("semantic_blocked")
                     )
                 failures = int(bool(failed))
+                semantic_only = _only_semantic_work_failed(result)
                 return UpdateResult(
                     indexed=indexed,
                     failed=failures,
-                    semantic_only_failures=failures if _only_semantic_work_failed(result) else 0,
+                    # The failure's record shows them redacted, as after a sync.
+                    errors=list(errors or ()) if failed and not semantic_only else None,
+                    semantic_only_failures=failures if semantic_only else 0,
+                    cancelled=cancelled,
                 )
 
             sync = self._index_manager._rebuild_repository_index_locked(

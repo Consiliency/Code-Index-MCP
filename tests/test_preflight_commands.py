@@ -417,7 +417,7 @@ def test_preflight_does_not_call_an_upgradable_registered_index_refused(checkout
     [
         ("missing_provenance", None, True),
         ("scheme_mismatch", "old", True),
-        ("stale_commit", "old", True),
+        ("stale_commit", "old", False),  # an ordinary sync comes first
         ("stale_commit", "head", False),  # tracked edits
         ("wrong_branch", "head", False),
         ("index_locked", "head", False),

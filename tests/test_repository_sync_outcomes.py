@@ -29,10 +29,14 @@ def test_bulk_sync_discovers_new_head_and_honors_force(runtime):  # noqa: F811
 
 
 @pytest.fixture
-def sync_cli(monkeypatch):
+def sync_cli(monkeypatch, tmp_path):
     def registration(name, *, active=True, auto=True):
         return SimpleNamespace(
-            name=name, registration_id=name + "-owner", active=active, auto_sync=auto
+            name=name,
+            path=tmp_path / name,
+            registration_id=name + "-owner",
+            active=active,
+            auto_sync=auto,
         )
 
     entries = {

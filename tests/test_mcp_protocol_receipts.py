@@ -57,7 +57,7 @@ def test_tasks_installed_matrix_verifier_rejects_incomplete_replay(tmp_path, fau
             receipts.publish(evidence, {"fixture": True})
             witness_hashes[filename] = receipts.digest(evidence)
     suite = {
-        "schema": "mcp_protocol_tasks_pytest.v1",
+        "schema": "mcp_protocol_tasks_pytest.v2",
         "manifest_sha256": receipts.digest(manifest_path),
         "binding": receipts.binding(manifest),
         "invocation": name,

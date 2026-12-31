@@ -49,7 +49,11 @@ from mcp_server.cli.task_runtime import (
 )
 from mcp_server.client_types import SEARCH_ERROR_LABELS
 from mcp_server.config.index_folder import keep_out_of_git
-from mcp_server.core.repo_resolver import INDEX_KEPT_IN_SERVICE, INDEX_KEPT_NOT_CURRENT
+from mcp_server.core.repo_resolver import (
+    INDEX_KEPT_IN_SERVICE,
+    INDEX_KEPT_NOT_CURRENT,
+    NO_INDEX_IN_SERVICE,
+)
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
 from mcp_server.dispatcher.simple_dispatcher import SimpleDispatcher
 from mcp_server.health.repository_readiness import ReadinessClassifier, RepositoryReadinessState
@@ -1047,6 +1051,8 @@ def _build_tool_list() -> list[types.Tool]:
                                 "enum": [
                                     "The scoped update failed and the index requires a full rebuild.",
                                     "The staged repository rebuild did not publish an index.",
+                                    "The staged repository rebuild did not publish an index. "
+                                    + NO_INDEX_IN_SERVICE,
                                     *(
                                         f"{failed} {kept}"
                                         for failed in (

@@ -850,14 +850,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the Python client.
   - The answer is still an error. The MCP tool and the Python client's exception
     say whether the previous index stays in service. Status shows
-    `partial_index_failure` until a build succeeds.
+    `partial_index_failure` until a build succeeds, and says so if the build was
+    cancelled and did not fail. `last_sync_error` names the file and the cause.
   - An index that was not ready before does not become ready, and one whose file
-    was replaced or damaged is still refused.
+    was replaced or damaged is still refused. So is any index after a failure if
+    the build could not write its record, for example into a write-protected
+    `.mcp-index` folder.
+  - After a failed `reindex` of an outdated index, search may answer from that
+    previous index while a new build runs. Such an answer is labelled
+    `stale_commit`, as after a failed sync. Before, it was refused. Without a
+    running build, an outdated index is still refused.
 - **`last_sync_error` names a replaced index file**, also when the build during
   which it was replaced failed or was stopped. Before, it named only the stop.
 - **`stale_commit` advises `mcp-index repository sync` first.** It is cheaper
   than a `reindex` of the whole repository. For edited tracked files the advice
-  is still to commit or discard them, now also in `rollout_remediation`.
+  is to commit or discard them first, now also in `rollout_remediation`, behind
+  `HEAD` and after a failed build.
+- **`mcp-index preflight` mentions a failed or cancelled build that kept the
+  index.** Before, it said that all is well. For an index behind `HEAD` it now
+  advises an ordinary `mcp-index repository sync`, not `--force-full`.
 - **Status shows a running build also when queries are refused**, for example
   after the index file was replaced or while the first index is built. The `rebuild`
   object is filled in, and the advice is to wait, not to run `reindex`.

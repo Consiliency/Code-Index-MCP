@@ -23,6 +23,8 @@ from mcp_server.storage.sqlite_store import SQLiteStore
 logger = logging.getLogger(__name__)
 
 INDEX_FILE_REPLACED = "Index file replaced outside generation publication; rebuild required"
+#: ``last_sync_error`` of a cancelled update, which is no fault to look for.
+UPDATE_CANCELLED = "The update was cancelled before it was published."
 
 
 class IndexChangedWhileOpening(RuntimeError):

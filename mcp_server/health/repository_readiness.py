@@ -36,6 +36,8 @@ COVERAGE_DEGRADED = "degraded"
 
 #: The MCP tool, and what does the same on the command line, which has no ``reindex``.
 REINDEX = "reindex (`mcp-index repository sync`)"
+# Builds are refused while tracked files are edited, so this comes before any other step.
+SETTLE_EDITS = "Commit or discard tracked edits"
 
 
 class RepositoryReadinessState(str, Enum):
@@ -575,9 +577,11 @@ class ReadinessClassifier:
                     "Run `mcp-index repository sync` to update the repository index to the "
                     "current commit. If that does not help, reindex the whole repository."
                 )
+                if live_git_required and not tracked_tree_clean:
+                    remediation = f"{SETTLE_EDITS} first. {remediation}"
             elif live_git_required and not tracked_tree_clean:
                 state = RepositoryReadinessState.STALE_COMMIT
-                remediation = "Commit or discard tracked edits before querying the committed index."
+                remediation = f"{SETTLE_EDITS} before querying the committed index."
 
         if rebuild and state in _SETTLED_BY_A_BUILD:
             remediation = (
