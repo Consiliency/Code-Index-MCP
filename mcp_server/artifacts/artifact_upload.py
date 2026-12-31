@@ -31,6 +31,7 @@ from mcp_server.artifacts.attestation import (
 )
 from mcp_server.config.settings import get_settings
 from mcp_server.core.errors import record_handled_error
+from mcp_server.core.parse_failures import shown_names
 
 from .manifest_v2 import (
     ArtifactManifestV2,
@@ -182,7 +183,7 @@ class IndexArtifactUploader:
         if marker:
             languages = ", ".join(sorted(marker.get("languages") or {}))
             if marker.get("files") and not languages:
-                files = ", ".join(entry["path"] for entry in marker["files"])
+                files = shown_names(entry["path"] for entry in marker["files"])
                 raise ValueError(
                     f"Index coverage is degraded (files that could not be parsed: {files}); "
                     "change or exclude them and reindex before publishing an artifact"

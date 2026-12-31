@@ -412,40 +412,43 @@ async def run_reindex_task(
         }
         return _call_tool_result(payload)
 
+    from mcp_server.cli.tool_handlers import _add_unparsed
+
     if file_scope:
         if outcome.get("mutation_performed") and not outcome.get("indexed_files"):
             outcome["message"] = "File unchanged; index generation refreshed"
+        _add_unparsed(outcome, repo_resolver, ctx, target_path)
         return _call_tool_result(outcome)
     durable_files = outcome["durable_files"]
     lexical_rows = outcome["lexical_rows"]
-    return _call_tool_result(
-        {
-            "path": str(target_path),
-            "mode": "merge",
-            "mutation_performed": True,
-            "indexed_files": outcome.get("indexed_files"),
-            "ignored_files": outcome.get("ignored_files"),
-            "failed_files": outcome.get("failed_files"),
-            "total_files": outcome.get("total_files"),
-            "by_language": outcome.get("by_language"),
-            "lexical_rows": lexical_rows,
-            "durable_files": durable_files,
-            "semantic_indexed": outcome.get("semantic_indexed"),
-            "semantic_failed": outcome.get("semantic_failed"),
-            "semantic_skipped": outcome.get("semantic_skipped"),
-            "semantic_blocked": outcome.get("semantic_blocked"),
-            "semantic_stage": outcome.get("semantic_stage"),
-            "summaries_written": outcome.get("summaries_written"),
-            "summary_chunks_attempted": outcome.get("summary_chunks_attempted"),
-            "summary_missing_chunks": outcome.get("summary_missing_chunks"),
-            "total_embedding_units": outcome.get("total_embedding_units"),
-            "semantic_error": outcome.get("semantic_error"),
-            "semantic_blocker": outcome.get("semantic_blocker"),
-            "semantic_paths_queued": outcome.get("semantic_paths_queued"),
-            "semantic_indexer_present": outcome.get("semantic_indexer_present"),
-            "merge_note": (
-                "Changed/new files updated; deleted files are not purged — "
-                "FileWatcher handles those on next change, or reindex again after deletions."
-            ),
-        }
-    )
+    response: dict[str, Any] = {
+        "path": str(target_path),
+        "mode": "merge",
+        "mutation_performed": True,
+        "indexed_files": outcome.get("indexed_files"),
+        "ignored_files": outcome.get("ignored_files"),
+        "failed_files": outcome.get("failed_files"),
+        "total_files": outcome.get("total_files"),
+        "by_language": outcome.get("by_language"),
+        "lexical_rows": lexical_rows,
+        "durable_files": durable_files,
+        "semantic_indexed": outcome.get("semantic_indexed"),
+        "semantic_failed": outcome.get("semantic_failed"),
+        "semantic_skipped": outcome.get("semantic_skipped"),
+        "semantic_blocked": outcome.get("semantic_blocked"),
+        "semantic_stage": outcome.get("semantic_stage"),
+        "summaries_written": outcome.get("summaries_written"),
+        "summary_chunks_attempted": outcome.get("summary_chunks_attempted"),
+        "summary_missing_chunks": outcome.get("summary_missing_chunks"),
+        "total_embedding_units": outcome.get("total_embedding_units"),
+        "semantic_error": outcome.get("semantic_error"),
+        "semantic_blocker": outcome.get("semantic_blocker"),
+        "semantic_paths_queued": outcome.get("semantic_paths_queued"),
+        "semantic_indexer_present": outcome.get("semantic_indexer_present"),
+        "merge_note": (
+            "Changed/new files updated; deleted files are not purged — "
+            "FileWatcher handles those on next change, or reindex again after deletions."
+        ),
+    }
+    _add_unparsed(response, repo_resolver, ctx, target_path)
+    return _call_tool_result(response)

@@ -10,6 +10,7 @@ the plugin, never by it, so they are never classified.
 from __future__ import annotations
 
 import platform
+import re
 import sqlite3
 from functools import lru_cache
 from importlib import metadata
@@ -21,11 +22,19 @@ from .errors import MCPError
 #: and in the ``metadata`` of the stored file row.
 PARSE_FAILURE_KEY = "parse_failure"
 
+#: The same in a shard and a file row, for a file whose plugin or chunker failed but
+#: whose caller goes on without the lost part. Such a file never failed a build, so it
+#: is listed but does not count towards the limit.
+CHUNK_FAILURE_KEY = "chunk_failure"
+
 #: Files one plugin may fail to parse in the whole index, not per update. Odd files
 #: are rare: a parser's own test data, or generated text. A handful is one of those;
 #: more points to a broken plugin, whose gaps nobody should have to find in search.
-#: It also keeps the list short enough to show in full in every answer.
 MAX_PARSE_FAILURES_PER_PLUGIN = 5
+
+#: How much of the list a message shows, and how much of one name.
+_SHOWN_NAMES = 5
+_SHOWN_NAME_CHARS = 100
 
 #: What Python raises when code meets content it was not written for.
 _CONTENT_ERRORS = (
@@ -44,7 +53,7 @@ _CONTENT_ERRORS = (
 _ENVIRONMENT_ERRORS = (MemoryError, OSError, ImportError, sqlite3.Error, MCPError)
 
 
-def _is_environment_failure(exc: BaseException) -> bool:
+def is_environment_failure(exc: BaseException) -> bool:
     """True if ``exc``, or any error it was raised from or during, is one."""
     pending, seen = [exc], set()
     while pending:
@@ -69,21 +78,41 @@ def parse_failure_reason(exc: BaseException) -> Optional[str]:
         # The worker classified its own error; see ``worker_main``.
         reason = details.get(PARSE_FAILURE_KEY)
         return reason if isinstance(reason, str) and reason else None
-    if isinstance(exc, _CONTENT_ERRORS) and not _is_environment_failure(exc):
+    if isinstance(exc, _CONTENT_ERRORS) and not is_environment_failure(exc):
         return type(exc).__name__
     return None
 
 
 def chunking_failure_reason(exc: Exception) -> Optional[str]:
-    """The reason to record for a file that is kept without its chunks.
+    """The ``CHUNK_FAILURE_KEY`` of a file whose caller goes on after ``exc``.
 
-    For callers that go on after the chunker failed. Raises ``exc`` again when it is
-    not about the file; None if the chunker does not know the language at all.
+    Any error counts, because none of them ever failed the build there. None if the
+    chunker does not know the language at all.
     """
-    if _is_environment_failure(exc):
-        raise exc
     name = type(exc).__name__
     return None if name == "LanguageNotFoundError" else name
+
+
+def shown_names(names: Iterable[str], total: Optional[int] = None) -> str:
+    """The first few file names on one line, and how many more there are.
+
+    ``total`` counts files that may not be named as well.
+    """
+    names = list(names)
+    shown = []
+    for name in names[:_SHOWN_NAMES]:
+        # A name can hold line breaks and other control characters.
+        name = "".join(
+            char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
+            for char in name
+        )
+        if len(name) > _SHOWN_NAME_CHARS:
+            name = f"{name[:_SHOWN_NAME_CHARS]}..."
+        shown.append(name)
+    more = (len(names) if total is None else total) - len(shown)
+    if not shown:
+        return ""
+    return ", ".join(shown) + (f" and {more} more" if more > 0 else "")
 
 
 def plugin_of(language: Optional[str]) -> str:
@@ -95,12 +124,18 @@ def plugin_of(language: Optional[str]) -> str:
 
 
 def too_many_parse_failures(
-    failures: Iterable[Mapping[str, str]], stored_by_language: Mapping[str, int]
+    failures: Iterable[Mapping[str, str]],
+    stored_by_language: Mapping[str, int],
+    *,
+    first_build: bool,
 ) -> Optional[str]:
     """Say why the index must not be published, or None.
 
-    ``failures`` are all files of the index that failed and ``stored_by_language``
-    counts all its files, so many small updates cannot get past the limit.
+    ``failures`` are all files of the index whose plugin failed and
+    ``stored_by_language`` counts all its files, so many small updates cannot get past
+    the limit. A plugin that fails on all of several files is broken from the start:
+    only the first build of an index asks that. Later the same state can come from
+    deleting the last good file, which must not block the index.
     """
     failed: Dict[str, list[str]] = {}
     for entry in failures:
@@ -109,15 +144,24 @@ def too_many_parse_failures(
     for language, count in stored_by_language.items():
         stored[plugin_of(language)] = stored.get(plugin_of(language), 0) + count
     for plugin, paths in sorted(failed.items()):
-        everything = 1 < len(paths) >= stored.get(plugin, 0)
+        everything = first_build and 1 < len(paths) >= stored.get(plugin, 0)
         if everything or len(paths) > MAX_PARSE_FAILURES_PER_PLUGIN:
-            shown = ", ".join(sorted(paths)[: MAX_PARSE_FAILURES_PER_PLUGIN + 1])
+            limit = (
+                "a first build may not fail on all of them"
+                if everything
+                else f"at most {MAX_PARSE_FAILURES_PER_PLUGIN} may be published as text only"
+            )
             return (
                 f"{plugin} could not parse {len(paths)} of its {stored.get(plugin, 0)} files "
-                f"(at most {MAX_PARSE_FAILURES_PER_PLUGIN}, and never all of several, may be "
-                f"published as text only): {shown}"
+                f"({limit}): {shown_names(sorted(paths))}"
             )
     return None
+
+
+def refusal_reason(error: Optional[str]) -> Optional[str]:
+    """The refusal above within a recorded build error, without the file names."""
+    found = re.search(r"\w+ could not parse \d+ of its \d+ files \([^()]*\)", error or "")
+    return found.group() if found else None
 
 
 @lru_cache(maxsize=1)

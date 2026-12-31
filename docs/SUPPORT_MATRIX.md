@@ -448,17 +448,27 @@ tiers above are unchanged by the upgrade.
   - *Notice.* `coverage` is `degraded` and also has `incomplete_file_count` and
     `incomplete_files` (`file`, `language` and `reason`, the name of the error).
     The answers and `get_status` rows carry it as described above, empty answers
-    too. Files outside `MCP_ALLOWED_ROOTS` are counted but not named.
+    too. `get_status` names up to 100 files, an answer up to 5; the count is
+    exact. Files outside `MCP_ALLOWED_ROOTS` are counted but not named. HTTP
+    `/search` and `/symbol` say the same in the `X-Index-Coverage` header, also for
+    a missing grammar. A scoped `reindex` and `mcp-index repository sync` name such
+    files too.
   - *Limit.* A plugin may fail on at most 5 files, counted over the whole index
-    and not per update. With more, or if it fails on all of its files and has
-    more than one, the build fails as before. A few odd files, such as a parser's
-    own test data, stay below the limit; more suggest a broken plugin. It also
-    keeps the list short enough for every answer. HTML and CSS share one plugin.
-  - *What still fails the build.* Only an error that the plugin itself raises
-    about the content is tolerated: a recursion limit, or an unexpected value or
-    structure. Timeouts, a lost worker, memory, disk, storage and import errors,
-    any error raised from one of these, and errors of an unknown kind fail the
-    build.
+    and not per update; with more, the build fails as before, and the readiness
+    advice says why. A few odd files, such as a parser's own test data, stay below
+    the limit; more suggest a broken plugin. HTML and CSS share one plugin. The
+    first build of an index also fails if a plugin fails on all of its files and
+    has more than one. Later builds do not ask that, so deleting the last good
+    file does not block the index. A new clone of such a repository is a first
+    build again: change or exclude the files there.
+  - *Listed but not counted.* A file is also listed if only its chunks could not
+    be made, or if the C# plugin fell back to simple patterns. Such a file never
+    failed a build, whatever the error was, and still does not.
+  - *What still fails the build.* If the plugin itself gives up on a file, only an
+    error about the content is tolerated: a recursion limit, or an unexpected
+    value or structure. Timeouts, a lost worker, memory, disk, storage and import
+    errors, any error raised from one of these, and errors of an unknown kind then
+    fail the build.
   - *Trying again.* The file is parsed again when it changes, on a full rebuild,
     and once by the next sync or poll after the version of this package, Python,
     `treesitter-chunker`, `tree-sitter`, `tree-sitter-language-pack` or `javalang`
@@ -467,10 +477,8 @@ tiers above are unchanged by the upgrade.
     `complete` again.
   - *Artifacts.* An index with such a file is degraded, so it is not uploaded.
     Change the file, or exclude it with `.mcp-index-ignore`.
-  - *Not noticed.* A file is also listed if only its chunks could not be made, or
-    if the C# plugin fell back to simple patterns. Other plugins can skip a part
-    of a file they do not understand without an error; coverage stays `complete`
-    then.
+  - *Not noticed.* Some plugins skip a part of a file they do not understand
+    without an error; coverage stays `complete` then.
 - **Grammar names.** The public language code `c_sharp` is unchanged; the pack
   grammar is `csharp`.
 - **Platform floor.** The language-pack Linux wheels need glibc 2.34 or newer.

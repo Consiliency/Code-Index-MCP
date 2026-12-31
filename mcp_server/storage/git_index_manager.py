@@ -42,7 +42,7 @@ from ..config.index_config import (
 )
 from ..config.settings import ModelEndpointRefused, loggable_failure
 from ..core.ignore_patterns import EXCLUDED_DIR_PARTS, build_walker_filter
-from ..core.parse_failures import files_to_retry
+from ..core.parse_failures import files_to_retry, shown_names
 from ..core.path_resolver import PathResolver
 from ..core.redaction import redact_secrets
 from ..core.repo_context import RepoContext
@@ -2304,10 +2304,15 @@ class GitAwareIndexManager:
                 )
             # Files their plugin could not parse are published as plain text and
             # listed, unless one plugin has too many of them in the index (#208).
-            parse_refusal = stage_store.parse_failure_refusal()
+            parse_refusal = stage_store.parse_failure_refusal(first_build=not indexed_before)
             if parse_refusal:
                 raise StagedRebuildError(parse_refusal)
-            stage_store.record_parse_failures(tried_with)
+            if unparsed := stage_store.record_parse_failures(tried_with):
+                logger.warning(
+                    "Publishing with degraded coverage: %d file(s) could not be parsed: %s",
+                    len(unparsed),
+                    shown_names(entry["path"] for entry in unparsed),
+                )
             # prepare_generation keeps matching file hashes for summary reuse,
             # but clears derived rows. An incomplete walk cannot rely on those
             # copied hashes as evidence that it regenerated the source.

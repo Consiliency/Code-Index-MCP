@@ -9,6 +9,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set
 
 import javalang
 
+from mcp_server.core.parse_failures import is_environment_failure
 from mcp_server.plugin_base import (
     IndexShard,
     Reference,
@@ -365,6 +366,8 @@ class Plugin(SpecializedPluginBase):
                     symbols.append(symbol)
 
         except Exception as e:
+            if is_environment_failure(e):
+                raise  # Not about this file, so the build must fail (#208).
             logger.warning(f"Failed to parse {path} with javalang: {e}")
             # Fallback to regex-based parsing
             symbols = self._fallback_index(content, path)

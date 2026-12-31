@@ -40,6 +40,7 @@ from ..core.errors import IndexingError, TransientArtifactError, record_handled_
 from ..core.ignore_patterns import EXCLUDED_DIR_PARTS as _INDEX_EXCLUDED_DIRS
 from ..core.ignore_patterns import build_walker_filter
 from ..core.parse_failures import (
+    CHUNK_FAILURE_KEY,
     PARSE_FAILURE_KEY,
     chunking_failure_reason,
     parse_failure_reason,
@@ -3972,7 +3973,11 @@ class EnhancedDispatcher:
             relative_path = sqlite_store.path_resolver.normalize_path(path)
         content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
         metadata = shard.get("metadata") if isinstance(shard, dict) else None
-        parse_failure = shard.get(PARSE_FAILURE_KEY) if isinstance(shard, dict) else None
+        failures = {
+            key: shard[key]
+            for key in (PARSE_FAILURE_KEY, CHUNK_FAILURE_KEY)
+            if isinstance(shard, dict) and shard.get(key)
+        }
         shard_chunks = shard.get("chunks") if isinstance(shard, dict) else None
         if shard_chunks is None:
             try:
@@ -3981,11 +3986,12 @@ class EnhancedDispatcher:
                 shard_chunks = [chunk.__dict__ for chunk in chunk_text(content, language)]
             except Exception as exc:
                 logger.debug("Host chunk derivation failed for %s: %s", path, type(exc).__name__)
-                parse_failure = chunking_failure_reason(exc) or parse_failure
+                if reason := chunking_failure_reason(exc):
+                    failures[CHUNK_FAILURE_KEY] = reason
                 shard_chunks = []
-        if parse_failure:
+        if failures:
             # The row is the record: replacing, moving or removing the file updates it.
-            metadata = {**(metadata or {}), PARSE_FAILURE_KEY: parse_failure}
+            metadata = {**(metadata or {}), **failures}
         with sqlite_store._get_connection() as conn:
             # Take the writer lock before reading the old owner. A failed shard
             # must roll back its file metadata along with the derived rows.
@@ -4613,7 +4619,9 @@ class EnhancedDispatcher:
         if ctx.staging is True and isinstance(ctx.sqlite_store, SQLiteStore):
             # The build checks this again. Checked here so that no paid work starts
             # for an index that will not be published (#208).
-            refusal = ctx.sqlite_store.parse_failure_refusal()
+            refusal = ctx.sqlite_store.parse_failure_refusal(
+                first_build=not getattr(ctx.registry_entry, "last_indexed_commit", None)
+            )
             if refusal:
                 stats["failed_files"] += 1
                 stats.setdefault("errors", []).append(refusal)

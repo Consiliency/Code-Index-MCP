@@ -186,6 +186,12 @@ def _build_boot_auth_manager() -> tuple[SecurityConfig | None, AuthManager | Non
     return config, AuthManager(config)
 
 
+#: Says on ``/symbol`` and ``/search`` what the index lacks, as ``coverage`` does for the
+#: tools (#208). A header, because the body is a bare result.
+_COVERAGE_HEADER = "X-Index-Coverage"
+_COVERAGE_HEADER_CHARS = 2000
+
+
 def _register_security_middleware(
     target_app: FastAPI,
     config: SecurityConfig | None,
@@ -210,6 +216,7 @@ def _register_security_middleware(
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["*"],
+        expose_headers=[_COVERAGE_HEADER],
     )
 
 
@@ -1675,11 +1682,39 @@ def get_metrics_json(
         raise HTTPException(500, "Failed to get metrics")
 
 
-def _require_current_generation(ctx: RepoContext) -> None:
+def _note_coverage(response: Optional[Response], readiness: Optional[RepositoryReadiness]) -> None:
+    """Add the notice to an answer from a degraded index.
+
+    JSON with every character outside ASCII and every line break escaped, short enough
+    for the header limits of proxies. Numbers are exact; the file names are the first few.
+    """
+    coverage = (readiness.coverage or {}) if readiness is not None else {}
+    if response is None or coverage.get("state") != "degraded":
+        return
+    files = [item["file"] for item in coverage.get("incomplete_files") or []][:5]
+    while True:
+        facts = {
+            "state": "degraded",
+            "unavailable_languages": coverage.get("unavailable_languages"),
+            "deferred_files": coverage.get("deferred_files"),
+            "incomplete_file_count": coverage.get("incomplete_file_count"),
+            "incomplete_files": files,
+            "unreadable": coverage.get("unreadable"),
+        }
+        value = json.dumps({key: fact for key, fact in facts.items() if fact})
+        value = value.replace("\x7f", "\\u007f")
+        if len(value) <= _COVERAGE_HEADER_CHARS or not files:
+            break
+        files.pop()
+    response.headers[_COVERAGE_HEADER] = value
+
+
+def _require_current_generation(ctx: RepoContext) -> Optional[RepositoryReadiness]:
+    """Refuse the answer if its index or checkout changed; return the readiness, if known."""
     if isinstance(repo_resolver, RepoResolver) and ctx.repo_id != _FALLBACK_REPO_ID:
         # HTTP has no stale-result envelope, even if the old generation
         # remains queryable through Python or STDIO during a rebuild.
-        current = repo_resolver.fresh_query_readiness(ctx)
+        current: Optional[RepositoryReadiness] = repo_resolver.fresh_query_readiness(ctx)
         if current is None or not current.ready:
             raise _QueryOvertaken(
                 ctx.repo_id,
@@ -1689,6 +1724,8 @@ def _require_current_generation(ctx: RepoContext) -> None:
                     "remediation": "Repository generation changed; re-check readiness and retry.",
                 },
             )
+        return current
+    return None
 
 
 def _require_answer(ctx: RepoContext, result: ClientSearchResult) -> None:
@@ -1737,6 +1774,7 @@ async def symbol(
     symbol: str,
     current_user: User = Depends(require_permission(Permission.READ)),
     repository: Optional[str] = None,
+    response: Response = None,  # type: ignore[assignment]  # FastAPI fills it in.
 ):
     if dispatcher is None:
         logger.error("Symbol lookup attempted but dispatcher not ready")
@@ -1761,7 +1799,7 @@ async def symbol(
             )
 
         if cached_result is not None:
-            _require_current_generation(ctx)
+            _note_coverage(response, _require_current_generation(ctx))
             logger.debug("Found cached symbol")
             cached_result = _shown_symbol(ctx, cached_result)
             duration = time.time() - start_time
@@ -1804,7 +1842,7 @@ async def symbol(
             logger.debug("Found symbol")
         else:
             logger.debug("Symbol not found")
-        _require_current_generation(ctx)
+        _note_coverage(response, _require_current_generation(ctx))
         return result
     except HTTPException:
         raise
@@ -1850,6 +1888,7 @@ async def search(
     include_source_metadata: bool = False,
     current_user: User = Depends(require_permission(Permission.READ)),
     repository: Optional[str] = None,
+    response: Response = None,  # type: ignore[assignment]  # FastAPI fills it in.
 ):
     """Search with support for multiple modes including hybrid search.
 
@@ -2005,7 +2044,7 @@ async def search(
             cached_results = await cache.get_cached_result(QueryType.SEARCH, **cache_params)
 
         if cached_results is not None:
-            _require_current_generation(ctx)
+            _note_coverage(response, _require_current_generation(ctx))
             cached_results = [
                 r
                 for r in (
@@ -2201,7 +2240,7 @@ async def search(
         )
 
         logger.debug(f"Search returned {len(results)} results using {effective_mode} mode")
-        _require_current_generation(ctx)
+        _note_coverage(response, _require_current_generation(ctx))
         return results
     except SearchRequestError as exc:
         raise HTTPException(400, detail={"code": exc.code}) from exc

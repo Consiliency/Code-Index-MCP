@@ -16,7 +16,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
 
-from mcp_server.core.parse_failures import files_to_retry
+from mcp_server.core.parse_failures import files_to_retry, refusal_reason
 from mcp_server.indexing.lock_registry import (
     failed_build_kept_index,
     kept_index,
@@ -35,6 +35,9 @@ from mcp_server.utils.subprocess_env import get_full_env
 #: ``coverage.state`` values (Consiliency/Code-Index-MCP#117).
 COVERAGE_COMPLETE = "complete"
 COVERAGE_DEGRADED = "degraded"
+
+#: How many incomplete files one ``coverage`` lists; their number is always exact (#208).
+_LISTED_FILES = 100
 
 #: The MCP tool, and what does the same on the command line, which has no ``reindex``.
 REINDEX = "reindex (`mcp-index repository sync`)"
@@ -389,8 +392,8 @@ def coverage_from_marker(marker: Optional[dict], root: Optional[Path] = None) ->
     and sync do that.
 
     Files that could not be parsed add ``incomplete_files`` and
-    ``incomplete_file_count`` (#208). The list leaves out files outside
-    ``MCP_ALLOWED_ROOTS``, like every answer; ``root`` is the checkout.
+    ``incomplete_file_count`` (#208). The list has a limit, and leaves out files
+    outside ``MCP_ALLOWED_ROOTS``, like every answer; ``root`` is the checkout.
     """
     if not marker:
         return {"state": COVERAGE_COMPLETE}
@@ -443,7 +446,7 @@ def coverage_from_marker(marker: Optional[dict], root: Optional[Path] = None) ->
             {"file": entry["path"], "language": entry["language"], "reason": entry["reason"]}
             for entry in unparsed
             if may_show(entry["path"], root)
-        ]
+        ][:_LISTED_FILES]
     return coverage
 
 
@@ -618,6 +621,16 @@ class ReadinessClassifier:
                 "An index build for the current commit is running. Wait for it to finish; "
                 "do not start another one."
             )
+        elif remediation and getattr(repo_info, "staleness_reason", None) == (
+            "partial_index_failure"
+        ):
+            # Another build would fail the same way until files change (#208).
+            if reason := refusal_reason(getattr(repo_info, "last_sync_error", None)):
+                remediation = (
+                    f"{remediation} The last build stopped because {reason}. Change these "
+                    "files or exclude them with `.mcp-index-ignore`, and commit; "
+                    "`mcp-index repository status` names the first few."
+                )
 
         return RepositoryReadiness(
             state=state,

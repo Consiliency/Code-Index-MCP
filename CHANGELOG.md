@@ -319,15 +319,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `symbol_lookup` list the file under `coverage.incomplete_files`, with a `note`
     in answers, empty ones too. A successful `symbol_lookup` now carries
     `coverage` and `note` as well, also for a missing grammar.
-  - A plugin may fail on at most 5 files of the whole index. With more, or if it
-    fails on all of its files and has more than one, the build still fails, as it
-    does for timeouts and for worker, memory, disk and import errors.
+  - HTTP `/search` and `/symbol` have a new response header `X-Index-Coverage`
+    with the same facts, also for a missing grammar. The body is unchanged.
+  - A plugin may fail on at most 5 files of the whole index. With more, the build
+    still fails, and `search_code` and `get_status` now say why. So does the first
+    build of an index if a plugin fails on all of its files and has more than one.
+    Timeouts and worker, memory, disk and import errors of a plugin fail the build
+    as before.
   - The file is tried again when it changes, on a full rebuild and once after an
     upgrade of this package, Python or a parser package.
   - Files whose chunks could not be made were stored without notice before. They
-    are listed now, and count towards the limit.
-  - An index with such a file is not uploaded as an artifact. An older version
-    that opens the index calls it degraded, but does not name the file.
+    are listed now, but do not count towards the limit.
+  - An index with such a file is not uploaded as an artifact.
+  - **Rollback note:** the files are recorded in the same `grammar_degradation`
+    marker as the left-out languages below. 1.6.0 and older ignore it and serve
+    the index as complete until its next rebuild. Such a rebuild fails on the file
+    again.
 - **Per-language degradation when a tree-sitter grammar is unavailable**
   (Consiliency/Code-Index-MCP#117). Staged full and incremental builds leave a
   language whose grammar cannot load offline out of the generation whole and

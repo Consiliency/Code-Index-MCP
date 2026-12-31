@@ -43,6 +43,7 @@ from mcp_server.client import (
 )
 from mcp_server.client_types import SEARCH_ERROR_LABELS
 from mcp_server.config.index_config import INDEXING_DISABLED
+from mcp_server.core.parse_failures import shown_names
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.core.repo_resolver import (
     NO_INDEX_IN_SERVICE,
@@ -59,6 +60,7 @@ from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadiness,
     RepositoryReadinessState,
+    published_grammar_degradation,
     readiness_queryable,
     readiness_serving_stale,
     readiness_snapshot,
@@ -588,20 +590,46 @@ def _coverage_note(coverage: dict) -> str:
             "their tree-sitter grammars are unavailable, so results never include them."
         )
     if unparsed:
-        names = ", ".join(item["file"] for item in coverage.get("incomplete_files") or [])
-        parts.append(
-            f"{unparsed} file(s) could not be parsed{f' ({names})' if names else ''}. Text "
-            "search covers them, but their symbols and semantic search results are missing "
-            "or incomplete."
-        )
+        files = [item["file"] for item in coverage.get("incomplete_files") or []]
+        parts.append(_unparsed_note(files, unparsed))
     return "Index coverage is degraded: " + " Also, ".join(parts)
+
+
+def _unparsed_note(files: Sequence[str], count: int) -> str:
+    names = shown_names(files, count)
+    return (
+        f"{count} file(s) could not be parsed{f' ({names})' if names else ''}. Text search "
+        "covers them, but their symbols and semantic search results are missing or incomplete."
+    )
 
 
 def _add_coverage(response: dict, coverage: Optional[dict]) -> None:
     """Say in an answer what the index lacks, after any note already there."""
     note = _coverage_note(coverage or {})
+    if coverage and coverage.get("incomplete_files"):
+        # Every answer repeats this, so it lists a few files; ``get_status`` has more.
+        coverage = {**coverage, "incomplete_files": coverage["incomplete_files"][:5]}
     response["coverage"] = coverage
+    if isinstance(response.get("readiness"), dict):
+        response["readiness"] = {**response["readiness"], "coverage": coverage}
     response["note"] = f"{response['note']}; {note}" if response.get("note") else note
+
+
+def _add_unparsed(response: dict, repo_resolver: Any, ctx: Any, target: Path) -> None:
+    """Name the files at or below ``target`` that a scoped reindex could not parse (#208)."""
+    if ctx is None or not isinstance(repo_resolver, RepoResolver):
+        return
+    index_path = repo_resolver.classify(ctx.repo_id).index_path
+    marker = published_grammar_degradation(Path(index_path)) if index_path else None
+    files = [
+        entry["path"]
+        for entry in (marker or {}).get("files", ())
+        if _path_within_allowed(ctx.workspace_root / entry["path"], [target])
+        and may_show(entry["path"], ctx.workspace_root)
+    ]
+    if files:
+        response["incomplete_file_count"] = len(files)
+        response["note"] = _unparsed_note(files, len(files))
 
 
 async def handle_search_code(
@@ -1609,30 +1637,30 @@ async def handle_reindex(
                 run_repository_mutation, repo_resolver, ctx, index_file, abandon_on_cancel=False
             )
             mutation_performed = bool(indexed_files) or isinstance(repo_resolver, RepoResolver)
-            return _json_text_response(
-                {
-                    "path": str(target_path),
-                    "mode": "file",
-                    "indexed_files": indexed_files,
-                    "durable_files": durable_files,
-                    "mutation_performed": mutation_performed,
-                    "message": (
-                        f"Reindexed file: {path}"
-                        if indexed_files
-                        else (
-                            "File unchanged; index generation refreshed"
-                            if mutation_performed
-                            else "File unchanged"
-                        )
-                    ),
-                }
-            )
+            file_response = {
+                "path": str(target_path),
+                "mode": "file",
+                "indexed_files": indexed_files,
+                "durable_files": durable_files,
+                "mutation_performed": mutation_performed,
+                "message": (
+                    f"Reindexed file: {path}"
+                    if indexed_files
+                    else (
+                        "File unchanged; index generation refreshed"
+                        if mutation_performed
+                        else "File unchanged"
+                    )
+                ),
+            }
         except RepositoryMutationNeedsRebuild as exc:
             return _scoped_reindex_failure(exc.sync)
         except (RepositoryMutationDisabled, RepositoryMutationOwnerChanged) as exc:
             return _staged_rebuild_failure(exc.sync)
         except Exception:
             return _file_reindex_failure(target_path, path)
+        _add_unparsed(file_response, repo_resolver, ctx, target_path)
+        return _json_text_response(file_response)
     else:
         if request_experimental is not None and request_experimental.is_task:
             return await request_experimental.run_task(
@@ -1708,6 +1736,7 @@ async def handle_reindex(
                 "FileWatcher handles those on next change, or reindex again after deletions."
             ),
         }
+        _add_unparsed(response_data, repo_resolver, ctx, target_path)
         return _json_text_response(response_data)
 
 
