@@ -1944,7 +1944,7 @@ def test_a_build_with_a_failed_file_starts_no_semantic_work(index, monkeypatch):
 
     def raising(self, path, content):
         if "BOOM" in content:
-            raise ValueError("synthetic parser fault")
+            raise RuntimeError("synthetic parser fault")
         return parse(self, path, content)
 
     monkeypatch.setenv("MCP_PLUGIN_SANDBOX_DISABLE", "1")
@@ -1978,7 +1978,7 @@ def test_a_failed_rename_keeps_the_other_renamed_files_from_being_embedded(index
 
     def raising(self, path, content):
         if "BOOM" in content:
-            raise ValueError("synthetic parser fault")
+            raise RuntimeError("synthetic parser fault")
         return parse(self, path, content)
 
     monkeypatch.setenv("MCP_PLUGIN_SANDBOX_DISABLE", "1")
