@@ -91,10 +91,17 @@ def _rollout_remediation(
         return readiness.remediation  # A second build would not help.
     if rollout_status == "missing_index":
         return f"Run {REINDEX} or fetch the latest artifact, then reconcile workspace status."
+    if (
+        rollout_status == "stale_commit"
+        and readiness.state == RepositoryReadinessState.STALE_COMMIT
+        and readiness.current_commit == readiness.last_indexed_commit
+    ):
+        return readiness.remediation  # Tracked files are edited; a sync would be refused.
     if rollout_status == "stale_commit":
         return (
-            f"The local index is behind HEAD. Run {REINDEX} or fetch the matching artifact, "
-            "then reconcile workspace status."
+            "The local index is behind HEAD. Run `mcp-index repository sync` or fetch the matching "
+            "artifact, then reconcile workspace status. If that does not help, reindex the whole "
+            "repository."
         )
     if rollout_status == "index_building":
         return "Wait for indexing to finish, then re-check repository or workspace status."

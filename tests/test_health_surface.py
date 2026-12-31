@@ -102,6 +102,8 @@ class TestBuildHealthRow:
         row = build_health_row(info)
         assert row["staleness_reason"] == "stale_commit"
         assert row["readiness"] == "stale_commit"
+        for advice in (row["remediation"], row["rollout_remediation"]):
+            assert "Run `mcp-index repository sync` " in advice
 
     def test_wrong_branch(self, tmp_path):
         from mcp_server.health.repo_status import build_health_row

@@ -840,11 +840,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one file, search keeps working if the previous index matches the current
   commit. The failure stays visible until a build succeeds. An index file that
   was replaced from outside before or during such a build is refused, also while
-  the build runs. After a failed `reindex` call, queries stay refused until a
-  build succeeds, also while the next one runs. A ready index is no longer
-  refused for a moment while a build is being stopped.
+  the build runs. A ready index is no longer refused for a moment while a build
+  is being stopped.
+- **A failed or cancelled `reindex` no longer takes a good index out of
+  service** (Consiliency/Code-Index-MCP#208). It now works like a failed
+  `mcp-index repository sync`: if the index was ready before the call and its
+  file was not changed, queries keep using it while it matches the current
+  commit. This holds for one path and for the whole repository, over MCP, HTTP
+  and the Python client.
+  - The answer is still an error. The MCP tool and the Python client's exception
+    say whether the previous index stays in service. Status shows
+    `partial_index_failure` until a build succeeds.
+  - An index that was not ready before does not become ready, and one whose file
+    was replaced or damaged is still refused.
+- **`last_sync_error` names a replaced index file**, also when the build during
+  which it was replaced failed or was stopped. Before, it named only the stop.
+- **`stale_commit` advises `mcp-index repository sync` first.** It is cheaper
+  than a `reindex` of the whole repository. For edited tracked files the advice
+  is still to commit or discard them, now also in `rollout_remediation`.
 - **Status shows a running build also when queries are refused**, for example
-  after a failed `reindex` or while the first index is built. The `rebuild`
+  after the index file was replaced or while the first index is built. The `rebuild`
   object is filled in, and the advice is to wait, not to run `reindex`.
 - **Status and refusals that advise `reindex` also name the command**,
   `mcp-index repository sync`, because the command line has no `reindex`.

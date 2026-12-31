@@ -48,16 +48,17 @@ stay refused:
 | Build process killed, its record shows that the published index was healthy and untouched | `missing_provenance` | Judged by its own commit: `ready` if it matches HEAD and the tracked tree is clean, otherwise `stale_commit` | Served when `ready`, otherwise `index_unavailable` |
 | Owner unprovable (no record, other host, lock not held, no readable start time), or killed while the published index was not healthy | `missing_provenance` | `missing_provenance` | `index_unavailable`, `safe_fallback: "native_search"` until recovery rebuilds |
 | Live owner, but HEAD moved away from the build's target, or tracked files are edited | `missing_provenance` | `missing_provenance` | `index_unavailable` |
-| Live owner, but the published index was missing or not healthy when the build began, for example after a failed `reindex` | Its own state, such as `missing_provenance`, `missing_index` or `scheme_mismatch` | The same state + `rebuild` | `index_unavailable`; the advice is to wait |
-| A sync or an automatic update or rebuild failed (`partial_index_failure`), published index untouched | `missing_provenance` | Judged by its own commit: `ready` if it matches HEAD and the tracked tree is clean, otherwise `stale_commit` | Served when `ready`, otherwise `index_unavailable` |
-| The `reindex` tool failed on text (a path or the whole repository), or the index file was replaced from outside | `missing_provenance` | `missing_provenance` | `index_unavailable` |
+| Live owner, but the published index was missing or not healthy when the build began, for example because its file was replaced | Its own state, such as `missing_provenance`, `missing_index` or `scheme_mismatch` | The same state + `rebuild` | `index_unavailable`; the advice is to wait |
+| A sync, a `reindex` (a path or the whole repository) or an automatic update or rebuild failed, or a `reindex` task was cancelled (`partial_index_failure`), published index healthy before and untouched | `missing_provenance` | Judged by its own commit: `ready` if it matches HEAD and the tracked tree is clean, otherwise `stale_commit` | Served when `ready`, otherwise `index_unavailable` |
+| Any of these failed, but the published index was not healthy before; or the index file was replaced from outside | `missing_provenance` | `missing_provenance` | `index_unavailable` |
 | Only semantic work failed in a full build or a commit update | `missing_provenance` | `ready` on the new generation | Text results are served from the new generation; semantic requests are refused |
 | Only semantic work failed in an update of one file or folder | `missing_provenance` | That of the published commit | Served when `ready`, otherwise `index_unavailable` |
 
-After such a failed sync or automatic update or rebuild, the build's own record
-stays behind and names the published generation and its file, which that build
-never modified. Status keeps showing `partial_index_failure` until a build
-succeeds. The next sync is a full rebuild. While the index is `ready`, a
+After such a failure the build's own record stays behind and names the published
+generation and its file, which that build never modified. The answer of a failed
+`reindex` tool call says whether the previous index stays in service. Status keeps
+showing `partial_index_failure` until a build succeeds. The next sync is a full
+rebuild. While the index is `ready`, a
 successful `reindex` of one path also clears the failure, without a full
 rebuild. Without a matching record the index is refused.
 
@@ -100,7 +101,8 @@ may first install an archive for the commit.
 **Stopped builds.** A service shutdown or Ctrl+C during a build, and a restore
 that fails, put a published generation that was `ready` or `stale_commit` back
 into service if its file is untouched, with or without semantic search. Its own
-commit decides. An earlier `partial_index_failure` stays on record.
+commit decides. An earlier `partial_index_failure` stays on record. If the file
+was replaced during the build, the index is refused and `last_sync_error` says so.
 
 `stale_commit` without a live rebuild, and every other non-ready state, stay
 fail-closed as before. `get_status` reports `query_status: "serving_stale"`

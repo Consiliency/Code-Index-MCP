@@ -556,7 +556,7 @@ def test_a_refusal_names_a_moved_head(two_repos, monkeypatch, endpoint):
     monkeypatch.setattr(RepoResolver, "generation_write_fence", fence_after_commit)
     response = repos.client.post(endpoint, **_select(repos))
     detail = _refused(response, "stale_commit", retryable=False)
-    assert "Run reindex" in detail["message"]
+    assert "repository sync" in detail["message"]
     assert _state(repos.index) == before
 
 

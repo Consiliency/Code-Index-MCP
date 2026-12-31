@@ -49,6 +49,7 @@ from mcp_server.core.repo_resolver import (
     RepositoryMutationDisabled,
     RepositoryMutationNeedsRebuild,
     RepositoryMutationOwnerChanged,
+    kept_index_note,
     run_repository_mutation,
 )
 from mcp_server.dispatcher.protocol import DispatcherProtocol, RoleRequest
@@ -1262,12 +1263,17 @@ async def handle_list_plugins(
     return [types.TextContent(type="text", text=_ensure_response(response_data))]
 
 
-def _scoped_rebuild_required() -> list[types.TextContent]:
+def _scoped_reindex_failure(sync_result: IndexSyncResult) -> list[types.TextContent]:
+    kept = kept_index_note(sync_result)
     return _json_text_response(
         {
             "error": "Reindex failed",
             "code": "reindex_failed",
-            "details": "The scoped update failed and the index requires a full rebuild.",
+            "details": (
+                f"The scoped update failed. {kept}"
+                if kept
+                else "The scoped update failed and the index requires a full rebuild."
+            ),
             **reindex_failure_effect(),
         }
     )
@@ -1287,6 +1293,7 @@ def _staged_rebuild_failure(sync_result: IndexSyncResult) -> list[types.TextCont
         getattr(sync_result, "previous_generation_serving", False) is True
         and getattr(sync_result, "semantic_incomplete", None) is not None
     )
+    kept = kept_index_note(sync_result)
     return _json_text_response(
         {
             "error": "Reindex failed",
@@ -1298,6 +1305,7 @@ def _staged_rebuild_failure(sync_result: IndexSyncResult) -> list[types.TextCont
                 f"Cause: {sync_result.semantic_incomplete['error']}"
                 if only_semantic
                 else "The staged repository rebuild did not publish an index."
+                + (f" {kept}" if kept else "")
             ),
             "readiness": sync_result.readiness,
             **staged_reindex_failure_effect(sync_result),
@@ -1339,7 +1347,7 @@ async def handle_reindex(
     git_index_manager: Optional["GitAwareIndexManager"] = None,
 ) -> Sequence[types.TextContent] | types.CreateTaskResult:
     if isinstance(dispatcher, SimpleDispatcher):
-        # It only reads. A build would take the index out of service before it fails.
+        # It only reads, so a build could only fail.
         return _json_text_response(
             {
                 "error": "Reindex failed",
@@ -1597,8 +1605,8 @@ async def handle_reindex(
                     ),
                 }
             )
-        except RepositoryMutationNeedsRebuild:
-            return _scoped_rebuild_required()
+        except RepositoryMutationNeedsRebuild as exc:
+            return _scoped_reindex_failure(exc.sync)
         except (RepositoryMutationDisabled, RepositoryMutationOwnerChanged) as exc:
             return _staged_rebuild_failure(exc.sync)
         except Exception:
@@ -1642,8 +1650,8 @@ async def handle_reindex(
                 index_directory,
                 abandon_on_cancel=False,
             )
-        except RepositoryMutationNeedsRebuild:
-            return _scoped_rebuild_required()
+        except RepositoryMutationNeedsRebuild as exc:
+            return _scoped_reindex_failure(exc.sync)
         except (RepositoryMutationDisabled, RepositoryMutationOwnerChanged) as exc:
             return _staged_rebuild_failure(exc.sync)
         durable_files = stats["durable_files"]

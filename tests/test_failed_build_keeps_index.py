@@ -12,9 +12,11 @@ from types import SimpleNamespace
 
 import jsonschema
 import pytest
+from mcp.types import TaskMetadata
 
 from mcp_server.cli.preflight_commands import run_preflight
 from mcp_server.cli.stdio_runner import _build_tool_list
+from mcp_server.cli.task_reindex import run_reindex_task
 from mcp_server.cli.tool_handlers import _build_repositories, handle_reindex
 from mcp_server.client import IndexItClient
 from mcp_server.client_types import ClientSearchOptions
@@ -30,6 +32,7 @@ from mcp_server.storage.git_index_manager import (
     GitAwareIndexManager,
     RebuildShutdownRequested,
 )
+from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
 from mcp_server.storage.repository_registry import RepositoryRegistry
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo, git
 
@@ -218,18 +221,267 @@ def test_failed_rebuild_keeps_search_and_shows_the_failure(live, monkeypatch):
     assert live.info().staleness_reason is None
 
 
-def test_failed_reindex_tool_call_still_refuses_the_index(live, monkeypatch):
-    """The tool reports ``partial_index_failure`` and that a full rebuild is needed."""
+KEPT = "The previous index was not changed and stays in service."
+REPLACED = "Index file replaced outside generation publication"
 
-    def broken(*_args, **_kwargs):
-        raise RuntimeError("synthetic")
 
-    _fail_a_rebuild(live, monkeypatch)
+def _reindex(live, scope):
+    """Call the tool as the server does, for the ``repository``, a ``file`` or a ``folder``."""
+    target = {"file": live.repo / "part" / "inner.py", "folder": live.repo / "part"}
+    [answer] = asyncio.run(
+        handle_reindex(
+            arguments={"path": str(target.get(scope, live.repo))},
+            dispatcher=live.server.dispatcher,
+            repo_resolver=live.server.repo_resolver,
+            git_index_manager=live.manager,
+        )
+    )
+    payload = json.loads(answer.text)
+    _assert_fits_the_reindex_schema(payload)
+    return payload
+
+
+def _break_the_parser(patch, step=lambda: None):
+    def broken(*_args):
+        step()
+        raise ValueError("synthetic parser fault")
+
+    patch.setattr(PythonPlugin, "indexFile", broken)
+
+
+def _start_from(live, start):
+    """Build an index with ``part/inner.py``, then bring it into the state ``start``."""
+    live.commit("part/inner.py", "inner_marker = 1\n")
+    _build(live)
+    if start == "outdated":
+        live.commit("newest.py", "newest_marker = 1\n")
+    elif start == "replaced":
+        _replace_the_index(live)
+        assert live.state() == READY  # Nobody has compared the file with a record yet.
+        live.search("stable_3")
+    return live.info()
+
+
+def _replace_the_index(live):
+    """Put a copy with another content in place of the index file."""
+    database = Path(live.info().index_path)
+    copy = database.with_name("copy.db")
+    copy.write_bytes(database.read_bytes())
+    with closing(sqlite3.connect(copy)) as connection:
+        connection.execute("UPDATE files SET language = 'synthetic'")
+        connection.commit()
+    copy.replace(database)
+
+
+def _status_row(live):
+    rows = live.server.call_tool("get_status", {})["repositories"]
+    return next(row for row in rows if row["repo_id"] == live.repo_id)
+
+
+def _assert_kept(live, before):
     assert live.state() == READY
+    assert live.info().index_generation == before.index_generation
+    assert live.search("stable_3") == {"stable3.py"}
+    row = _status_row(live)
+    assert row["ready"] is True
+    assert row["staleness_reason"] == row["rollout_status"] == "partial_index_failure"
+    assert "previous index stays in service" in row["rollout_remediation"]
+
+
+@pytest.mark.parametrize("scope", ["repository", "file", "folder"])
+def test_failed_reindex_keeps_a_ready_index(live, monkeypatch, scope):
+    before = _start_from(live, "ready")
     with monkeypatch.context() as patch:
-        patch.setattr(live.manager, "_full_index", broken)
-        assert not live.manager.rebuild_repository_index(live.repo_id).previous_generation_serving
+        _break_the_parser(patch)
+        answer = _reindex(live, scope)
+    assert (answer["error"], answer["code"]) == ("Reindex failed", "reindex_failed")
+    assert answer["cause"] == "partial_index_failure"
+    assert answer["generation_published"] is False
+    assert answer["details"].endswith(KEPT)
+    _assert_kept(live, before)
+    assert live.info().last_sync_error
+
+    # A build that succeeds settles it; so does the same call again.
+    assert "error" not in _reindex(live, scope)
+    assert live.info().staleness_reason is None and live.state() == READY
+
+
+@pytest.mark.parametrize("start, state", [("outdated", STALE), ("replaced", MISSING)])
+def test_failed_reindex_does_not_revive_an_index_that_was_not_ready(
+    live, monkeypatch, start, state
+):
+    _start_from(live, start)
+    assert live.state() == state
+    for scope in ("file", "folder"):
+        assert _reindex(live, scope)["code"] == "full_rebuild_required"
+    with monkeypatch.context() as patch:
+        _break_the_parser(patch)
+        answer = _reindex(live, "repository")
+    assert answer["cause"] == "partial_index_failure"
+    assert "stays in service" not in answer["details"]
+    assert ("does not match the current checkout" in answer["details"]) is (start == "outdated")
+    assert live.state() == state
+    assert live.search("stable_3")["code"] == "index_unavailable"
+    row = _status_row(live)
+    assert (row["ready"], row["staleness_reason"]) == (False, "partial_index_failure")
+
+    assert "error" not in _reindex(live, "repository")
+    assert live.search("stable_3") == {"stable3.py"}
+
+
+@pytest.mark.parametrize("change", ["replaced", "damaged"])
+@pytest.mark.parametrize("scope", ["repository", "file", "folder"])
+def test_failed_reindex_refuses_an_index_file_that_changed_meanwhile(
+    live, monkeypatch, scope, change
+):
+    _start_from(live, "ready")
+    database = Path(live.info().index_path)
+    changes = []
+
+    def change_once():
+        if not changes:
+            changes.append(change)
+            if change == "replaced":
+                _replace_the_index(live)
+            else:
+                database.write_bytes(b"not an index" * 1000)
+
+    with monkeypatch.context() as patch:
+        _break_the_parser(patch, change_once)
+        answer = _reindex(live, scope)
+    assert changes and answer["code"] == "reindex_failed"
+    assert "previous index" not in answer["details"]
+    assert live.state() not in {READY, STALE}
+    assert live.search("stable_3")["code"] == "index_unavailable"
+    assert REPLACED in live.info().last_sync_error
+    assert _status_row(live)["staleness_reason"] == "partial_index_failure"
+
+
+async def _cancelled_task(live, scope, monkeypatch, step=lambda: None):
+    """Cancel a task as soon as its staged work begins."""
+    tasks = MCPTaskRegistry()
+    task = SimpleNamespace(is_cancelled=False)
+    task.request_cancellation = lambda: setattr(task, "is_cancelled", True)
+    task.task_id = (await tasks.create_task(TaskMetadata(), owner=live)).task_id
+    resolver = live.server.repo_resolver
+    context = resolver.resolve_ready(live.repo)
+    dispatcher = live.server.dispatcher
+    for name in ("index_file", "index_directory"):
+
+        def cancel_first(*args, _run=getattr(dispatcher, name), **kwargs):
+            step()
+            task.request_cancellation()
+            return _run(*args, **kwargs)
+
+        monkeypatch.setattr(dispatcher, name, cancel_first)
+    target = live.repo / "part" / ("inner.py" if scope == "file" else "")
+    result = await run_reindex_task(
+        task=task,
+        registry=tasks,
+        dispatcher=dispatcher,
+        ctx=context,
+        active_store=context.sqlite_store,
+        target_path=target,
+        requested_path=str(target),
+        repo_resolver=resolver,
+    )
+    _assert_fits_the_reindex_schema(result.structured_content)
+    return result.structured_content
+
+
+def test_failed_reindex_does_not_vouch_for_a_file_damaged_in_place(live, monkeypatch):
+    """The file still names its generation, but its readiness check refuses it."""
+    _start_from(live, "ready")
+
+    def drop_a_table():
+        with closing(sqlite3.connect(live.info().index_path)) as connection:
+            connection.execute("DROP TABLE files")
+            connection.commit()
+        raise ValueError("synthetic parser fault")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(live.manager, "_full_index", lambda *_a, **_k: drop_a_table())
+        answer = _reindex(live, "repository")
+    assert "previous index" not in answer["details"]
+    assert live.state() not in {READY, STALE}
+    assert live.search("stable_3")["code"] == "index_unavailable"
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+@pytest.mark.parametrize("scope", ["file", "folder"])
+def test_cancelled_reindex_task_keeps_only_an_untouched_index(live, monkeypatch, scope, replaced):
+    before = _start_from(live, "ready")
+    step = (lambda: _replace_the_index(live)) if replaced else (lambda: None)
+    with monkeypatch.context() as patch:
+        answer = asyncio.run(_cancelled_task(live, scope, patch, step))
+    assert answer["cancelled"] is True and answer["generation_published"] is False
+    assert answer["cause"] == "partial_index_failure"
+    assert answer["merge_note"].endswith(KEPT) is not replaced
+    if replaced:
+        _assert_refused_everywhere(live)
+        assert REPLACED in live.info().last_sync_error
+    else:
+        _assert_kept(live, before)
+
+
+def _assert_refused_everywhere(live):
     assert live.state() == MISSING
+    assert live.search("stable_3")["code"] == "index_unavailable"
+    assert _status_row(live)["staleness_reason"] == "partial_index_failure"
+
+
+@pytest.mark.parametrize("start", ["ready", "outdated", "replaced"])
+def test_stopped_reindex_leaves_the_index_as_it_was(live, monkeypatch, start):
+    """A whole repository has no task to cancel; the server that runs it can be stopped."""
+    _start_from(live, start)
+    state = live.state()
+    with monkeypatch.context() as patch:
+        patch.setattr(live.manager, "_full_index", _stopped)
+        answer = _reindex(live, "repository")
+    assert answer["code"] == "reindex_failed"
+    assert answer["details"].endswith(KEPT) is (start == "ready")
+    assert live.state() == state
+    assert "RebuildShutdownRequested" in live.info().last_sync_error
+    if start == "ready":
+        assert live.search("stable_3") == {"stable3.py"}
+        assert live.info().staleness_reason is None
+    else:
+        assert live.search("stable_3")["code"] == "index_unavailable"
+
+
+def _stopped(*_args, **_kwargs):
+    raise RebuildShutdownRequested("synthetic")
+
+
+@pytest.mark.parametrize("noticed", [False, True])
+@pytest.mark.parametrize("end", ["failed", "stopped", "interrupted"])
+def test_last_sync_error_names_an_index_file_replaced_during_the_build(
+    live, monkeypatch, end, noticed
+):
+    database, copy = _build_twice(live)
+    error = {
+        "failed": ValueError("synthetic parser fault"),
+        "stopped": RebuildShutdownRequested("synthetic"),
+        "interrupted": KeyboardInterrupt(),
+    }[end]
+
+    def replace_and_end():
+        copy.replace(database)
+        if noticed:
+            live.search("newest_marker")
+        raise error
+
+    if end == "interrupted":
+        with pytest.raises(KeyboardInterrupt):
+            _rebuild(live, monkeypatch, replace_and_end)
+    else:
+        result = _rebuild(live, monkeypatch, replace_and_end)
+        assert REPLACED in result.error
+        assert not result.previous_generation_serving
+    text = live.info().last_sync_error
+    assert text.startswith(REPLACED)
+    assert type(error).__name__ in text or "synthetic parser fault" in text
+    _assert_refused(live)
 
 
 def test_index_replaced_after_a_failed_build_is_refused(live, monkeypatch):
@@ -421,13 +673,10 @@ def test_a_running_build_changes_nothing_for_a_healthy_or_a_missing_index(live, 
     assert seen == [first, (READY, True), {"stable3.py"}]
 
 
-@pytest.mark.parametrize("situation", ["first build", "after a failed reindex", "new commit"])
+@pytest.mark.parametrize("situation", ["first build", "after a replaced index", "new commit"])
 def test_status_shows_the_running_build_and_advises_waiting(live, monkeypatch, situation):
-    if situation == "after a failed reindex":
-        _build(live)
-        with monkeypatch.context() as patch:
-            patch.setattr(live.manager, "_full_index", _raising(RuntimeError("synthetic")))
-            assert live.manager.rebuild_repository_index(live.repo_id).action == "failed"
+    if situation == "after a replaced index":
+        _start_from(live, "replaced")
         before = build_health_row(live.info())
         assert before["rebuild"] is None and "Run reindex" in before["remediation"]
     elif situation == "new commit":
@@ -454,6 +703,16 @@ def test_status_shows_the_running_build_and_advises_waiting(live, monkeypatch, s
         assert row["query_status"] == answer["code"] == "index_unavailable"
     assert build_health_row(live.info())["rebuild"] is None
     assert live.state() == READY
+
+
+def test_edited_files_are_not_answered_with_a_sync(live):
+    """A sync refuses them too, so both texts say what to do with the edits."""
+    _build(live)
+    (live.repo / "stable3.py").write_text("edited = 1\n")
+    row = _status_row(live)
+    assert row["readiness"] == row["rollout_status"] == "stale_commit"
+    for advice in (row["remediation"], row["rollout_remediation"]):
+        assert advice.startswith("Commit or discard tracked edits") and "sync" not in advice
 
 
 def test_index_file_has_to_name_its_generation(live):

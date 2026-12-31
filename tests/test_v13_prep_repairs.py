@@ -325,7 +325,7 @@ async def test_task_cancellation_reports_actual_staged_publication(
             assert result.structured_content["cause"] == "partial_index_failure"
             assert after.staleness_reason == "partial_index_failure"
         assert (after.index_generation != before.index_generation) is published
-        assert resolver.classify(path).ready is published
+        assert resolver.classify(path).ready  # An unpublished stage left the index alone.
         if timing == "no_cancel":
             assert result.structured_content["durable_files"] >= 1
         # A cancelled status is public before its result is.
