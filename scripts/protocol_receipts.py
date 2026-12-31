@@ -7797,6 +7797,60 @@ CLAIMS_MATRIX_CORRECTIONS = (
         b'  `javascript` grammars, because its plugin loads all three. `html` and `css`\n'
         b'  each need both the `html` and the `css` grammar. Document-plugin\n',
     ),
+    # Files that a plugin cannot parse no longer fail the build (#208).
+    (
+        b'    `note`) instead of the bare result list, and a `symbol_lookup` not-found\n'
+        b'    response carries `coverage`. The left-out languages have no rows, so they\n'
+        b'    never appear in results.\n',
+        b'    `note`) instead of the bare result list, and every `symbol_lookup`\n'
+        b'    response carries `coverage` and `note`, whether or not the symbol was found.\n'
+        b'    The left-out languages have no rows, so they never appear in results.\n',
+    ),
+    (
+        b'  - *Prefetched hosts.* With every grammar loadable there is no marker,\n'
+        b'    coverage is `complete`, and behaviour is unchanged. An unsafe libs\n'
+        b'    directory whose grammars all load is complete coverage too; `get_status`\n'
+        b'    reports it as `libs_dir_unsafe`.\n',
+        b'  - *Prefetched hosts.* With every grammar loadable no language is left out.\n'
+        b'    An unsafe libs directory whose grammars all load is complete coverage too;\n'
+        b'    `get_status` reports it as `libs_dir_unsafe`.\n',
+    ),
+    (
+        b'- **Grammar names.** The public language code `c_sharp` is unchanged; the pack\n',
+        b'- **One file that cannot be parsed does not block the index**\n'
+        b'  (Consiliency/Code-Index-MCP#208). Markdown with about 2,000 nested `>`\n'
+        b'  characters is one example. Every staged build (sync, the ref poller, `reindex`)\n'
+        b'  publishes such a file as plain text: text search finds its current content, but\n'
+        b'  it has no chunks or vectors, and no symbols except, in Markdown, its title and\n'
+        b'  headings. Nothing of its earlier content is kept.\n'
+        b'  - *Notice.* `coverage` is `degraded` and also has `incomplete_file_count` and\n'
+        b'    `incomplete_files` (`file`, `language` and `reason`, the name of the error).\n'
+        b'    The answers and `get_status` rows carry it as described above, empty answers\n'
+        b'    too. Files outside `MCP_ALLOWED_ROOTS` are counted but not named.\n'
+        b'  - *Limit.* A plugin may fail on at most 5 files, counted over the whole index\n'
+        b'    and not per update. With more, or if it fails on all of its files and has\n'
+        b"    more than one, the build fails as before. A few odd files, such as a parser's\n"
+        b'    own test data, stay below the limit; more suggest a broken plugin. It also\n'
+        b'    keeps the list short enough for every answer. HTML and CSS share one plugin.\n'
+        b'  - *What still fails the build.* Only an error that the plugin itself raises\n'
+        b'    about the content is tolerated: a recursion limit, or an unexpected value or\n'
+        b'    structure. Timeouts, a lost worker, memory, disk, storage and import errors,\n'
+        b'    any error raised from one of these, and errors of an unknown kind fail the\n'
+        b'    build.\n'
+        b'  - *Trying again.* The file is parsed again when it changes, on a full rebuild,\n'
+        b'    and once by the next sync or poll after the version of this package, Python,\n'
+        b'    `treesitter-chunker`, `tree-sitter`, `tree-sitter-language-pack` or `javalang`\n'
+        b'    changes. A source checkout edited without a new version is not noticed; run\n'
+        b'    `mcp-index repository sync --force-full`. Once every file parses, coverage is\n'
+        b'    `complete` again.\n'
+        b'  - *Artifacts.* An index with such a file is degraded, so it is not uploaded.\n'
+        b'    Change the file, or exclude it with `.mcp-index-ignore`.\n'
+        b'  - *Not noticed.* A file is also listed if only its chunks could not be made, or\n'
+        b'    if the C# plugin fell back to simple patterns. Other plugins can skip a part\n'
+        b'    of a file they do not understand without an error; coverage stays `complete`\n'
+        b'    then.\n'
+        b'- **Grammar names.** The public language code `c_sharp` is unchanged; the pack\n',
+    ),
 )
 # The same for the prompt pack: the server version and the second protocol revision had
 # overtaken two expected answers, a whole-repository rebuild refuses task mode, and the

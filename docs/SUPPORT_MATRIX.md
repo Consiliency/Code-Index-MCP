@@ -409,9 +409,9 @@ tiers above are unchanged by the upgrade.
     `get_status` repository rows carry `coverage` and `coverage_status`, and
     the `grammars` block lists `repositories_degraded`. While coverage is
     degraded, `search_code` returns its envelope (`results`, `coverage`,
-    `note`) instead of the bare result list, and a `symbol_lookup` not-found
-    response carries `coverage`. The left-out languages have no rows, so they
-    never appear in results.
+    `note`) instead of the bare result list, and every `symbol_lookup`
+    response carries `coverage` and `note`, whether or not the symbol was found.
+    The left-out languages have no rows, so they never appear in results.
   - *Repair.* Once the missing grammars load (for example after
     `mcp-index grammars prefetch` or `--export-libs`, no restart needed), the
     next sync, or the ref poller's next tick with an unchanged branch tip,
@@ -432,14 +432,45 @@ tiers above are unchanged by the upgrade.
     single-file) `reindex` through the MCP tool or the gateway, the watcher
     and the stdio background index fail such files with
     `grammar_unavailable`, as before.
-  - *Prefetched hosts.* With every grammar loadable there is no marker,
-    coverage is `complete`, and behaviour is unchanged. An unsafe libs
-    directory whose grammars all load is complete coverage too; `get_status`
-    reports it as `libs_dir_unsafe`.
+  - *Prefetched hosts.* With every grammar loadable no language is left out.
+    An unsafe libs directory whose grammars all load is complete coverage too;
+    `get_status` reports it as `libs_dir_unsafe`.
   - `get_status` reports a `grammars` block with `state` (`ready`,
     `grammar_unavailable`, or `libs_dir_unsafe`), the missing grammars, the
     affected language codes, libs-directory problems and the remediation, and
     the server logs an error at startup when grammars are missing.
+- **One file that cannot be parsed does not block the index**
+  (Consiliency/Code-Index-MCP#208). Markdown with about 2,000 nested `>`
+  characters is one example. Every staged build (sync, the ref poller, `reindex`)
+  publishes such a file as plain text: text search finds its current content, but
+  it has no chunks or vectors, and no symbols except, in Markdown, its title and
+  headings. Nothing of its earlier content is kept.
+  - *Notice.* `coverage` is `degraded` and also has `incomplete_file_count` and
+    `incomplete_files` (`file`, `language` and `reason`, the name of the error).
+    The answers and `get_status` rows carry it as described above, empty answers
+    too. Files outside `MCP_ALLOWED_ROOTS` are counted but not named.
+  - *Limit.* A plugin may fail on at most 5 files, counted over the whole index
+    and not per update. With more, or if it fails on all of its files and has
+    more than one, the build fails as before. A few odd files, such as a parser's
+    own test data, stay below the limit; more suggest a broken plugin. It also
+    keeps the list short enough for every answer. HTML and CSS share one plugin.
+  - *What still fails the build.* Only an error that the plugin itself raises
+    about the content is tolerated: a recursion limit, or an unexpected value or
+    structure. Timeouts, a lost worker, memory, disk, storage and import errors,
+    any error raised from one of these, and errors of an unknown kind fail the
+    build.
+  - *Trying again.* The file is parsed again when it changes, on a full rebuild,
+    and once by the next sync or poll after the version of this package, Python,
+    `treesitter-chunker`, `tree-sitter`, `tree-sitter-language-pack` or `javalang`
+    changes. A source checkout edited without a new version is not noticed; run
+    `mcp-index repository sync --force-full`. Once every file parses, coverage is
+    `complete` again.
+  - *Artifacts.* An index with such a file is degraded, so it is not uploaded.
+    Change the file, or exclude it with `.mcp-index-ignore`.
+  - *Not noticed.* A file is also listed if only its chunks could not be made, or
+    if the C# plugin fell back to simple patterns. Other plugins can skip a part
+    of a file they do not understand without an error; coverage stays `complete`
+    then.
 - **Grammar names.** The public language code `c_sharp` is unchanged; the pack
   grammar is `csharp`.
 - **Platform floor.** The language-pack Linux wheels need glibc 2.34 or newer.

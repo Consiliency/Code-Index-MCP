@@ -371,6 +371,7 @@ agent-gate-local: agent-fast-local agent-lint-local
 		tests/test_profile_without_summaries.py \
 		tests/test_semantic_first_build.py tests/test_index_admission_parity.py \
 		tests/test_semantic_failure_keeps_text.py tests/test_deployment_profiles.py \
+		tests/test_one_bad_file.py \
 		tests/test_embedding_provider_provenance.py tests/test_semantic_preflight.py \
 		tests/test_profile_aware_semantic_indexer.py tests/test_health_surface.py \
 		tests/test_index_management.py tests/test_semantic_registry_routing.py \

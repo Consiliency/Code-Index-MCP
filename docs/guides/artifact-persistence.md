@@ -78,8 +78,8 @@ See [attestation policy](../security/attestation.md) for signer identity,
 sidecars, trust requirements, and explicitly reduced-assurance operator modes.
 Preparing an archive is not uploading or publishing it. The watcher does not
 publish artifacts. `publish-workspace` never signs one: under enforcement it
-refuses and prints prepared-signing guidance. An index with degraded grammar
-coverage cannot be prepared, nor can one with unfinished semantic work while
+refuses and prints prepared-signing guidance. An index with degraded coverage
+(a missing grammar, or a file that could not be parsed) cannot be prepared, nor can one with unfinished semantic work while
 semantic search is on.
 
 The direct publisher creates an immutable SHA-keyed release asset set, verifies
@@ -108,7 +108,7 @@ repository/branch/commit identity, schema and semantic compatibility before
 publishing a generation. Wrong identity, stale commits, missing metadata, bad
 checksums and unknown schemas fail closed. So does an archive prepared more than
 `MCP_ARTIFACT_MAX_AGE_DAYS` (default 14) days ago, even for the right commit, and,
-in a registered restore, one with degraded grammar coverage. Registered restores
+in a registered restore, one with degraded coverage. Registered restores
 reject `--unsafe-allow-mismatched-artifact`; legacy unsafe staging is not runtime
 readiness or accepted recovery evidence.
 

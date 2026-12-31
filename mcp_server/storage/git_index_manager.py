@@ -42,6 +42,7 @@ from ..config.index_config import (
 )
 from ..config.settings import ModelEndpointRefused, loggable_failure
 from ..core.ignore_patterns import EXCLUDED_DIR_PARTS, build_walker_filter
+from ..core.parse_failures import files_to_retry
 from ..core.path_resolver import PathResolver
 from ..core.redaction import redact_secrets
 from ..core.repo_context import RepoContext
@@ -2216,13 +2217,18 @@ class GitAwareIndexManager:
                 # Languages the previous generation left out whose grammars
                 # load now: index every committed file of them (#117 repair).
                 repaired = self._repairable_languages(stage_store, grammar_availability)
-                if repaired:
+                # And files that only older parser versions failed on (#208).
+                retried = files_to_retry(stage_store.get_grammar_degradation())
+                if repaired or retried:
                     queued = set(admitted.added) | set(admitted.modified)
                     queued.update(new_path for _old, new_path in admitted.renamed)
                     for path in sorted(hashes):
                         if (
                             path not in queued
-                            and get_language_by_extension(Path(path).suffix.lower()) in repaired
+                            and (
+                                path in retried
+                                or get_language_by_extension(Path(path).suffix.lower()) in repaired
+                            )
                             and stored(path)
                         ):
                             (admitted.modified if path in indexed else admitted.added).append(path)
@@ -2265,6 +2271,7 @@ class GitAwareIndexManager:
                         if changes is None
                         else "Staged index update did not complete cleanly"
                     )
+            tried_with = (stage_store.get_grammar_degradation() or {}).get("tried_with", ())
             degradation = None
             if grammar_availability is not None:
                 degradation = self._apply_grammar_degradation(
@@ -2295,6 +2302,12 @@ class GitAwareIndexManager:
                     "Every admitted file needs a tree-sitter grammar that is "
                     "unavailable; run `mcp-index grammars prefetch`, then reindex"
                 )
+            # Files their plugin could not parse are published as plain text and
+            # listed, unless one plugin has too many of them in the index (#208).
+            parse_refusal = stage_store.parse_failure_refusal()
+            if parse_refusal:
+                raise StagedRebuildError(parse_refusal)
+            stage_store.record_parse_failures(tried_with)
             # prepare_generation keeps matching file hashes for summary reuse,
             # but clears derived rows. An incomplete walk cannot rely on those
             # copied hashes as evidence that it regenerated the source.
@@ -2472,14 +2485,14 @@ class GitAwareIndexManager:
                     "index_path": str(generation_path),
                     "previous_state": readiness.state.value,
                     "quarantine_path": str(quarantine_path) if quarantine_path else None,
-                    "coverage": coverage_from_marker(published_marker),
+                    "coverage": coverage_from_marker(published_marker, repo_path),
                     **({"semantic_incomplete": semantic_problem} if semantic_problem else {}),
                 },
                 semantic_incomplete=semantic_problem,
                 semantic=result.semantic,
                 duration_seconds=(datetime.now() - start_time).total_seconds(),
                 degraded_languages=(
-                    published_marker.get("languages") if published_marker else None
+                    (published_marker.get("languages") or None) if published_marker else None
                 ),
             )
         except Exception as exc:
@@ -2803,21 +2816,25 @@ class GitAwareIndexManager:
         Cheap when coverage is complete (a cached marker read); re-reads the
         grammar cache only for a degraded generation, so a prefetch after
         startup is picked up. Empty while a failed sync is pending, so a
-        repair that failed is not retried on every poll (#117).
+        repair that failed is not retried on every poll (#117). Includes the
+        languages of files that only other parser versions failed on (#208).
         """
         if repo_info is None or getattr(repo_info, "staleness_reason", None):
             return frozenset()
         index_path = getattr(repo_info, "index_path", None)
         marker = published_grammar_degradation(Path(index_path)) if index_path else None
-        if not marker or marker.get("unreadable") or not marker.get("languages"):
+        if not marker or marker.get("unreadable"):
             return frozenset()
+        retried = frozenset(files_to_retry(marker).values())
         languages = list(marker["languages"])
+        if not languages:
+            return retried
         try:
             missing = grammar_cache.unavailable_languages(languages, refresh=True)
         except Exception as exc:  # noqa: BLE001 - never repair on a failed check
             logger.warning("Grammar availability check failed (%s)", type(exc).__name__)
             return frozenset()
-        return frozenset(language for language in languages if language not in missing)
+        return retried | {language for language in languages if language not in missing}
 
     def semantic_retry_wanted(self, repo_info: Any) -> bool:
         """Whether semantic work of a usable index may be retried automatically.

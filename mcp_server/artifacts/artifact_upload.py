@@ -167,7 +167,8 @@ class IndexArtifactUploader:
 
     @staticmethod
     def _refuse_degraded_generation(db_path: Path) -> None:
-        """Never publish a generation that left languages out (#117).
+        """Never publish a generation that left languages out (#117) or has files its
+        plugin could not parse (#208).
 
         Another host would hydrate it as complete coverage, and binaries
         older than #117 ignore the marker.
@@ -179,7 +180,14 @@ class IndexArtifactUploader:
         with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
             marker = read_grammar_degradation(conn)
         if marker:
-            languages = ", ".join(sorted(marker.get("languages") or {})) or "unknown"
+            languages = ", ".join(sorted(marker.get("languages") or {}))
+            if marker.get("files") and not languages:
+                files = ", ".join(entry["path"] for entry in marker["files"])
+                raise ValueError(
+                    f"Index coverage is degraded (files that could not be parsed: {files}); "
+                    "change or exclude them and reindex before publishing an artifact"
+                )
+            languages = languages or "unknown"
             raise ValueError(
                 "Index coverage is degraded (left out because their tree-sitter grammars "
                 f"were unavailable: {languages}); run `mcp-index grammars prefetch` and "

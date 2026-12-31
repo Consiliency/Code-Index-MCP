@@ -15,6 +15,7 @@ except Exception:
     chunk_text = None  # type: ignore[assignment]
     _CHUNKER_AVAILABLE = False
 
+from ..core.parse_failures import chunking_failure_reason
 from ..plugin_base import (
     IndexShard,
     Reference,
@@ -208,6 +209,7 @@ class GenericTreeSitterPlugin(PluginWithSemanticSearch):
         # Parse with TreeSitter Chunker
         chunks = []
         symbols = []
+        parse_failure = None
         try:
             chunks = chunk_text(content, self.lang)
             symbols = [self._adapter.chunk_to_symbol_dict(chunk) for chunk in chunks]
@@ -221,6 +223,7 @@ class GenericTreeSitterPlugin(PluginWithSemanticSearch):
             grammar = grammar_cache.unavailable_grammar(self.lang)
             if grammar is not None:
                 raise grammar_cache.GrammarUnavailableError(self.lang, grammar) from e
+            parse_failure = chunking_failure_reason(e)
             logger.error(f"Failed to chunk {path}: {e}")
             # Fallback to basic extraction
             symbols = self._extract_symbols_basic(content)
@@ -284,7 +287,10 @@ class GenericTreeSitterPlugin(PluginWithSemanticSearch):
         if self._enable_semantic and symbols:
             self.index_with_embeddings(path, content, symbols)
 
-        return IndexShard(file=str(path), symbols=symbols, language=self.lang)
+        shard = IndexShard(file=str(path), symbols=symbols, language=self.lang)
+        if parse_failure:
+            shard["parse_failure"] = parse_failure
+        return shard
 
     def _extract_symbols_basic(self, content: str) -> List[Dict]:
         """Basic symbol extraction without tree-sitter."""

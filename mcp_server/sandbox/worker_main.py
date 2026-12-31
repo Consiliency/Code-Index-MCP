@@ -33,6 +33,7 @@ import sys
 import traceback
 from typing import Any, List, Optional
 
+from mcp_server.core.parse_failures import PARSE_FAILURE_KEY, parse_failure_reason
 from mcp_server.plugin_base import IPlugin, Reference, construct_plugin
 from mcp_server.sandbox import caps_apply
 from mcp_server.sandbox.capabilities import CapabilitySet, SandboxViolation
@@ -169,17 +170,13 @@ def _result_env(call_id: str, method: str, payload: dict) -> Envelope:
     return Envelope(v=1, id=call_id, kind="result", method=method, payload=payload)
 
 
-def _error_env(call_id: str, method: str, exc: BaseException) -> Envelope:
-    return Envelope(
-        v=1,
-        id=call_id,
-        kind="error",
-        method=method,
-        payload={
-            "type": exc.__class__.__name__,
-            "message": str(exc),
-        },
-    )
+def _error_env(
+    call_id: str, method: str, exc: BaseException, parse_failure: Optional[str] = None
+) -> Envelope:
+    payload = {"type": exc.__class__.__name__, "message": str(exc)}
+    if parse_failure is not None:
+        payload[PARSE_FAILURE_KEY] = parse_failure
+    return Envelope(v=1, id=call_id, kind="error", method=method, payload=payload)
 
 
 def _startup_error_env(payload: dict) -> Envelope:
@@ -321,8 +318,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 pass
             return 0
 
+        plugin_done = False
         try:
             raw = _dispatch(plugin, env.method, env.payload)
+            plugin_done = True
             norm = _normalize_result(env.method, raw)
             _write_envelope(_result_env(env.id, env.method, norm))
         except SandboxViolation as exc:
@@ -330,8 +329,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         except BaseException as exc:
             # Capture traceback to stderr for debugging — stderr is inherited.
             traceback.print_exc()
+            # Only the host knows about timeouts and lost workers, and only this
+            # process knows what the error was raised from (#208).
+            parsing = env.method == "indexFile" and not plugin_done
             try:
-                _write_envelope(_error_env(env.id, env.method, exc))
+                _write_envelope(
+                    _error_env(
+                        env.id, env.method, exc, parse_failure_reason(exc) if parsing else None
+                    )
+                )
             except Exception:
                 pass
 

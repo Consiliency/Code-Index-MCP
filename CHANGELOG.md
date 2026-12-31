@@ -310,6 +310,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   world-writable, except sticky ones above it such as `/tmp`. `--no-prewarm`
   restores the old behaviour for a platform without a verified bundle. Image
   builds, CI, the release smoke and the pilot all go through this command.
+- **One file that cannot be parsed no longer blocks the index**
+  (Consiliency/Code-Index-MCP#208). Markdown with about 2,000 nested `>`
+  characters is one example. Before, such a file failed the whole build, and every
+  later commit too until the file changed. Now the index is published, and that
+  file is kept as plain text, found by text search but without chunks and vectors.
+  - The index counts as `degraded`. `get_status`, `search_code` and
+    `symbol_lookup` list the file under `coverage.incomplete_files`, with a `note`
+    in answers, empty ones too. A successful `symbol_lookup` now carries
+    `coverage` and `note` as well, also for a missing grammar.
+  - A plugin may fail on at most 5 files of the whole index. With more, or if it
+    fails on all of its files and has more than one, the build still fails, as it
+    does for timeouts and for worker, memory, disk and import errors.
+  - The file is tried again when it changes, on a full rebuild and once after an
+    upgrade of this package, Python or a parser package.
+  - Files whose chunks could not be made were stored without notice before. They
+    are listed now, and count towards the limit.
+  - An index with such a file is not uploaded as an artifact. An older version
+    that opens the index calls it degraded, but does not name the file.
 - **Per-language degradation when a tree-sitter grammar is unavailable**
   (Consiliency/Code-Index-MCP#117). Staged full and incremental builds leave a
   language whose grammar cannot load offline out of the generation whole and

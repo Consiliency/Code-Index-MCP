@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from mcp_server.core.parse_failures import PARSE_FAILURE_KEY, parse_failure_reason
 from mcp_server.document_processing import (
     BaseDocumentPlugin,
     DocumentChunk,
@@ -266,6 +267,20 @@ class MarkdownPlugin(BaseDocumentPlugin):
         if lightweight_reason is not None:
             return self._build_lightweight_index_shard(path, content, lightweight_reason)
 
+        try:
+            return self._build_full_index_shard(path, content)
+        except Exception as exc:
+            reason = parse_failure_reason(exc)
+            if reason is None:
+                raise
+            # Deeply nested text, for example. Headings need no parser (#208).
+            logger.warning("Could not parse %s (%s); keeping its headings only", path, reason)
+            shard = self._build_lightweight_index_shard(path, content, PARSE_FAILURE_KEY)
+            shard["parse_failure"] = reason
+            return shard
+
+    def _build_full_index_shard(self, path: Path, content: str) -> IndexShard:
+        """Parse the document into metadata, sections, chunks and symbols."""
         # Extract metadata
         metadata = self.extract_metadata(content, path)
 
