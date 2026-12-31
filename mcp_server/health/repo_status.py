@@ -3,6 +3,7 @@
 from pathlib import Path
 from typing import Any, Optional
 
+from mcp_server.core.parse_failures import refusal_advice
 from mcp_server.health.repository_readiness import (
     REINDEX,
     SETTLE_EDITS,
@@ -39,6 +40,8 @@ def failed_build_advice(repo_info: RepositoryInfo, readiness: RepositoryReadines
         )
         if cancelled:
             return f"{kept} To clear this status, run {REINDEX}."
+        if refused := refusal_advice(getattr(repo_info, "last_sync_error", None)):
+            return f"{kept} {refused}"
         return (
             f"{kept} `mcp-index repository status` shows the error; fix the cause, then {REINDEX}."
         )

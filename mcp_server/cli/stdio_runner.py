@@ -377,6 +377,11 @@ _REINDEX_FAILURE_EFFECT = {
     "mutation_performed": {"const": True},
     "generation_published": {"const": False},
 }
+#: Files at or below the path that their plugin could not parse (#208).
+_REINDEX_UNPARSED = {
+    "incomplete_file_count": {"type": "integer", "minimum": 1},
+    "note": {"type": "string"},
+}
 _REINDEX_CANCELLED_FAILED = [REINDEX_CANCELLED_NEEDS_REBUILD, REINDEX_CANCELLED_INDEX_KEPT]
 _REINDEX_OWNER_CHANGED_EFFECT = {
     "cause": {"const": "repository_owner_changed"},
@@ -1034,6 +1039,7 @@ def _build_tool_list() -> list[types.Tool]:
                             "message": {"type": "string"},
                             "error": {"type": ["string", "null"]},
                             "cancelled": {"const": False},
+                            **_REINDEX_UNPARSED,
                         },
                         required=(
                             "path",
@@ -1128,6 +1134,7 @@ def _build_tool_list() -> list[types.Tool]:
                                 "semantic_paths_queued": {"type": ["integer", "null"]},
                                 "semantic_indexer_present": {"type": ["boolean", "null"]},
                                 "merge_note": {"type": "string"},
+                                **_REINDEX_UNPARSED,
                                 "cancelled": {"type": "boolean"},
                                 "error": {"type": "null"},
                                 "cause": {
