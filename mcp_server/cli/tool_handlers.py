@@ -45,6 +45,7 @@ from mcp_server.client_types import SEARCH_ERROR_LABELS
 from mcp_server.config.index_config import INDEXING_DISABLED
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.core.repo_resolver import (
+    NO_INDEX_IN_SERVICE,
     RepoResolver,
     RepositoryMutationDisabled,
     RepositoryMutationNeedsRebuild,
@@ -1294,6 +1295,8 @@ def _staged_rebuild_failure(sync_result: IndexSyncResult) -> list[types.TextCont
         and getattr(sync_result, "semantic_incomplete", None) is not None
     )
     kept = kept_index_note(sync_result)
+    if kept is None and sync_result.failure_recorded:
+        kept = NO_INDEX_IN_SERVICE
     return _json_text_response(
         {
             "error": "Reindex failed",

@@ -17,6 +17,7 @@ from mcp_server.config.index_config import indexing_disabled, indexing_disabled_
 from mcp_server.config.index_folder import UNTRACK_INDEX_COMMAND, tracked_index_message
 from mcp_server.config.settings import get_settings
 from mcp_server.core.repo_resolver import _find_git_root
+from mcp_server.health.repo_status import failed_build_advice
 from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadinessState,
@@ -288,20 +289,23 @@ def run_preflight() -> PreflightResult:
             readiness = ReadinessClassifier.classify_registered(
                 repo_info, requested_path=Path.cwd()
             )
-            if not readiness.ready:
-                # The other stale case is tracked edits, which a rebuild does not repair.
-                rebuild = readiness.state in _REBUILD_STATES or (
+            if readiness.ready:
+                if advice := failed_build_advice(repo_info, readiness):
+                    checks.append(PreflightCheck(level="warning", message=advice))
+            else:
+                rebuild = readiness.state in _REBUILD_STATES
+                # The other stale case is tracked edits, which no build repairs.
+                behind = (
                     readiness.state is RepositoryReadinessState.STALE_COMMIT
                     and readiness.current_commit != readiness.last_indexed_commit
                 )
                 command = readiness.remediation
-                if rebuild and not readiness.rebuild:
+                if (rebuild or behind) and not readiness.rebuild:
                     root = getattr(repo_info, "path", ".")
-                    command = (
-                        indexing_disabled_message(root)
-                        if indexing_disabled(root)
-                        else _after_edits("mcp-index repository sync --force-full", Path(root))
-                    )
+                    if indexing_disabled(root):
+                        command = indexing_disabled_message(root)
+                    elif rebuild:
+                        command = _after_edits("mcp-index repository sync --force-full", Path(root))
                 checks.append(
                     PreflightCheck(
                         level="warning",

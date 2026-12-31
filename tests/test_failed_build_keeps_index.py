@@ -4,6 +4,7 @@ import asyncio
 import importlib
 import json
 import os
+import signal
 import sqlite3
 import threading
 from contextlib import closing
@@ -34,6 +35,7 @@ from mcp_server.storage.git_index_manager import (
 )
 from mcp_server.storage.mcp_task_registry import MCPTaskRegistry
 from mcp_server.storage.repository_registry import RepositoryRegistry
+from mcp_server.storage.store_registry import UPDATE_CANCELLED
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo, git
 
 # The package exports a lock object under the module's own name.
@@ -299,7 +301,11 @@ def test_failed_reindex_keeps_a_ready_index(live, monkeypatch, scope):
     assert answer["generation_published"] is False
     assert answer["details"].endswith(KEPT)
     _assert_kept(live, before)
-    assert live.info().last_sync_error
+    error = live.info().last_sync_error
+    # The same redacted text as after a sync: the file and the cause, no local folder.
+    assert "synthetic parser fault" in error and ".py: " in error
+    assert "inner.py" in error or scope == "repository"
+    assert str(live.repo.parent) not in error and "staging" not in error
 
     # A build that succeeds settles it; so does the same call again.
     assert "error" not in _reindex(live, scope)
@@ -319,7 +325,11 @@ def test_failed_reindex_does_not_revive_an_index_that_was_not_ready(
         answer = _reindex(live, "repository")
     assert answer["cause"] == "partial_index_failure"
     assert "stays in service" not in answer["details"]
-    assert ("does not match the current checkout" in answer["details"]) is (start == "outdated")
+    assert answer["details"].endswith(
+        "it does not match the current checkout."
+        if start == "outdated"
+        else "No index is in service until a full rebuild succeeds."
+    )
     assert live.state() == state
     assert live.search("stable_3")["code"] == "index_unavailable"
     row = _status_row(live)
@@ -357,8 +367,8 @@ def test_failed_reindex_refuses_an_index_file_that_changed_meanwhile(
     assert _status_row(live)["staleness_reason"] == "partial_index_failure"
 
 
-async def _cancelled_task(live, scope, monkeypatch, step=lambda: None):
-    """Cancel a task as soon as its staged work begins."""
+async def _run_task(live, scope, monkeypatch, step=lambda: None, *, cancel=True):
+    """Run a task and, unless told otherwise, cancel it as soon as its staged work begins."""
     tasks = MCPTaskRegistry()
     task = SimpleNamespace(is_cancelled=False)
     task.request_cancellation = lambda: setattr(task, "is_cancelled", True)
@@ -370,7 +380,8 @@ async def _cancelled_task(live, scope, monkeypatch, step=lambda: None):
 
         def cancel_first(*args, _run=getattr(dispatcher, name), **kwargs):
             step()
-            task.request_cancellation()
+            if cancel:
+                task.request_cancellation()
             return _run(*args, **kwargs)
 
         monkeypatch.setattr(dispatcher, name, cancel_first)
@@ -413,7 +424,7 @@ def test_cancelled_reindex_task_keeps_only_an_untouched_index(live, monkeypatch,
     before = _start_from(live, "ready")
     step = (lambda: _replace_the_index(live)) if replaced else (lambda: None)
     with monkeypatch.context() as patch:
-        answer = asyncio.run(_cancelled_task(live, scope, patch, step))
+        answer = asyncio.run(_run_task(live, scope, patch, step))
     assert answer["cancelled"] is True and answer["generation_published"] is False
     assert answer["cause"] == "partial_index_failure"
     assert answer["merge_note"].endswith(KEPT) is not replaced
@@ -422,6 +433,61 @@ def test_cancelled_reindex_task_keeps_only_an_untouched_index(live, monkeypatch,
         assert REPLACED in live.info().last_sync_error
     else:
         _assert_kept(live, before)
+        assert live.info().last_sync_error == UPDATE_CANCELLED
+        advice = _status_row(live)["rollout_remediation"]
+        assert "The last build was cancelled" in advice
+        assert "failed" not in advice and "fix the cause" not in advice
+
+
+@pytest.mark.parametrize("scope", ["file", "folder"])
+def test_failed_reindex_task_says_that_the_index_stays_in_service(live, monkeypatch, scope):
+    before = _start_from(live, "ready")
+    with monkeypatch.context() as patch:
+        _break_the_parser(patch)
+        answer = asyncio.run(_run_task(live, scope, patch, cancel=False))
+    assert (answer["error"], answer["code"]) == ("Reindex failed", "reindex_failed")
+    assert answer["details"].endswith(KEPT)
+    _assert_kept(live, before)
+    assert "The last build failed" in _status_row(live)["rollout_remediation"]
+
+
+@pytest.mark.parametrize("end", ["interrupt", "exit"])
+@pytest.mark.parametrize("scope", ["repository", "file"])
+def test_interrupt_right_after_publication_keeps_the_new_index(live, monkeypatch, scope, end):
+    before = _start_from(live, "ready")
+    target = live.repo / "part" / "inner.py" if scope == "file" else None
+
+    def end_the_process(*_args, **_kwargs):
+        if end == "exit":
+            raise SystemExit(1)
+        signal.raise_signal(signal.SIGINT)
+
+    registry_path = live.server.registry.registry_path
+    with IndexItClient(workspace_root=live.repo, registry_path=registry_path) as client:
+        with monkeypatch.context() as patch:
+            patch.setattr(GitAwareIndexManager, "_prune_superseded_generations", end_the_process)
+            with pytest.raises(SystemExit if end == "exit" else KeyboardInterrupt):
+                client.reindex(path=target)
+    after = live.info()
+    assert after.index_generation != before.index_generation
+    assert (after.staleness_reason, after.last_sync_error) == (None, None)
+    assert live.state() == READY
+    assert live.search("stable_3") == {"stable3.py"}
+
+
+def test_failed_rebuild_of_a_damaged_index_does_not_call_it_replaced(live, monkeypatch):
+    """Nobody knows which file was the healthy one, so nothing can be said about it."""
+    _start_from(live, "ready")
+    live.server.store_registry.close(live.repo_id)
+    with closing(sqlite3.connect(live.info().index_path)) as connection:
+        connection.execute("DROP TABLE files")
+        connection.commit()
+    ReadinessClassifier.clear_index_inspection_cache()
+    assert live.state() not in {READY, STALE}
+    result = _rebuild(live, monkeypatch, _raising(ValueError("synthetic parser fault")))
+    assert result.action == "failed" and result.failure_recorded
+    for text in (result.error, live.info().last_sync_error):
+        assert REPLACED not in text
 
 
 def _assert_refused_everywhere(live):
@@ -713,6 +779,46 @@ def test_edited_files_are_not_answered_with_a_sync(live):
     assert row["readiness"] == row["rollout_status"] == "stale_commit"
     for advice in (row["remediation"], row["rollout_remediation"]):
         assert advice.startswith("Commit or discard tracked edits") and "sync" not in advice
+
+    # Behind HEAD as well: first the edits, then the sync.
+    live.commit("newest.py", "newest_marker = 1\n")
+    row = _status_row(live)
+    assert row["readiness"] == row["rollout_status"] == "stale_commit"
+    for advice in (row["remediation"], row["rollout_remediation"]):
+        assert advice.startswith("Commit or discard tracked edits first. Run `mcp-index repository")
+
+
+@pytest.mark.parametrize("behind", [False, True])
+def test_edited_files_come_first_also_after_a_failure(live, monkeypatch, behind):
+    _fail_a_rebuild(live, monkeypatch)
+    if behind:
+        live.commit("newest.py", "newest_marker = 1\n")
+    (live.repo / "stable3.py").write_text("edited = 1\n")
+    row = _status_row(live)
+    assert (row["readiness"], row["rollout_status"]) == ("stale_commit", "partial_index_failure")
+    advice = row["rollout_remediation"]
+    assert "The last build failed" in advice and "Commit or discard tracked edits" in advice
+    assert "Run a full reindex" not in advice
+    assert ("first. Run `mcp-index repository sync`" in advice) is behind
+
+
+@pytest.mark.parametrize("behind", [False, True])
+def test_preflight_mentions_a_failure_that_kept_the_index(live, monkeypatch, behind):
+    _fail_a_rebuild(live, monkeypatch)
+    if behind:
+        live.commit("newest.py", "newest_marker = 1\n")
+    monkeypatch.chdir(live.repo)
+    monkeypatch.setenv("MCP_REPO_REGISTRY", str(live.server.registry.registry_path))
+    result = run_preflight()
+    assert result.status == "warning"
+    texts = [f"{check.message} {check.command}" for check in result.checks]
+    assert not any("--force-full" in text for text in texts)
+    if behind:
+        [text] = [text for text in texts if "readiness is stale_commit" in text]
+        assert "Run `mcp-index repository sync` to update" in text
+    else:
+        [text] = [text for text in texts if "The last build failed" in text]
+        assert "previous index stays in service" in text
 
 
 def test_index_file_has_to_name_its_generation(live):

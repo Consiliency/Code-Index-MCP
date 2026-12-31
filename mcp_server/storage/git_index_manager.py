@@ -88,7 +88,7 @@ from .sqlite_store import (
     SQLiteStore,
     read_grammar_degradation,
 )
-from .store_registry import INDEX_FILE_REPLACED, StoreRegistry
+from .store_registry import INDEX_FILE_REPLACED, UPDATE_CANCELLED, StoreRegistry
 
 
 def should_reindex_for_branch(current: Optional[str], tracked: Optional[str]) -> bool:
@@ -210,6 +210,8 @@ class UpdateResult:
     #: whose text rows were stored.
     semantic_only_failures: int = 0
     semantic_only_errors: int = 0
+    #: The caller cancelled the work; nothing says that it failed.
+    cancelled: bool = False
 
     def __post_init__(self) -> None:
         if self.errors is None:
@@ -293,6 +295,8 @@ def _format_rebuild_error(
     strip_prefixes: List[str],
 ) -> str:
     """Describe a failed staged rebuild with its message and a bounded error summary."""
+    if isinstance(exc, RebuildCancelled):
+        return str(exc)
     message = (
         _safe_error_text(exc, strip_prefixes) if isinstance(exc, _DESCRIBED_REBUILD_ERRORS) else ""
     )
@@ -561,6 +565,10 @@ class StagedRebuildError(RuntimeError):
     """A staged rebuild refused to publish; its message is fixed, safe text."""
 
     code: Optional[str] = None
+
+
+class RebuildCancelled(StagedRebuildError):
+    """The caller cancelled the update before it was published."""
 
 
 class GrammarUnavailableRebuildError(StagedRebuildError):
@@ -1723,7 +1731,8 @@ class GitAwareIndexManager:
             repo_info.current_branch = current_branch
         # Before the check of its health, so that a file which replaces it later,
         # or one that is not the published generation, is never vouched for.
-        index_file = index_identity(repo_info.index_path, repo_info.index_generation)
+        admitted_generation = repo_info.index_generation
+        index_file = index_identity(repo_info.index_path, admitted_generation)
         readiness = ReadinessClassifier.classify_registered(repo_info)
         repo_path = Path(repo_info.path).resolve()
         source_unchanged = True
@@ -1847,12 +1856,16 @@ class GitAwareIndexManager:
             )
 
         def index_replaced() -> bool:
-            """Whether the healthy index file that the build began with was replaced."""
+            """Whether the healthy index file that the build began with was replaced.
+
+            Once this build has published, ``repo_info`` and the registry name the
+            new index, and nothing is wrong with that one.
+            """
             current = self.registry.get_repository(repo_id)
             if (
                 current is None
                 or not published_intact
-                or current.index_generation != repo_info.index_generation
+                or current.index_generation != admitted_generation
             ):
                 return False
             # A reader that noticed it has recorded this over the build's own fence.
@@ -2244,6 +2257,8 @@ class GitAwareIndexManager:
                     semantic_problem = self._semantic_problem_from_result(result, repo_path)
                 elif semantic_only:
                     raise SemanticStageError("Semantic work did not complete")
+                elif result.cancelled:
+                    raise RebuildCancelled(UPDATE_CANCELLED)
                 else:
                     raise StagedRebuildError(
                         "Staged full index did not complete cleanly"

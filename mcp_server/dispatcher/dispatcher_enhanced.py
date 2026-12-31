@@ -173,6 +173,10 @@ class SemanticMutationIncomplete(RuntimeError):
     """A file's text rows were stored, but its required semantic work was not."""
 
 
+class FileMutationFailed(RuntimeError):
+    """A file could not be indexed; the message is as private as a per-file error."""
+
+
 class IndexResultStatus(str, Enum):
     INDEXED = "indexed"
     DELETED = "deleted"

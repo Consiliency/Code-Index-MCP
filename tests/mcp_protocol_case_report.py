@@ -419,7 +419,7 @@ class TasksCaseReport:
         publish(
             self.root / f"{self.name}-pytest.json",
             {
-                "schema": "mcp_protocol_tasks_pytest.v1",
+                "schema": "mcp_protocol_tasks_pytest.v2",
                 "binding": binding(self.manifest),
                 "manifest_sha256": digest(Path(os.environ["MCP_PROTOCOL_RUN_MANIFEST"])),
                 "invocation": self.name,

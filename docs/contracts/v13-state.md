@@ -49,7 +49,7 @@ stays readable to existing descriptors; and the immediately previous generation 
 always retained. After an interrupted or failed build, a published generation that
 was healthy and is untouched stays in service and is judged by its own commit. The
 same holds after a failed or cancelled `reindex` call; the failure stays on record.
-Otherwise it is refused until a validated rebuild succeeds. The exact cases are in
+The build's record in `.mcp-index` has to say so. Otherwise, and without that record, it is refused until a validated rebuild succeeds. The exact cases are in
 [the support matrix](../SUPPORT_MATRIX.md). Recovery never deletes
 live SQLite/Qdrant data to simulate rollback.
 

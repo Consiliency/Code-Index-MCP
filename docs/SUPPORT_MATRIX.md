@@ -60,7 +60,8 @@ generation and its file, which that build never modified. The answer of a failed
 showing `partial_index_failure` until a build succeeds. The next sync is a full
 rebuild. While the index is `ready`, a
 successful `reindex` of one path also clears the failure, without a full
-rebuild. Without a matching record the index is refused.
+rebuild. Without a matching record the index is refused, for example if the
+`.mcp-index` folder is write-protected and the build could not leave one.
 
 **Builds with semantic work.** When semantic search is enabled, a staged build
 also writes summaries and vectors. If only that work fails, or the semantic

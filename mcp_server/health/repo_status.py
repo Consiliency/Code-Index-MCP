@@ -5,6 +5,7 @@ from typing import Any, Optional
 
 from mcp_server.health.repository_readiness import (
     REINDEX,
+    SETTLE_EDITS,
     ReadinessClassifier,
     RepositoryReadiness,
     RepositoryReadinessState,
@@ -13,6 +14,43 @@ from mcp_server.health.repository_readiness import (
 )
 from mcp_server.indexing.lock_registry import kept_index
 from mcp_server.storage.multi_repo_manager import RepositoryInfo
+from mcp_server.storage.store_registry import UPDATE_CANCELLED
+
+
+def _failure_on_record(repo_info: RepositoryInfo) -> bool:
+    recorded = getattr(repo_info, "staleness_reason", None)
+    return recorded == "partial_index_failure" or (
+        # The build after the failed one was killed: the failure still stands.
+        recorded == "index_publication_pending"
+        and (kept_index(repo_info) or {}).get("after_failure") is True
+    )
+
+
+def failed_build_advice(repo_info: RepositoryInfo, readiness: RepositoryReadiness) -> str | None:
+    """What to do about a failed or cancelled build that is on record, else None."""
+    if not _failure_on_record(repo_info):
+        return None
+    cancelled = getattr(repo_info, "last_sync_error", None) == UPDATE_CANCELLED
+    ended = "was cancelled" if cancelled else "failed"
+    if readiness.ready:
+        kept = (
+            f"The last build {ended}, so the previous index stays in service. It matches the "
+            "current commit."
+        )
+        if cancelled:
+            return f"{kept} To clear this status, run {REINDEX}."
+        return (
+            f"{kept} `mcp-index repository status` shows the error; fix the cause, then {REINDEX}."
+        )
+    if readiness.state == RepositoryReadinessState.STALE_COMMIT:
+        return (
+            f"The last build {ended}, and the previous index does not match the checkout. "
+            f"{readiness.remediation}"
+        )
+    return (
+        f"A required incremental mutation failed. Run a full {REINDEX} or hydrate a known-good artifact, "
+        "then reconcile workspace status before trusting indexed results."
+    )
 
 
 def _normalize_staleness_reason(
@@ -22,12 +60,7 @@ def _normalize_staleness_reason(
     index_path_exists: bool,
     git_dir_exists: bool,
 ) -> str | None:
-    recorded = getattr(repo_info, "staleness_reason", None)
-    if recorded == "partial_index_failure" or (
-        # The build after the failed one was killed: the failure still stands.
-        recorded == "index_publication_pending"
-        and (kept_index(repo_info) or {}).get("after_failure") is True
-    ):
+    if _failure_on_record(repo_info):
         return "partial_index_failure"
     if not git_dir_exists:
         return "missing_git_dir"
@@ -77,16 +110,6 @@ def _rollout_remediation(
             "Artifact publication failed. Re-run the publish path after fixing release or workflow access, "
             "then confirm workspace status reports ready."
         )
-    if rollout_status == "partial_index_failure" and readiness.ready:
-        return (
-            "The last build failed, so the previous index stays in service. It matches the current "
-            f"commit. `mcp-index repository status` shows the error; fix the cause, then {REINDEX}."
-        )
-    if rollout_status == "partial_index_failure":
-        return (
-            f"A required incremental mutation failed. Run a full {REINDEX} or hydrate a known-good artifact, "
-            "then reconcile workspace status before trusting indexed results."
-        )
     if readiness.rebuild and rollout_status == readiness.state.value:
         return readiness.remediation  # A second build would not help.
     if rollout_status == "missing_index":
@@ -94,9 +117,9 @@ def _rollout_remediation(
     if (
         rollout_status == "stale_commit"
         and readiness.state == RepositoryReadinessState.STALE_COMMIT
-        and readiness.current_commit == readiness.last_indexed_commit
+        and (readiness.remediation or "").startswith(SETTLE_EDITS)
     ):
-        return readiness.remediation  # Tracked files are edited; a sync would be refused.
+        return readiness.remediation  # A sync would be refused.
     if rollout_status == "stale_commit":
         return (
             "The local index is behind HEAD. Run `mcp-index repository sync` or fetch the matching "
@@ -137,7 +160,9 @@ def build_health_row(
         git_dir_exists=git_dir_exists,
     )
     rollout_status = _classify_rollout_status(readiness, artifact_health, staleness)
-    rollout_remediation = _rollout_remediation(rollout_status, readiness)
+    rollout_remediation = failed_build_advice(repo_info, readiness) or _rollout_remediation(
+        rollout_status, readiness
+    )
     # While a live rebuild indexes a newer commit, query tools serve the
     # published generation and label results stale_commit (#145).
     query_status = (

@@ -22,6 +22,7 @@ from mcp_server.core.repo_resolver import (
     run_repository_mutation,
 )
 from mcp_server.dispatcher.dispatcher_enhanced import (
+    FileMutationFailed,
     IndexResult,
     IndexResultStatus,
     SemanticMutationIncomplete,
@@ -94,7 +95,7 @@ def _file_mutation_count(mutation: Any) -> int:
     if mutation.status == IndexResultStatus.SKIPPED_UNCHANGED:
         return 0
     if mutation.status != IndexResultStatus.INDEXED:
-        raise RuntimeError("File indexing did not complete")
+        raise FileMutationFailed(f"{mutation.path}: {mutation.error or mutation.status.value}")
     return 1
 
 

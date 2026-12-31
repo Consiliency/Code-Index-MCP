@@ -137,6 +137,22 @@ Final review receipts live outside the frozen source tree and are referenced
 from qualified PR comments and the SHIP handoff. The tracked PREP status is not
 an approval substitute. Any candidate edit after review requires renewed review.
 
+The protocol receipt checker, `scripts/protocol_receipts.py`, accepts only the
+current form of a receipt. Consiliency/Code-Index-MCP#208 changed what a failed or
+cancelled `reindex` does, so these forms were raised:
+
+| Receipt | Before | Now |
+| --- | --- | --- |
+| Tool outcomes of `reindex` on a file | `mcp_protocol_tools_reindex_file.v3` | `v4` |
+| Result of the `reindex` task worker | `mcp_protocol_tools_worker_shape.v2` | `v3` |
+| TASKS test suites | `mcp_protocol_tasks_pytest.v1` | `v2` |
+| TASKS observations | `mcp_protocol_tasks_observations.v2` | `v3` |
+
+In the TASKS receipts, a writer that waited for a cancelled one now runs and may
+fail (`contender_disposition: "failed"`); before, it was `refused`. Verify older
+evidence with the checker at the verifier revision that its manifest names. It
+stays valid for that revision and says nothing about the new behaviour.
+
 ## Publication Gate
 
 1. Accept every PREP goal, resolve blocking findings and bind all four reconciled
