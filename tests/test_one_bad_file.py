@@ -13,11 +13,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from click.testing import CliRunner
 from fastapi.testclient import TestClient
 
 from mcp_server import gateway
 from mcp_server.artifacts.artifact_upload import IndexArtifactUploader
 from mcp_server.cache import CacheManagerFactory, QueryResultCache
+from mcp_server.cli import repository_commands
+from mcp_server.cli.tool_handlers import handle_reindex
 from mcp_server.core import parse_failures
 from mcp_server.core.parse_failures import (
     MAX_PARSE_FAILURES_PER_PLUGIN,
@@ -428,6 +431,60 @@ def test_reindex_of_one_file_keeps_the_notice(server):
     assert _listed(server.call("search_code", query="nothinghere")) == ["guide.md"]
 
 
+def test_scoped_reindex_names_no_file_outside_the_allowed_roots(server, monkeypatch):
+    for folder in ("open", "closed"):
+        (server.repo / folder).mkdir()
+    _commit(server.repo, {"open/a.md": "# A\n" + NESTED, "closed/hidden.md": "# B\n" + NESTED})
+    assert server.sync().action == "full_index"
+    monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(server.repo / "open"))
+
+    def reindex() -> dict:
+        # Chosen by name, the repository itself is not checked against the roots.
+        # Without the index manager this is a scoped update of all its files.
+        content = asyncio.run(
+            handle_reindex(
+                arguments={"repository": "repo"},
+                dispatcher=server.manager.dispatcher,
+                repo_resolver=server.manager.repo_resolver,
+            )
+        )
+        answer = json.loads(content[0].text)
+        assert answer.get("mode") == "merge", answer
+        return answer
+
+    answer = reindex()
+    assert answer["incomplete_file_count"] == 2
+    assert "(open/a.md and 1 more)" in answer["note"] and "hidden" not in json.dumps(answer)
+    monkeypatch.delenv("MCP_ALLOWED_ROOTS")
+    assert "(closed/hidden.md, open/a.md)" in reindex()["note"]
+
+
+def test_repository_commands_name_the_gap(server, monkeypatch):
+    _commit(server.repo, {"deep.md": "# Deep\n" + NESTED})
+    assert server.sync().action == "full_index"
+    registry = server.manager.registry
+    monkeypatch.setattr(repository_commands, "RepositoryRegistry", lambda: registry)
+    monkeypatch.chdir(server.repo)
+
+    def run(command: str) -> str:
+        result = CliRunner().invoke(repository_commands.repository, [command])
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    status = run("status")
+    assert "Index coverage is degraded: 1 file(s) could not be parsed (deep.md)" in status
+    assert "- deep.md (RecursionError)" in status
+    assert "Publish artifacts" not in status and "not uploaded as an artifact" in status
+    again = run("sync")
+    assert "already up to date" in again and "could not be parsed (deep.md)" in again
+
+    _commit(server.repo, {"deep.md": "# Fine\n"})
+    assert server.sync().readiness["coverage"] == {"state": "complete"}
+    status = run("status")
+    assert "coverage" not in status.lower() and "Publish artifacts" in status
+    assert "could not be parsed" not in run("sync")
+
+
 def test_old_summaries_and_vectors_of_the_file_are_dropped(runtime, monkeypatch):  # noqa: F811
     # Without the sandbox the plugin runs in this process, where it can be patched.
     monkeypatch.setenv("MCP_PLUGIN_SANDBOX_DISABLE", "1")
@@ -469,6 +526,29 @@ def test_old_summaries_and_vectors_of_the_file_are_dropped(runtime, monkeypatch)
     assert "hello.py" not in after
     assert after == {path: count for path, count in before.items() if path != "hello.py"}
     assert total() < before_total
+
+
+def test_no_paid_work_starts_in_a_first_build_with_a_broken_plugin(
+    runtime, monkeypatch  # noqa: F811
+):
+    monkeypatch.setenv("MCP_PLUGIN_SANDBOX_DISABLE", "1")
+    _commit(runtime[0], {"good.go": "package a\nfunc Good() int { return 1 }\n"})
+    embedded = []
+    embed = _FakeProvenanceProvider.embed_with_provenance
+
+    def record(self, texts, input_type="document"):
+        embedded.extend(texts)
+        return embed(self, texts, input_type)
+
+    monkeypatch.setattr(PythonPlugin, "indexFile", _boom)
+    monkeypatch.setattr(_FakeProvenanceProvider, "embed_with_provenance", record)
+    # The fixture makes the first build and expects it to publish.
+    with pytest.raises(AssertionError):
+        _build_semantic_fixture(runtime, monkeypatch)
+    error = runtime[1].get(runtime[2]).last_sync_error
+    assert "python_plugin could not parse 2 of its 2 files" in error
+    # Opening the vector store asks the model for one fixed text, but none of the source.
+    assert not any("Good" in text for text in embedded)
 
 
 def _boom(*_args, **_kwargs):
@@ -599,8 +679,10 @@ def http(server, monkeypatch):
     client.headers["Authorization"] = f"Bearer {asyncio.run(auth.create_access_token(user))}"
 
     def get(route: str, **params):
-        answer = client.get(route, params=params)
+        answer = client.get(route, params=params, headers={"Origin": "http://localhost:3000"})
         assert answer.status_code == 200, answer.text
+        # A browser hides the header from a page unless it is exposed.
+        assert answer.headers["Access-Control-Expose-Headers"] == "X-Index-Coverage"
         header = answer.headers.get("X-Index-Coverage")
         assert header is None or (header.isascii() and header.isprintable())
         return answer.json(), header and json.loads(header)
@@ -627,6 +709,8 @@ def test_http_answers_carry_the_notice_in_a_header(server, http):
         found, header = http("/symbol", symbol="pad1")
         assert found["symbol"] == "pad1" and header == expected
         assert http("/symbol", symbol="NoSuchSymbol") == (None, expected)
+        for query in ("giraffe", "nothinghere"):
+            assert http("/graph/search", q=query)[1] == expected
     # The note of the tools keeps such a name on one line.
     note = server.call("search_code", query="nothinghere")["note"]
     assert "caf\u00e9\\nx-evil: 1\\x7f.md" in note and note.isprintable()
@@ -642,15 +726,25 @@ def test_http_header_names_a_missing_grammar_and_stays_short(server, http, monke
             for n in range(40)
         ],
     }
-    with closing(sqlite3.connect(server.info().index_path)) as conn, conn:
-        conn.execute(
-            "INSERT OR REPLACE INTO index_config (config_key, config_value) VALUES (?, ?)",
-            ("grammar_degradation", json.dumps(marker)),
-        )
+
+    def write(value: dict) -> None:
+        with closing(sqlite3.connect(server.info().index_path)) as conn, conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO index_config (config_key, config_value) VALUES (?, ?)",
+                ("grammar_degradation", json.dumps(value)),
+            )
+
+    write(marker)
     header = http("/search", q="nothinghere")[1]
     assert header["unavailable_languages"] == ["rust"] and header["deferred_files"] == 3
-    assert header["incomplete_file_count"] == 40 and 0 < len(header["incomplete_files"]) <= 5
+    # So many long names do not fit; the count stays exact.
+    assert header["incomplete_file_count"] == 40 and 0 < len(header["incomplete_files"]) < 5
     assert len(json.dumps(header)) <= 2000
+    for entry in marker["files"]:
+        entry["path"] = entry["path"].replace("\u00e9", "")
+    write(marker)
+    header = http("/search", q="nothinghere")[1]
+    assert header["incomplete_files"] == [f"open/{n}.md" for n in range(5)]
     monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(server.repo / "closed"))
     header = http("/symbol", symbol="NoSuchSymbol")[1]
     assert header["incomplete_file_count"] == 40 and "incomplete_files" not in header

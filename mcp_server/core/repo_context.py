@@ -41,6 +41,8 @@ class RepoContext:
     registry_entry: RepositoryInfo
     requested_path: Path | None = None
     staging: bool = False
+    #: A staged build of a repository that has no published index yet (#208).
+    first_build: bool = False
     #: Index text only; the dispatcher then borrows no semantic resources.
     text_only: bool = False
 

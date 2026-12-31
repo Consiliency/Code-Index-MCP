@@ -43,7 +43,6 @@ from mcp_server.client import (
 )
 from mcp_server.client_types import SEARCH_ERROR_LABELS
 from mcp_server.config.index_config import INDEXING_DISABLED
-from mcp_server.core.parse_failures import shown_names
 from mcp_server.core.repo_context import RepoContext
 from mcp_server.core.repo_resolver import (
     NO_INDEX_IN_SERVICE,
@@ -60,12 +59,14 @@ from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadiness,
     RepositoryReadinessState,
+    coverage_note,
     published_grammar_degradation,
     readiness_queryable,
     readiness_serving_stale,
     readiness_snapshot,
     readiness_snapshot_context,
     renewed_readiness_snapshot,
+    unparsed_note,
 )
 from mcp_server.indexing.source_metadata import normalize_friction_category
 from mcp_server.indexing.summary_decisions import SummaryWork
@@ -580,32 +581,9 @@ def _stale_note(readiness: dict) -> str:
     )
 
 
-def _coverage_note(coverage: dict) -> str:
-    unparsed = coverage.get("incomplete_file_count") or 0
-    languages = ", ".join(coverage.get("unavailable_languages") or [])
-    parts = []
-    if languages or not unparsed:
-        parts.append(
-            f"files in {languages or 'unknown'} are not indexed because "
-            "their tree-sitter grammars are unavailable, so results never include them."
-        )
-    if unparsed:
-        files = [item["file"] for item in coverage.get("incomplete_files") or []]
-        parts.append(_unparsed_note(files, unparsed))
-    return "Index coverage is degraded: " + " Also, ".join(parts)
-
-
-def _unparsed_note(files: Sequence[str], count: int) -> str:
-    names = shown_names(files, count)
-    return (
-        f"{count} file(s) could not be parsed{f' ({names})' if names else ''}. Text search "
-        "covers them, but their symbols and semantic search results are missing or incomplete."
-    )
-
-
 def _add_coverage(response: dict, coverage: Optional[dict]) -> None:
     """Say in an answer what the index lacks, after any note already there."""
-    note = _coverage_note(coverage or {})
+    note = coverage_note(coverage or {})
     if coverage and coverage.get("incomplete_files"):
         # Every answer repeats this, so it lists a few files; ``get_status`` has more.
         coverage = {**coverage, "incomplete_files": coverage["incomplete_files"][:5]}
@@ -625,11 +603,12 @@ def _add_unparsed(response: dict, repo_resolver: Any, ctx: Any, target: Path) ->
         entry["path"]
         for entry in (marker or {}).get("files", ())
         if _path_within_allowed(ctx.workspace_root / entry["path"], [target])
-        and may_show(entry["path"], ctx.workspace_root)
     ]
     if files:
+        # A repository chosen by name can lie outside MCP_ALLOWED_ROOTS.
+        named = [name for name in files if may_show(name, ctx.workspace_root)]
         response["incomplete_file_count"] = len(files)
-        response["note"] = _unparsed_note(files, len(files))
+        response["note"] = unparsed_note(named, len(files))
 
 
 async def handle_search_code(

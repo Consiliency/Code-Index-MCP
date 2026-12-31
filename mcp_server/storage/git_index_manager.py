@@ -2010,6 +2010,7 @@ class GitAwareIndexManager:
                 tracked_branch=repo_info.tracked_branch or "",
                 registry_entry=stage_info,
                 staging=True,
+                first_build=not indexed_before,
             )
             # The snapshot also contains policy files and unsupported languages.
             # Only keep rows the full walk would still admit on this host.
@@ -2304,7 +2305,7 @@ class GitAwareIndexManager:
                 )
             # Files their plugin could not parse are published as plain text and
             # listed, unless one plugin has too many of them in the index (#208).
-            parse_refusal = stage_store.parse_failure_refusal(first_build=not indexed_before)
+            parse_refusal = stage_store.parse_failure_refusal(first_build=stage_ctx.first_build)
             if parse_refusal:
                 raise StagedRebuildError(parse_refusal)
             if unparsed := stage_store.record_parse_failures(tried_with):

@@ -43,11 +43,16 @@ from mcp_server.config.settings import (  # noqa: E402
     reload_settings,
     summary_call_limit_hint,
 )
+from mcp_server.core.parse_failures import shown_names  # noqa: E402
 from mcp_server.core.redaction import redact_secrets  # noqa: E402
 from mcp_server.core.repo_resolver import RepoResolver  # noqa: E402
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher  # noqa: E402
 from mcp_server.health.repo_status import build_health_row  # noqa: E402
-from mcp_server.health.repository_readiness import ReadinessClassifier  # noqa: E402
+from mcp_server.health.repository_readiness import (  # noqa: E402
+    ReadinessClassifier,
+    classify_coverage,
+    coverage_note,
+)
 from mcp_server.indexing.summarization import ComprehensiveChunkWriter  # noqa: E402
 from mcp_server.setup.semantic_preflight import run_semantic_preflight  # noqa: E402
 from mcp_server.storage.git_index_manager import GitAwareIndexManager, IndexSyncResult  # noqa: E402
@@ -79,6 +84,16 @@ def _print_rollout_surface(prefix: str, health_row: dict[str, Any]) -> None:
     click.echo(click.style(f"{prefix}Query surface: {query_status}", fg=query_color))
     if health_row.get("query_remediation"):
         click.echo(f"{prefix}Query remediation: {health_row['query_remediation']}")
+
+
+def _print_coverage_gap(prefix: str, coverage: Optional[dict[str, Any]]) -> None:
+    """Say what a usable index lacks, and name every file that ``coverage`` lists."""
+    if not coverage or coverage.get("state") != "degraded":
+        return
+    click.echo(click.style(f"{prefix}{coverage_note(coverage)}", fg="yellow"))
+    for entry in coverage.get("incomplete_files") or []:
+        click.echo(f"{prefix}  - {shown_names([entry['file']])} ({entry['reason']})")
+    click.echo(f"{prefix}Coverage remediation: {coverage.get('remediation')}")
 
 
 def _print_semantic_evidence(prefix: str, evidence: dict[str, Any]) -> None:
@@ -1124,6 +1139,15 @@ def show_semantic_incomplete(result: IndexSyncResult, repo_id: str, *, name: str
     )
 
 
+def _warn_known_gap(result: IndexSyncResult, repo_info: Any) -> None:
+    """Repeat what the index lacks when a sync had nothing to do; a build says it itself."""
+    if result.action != "up_to_date" or not repo_info.index_path:
+        return
+    coverage = classify_coverage(Path(repo_info.index_path), Path(repo_info.path))
+    if coverage and coverage["state"] == "degraded":
+        click.echo(click.style(f"⚠ {coverage_note(coverage)}", fg="yellow"), err=True)
+
+
 def _warn_tracked_index(repo_path: Any) -> None:
     """Say how to stop tracking the index, if Git does; change nothing."""
     message = tracked_index_message(repo_path)
@@ -1219,6 +1243,7 @@ def sync(repo_id: Optional[str], force_full: bool, sync_all: bool):
                     failed = True
                 synced = registry.get_repository(key)
                 if synced is not None:
+                    _warn_known_gap(result, synced)
                     _warn_tracked_index(synced.path)
             if not attempted and not disabled:
                 click.echo("No active auto-sync repositories.")
@@ -1235,6 +1260,7 @@ def sync(repo_id: Optional[str], force_full: bool, sync_all: bool):
             reason="operator requested --force-full" if force_full else None,
         )
         shown = _show_sync_outcome(result, repo_id)
+        _warn_known_gap(result, repo_info)
         _warn_tracked_index(repo_info.path)
         if not shown:
             sys.exit(1)
@@ -1333,6 +1359,7 @@ def status(repo_id: Optional[str]):
         )
         if status["remediation"]:
             click.echo(f"  Remediation: {status['remediation']}")
+        _print_coverage_gap("  ", status.get("coverage"))
         click.echo(
             click.style(
                 f"  Semantic readiness: {status['semantic_readiness']}",

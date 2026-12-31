@@ -4619,9 +4619,7 @@ class EnhancedDispatcher:
         if ctx.staging is True and isinstance(ctx.sqlite_store, SQLiteStore):
             # The build checks this again. Checked here so that no paid work starts
             # for an index that will not be published (#208).
-            refusal = ctx.sqlite_store.parse_failure_refusal(
-                first_build=not getattr(ctx.registry_entry, "last_indexed_commit", None)
-            )
+            refusal = ctx.sqlite_store.parse_failure_refusal(first_build=ctx.first_build)
             if refusal:
                 stats["failed_files"] += 1
                 stats.setdefault("errors", []).append(refusal)

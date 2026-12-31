@@ -448,11 +448,11 @@ tiers above are unchanged by the upgrade.
   - *Notice.* `coverage` is `degraded` and also has `incomplete_file_count` and
     `incomplete_files` (`file`, `language` and `reason`, the name of the error).
     The answers and `get_status` rows carry it as described above, empty answers
-    too. `get_status` names up to 100 files, an answer up to 5; the count is
-    exact. Files outside `MCP_ALLOWED_ROOTS` are counted but not named. HTTP
-    `/search` and `/symbol` say the same in the `X-Index-Coverage` header, also for
-    a missing grammar. A scoped `reindex` and `mcp-index repository sync` name such
-    files too.
+    too. `get_status` and `mcp-index repository status` name up to 100 files, an
+    answer up to 5; the count is exact. Files outside `MCP_ALLOWED_ROOTS` are
+    counted but not named. HTTP `/search`, `/symbol` and `/graph/search` say the
+    same in the `X-Index-Coverage` header, also for a missing grammar. A scoped
+    `reindex` and `mcp-index repository sync` name such files too.
   - *Limit.* A plugin may fail on at most 5 files, counted over the whole index
     and not per update; with more, the build fails as before, and the readiness
     advice says why. A few odd files, such as a parser's own test data, stay below

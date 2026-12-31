@@ -100,6 +100,11 @@ def _rollout_remediation(
 ) -> str | None:
     if rollout_status == "ready":
         return None
+    if rollout_status in {"local_only", "publish_failed"} and readiness.coverage_degraded:
+        return (
+            "The index is usable here, but it has gaps, so it is not uploaded as an artifact. "
+            "Follow the remediation of its coverage first."
+        )
     if rollout_status == "local_only":
         return (
             "Local runtime state is usable, but durable multi-repo rollout is not confirmed. "
