@@ -60,10 +60,11 @@ def test_field_names():
         "registry_entry",
         "requested_path",
         "staging",
+        "first_build",
         "text_only",
     }
     assert {f.name for f in fields(RepoContext)} == expected
-    assert len(fields(RepoContext)) == 8
+    assert len(fields(RepoContext)) == 9
 
 
 # ---------------------------------------------------------------------------
