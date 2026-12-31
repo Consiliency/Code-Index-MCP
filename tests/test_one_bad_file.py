@@ -83,6 +83,15 @@ def server(tmp_path, monkeypatch):
             handle.store_registry.shutdown()
 
 
+def _allow_only(root: Path) -> None:
+    """Set the roots while the ``server`` fixture runs.
+
+    It restores the old value at its end. ``monkeypatch`` would undo this later, and so
+    leave the server's own value behind for every test that follows.
+    """
+    os.environ["MCP_ALLOWED_ROOTS"] = str(root)
+
+
 def _rows(server, path: str) -> dict:
     with closing(sqlite3.connect(server.info().index_path)) as conn:
 
@@ -392,12 +401,12 @@ def test_real_worker_tells_parse_failures_from_others(content, reason):
         plugin.close()
 
 
-def test_notice_names_only_files_inside_the_allowed_roots(server, monkeypatch):
+def test_notice_names_only_files_inside_the_allowed_roots(server):
     (server.repo / "open").mkdir()
     (server.repo / "closed").mkdir()
     _commit(server.repo, {"open/a.md": "# A\n" + NESTED, "closed/b.md": "# B\n" + NESTED})
     assert server.sync().action == "full_index"
-    monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(server.repo / "open"))
+    _allow_only(server.repo / "open")
     answers = [
         server.call("search_code", query="nothinghere", repository="repo"),
         server.call("symbol_lookup", symbol="NoSuchSymbol", repository="repo"),
@@ -431,12 +440,12 @@ def test_reindex_of_one_file_keeps_the_notice(server):
     assert _listed(server.call("search_code", query="nothinghere")) == ["guide.md"]
 
 
-def test_scoped_reindex_names_no_file_outside_the_allowed_roots(server, monkeypatch):
+def test_scoped_reindex_names_no_file_outside_the_allowed_roots(server):
     for folder in ("open", "closed"):
         (server.repo / folder).mkdir()
     _commit(server.repo, {"open/a.md": "# A\n" + NESTED, "closed/hidden.md": "# B\n" + NESTED})
     assert server.sync().action == "full_index"
-    monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(server.repo / "open"))
+    _allow_only(server.repo / "open")
 
     def reindex() -> dict:
         # Chosen by name, the repository itself is not checked against the roots.
@@ -455,7 +464,7 @@ def test_scoped_reindex_names_no_file_outside_the_allowed_roots(server, monkeypa
     answer = reindex()
     assert answer["incomplete_file_count"] == 2
     assert "(open/a.md and 1 more)" in answer["note"] and "hidden" not in json.dumps(answer)
-    monkeypatch.delenv("MCP_ALLOWED_ROOTS")
+    _allow_only(server.repo)
     assert "(closed/hidden.md, open/a.md)" in reindex()["note"]
 
 
@@ -467,9 +476,13 @@ def test_repository_commands_name_the_gap(server, monkeypatch):
     monkeypatch.chdir(server.repo)
 
     def run(command: str) -> str:
-        result = CliRunner().invoke(repository_commands.repository, [command])
-        assert result.exit_code == 0, result.output
-        return result.output
+        # ``CliRunner`` has no output while pytest logs live.
+        shown: list[str] = []
+        with monkeypatch.context() as patched:
+            patched.setattr("click.echo", lambda text="", **_options: shown.append(str(text)))
+            result = CliRunner().invoke(repository_commands.repository, [command])
+        assert result.exit_code == 0, shown
+        return "\n".join(shown)
 
     status = run("status")
     assert "Index coverage is degraded: 1 file(s) could not be parsed (deep.md)" in status
@@ -716,7 +729,7 @@ def test_http_answers_carry_the_notice_in_a_header(server, http):
     assert "caf\u00e9\\nx-evil: 1\\x7f.md" in note and note.isprintable()
 
 
-def test_http_header_names_a_missing_grammar_and_stays_short(server, http, monkeypatch):
+def test_http_header_names_a_missing_grammar_and_stays_short(server, http):
     assert server.sync().action == "full_index"
     marker = {
         "version": 1,
@@ -745,6 +758,6 @@ def test_http_header_names_a_missing_grammar_and_stays_short(server, http, monke
     write(marker)
     header = http("/search", q="nothinghere")[1]
     assert header["incomplete_files"] == [f"open/{n}.md" for n in range(5)]
-    monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(server.repo / "closed"))
+    _allow_only(server.repo / "closed")
     header = http("/symbol", symbol="NoSuchSymbol")[1]
     assert header["incomplete_file_count"] == 40 and "incomplete_files" not in header

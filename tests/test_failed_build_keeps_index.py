@@ -51,12 +51,13 @@ SEED = {f"stable{number}.py": f"stable_{number} = {number}\n" for number in rang
 def live(tmp_path, monkeypatch):
     """A repository behind the real tools, with a parser that raises on ``BOOM``."""
     # In-process plugins, so that the test can break one of them.
+    # A kind of error that is not taken for a problem of the file's content (#208).
     monkeypatch.setenv("MCP_PLUGIN_SANDBOX_DISABLE", "1")
     parse = PythonPlugin.indexFile
 
     def raising(self, path, content):
         if "BOOM" in content:
-            raise ValueError("synthetic parser fault")
+            raise RuntimeError("synthetic parser fault")
         return parse(self, path, content)
 
     monkeypatch.setattr(PythonPlugin, "indexFile", raising)
@@ -195,7 +196,7 @@ def _fail_a_rebuild(live, monkeypatch):
 
     def raising(self, path, content):
         if "stable_3" in content:
-            raise ValueError("synthetic parser fault")
+            raise RuntimeError("synthetic parser fault")
         return parse(self, path, content)
 
     with monkeypatch.context() as patch:
@@ -1110,7 +1111,7 @@ def test_reindex_refusals_fit_the_schema_of_the_tool(live, monkeypatch, tmp_path
         assert live.manager.sync_repository_index(live.repo_id).error is None
 
         def broken(*_args):
-            raise ValueError("synthetic parser fault")
+            raise RuntimeError("synthetic parser fault")
 
         monkeypatch.setattr(PythonPlugin, "indexFile", broken)
     roots = outside if "outside the roots" in case else tmp_path
