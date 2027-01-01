@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from itertools import takewhile
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -52,27 +53,36 @@ _MEMBER_KINDS = {
 }
 
 
+#: Types and members in these have no qualified name in Java: they belong to an anonymous
+#: class, to the body of an enum constant or to a method. Another declaration can have the
+#: name that the enclosing type would give them.
+_UNNAMED_SCOPES = {"object_creation_expression", "enum_constant", "block", "constructor_body"}
+
+
 def _text(node: Any) -> str:
     return " ".join(node.text.decode("utf-8").split())
 
 
-def _signature(node: Any, declarator: Any) -> str:
-    """The declaration without annotations, comments, body and the value of a field."""
+def _signatures(node: Any, declarators: List[Any]) -> List[str]:
+    """One signature for each declarator: no annotations before it, no body, no value.
+
+    Comments and annotations inside a parameter list stay.
+    """
+    left_out = {"variable_declarator", ",", ";", "line_comment", "block_comment", "ERROR"}
+    body = node.child_by_field_name("body")
     parts = []
     for child in node.children:
         if child.type == "modifiers":
             parts += [_text(word) for word in child.children if not word.is_named]
-        elif child.type == "variable_declarator":
-            if child == declarator:
-                value = child.child_by_field_name("value")
-                end = value.prev_sibling.start_byte if value else child.end_byte
-                name = child.text[: end - child.start_byte].decode("utf-8")
-                parts.append(" ".join(name.split()))
-        elif child.type not in {",", ";", "line_comment", "block_comment", "ERROR"} and (
-            child != node.child_by_field_name("body")
-        ):
+        elif child.type not in left_out and child != body:
             parts.append(_text(child))
-    return " ".join(parts).replace(" (", "(")
+    shared = " ".join(parts).replace(" (", "(")
+    if declarators == [node]:
+        return [shared]
+    return [
+        f"{shared} " + "".join(map(_text, takewhile(lambda c: c.type != "=", field.children)))
+        for field in declarators
+    ]
 
 
 def _declarations(content: str) -> Tuple[str, List[JavaImportInfo], List[Dict[str, Any]]]:
@@ -88,7 +98,7 @@ def _declarations(content: str) -> Tuple[str, List[JavaImportInfo], List[Dict[st
     package = ""
     imports: List[JavaImportInfo] = []
     symbols: List[Dict[str, Any]] = []
-    pending = [(root, "")]
+    pending: List[Tuple[Any, Optional[str]]] = [(root, "")]
     while pending:
         node, owner = pending.pop()
         kind = _TYPE_KINDS.get(node.type) or _MEMBER_KINDS.get(node.type)
@@ -111,15 +121,14 @@ def _declarations(content: str) -> Tuple[str, List[JavaImportInfo], List[Dict[st
             continue
         if kind:
             declarators = node.children_by_field_name("declarator") or [node]
-            for declarator in declarators:
+            for declarator, signature in zip(declarators, _signatures(node, declarators)):
                 found = declarator.child_by_field_name("name")
                 if found is None or not found.text:
                     continue
-                before = found.prev_sibling
                 if (
                     node.type in _TYPE_KINDS
                     and any(child.is_error for child in node.children)
-                    and before is not None
+                    and (before := found.prev_sibling) is not None
                     and before.end_point[0] < found.start_point[0]
                 ):
                     # ``class``, new line, ``void foo() {}``: the parser takes ``void`` for
@@ -127,20 +136,24 @@ def _declarations(content: str) -> Tuple[str, List[JavaImportInfo], List[Dict[st
                     continue
                 name = found.text.decode("utf-8")
                 line, end_line = found.start_point[0] + 1, declarator.end_point[0] + 1
-                qualified_name = ".".join(filter(None, (owner or package, name)))
+                qualified_name = None
+                if owner is not None:
+                    qualified_name = ".".join(filter(None, (owner or package, name)))
                 symbols.append(
                     {
                         "symbol": name,
                         "qualified_name": qualified_name,
                         "kind": kind,
                         "language": "java",
-                        "signature": _signature(node, declarator),
+                        "signature": signature,
                         "line": line,
                         "span": (line, end_line),
                     }
                 )
                 if node.type in _TYPE_KINDS:
                     owner = qualified_name
+        if node.type in _UNNAMED_SCOPES:
+            owner = None
         pending.extend((child, owner) for child in reversed(node.children))
     return package, imports, symbols
 

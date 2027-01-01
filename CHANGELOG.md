@@ -534,6 +534,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     name is no longer found.
   - A constructor has the name of its type, so `Foo` gives the type; `Foo.Foo` gives the
     constructor.
+  - What is declared inside a method, an anonymous class or the body of an enum constant
+    is found by its simple name only.
   - Words in comments, texts and calls are no methods any more.
   - Enum constants, record components and modules are no symbols, as before. Their text
     is searched.
