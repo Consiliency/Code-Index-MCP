@@ -530,3 +530,17 @@ def test_a_failed_bind_does_not_leave_the_earlier_context(bound_plugin):
         plugin.indexFile("x", "burn 0")
     plugin.bind(SimpleNamespace(workspace_root="/other"))
     assert plugin.indexFile("x", "burn 0")["language"] == "/other"
+
+
+def test_a_failed_start_for_a_bind_does_not_leave_the_earlier_context(bound_plugin, monkeypatch):
+    from types import SimpleNamespace
+
+    plugin = bound_plugin()
+    supervisor = plugin._supervisor
+    supervisor._discard(supervisor._proc)
+    command = supervisor._worker_cmd
+    monkeypatch.setattr(supervisor, "_worker_cmd", ["/nonexistent/worker"])
+    with pytest.raises(OSError):
+        plugin.bind(SimpleNamespace(workspace_root="/other"))
+    monkeypatch.setattr(supervisor, "_worker_cmd", command)
+    assert plugin.indexFile("x", "burn 0")["language"] == "/other"

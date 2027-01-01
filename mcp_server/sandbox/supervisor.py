@@ -213,18 +213,20 @@ class SandboxSupervisor:
     ) -> dict:
         with self._call_lock:
             self._discard_used_worker()
+            if method == "bind":
+                # Before the start and the request: if one fails, no later request may
+                # run with the payload before this one.
+                self._binding = payload
             proc = self._ensure_spawned()
             deadline = time.monotonic() + timeout
-            if method != "bind" and self._binding is not None and proc is not self._bound_proc:
-                self._bind(proc, self._binding, deadline)
             if method == "bind":
                 return self._bind(proc, payload, deadline)
+            if self._binding is not None and proc is not self._bound_proc:
+                self._bind(proc, self._binding, deadline)
             return self._request(proc, method, payload, deadline)
 
     def _bind(self, proc: subprocess.Popen, payload: dict, deadline: float) -> dict:
-        """Bind ``proc`` and remember the payload for the workers after it."""
-        # Before the request: if it fails, no later one may run with the payload before it.
-        self._binding = payload
+        """Bind ``proc`` and note what its start cost."""
         result = self._request(proc, "bind", payload, deadline)
         # The plugin registry binds before every file: only the first one is the start.
         if proc is not self._bound_proc:
