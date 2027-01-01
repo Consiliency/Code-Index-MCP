@@ -151,6 +151,20 @@ def test_a_chunk_names_the_section_of_its_text(tmp_path):
     ]
 
 
+def test_text_before_the_first_heading_keeps_its_chunk(tmp_path):
+    def chunks(text):
+        shard = MarkdownPlugin().indexFile(tmp_path / "x.md", text)
+        return [(c["metadata"].section_hierarchy, c["content"]) for c in shard["chunks"]]
+
+    text = _prose("the start", 3)
+    assert chunks(f"{text}\n\n# Title\n\nend\n") == [
+        (["Title"], "# Title\n\nend"),
+        ([], text + "\n"),
+    ]
+    assert chunks(text) == [([], text)]  # no heading at all
+    assert chunks("Title\n=====\n") == []  # a heading alone
+
+
 @pytest.mark.parametrize("marks", ["##", "# ## ### #### ##### ######"])
 def test_the_result_grows_in_line_with_the_file(tmp_path, marks):
     """Every section used to hold the rest of the file, so it grew with the square (#228)."""
