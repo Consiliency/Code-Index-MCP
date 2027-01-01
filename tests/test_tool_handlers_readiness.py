@@ -1064,6 +1064,26 @@ def test_symbol_lookup_not_found_carries_coverage_when_degraded(tmp_path, monkey
     assert data["readiness"]["coverage"] == _DEGRADED_COVERAGE
 
 
+@pytest.mark.parametrize("valid", [True, False])
+def test_symbol_lookup_names_the_command_for_a_doubtful_index(tmp_path, monkeypatch, valid):
+    from mcp_server.cli import tool_handlers
+
+    monkeypatch.setenv("MCP_ALLOWED_ROOTS", str(tmp_path))
+    checked = {"valid": valid, "issues": [] if valid else ["Index is empty"]}
+    monkeypatch.setattr(tool_handlers, "validate_index", lambda *_args: checked)
+    result = _run(
+        tool_handlers.handle_symbol_lookup(
+            arguments={"symbol": "Thing", "repository": str(tmp_path)},
+            dispatcher=MagicMock(lookup=MagicMock(return_value=None)),
+            repo_resolver=_ready_resolver(tmp_path, None),
+            sqlite_store=MagicMock(),
+        )
+    )
+    # A plain sync does nothing for an index that is ready.
+    suggestion = _parsed(result).get("suggestion", "")
+    assert ("`mcp-index repository sync --force-full`" in suggestion) is not valid
+
+
 def test_get_status_health_row_coverage(tmp_path, monkeypatch):
     """#117: the health row and the grammars block report a degraded repository."""
     from mcp_server.cli.tool_handlers import handle_get_status

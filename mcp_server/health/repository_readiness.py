@@ -113,8 +113,9 @@ class RepositoryReadiness:
     #: serving queries until the build publishes, unless it was already refused
     #: when the build began. None when no live build runs.
     rebuild: Optional[dict[str, Any]] = None
-    #: A build would be refused until the user changes something. ``remediation``
-    #: then says what, and no text may name only the command that builds.
+    #: A build would be refused, or fail again over the same files, until the user
+    #: changes something. ``remediation`` then says what, and no text may name only
+    #: the command that builds.
     build_refused: bool = False
 
     @property
@@ -497,6 +498,19 @@ def _clear_index_inspection_cache() -> None:
         _coverage_marker_cache.clear()
 
 
+def recorded_refusal(repo_info: Any) -> Optional[str]:
+    """What to change first if the last build that ended by itself refused unparsed files.
+
+    The error stays on record if the next build is killed; one that publishes clears it.
+    """
+    if getattr(repo_info, "staleness_reason", None) not in {
+        "index_publication_pending",
+        "partial_index_failure",
+    }:
+        return None
+    return refusal_advice(getattr(repo_info, "last_sync_error", None))
+
+
 class ReadinessClassifier:
     """Classify registered and arbitrary repository paths without mutating state."""
 
@@ -657,16 +671,13 @@ class ReadinessClassifier:
                 "An index build for the current commit is running. Wait for it to finish; "
                 "do not start another one."
             )
-        elif remediation and getattr(repo_info, "staleness_reason", None) == (
-            "partial_index_failure"
-        ):
-            if refused := refusal_advice(getattr(repo_info, "last_sync_error", None)):
-                # A build alone would fail again, so this comes before the advice to build.
-                remediation = (
-                    f"{refused} {remediation}"
-                    if state in SETTLED_BY_A_BUILD and not build_refused
-                    else f"{remediation} {refused}"
-                )
+        elif remediation and (refused := recorded_refusal(repo_info)):
+            if state in SETTLED_BY_A_BUILD:
+                # A build alone would fail again, so this comes before any advice to build.
+                remediation = f"{refused} {remediation}"
+                build_refused = True
+            else:
+                remediation = f"{remediation} {refused}"
 
         return RepositoryReadiness(
             state=state,

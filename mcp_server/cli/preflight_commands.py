@@ -17,11 +17,12 @@ from mcp_server.config.index_config import indexing_disabled, indexing_disabled_
 from mcp_server.config.index_folder import UNTRACK_INDEX_COMMAND, tracked_index_message
 from mcp_server.config.settings import get_settings
 from mcp_server.core.repo_resolver import _find_git_root
-from mcp_server.health.repo_status import failed_build_advice, refused_build_advice
+from mcp_server.health.repo_status import failed_build_advice
 from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadinessState,
     _git_state,
+    recorded_refusal,
 )
 from mcp_server.storage.repository_registry import RepositoryRegistry
 from mcp_server.storage.sqlite_store import SQLiteStore
@@ -176,6 +177,24 @@ def _registration(checkout: Path) -> Any:
     return None
 
 
+def _obstacle(registration: Any) -> Optional[str]:
+    """What to change before a command can update this registered index, if anything."""
+    if registration is None:
+        return None
+    if indexing_disabled(registration.path):
+        return indexing_disabled_message(registration.path)
+    try:
+        readiness = ReadinessClassifier.classify_registered(registration)
+    except Exception:
+        return None  # The readiness check below reports the reason.
+    if readiness.build_refused or readiness.state in {
+        RepositoryReadinessState.WRONG_BRANCH,
+        RepositoryReadinessState.UNREGISTERED_REPOSITORY,  # No branch is checked out.
+    }:
+        return readiness.remediation
+    return None if readiness.rebuild else recorded_refusal(registration)
+
+
 def run_preflight() -> PreflightResult:
     checks: List[PreflightCheck] = []
     git_info = _get_git_ref_info()
@@ -228,12 +247,7 @@ def run_preflight() -> PreflightResult:
 
     restored = _verify_local_index_restored()
     registration = _registration(checkout)
-    # Every command that changes a registered index is then refused.
-    off = (
-        indexing_disabled_message(checkout)
-        if registration is not None and indexing_disabled(checkout)
-        else None
-    )
+    obstacle = _obstacle(registration)
     if not restored and not (
         registration is not None and Path(registration.index_path or "").is_file()
     ):
@@ -241,7 +255,7 @@ def run_preflight() -> PreflightResult:
             PreflightCheck(
                 level="warning",
                 message="Local runtime index files are missing.",
-                command=off or "mcp-index artifact pull --latest",
+                command=obstacle or "mcp-index artifact pull --latest",
             )
         )
     elif restored:  # Readiness below covers an index that this machine built.
@@ -252,7 +266,7 @@ def run_preflight() -> PreflightResult:
                 PreflightCheck(
                     level="warning",
                     message="Restored artifact commit differs from local HEAD.",
-                    command=off or "mcp-index artifact sync",
+                    command=obstacle or "mcp-index artifact sync",
                 )
             )
         try:
@@ -277,7 +291,7 @@ def run_preflight() -> PreflightResult:
                 PreflightCheck(
                     level="warning",
                     message=f"Local runtime index has drift relative to the working tree ({len(changes)} change(s)).",
-                    command=off
+                    command=obstacle
                     or (
                         "mcp-index artifact sync"
                         if mode == "incremental reconcile"
@@ -314,7 +328,7 @@ def run_preflight() -> PreflightResult:
                         command = indexing_disabled_message(root)
                     elif rebuild:
                         command = _after_edits("mcp-index repository sync --force-full", Path(root))
-                        if refused := refused_build_advice(repo_info):
+                        if refused := recorded_refusal(repo_info):
                             command = f"{refused} Then: {command}"
                 checks.append(
                     PreflightCheck(
