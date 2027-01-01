@@ -40,7 +40,10 @@ REINDEX_CANCELLED_UNPUBLISHED = "Reindex cancelled without publishing a generati
 REINDEX_CANCELLED_PUBLISHED = (
     "Cancellation observed after a mutation; published changes were not rolled back."
 )
-REINDEX_RECOVERY_HINT = "Reindex the registered repository without a file or nested path scope."
+REINDEX_RECOVERY_HINT = (
+    "If `mcp-index repository status` shows an error, fix its cause first. Then call `reindex` "
+    "with `repository` and without `path`, or run `mcp-index repository sync` in the repository."
+)
 REINDEX_OWNER_CHANGED_HINT = "Check the current repository status before retrying."
 REINDEX_CANCELLED_NEEDS_REBUILD = (
     "Reindex cancelled without publishing a generation; a full rebuild is required."

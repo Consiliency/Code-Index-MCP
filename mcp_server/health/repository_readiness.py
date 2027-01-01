@@ -16,6 +16,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
+from mcp_server.config.index_config import indexing_disabled, indexing_disabled_message
 from mcp_server.core.parse_failures import files_to_retry, refusal_advice, shown_names
 from mcp_server.indexing.lock_registry import (
     failed_build_kept_index,
@@ -64,7 +65,7 @@ class RepositoryReadinessState(str, Enum):
 
 
 #: States that a successful build of the current commit ends.
-_SETTLED_BY_A_BUILD = {
+SETTLED_BY_A_BUILD = {
     RepositoryReadinessState.MISSING_INDEX,
     RepositoryReadinessState.INDEX_EMPTY,
     RepositoryReadinessState.STALE_COMMIT,
@@ -112,6 +113,9 @@ class RepositoryReadiness:
     #: serving queries until the build publishes, unless it was already refused
     #: when the build began. None when no live build runs.
     rebuild: Optional[dict[str, Any]] = None
+    #: A build would be refused until the user changes something. ``remediation``
+    #: then says what, and no text may name only the command that builds.
+    build_refused: bool = False
 
     @property
     def ready(self) -> bool:
@@ -533,6 +537,7 @@ class ReadinessClassifier:
         remediation = None
         coverage = None
         rebuild = None
+        build_refused = False
         if staleness_reason == "index_publication_pending":
             # The published generation is untouched until the publish swap, so
             # it may keep serving while the build's owner is alive (#145) and
@@ -632,15 +637,23 @@ class ReadinessClassifier:
                 state = RepositoryReadinessState.STALE_COMMIT
                 remediation = (
                     "Run `mcp-index repository sync` to update the repository index to the "
-                    "current commit. If that does not help, reindex the whole repository."
+                    "current commit. If it fails, fix the cause and run it again; it then "
+                    "rebuilds the whole index."
                 )
-                if live_git_required and not tracked_tree_clean:
-                    remediation = f"{SETTLE_EDITS} first. {remediation}"
             elif live_git_required and not tracked_tree_clean:
                 state = RepositoryReadinessState.STALE_COMMIT
                 remediation = f"{SETTLE_EDITS} before querying the committed index."
+                build_refused = True
 
-        if rebuild and state in _SETTLED_BY_A_BUILD:
+        if remediation and state in SETTLED_BY_A_BUILD and not (rebuild or build_refused):
+            if indexing_disabled(registered_path):
+                remediation = indexing_disabled_message(registered_path)
+                build_refused = True
+            elif live_git_required and not tracked_tree_clean:
+                remediation = f"{SETTLE_EDITS} first. {remediation}"
+                build_refused = True
+
+        if rebuild and state in SETTLED_BY_A_BUILD:
             remediation = (
                 "An index build for the current commit is running. Wait for it to finish; "
                 "do not start another one."
@@ -667,6 +680,7 @@ class ReadinessClassifier:
             remediation=remediation,
             coverage=coverage,
             rebuild=rebuild,
+            build_refused=build_refused,
         )
 
     @classmethod
