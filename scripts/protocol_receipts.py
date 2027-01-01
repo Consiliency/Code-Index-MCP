@@ -3594,6 +3594,10 @@ def tools_generation_files(state: dict) -> set[str]:
 
 
 TOOLS_INDEX_KEPT = "The previous index was not changed and stays in service."
+TOOLS_REINDEX_HINT = (
+    "If `mcp-index repository status` shows an error, fix its cause first. Then call `reindex` "
+    "with `repository` and without `path`, or run `mcp-index repository sync` in the repository."
+)
 
 
 def verify_tools_reindex_failure_effect(
@@ -3694,7 +3698,7 @@ def verify_tools_reindex_file_outcomes(observation: dict, era: str) -> None:
                 and payload["details"].endswith(TOOLS_INDEX_KEPT) is served
                 and payload["cause"] == "partial_index_failure"
                 and payload["generation_published"] is False
-                and payload["hint"] == "Reindex the registered repository without a file or nested path scope.",
+                and payload["hint"] == TOOLS_REINDEX_HINT,
                 "tools_reindex_failed_outcome",
             )
             failed_files = verify_tools_reindex_failure_effect(
@@ -7692,7 +7696,9 @@ CLAIMS_MATRIX_CORRECTIONS = (
         b'(`reindex`, `write_summaries`, `summarize_sample`) still require `ready`, except\n'
         b'that a `reindex` of the whole repository, not of a path in it, also runs in the\n'
         b'states a rebuild repairs, such as `stale_commit`, `missing_provenance` and\n'
-        b"`scheme_mismatch`, unless tracked files are edited. The Python client's\n"
+        b'`scheme_mismatch`, unless tracked files are edited. Whether the index is ready\n'
+        b'or not, a `reindex` of the whole repository refuses task mode with `code:\n'
+        b'"task_scope_unsupported"`; call it without a task. The Python client\'s\n'
         b'`reindex` always requires `ready`. While `rebuild` is set and the index is\n'
         b'`ready`, the summary writers (`write_summaries`, including task mode, and\n'
         b'`summarize_sample` with `persist: true`) return `code: "rebuild_in_progress"`\n'

@@ -865,12 +865,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   short or missing. The full rebuild that treesitter-chunker 8 requires (see
   Changed) also repairs an existing index.
 - **A failed build no longer marks a ready index as unproven.** When a sync,
-  update or automatic rebuild fails, for example because a parser cannot handle
-  one file, search keeps working if the previous index matches the current
-  commit. The failure stays visible until a build succeeds. An index file that
-  was replaced from outside before or during such a build is refused, also while
-  the build runs. A ready index is no longer refused for a moment while a build
-  is being stopped.
+  update or automatic rebuild fails, for example because a plugin times out or
+  cannot parse more than five files, search keeps working if the previous index
+  matches the current commit. The failure stays visible until a build succeeds.
+  An index file that was replaced from outside before or during such a build is
+  refused, also while the build runs. A ready index is no longer refused for a
+  moment while a build is being stopped.
 - **A failed or cancelled `reindex` no longer takes a good index out of
   service** (Consiliency/Code-Index-MCP#208). It now works like a failed
   `mcp-index repository sync`: if the index was ready before the call and its
@@ -902,7 +902,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after the index file was replaced or while the first index is built. The `rebuild`
   object is filled in, and the advice is to wait, not to run `reindex`.
 - **Status and refusals that advise `reindex` also name the command**,
-  `mcp-index repository sync`, because the command line has no `reindex`.
+  `mcp-index repository sync`, because the command line has no `reindex`. So do
+  the `hint` of `full_rebuild_required` and that of a failed `reindex`.
+- **Advice no longer names a sync that would be refused.** In every state that a
+  build repairs, it says first to commit or discard tracked edits, or that
+  indexing is turned off in `.mcp-index.json`. After a failed build on another
+  branch, the status says to switch back.
 - **A file that cannot be indexed no longer costs embeddings again and again.**
   With semantic search on, every automatic retry of a commit with such a file
   embedded the whole repository and then threw the result away. A build now

@@ -475,12 +475,12 @@ def test_repository_commands_name_the_gap(server, monkeypatch):
     monkeypatch.setattr(repository_commands, "RepositoryRegistry", lambda: registry)
     monkeypatch.chdir(server.repo)
 
-    def run(command: str) -> str:
+    def run(*command: str) -> str:
         # ``CliRunner`` has no output while pytest logs live.
         shown: list[str] = []
         with monkeypatch.context() as patched:
             patched.setattr("click.echo", lambda text="", **_options: shown.append(str(text)))
-            result = CliRunner().invoke(repository_commands.repository, [command])
+            result = CliRunner().invoke(repository_commands.repository, command)
         assert result.exit_code == 0, shown
         return "\n".join(shown)
 
@@ -490,12 +490,15 @@ def test_repository_commands_name_the_gap(server, monkeypatch):
     assert "Publish artifacts" not in status and "not uploaded as an artifact" in status
     again = run("sync")
     assert "already up to date" in again and "could not be parsed (deep.md)" in again
+    bulk = run("sync", "--all")
+    assert "Already up to date" in bulk and "could not be parsed (deep.md)" in bulk
 
     _commit(server.repo, {"deep.md": "# Fine\n"})
     assert server.sync().readiness["coverage"] == {"state": "complete"}
     status = run("status")
     assert "coverage" not in status.lower() and "Publish artifacts" in status
     assert "could not be parsed" not in run("sync")
+    assert "could not be parsed" not in run("sync", "--all")
 
 
 def test_old_summaries_and_vectors_of_the_file_are_dropped(runtime, monkeypatch):  # noqa: F811

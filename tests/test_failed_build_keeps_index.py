@@ -245,6 +245,13 @@ def _reindex(live, scope):
     return payload
 
 
+def _hint(live):
+    """What a `reindex` of one file answers while the index needs a full build."""
+    answer = _reindex(live, "file")
+    assert answer["code"] == "full_rebuild_required"
+    return answer["hint"]
+
+
 def _break_the_parser(patch, step=lambda: None, error=RuntimeError):
     """Fail every file; an ``error`` about the content is tolerated for a few (#208)."""
 
@@ -914,8 +921,8 @@ def test_status_shows_the_running_build_and_advises_waiting(live, monkeypatch, s
 
 
 def test_edited_files_are_not_answered_with_a_sync(live):
-    """A sync refuses them too, so both texts say what to do with the edits."""
-    _build(live)
+    """A sync refuses them too, so the texts say what to do with the edits."""
+    _start_from(live, "ready")
     (live.repo / "stable3.py").write_text("edited = 1\n")
     row = _status_row(live)
     assert row["readiness"] == row["rollout_status"] == "stale_commit"
@@ -928,6 +935,52 @@ def test_edited_files_are_not_answered_with_a_sync(live):
     assert row["readiness"] == row["rollout_status"] == "stale_commit"
     for advice in (row["remediation"], row["rollout_remediation"]):
         assert advice.startswith("Commit or discard tracked edits first. Run `mcp-index repository")
+    assert _hint(live) == row["remediation"]
+
+
+def test_full_rebuild_hint_names_what_restores_the_index(live):
+    _start_from(live, "outdated")
+    hint = _hint(live)
+    assert "without `path`" in hint and "`mcp-index repository sync`" in hint
+    assert "error" not in _reindex(live, "repository")
+    assert live.state() == READY
+
+
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize(
+    "obstacle, state, advice",
+    [
+        ("edits", "missing_index", "Commit or discard tracked edits first. Run reindex"),
+        ("turned off", "missing_index", 'Indexing is disabled by "enabled": false'),
+        ("other branch", "wrong_branch", "Switch to the tracked branch"),
+    ],
+)
+def test_advice_names_what_keeps_a_sync_from_running(
+    live, monkeypatch, failed, obstacle, state, advice
+):
+    live.commit("part/inner.py", "inner_marker = 1\n")
+    if failed:
+        _fail_a_rebuild(live, monkeypatch)
+    else:
+        _build(live)
+    if obstacle == "other branch":
+        git(live.repo, "switch", "-qc", "other")
+    else:
+        Path(live.info().index_path).unlink()
+    if obstacle == "edits":
+        (live.repo / "stable3.py").write_text("edited = 1\n")
+    if obstacle == "turned off":
+        (live.repo / ".mcp-index.json").write_text('{"enabled": false}')
+    assert live.manager.sync_repository_index(live.repo_id).action in {"refused", "wrong_branch"}
+
+    row = _status_row(live)
+    assert row["readiness"] == state
+    assert row["remediation"].startswith(advice)
+    assert row["rollout_remediation"] == (
+        f"The last build failed. {row['remediation']}" if failed else row["remediation"]
+    )
+    if state == "missing_index":
+        assert _hint(live) == row["remediation"]
 
 
 @pytest.mark.parametrize("behind", [False, True])

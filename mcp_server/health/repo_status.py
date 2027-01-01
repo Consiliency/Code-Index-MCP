@@ -6,7 +6,7 @@ from typing import Any, Optional
 from mcp_server.core.parse_failures import refusal_advice
 from mcp_server.health.repository_readiness import (
     REINDEX,
-    SETTLE_EDITS,
+    SETTLED_BY_A_BUILD,
     ReadinessClassifier,
     RepositoryReadiness,
     RepositoryReadinessState,
@@ -50,6 +50,8 @@ def failed_build_advice(repo_info: RepositoryInfo, readiness: RepositoryReadines
             f"The last build {ended}, and the previous index does not match the checkout. "
             f"{readiness.remediation}"
         )
+    if readiness.state not in SETTLED_BY_A_BUILD or readiness.build_refused or readiness.rebuild:
+        return f"The last build {ended}. {readiness.remediation}"  # A sync would not help now.
     return (
         f"A required incremental mutation failed. Run a full {REINDEX} or hydrate a known-good artifact, "
         "then reconcile workspace status before trusting indexed results."
@@ -118,21 +120,15 @@ def _rollout_remediation(
             "Artifact publication failed. Re-run the publish path after fixing release or workflow access, "
             "then confirm workspace status reports ready."
         )
-    if readiness.rebuild and rollout_status == readiness.state.value:
-        return readiness.remediation  # A second build would not help.
+    if (readiness.rebuild or readiness.build_refused) and rollout_status == readiness.state.value:
+        return readiness.remediation  # A build would not help, or would be refused.
     if rollout_status == "missing_index":
         return f"Run {REINDEX} or fetch the latest artifact, then reconcile workspace status."
-    if (
-        rollout_status == "stale_commit"
-        and readiness.state == RepositoryReadinessState.STALE_COMMIT
-        and (readiness.remediation or "").startswith(SETTLE_EDITS)
-    ):
-        return readiness.remediation  # A sync would be refused.
     if rollout_status == "stale_commit":
         return (
             "The local index is behind HEAD. Run `mcp-index repository sync` or fetch the matching "
-            "artifact, then reconcile workspace status. If that does not help, reindex the whole "
-            "repository."
+            "artifact, then reconcile workspace status. If the sync fails, fix the cause "
+            "and run it again; it then rebuilds the whole index."
         )
     if rollout_status == "index_building":
         return "Wait for indexing to finish, then re-check repository or workspace status."

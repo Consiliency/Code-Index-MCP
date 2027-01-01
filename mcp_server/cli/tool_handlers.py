@@ -22,6 +22,7 @@ import mcp.types as types
 
 from mcp_server.cli.bootstrap import _allowed_roots, _path_within_allowed, validate_index
 from mcp_server.cli.task_reindex import (
+    REINDEX_RECOVERY_HINT,
     _file_mutation_count,
     _record_reindexed_files,
     reindex_failure_effect,
@@ -1469,7 +1470,11 @@ async def handle_reindex(
                     "code": "full_rebuild_required",
                     "readiness": readiness.to_dict(),
                     "mutation_performed": False,
-                    "hint": "Reindex the registered repository without a file or nested path scope.",
+                    "hint": (
+                        readiness.remediation
+                        if readiness.rebuild or readiness.build_refused
+                        else REINDEX_RECOVERY_HINT
+                    ),
                 }
             )
         if request_experimental is not None and request_experimental.is_task:
