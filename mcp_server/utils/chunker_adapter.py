@@ -38,8 +38,20 @@ _DECLARED_KINDS: Dict[str, Dict[str, Optional[str]]] = {
     },
 }
 
-#: Code inside a function or another body. A type declared there must not hide one outside.
+#: Code inside a function or another body. A type declared there must not hide one outside,
+#: so only those are stored that were found before: ``class Foo`` by ``_get_symbol_name``,
+#: and what ``_found_in_code`` names.
 _CODE_BLOCKS = {"block", "statements"}
+
+
+def _found_in_code(node: Any, language: str) -> bool:
+    """Whether this is a Swift actor, property wrapper or result builder."""
+    head = node.text.split(b"{", 1)[0]
+    return language == "swift" and (
+        _declared_kind(node, language) == "actor"
+        or b"@propertyWrapper" in head
+        or b"@resultBuilder" in head
+    )
 
 
 def _declared_kind(node: Any, language: str) -> Optional[str]:
@@ -89,12 +101,12 @@ def _declarations(content: str, language: str) -> Dict[Tuple[int, int, str], Tup
         return found
     with acquire_parser(language) as parser:
         root = parser.parse(content.encode("utf-8")).root_node
-    pending = [root]
+    pending = [(root, False)]
     while pending:
-        node = pending.pop()
-        if node.type not in _CODE_BLOCKS:
-            pending.extend(node.children)
-        if node.type in listed:
+        node, in_code = pending.pop()
+        in_code = in_code or node.type in _CODE_BLOCKS
+        pending.extend((child, in_code) for child in node.children)
+        if node.type in listed and (not in_code or _found_in_code(node, language)):
             kind = _declared_kind(node, language)
             found[node.start_byte, node.end_byte, node.type] = (
                 _declared_name(node, language, root.has_error) if kind else None,
