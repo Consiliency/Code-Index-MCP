@@ -637,8 +637,7 @@ class ReadinessClassifier:
                 state = RepositoryReadinessState.STALE_COMMIT
                 remediation = (
                     "Run `mcp-index repository sync` to update the repository index to the "
-                    "current commit. If it fails, fix the cause and run it again; it then "
-                    "rebuilds the whole index."
+                    "current commit. If it fails, fix the cause and run it again."
                 )
             elif live_git_required and not tracked_tree_clean:
                 state = RepositoryReadinessState.STALE_COMMIT
@@ -662,7 +661,12 @@ class ReadinessClassifier:
             "partial_index_failure"
         ):
             if refused := refusal_advice(getattr(repo_info, "last_sync_error", None)):
-                remediation = f"{remediation} {refused}"
+                # A build alone would fail again, so this comes before the advice to build.
+                remediation = (
+                    f"{refused} {remediation}"
+                    if state in SETTLED_BY_A_BUILD and not build_refused
+                    else f"{remediation} {refused}"
+                )
 
         return RepositoryReadiness(
             state=state,

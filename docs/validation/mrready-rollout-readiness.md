@@ -65,9 +65,9 @@ Use the surfaced rollout status to choose the next operator action:
 | `local_only` | Local runtime state works, but durable rollout readiness is not yet proven. | Publish or fetch/reconcile workspace artifacts before broader rollout. |
 | `publish_failed` | Artifact publication failed. | Repair the publish path, then rerun publish/reconcile checks. |
 | `wrong_branch` | The checkout is not on the tracked/default branch. | Switch to the tracked branch or register the intended path. |
-| `stale_commit` | The index is behind `HEAD`. | Reindex or fetch the matching artifact, then reconcile workspace state. |
-| `missing_index` | No durable local index exists. | Reindex or fetch workspace state before querying. |
-| `partial_index_failure` | A required incremental mutation failed. | Run a full reindex or hydrate a known-good artifact, then reconcile workspace state. |
+| `stale_commit` | The index is behind `HEAD`, or tracked files have uncommitted edits. | Commit or discard tracked edits. If the index is behind, run `mcp-index repository sync` or fetch the matching artifact, then reconcile workspace state. |
+| `missing_index` | No durable local index exists. | Commit or discard tracked edits. Run `mcp-index repository sync` or fetch workspace state before querying. |
+| `partial_index_failure` | A required incremental mutation failed. | `mcp-index repository status` shows the error. Fix its cause and commit, then run `mcp-index repository sync` or hydrate a known-good artifact, then reconcile workspace state. |
 
 ## Beta Boundary
 

@@ -9,7 +9,7 @@ import sys
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional
 
 import click
 
@@ -17,7 +17,7 @@ from mcp_server.config.index_config import indexing_disabled, indexing_disabled_
 from mcp_server.config.index_folder import UNTRACK_INDEX_COMMAND, tracked_index_message
 from mcp_server.config.settings import get_settings
 from mcp_server.core.repo_resolver import _find_git_root
-from mcp_server.health.repo_status import failed_build_advice
+from mcp_server.health.repo_status import failed_build_advice, refused_build_advice
 from mcp_server.health.repository_readiness import (
     ReadinessClassifier,
     RepositoryReadinessState,
@@ -164,18 +164,16 @@ def _startup_schema_check() -> Optional[PreflightCheck]:
     )
 
 
-def _registered_index_exists(checkout: Path) -> bool:
-    """Whether this checkout's registered index, usually a staged generation, is on disk."""
+def _registration(checkout: Path) -> Any:
+    """Return this checkout's entry in the registry, or None."""
     try:
         repo_info = RepositoryRegistry().get_repository_by_path(str(checkout))
-        return (
-            repo_info is not None
-            # Not a repository around this one, as for a submodule or a nested clone.
-            and Path(repo_info.path).resolve() == checkout.resolve()
-            and Path(repo_info.index_path).is_file()
-        )
+        # Not a repository around this one, as for a submodule or a nested clone.
+        if repo_info is not None and Path(repo_info.path).resolve() == checkout.resolve():
+            return repo_info
     except Exception:
-        return False  # The readiness check below reports the reason.
+        pass  # The readiness check below reports the reason.
+    return None
 
 
 def run_preflight() -> PreflightResult:
@@ -229,12 +227,21 @@ def run_preflight() -> PreflightResult:
         )
 
     restored = _verify_local_index_restored()
-    if not restored and not _registered_index_exists(checkout):
+    registration = _registration(checkout)
+    # Every command that changes a registered index is then refused.
+    off = (
+        indexing_disabled_message(checkout)
+        if registration is not None and indexing_disabled(checkout)
+        else None
+    )
+    if not restored and not (
+        registration is not None and Path(registration.index_path or "").is_file()
+    ):
         checks.append(
             PreflightCheck(
                 level="warning",
                 message="Local runtime index files are missing.",
-                command="mcp-index artifact pull --latest",
+                command=off or "mcp-index artifact pull --latest",
             )
         )
     elif restored:  # Readiness below covers an index that this machine built.
@@ -245,7 +252,7 @@ def run_preflight() -> PreflightResult:
                 PreflightCheck(
                     level="warning",
                     message="Restored artifact commit differs from local HEAD.",
-                    command="mcp-index artifact sync",
+                    command=off or "mcp-index artifact sync",
                 )
             )
         try:
@@ -270,7 +277,8 @@ def run_preflight() -> PreflightResult:
                 PreflightCheck(
                     level="warning",
                     message=f"Local runtime index has drift relative to the working tree ({len(changes)} change(s)).",
-                    command=(
+                    command=off
+                    or (
                         "mcp-index artifact sync"
                         if mode == "incremental reconcile"
                         else _after_edits("mcp-index repository sync --force-full", Path.cwd())
@@ -306,6 +314,8 @@ def run_preflight() -> PreflightResult:
                         command = indexing_disabled_message(root)
                     elif rebuild:
                         command = _after_edits("mcp-index repository sync --force-full", Path(root))
+                        if refused := refused_build_advice(repo_info):
+                            command = f"{refused} Then: {command}"
                 checks.append(
                     PreflightCheck(
                         level="warning",

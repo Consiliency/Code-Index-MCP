@@ -568,7 +568,9 @@ async def handle_symbol_lookup(
             validation_result = validate_index(sqlite_store, Path.cwd())
             if not validation_result["valid"]:
                 response_data["index_issues"] = validation_result["issues"]
-                response_data["suggestion"] = "Index may be stale. Run 'reindex' tool."
+                response_data["suggestion"] = (
+                    "Index may be stale. Run reindex (`mcp-index repository sync --force-full`)."
+                )
         return [types.TextContent(type="text", text=_ensure_response(response_data))]
 
 

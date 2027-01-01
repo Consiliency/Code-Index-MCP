@@ -129,9 +129,9 @@ endpoints refuse at once and leave the retry to the caller. Mutating tools
 (`reindex`, `write_summaries`, `summarize_sample`) still require `ready`, except
 that a `reindex` of the whole repository, not of a path in it, also runs in the
 states a rebuild repairs, such as `stale_commit`, `missing_provenance` and
-`scheme_mismatch`, unless tracked files are edited. Whether the index is ready
-or not, a `reindex` of the whole repository refuses task mode with `code:
-"task_scope_unsupported"`; call it without a task. The Python client's
+`scheme_mismatch`, unless tracked files are edited. In all these cases such a
+`reindex` runs only without a task; with one it returns `code:
+"task_scope_unsupported"`. The Python client's
 `reindex` always requires `ready`. While `rebuild` is set and the index is
 `ready`, the summary writers (`write_summaries`, including task mode, and
 `summarize_sample` with `persist: true`) return `code: "rebuild_in_progress"`

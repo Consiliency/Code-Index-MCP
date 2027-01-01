@@ -37,8 +37,8 @@ workspace.
 | `publish_failed` | Artifact publication failed. | Repair the publish path, then rerun publish/reconcile checks. |
 | `wrong_branch` | The checkout is not on the tracked/default branch. | Switch to the tracked branch or register the intended repo path. |
 | `stale_commit` | The index is behind `HEAD`, or tracked files have uncommitted edits. | Commit or discard tracked edits. If the index is behind, run `mcp-index repository sync` or fetch the matching artifact, then reconcile workspace state. |
-| `missing_index` | No durable local index exists. | Reindex or fetch workspace state before querying. |
-| `partial_index_failure` | Text indexing failed during an update. If the previous index was healthy and its file is untouched, it stays in service while it matches `HEAD`, after a failed sync as after a failed `reindex` call; otherwise queries are refused. A semantic-only failure normally does not set this state. | Run a full reindex or hydrate a known-good artifact, then reconcile workspace state. |
+| `missing_index` | No durable local index exists. | Commit or discard tracked edits. Run `mcp-index repository sync` or fetch workspace state before querying. |
+| `partial_index_failure` | Text indexing failed during an update. If the previous index was healthy and its file is untouched, it stays in service while it matches `HEAD`, after a failed sync as after a failed `reindex` call; otherwise queries are refused. A semantic-only failure normally does not set this state. | `mcp-index repository status` shows the error. Fix its cause and commit, then run `mcp-index repository sync` or hydrate a known-good artifact, then reconcile workspace state. |
 
 Any other non-ready readiness state, such as `index_building` or
 `missing_provenance`, appears here under its own name. Follow the remediation
