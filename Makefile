@@ -423,7 +423,8 @@ agent-gate-local: agent-fast-local agent-lint-local
 		-q --no-cov
 # Last, because uv leaves the extra installed. Without javalang pytest fails here.
 	$(UV_RUN) --extra dev --extra java pytest tests/test_java_plugin.py \
-		tests/test_java_plugin_project.py tests/test_java_plugin_simple.py -q --no-cov
+		tests/test_java_plugin_project.py tests/test_java_plugin_simple.py \
+		tests/test_declared_symbol_names.py -k java -q --no-cov
 
 agent-full-local: agent-gate-local coverage release-smoke-container
 

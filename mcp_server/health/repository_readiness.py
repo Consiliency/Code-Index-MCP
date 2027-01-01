@@ -390,7 +390,8 @@ _UNPARSED_REMEDIATION = (
 _OLD_NAMES_REMEDIATION = (
     "An older version stored wrong names for some Rust, Swift and Kotlin symbols, so "
     "`symbol_lookup` can miss them. The next sync reads these files again: run "
-    "`mcp-index repository sync`, or wait for a running server to do it."
+    "`mcp-index repository sync`. A running server does it by itself, but not after a "
+    "failed build."
 )
 
 

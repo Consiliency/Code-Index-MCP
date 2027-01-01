@@ -58,21 +58,41 @@ def _declared_kind(node: Any, language: str) -> Optional[str]:
         return next((word for word in ("interface", "enum") if word in keywords), kind)
     if kind == "property" and (node.parent is None or node.parent.type not in _PROPERTY_SCOPES):
         return None
+    if kind == "type":
+        # An alias inside an ``impl``, a ``trait`` or a function often repeats the name of
+        # the type it stands for (``type Error = Error;``) and would hide that type.
+        owner = node.parent
+        if owner is not None and owner.type == "declaration_list":
+            owner = owner.parent
+        if owner is None or owner.type not in ("source_file", "mod_item"):
+            return None
     return kind
 
 
-def _declared_name(node: Any, language: str) -> Optional[str]:
-    """The declared name of a node, or None if it has none or more than one."""
+def _declared_name(node: Any, language: str, broken: bool) -> Optional[str]:
+    """The declared name of a node, or None if it has none, more than one or a doubtful one.
+
+    ``broken``: the file has a syntax error.
+    """
     if language == "kotlin":  # This grammar has no field for the name.
-        wanted = "type_identifier"
-        if node.type == "property_declaration":
-            wanted = "simple_identifier"
-            node = next((c for c in node.children if c.type == "variable_declaration"), None)
-        found = next((c for c in node.children if c.type == wanted), None) if node else None
+        is_property = node.type == "property_declaration"
+        wanted = "variable_declaration" if is_property else "type_identifier"
+        found = next((c for c in node.children if c.type == wanted), None)
     else:
         found = node.child_by_field_name("name")
-        if found is not None and found.type == "pattern":
-            found = found.child_by_field_name("bound_identifier")
+    if found is None:
+        return None
+    # After a keyword without a name, the parser takes a word of the next line for it:
+    # ``struct``, new line, ``fn foo() {}``. No name is better than that one.
+    before = found.prev_sibling
+    if before is not None and (
+        before.is_error or (broken and before.end_point[0] < found.start_point[0])
+    ):
+        return None
+    if found.type == "variable_declaration":
+        found = next((c for c in found.children if c.type == "simple_identifier"), None)
+    elif found.type == "pattern":
+        found = found.child_by_field_name("bound_identifier")
     name = found.text.decode("utf-8") if found is not None else ""
     return name if name not in ("", "_") else None
 
@@ -84,14 +104,15 @@ def _declarations(content: str, language: str) -> Dict[Tuple[int, int, str], Tup
     if not listed:
         return found
     with acquire_parser(language) as parser:
-        pending = [parser.parse(content.encode("utf-8")).root_node]
+        root = parser.parse(content.encode("utf-8")).root_node
+    pending = [root]
     while pending:
         node = pending.pop()
         pending.extend(node.children)
         if node.type in listed:
             kind = _declared_kind(node, language)
             found[node.start_byte, node.end_byte, node.type] = (
-                _declared_name(node, language) if kind else None,
+                _declared_name(node, language, root.has_error) if kind else None,
                 kind,
             )
     return found

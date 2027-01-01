@@ -456,6 +456,22 @@ def test_upload_refuses_degraded_generation(tmp_path: Path):
     assert not (tmp_path / "archive.tar.gz").exists()
 
 
+def test_upload_refuses_old_symbol_names(tmp_path: Path):
+    """#218: status says that such an index is not uploaded, so the upload agrees."""
+    from mcp_server.storage.sqlite_store import SQLiteStore
+
+    store = SQLiteStore(str(tmp_path / "current.db"))
+    repository = store.ensure_repository_row(tmp_path)
+    file_id = store.store_file(repository, tmp_path / "a.rs", "a.rs", language="rust")
+    store.store_symbol(file_id, "struct_item", "struct_item", 1, 1)
+    store.close()
+    with pytest.raises(ValueError, match="wrong symbol names for 1 .*repository sync"):
+        IndexArtifactUploader(repo="owner/repo").compress_indexes(
+            tmp_path / "archive.tar.gz", repo_path=tmp_path, index_path=tmp_path / "current.db"
+        )
+    assert not (tmp_path / "archive.tar.gz").exists()
+
+
 def test_metadata_only_rejects_schema_override(tmp_path: Path):
     index_path = tmp_path / "current.db"
     _sqlite_db(index_path)
