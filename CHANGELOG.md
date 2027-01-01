@@ -500,9 +500,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   section are its heading and its text up to the next heading, so they no longer hold
   the text of other sections. A heading without text is in the chunk of the text after
   it. A long list or code block is split between lines instead of between sentences.
-  Most files get far fewer chunks; with semantic search, those of a file are
-  summarized and embedded again when it is read again. Files in an existing index
-  change only then, or all at once with `mcp-index repository sync --force-full`.
+  Many files get fewer chunks. Files in an existing index change only when they are
+  read again, or all at once with `mcp-index repository sync --force-full`. With
+  semantic search on, most Markdown chunks then need a new summary, one sync makes
+  only a limited number of them, and semantic search stays off until the rest are
+  done. To do all at once, set `SEMANTIC_SUMMARY_PASS_BUDGET=0` and raise
+  `SEMANTIC_STAGE_TIMEOUT_SECONDS` for that sync, or run `mcp-index repository
+  summarize REPO` after it and then sync again.
 - **Large repositories no longer fail at the sandbox's CPU limit**
   (Consiliency/Code-Index-MCP#222). One worker reads all files of a language, and
   the system counted its 30 CPU seconds over all of them. A build that needed more

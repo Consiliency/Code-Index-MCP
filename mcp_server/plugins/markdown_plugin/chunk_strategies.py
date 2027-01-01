@@ -138,9 +138,10 @@ class MarkdownChunkStrategy:
             chunks.extend(self._chunk_section(section, text, file_path, len(chunks)))
             start = None
 
-        # Handle content not in any section
+        # Handle content not in any section: the text before the first heading
+        first_line = sections[0]["start_line"] if sections else len(content_lines)
         orphan_chunks = self._chunk_orphan_content(
-            ast, content_lines, sections, file_path, len(chunks)
+            content_lines[:first_line], file_path, len(chunks)
         )
         chunks.extend(orphan_chunks)
 
@@ -405,67 +406,36 @@ class MarkdownChunkStrategy:
         return chunks
 
     def _chunk_orphan_content(
-        self,
-        ast: Dict[str, Any],
-        content_lines: List[str],
-        sections: List[Dict[str, Any]],
-        file_path: str,
-        chunk_index_start: int,
+        self, content_lines: List[str], file_path: str, chunk_index_start: int
     ) -> List[DocumentChunk]:
-        """Create chunks for content not in any section."""
+        """Create a chunk for the text before the first section."""
         chunks = []
+        content = "\n".join(content_lines)
 
-        # From the first heading on, every line is in a section
-        first_line = sections[0]["start_line"] if sections else len(content_lines)
-        section_lines = range(first_line, len(content_lines))
+        content_tokens = self.token_estimator.estimate_tokens(content)
+        if content and content_tokens >= self.min_chunk_tokens:
+            chunk_id = self._generate_chunk_id(file_path, chunk_index_start + len(chunks))
 
-        # Group orphan content
-        orphan_groups = []
-        current_group = []
+            metadata = ChunkMetadata(
+                document_path=file_path,
+                section_hierarchy=[],  # No section hierarchy for orphan content
+                chunk_index=chunk_index_start + len(chunks),
+                total_chunks=0,  # Will be updated later
+                has_code=bool(re.search(r"```[\s\S]*?```", content)),
+                language="markdown",
+                keywords=self._extract_keywords(content),
+                word_count=len(content.split()),
+                line_start=0,
+                line_end=len(content_lines) - 1,
+            )
 
-        for i, line in enumerate(content_lines):
-            if i not in section_lines:
-                current_group.append((i, line))
-            elif current_group:
-                orphan_groups.append(current_group)
-                current_group = []
-
-        if current_group:
-            orphan_groups.append(current_group)
-
-        # Create chunks from orphan groups
-        for group in orphan_groups:
-            if not group:
-                continue
-
-            start_line = group[0][0]
-            end_line = group[-1][0]
-            content = "\n".join(line for _, line in group)
-
-            content_tokens = self.token_estimator.estimate_tokens(content)
-            if content_tokens >= self.min_chunk_tokens:
-                chunk_id = self._generate_chunk_id(file_path, chunk_index_start + len(chunks))
-
-                metadata = ChunkMetadata(
-                    document_path=file_path,
-                    section_hierarchy=[],  # No section hierarchy for orphan content
-                    chunk_index=chunk_index_start + len(chunks),
-                    total_chunks=0,  # Will be updated later
-                    has_code=bool(re.search(r"```[\s\S]*?```", content)),
-                    language="markdown",
-                    keywords=self._extract_keywords(content),
-                    word_count=len(content.split()),
-                    line_start=start_line,
-                    line_end=end_line,
-                )
-
-                chunk = DocumentChunk(
-                    id=chunk_id,
-                    content=content,
-                    type=ChunkType.UNKNOWN,
-                    metadata=metadata,
-                )
-                chunks.append(chunk)
+            chunk = DocumentChunk(
+                id=chunk_id,
+                content=content,
+                type=ChunkType.UNKNOWN,
+                metadata=metadata,
+            )
+            chunks.append(chunk)
 
         return chunks
 
