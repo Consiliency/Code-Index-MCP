@@ -1,5 +1,5 @@
 #!/bin/bash
-# Commands to build and test MCP Docker images
+# Commands to build and test the MCP Docker image
 # Run this once Docker is available in your environment
 
 set -e

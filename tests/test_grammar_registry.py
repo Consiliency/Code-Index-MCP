@@ -882,8 +882,7 @@ else:
 
 def test_every_standalone_dockerfile_exports_grammars_to_the_shared_libs_dir():
     """#116 review N6: only Dockerfile.production is built in PR CI, so pin the
-    grammar prefetch shape of the others statically. Images FROM another local
-    image (standard, full) inherit it."""
+    grammar prefetch shape of the others statically."""
     from pathlib import Path
 
     shared = "/opt/tree-sitter-language-pack/libs"
@@ -892,8 +891,6 @@ def test_every_standalone_dockerfile_exports_grammars_to_the_shared_libs_dir():
     for dockerfile in sorted(root.glob("Dockerfile*")):
         text = dockerfile.read_text(encoding="utf-8")
         assert "tree_sitter_languages" not in text, dockerfile.name
-        if "FROM mcp-index:" in text:
-            continue
         lines = text.splitlines()
         prefetch = next(
             (

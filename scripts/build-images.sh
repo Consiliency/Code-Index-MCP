@@ -1,6 +1,6 @@
 #!/bin/bash
 # Local Docker Image Build Script
-# Builds all MCP Docker image variants locally
+# Builds the MCP Docker image variants locally
 
 set -e
 
@@ -25,7 +25,7 @@ usage() {
     echo "  -t, --tag TAG              Image tag (default: latest)"
     echo "  -p, --platform PLATFORM    Build platform (default: linux/amd64)"
     echo "  -P, --push                 Push images to registry"
-    echo "  -v, --variant VARIANT      Build specific variant (minimal|standard|full)"
+    echo "  -v, --variant VARIANT      Build specific variant (minimal)"
     echo "  -h, --help                 Show this help message"
     echo ""
     echo "Examples:"
@@ -158,15 +158,15 @@ echo ""
 # Determine which variants to build
 if [ -n "$VARIANT" ]; then
     # Build specific variant
-    if [[ ! "$VARIANT" =~ ^(minimal|standard|full)$ ]]; then
+    if [ "$VARIANT" != "minimal" ]; then
         echo -e "${RED}Error: Invalid variant: ${VARIANT}${NC}"
-        echo "Valid variants: minimal, standard, full"
+        echo "Valid variants: minimal"
         exit 1
     fi
     VARIANTS=("$VARIANT")
 else
     # Build all variants
-    VARIANTS=("minimal" "standard" "full")
+    VARIANTS=("minimal")
 fi
 
 # Build images
