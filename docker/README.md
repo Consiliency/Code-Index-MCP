@@ -13,9 +13,6 @@ docker/
     └── production/
 ```
 
-`Dockerfile.standard` and `Dockerfile.full` copy files that are not in the repository,
-so they do not build.
-
 ## Quick Start
 
 ### Using Pre-built Images

@@ -22,13 +22,9 @@ PATTERNS = (
 )
 DOCUMENTS = ("*.md", "docs/**/*.md", "docker/**/*.md", "mcp-index-kit/**/*.md")
 RELEASE_RECORD = "docs/operations/v13-release.md"
-# Only these files may use the short names, for images that they build locally.
-LOCAL_BUILD_FILES = {
-    "docker-build-commands.sh",
-    "docker/dockerfiles/Dockerfile.standard",
-    "docker/dockerfiles/Dockerfile.full",
-}
-LOCAL_BUILD_IMAGES = {"mcp-index:minimal", "mcp-index:standard", "mcp-index:full"}
+# Only this file may use the short name, for the image that it builds locally.
+LOCAL_BUILD_FILES = {"docker-build-commands.sh"}
+LOCAL_BUILD_IMAGES = {"mcp-index:minimal"}
 
 IMAGE_REF = re.compile(r"[\w./-]*(?:code-index-mcp|mcp-index)(?::[\w.-]+|@sha256:[0-9a-f]{64})")
 INSTALL = re.compile(
