@@ -201,13 +201,15 @@ def test_java_plugin(plugin):
     app_path = f"{MAIN}/Application.java"
     shard = plugin.indexFile(app_path, Path(app_path).read_text())
     assert [(symbol["kind"], symbol["symbol"]) for symbol in shard["symbols"]] == [
-        ("class", "com.example.Application"),
+        ("class", "Application"),
+        ("field", "name"),
+        ("field", "features"),
+        ("constructor", "Application"),
         ("method", "addFeature"),
         ("method", "getFeatures"),
         ("method", "main"),
-        ("field", "name"),
-        ("field", "features"),
     ]
+    assert shard["symbols"][-1]["qualified_name"] == "com.example.Application.main"
 
     dependencies = {
         (dep.group_id, dep.name, dep.version, dep.is_dev_dependency)

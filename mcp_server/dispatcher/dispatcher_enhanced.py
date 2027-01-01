@@ -1275,6 +1275,7 @@ class EnhancedDispatcher:
         return (
             self._is_document_symbol(row),
             row["name"] != symbol,
+            row["kind"] == "constructor",  # It has the name of its type.
             prefer_non_init and path.replace("\\", "/").rsplit("/", 1)[-1] == "__init__.py",
             path,
             row["line_start"],

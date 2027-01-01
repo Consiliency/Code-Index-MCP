@@ -131,6 +131,6 @@ def test_failure_of_the_machine_is_not_taken_for_a_bad_file(project, monkeypatch
     def fail(_content):
         raise error
 
-    monkeypatch.setattr("javalang.parse.parse", fail)
+    monkeypatch.setattr("mcp_server.plugins.java_plugin.plugin.acquire_parser", fail)
     with pytest.raises(type(error)):
         plugin.indexFile("A.java", "class A {}")

@@ -112,12 +112,17 @@ except in `target`, `build`, `.gradle`, `out`, `bin`, `.idea` and `.settings`.
 
 ### Symbol Extraction
 Extracts the following Java constructs:
-- Classes (nested classes without the name of the outer class)
-- Interfaces
-- Methods
-- Fields
+- Classes, interfaces, enums, records and annotation types
+- Methods, including the elements of annotation types
+- Constructors (`symbol_lookup` prefers the type of the same name)
+- Fields, including the constants of interfaces
 
-Enums, constructors and annotation types are not extracted.
+`symbol` is the simple name; `qualified_name` adds the package and the outer types.
+Enum constants, record components and modules are not extracted.
+
+The symbols and imports come from the Tree-sitter grammar, which goes on after a syntax
+error. There is no text search behind it. `javalang` serves only the type analyzer and the
+cross-file analysis. It does not know Java 14 and newer, so they know less about such files.
 
 ### Type System
 - Knows primitive types and common `java.lang` and `java.util` types by name
@@ -130,7 +135,7 @@ Enums, constructors and annotation types are not extracted.
   at present; `findReferences` needs a definition and so returns nothing
 
 ## Dependencies
-- `javalang`: For Java AST parsing. It is optional: install it with
+- `javalang`: For type and cross-file analysis. It is optional: install it with
   `uv sync --locked --extra dev --extra java` (name every extra you use: `uv sync` removes the others).
   Without it the plugin state is `missing_extra`.
 - Standard library: `xml.etree` for Maven POM parsing

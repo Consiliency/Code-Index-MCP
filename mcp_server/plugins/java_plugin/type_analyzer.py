@@ -250,7 +250,7 @@ class JavaTypeAnalyzer(ITypeAnalyzer):
         package = package_match.group(1) if package_match else ""
 
         # Find class declarations
-        class_pattern = r"(public|private|protected)?\s*(static)?\s*(final)?\s*(abstract)?\s*class\s+(\w+)(?:<([^>]+)>)?\s*(?:extends\s+([\w.<>,\s]+))?\s*(?:implements\s+([\w.<>,\s]+))?"
+        class_pattern = r"(?:(public|private|protected)\s+)?(?:(static)\s+)?(?:(final)\s+)?(?:(abstract)\s+)?\bclass\s+(\w+)(?:<([^>]+)>)?\s*(?:extends\s+([\w.<>,\s]+))?\s*(?:implements\s+([\w.<>,\s]+))?"
 
         for match in re.finditer(class_pattern, content):
             access = match.group(1) or "package"

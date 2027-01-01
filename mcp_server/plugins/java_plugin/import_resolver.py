@@ -107,8 +107,7 @@ class JavaImportResolver(IImportResolver):
             # Fallback to regex
             import re
 
-            # Match public/private/protected class/interface/enum declarations
-            pattern = r"(?:public|private|protected)?\s*(?:static)?\s*(?:final)?\s*(?:abstract)?\s*(?:class|interface|enum)\s+(\w+)"
+            pattern = r"\b(?:class|interface|enum|record)\s+(\w+)"
             matches = re.findall(pattern, content)
             classes.extend(matches)
 
