@@ -101,9 +101,11 @@ Café, naïve, résumé"""
     result = markdown_plugin.indexFile("unicode.md", content)
     assert "Unicode Test 🚀" in [symbol["symbol"] for symbol in result["symbols"]]
 
-    # A heading without text of its own is kept in the hierarchy, not in the chunk text
+    # A heading without text of its own is in the chunk of the text after it
     chunks = markdown_plugin.chunk_document(content, Path("unicode.md"))
-    assert chunks[0].metadata.section_hierarchy == ["Unicode Test 🚀"]
+    assert len(chunks) == 1
+    assert chunks[0].metadata.section_hierarchy == ["Mathematics: ∑ ∏ ∫ ∂ ∇ ∆ ∞"]
+    assert chunks[0].content.startswith("# Unicode Test 🚀\n\n## Mathematics")
     assert "😀 😎 🎉 🔥 💯" in chunks[0].content
     assert "Café, naïve, résumé" in chunks[0].content
 

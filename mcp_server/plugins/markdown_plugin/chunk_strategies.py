@@ -122,12 +122,21 @@ class MarkdownChunkStrategy:
         extractor = SectionExtractor()
         flat_sections = extractor.get_all_sections_flat(sections)
 
-        # Process each section
-        for section in flat_sections:
-            section_chunks = self._chunk_section(
-                section, content_lines, ast, file_path, len(chunks)
-            )
-            chunks.extend(section_chunks)
+        # A section also holds its subsections. Its chunks end at the next heading of any
+        # level, so that every text is in one place only. A heading without text of its
+        # own goes with the text after it; alone in a document, it needs no chunk.
+        ends = [section["start_line"] for section in flat_sections[1:]] + [len(content_lines)]
+        start = None
+        for section, end in zip(flat_sections, ends):
+            if start is None:
+                start = section["start_line"]
+            own_lines = content_lines[section["text_line"] : end]
+            if not any(line.strip() for line in own_lines):
+                if end < len(content_lines) or len(flat_sections) == 1:
+                    continue
+            text = "\n".join(content_lines[start:end]).strip()
+            chunks.extend(self._chunk_section(section, text, file_path, len(chunks)))
+            start = None
 
         # Handle content not in any section
         orphan_chunks = self._chunk_orphan_content(
@@ -148,17 +157,12 @@ class MarkdownChunkStrategy:
     def _chunk_section(
         self,
         section: Dict[str, Any],
-        content_lines: List[str],
-        ast: Dict[str, Any],
+        section_content: str,
         file_path: str,
         chunk_index_start: int,
     ) -> List[DocumentChunk]:
-        """Create chunks from a single section."""
+        """Create chunks from the heading and the own text of a section."""
         chunks = []
-        section_content = section.get("content", "")
-
-        if not section_content:
-            return chunks
 
         # Extract section hierarchy
         section_hierarchy = [section["title"]]
@@ -194,7 +198,7 @@ class MarkdownChunkStrategy:
             # Split large sections
             sub_chunks = self._split_large_section(
                 section,
-                content_lines,
+                section_content,
                 file_path,
                 section_hierarchy,
                 chunk_index_start + len(chunks),
@@ -249,14 +253,13 @@ class MarkdownChunkStrategy:
     def _split_large_section(
         self,
         section: Dict[str, Any],
-        content_lines: List[str],
+        section_content: str,
         file_path: str,
         section_hierarchy: List[str],
         chunk_index_start: int,
     ) -> List[DocumentChunk]:
         """Split a large section into smaller chunks."""
         chunks = []
-        section_content = section.get("content", "")
 
         # Try to split by paragraphs first
         paragraphs = self._split_by_paragraphs(section_content)
@@ -297,9 +300,14 @@ class MarkdownChunkStrategy:
                     chunks.append(chunk)
                     current_chunk_content = []
                     current_chunk_tokens = 0
+                elif current_chunk_content:
+                    # Too short for a chunk, such as the heading: keep it before this text.
+                    paragraph = "\n\n".join([*current_chunk_content, paragraph])
+                    current_chunk_content = []
+                    current_chunk_tokens = 0
 
-                # Split the large paragraph by sentences or words
-                paragraph_chunks = self._split_paragraph_by_tokens(paragraph, self.max_chunk_tokens)
+                # Split the large paragraph by lines, sentences or words
+                paragraph_chunks = self._split_paragraph_by_lines(paragraph)
                 for para_chunk in paragraph_chunks:
                     chunk_id = self._generate_chunk_id(file_path, chunk_index_start + len(chunks))
 
@@ -407,12 +415,9 @@ class MarkdownChunkStrategy:
         """Create chunks for content not in any section."""
         chunks = []
 
-        # Find lines not covered by sections
-        section_lines = set()
-        for section in self._flatten_sections(sections):
-            start = section["start_line"]
-            end = section.get("end_line", len(content_lines))
-            section_lines.update(range(start, end))
+        # From the first heading on, every line is in a section
+        first_line = sections[0]["start_line"] if sections else len(content_lines)
+        section_lines = range(first_line, len(content_lines))
 
         # Group orphan content
         orphan_groups = []
@@ -604,6 +609,32 @@ class MarkdownChunkStrategy:
 
         return cleaned_paragraphs
 
+    def _split_paragraph_by_lines(self, paragraph: str) -> List[str]:
+        """Split a large paragraph, such as a list or code, without cutting lines that fit."""
+        chunks = []
+        current: List[str] = []
+        current_tokens = 0
+
+        for line in paragraph.split("\n"):
+            line_tokens = self.token_estimator.estimate_tokens(line)
+            if (
+                current_tokens + line_tokens > self.max_chunk_tokens
+                and current_tokens >= self.min_chunk_tokens
+            ):
+                chunks.append("\n".join(current))
+                current, current_tokens = [], 0
+            current.append(line)
+            current_tokens += line_tokens
+            if line_tokens > self.max_chunk_tokens:
+                text = "\n".join(current)
+                chunks.extend(self._split_paragraph_by_tokens(text, self.max_chunk_tokens))
+                current, current_tokens = [], 0
+
+        if current:
+            chunks.append("\n".join(current))
+
+        return chunks
+
     def _split_paragraph_by_tokens(self, paragraph: str, max_tokens: int) -> List[str]:
         """Split a large paragraph into smaller chunks based on token count."""
         chunks = []
@@ -661,18 +692,6 @@ class MarkdownChunkStrategy:
             chunks.append(" ".join(current_chunk))
 
         return chunks
-
-    def _flatten_sections(self, sections: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Flatten hierarchical sections into a flat list."""
-        flat_sections = []
-
-        def flatten(section_list: List[Dict[str, Any]]):
-            for section in section_list:
-                flat_sections.append(section)
-                flatten(section.get("subsections", []))
-
-        flatten(sections)
-        return flat_sections
 
     def optimize_chunks_for_search(self, chunks: List[DocumentChunk]) -> List[DocumentChunk]:
         """Optimize chunks for semantic search."""

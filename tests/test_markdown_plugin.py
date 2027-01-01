@@ -1,5 +1,9 @@
 """One document through every public step of the Markdown plugin."""
 
+import json
+
+import pytest
+
 from mcp_server.plugins.markdown_plugin import MarkdownPlugin
 
 
@@ -104,3 +108,59 @@ def test_chunks_of_a_file_do_not_depend_on_the_files_before_it(tmp_path):
     plugin = MarkdownPlugin()
     for size in (*sizes, *reversed(sizes), 400, 100):
         assert chunks(plugin, size) == alone[size]
+
+
+def _prose(name, lines):
+    return "\n".join(
+        f"Line {i} of {name} says something. It goes on, as text does" for i in range(lines)
+    )
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        "# Title\n\nintro\n\n## A\n\na\n\n#### Skipped\n\nb\n\n## C\n\nc\n",
+        "# Title\n## Bare\n### Barer\n\ntext\n\n## Last one is bare\n",
+        "Title\n=====\n\nintro\n\nUnder\n-----\n\ntext\n",
+        "# Title\n\n```sh\n# no heading\n## nor this\n```\n\n## B\n\nb\n",
+        "# Same\n\nsame\n\n# Same\n\nsame\n",
+        "# Title\n\nshort\n\n" + _prose("long", 60) + "\n\nshort\n\n## B\n\n" + _prose("B", 40),
+        "# Title\n\n" + _prose("a list", 300).replace("Line", "- item") + "\n\n# End\n\nend\n",
+        "## Long line\n\n" + _prose("x", 99).replace("\n", " ") + "\n\n## B\n\nb\n",
+    ],
+)
+def test_chunks_hold_every_text_once_and_in_order(tmp_path, document):
+    shard = MarkdownPlugin().indexFile(tmp_path / "x.md", "---\ntitle: T\n---\n" + document)
+    chunks = [chunk["content"] for chunk in shard["chunks"]]
+
+    assert " ".join(chunks).split() == document.split()
+    for line in document.split("\n"):
+        if len(line) < 400:  # shorter than any chunk may be
+            assert any(line in chunk for chunk in chunks), line
+    assert max(map(len, chunks)) < 2000
+    assert len({chunk["id"] for chunk in shard["chunks"]}) == len(chunks)
+
+
+def test_a_chunk_names_the_section_of_its_text(tmp_path):
+    text = "# Title\n\n## Install\n\npip\n\n### Linux\n\napt\n\n## Use\n\nrun\n"
+    chunks = MarkdownPlugin().indexFile(tmp_path / "x.md", text)["chunks"]
+    assert [(c["metadata"].section_hierarchy, c["content"]) for c in chunks] == [
+        (["Install"], "# Title\n\n## Install\n\npip"),
+        (["Linux"], "### Linux\n\napt"),
+        (["Use"], "## Use\n\nrun"),
+    ]
+
+
+@pytest.mark.parametrize("marks", ["##", "# ## ### #### ##### ######"])
+def test_the_result_grows_in_line_with_the_file(tmp_path, marks):
+    """Every section used to hold the rest of the file, so it grew with the square (#228)."""
+    levels = marks.split()
+
+    def size(headings):
+        text = "".join(
+            f"{levels[i % len(levels)]} {i}\n\nsome words on release {i}\n\n"
+            for i in range(headings)
+        )
+        return len(json.dumps(MarkdownPlugin().indexFile(tmp_path / "x.md", text), default=str))
+
+    assert size(800) < 4.4 * size(200)

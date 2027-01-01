@@ -112,6 +112,34 @@ def _listed(answer: dict) -> list[str]:
     return [entry["file"] for entry in coverage.get("incomplete_files", [])]
 
 
+def test_a_long_markdown_file_does_not_block_the_index(server):
+    """600 headings in 55 KB gave a result over the 16 MiB of a sandbox message (#228)."""
+    sections = [f"## Release {n}\n\nAdds widget{n} and more." + " Text." * 9 for n in range(600)]
+    same = ["## Notes\n\nNothing new."] * 2
+    _commit(server.repo, {"long.md": "\n\n".join(["# History", *sections, *same])})
+
+    result = server.sync()
+    assert result.action == "full_index", result.error
+    rows = _rows(server, "long.md")
+    assert {"History", "Release 0", "Release 599", "Notes"} <= set(rows["symbols"])
+    # Equal sections are stored once: a chunk is known by its text.
+    assert rows["chunks"] == ["# History\n\n" + sections[0], *sections[1:], same[0]]
+
+    found = server.call("symbol_lookup", symbol="Release 300")
+    assert Path(found["defined_in"]).name == "long.md"
+    (hit,) = server.call("search_code", query="widget300")
+    assert Path(hit["file"]).name == "long.md"
+    assert hit["snippet"].startswith("## Release 300\n")
+
+    # An update reads the whole file again.
+    _commit(server.repo, {"long.md": "\n\n".join(["# History", *sections[1:], *same])})
+    result = server.sync()
+    assert result.action == "incremental_update", result.error
+    rows = _rows(server, "long.md")
+    assert rows["chunks"] == ["# History\n\n" + sections[1], *sections[2:], same[0]]
+    assert server.call("search_code", query="widget0")["results"] == []
+
+
 def test_nested_markdown_does_not_block_the_index(server):
     assert server.sync().action == "full_index"
     _commit(server.repo, {"guide.md": "# Newtitle\n\nnewzebra text\n\n## Newsection\n" + NESTED})
