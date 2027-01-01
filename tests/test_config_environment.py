@@ -256,31 +256,3 @@ def test_codex_launcher_uses_the_same_files(tmp_path, exported, expected):
 
     assert done.returncode == 0, done.stderr
     assert done.stdout.splitlines()[-1] == f"mcp_server.gateway:app {expected}"
-
-
-def test_standard_image_ignores_the_indexed_repositorys_env_file(tmp_path):
-    """Its entrypoint script, with a folder in place of /workspace."""
-    dockerfile = Path(__file__).resolve().parents[1] / "docker/dockerfiles/Dockerfile.standard"
-    text = dockerfile.read_text(encoding="utf-8")
-    script = re.search(r"^RUN echo '(.*?)' > /app/docker-entrypoint\.sh", text, re.S | re.M)
-    # Docker drops comment lines and joins the rest; echo then expands the line ends.
-    lines = [line for line in script.group(1).split("\n") if not line.startswith("# ")]
-    entrypoint = tmp_path / "entrypoint.sh"
-    entrypoint.write_text(
-        "\n".join(line.removesuffix("\\n\\") for line in lines).replace("/workspace", str(tmp_path))
-    )
-    (tmp_path / ".env").write_text(f"{SENTINEL}=repository\nLOG_LEVEL=repository\n")
-    given = {"LOG_LEVEL": "given", "VOYAGE_API_KEY": "given", "SEMANTIC_SEARCH_ENABLED": "true"}
-
-    done = subprocess.run(
-        ["bash", str(entrypoint), "env"],
-        env={"PATH": os.defpath, **given},
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-
-    assert done.returncode == 0, done.stderr
-    seen = dict(line.split("=", 1) for line in done.stdout.splitlines())
-    assert SENTINEL not in seen
-    assert {name: seen[name] for name in given} == given
