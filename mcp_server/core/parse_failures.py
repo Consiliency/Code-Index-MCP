@@ -27,6 +27,12 @@ PARSE_FAILURE_KEY = "parse_failure"
 #: is listed but does not count towards the limit.
 CHUNK_FAILURE_KEY = "chunk_failure"
 
+#: In the ``metadata`` of a file row: its symbols have the names that the syntax tree
+#: declares. Older versions stored node types, such as ``struct_item``, as names in these
+#: languages (Consiliency/Code-Index-MCP#218), so a row without the key is read again.
+DECLARED_NAMES_KEY = "declared_names"
+DECLARED_NAMES_LANGUAGES = ("kotlin", "rust", "swift")
+
 #: Files one plugin may fail to parse in the whole index, not per update. Odd files
 #: are rare: a parser's own test data, or generated text. A handful is one of those;
 #: more points to a broken plugin, whose gaps nobody should have to find in search.
@@ -191,11 +197,15 @@ def parser_versions() -> str:
 
 
 def files_to_retry(marker: Optional[Mapping[str, Any]]) -> Dict[str, str]:
-    """Listed files (path to language) that these parser versions have not tried yet.
+    """Files (path to language) with old symbol names, and listed files that these parser
+    versions have not tried yet.
 
     Every version that failed stays recorded, so two servers of different versions on
     one index do not rebuild it in turns.
     """
-    if not marker or parser_versions() in marker.get("tried_with", ()):
+    if not marker:
         return {}
-    return {entry["path"]: entry["language"] for entry in marker.get("files", ())}
+    files = dict(marker.get("old_names", {}))
+    if parser_versions() not in marker.get("tried_with", ()):
+        files.update((entry["path"], entry["language"]) for entry in marker.get("files", ()))
+    return files
