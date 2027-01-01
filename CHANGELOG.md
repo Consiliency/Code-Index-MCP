@@ -489,10 +489,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **`symbol_lookup` finds Rust, Swift and Kotlin types by name**
-  (Consiliency/Code-Index-MCP#218). Most of them were stored under the name of a
-  syntax node, such as `struct_item` or `class_declaration`. The name and kind now
-  come from the syntax tree.
+- **`symbol_lookup` finds Rust, Swift and Kotlin types by name, and C# names with
+  other than English letters** (Consiliency/Code-Index-MCP#218). Most of these
+  types were stored under the name of a syntax node, such as `struct_item` or
+  `class_declaration`. The name and kind now come from the syntax tree, except for
+  Swift actors, property wrappers and result builders that only the text search of
+  the Swift plugin finds.
   - This covers types: Rust `struct`, `enum`, `union`, `trait` and `type`; Swift
     `struct`, `class`, `enum`, `actor` and `protocol`; Kotlin classes, interfaces,
     enums and objects. Modules, constants, macros, properties and companion
@@ -507,12 +509,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     name has no symbol; its text is still searched. Go `const`, `var` and alias
     declarations lose such an entry too. In an existing index the old Go entries
     stay until the file changes or the index is fully rebuilt.
+  - Kotlin: a name such as `計算する` is stored whole, not as `する`. The Kotlin
+    grammar knows no Chinese characters and no Korean syllables, so a function or
+    type whose name has no other letters is still missing.
+  - C#: a type, method, property, field or event such as `Größe` or `Öffnen` is
+    found in the same forms of declaration as one with an English name. A form
+    that is not recognized yet, such as an expression-bodied method, is still
+    missing with any name.
+  - C#: `class Foo { ... }` no longer adds a property `Foo`, and a list of base
+    types no longer adds one for its last type. Such an entry often came before
+    the real type in the answer. Members now have the line of their name, not that
+    of a blank line or an attribute above it.
   - **When upgrading** an index that an earlier development version built with
     treesitter-chunker 8: it stays in use, but reports `coverage` as `degraded`
     with `old_name_file_count`, and is not uploaded as an artifact. Run
     `mcp-index repository sync`. A running server does it by itself, but not after
-    a failed or interrupted build. The sync reads only the Rust, Swift and Kotlin
-    files again; after a failed build it rebuilds the whole index. Summaries are
+    a failed or interrupted build. The sync reads only the Rust, Swift, Kotlin and
+    C# files again; after a failed build it rebuilds the whole index. Summaries are
     kept. With semantic search on, the files that are read again are embedded
     again; if the embedding provider fails during this update, all files are
     embedded again later. An index of 1.6.0 or older needs one full rebuild in any

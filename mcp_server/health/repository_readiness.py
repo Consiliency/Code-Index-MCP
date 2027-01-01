@@ -388,8 +388,9 @@ _UNPARSED_REMEDIATION = (
 )
 
 _OLD_NAMES_REMEDIATION = (
-    "An older version stored wrong names for some Rust, Swift and Kotlin symbols, so "
-    "`symbol_lookup` can miss them. The next sync reads these files again."
+    "An older version stored some Rust, Swift, Kotlin and C# symbols wrongly or not at all, "
+    "so `symbol_lookup` can miss them or give a wrong kind or line. The next sync reads these "
+    "files again."
 )
 _SYNC_OLD_NAMES = (
     "Run `mcp-index repository sync`. A running server does it by itself, but not after a "
@@ -490,8 +491,9 @@ def coverage_note(coverage: dict[str, Any]) -> str:
         parts.append(unparsed_note(files, unparsed))
     if old_names:
         parts.append(
-            f"an older version stored wrong symbol names for {old_names} Rust, Swift or Kotlin "
-            "file(s), so symbol lookup can miss them until the next sync."
+            f"an older version stored wrong or incomplete symbols for {old_names} Rust, Swift, "
+            "Kotlin or C# file(s), so symbol lookup can miss them or give a wrong kind or line "
+            "until the next sync."
         )
     return "Index coverage is degraded: " + " Also, ".join(parts)
 

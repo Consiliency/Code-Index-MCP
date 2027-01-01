@@ -44,6 +44,7 @@ from ..core.parse_failures import (
     DECLARED_NAMES_KEY,
     DECLARED_NAMES_LANGUAGES,
     PARSE_FAILURE_KEY,
+    WHOLE_NAMES_KEY,
     chunking_failure_reason,
     parse_failure_reason,
 )
@@ -3993,6 +3994,8 @@ class EnhancedDispatcher:
                 shard_chunks = []
         if language in DECLARED_NAMES_LANGUAGES:
             metadata = {**(metadata or {}), DECLARED_NAMES_KEY: True}
+            if language == "kotlin":
+                metadata[WHOLE_NAMES_KEY] = True
         if failures:
             # The row is the record: replacing, moving or removing the file updates it.
             metadata = {**(metadata or {}), **failures}

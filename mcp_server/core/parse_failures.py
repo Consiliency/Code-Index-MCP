@@ -27,11 +27,15 @@ PARSE_FAILURE_KEY = "parse_failure"
 #: is listed but does not count towards the limit.
 CHUNK_FAILURE_KEY = "chunk_failure"
 
-#: In the ``metadata`` of a file row: its symbols have the names that the syntax tree
-#: declares. Older versions stored node types, such as ``struct_item``, as names in these
-#: languages (Consiliency/Code-Index-MCP#218), so a row without the key is read again.
+#: In the ``metadata`` of a file row: its symbols have the names that the source declares.
+#: Older versions stored node types, such as ``struct_item``, as names in these languages,
+#: and left out C# names with letters such as ``ö`` (Consiliency/Code-Index-MCP#218). So a
+#: row without the key is read again.
 DECLARED_NAMES_KEY = "declared_names"
-DECLARED_NAMES_LANGUAGES = ("kotlin", "rust", "swift")
+DECLARED_NAMES_LANGUAGES = ("c_sharp", "csharp", "kotlin", "rust", "swift")
+#: The same for Kotlin, whose rows got the key above while ``計算する`` was still stored as
+#: ``する``. A key of its own, so that a version that knows only the first one is content.
+WHOLE_NAMES_KEY = "whole_names"
 
 #: Files one plugin may fail to parse in the whole index, not per update. Odd files
 #: are rare: a parser's own test data, or generated text. A handful is one of those;

@@ -2,10 +2,85 @@
 
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 logger = logging.getLogger(__name__)
+
+_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+
+#: Combining marks, connectors and format characters: C# allows them in a name after the
+#: first character, but ``\w`` lacks them. C# names have no characters beyond U+FFFF.
+_NAME_MARKS = "".join(
+    char
+    for char in map(chr, range(0x300, 0x10000))
+    if unicodedata.category(char) in ("Mn", "Mc", "Pc", "Cf")
+)
+_ANY_NAME = rf"[^\W\d][\w{_NAME_MARKS}]*"
+#: A name with at least one character outside ASCII (Consiliency/Code-Index-MCP#218).
+_WIDE_NAME = rf"(?=[A-Za-z0-9_]*[^\x00-\x7F]){_ANY_NAME}"
+
+#: The head of a type without base types.
+_TYPE_HEAD = re.compile(
+    rf"(?<!@)\b(?:class|interface|struct|enum|record)\s+(?P<name>{_ANY_NAME})\s*[{{;]"
+)
+#: The word before the name in a type declaration. ``@class`` is an ordinary name.
+_TYPE_KEYWORD = re.compile(r"(?<!@)\b(?:class|interface|struct|enum|record)\s+\Z")
+#: The same where code uses a name that was declared elsewhere, or names a namespace.
+_USE_KEYWORD = re.compile(
+    r"(?<!@)\b(?:and|as|await|case|else|goto|in|is|namespace|new|not|operator|or|out|return"
+    r"|throw|using|when|yield)\s+\Z"
+)
+
+
+def _before_name(match: re.Match[str]) -> str:
+    """The matched text before the name, and the character before the match."""
+    return match.string[max(match.start() - 1, 0) : match.start("name")]
+
+
+def _name_line(match: re.Match[str]) -> int:
+    """The line of the name. The match itself can begin in blank lines or a comment above."""
+    return match.string.count("\n", 0, match.start("name")) + 1
+
+
+def _names_a_type(match: re.Match[str]) -> bool:
+    """True if a property match is the head of a type: ``class Foo {`` or ``: IBar, IFoo {``."""
+    before = _before_name(match)
+    in_list = match["accessors"].startswith("{") and before.rstrip().endswith((",", ":"))
+    return in_list or _TYPE_KEYWORD.search(before) is not None
+
+
+def _uses_a_name(match: re.Match[str]) -> bool:
+    """True if the match is a statement: ``return Foo();``, ``Foo();`` or ``Foo = 1;``."""
+    before = _before_name(match)
+    # Without a type only ``int?   Foo`` and ``int*   Foo`` are declarations.
+    return not before[1:].strip() and before[0] not in "?*" or bool(_USE_KEYWORD.search(before))
+
+
+def _declarations(pattern: str, content: str) -> Iterator[re.Match[str]]:
+    """Each match of ``pattern``. ``NAME`` in it is the name, ``ANY`` is one that may follow.
+
+    Names with other than English letters are searched on their own. A match can cover the
+    text of others, such as ``class Foo { int A { get; }`` in the search for properties. In
+    one search the names of one kind would hide some of the other kind.
+    """
+    flags = re.VERBOSE | re.MULTILINE
+    plain = pattern.replace("NAME", _NAME).replace("ANY", _NAME)
+    yield from re.finditer(plain, content, flags)
+    if content.isascii():
+        return
+    wide = re.compile(pattern.replace("NAME", _WIDE_NAME).replace("ANY", _ANY_NAME), flags)
+    position = 0
+    while match := wide.search(content, position):
+        groups = match.groupdict()
+        if ("kind" not in groups and _uses_a_name(match)) or (
+            groups.get("accessors") and _names_a_type(match)
+        ):
+            position = match.end("name")
+            continue
+        yield match
+        position = match.end()
 
 
 @dataclass
@@ -143,14 +218,24 @@ class TypeAnalyzer:
         type_pattern = r"""
             (?P<modifiers>(?:public|private|protected|internal|static|abstract|sealed|partial|readonly|unsafe)\s+)*
             (?P<kind>class|interface|struct|enum|delegate|record)\s+
-            (?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*
+            (?P<name>NAME)\s*
             (?P<generics><[^>]+>)?\s*
             (?P<inheritance>:\s*[^{;]+)?\s*
             (?P<constraints>where\s+[^{;]+)?\s*
             [{;]
         """
 
-        for match in re.finditer(type_pattern, content, re.VERBOSE | re.MULTILINE):
+        matches = list(_declarations(type_pattern, content))
+        # A comment such as ``this class reads: ...`` can cover the head of the type below it.
+        found = {match.start("name") for match in matches}
+        any_type = re.compile(type_pattern.replace("NAME", _ANY_NAME), re.VERBOSE | re.MULTILINE)
+        for head in _TYPE_HEAD.finditer(content):
+            if head.start("name") not in found and (
+                hidden := any_type.match(content, head.start())
+            ):
+                matches.append(hidden)
+
+        for match in matches:
             line_number = content[: match.start()].count("\n") + 1
 
             modifiers = []
@@ -295,15 +380,15 @@ class TypeAnalyzer:
         method_pattern = r"""
             (?P<modifiers>(?:public|private|protected|internal|static|virtual|override|abstract|sealed|async|extern|unsafe)\s+)*
             (?P<return_type>[\w\[\]<>,\s]+?)\s+
-            (?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*
+            (?P<name>NAME)\s*
             (?P<generics><[^>]+>)?\s*
             \((?P<parameters>[^)]*)\)\s*
             (?P<constraints>where\s+[^{;]+)?\s*
             [{;]
         """
 
-        for match in re.finditer(method_pattern, content, re.VERBOSE | re.MULTILINE):
-            line_number = content[: match.start()].count("\n") + 1
+        for match in _declarations(method_pattern, content):
+            line_number = _name_line(match)
 
             modifiers = []
             if match.group("modifiers"):
@@ -420,12 +505,14 @@ class TypeAnalyzer:
         property_pattern = r"""
             (?P<modifiers>(?:public|private|protected|internal|static|virtual|override|abstract|sealed)\s+)*
             (?P<type>[\w\[\]<>,\s]+?)\s+
-            (?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*
+            (?P<name>NAME)\s*
             (?P<accessors>\{[^}]*\}|=>|;)
         """
 
-        for match in re.finditer(property_pattern, content, re.VERBOSE | re.MULTILINE):
-            line_number = content[: match.start()].count("\n") + 1
+        for match in _declarations(property_pattern, content):
+            if _names_a_type(match):
+                continue
+            line_number = _name_line(match)
 
             modifiers = []
             if match.group("modifiers"):
@@ -459,12 +546,12 @@ class TypeAnalyzer:
         field_pattern = r"""
             (?P<modifiers>(?:public|private|protected|internal|static|readonly|const|volatile)\s+)*
             (?P<type>[\w\[\]<>,\s]+?)\s+
-            (?P<names>[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*
+            (?P<names>(?P<name>NAME)(?:\s*,\s*ANY)*)\s*
             (?P<initializer>=\s*[^;]+)?\s*;
         """
 
-        for match in re.finditer(field_pattern, content, re.VERBOSE | re.MULTILINE):
-            line_number = content[: match.start()].count("\n") + 1
+        for match in _declarations(field_pattern, content):
+            line_number = _name_line(match)
 
             modifiers = []
             if match.group("modifiers"):
@@ -474,6 +561,8 @@ class TypeAnalyzer:
             field_names = [name.strip() for name in match.group("names").split(",")]
 
             for field_name in field_names:
+                if field_name.isascii() != match["name"].isascii():
+                    continue  # The other search finds it.
                 field_info = {
                     "name": field_name,
                     "type": match.group("type").strip(),
@@ -496,12 +585,12 @@ class TypeAnalyzer:
             (?P<modifiers>(?:public|private|protected|internal|static|virtual|override|abstract|sealed)\s+)*
             event\s+
             (?P<type>[\w\[\]<>,\s]+?)\s+
-            (?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*
+            (?P<name>NAME)\s*
             (?P<accessors>\{[^}]*\}|;)
         """
 
-        for match in re.finditer(event_pattern, content, re.VERBOSE | re.MULTILINE):
-            line_number = content[: match.start()].count("\n") + 1
+        for match in _declarations(event_pattern, content):
+            line_number = _name_line(match)
 
             modifiers = []
             if match.group("modifiers"):
