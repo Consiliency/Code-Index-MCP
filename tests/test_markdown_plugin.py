@@ -178,3 +178,13 @@ def test_the_result_grows_in_line_with_the_file(tmp_path, marks):
         return len(json.dumps(MarkdownPlugin().indexFile(tmp_path / "x.md", text), default=str))
 
     assert size(800) < 4.4 * size(200)
+
+
+def test_many_short_lines_are_split_too(tmp_path):
+    document = "# Title\n\n```\n" + "x\n" * 20_000 + "```\n"
+    plugin = MarkdownPlugin(enable_semantic=False)
+    chunks = plugin.indexFile(tmp_path / "a.md", document)["chunks"]
+    strategy = plugin.chunk_strategy
+    sizes = [strategy.token_estimator.estimate_tokens(chunk["content"]) for chunk in chunks]
+    assert max(sizes) <= strategy.max_chunk_tokens + strategy.min_chunk_tokens
+    assert sum(chunk["content"].count("x") for chunk in chunks) == 20_000
