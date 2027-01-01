@@ -65,6 +65,18 @@ or native code. Do not rely on these guards to execute untrusted code or to
 protect secrets from an adversarial plugin. OS/container isolation is a
 separate operator responsibility.
 
+The CPU limit (`cpu_seconds`, 30 by default) and the memory limit are system
+limits, set where the platform has them; Windows has neither. The system counts
+CPU time over a worker's whole life and ends the worker at the limit, which
+plugin code cannot raise without privileges. The size of a repository does not count: between two
+requests, the host replaces a worker that has used a third of the limit. A
+request, such as indexing one file, therefore has at least about 20 of the 30
+seconds and never more than 30. On a machine where starting a worker takes more
+than 5 CPU seconds, the share is twice the start, and a request can have less.
+The limit holds for one worker, not for the sum over all workers of a build. A
+new worker starts without the files that the old one held in memory; the stored
+index is not affected.
+
 Resource limits are platform-dependent. Worker IPC enforces a 16 MiB envelope
 limit and request deadlines; lifecycle acceptance is recorded in the SAFETY
 receipt. A Python timeout alone does not prove a worker or indexing thread

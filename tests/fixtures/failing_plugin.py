@@ -14,7 +14,10 @@ class Plugin(IPlugin):
     lang = "failing"
 
     def __init__(self, sqlite_store=None, enable_semantic=False):
-        pass
+        self.workspace_root = None
+
+    def bind(self, ctx):
+        self.workspace_root = ctx.workspace_root
 
     def supports(self, path):
         return True
@@ -39,6 +42,11 @@ class Plugin(IPlugin):
             os._exit(9)
         if content == "slow":
             time.sleep(30)
+        if content.startswith("burn "):
+            end = time.process_time() + float(content.split()[1])
+            while time.process_time() < end:
+                pass
+            return {"file": str(path), "symbols": [os.getpid()], "language": self.workspace_root}
         if content == "unserializable":
             return {"file": str(path), "symbols": [object()], "language": self.lang}
         return {"file": str(path), "symbols": [], "language": self.lang}
