@@ -493,13 +493,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (Consiliency/Code-Index-MCP#218). Most of them were stored under the name of a
   syntax node, such as `struct_item` or `class_declaration`. The name and kind now
   come from the syntax tree.
-  - This covers Rust `struct`, `enum`, `union`, `trait`, `type`, `mod`, `const`,
-    `static` and `macro_rules!`; Swift `struct`, `class`, `enum`, `actor` and
-    `protocol`; Kotlin classes, interfaces, enums, objects and named companion
-    objects; and Swift and Kotlin properties, except those in a Swift `protocol`
-    and in a Kotlin constructor (`class C(val x: Int)`). Local variables are not
-    symbols, and neither is a Rust `type` inside an `impl`, a `trait` or a
-    function. Rust functions now have the kind `function`, not `function_item`.
+  - This covers types: Rust `struct`, `enum`, `union`, `trait` and `type`; Swift
+    `struct`, `class`, `enum`, `actor` and `protocol`; Kotlin classes, interfaces,
+    enums and objects. Modules, constants, macros, properties and companion
+    objects are still no symbols: many have the name of a function (`mod parse;`
+    and `fn parse`) and would hide it.
+  - To keep them from hiding an outer type, types newly found inside a function
+    are no symbols either, nor is a Rust `type` inside an `impl` or a `trait`.
+  - Rust functions now have the kind `function`, not `function_item`.
   - A Rust `impl` block and a Swift `extension` have no entry of their own, so
     looking up `Foo` gives the type. Their methods are still found.
   - No language stores a node type as a name any more. A declaration without a
@@ -510,11 +511,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     treesitter-chunker 8: it stays in use, but reports `coverage` as `degraded`
     with `old_name_file_count`, and is not uploaded as an artifact. Run
     `mcp-index repository sync`. A running server does it by itself, but not after
-    a failed build. Only the Rust, Swift and Kotlin files are read again. Their
-    summaries are kept. With semantic search on, they are embedded again; if the
-    embedding provider fails during this update, all files are embedded again
-    later. An index of 1.6.0 or older needs one full rebuild in any case, because
-    of treesitter-chunker 8.
+    a failed or interrupted build. The sync reads only the Rust, Swift and Kotlin
+    files again; after a failed build it rebuilds the whole index. Summaries are
+    kept. With semantic search on, the files that are read again are embedded
+    again; if the embedding provider fails during this update, all files are
+    embedded again later. An index of 1.6.0 or older needs one full rebuild in any
+    case, because of treesitter-chunker 8.
 - **The HTTP server starts with a working `GITHUB_TOKEN`.** The start-up check
   compared fine-grained permission names with the classic scopes that GitHub
   reports, so it stopped the server for every real token.
