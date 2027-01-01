@@ -102,6 +102,7 @@ def test_a_java_project_is_indexed_and_its_names_are_found(server):
         "value": ("method", "Shape.java", 34),
         # With the package, as before, and with the outer type.
         "a.b.Shape": ("interface", "Shape.java", 8),
+        "Color.next": ("method", "Shape.java", 32),
         "a.b.Shape.Square": ("class", "Shape.java", 24),
         "Shape.Square": ("class", "Shape.java", 24),
         "Shape.pick": ("method", "Shape.java", 13),
@@ -115,7 +116,7 @@ def test_a_java_project_is_indexed_and_its_names_are_found(server):
         "public static <R> R pick(Object found) throws IllegalStateException"
     )
     # Words of comments, texts and calls, and a type with a part of another name.
-    for name in ("ghost", "Textual", "spoken", "other", "check", "call", "hape", "b.Square"):
+    for name in ("ghost", "Textual", "spoken", "other", "check", "call", "hape", "hape.Square"):
         assert server.call("symbol_lookup", symbol=name)["result"] == "not_found", name
 
 
@@ -202,6 +203,42 @@ def test_old_index_gets_the_java_names_with_the_next_sync(server, monkeypatch):
 def test_unfinished_and_odd_java_gives_no_wrong_name(source, names):
     _package, _imports, symbols = _declarations(source)
     assert [(symbol["symbol"], symbol["line"]) for symbol in symbols] == names
+
+
+def test_a_qualified_name_belongs_to_one_declaration():
+    source = """\
+package a;
+class Foo {
+    Object early = new Object() { void run() {} int count; class Inner { void deep() {} } };
+    Foo() { class Inner { void deep() {} } }
+    static { new Foo() { void run() {} }; }
+    void run() { class Inner { int count; } }
+    int count;
+    class Inner { void deep() {} }
+    enum Mode { ON { void run() {} }; void run() {} }
+}
+"""
+    _package, _imports, symbols = _declarations(source)
+    names = [symbol["qualified_name"] for symbol in symbols if symbol["qualified_name"]]
+    assert names == [
+        "a.Foo",
+        "a.Foo.early",
+        "a.Foo.Foo",
+        "a.Foo.run",
+        "a.Foo.count",
+        "a.Foo.Inner",
+        "a.Foo.Inner.deep",
+        "a.Foo.Mode",
+        "a.Foo.Mode.run",
+    ]
+    # The others are found by their simple name.
+    simple = [symbol["symbol"] for symbol in symbols]
+    assert {name: simple.count(name) for name in ("run", "count", "Inner", "deep")} == {
+        "run": 5,
+        "count": 3,
+        "Inner": 4,
+        "deep": 3,
+    }
 
 
 def test_java_imports_come_from_the_syntax_tree():

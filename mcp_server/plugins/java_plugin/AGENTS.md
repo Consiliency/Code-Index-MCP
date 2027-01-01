@@ -117,12 +117,14 @@ Extracts the following Java constructs:
 - Constructors (`symbol_lookup` prefers the type of the same name)
 - Fields, including the constants of interfaces
 
-`symbol` is the simple name; `qualified_name` adds the package and the outer types.
+`symbol` is the simple name; `qualified_name` adds the package and the outer types. It is
+`None` inside a method, an anonymous class or the body of an enum constant.
 Enum constants, record components and modules are not extracted.
 
 The symbols and imports come from the Tree-sitter grammar, which goes on after a syntax
-error. There is no text search behind it. `javalang` serves only the type analyzer and the
-cross-file analysis. It does not know Java 14 and newer, so they know less about such files.
+error. There is no text search behind it. `javalang` serves only the import resolver, the
+type analyzer and the cross-file analysis. It cannot parse a `module-info.java` (Java 9) or
+newer syntax such as records, so they know less about such files.
 
 ### Type System
 - Knows primitive types and common `java.lang` and `java.util` types by name
@@ -135,7 +137,7 @@ cross-file analysis. It does not know Java 14 and newer, so they know less about
   at present; `findReferences` needs a definition and so returns nothing
 
 ## Dependencies
-- `javalang`: For type and cross-file analysis. It is optional: install it with
+- `javalang`: For import resolution, type and cross-file analysis. It is optional: install it with
   `uv sync --locked --extra dev --extra java` (name every extra you use: `uv sync` removes the others).
   Without it the plugin state is `missing_extra`.
 - Standard library: `xml.etree` for Maven POM parsing
