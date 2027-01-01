@@ -389,9 +389,15 @@ _UNPARSED_REMEDIATION = (
 
 _OLD_NAMES_REMEDIATION = (
     "An older version stored wrong names for some Rust, Swift and Kotlin symbols, so "
-    "`symbol_lookup` can miss them. The next sync reads these files again: run "
-    "`mcp-index repository sync`. A running server does it by itself, but not after a "
+    "`symbol_lookup` can miss them. The next sync reads these files again."
+)
+_SYNC_OLD_NAMES = (
+    "Run `mcp-index repository sync`. A running server does it by itself, but not after a "
     "failed build."
+)
+_BUILD_RUNNING = (
+    "An index build for the current commit is running. Wait for it to finish; "
+    "do not start another one."
 )
 
 
@@ -445,7 +451,7 @@ def coverage_from_marker(marker: Optional[dict], root: Optional[Path] = None) ->
     if languages and unparsed:
         remediation = f"{remediation} {_UNPARSED_REMEDIATION}"
     if old_names:
-        remediation = f"{remediation} {_OLD_NAMES_REMEDIATION}".strip()
+        remediation = f"{remediation} {_OLD_NAMES_REMEDIATION} {_SYNC_OLD_NAMES}".strip()
     coverage: dict[str, Any] = {
         "state": COVERAGE_DEGRADED,
         "unavailable_languages": languages,
@@ -686,10 +692,7 @@ class ReadinessClassifier:
                 build_refused = True
 
         if rebuild and state in SETTLED_BY_A_BUILD:
-            remediation = (
-                "An index build for the current commit is running. Wait for it to finish; "
-                "do not start another one."
-            )
+            remediation = _BUILD_RUNNING
         elif remediation and (refused := recorded_refusal(repo_info)):
             if state in SETTLED_BY_A_BUILD:
                 # A build alone would fail again, so this comes before any advice to build.
@@ -697,6 +700,21 @@ class ReadinessClassifier:
                 build_refused = True
             else:
                 remediation = f"{remediation} {refused}"
+
+        if coverage and coverage.get("old_name_file_count"):
+            # Say first what keeps the sync from running, or from succeeding.
+            obstacles = [
+                recorded_refusal(repo_info),
+                indexing_disabled(registered_path) and indexing_disabled_message(registered_path),
+                live_git_required and not tracked_tree_clean and f"{SETTLE_EDITS}.",
+            ]
+            advice = " ".join(obstacle for obstacle in obstacles if obstacle)
+            if rebuild:
+                advice = _BUILD_RUNNING
+            elif advice:
+                advice = f"{advice} Then run `mcp-index repository sync`."
+            if advice:
+                coverage["remediation"] = coverage["remediation"].replace(_SYNC_OLD_NAMES, advice)
 
         return RepositoryReadiness(
             state=state,

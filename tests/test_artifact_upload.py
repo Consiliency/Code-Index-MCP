@@ -465,7 +465,7 @@ def test_upload_refuses_old_symbol_names(tmp_path: Path):
     file_id = store.store_file(repository, tmp_path / "a.rs", "a.rs", language="rust")
     store.store_symbol(file_id, "struct_item", "struct_item", 1, 1)
     store.close()
-    with pytest.raises(ValueError, match="wrong symbol names for 1 .*repository sync"):
+    with pytest.raises(ValueError, match="wrong symbol names for 1 .*repository status"):
         IndexArtifactUploader(repo="owner/repo").compress_indexes(
             tmp_path / "archive.tar.gz", repo_path=tmp_path, index_path=tmp_path / "current.db"
         )

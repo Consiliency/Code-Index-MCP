@@ -191,8 +191,8 @@ class IndexArtifactUploader:
             if marker.get("old_names") and not languages:
                 raise ValueError(
                     "Index coverage is degraded (an older version stored wrong symbol names for "
-                    f"{len(marker['old_names'])} Rust, Swift or Kotlin file(s)); run "
-                    "`mcp-index repository sync` before publishing an artifact"
+                    f"{len(marker['old_names'])} Rust, Swift or Kotlin file(s)); "
+                    "`mcp-index repository status` says what to do before publishing an artifact"
                 )
             languages = languages or "unknown"
             raise ValueError(
