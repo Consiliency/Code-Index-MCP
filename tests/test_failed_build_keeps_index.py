@@ -973,7 +973,11 @@ def test_kept_index_is_not_answered_with_a_sync_while_indexing_is_off(live, monk
     assert live.manager.sync_repository_index(live.repo_id).code == "indexing_disabled"
     monkeypatch.chdir(live.repo)
     monkeypatch.setenv("MCP_REPO_REGISTRY", str(live.server.registry.registry_path))
-    [preflight] = [c.message for c in run_preflight().checks if "last build" in c.message]
+    (live.repo / ".mcp-index" / "artifact-metadata.json").write_text('{"commit": "older"}')
+    checks = run_preflight().checks
+    [preflight] = [c.message for c in checks if "last build" in c.message]
+    [artifact] = [c.command for c in checks if "Restored artifact commit differs" in c.message]
+    assert artifact.startswith("Indexing is disabled")
     row = _status_row(live)
     assert row["ready"] is True
     for advice in (row["rollout_remediation"], preflight):
@@ -984,6 +988,58 @@ def test_kept_index_is_not_answered_with_a_sync_while_indexing_is_off(live, monk
     config.unlink()
     assert "disabled" not in _status_row(live)["rollout_remediation"]
     assert live.manager.sync_repository_index(live.repo_id).action == "full_index"
+
+
+def _refuse_an_update(live, monkeypatch):
+    """Commit a file, and refuse the update: a plugin cannot parse more files than allowed."""
+    live.commit("newest.py", "newest_marker = 1\n")
+    with monkeypatch.context() as patch:
+        _break_the_parser(patch, error=ValueError)
+        assert live.manager.sync_repository_index(live.repo_id, force_full=True).action == "failed"
+    assert "python_plugin could not parse" in live.info().last_sync_error
+
+
+def _assert_order(advice, *parts):
+    places = [advice.find(part) for part in parts]
+    assert -1 not in places and places == sorted(places), advice
+
+
+FILES_FIRST = "Change these files or exclude them"
+
+
+def test_refused_files_come_before_edits_and_the_sync(live, monkeypatch):
+    _start_from(live, "ready")
+    _refuse_an_update(live, monkeypatch)
+    row = _status_row(live)
+    assert row["readiness"] == "stale_commit"
+    for advice in (row["remediation"], row["rollout_remediation"], _hint(live)):
+        _assert_order(advice, FILES_FIRST, "repository sync`")
+
+    (live.repo / "stable3.py").write_text("edited = 1\n")
+    row = _status_row(live)
+    for advice in (row["remediation"], row["rollout_remediation"], _hint(live)):
+        _assert_order(advice, FILES_FIRST, "Commit or discard tracked edits", "repository sync`")
+    git(live.repo, "checkout", "--", "stable3.py")
+
+    # On another branch no build starts at all, so that comes first.
+    git(live.repo, "switch", "-qc", "other")
+    _assert_order(_status_row(live)["remediation"], "Switch to the tracked branch", FILES_FIRST)
+
+
+@pytest.mark.parametrize("first_build", [True, False])
+def test_refused_files_come_first_also_after_a_killed_retry(live, monkeypatch, first_build):
+    if not first_build:
+        _build(live)
+    live.commit("part/inner.py", "inner_marker = 1\n")
+    _refuse_an_update(live, monkeypatch)
+    _kill_a_build(live, monkeypatch)
+    row = _status_row(live)
+    assert row["readiness"] == ("missing_index" if first_build else "stale_commit")
+    for advice in (row["remediation"], row["rollout_remediation"], _hint(live)):
+        _assert_order(advice, FILES_FIRST, "repository sync`")
+
+    assert live.manager.sync_repository_index(live.repo_id).error is None
+    assert live.state() == READY and live.info().last_sync_error is None
 
 
 def test_full_rebuild_hint_names_what_restores_the_index(live):

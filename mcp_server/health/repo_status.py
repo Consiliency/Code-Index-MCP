@@ -4,7 +4,6 @@ from pathlib import Path
 from typing import Any, Optional
 
 from mcp_server.config.index_config import indexing_disabled, indexing_disabled_message
-from mcp_server.core.parse_failures import refusal_advice
 from mcp_server.health.repository_readiness import (
     REINDEX,
     SETTLED_BY_A_BUILD,
@@ -13,6 +12,7 @@ from mcp_server.health.repository_readiness import (
     RepositoryReadinessState,
     SemanticReadiness,
     SemanticReadinessState,
+    recorded_refusal,
 )
 from mcp_server.indexing.lock_registry import kept_index
 from mcp_server.storage.multi_repo_manager import RepositoryInfo
@@ -28,20 +28,13 @@ def _failure_on_record(repo_info: RepositoryInfo) -> bool:
     )
 
 
-def refused_build_advice(repo_info: RepositoryInfo) -> str | None:
-    """What to change before a build, if the failure on record is one that would recur."""
-    if not _failure_on_record(repo_info):
-        return None
-    return refusal_advice(getattr(repo_info, "last_sync_error", None))
-
-
 def failed_build_advice(repo_info: RepositoryInfo, readiness: RepositoryReadiness) -> str | None:
     """What to do about a failed or cancelled build that is on record, else None."""
     if not _failure_on_record(repo_info):
         return None
     cancelled = getattr(repo_info, "last_sync_error", None) == UPDATE_CANCELLED
     ended = "was cancelled" if cancelled else "failed"
-    refused = refused_build_advice(repo_info)
+    refused = recorded_refusal(repo_info)
     if readiness.ready:
         kept = (
             f"The last build {ended}, so the previous index stays in service. It matches the "
@@ -61,10 +54,10 @@ def failed_build_advice(repo_info: RepositoryInfo, readiness: RepositoryReadines
             f"The last build {ended}, and the previous index does not match the checkout. "
             f"{readiness.remediation}"
         )
+    if refused and readiness.build_refused:
+        return readiness.remediation  # It begins with the reason.
     if readiness.state not in SETTLED_BY_A_BUILD or readiness.build_refused:
         return f"The last build {ended}. {readiness.remediation}"  # A sync would not help now.
-    if refused:
-        return f"{refused} Then run {REINDEX}."
     return (
         f"A required incremental mutation failed. Run a full {REINDEX} or hydrate a known-good artifact, "
         "then reconcile workspace status before trusting indexed results."

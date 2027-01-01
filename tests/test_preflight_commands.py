@@ -454,22 +454,76 @@ def test_preflight_does_not_advise_a_rebuild_while_indexing_is_disabled(checkout
     assert not any("mcp-index artifact" in (c.command or "") for c in checks)
 
 
-def test_preflight_does_not_advise_an_artifact_sync_while_indexing_is_disabled(
-    checkout, monkeypatch
-):
-    RepositoryRegistry().register_repository(str(checkout))
-    (checkout / INDEX_CONFIG_NAME).write_text('{"enabled": false}')
+def _restored_artifact(monkeypatch, *, incremental=True):
+    """An artifact of an older commit is installed in the checkout."""
+    drift = (Mock(should_use_incremental=Mock(return_value=incremental)), ["a.py"])
     for name, value in (
         ("_verify_local_index_restored", True),
         ("_get_artifact_identity", {"commit": "older"}),
-        ("_get_local_drift", (Mock(should_use_incremental=Mock(return_value=True)), ["a.py"])),
+        ("_get_local_drift", drift),
     ):
         monkeypatch.setattr(f"{PREFLIGHT}.{name}", Mock(return_value=value))
+
+
+def _artifact_advice():
     checks = run_preflight().checks
-    for message in ("differs from local HEAD", "has drift"):
-        assert [c.command for c in checks if message in c.message] == [
-            indexing_disabled_message(checkout)
-        ]
+    found = [
+        check.command
+        for message in ("differs from local HEAD", "has drift")
+        for check in checks
+        if message in check.message
+    ]
+    assert len(found) == 2
+    return found
+
+
+@pytest.mark.parametrize("incremental", [True, False])
+@pytest.mark.parametrize(
+    "obstacle, advice",
+    [
+        ("off", 'Indexing is disabled by "enabled": false'),
+        ("edits", "Commit or discard tracked edits"),
+        ("branch", "Switch to the tracked branch"),
+        ("detached", "Restore the registered Git checkout"),
+        ("files", "The last build stopped because a_plugin could not parse 6 of its 6 files"),
+    ],
+)
+def test_preflight_names_what_keeps_an_artifact_sync_from_running(
+    checkout, monkeypatch, obstacle, advice, incremental
+):
+    registry = RepositoryRegistry()
+    repo_id = registry.register_repository(str(checkout))
+    _restored_artifact(monkeypatch, incremental=incremental)
+    assert _artifact_advice() == ["mcp-index artifact sync", _artifact_advice()[1]]
+    assert _artifact_advice()[1] == ("mcp-index artifact sync" if incremental else SYNC)
+
+    if obstacle == "off":
+        (checkout / INDEX_CONFIG_NAME).write_text('{"enabled": false}')
+    elif obstacle == "edits":
+        _tracked_edit(checkout)
+    elif obstacle == "files":
+        registry.update_staleness_reason(repo_id, "partial_index_failure")
+        error = "a_plugin could not parse 6 of its 6 files (at most 5 may be published)"
+        registry.update_last_sync_error(repo_id, error)
+    else:
+        how = ["-qc", "other"] if obstacle == "branch" else ["-q", "--detach"]
+        subprocess.run(["git", "switch", *how], cwd=checkout, check=True)
+    assert all(command.startswith(advice) for command in _artifact_advice())
+
+
+def test_preflight_suggests_artifacts_where_nothing_is_in_the_way(checkout):
+    def suggestion():
+        checks = run_preflight().checks
+        return [c.command for c in checks if "index files are missing." in c.message]
+
+    pull = ["mcp-index artifact pull --latest"]
+    config = checkout / INDEX_CONFIG_NAME
+    config.write_text('{"enabled": false}')
+    assert suggestion() == pull  # It may be installed in a folder that is not registered.
+    RepositoryRegistry().register_repository(str(checkout))
+    assert suggestion() == [indexing_disabled_message(checkout)]
+    config.unlink()
+    assert suggestion() == pull
 
 
 def test_preflight_says_when_it_could_not_check_the_index(checkout, monkeypatch):

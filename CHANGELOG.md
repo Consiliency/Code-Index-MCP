@@ -893,8 +893,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which it was replaced failed or was stopped. Before, it named only the stop.
 - **`stale_commit` advises `mcp-index repository sync` first.** It is cheaper
   than a `reindex` of the whole repository. For edited tracked files the advice
-  is to commit or discard them first, now also in `rollout_remediation`, behind
-  `HEAD` and after a failed build.
+  is to commit or discard them before a sync, now also in `rollout_remediation`,
+  behind `HEAD` and after a failed build.
 - **`mcp-index preflight` mentions a failed or cancelled build that kept the
   index.** Before, it said that all is well. For an index behind `HEAD` it now
   advises an ordinary `mcp-index repository sync`, not `--force-full`.
@@ -903,14 +903,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   object is filled in, and the advice is to wait, not to run `reindex`.
 - **Status and refusals that advise `reindex` also name the command**,
   `mcp-index repository sync`, because the command line has no `reindex`. So do
-  the `hint` of `full_rebuild_required` and that of a failed `reindex`.
-- **Advice no longer names a sync alone where it would be refused or fail again.**
-  This holds for readiness, `rollout_remediation`, the hint of `reindex` and
-  `mcp-index preflight`, for an index that is not ready or whose last build failed
-  or was cancelled. They say what to change first: tracked edits, indexing that is
-  turned off in `.mcp-index.json`, files that a plugin cannot parse, or the branch.
-  While indexing is off, preflight no longer suggests `artifact pull` or
-  `artifact sync` for a registered repository.
+  the `hint` of `full_rebuild_required`, unless something else has to be done
+  first, and that of a failed `reindex`.
+- **Advice names four obstacles before it names a sync.** They are tracked edits,
+  another branch, indexing that is turned off in `.mcp-index.json`, and more
+  unparsed files than a build may publish. Before, some advice named only a sync
+  that was then refused or failed again. This applies to registered repositories
+  whose index is not ready or whose last build failed, in `remediation`,
+  `rollout_remediation`, the hint of `full_rebuild_required` and
+  `mcp-index preflight`. Preflight also names them in place of `artifact sync`.
 - **A file that cannot be indexed no longer costs embeddings again and again.**
   With semantic search on, every automatic retry of a commit with such a file
   embedded the whole repository and then threw the result away. A build now
