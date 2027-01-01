@@ -393,7 +393,7 @@ _OLD_NAMES_REMEDIATION = (
 )
 _SYNC_OLD_NAMES = (
     "Run `mcp-index repository sync`. A running server does it by itself, but not after a "
-    "failed build."
+    "failed or interrupted build."
 )
 _BUILD_RUNNING = (
     "An index build for the current commit is running. Wait for it to finish; "

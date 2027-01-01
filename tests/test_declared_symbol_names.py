@@ -72,7 +72,7 @@ struct Point<T>: Codable {
     func move() { let local = 1 }
 }
 
-enum Color { case red; static let first = 1 }
+enum Color { case red }
 protocol Shape {}
 final class Box<T>: Base {}
 /// An actor that works alone.
@@ -172,10 +172,7 @@ DECLARED = {
             "Single": ("object", 11),
             "hit": ("function", 12),
             "Box": ("class", 15),
-            "size": ("property", 16),
             "make": ("function", 18),
-            "Factory": ("object", 23),
-            "listener": ("property", 27),
         },
     ),
     "markdown": ("k.md", "# Overview\n\ntext\n", {"Overview": ("heading", 1)}),
@@ -194,13 +191,9 @@ DECLARED = {
             "Bits": ("union", 11),
             "Alias": ("type", 12),
             "Draw": ("trait", 13),
-            "LIMIT": ("const", 14),
             "outline": ("function", 15),
-            "inner": ("module", 18),
             "Nested": ("struct", 19),
             "Near": ("type", 20),
-            "NAME": ("static", 22),
-            "shout": ("macro", 23),
             # A real name that looks like a node type.
             "enum_item": ("struct", 24),
         },
@@ -211,11 +204,8 @@ DECLARED = {
         {
             "away": ("function", 2),
             "Point": ("struct", 5),
-            "x": ("property", 6),
-            "shared": ("property", 7),
             "move": ("function", 9),
             "Color": ("enum", 12),
-            "first": ("property", 12),
             "Shape": ("protocol", 13),
             "Box": ("class", 14),
             "Bank": ("actor", 16),
@@ -322,14 +312,14 @@ def test_symbol_lookup_finds_declarations_by_name(built, language):
 @pytest.mark.parametrize(
     "language, symbol",
     [
-        *(("rust", kind) for kind in ("impl_item", "struct_item", "foreign_mod_item", "_")),
-        *(("swift", kind) for kind in ("class_declaration", "init_declaration", "that", "local")),
-        ("swift", "(left, right)"),
-        *(("kotlin", kind) for kind in ("class_declaration", "companion_object", "local")),
+        *(("rust", kind) for kind in ("impl_item", "struct_item", "foreign_mod_item", "mod_item")),
+        *(("swift", kind) for kind in ("class_declaration", "init_declaration", "that")),
+        ("swift", "var"),  # From ``class var shared``.
+        *(("kotlin", kind) for kind in ("class_declaration", "companion_object")),
         ("go", "const_declaration"),
     ],
 )
-def test_node_types_and_locals_are_no_symbols(built, language, symbol):
+def test_node_types_and_keywords_are_no_symbols(built, language, symbol):
     assert built(language, symbol)["result"] == "not_found"
 
 
@@ -343,15 +333,69 @@ def test_an_alias_does_not_hide_the_type_it_stands_for():
     source = """\
 impl TryFrom<u32> for Port {
     type Error = Error;
-    const MAX: u32 = 1;
 }
 trait Source { type Error = Error; }
 fn run() { type Error = Error; }
 pub enum Error { Bad }
 type Alias = Error;
 """
-    names = [("MAX", 3), ("Source", 5), ("run", 6), ("Error", 7), ("Alias", 8)]
+    names = [("Source", 4), ("run", 5), ("Error", 6), ("Alias", 7)]
     assert _names(source, "rust") == names
+
+
+#: A name that two files declare. The second file has to answer.
+RIVALS = {
+    "parse": (
+        "lib.rs",
+        "mod parse;\npub use parse::parse;\n",
+        "parse.rs",
+        "fn parse() {}\n",
+    ),
+    "LIMIT": ("a1.rs", "const LIMIT: u8 = 1;\n", "b1.rs", "struct LIMIT;\n"),
+    "join": ("a2.rs", "macro_rules! join { () => {} }\n", "b2.rs", "fn join() {}\n"),
+    "Inner": ("a3.rs", "fn run() { struct Inner; }\n", "b3.rs", "enum Inner {}\n"),
+    "retry": ("a4.kt", "val retry = 1\n", "b4.kt", "fun retry() {}\n"),
+    "Maker": (
+        "a5.kt",
+        "class A {\n    companion object Maker {\n    }\n}\n",
+        "b5.kt",
+        "class Maker\n",
+    ),
+    "Local": (
+        "a6.kt",
+        "fun f() {\n    data class Local(val x: Int)\n}\n",
+        "b6.kt",
+        "class Local\n",
+    ),
+    "load": ("a7.swift", "struct B {\n    var load = 1\n}\n", "b7.swift", "func load() {}\n"),
+}
+
+
+def test_new_symbols_hide_no_function_and_no_outer_type(tmp_path, monkeypatch):
+    """Also without a ranking: the simple dispatcher answers with the first row."""
+    monkeypatch.delenv("MCP_PLUGIN_SANDBOX_DISABLE", raising=False)
+    monkeypatch.setenv("MCP_ENABLE_MULTI_REPO", "false")
+    monkeypatch.setenv("SEMANTIC_SEARCH_ENABLED", "false")
+    files = {}
+    for first, text, second, declared in RIVALS.values():
+        files |= {first: text, second: declared}
+    for server in _server(tmp_path, files):
+        assert server.sync().action == "full_index"
+        found = {name: server.call("symbol_lookup", symbol=name) for name in RIVALS}
+        expected = {name: rival[2] for name, rival in RIVALS.items()}
+        assert {
+            name: Path(answer["defined_in"]).relative_to(server.repo).as_posix()
+            for name, answer in found.items()
+        } == expected
+        with closing(SQLiteStore(server.info().index_path)) as store:
+            rows = {name: store.get_symbol(name) for name in RIVALS}
+        assert {name: [r["relative_path"] for r in found] for name, found in rows.items()} == {
+            name: [path] for name, path in expected.items()
+        }
+
+
+def test_a_class_in_a_function_is_found_as_before():
+    assert _names("fun run() {\n    class Local\n}\n", "kotlin") == [("run", 1), ("Local", 2)]
 
 
 @pytest.mark.parametrize(
@@ -359,14 +403,14 @@ type Alias = Error;
     [
         ("rust", "struct\nfn foo() {}\n", []),
         ("rust", "struct // later\nfn foo() {}\n", []),
-        ("rust", "mod\nfn foo() {}\n", []),
+        ("rust", "pub struct\npub fn run() {}\n", [("run", 2)]),
         ("rust", "struct Foo\nfn run() {}\n", [("Foo", 1), ("run", 2)]),
         ("rust", "struct Foo<T {}\n", [("Foo", 1)]),
         ("rust", "struct\nFoo;\n", [("Foo", 1)]),  # Odd, but correct.
         ("swift", "struct\nfunc foo() {}\n", []),
-        ("swift", "let\nfunc foo() {}\n", []),
         ("swift", "struct Foo: {\n}\n", [("Foo", 1)]),
         ("kotlin", "class\nfun foo() {}\n", []),
+        ("kotlin", "class\nval x = 1\n", []),
         ("kotlin", "class\ndata class Foo(val x: Int)\n", []),
         ("kotlin", "interface class Foo\n", []),
         ("kotlin", "class Foo : {\n}\n", [("Foo", 1)]),

@@ -14,41 +14,37 @@ from ..plugin_base import SymbolDef
 
 __all__ = ["ChunkerAdapter", "get_adapter"]
 
-#: Declarations the chunker finds but leaves without a usable name, with the kind to
-#: store. Their name is read from the syntax tree (Consiliency/Code-Index-MCP#218).
-#: A Rust ``impl`` is not listed: it adds to a type and has no name of its own.
-_DECLARED_KINDS: Dict[str, Dict[str, str]] = {
+#: Types that the chunker finds but leaves without a usable name, with the kind to store.
+#: Their name is read from the syntax tree (Consiliency/Code-Index-MCP#218).
+#: Only types: a lookup gives one answer, and a module, constant, macro or property often
+#: has the name of a function (``mod parse;`` and ``fn parse``) and would hide it.
+#: A Rust ``impl`` is not listed either: it adds to a type and has no name of its own.
+_DECLARED_KINDS: Dict[str, Dict[str, Optional[str]]] = {
     "rust": {
         "struct_item": "struct",
         "enum_item": "enum",
         "union_item": "union",
         "trait_item": "trait",
         "type_item": "type",
-        "mod_item": "module",
-        "const_item": "const",
-        "static_item": "static",
-        "macro_definition": "macro",
     },
     "swift": {
         "class_declaration": "class",  # Or struct, enum, actor: see ``_declared_kind``.
         "protocol_declaration": "protocol",
-        "property_declaration": "property",
+        "property_declaration": None,  # ``class var x`` is no class named ``var``.
     },
     "kotlin": {
         "class_declaration": "class",  # Or interface, enum: see ``_declared_kind``.
         "object_declaration": "object",
-        "companion_object": "object",
-        "property_declaration": "property",
     },
 }
 
-#: Parents of a property. Anywhere else the same node is a local variable.
-_PROPERTY_SCOPES = {"source_file", "class_body", "enum_class_body"}
+#: Code inside a function or another body. A type declared there must not hide one outside.
+_CODE_BLOCKS = {"block", "statements"}
 
 
 def _declared_kind(node: Any, language: str) -> Optional[str]:
     """The kind of a listed declaration, or None if it declares no symbol."""
-    kind: Optional[str] = _DECLARED_KINDS[language][node.type]
+    kind = _DECLARED_KINDS[language][node.type]
     if node.type == "class_declaration":
         if language == "swift":
             keyword = node.child_by_field_name("declaration_kind")
@@ -56,28 +52,21 @@ def _declared_kind(node: Any, language: str) -> Optional[str]:
             return None if kind == "extension" else kind
         keywords = {child.type for child in node.children if not child.is_named}
         return next((word for word in ("interface", "enum") if word in keywords), kind)
-    if kind == "property" and (node.parent is None or node.parent.type not in _PROPERTY_SCOPES):
-        return None
-    if kind == "type":
-        # An alias inside an ``impl``, a ``trait`` or a function often repeats the name of
-        # the type it stands for (``type Error = Error;``) and would hide that type.
-        owner = node.parent
-        if owner is not None and owner.type == "declaration_list":
-            owner = owner.parent
-        if owner is None or owner.type not in ("source_file", "mod_item"):
-            return None
+    if kind == "type" and node.parent is not None and node.parent.type == "declaration_list":
+        # An alias in an ``impl`` or a ``trait`` often repeats the name of the type it
+        # stands for (``type Error = Error;``) and would hide that type.
+        owner = node.parent.parent
+        return kind if owner is not None and owner.type == "mod_item" else None
     return kind
 
 
 def _declared_name(node: Any, language: str, broken: bool) -> Optional[str]:
-    """The declared name of a node, or None if it has none, more than one or a doubtful one.
+    """The declared name of a node, or None if it has none or a doubtful one.
 
     ``broken``: the file has a syntax error.
     """
     if language == "kotlin":  # This grammar has no field for the name.
-        is_property = node.type == "property_declaration"
-        wanted = "variable_declaration" if is_property else "type_identifier"
-        found = next((c for c in node.children if c.type == wanted), None)
+        found = next((c for c in node.children if c.type == "type_identifier"), None)
     else:
         found = node.child_by_field_name("name")
     if found is None:
@@ -89,16 +78,11 @@ def _declared_name(node: Any, language: str, broken: bool) -> Optional[str]:
         before.is_error or (broken and before.end_point[0] < found.start_point[0])
     ):
         return None
-    if found.type == "variable_declaration":
-        found = next((c for c in found.children if c.type == "simple_identifier"), None)
-    elif found.type == "pattern":
-        found = found.child_by_field_name("bound_identifier")
-    name = found.text.decode("utf-8") if found is not None else ""
-    return name if name not in ("", "_") else None
+    return found.text.decode("utf-8") or None
 
 
 def _declarations(content: str, language: str) -> Dict[Tuple[int, int, str], Tuple[Any, Any]]:
-    """Name and kind of every listed declaration, by span and node type."""
+    """Name and kind of every listed declaration outside code, by span and node type."""
     listed = _DECLARED_KINDS.get(language)
     found: Dict[Tuple[int, int, str], Tuple[Any, Any]] = {}
     if not listed:
@@ -108,7 +92,8 @@ def _declarations(content: str, language: str) -> Dict[Tuple[int, int, str], Tup
     pending = [root]
     while pending:
         node = pending.pop()
-        pending.extend(node.children)
+        if node.type not in _CODE_BLOCKS:
+            pending.extend(node.children)
         if node.type in listed:
             kind = _declared_kind(node, language)
             found[node.start_byte, node.end_byte, node.type] = (
