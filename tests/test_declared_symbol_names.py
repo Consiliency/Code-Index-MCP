@@ -82,6 +82,16 @@ let (left, right) = (1, 2)
 @propertyWrapper
 struct Clamped {
 }
+func test() {
+    final actor Worker {}
+    @propertyWrapper
+    struct Trimmed { var wrappedValue: Int }
+}
+var made: Int {
+    let size = 1
+    @resultBuilder struct Maker {}
+    return size
+}
 """
 
 KOTLIN = """\
@@ -210,6 +220,10 @@ DECLARED = {
             "Box": ("class", 14),
             "Bank": ("actor", 16),
             "Clamped": ("struct", 19),
+            # Inside code only what earlier versions found.
+            "Worker": ("actor", 23),
+            "Trimmed": ("struct", 24),
+            "Maker": ("struct", 29),
         },
     ),
     "typescript": (
@@ -354,6 +368,7 @@ RIVALS = {
     "LIMIT": ("a1.rs", "const LIMIT: u8 = 1;\n", "b1.rs", "struct LIMIT;\n"),
     "join": ("a2.rs", "macro_rules! join { () => {} }\n", "b2.rs", "fn join() {}\n"),
     "Inner": ("a3.rs", "fn run() { struct Inner; }\n", "b3.rs", "enum Inner {}\n"),
+    "table": ("a8.rs", "static table: u8 = 1;\n", "b8.rs", "fn table() {}\n"),
     "retry": ("a4.kt", "val retry = 1\n", "b4.kt", "fun retry() {}\n"),
     "Maker": (
         "a5.kt",
@@ -526,6 +541,7 @@ def test_advice_about_old_names_says_first_what_keeps_a_sync_from_running(
         return ReadinessClassifier.classify_registered(server.info()).coverage["remediation"]
 
     assert f"reads these files again. Run {command}." in advice()
+    assert "by itself, but not after a failed or interrupted build." in advice()
     if obstacle == "running build":
         seen = []
 
