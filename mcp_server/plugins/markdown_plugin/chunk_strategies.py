@@ -587,14 +587,16 @@ class MarkdownChunkStrategy:
 
         for line in paragraph.split("\n"):
             line_tokens = self.token_estimator.estimate_tokens(line)
+            # The estimate of a line is rounded down and has no line break.
+            counted = line_tokens + 2
             if (
-                current_tokens + line_tokens > self.max_chunk_tokens
+                current_tokens + counted > self.max_chunk_tokens
                 and current_tokens >= self.min_chunk_tokens
             ):
                 chunks.append("\n".join(current))
                 current, current_tokens = [], 0
             current.append(line)
-            current_tokens += line_tokens
+            current_tokens += counted
             if line_tokens > self.max_chunk_tokens:
                 text = "\n".join(current)
                 chunks.extend(self._split_paragraph_by_tokens(text, self.max_chunk_tokens))
