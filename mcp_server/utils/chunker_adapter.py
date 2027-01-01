@@ -2,23 +2,109 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping
+from typing import Any, Dict, Iterable, Iterator, Mapping, Optional, Tuple
 
 try:
     from chunker import CodeChunk
+    from chunker.parser import acquire_parser
 except Exception:
     CodeChunk = None  # type: ignore[assignment,misc]
 
-from ..plugin_base import IndexShard, SymbolDef
+from ..plugin_base import SymbolDef
 
 __all__ = ["ChunkerAdapter", "get_adapter"]
+
+#: Declarations the chunker finds but leaves without a usable name, with the kind to
+#: store. Their name is read from the syntax tree (Consiliency/Code-Index-MCP#218).
+#: A Rust ``impl`` is not listed: it adds to a type and has no name of its own.
+_DECLARED_KINDS: Dict[str, Dict[str, str]] = {
+    "rust": {
+        "struct_item": "struct",
+        "enum_item": "enum",
+        "union_item": "union",
+        "trait_item": "trait",
+        "type_item": "type",
+        "mod_item": "module",
+        "const_item": "const",
+        "static_item": "static",
+        "macro_definition": "macro",
+    },
+    "swift": {
+        "class_declaration": "class",  # Or struct, enum, actor: see ``_declared_kind``.
+        "protocol_declaration": "protocol",
+        "property_declaration": "property",
+    },
+    "kotlin": {
+        "class_declaration": "class",  # Or interface, enum: see ``_declared_kind``.
+        "object_declaration": "object",
+        "companion_object": "object",
+        "property_declaration": "property",
+    },
+}
+
+#: Parents of a property. Anywhere else the same node is a local variable.
+_PROPERTY_SCOPES = {"source_file", "class_body", "enum_class_body"}
+
+
+def _declared_kind(node: Any, language: str) -> Optional[str]:
+    """The kind of a listed declaration, or None if it declares no symbol."""
+    kind: Optional[str] = _DECLARED_KINDS[language][node.type]
+    if node.type == "class_declaration":
+        if language == "swift":
+            keyword = node.child_by_field_name("declaration_kind")
+            kind = keyword.type if keyword is not None else kind
+            return None if kind == "extension" else kind
+        keywords = {child.type for child in node.children if not child.is_named}
+        return next((word for word in ("interface", "enum") if word in keywords), kind)
+    if kind == "property" and (node.parent is None or node.parent.type not in _PROPERTY_SCOPES):
+        return None
+    return kind
+
+
+def _declared_name(node: Any, language: str) -> Optional[str]:
+    """The declared name of a node, or None if it has none or more than one."""
+    if language == "kotlin":  # This grammar has no field for the name.
+        wanted = "type_identifier"
+        if node.type == "property_declaration":
+            wanted = "simple_identifier"
+            node = next((c for c in node.children if c.type == "variable_declaration"), None)
+        found = next((c for c in node.children if c.type == wanted), None) if node else None
+    else:
+        found = node.child_by_field_name("name")
+        if found is not None and found.type == "pattern":
+            found = found.child_by_field_name("bound_identifier")
+    name = found.text.decode("utf-8") if found is not None else ""
+    return name if name not in ("", "_") else None
+
+
+def _declarations(content: str, language: str) -> Dict[Tuple[int, int, str], Tuple[Any, Any]]:
+    """Name and kind of every listed declaration, by span and node type."""
+    listed = _DECLARED_KINDS.get(language)
+    found: Dict[Tuple[int, int, str], Tuple[Any, Any]] = {}
+    if not listed:
+        return found
+    with acquire_parser(language) as parser:
+        pending = [parser.parse(content.encode("utf-8")).root_node]
+    while pending:
+        node = pending.pop()
+        pending.extend(node.children)
+        if node.type in listed:
+            kind = _declared_kind(node, language)
+            found[node.start_byte, node.end_byte, node.type] = (
+                _declared_name(node, language) if kind else None,
+                kind,
+            )
+    return found
 
 
 class ChunkerAdapter:
     """Adapter to convert TreeSitter Chunker CodeChunk to internal formats."""
 
-    def _get_symbol_name(self, chunk: CodeChunk) -> str:
-        """Extract a stable symbol name across chunker metadata versions."""
+    def _get_symbol_name(self, chunk: CodeChunk) -> Optional[str]:
+        """Extract a stable symbol name across chunker metadata versions.
+
+        None if there is none. The node type is never a name: nobody declared it.
+        """
         import re
 
         metadata: Mapping[str, Any] = chunk.metadata or {}
@@ -54,7 +140,7 @@ class ChunkerAdapter:
             if m:
                 return m.group(1)
 
-        return chunk.node_type
+        return None
 
     def _get_signature(self, chunk: CodeChunk) -> Any:
         """Extract signature text across chunker metadata versions."""
@@ -85,6 +171,7 @@ class ChunkerAdapter:
         _KIND_MAP = {
             "function_definition": "function",
             "function_declaration": "function",
+            "function_item": "function",
             "method_declaration": "method",
             "class_definition": "class",
             "class_declaration": "class",
@@ -94,43 +181,37 @@ class ChunkerAdapter:
         }
         return _KIND_MAP.get(str(raw_kind), str(raw_kind))
 
-    def chunk_to_symbol_dict(self, chunk: CodeChunk) -> Dict:
-        """Convert a CodeChunk to the symbol dictionary format.
+    def named_chunks(
+        self, content: str, chunks: Iterable[CodeChunk], language: str
+    ) -> Iterator[Tuple[CodeChunk, str, str]]:
+        """Yield each chunk of ``content`` that declares a symbol, with its name and kind.
 
-        Args:
-            chunk: CodeChunk from treesitter-chunker
+        A chunk without a name is left out. Its text is stored all the same.
+        """
+        declarations = _declarations(content, language)
+        for chunk in chunks:
+            key = (chunk.byte_start, chunk.byte_end, chunk.node_type)
+            name, kind = declarations.get(key) or (
+                self._get_symbol_name(chunk),
+                self._get_kind(chunk),
+            )
+            if name:
+                yield chunk, name, kind
+
+    def chunk_to_symbol_dict(self, chunk: CodeChunk, name: str, kind: str) -> Dict:
+        """Convert a named CodeChunk to the symbol dictionary format.
 
         Returns:
             Dict with keys: symbol, kind, line, end_line, span, signature
         """
-        # Extract symbol name from metadata or use node_type as fallback
-        symbol_name = self._get_symbol_name(chunk)
-        signature = self._get_signature(chunk)
-
         return {
-            "symbol": symbol_name,
-            "kind": self._get_kind(chunk),
+            "symbol": name,
+            "kind": kind,
             "line": chunk.start_line,
             "end_line": chunk.end_line,
             "span": [chunk.start_line, chunk.end_line],
-            "signature": signature,
+            "signature": self._get_signature(chunk),
         }
-
-    def chunks_to_index_shard(
-        self, path: str, chunks: List[CodeChunk], language: str
-    ) -> IndexShard:
-        """Convert a list of CodeChunks to an IndexShard.
-
-        Args:
-            path: File path
-            chunks: List of CodeChunk from treesitter-chunker
-            language: Language code (e.g., 'python', 'go')
-
-        Returns:
-            IndexShard with file, symbols, and language
-        """
-        symbols = [self.chunk_to_symbol_dict(chunk) for chunk in chunks]
-        return IndexShard(file=path, symbols=symbols, language=language)
 
     def chunk_to_symbol_def(self, chunk: CodeChunk) -> SymbolDef:
         """Convert a CodeChunk to a SymbolDef.
@@ -141,8 +222,7 @@ class ChunkerAdapter:
         Returns:
             SymbolDef with complete symbol information
         """
-        # Extract symbol name from metadata or use node_type as fallback
-        symbol_name = self._get_symbol_name(chunk)
+        symbol_name = self._get_symbol_name(chunk) or ""
         signature = self._get_signature(chunk)
 
         # Extract docstring if available

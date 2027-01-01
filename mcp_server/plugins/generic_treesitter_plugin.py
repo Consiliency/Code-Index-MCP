@@ -212,7 +212,10 @@ class GenericTreeSitterPlugin(PluginWithSemanticSearch):
         chunk_failure = None
         try:
             chunks = chunk_text(content, self.lang)
-            symbols = [self._adapter.chunk_to_symbol_dict(chunk) for chunk in chunks]
+            symbols = [
+                self._adapter.chunk_to_symbol_dict(*named)
+                for named in self._adapter.named_chunks(content, chunks, self.lang)
+            ]
             logger.debug(f"Chunked {path}: extracted {len(symbols)} symbols")
         except Exception as e:
             # A missing grammar is not a per-file parse problem: indexing the
@@ -372,8 +375,7 @@ class GenericTreeSitterPlugin(PluginWithSemanticSearch):
                             chunks = chunk_text(content, self.lang)
                             for chunk in chunks:
                                 # Check if chunk contains this symbol
-                                symbol_name = chunk.metadata.get("name", chunk.node_type)
-                                if symbol_name == symbol:
+                                if chunk.metadata.get("name") == symbol:
                                     return self._adapter.chunk_to_symbol_def(chunk)
                         except Exception as e:
                             logger.debug(f"Failed to chunk {path} for definition: {e}")

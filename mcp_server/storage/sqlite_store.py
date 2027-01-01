@@ -27,6 +27,8 @@ from ..config.env_vars import get_index_snapshot_stall_seconds
 from ..core.errors import TransientArtifactError
 from ..core.parse_failures import (
     CHUNK_FAILURE_KEY,
+    DECLARED_NAMES_KEY,
+    DECLARED_NAMES_LANGUAGES,
     PARSE_FAILURE_KEY,
     parser_versions,
     too_many_parse_failures,
@@ -372,6 +374,33 @@ def read_grammar_degradation(conn: sqlite3.Connection) -> Optional[Dict[str, Any
         tried = value.get("tried_with")
         marker["tried_with"] = [str(item) for item in tried] if isinstance(tried, list) else []
     return marker
+
+
+def read_coverage_marker(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
+    """Return the degradation marker, with the files whose symbol names are old (#218).
+
+    ``old_names`` maps their paths to their languages. It is never stored: the file rows
+    tell, whichever build, artifact or older version wrote them.
+    """
+    marker = read_grammar_degradation(conn)
+    if marker and marker.get("unreadable"):
+        return marker  # Only a full rebuild helps, and that one renews every row.
+    try:
+        rows = conn.execute(
+            "SELECT relative_path, language FROM files WHERE COALESCE(is_deleted, 0) = 0 "
+            f"AND language IN ({', '.join('?' for _ in DECLARED_NAMES_LANGUAGES)}) "
+            "AND instr(COALESCE(metadata, ''), ?) = 0 "
+            "AND EXISTS (SELECT 1 FROM symbols WHERE file_id = files.id)",
+            (*DECLARED_NAMES_LANGUAGES, f'"{DECLARED_NAMES_KEY}": true'),
+        ).fetchall()
+    except sqlite3.OperationalError as error:
+        if not _is_missing_schema_error(error):
+            raise
+        rows = []
+    if not rows:
+        return marker
+    marker = marker or {"version": GRAMMAR_DEGRADATION_VERSION, "languages": {}}
+    return {**marker, "old_names": {str(path): str(language) for path, language in rows}}
 
 
 #: ``index_config`` key set when a staged build published complete text while its
@@ -1205,8 +1234,16 @@ class SQLiteStore:
                     if existing:
                         file_id = existing[0]
                         target.execute(
-                            "UPDATE files SET path=?, hash=?, content_hash=?, language=?, is_deleted=0 WHERE id=?",
-                            (canonical, row["hash"], normalized_hash, row["language"], file_id),
+                            "UPDATE files SET path=?, hash=?, content_hash=?, language=?, "
+                            "metadata=?, is_deleted=0 WHERE id=?",
+                            (
+                                canonical,
+                                row["hash"],
+                                normalized_hash,
+                                row["language"],
+                                row["metadata"],
+                                file_id,
+                            ),
                         )
                     else:
                         file_id = insert(
@@ -2652,6 +2689,11 @@ class SQLiteStore:
         """Return this generation's grammar-degradation marker (None: complete)."""
         with self._get_connection() as conn:
             return read_grammar_degradation(conn)
+
+    def get_coverage_marker(self) -> Optional[Dict[str, Any]]:
+        """Return that marker with the files whose symbol names are old (#218)."""
+        with self._get_connection() as conn:
+            return read_coverage_marker(conn)
 
     def set_grammar_degradation(
         self, conn: sqlite3.Connection, value: Optional[Dict[str, Any]]

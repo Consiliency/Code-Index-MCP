@@ -28,7 +28,7 @@ from mcp_server.security.path_allowlist import may_show
 from mcp_server.storage.repo_identity import compute_repo_id
 from mcp_server.storage.sqlite_store import (
     evaluate_chunk_scheme,
-    read_grammar_degradation,
+    read_coverage_marker,
     read_semantic_incomplete,
 )
 from mcp_server.utils.subprocess_env import get_full_env
@@ -344,7 +344,7 @@ def _read_coverage_marker(index_path: Path) -> Any:
             return _coverage_marker_cache[key]
     try:
         with closing(sqlite3.connect(index_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
-            marker = read_grammar_degradation(conn)
+            marker = read_coverage_marker(conn)
     except sqlite3.Error, OSError, ValueError:
         return _UNREAD
     with _coverage_marker_cache_lock:
@@ -387,6 +387,12 @@ _UNPARSED_REMEDIATION = (
     "(`mcp-index repository sync --force-full`) and after an upgrade."
 )
 
+_OLD_NAMES_REMEDIATION = (
+    "An older version stored wrong names for some Rust, Swift and Kotlin symbols, so "
+    "`symbol_lookup` can miss them. The next sync reads these files again: run "
+    "`mcp-index repository sync`, or wait for a running server to do it."
+)
+
 
 def coverage_from_marker(marker: Optional[dict], root: Optional[Path] = None) -> dict[str, Any]:
     """Build the readiness ``coverage`` object from a degradation marker.
@@ -399,6 +405,7 @@ def coverage_from_marker(marker: Optional[dict], root: Optional[Path] = None) ->
     Files that could not be parsed add ``incomplete_files`` and
     ``incomplete_file_count`` (#208). The list has a limit, and leaves out files
     outside ``MCP_ALLOWED_ROOTS``, like every answer; ``root`` is the checkout.
+    Files with old symbol names add ``old_name_file_count`` (#218).
     """
     if not marker:
         return {"state": COVERAGE_COMPLETE}
@@ -410,6 +417,7 @@ def coverage_from_marker(marker: Optional[dict], root: Optional[Path] = None) ->
     deferred = sum(entry["deferred_files"] for entry in entries.values())
     unreadable = bool(marker.get("unreadable"))
     unparsed = marker.get("files") or []
+    old_names = marker.get("old_names") or {}
     retry = bool(files_to_retry(marker))
     recoverable = (
         not unreadable
@@ -422,7 +430,7 @@ def coverage_from_marker(marker: Optional[dict], root: Optional[Path] = None) ->
             f"read; run {REINDEX} to rebuild it."
         )
     elif not languages:
-        remediation = _UNPARSED_REMEDIATION
+        remediation = _UNPARSED_REMEDIATION if unparsed else ""
     elif recoverable:
         remediation = (
             "The missing grammars now load; the next sync or reindex indexes the " "deferred files."
@@ -435,6 +443,8 @@ def coverage_from_marker(marker: Optional[dict], root: Optional[Path] = None) ->
         )
     if languages and unparsed:
         remediation = f"{remediation} {_UNPARSED_REMEDIATION}"
+    if old_names:
+        remediation = f"{remediation} {_OLD_NAMES_REMEDIATION}".strip()
     coverage: dict[str, Any] = {
         "state": COVERAGE_DEGRADED,
         "unavailable_languages": languages,
@@ -452,15 +462,18 @@ def coverage_from_marker(marker: Optional[dict], root: Optional[Path] = None) ->
             for entry in unparsed
             if may_show(entry["path"], root)
         ][:_LISTED_FILES]
+    if old_names:
+        coverage["old_name_file_count"] = len(old_names)
     return coverage
 
 
 def coverage_note(coverage: dict[str, Any]) -> str:
     """Say in a sentence or two what a degraded index lacks."""
     unparsed = coverage.get("incomplete_file_count") or 0
+    old_names = coverage.get("old_name_file_count") or 0
     languages = ", ".join(coverage.get("unavailable_languages") or [])
     parts = []
-    if languages or not unparsed:
+    if languages or not (unparsed or old_names):
         parts.append(
             f"files in {languages or 'unknown'} are not indexed because "
             "their tree-sitter grammars are unavailable, so results never include them."
@@ -468,6 +481,11 @@ def coverage_note(coverage: dict[str, Any]) -> str:
     if unparsed:
         files = [item["file"] for item in coverage.get("incomplete_files") or []]
         parts.append(unparsed_note(files, unparsed))
+    if old_names:
+        parts.append(
+            f"an older version stored wrong symbol names for {old_names} Rust, Swift or Kotlin "
+            "file(s), so symbol lookup can miss them until the next sync."
+        )
     return "Index coverage is degraded: " + " Also, ".join(parts)
 
 

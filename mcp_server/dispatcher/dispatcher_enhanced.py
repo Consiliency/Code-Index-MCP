@@ -41,6 +41,8 @@ from ..core.ignore_patterns import EXCLUDED_DIR_PARTS as _INDEX_EXCLUDED_DIRS
 from ..core.ignore_patterns import build_walker_filter
 from ..core.parse_failures import (
     CHUNK_FAILURE_KEY,
+    DECLARED_NAMES_KEY,
+    DECLARED_NAMES_LANGUAGES,
     PARSE_FAILURE_KEY,
     chunking_failure_reason,
     parse_failure_reason,
@@ -3989,6 +3991,8 @@ class EnhancedDispatcher:
                 if reason := chunking_failure_reason(exc):
                     failures[CHUNK_FAILURE_KEY] = reason
                 shard_chunks = []
+        if language in DECLARED_NAMES_LANGUAGES:
+            metadata = {**(metadata or {}), DECLARED_NAMES_KEY: True}
         if failures:
             # The row is the record: replacing, moving or removing the file updates it.
             metadata = {**(metadata or {}), **failures}

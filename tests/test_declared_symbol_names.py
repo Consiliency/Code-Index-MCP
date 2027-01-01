@@ -1,0 +1,514 @@
+"""Symbols have the name their source declares, never a syntax node type (#218)."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import sqlite3
+import subprocess
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from mcp_server.core.parse_failures import DECLARED_NAMES_LANGUAGES, files_to_retry
+from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
+from mcp_server.gateway import _COVERAGE_HEADER, _note_coverage
+from mcp_server.health.repository_readiness import classify_coverage, coverage_note
+from mcp_server.plugins.plugin_factory import PluginFactory
+from mcp_server.plugins.sandboxed_plugin import SandboxedPlugin
+from mcp_server.storage.sqlite_store import SQLiteStore
+from mcp_server.utils.chunker_adapter import _DECLARED_KINDS, ChunkerAdapter
+from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
+from tests.test_embedding_provenance import _FakeProvenanceProvider
+from tests.test_v13_data_storage import _build_semantic_fixture, runtime  # noqa: F401
+
+RUST = """\
+impl Shape {
+    pub fn area(&self) -> u8 { 1 }
+}
+
+#[derive(Debug)]
+pub struct Shape<T> {
+    side: T,
+}
+
+enum Color { Red }
+union Bits { a: u8 }
+type Alias = u8;
+pub trait Draw {
+    const LIMIT: u8;
+    fn outline(&self) {}
+}
+impl Draw for Color {}
+mod inner {
+    pub struct Nested;
+}
+static NAME: u8 = 1;
+macro_rules! shout { () => {} }
+struct enum_item;
+const _: () = ();
+extern "C" { fn external(); }
+"""
+
+SWIFT = """\
+extension Point {
+    func away() {}
+}
+
+struct Point<T>: Codable {
+    var x: Int = 1
+    class var shared: Int { 1 }
+    init() {}
+    func move() { let local = 1 }
+}
+
+enum Color { case red }
+protocol Shape {}
+final class Box<T>: Base {}
+/// An actor that works alone.
+actor Bank {}
+let (left, right) = (1, 2)
+
+@propertyWrapper
+struct Clamped {
+}
+"""
+
+KOTLIN = """\
+package shapes
+
+interface Shape {
+    fun area(): Int
+}
+
+data class Point(val x: Int)
+enum class Color { RED, GREEN }
+fun interface Action { fun run() }
+
+object Single {
+    fun hit() { val local = 1 }
+}
+
+class Box<T> {
+    val size = 1
+    companion object {
+        fun make() {}
+    }
+}
+
+class Owner {
+    companion object Factory {
+    }
+}
+val (left, right) = Pair(1, 2)
+val listener = object : Shape { override fun area() = 1 }
+"""
+
+#: Language: file name, source, and the exact kind and line of each name.
+DECLARED = {
+    "c": (
+        "a.c",
+        "struct CPoint { int x; };\nenum CColor { RED };\nint c_run(void) { return 1; }\n",
+        {"CPoint": ("struct", 1), "CColor": ("enum", 2), "c_run": ("function", 3)},
+    ),
+    "cpp": (
+        "b.cpp",
+        "class Engine {};\nstruct Wheel {};\nenum Gear { LOW };\nvoid drive() {}\n",
+        {
+            "Engine": ("class", 1),
+            "Wheel": ("struct", 2),
+            "Gear": ("enum", 3),
+            "drive": ("function", 4),
+        },
+    ),
+    # C# members still get wrong lines and extra entries: part 2 of #218.
+    "csharp": ("c.cs", "public class Invoice\n{\n}\n", {"Invoice": ("class", 1)}),
+    "css": ("d.css", "body { margin: 0 }\n.card { color: red }\n", {".card": ("class", 2)}),
+    "dart": (
+        "e.dart",
+        "class Widget {}\nmixin Glow {}\nenum Mode { on }\nvoid launch() {}\n",
+        {
+            "Widget": ("class", 1),
+            "Glow": ("mixin", 2),
+            "Mode": ("enum", 3),
+            "launch": ("function", 4),
+        },
+    ),
+    "go": (
+        "f.go",
+        "package p\n\ntype Server struct{}\n\ntype Runner interface{ Run() }\n\n"
+        "const limit = 1\n\nfunc (s *Server) Start() {}\n",
+        {"Server": ("type", 3), "Runner": ("type", 5), "Start": ("method", 9)},
+    ),
+    "html": ("g.html", '<div>\n<p id="intro">a</p>\n</div>\n', {"#intro": ("id", 2)}),
+    "java": (
+        "h.java",
+        "public class Ledger {\n    void post() {}\n}\n",
+        {"Ledger": ("class", 1), "post": ("method", 2)},
+    ),
+    "javascript": (
+        "i.js",
+        "class Panel {}\nfunction render() {}\n",
+        {"Panel": ("class", 1), "render": ("function", 2)},
+    ),
+    "kotlin": (
+        "j.kt",
+        KOTLIN,
+        {
+            "Shape": ("interface", 3),
+            "Point": ("class", 7),
+            "Color": ("enum", 8),
+            "Action": ("interface", 9),
+            "Single": ("object", 11),
+            "hit": ("function", 12),
+            "Box": ("class", 15),
+            "size": ("property", 16),
+            "make": ("function", 18),
+            "Factory": ("object", 23),
+            "listener": ("property", 27),
+        },
+    ),
+    "markdown": ("k.md", "# Overview\n\ntext\n", {"Overview": ("heading", 1)}),
+    "python": (
+        "l.py",
+        "class Parser:\n    def feed(self):\n        pass\n",
+        {"Parser": ("class", 1), "feed": ("method", 2)},
+    ),
+    "rust": (
+        "m.rs",
+        RUST,
+        {
+            "area": ("function", 2),
+            "Shape": ("struct", 6),
+            "Color": ("enum", 10),
+            "Bits": ("union", 11),
+            "Alias": ("type", 12),
+            "Draw": ("trait", 13),
+            "LIMIT": ("const", 14),
+            "outline": ("function", 15),
+            "inner": ("module", 18),
+            "Nested": ("struct", 19),
+            "NAME": ("static", 21),
+            "shout": ("macro", 22),
+            # A real name that looks like a node type.
+            "enum_item": ("struct", 23),
+        },
+    ),
+    "swift": (
+        "n.swift",
+        SWIFT,
+        {
+            "away": ("function", 2),
+            "Point": ("struct", 5),
+            "x": ("property", 6),
+            "shared": ("property", 7),
+            "move": ("function", 9),
+            "Color": ("enum", 12),
+            "Shape": ("protocol", 13),
+            "Box": ("class", 14),
+            "Bank": ("actor", 16),
+            "Clamped": ("struct", 19),
+        },
+    ),
+    "typescript": (
+        "o.ts",
+        "interface Props {}\ntype Id = string;\nenum Level { Low }\nclass Store {}\n",
+        {
+            "Props": ("interface", 1),
+            "Id": ("type", 2),
+            "Level": ("enum", 3),
+            "Store": ("class", 4),
+        },
+    ),
+}
+
+
+def _server(tmp_path: Path, files: dict[str, str]):
+    repo, repo_id = build_temp_repo(tmp_path, "repo", seed_files=files)
+    with boot_test_server(tmp_path, [repo], seed_indexes=False) as handle:
+        manager = handle.repo_resolver._index_manager
+
+        def symbols(path: str) -> list[tuple[str, str, int]]:
+            with closing(sqlite3.connect(handle.registry.get(repo_id).index_path)) as conn:
+                return conn.execute(
+                    "SELECT s.name, s.kind, s.line_start FROM symbols s "
+                    "JOIN files f ON f.id = s.file_id WHERE f.relative_path = ? ORDER BY 3, 1",
+                    (path,),
+                ).fetchall()
+
+        try:
+            yield SimpleNamespace(
+                repo=repo,
+                manager=manager,
+                symbols=symbols,
+                info=lambda: handle.registry.get(repo_id),
+                sync=lambda **options: manager.sync_repository_index(repo_id, **options),
+                call=lambda tool, **arguments: handle.call_tool(
+                    tool, {"repository": str(repo), **arguments}
+                ),
+            )
+        finally:
+            handle.dispatcher.shutdown()
+            handle.store_registry.shutdown()
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    """One repository per language, all in one real build with the sandbox workers.
+
+    ``symbol_lookup`` gives one definition, so each language has its own repository.
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv("MCP_PLUGIN_SANDBOX_DISABLE", raising=False)
+        patch.setenv("MCP_ENABLE_MULTI_REPO", "false")
+        repos, tmp_path = {}, tmp_path_factory.mktemp("declared")
+        for language, (name, source, _names) in DECLARED.items():
+            repos[language] = build_temp_repo(tmp_path, language, seed_files={name: source})
+        with boot_test_server(
+            tmp_path, [repo for repo, _id in repos.values()], seed_indexes=False
+        ) as handle:
+            manager = handle.repo_resolver._index_manager
+            try:
+
+                def lookup(language: str, symbol: str) -> dict:
+                    repo, repo_id = repos[language]
+                    if handle.registry.get(repo_id).last_indexed_commit is None:
+                        result = manager.sync_repository_index(repo_id)
+                        assert result.action == "full_index", result.error
+                    return handle.call_tool(
+                        "symbol_lookup", {"repository": str(repo), "symbol": symbol}
+                    )
+
+                yield lookup
+            finally:
+                handle.dispatcher.shutdown()
+                handle.store_registry.shutdown()
+
+
+def test_table_has_every_language_that_is_on_by_default():
+    rows = PluginFactory.get_plugin_availability()
+    supported = {row["language"] for row in rows if row["sandbox_supported"]}
+    assert supported - {"c_sharp"} == set(DECLARED)  # Another spelling of ``csharp``.
+
+
+@pytest.mark.parametrize("language", DECLARED)
+def test_symbol_lookup_finds_declarations_by_name(built, language):
+    if language == "java" and importlib.util.find_spec("javalang") is None:
+        pytest.skip("Java is on only with the `java` extra")
+    name, _source, declared = DECLARED[language]
+    found = {symbol: built(language, symbol) for symbol in declared}
+    assert {
+        symbol: (answer.get("kind"), answer.get("line")) for symbol, answer in found.items()
+    } == declared
+    for symbol, answer in found.items():
+        # The C++ and Java plugins store qualified names, and the class of a method is added.
+        assert answer["symbol"].split(".")[-1] == symbol or symbol.startswith(".")
+        assert Path(answer["defined_in"]).name == name
+
+
+@pytest.mark.parametrize(
+    "language, symbol",
+    [
+        *(("rust", kind) for kind in ("impl_item", "struct_item", "foreign_mod_item", "_")),
+        *(("swift", kind) for kind in ("class_declaration", "init_declaration", "that", "local")),
+        ("swift", "(left, right)"),
+        *(("kotlin", kind) for kind in ("class_declaration", "companion_object", "local")),
+        ("go", "const_declaration"),
+    ],
+)
+def test_node_types_and_locals_are_no_symbols(built, language, symbol):
+    assert built(language, symbol)["result"] == "not_found"
+
+
+def _commit(repo: Path) -> None:
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "change"], cwd=repo, check=True)
+
+
+#: Enough other files that one change does not rebuild the whole index.
+PADDING = {f"pad{n}.py": f"def pad{n}():\n    return {n}\n" for n in range(8)}
+
+
+@pytest.fixture
+def server(tmp_path, monkeypatch):
+    monkeypatch.delenv("MCP_PLUGIN_SANDBOX_DISABLE", raising=False)
+    monkeypatch.setenv("MCP_ENABLE_MULTI_REPO", "false")
+    monkeypatch.setenv("SEMANTIC_SEARCH_ENABLED", "false")
+    files = {**PADDING, "m.rs": RUST, "n.swift": SWIFT, "j.kt": KOTLIN}
+    yield from _server(tmp_path, files)
+
+
+def _make_old(index_path: Path, *paths: str) -> None:
+    """Give these files the rows that versions before #218 wrote."""
+    with closing(sqlite3.connect(index_path)) as conn, conn:
+        for path in paths:
+            conn.execute(
+                "UPDATE files SET metadata = json_remove(metadata, '$.declared_names') "
+                "WHERE relative_path = ?",
+                (path,),
+            )
+            conn.execute(
+                "UPDATE symbols SET (name, kind) = (SELECT node_type, node_type FROM code_chunks c "
+                "WHERE c.symbol_id = symbols.id) WHERE file_id = (SELECT id FROM files WHERE "
+                "relative_path = ?) AND id IN (SELECT symbol_id FROM code_chunks)",
+                (path,),
+            )
+
+
+def _chunks(index_path: Path) -> list:
+    with closing(sqlite3.connect(index_path)) as conn:
+        return conn.execute(
+            "SELECT chunk_id, node_type, content, metadata FROM code_chunks ORDER BY 1"
+        ).fetchall()
+
+
+def test_old_index_says_so_and_the_next_sync_repairs_only_those_files(server, monkeypatch):
+    assert server.sync().action == "full_index"
+    declared = {path: server.symbols(path) for path in ("m.rs", "n.swift", "j.kt")}
+    chunks = _chunks(server.info().index_path)
+    # The text of a declaration without a name is stored all the same.
+    assert {"impl_item", "foreign_mod_item", "companion_object"} <= {row[1] for row in chunks}
+    assert server.manager.recoverable_degraded_languages(server.info()) == frozenset()
+
+    _make_old(server.info().index_path, "m.rs", "n.swift")
+    answer = server.call("symbol_lookup", symbol="Draw")
+    assert answer["result"] == "not_found"
+    assert answer["readiness"]["state"] == "ready"
+    assert answer["coverage"]["state"] == "degraded" and answer["coverage"]["recoverable"]
+    assert answer["coverage"]["old_name_file_count"] == 2
+    assert "mcp-index repository sync" in answer["coverage"]["remediation"]
+    assert "parsed" not in answer["coverage"]["remediation"]
+    assert "2 Rust, Swift or Kotlin" in answer["note"] and "grammar" not in answer["note"]
+    status = server.call("get_status")
+    assert status["grammars"]["repositories_degraded"] == []
+    response = SimpleNamespace(headers={})
+    _note_coverage(response, SimpleNamespace(coverage=answer["coverage"]))
+    assert json.loads(response.headers[_COVERAGE_HEADER])["old_name_file_count"] == 2
+    # This is what makes a running server start the repair by itself.
+    assert server.manager.recoverable_degraded_languages(server.info()) == {"rust", "swift"}
+
+    parsed = []
+    index_file = SandboxedPlugin.indexFile
+
+    def record(self, path, content):
+        parsed.append(Path(path).name)
+        return index_file(self, path, content)
+
+    monkeypatch.setattr(SandboxedPlugin, "indexFile", record)
+    result = server.sync()
+    assert result.action == "incremental_update", result.error
+    assert sorted(parsed) == ["m.rs", "n.swift"]
+    assert result.readiness["coverage"] == {"state": "complete"}
+    assert {path: server.symbols(path) for path in declared} == declared
+    assert _chunks(server.info().index_path) == chunks
+    assert server.sync().action == "up_to_date"
+
+
+def test_old_file_that_is_not_stored_any_more_does_not_ask_for_repairs_forever(server, monkeypatch):
+    assert server.sync().action == "full_index"
+    _make_old(server.info().index_path, "m.rs")
+    admission = EnhancedDispatcher.index_admission_reason
+
+    def refuse(self, repo_id, path, *args, **kwargs):
+        return (
+            "excluded" if path.name == "m.rs" else admission(self, repo_id, path, *args, **kwargs)
+        )
+
+    monkeypatch.setattr(EnhancedDispatcher, "index_admission_reason", refuse)
+    result = server.sync()
+    assert result.action == "incremental_update", result.error
+    assert server.symbols("m.rs") == []
+    assert result.readiness["coverage"] == {"state": "complete"}
+    assert server.sync().action == "up_to_date"
+
+
+def test_old_names_arriving_with_an_artifact_are_noticed(tmp_path):
+    """The restored rows decide, not the rows that were there before."""
+
+    def store(name: str) -> SQLiteStore:
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "a.rs").write_text("struct Foo;\n", encoding="utf-8")
+        return SQLiteStore(str(tmp_path / f"{name}.db"))
+
+    source, target = store("source"), store("target")
+    text = (tmp_path / "source" / "a.rs").read_bytes()
+    for current, name, metadata in (
+        (source, "source", {}),
+        (target, "target", {"declared_names": True}),
+    ):
+        root = tmp_path / name
+        file_id = current.store_file(
+            current.ensure_repository_row(
+                root if current is source else current.path_resolver.repository_root
+            ),
+            root / "a.rs",
+            "a.rs",
+            language="rust",
+            content_hash=hashlib.sha256(text).hexdigest(),
+            metadata=metadata,
+        )
+        if current is source:
+            current.store_symbol(file_id, "struct_item", "struct_item", 1, 1)
+    assert classify_coverage(tmp_path / "target.db") == {"state": "complete"}
+    target.import_artifact_rows(tmp_path / "source.db", tmp_path / "target")
+    assert files_to_retry(target.get_coverage_marker()) == {"a.rs": "rust"}
+    source.close()
+    target.close()
+
+
+def test_repair_keeps_summaries_and_embeds_only_the_old_files(runtime, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("MCP_PLUGIN_SANDBOX_DISABLE", "1")
+    repo, registry, repo_id, _store, manager = runtime
+    for name, text in {**PADDING, "m.rs": "struct Foo;\n"}.items():
+        (repo / name).write_text(text, encoding="utf-8")
+    _commit(repo)
+    _build_semantic_fixture(runtime, monkeypatch)
+
+    def rows(sql: str) -> list:
+        with closing(sqlite3.connect(registry.get(repo_id).index_path)) as conn:
+            return conn.execute(sql).fetchall()
+
+    summaries = "SELECT chunk_hash, summary_text FROM chunk_summaries ORDER BY 1"
+    points = "SELECT chunk_id, point_id FROM semantic_points ORDER BY 1"
+    before = rows(summaries), rows(points)
+    _make_old(registry.get(repo_id).index_path, "m.rs")
+    embedded = []
+    embed = _FakeProvenanceProvider.embed_with_provenance
+
+    def record(self, texts, input_type="document"):
+        embedded.extend(texts)
+        return embed(self, texts, input_type)
+
+    monkeypatch.setattr(_FakeProvenanceProvider, "embed_with_provenance", record)
+    result = manager.sync_repository_index(repo_id)
+    assert result.action == "incremental_update", result.error
+    assert (rows(summaries), rows(points)) == before
+    assert any("m.rs" in text for text in embedded)
+    assert not any("pad1" in text or "hello" in text for text in embedded)
+
+
+def test_every_language_named_from_the_tree_is_marked():
+    assert set(DECLARED_NAMES_LANGUAGES) == set(_DECLARED_KINDS)
+
+
+def test_a_chunk_without_a_name_has_no_symbol_in_any_language():
+    chunk = SimpleNamespace(
+        metadata={"type": "widget_item"},
+        content="widget",
+        node_type="widget_item",
+        byte_start=0,
+        byte_end=6,
+    )
+    assert list(ChunkerAdapter().named_chunks("widget", [chunk], "elm")) == []
+    chunk.metadata["name"] = "widget_item"
+    assert [named[1:] for named in ChunkerAdapter().named_chunks("widget", [chunk], "elm")] == [
+        ("widget_item", "widget_item")
+    ]
+
+
+def test_note_names_both_gaps():
+    note = coverage_note({"incomplete_file_count": 1, "old_name_file_count": 3})
+    assert "1 file(s) could not be parsed" in note and "3 Rust, Swift or Kotlin" in note

@@ -1699,6 +1699,7 @@ def _note_coverage(response: Optional[Response], readiness: Optional[RepositoryR
             "deferred_files": coverage.get("deferred_files"),
             "incomplete_file_count": coverage.get("incomplete_file_count"),
             "incomplete_files": files,
+            "old_name_file_count": coverage.get("old_name_file_count"),
             "unreadable": coverage.get("unreadable"),
         }
         value = json.dumps({key: fact for key, fact in facts.items() if fact})

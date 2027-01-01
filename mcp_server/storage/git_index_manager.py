@@ -2218,21 +2218,26 @@ class GitAwareIndexManager:
                 # Languages the previous generation left out whose grammars
                 # load now: index every committed file of them (#117 repair).
                 repaired = self._repairable_languages(stage_store, grammar_availability)
-                # And files that only older parser versions failed on (#208).
-                retried = files_to_retry(stage_store.get_grammar_degradation())
+                # And files that only older parser versions failed on (#208), or
+                # whose symbols an older version named after syntax nodes (#218).
+                retried = files_to_retry(stage_store.get_coverage_marker())
                 if repaired or retried:
-                    queued = set(admitted.added) | set(admitted.modified)
+                    queued = {*admitted.added, *admitted.modified, *admitted.deleted}
                     queued.update(new_path for _old, new_path in admitted.renamed)
                     for path in sorted(hashes):
-                        if (
-                            path not in queued
-                            and (
-                                path in retried
-                                or get_language_by_extension(Path(path).suffix.lower()) in repaired
-                            )
-                            and stored(path)
+                        if path in queued or not (
+                            path in retried
+                            or get_language_by_extension(Path(path).suffix.lower()) in repaired
                         ):
+                            continue
+                        if stored(path):
                             (admitted.modified if path in indexed else admitted.added).append(path)
+                        elif path in indexed:
+                            # No walk stores it any more. Keeping the row would
+                            # ask for the same repair on every poll.
+                            admitted.deleted.append(path)
+                        else:
+                            drop_shared.add(path)
                 removed_shared = stage_store.clear_retained_sources(drop_shared)
                 with self._staged_grammar_scope(grammar_availability):
                     result = self._incremental_index_update(repo_id, stage_ctx, admitted)
@@ -2823,7 +2828,8 @@ class GitAwareIndexManager:
         grammar cache only for a degraded generation, so a prefetch after
         startup is picked up. Empty while a failed sync is pending, so a
         repair that failed is not retried on every poll (#117). Includes the
-        languages of files that only other parser versions failed on (#208).
+        languages of files that only other parser versions failed on (#208), or
+        whose symbol names are old (#218).
         """
         if repo_info is None or getattr(repo_info, "staleness_reason", None):
             return frozenset()
