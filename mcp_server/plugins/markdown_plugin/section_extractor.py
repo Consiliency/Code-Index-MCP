@@ -27,7 +27,8 @@ class SectionExtractor:
                 # Process heading
                 level = node.get("depth", 1)
                 title = self._extract_text(node)
-                start_line = node.get("position", {}).get("start", {}).get("line", 1) - 1
+                position = node.get("position", {})
+                start_line = position.get("start", {}).get("line", 1) - 1
 
                 # Create section object
                 section = {
@@ -35,6 +36,8 @@ class SectionExtractor:
                     "title": title,
                     "level": level,
                     "start_line": start_line,
+                    # A heading underlined with === or --- takes two lines.
+                    "text_line": position.get("end", {}).get("line", start_line + 1),
                     "content": "",
                     "subsections": [],
                     "metadata": {
@@ -49,7 +52,7 @@ class SectionExtractor:
                 while current_section_stack and current_section_stack[-1]["level"] >= level:
                     # Close previous sections at same or higher level
                     closed_section = current_section_stack.pop()
-                    self._finalize_section(closed_section, content_lines)
+                    self._finalize_section(closed_section, content_lines, start_line)
 
                     if current_section_stack:
                         current_section_stack[-1]["subsections"].append(closed_section)
@@ -66,7 +69,7 @@ class SectionExtractor:
         # Close remaining sections
         while current_section_stack:
             closed_section = current_section_stack.pop()
-            self._finalize_section(closed_section, content_lines)
+            self._finalize_section(closed_section, content_lines, len(content_lines))
 
             if current_section_stack:
                 current_section_stack[-1]["subsections"].append(closed_section)
@@ -244,24 +247,17 @@ class SectionExtractor:
         for child in node.get("children", []):
             self._count_inline_elements(child, metadata)
 
-    def _finalize_section(self, section: Dict[str, Any], content_lines: List[str]):
-        """Finalize a section by extracting its content."""
-        start_line = section["start_line"]
+    def _finalize_section(self, section: Dict[str, Any], content_lines: List[str], end_line: int):
+        """Extract the content of a section: its text and its subsections.
 
-        # Find the end line (start of next section at same or higher level)
-        end_line = len(content_lines)
-
-        # Extract content lines (excluding the heading itself)
-        if start_line + 1 < end_line:
-            section_lines = content_lines[start_line + 1 : end_line]
-
-            # Remove empty lines at start and end
-            while section_lines and not section_lines[0].strip():
-                section_lines.pop(0)
-            while section_lines and not section_lines[-1].strip():
-                section_lines.pop()
-
-            section["content"] = "\n".join(section_lines)
+        ``end_line`` is where the next section of the same or a higher level starts,
+        or the end of the document.
+        """
+        # Without the heading itself and the empty lines at start and end
+        lines = range(section["start_line"] + 1, end_line)
+        text_lines = [line for line in lines if content_lines[line].strip()]
+        if text_lines:
+            section["content"] = "\n".join(content_lines[text_lines[0] : text_lines[-1] + 1])
 
     def merge_sections(
         self, sections1: List[Dict[str, Any]], sections2: List[Dict[str, Any]]

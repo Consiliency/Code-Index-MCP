@@ -274,6 +274,54 @@ More content.
         assert "```python" in code_section["content"]
         assert "def example()" in code_section["content"]
 
+    def test_a_section_ends_at_the_next_heading_of_its_level_or_higher(self):
+        """It holds its subsections, but not the rest of the document (#228)."""
+        content = """# One
+
+one
+
+### Skipped
+
+skipped
+
+```sh
+# no heading
+```
+
+## Two
+
+two
+
+Underlined
+----------
+
+lined
+
+Top
+===
+
+top
+
+## Empty
+## Last
+
+    last
+"""
+        sections = self.extractor.extract(self.parser.parse(content), content)
+        found = {s["title"]: s["content"] for s in self.extractor.get_all_sections_flat(sections)}
+
+        skipped = "skipped\n\n```sh\n# no heading\n```"
+        two = "## Two\n\ntwo\n\nUnderlined\n----------\n\nlined"
+        assert found == {
+            "One": f"one\n\n### Skipped\n\n{skipped}\n\n{two}",
+            "Skipped": skipped,
+            "Two": "two",
+            "Underlined": "----------\n\nlined",
+            "Top": "===\n\ntop\n\n## Empty\n## Last\n\n    last",
+            "Empty": "",
+            "Last": "    last",
+        }
+
 
 class TestFrontmatterParser:
     """Test frontmatter parsing functionality."""

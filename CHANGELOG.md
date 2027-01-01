@@ -492,6 +492,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **One long Markdown file no longer stops the index of a whole repository**
+  (Consiliency/Code-Index-MCP#228). Every section held the whole rest of its file,
+  so the result grew with the square of the number of headings: 55 KB with 600
+  headings exceeded the 16 MiB of a sandbox message, and no index was left. A section
+  now ends where the next one of the same or a higher level starts. The chunks of a
+  section are its heading and its text up to the next heading, so they no longer hold
+  the text of other sections. A heading without text is in the chunk of the text after
+  it. A long list or code block is split between lines instead of between sentences.
+  Most files get far fewer chunks; with semantic search, those of a file are
+  summarized and embedded again when it is read again. Files in an existing index
+  change only then, or all at once with `mcp-index repository sync --force-full`.
 - **Large repositories no longer fail at the sandbox's CPU limit**
   (Consiliency/Code-Index-MCP#222). One worker reads all files of a language, and
   the system counted its 30 CPU seconds over all of them. A build that needed more
