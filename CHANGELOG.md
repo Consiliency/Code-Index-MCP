@@ -506,7 +506,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only a limited number of them, and semantic search stays off until the rest are
   done. To do all at once, set `SEMANTIC_SUMMARY_PASS_BUDGET=0` and raise
   `SEMANTIC_STAGE_TIMEOUT_SECONDS` for that sync, or run `mcp-index repository
-  summarize REPO` after it and then sync again.
+  summarize REPO` after it and then sync again, with the same higher time limit if
+  there is much to embed.
 - **Large repositories no longer fail at the sandbox's CPU limit**
   (Consiliency/Code-Index-MCP#222). One worker reads all files of a language, and
   the system counted its 30 CPU seconds over all of them. A build that needed more
