@@ -496,10 +496,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (Consiliency/Code-Index-MCP#222). One worker reads all files of a language, and
   the system counted its 30 CPU seconds over all of them. A build that needed more
   for one language, such as django's, stopped with `WorkerExited: worker output
-  closed` and left no index. The host now replaces a worker between two files once
-  it has used a third of the limit. The limit itself is unchanged. One file
-  that uses it up alone is still ended, and the error then names the limit. The
-  same holds for the updates and lookups of a long-running server.
+  closed` and left no index. The host now replaces a worker between two requests
+  once it has used a third of the limit. The limit itself is unchanged, and a
+  request that reaches it alone is still ended; on Linux the error then names the
+  limit. In a build, the time limit of 20 seconds per file usually comes first.
+  The same holds for the updates and lookups of a long-running server.
+- **The chunks of a Markdown file no longer depend on the files read before it**
+  (Consiliency/Code-Index-MCP#222). The plugin adapts the chunk size to the length
+  of a file, but started from the sizes of the file before. Now every file starts
+  from the configured sizes (`MARKDOWN_MAX_CHUNK_TOKENS` and
+  `MARKDOWN_MIN_CHUNK_TOKENS`, 500 and 100 by default). Most files between 2,000
+  and 10,000 tokens get fewer and larger chunks than before, because the smaller
+  size of a short file used to stay in place. Text before the first heading gets a
+  chunk of its own only if it has the minimum size of its file. Files in an
+  existing index change only when they are read again.
 - **TypeScript repositories with a `tsconfig.json` are indexed**
   (Consiliency/Code-Index-MCP#225). With the sandbox on, `mcp-index repository
   sync` failed with `No plugin for src/a.ts` as soon as a folder above a file had a

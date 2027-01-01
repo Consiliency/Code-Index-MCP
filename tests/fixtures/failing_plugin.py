@@ -17,6 +17,8 @@ class Plugin(IPlugin):
         self.workspace_root = None
 
     def bind(self, ctx):
+        if ctx.workspace_root == "fails":
+            raise ValueError("cannot bind")
         self.workspace_root = ctx.workspace_root
 
     def supports(self, path):

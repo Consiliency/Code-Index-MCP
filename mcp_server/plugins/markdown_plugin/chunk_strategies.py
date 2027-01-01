@@ -43,6 +43,7 @@ class MarkdownChunkStrategy:
         self.max_chunk_tokens = max_chunk_size or int(os.getenv("MARKDOWN_MAX_CHUNK_TOKENS", "500"))
         self.min_chunk_tokens = min_chunk_size or int(os.getenv("MARKDOWN_MIN_CHUNK_TOKENS", "100"))
         self.overlap_tokens = overlap_size or int(os.getenv("MARKDOWN_OVERLAP_TOKENS", "50"))
+        self._base_limits = (self.max_chunk_tokens, self.min_chunk_tokens)
         self.prefer_semantic_boundaries = prefer_semantic_boundaries
         self.adaptive_sizing = adaptive_sizing
 
@@ -75,6 +76,8 @@ class MarkdownChunkStrategy:
     def _adjust_chunk_size_for_document(self, content: str):
         """Adjust chunk size based on document characteristics."""
         total_tokens = self.token_estimator.estimate_tokens(content)
+        # Not from the sizes of the file before, or the chunks depend on the order of files.
+        self.max_chunk_tokens, self.min_chunk_tokens = self._base_limits
 
         # For small documents (< 2000 tokens), use smaller chunks
         if total_tokens < 2000:
