@@ -118,7 +118,7 @@ def _declarations(content: str) -> Tuple[str, List[JavaImportInfo], List[Dict[st
                 before = found.prev_sibling
                 if (
                     node.type in _TYPE_KINDS
-                    and root.has_error
+                    and any(child.is_error for child in node.children)
                     and before is not None
                     and before.end_point[0] < found.start_point[0]
                 ):

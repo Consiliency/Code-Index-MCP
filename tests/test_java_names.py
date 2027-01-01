@@ -188,6 +188,10 @@ def test_old_index_gets_the_java_names_with_the_next_sync(server, monkeypatch):
     "source, names",
     [
         ("class\nvoid foo() {}\nclass B {}\n", [("B", 3)]),
+        ("class\n\nString foo() { return 1; }\n", []),
+        ("class A {\n  enum\n  Bar y() {}\n}\n", [("A", 1)]),
+        # An error inside the type says nothing about its name.
+        ("class\nA { void f() { x = ; } }\n", [("A", 2), ("f", 2)]),
         ("class A {\n  void f( {\n  }\n  void g() {}\n}\n", [("A", 1), ("f", 2), ("g", 4)]),
         ("class A {\n  void g() { new Q(); x = ; }\n  int h;\n}\n", [("A", 1), ("g", 2), ("h", 3)]),
         ("class $Gson$Types { int größe() {} }\n", [("$Gson$Types", 1), ("größe", 1)]),
