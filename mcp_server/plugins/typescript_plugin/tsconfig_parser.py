@@ -170,39 +170,6 @@ class TSConfigParser:
             return config.get("exclude", ["node_modules"])
         return ["node_modules"]
 
-    def is_file_included(self, file_path: Path) -> bool:
-        """Check if a file should be included based on tsconfig patterns."""
-        import fnmatch
-
-        tsconfig_path = self.find_tsconfig(file_path)
-        if not tsconfig_path:
-            return True
-
-        config = self.parse_config(tsconfig_path)
-        include_patterns = config.get("include", ["**/*"])
-        exclude_patterns = config.get("exclude", ["node_modules"])
-
-        # Convert path to relative from tsconfig directory
-        try:
-            rel_path = file_path.relative_to(tsconfig_path.parent)
-            rel_path_str = str(rel_path).replace("\\", "/")
-        except ValueError:
-            # File is outside project, include by default
-            return True
-
-        # Check exclude patterns first
-        for pattern in exclude_patterns:
-            if fnmatch.fnmatch(rel_path_str, pattern):
-                return False
-
-        # Check include patterns
-        for pattern in include_patterns:
-            if fnmatch.fnmatch(rel_path_str, pattern):
-                return True
-
-        # If no include patterns match, exclude by default
-        return False
-
     def resolve_module_path(self, module_name: str, from_file: Path) -> Optional[Path]:
         """Resolve a module import to its file path using TypeScript resolution rules."""
         tsconfig_path = self.find_tsconfig(from_file)

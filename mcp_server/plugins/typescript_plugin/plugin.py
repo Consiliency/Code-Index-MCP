@@ -139,10 +139,6 @@ class Plugin(IPlugin):
                     if path.stem.endswith(".min"):
                         continue
 
-                    # Check if file should be included per tsconfig
-                    if not self._tsconfig_parser.is_file_included(path):
-                        continue
-
                     text = path.read_text(encoding="utf-8")
                     self._indexer.add_file(str(path), text)
 
@@ -158,15 +154,12 @@ class Plugin(IPlugin):
                     continue
 
     def supports(self, path: str | Path) -> bool:
-        """Check if this plugin supports the given file."""
-        path_obj = Path(path)
+        """Check the extension only.
 
-        # Check extension
-        if get_language_by_extension(path_obj.suffix.lower()) not in {"typescript", "javascript"}:
-            return False
-
-        # Check if included by tsconfig
-        return self._tsconfig_parser.is_file_included(path_obj)
+        A tsconfig.json says what the compiler builds, not what people search, and the
+        sandbox does not let the plugin read it during a build (#225).
+        """
+        return get_language_by_extension(Path(path).suffix.lower()) in {"typescript", "javascript"}
 
     def _get_parser(self, path: Path) -> Parser:
         """Get the appropriate parser for the file type."""
@@ -1465,9 +1458,6 @@ class Plugin(IPlugin):
                     ):
                         continue
 
-                    if not self._tsconfig_parser.is_file_included(path):
-                        continue
-
                     content = path.read_text(encoding="utf-8")
                     shard = self.indexFile(path, content)
 
@@ -1513,9 +1503,6 @@ class Plugin(IPlugin):
                     if any(
                         part in path.parts for part in ["node_modules", "dist", "build", ".next"]
                     ):
-                        continue
-
-                    if not self._tsconfig_parser.is_file_included(path):
                         continue
 
                     content = path.read_text(encoding="utf-8")

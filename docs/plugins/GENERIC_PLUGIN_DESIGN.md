@@ -203,7 +203,7 @@ class Dispatcher:
 Some languages will benefit from custom plugins:
 
 - **Python**: Jedi provides better type inference
-- **TypeScript**: Needs tsconfig.json handling
+- **TypeScript**: Needs its own rules for types and declaration files
 - **Go**: Benefits from go.mod parsing
 - **Rust**: Can use cargo metadata
 - **Java**: Can leverage build tool configs

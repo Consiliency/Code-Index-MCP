@@ -401,7 +401,7 @@ agent-gate-local: agent-fast-local agent-lint-local
 	SEMANTIC_SEARCH_ENABLED=false $(UV_RUN) --extra dev pytest \
 		tests/test_grammar_registry.py tests/test_chunker_v8_contract.py \
 		tests/test_grammar_prefetch_retry.py tests/test_chunker_adapter.py \
-		tests/test_declared_symbol_names.py \
+		tests/test_declared_symbol_names.py tests/test_typescript_settings.py \
 		tests/test_chunker_scheme_recovery.py tests/test_chunker_identity_migration.py \
 		tests/test_sandbox_default_on.py tests/integration/test_sigterm_shutdown.py \
 		tests/test_index_kit_workflow.py tests/test_index_folder_out_of_git.py -q --no-cov

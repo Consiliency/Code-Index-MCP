@@ -70,7 +70,7 @@ workspace "Code-Index-MCP" "Local-first code indexer with multi-language support
                 kotlinPlugin = component "Kotlin Plugin" "Kotlin analysis with null safety and coroutines support" "Python Class" {
                     tags "Language Plugin" "Specialized"
                 }
-                typescriptPlugin = component "TypeScript Plugin" "TypeScript analysis with full type system and tsconfig support" "Python Class" {
+                typescriptPlugin = component "TypeScript Plugin" "TypeScript and TSX analysis with type annotations" "Python Class" {
                     tags "Language Plugin" "Specialized"
                 }
                 

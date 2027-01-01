@@ -42,7 +42,6 @@ package "mcp_server.plugins.typescript_plugin" <<Component>> {
         +find_tsconfig(start_path: Path): Optional<Path]
         +parse_tsconfig(config_path: Path): TSConfig
         +resolve_path_mappings(import_path: str): str
-        +get_included_files(): List<Path]
         +check_strict_mode(): StrictModeFlags
     }
     
@@ -109,12 +108,10 @@ package "mcp_server.plugins.typescript_plugin" <<Component>> {
 note bottom of TypeScriptPlugin
   TypeScript-specific capabilities:
   - Full type system support (unions, intersections, mapped)
-  - tsconfig.json integration
   - Declaration file (.d.ts) parsing
   - Module augmentation
   - Decorator metadata
   - Type inference
-  - Project references
 end note
 
 @enduml

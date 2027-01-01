@@ -7803,6 +7803,11 @@ CLAIMS_MATRIX_CORRECTIONS = (
         b'  `javascript` grammars, because its plugin loads all three. `html` and `css`\n'
         b'  each need both the `html` and the `css` grammar. Document-plugin\n',
     ),
+    # tsconfig.json no longer decides which files are indexed (#225).
+    (
+        b'| Type-checker project context is best effort |',
+        b'| `.ts` and `.tsx` files, whatever `tsconfig.json` leaves out; its path mappings are not used |',
+    ),
     # Files that a plugin cannot parse no longer fail the build (#208).
     (
         b'    `note`) instead of the bare result list, and a `symbol_lookup` not-found\n'

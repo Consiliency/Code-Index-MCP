@@ -26,7 +26,7 @@ Based on comprehensive codebase analysis versus architecture design:
 | C# Plugin | ✅ | ✅ | 100% | 4/5 | NuGet support |
 | Swift Plugin | ✅ | ✅ | 100% | 3/5 | Protocol conformance |
 | Kotlin Plugin | ✅ | ✅ | 100% | 3/5 | Java interop |
-| TypeScript Plugin | ✅ | ✅ | 100% | 3/5 | tsconfig integration |
+| TypeScript Plugin | ✅ | ✅ | 100% | 3/5 | Indexed whatever `tsconfig.json` says |
 | **Advanced Features** | | | | | |
 | Semantic Search | ✅ | ✅ | 100% | 5/5 | Voyage AI + Qdrant |
 | BM25 Search | ❌ | ✅ | 100% | 3/5 | Added, not in original design |

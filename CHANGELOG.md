@@ -492,6 +492,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **TypeScript repositories with a `tsconfig.json` are indexed**
+  (Consiliency/Code-Index-MCP#225). With the sandbox on, `mcp-index repository
+  sync` failed with `No plugin for src/a.ts` as soon as a folder above a file had a
+  `tsconfig.json`, and no index was left. Without the sandbox it failed for files
+  that `include` or `exclude` left out, and for many that they cover, such as
+  `src/a.ts` with `"include": ["src"]`.
+  - The settings no longer decide what is indexed. `.ts` and `.tsx` files are
+    chosen like those of any other language, by extension, Git and the ignore
+    rules, so tests and scripts that the compiler does not build are found too.
+  - The TypeScript plugin does not open `tsconfig.json` while indexing, so a
+    broken one, or one that extends an npm package, does no harm. Path mappings
+    were not used for the index before, and still are not.
+  - `.mts` and `.cts` files are still not indexed.
 - **`symbol_lookup` finds Rust, Swift and Kotlin types by name, and C# names with
   other than English letters** (Consiliency/Code-Index-MCP#218). Most of these
   types were stored under the name of a syntax node, such as `struct_item` or

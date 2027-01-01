@@ -1235,7 +1235,7 @@ class EnhancedDispatcher:
 
             # Preserve explicit custom handlers and the disabled-language
             # compatibility path. Never substitute a different built-in worker
-            # for an enabled owner (e.g. JS for a tsconfig-excluded TSX file).
+            # for an enabled owner (e.g. JS for a TSX file).
             enabled = PluginFactory.get_plugin_availability(language)["state"] == "enabled"
             for plugin in self._legacy_plugins:
                 if enabled and (
