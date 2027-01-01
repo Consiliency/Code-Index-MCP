@@ -20,6 +20,7 @@ from mcp_server import gateway
 from mcp_server.artifacts.artifact_upload import IndexArtifactUploader
 from mcp_server.cache import CacheManagerFactory, QueryResultCache
 from mcp_server.cli import repository_commands
+from mcp_server.cli.preflight_commands import run_preflight
 from mcp_server.cli.tool_handlers import handle_reindex
 from mcp_server.core import parse_failures
 from mcp_server.core.parse_failures import (
@@ -258,6 +259,27 @@ def test_limit_counts_the_whole_index(server):
     result = server.sync()
     assert result.action == "full_index", result.error
     assert "onemore.md" in _listed(result.readiness)
+
+
+def test_advice_after_a_refused_first_build_names_the_files_first(server, monkeypatch):
+    """Another build alone would fail the same way."""
+    _commit(server.repo, {f"deep{n}.md": f"# Deep {n}\n" + NESTED for n in range(6)})
+    assert server.sync().action == server.sync(force_full=True).action == "failed"
+    monkeypatch.chdir(server.repo)
+    monkeypatch.setenv("MCP_REPO_REGISTRY", str(server.manager.registry.registry_path))
+
+    (row,) = server.call("get_status")["repositories"]
+    assert (row["readiness"], row["rollout_status"]) == ("missing_index", "partial_index_failure")
+    [preflight] = [c.command for c in run_preflight().checks if "readiness is" in c.message]
+    for advice in (row["remediation"], row["rollout_remediation"], preflight):
+        assert advice.startswith(
+            "The last build stopped because markdown_plugin could not parse 6 of its 8 files"
+        )
+        change, _, build = advice.partition("Change these files or exclude them")
+        assert "repository sync" in build and "repository sync" not in change
+
+    _commit(server.repo, {"deep0.md": "# Fine\n"})
+    assert server.sync().action == "full_index"
 
 
 def test_plugin_that_fails_on_all_of_several_files_fails_the_build(server):

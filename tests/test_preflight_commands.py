@@ -3,6 +3,7 @@ import sqlite3
 import subprocess
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from click.testing import CliRunner
@@ -22,6 +23,7 @@ from mcp_server.utils.index_discovery import IndexDiscovery
 
 SCHEMA = str(SQLiteStore.SCHEMA_VERSION)
 SYNC = "mcp-index repository sync --force-full"
+PREFLIGHT = "mcp_server.cli.preflight_commands"
 
 
 class _NoRegisteredRepo:
@@ -444,8 +446,30 @@ def test_preflight_advises_a_rebuild_only_where_it_helps(
 def test_preflight_does_not_advise_a_rebuild_while_indexing_is_disabled(checkout):
     RepositoryRegistry().register_repository(str(checkout))
     (checkout / INDEX_CONFIG_NAME).write_text('{"enabled": false}')
-    checks = [c for c in run_preflight().checks if "readiness is missing_index." in c.message]
-    assert [c.command for c in checks] == [indexing_disabled_message(checkout)]
+    checks = run_preflight().checks
+    for message in ("readiness is missing_index.", "index files are missing."):
+        assert [c.command for c in checks if message in c.message] == [
+            indexing_disabled_message(checkout)
+        ]
+    assert not any("mcp-index artifact" in (c.command or "") for c in checks)
+
+
+def test_preflight_does_not_advise_an_artifact_sync_while_indexing_is_disabled(
+    checkout, monkeypatch
+):
+    RepositoryRegistry().register_repository(str(checkout))
+    (checkout / INDEX_CONFIG_NAME).write_text('{"enabled": false}')
+    for name, value in (
+        ("_verify_local_index_restored", True),
+        ("_get_artifact_identity", {"commit": "older"}),
+        ("_get_local_drift", (Mock(should_use_incremental=Mock(return_value=True)), ["a.py"])),
+    ):
+        monkeypatch.setattr(f"{PREFLIGHT}.{name}", Mock(return_value=value))
+    checks = run_preflight().checks
+    for message in ("differs from local HEAD", "has drift"):
+        assert [c.command for c in checks if message in c.message] == [
+            indexing_disabled_message(checkout)
+        ]
 
 
 def test_preflight_says_when_it_could_not_check_the_index(checkout, monkeypatch):

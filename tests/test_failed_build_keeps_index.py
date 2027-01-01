@@ -888,8 +888,17 @@ def test_a_running_build_changes_nothing_for_a_healthy_or_a_missing_index(live, 
     assert seen == [first, (READY, True), {"stable3.py"}]
 
 
-@pytest.mark.parametrize("situation", ["first build", "after a replaced index", "new commit"])
+@pytest.mark.parametrize(
+    "situation",
+    ["first build", "after a failed first build", "after a replaced index", "new commit"],
+)
 def test_status_shows_the_running_build_and_advises_waiting(live, monkeypatch, situation):
+    if situation != "after a replaced index":
+        live.commit("part/inner.py", "inner_marker = 1\n")
+    if situation == "after a failed first build":
+        with monkeypatch.context() as patch:
+            _break_the_parser(patch)
+            assert live.manager.sync_repository_index(live.repo_id).action == "failed"
     if situation == "after a replaced index":
         _start_from(live, "replaced")
         before = build_health_row(live.info())
@@ -905,11 +914,12 @@ def test_status_shows_the_running_build_and_advises_waiting(live, monkeypatch, s
         seen.append((build_health_row(live.info()), live.search("stable_3")))
         checks = run_preflight().checks
         seen.append([c.command for c in checks if "Registered repository" in c.message])
+        seen.append(_hint(live))
 
     assert _rebuild(live, monkeypatch, look).action == "full_index"
-    (row, answer), commands = seen
+    (row, answer), commands, hint = seen
     assert row["rebuild"]["in_progress"] and row["rebuild"]["target_commit"]
-    for advice in (row["remediation"], row["rollout_remediation"], *commands):
+    for advice in (row["remediation"], row["rollout_remediation"], hint, *commands):
         assert "Wait for it to finish" in advice and "reindex" not in advice
     assert commands
     if situation == "new commit":
@@ -927,7 +937,12 @@ def test_edited_files_are_not_answered_with_a_sync(live):
     row = _status_row(live)
     assert row["readiness"] == row["rollout_status"] == "stale_commit"
     for advice in (row["remediation"], row["rollout_remediation"]):
-        assert advice.startswith("Commit or discard tracked edits") and "sync" not in advice
+        assert advice == "Commit or discard tracked edits before querying the committed index."
+    # No build is needed here, so it does not matter whether builds are turned off.
+    config = live.repo / ".mcp-index.json"
+    config.write_text('{"enabled": false}')
+    assert _status_row(live)["remediation"] == advice
+    config.unlink()
 
     # Behind HEAD as well: first the edits, then the sync.
     live.commit("newest.py", "newest_marker = 1\n")
@@ -936,6 +951,39 @@ def test_edited_files_are_not_answered_with_a_sync(live):
     for advice in (row["remediation"], row["rollout_remediation"]):
         assert advice.startswith("Commit or discard tracked edits first. Run `mcp-index repository")
     assert _hint(live) == row["remediation"]
+
+
+def test_outdated_index_is_answered_with_a_sync(live):
+    _start_from(live, "outdated")
+    row = _status_row(live)
+    for advice in (row["remediation"], row["rollout_remediation"]):
+        assert "Run `mcp-index repository sync`" in advice
+        assert "fix the cause and run it again." in advice and "reindex" not in advice
+    assert live.manager.sync_repository_index(live.repo_id).action == "incremental_update"
+    assert live.state() == READY
+
+
+@pytest.mark.parametrize("ended", ["failed", "was cancelled"])
+def test_kept_index_is_not_answered_with_a_sync_while_indexing_is_off(live, monkeypatch, ended):
+    _fail_a_rebuild(live, monkeypatch)
+    if ended == "was cancelled":
+        live.server.registry.update_last_sync_error(live.repo_id, UPDATE_CANCELLED)
+    config = live.repo / ".mcp-index.json"
+    config.write_text('{"enabled": false}')
+    assert live.manager.sync_repository_index(live.repo_id).code == "indexing_disabled"
+    monkeypatch.chdir(live.repo)
+    monkeypatch.setenv("MCP_REPO_REGISTRY", str(live.server.registry.registry_path))
+    [preflight] = [c.message for c in run_preflight().checks if "last build" in c.message]
+    row = _status_row(live)
+    assert row["ready"] is True
+    for advice in (row["rollout_remediation"], preflight):
+        assert f"The last build {ended}" in advice
+        before, _, after = advice.partition("Set it to true")
+        assert "sync" in after and "sync" not in before
+
+    config.unlink()
+    assert "disabled" not in _status_row(live)["rollout_remediation"]
+    assert live.manager.sync_repository_index(live.repo_id).action == "full_index"
 
 
 def test_full_rebuild_hint_names_what_restores_the_index(live):

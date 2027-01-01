@@ -3,6 +3,7 @@
 from pathlib import Path
 from typing import Any, Optional
 
+from mcp_server.config.index_config import indexing_disabled, indexing_disabled_message
 from mcp_server.core.parse_failures import refusal_advice
 from mcp_server.health.repository_readiness import (
     REINDEX,
@@ -27,20 +28,30 @@ def _failure_on_record(repo_info: RepositoryInfo) -> bool:
     )
 
 
+def refused_build_advice(repo_info: RepositoryInfo) -> str | None:
+    """What to change before a build, if the failure on record is one that would recur."""
+    if not _failure_on_record(repo_info):
+        return None
+    return refusal_advice(getattr(repo_info, "last_sync_error", None))
+
+
 def failed_build_advice(repo_info: RepositoryInfo, readiness: RepositoryReadiness) -> str | None:
     """What to do about a failed or cancelled build that is on record, else None."""
     if not _failure_on_record(repo_info):
         return None
     cancelled = getattr(repo_info, "last_sync_error", None) == UPDATE_CANCELLED
     ended = "was cancelled" if cancelled else "failed"
+    refused = refused_build_advice(repo_info)
     if readiness.ready:
         kept = (
             f"The last build {ended}, so the previous index stays in service. It matches the "
             "current commit."
         )
+        if indexing_disabled(repo_info.path):  # Every build is refused until this changes.
+            kept = f"{kept} {indexing_disabled_message(repo_info.path)}"
         if cancelled:
             return f"{kept} To clear this status, run {REINDEX}."
-        if refused := refusal_advice(getattr(repo_info, "last_sync_error", None)):
+        if refused:
             return f"{kept} {refused}"
         return (
             f"{kept} `mcp-index repository status` shows the error; fix the cause, then {REINDEX}."
@@ -50,8 +61,10 @@ def failed_build_advice(repo_info: RepositoryInfo, readiness: RepositoryReadines
             f"The last build {ended}, and the previous index does not match the checkout. "
             f"{readiness.remediation}"
         )
-    if readiness.state not in SETTLED_BY_A_BUILD or readiness.build_refused or readiness.rebuild:
+    if readiness.state not in SETTLED_BY_A_BUILD or readiness.build_refused:
         return f"The last build {ended}. {readiness.remediation}"  # A sync would not help now.
+    if refused:
+        return f"{refused} Then run {REINDEX}."
     return (
         f"A required incremental mutation failed. Run a full {REINDEX} or hydrate a known-good artifact, "
         "then reconcile workspace status before trusting indexed results."
@@ -128,7 +141,7 @@ def _rollout_remediation(
         return (
             "The local index is behind HEAD. Run `mcp-index repository sync` or fetch the matching "
             "artifact, then reconcile workspace status. If the sync fails, fix the cause "
-            "and run it again; it then rebuilds the whole index."
+            "and run it again."
         )
     if rollout_status == "index_building":
         return "Wait for indexing to finish, then re-check repository or workspace status."
