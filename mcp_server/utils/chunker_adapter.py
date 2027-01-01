@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, Iterable, Iterator, Mapping, Optional, Tuple
 
 try:
@@ -60,6 +61,25 @@ def _declared_kind(node: Any, language: str) -> Optional[str]:
     return kind
 
 
+def _whole_name(found: Any) -> str:
+    """The name at a node, with letters next to it that the grammar does not know.
+
+    The Kotlin grammar knows no Chinese characters and no Korean syllables. It takes
+    ``する`` for the name in ``fun 計算する()``, with an error before it.
+    """
+    name: str = found.text.decode("utf-8")
+    before, after = found.prev_sibling, found.next_sibling
+    if not (
+        before is not None and before.is_error and before.end_byte == found.start_byte
+    ) and not (after is not None and after.is_error and after.start_byte == found.end_byte):
+        return name
+    text, offset = found.parent.text, found.start_byte - found.parent.start_byte
+    start = len(text[:offset].decode("utf-8"))
+    words = re.finditer(r"\w+", text.decode("utf-8"))
+    whole = next((word.group() for word in words if word.end() > start), name)
+    return whole if name in whole and whole.isidentifier() else name
+
+
 def _declared_name(node: Any, language: str, broken: bool) -> Optional[str]:
     """The declared name of a node, or None if it has none or a doubtful one.
 
@@ -73,12 +93,26 @@ def _declared_name(node: Any, language: str, broken: bool) -> Optional[str]:
         return None
     # After a keyword without a name, the parser takes a word of the next line for it:
     # ``struct``, new line, ``fn foo() {}``. No name is better than that one.
-    before = found.prev_sibling
+    name, before = found.text.decode("utf-8"), found.prev_sibling
+    if language == "kotlin" and (whole := _whole_name(found)) != name:
+        return whole
     if before is not None and (
         before.is_error or (broken and before.end_point[0] < found.start_point[0])
     ):
         return None
-    return found.text.decode("utf-8") or None
+    return name or None
+
+
+def _split_functions(root: Any) -> Iterator[Tuple[Tuple[int, int, str], Tuple[str, str]]]:
+    """Every Kotlin function that the chunker would give only a part of its name."""
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        pending.extend(node.children)
+        if node.type == "function_declaration":
+            found = next((c for c in node.children if c.type == "simple_identifier"), None)
+            if found is not None and (name := _whole_name(found)) != found.text.decode("utf-8"):
+                yield (node.start_byte, node.end_byte, node.type), (name, "function")
 
 
 def _declarations(content: str, language: str) -> Dict[Tuple[int, int, str], Tuple[Any, Any]]:
@@ -89,6 +123,8 @@ def _declarations(content: str, language: str) -> Dict[Tuple[int, int, str], Tup
         return found
     with acquire_parser(language) as parser:
         root = parser.parse(content.encode("utf-8")).root_node
+    if language == "kotlin" and root.has_error and not content.isascii():
+        found.update(_split_functions(root))
     pending = [root]
     while pending:
         node = pending.pop()
@@ -148,14 +184,17 @@ class ChunkerAdapter:
 
         return None
 
-    def _get_signature(self, chunk: CodeChunk) -> Any:
-        """Extract signature text across chunker metadata versions."""
+    def _get_signature(self, chunk: CodeChunk, name: Optional[str] = None) -> Any:
+        """Extract signature text across chunker metadata versions.
+
+        ``name`` replaces the name in the metadata, which can be only a part of it.
+        """
         metadata: Mapping[str, Any] = chunk.metadata or {}
         signature = metadata.get("signature")
         if isinstance(signature, str) and signature:
             return signature
         if isinstance(signature, Mapping):
-            name = signature.get("name")
+            name = name or signature.get("name")
             parameters = signature.get("parameters") or []
             if isinstance(name, str) and name:
                 param_names = []
@@ -216,7 +255,7 @@ class ChunkerAdapter:
             "line": chunk.start_line,
             "end_line": chunk.end_line,
             "span": [chunk.start_line, chunk.end_line],
-            "signature": self._get_signature(chunk),
+            "signature": self._get_signature(chunk, name if chunk.language == "kotlin" else None),
         }
 
     def chunk_to_symbol_def(self, chunk: CodeChunk) -> SymbolDef:

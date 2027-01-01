@@ -2219,7 +2219,7 @@ class GitAwareIndexManager:
                 # load now: index every committed file of them (#117 repair).
                 repaired = self._repairable_languages(stage_store, grammar_availability)
                 # And files that only older parser versions failed on (#208), or
-                # whose symbols an older version named after syntax nodes (#218).
+                # whose symbols an older version stored wrongly or not at all (#218).
                 retried = files_to_retry(stage_store.get_coverage_marker())
                 if repaired or retried:
                     queued = {*admitted.added, *admitted.modified, *admitted.deleted}

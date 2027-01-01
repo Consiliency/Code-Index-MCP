@@ -30,6 +30,7 @@ from ..core.parse_failures import (
     DECLARED_NAMES_KEY,
     DECLARED_NAMES_LANGUAGES,
     PARSE_FAILURE_KEY,
+    WHOLE_NAMES_KEY,
     parser_versions,
     too_many_parse_failures,
 )
@@ -389,9 +390,15 @@ def read_coverage_marker(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
         rows = conn.execute(
             "SELECT relative_path, language FROM files WHERE COALESCE(is_deleted, 0) = 0 "
             f"AND language IN ({', '.join('?' for _ in DECLARED_NAMES_LANGUAGES)}) "
-            "AND instr(COALESCE(metadata, ''), ?) = 0 "
-            "AND EXISTS (SELECT 1 FROM symbols WHERE file_id = files.id)",
-            (*DECLARED_NAMES_LANGUAGES, f'"{DECLARED_NAMES_KEY}": true'),
+            "AND instr(COALESCE(metadata, ''), iif(language = 'kotlin', ?, ?)) = 0 "
+            # In these languages a file without any symbol can be one whose names were missed.
+            "AND (language IN ('c_sharp', 'csharp', 'kotlin') "
+            "OR EXISTS (SELECT 1 FROM symbols WHERE file_id = files.id))",
+            (
+                *DECLARED_NAMES_LANGUAGES,
+                f'"{WHOLE_NAMES_KEY}": true',
+                f'"{DECLARED_NAMES_KEY}": true',
+            ),
         ).fetchall()
     except sqlite3.OperationalError as error:
         if not _is_missing_schema_error(error):

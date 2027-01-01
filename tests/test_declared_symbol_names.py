@@ -22,9 +22,11 @@ from mcp_server.health.repository_readiness import (
     classify_coverage,
     coverage_note,
 )
+from mcp_server.plugins.csharp_plugin.plugin import Plugin as CSharpPlugin
 from mcp_server.plugins.generic_treesitter_plugin import GenericTreeSitterPlugin
 from mcp_server.plugins.plugin_factory import PluginFactory
 from mcp_server.plugins.sandboxed_plugin import SandboxedPlugin
+from mcp_server.plugins.swift_plugin.plugin import Plugin as SwiftPlugin
 from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.utils.chunker_adapter import _DECLARED_KINDS, ChunkerAdapter
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
@@ -58,6 +60,8 @@ macro_rules! shout { () => {} }
 struct enum_item;
 const _: () = ();
 extern "C" { fn external(); }
+struct Größe;
+fn öffnen() {}
 """
 
 SWIFT = """\
@@ -91,6 +95,8 @@ var made: Int {
     @resultBuilder struct Maker {}
     return size
 }
+struct Größe {}
+func öffnen() {}
 """
 
 KOTLIN = """\
@@ -121,6 +127,54 @@ class Owner {
 }
 val (left, right) = Pair(1, 2)
 val listener = object : Shape { override fun area() = 1 }
+class Größe
+fun 計算する() {}
+"""
+
+CSHARP = """\
+using System;
+
+namespace Shop;
+
+public class Invoice
+{
+    public int Number { get; set; }
+
+    [Obsolete]
+    public string Title { get; init; }
+
+
+    public void Print()
+    {
+    }
+}
+
+public sealed partial class Größe<T> : IComparable, IMaß
+{
+    private int höhe = 1, länge;
+    public int Übersicht { get; }
+
+    public event EventHandler Geändert;
+
+    public async Task Öffnen(int tiefe)
+    {
+        await Schließen();
+        Aufräumen();
+        zähler = new Überblick { A = 1 };
+    }
+
+    private Task Schließen() { return null; }
+    void Aufräumen() {}
+    int zähler;
+}
+
+public interface IMaß
+{
+}
+struct Überblick {}
+enum Fuß { Links }
+record 数据 {}
+class Gro\u0308ße2 {}
 """
 
 #: Language: file name, source, and the exact kind and line of each name.
@@ -140,8 +194,28 @@ DECLARED = {
             "drive": ("function", 4),
         },
     ),
-    # C# members still get wrong lines and extra entries: part 2 of #218.
-    "csharp": ("c.cs", "public class Invoice\n{\n}\n", {"Invoice": ("class", 1)}),
+    "csharp": (
+        "c.cs",
+        CSHARP,
+        {
+            "Invoice": ("class", 5),
+            "Title": ("property", 10),
+            "Print": ("method", 13),
+            "Größe": ("class", 18),
+            "höhe": ("field", 20),
+            "Übersicht": ("property", 21),
+            "Geändert": ("event", 23),
+            "Öffnen": ("method", 25),
+            "Schließen": ("method", 32),
+            "Aufräumen": ("method", 33),
+            "zähler": ("field", 34),
+            "IMaß": ("interface", 37),
+            "Überblick": ("struct", 40),
+            "Fuß": ("enum", 41),
+            "数据": ("record", 42),
+            "Gro\u0308ße2": ("class", 43),
+        },
+    ),
     "css": ("d.css", "body { margin: 0 }\n.card { color: red }\n", {".card": ("class", 2)}),
     "dart": (
         "e.dart",
@@ -182,6 +256,8 @@ DECLARED = {
             "hit": ("function", 12),
             "Box": ("class", 15),
             "make": ("function", 18),
+            "Größe": ("class", 28),
+            "計算する": ("function", 29),
         },
     ),
     "markdown": ("k.md", "# Overview\n\ntext\n", {"Overview": ("heading", 1)}),
@@ -205,6 +281,8 @@ DECLARED = {
             "Near": ("type", 20),
             # A real name that looks like a node type.
             "enum_item": ("struct", 24),
+            "Größe": ("struct", 27),
+            "öffnen": ("function", 28),
         },
     ),
     "swift": (
@@ -223,6 +301,8 @@ DECLARED = {
             "Worker": ("actor", 22),
             "Trimmed": ("propertyWrapper", 23),
             "Maker": ("resultBuilder", 28),
+            "Größe": ("struct", 31),
+            "öffnen": ("function", 32),
         },
     ),
     "typescript": (
@@ -236,6 +316,11 @@ DECLARED = {
         },
     ),
 }
+
+
+def _csharp(source: str) -> list[tuple[str, str, int]]:
+    symbols = CSharpPlugin().indexFile("a.cs", source)["symbols"]
+    return [(symbol["symbol"], symbol["kind"], symbol["line"]) for symbol in symbols]
 
 
 def _server(tmp_path: Path, files: dict[str, str]):
@@ -330,6 +415,7 @@ def test_symbol_lookup_finds_declarations_by_name(built, language):
         ("swift", "var"),  # From ``class var shared``.
         *(("kotlin", kind) for kind in ("class_declaration", "companion_object")),
         ("go", "const_declaration"),
+        ("kotlin", "する"),
     ],
 )
 def test_node_types_and_keywords_are_no_symbols(built, language, symbol):
@@ -381,6 +467,15 @@ RIVALS = {
         "b6.kt",
         "class Local\n",
     ),
+    # In C#, the last name in a list of base types is no property.
+    "IWheel": ("a9.cs", "class Car : Base, IWheel\n{\n}\n", "b9.cs", "interface IWheel {}\n"),
+    # A call is no declaration.
+    "Prüfen": (
+        "a10.cs",
+        "class A\n{\n    void Run()\n    {\n        Prüfen();\n        await Prüfen();\n    }\n}\n",
+        "b10.cs",
+        "class B\n{\n    void Prüfen() {}\n}\n",
+    ),
     "load": ("a7.swift", "struct B {\n    var load = 1\n}\n", "b7.swift", "func load() {}\n"),
 }
 
@@ -427,6 +522,104 @@ def test_swift_text_search_adds_only_names_that_the_tree_lacks(tmp_path, monkeyp
         assert (answer["kind"], answer["line"]) == ("actor", 1)
         assert Path(answer["defined_in"]).name == "a.swift"
         assert server.symbols("b.swift") == [("Bank", "actor", 1), ("Clamped", "struct", 2)]
+
+
+def test_swift_text_search_adds_a_name_once(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    source = f"// the actor Ghost and an actor Ghost\n{UNPARSED_ACTOR}"
+    symbols = SwiftPlugin({"code": "swift"}).indexFile("a.swift", source)["symbols"]
+    found = [(s["symbol"], s["line"]) for s in symbols if s["kind"] == "actor"]
+    assert found == [("Ghost", 1), ("ZaAlias", 2)]
+
+
+@pytest.mark.parametrize(
+    "source, names",
+    [
+        ("fun 計算する(a: Int) {}\n", [("計算する", 1)]),
+        ("class 計算する {\n    fun する計算() {}\n}\n", [("計算する", 1), ("する計算", 2)]),
+        ("fun f() {\n    fun 計する() {}\n}\n", [("f", 1), ("計する", 2)]),
+        ("fun größe() {}\nfun Öffnen() {}\n", [("größe", 1), ("Öffnen", 2)]),
+        # Broken code: the word before the name is no part of it.
+        ("fun 計算 する() {}\n", [("する", 1)]),
+    ],
+)
+def test_kotlin_names_are_whole(source, names):
+    assert _names(source, "kotlin") == names
+
+
+def test_kotlin_signature_has_the_whole_name():
+    source = "fun 計算する(a: Int) {}\n"
+    adapter = ChunkerAdapter()
+    ((chunk, name, kind),) = adapter.named_chunks(source, chunk_text(source, "kotlin"), "kotlin")
+    assert adapter.chunk_to_symbol_dict(chunk, name, kind)["signature"].startswith("計算する(")
+
+
+@pytest.mark.parametrize("keyword", ["class", "interface", "struct", "enum", "record"])
+@pytest.mark.parametrize("name", ["Foo", "Größe"])
+def test_a_csharp_type_is_no_property(keyword, name):
+    source = f"\n\npublic {keyword} {name}\n{{\n}}\n"
+    assert _csharp(source) == [(name, keyword, 3)]
+    source = f"class A<T> : List<T>, {name}\n    where T : class,\n    {name}\n{{\n}}\n"
+    assert _csharp(source) == [("A", "class", 1)]
+
+
+@pytest.mark.parametrize("name", ["Parser", "Prüfer"])
+def test_a_csharp_type_below_a_comment_about_it_is_found(name):
+    """``class that reads: ...`` looks like a type with base types, up to the next brace."""
+    source = (
+        f"// A class that\n// parses class Text: some words\npublic sealed class {name}\n{{\n}}\n"
+    )
+    assert (name, "class", 3) in _csharp(source)
+    assert (name, "property") not in {found[:2] for found in _csharp(source)}
+
+
+def test_real_csharp_properties_stay():
+    source = """\
+class A { int first; }
+class B
+{
+    int x;
+    public int First { get; set; }
+    public @class Group { get; set; }
+    public int?   Count { get; set; }
+    public Dictionary<string, int> Map { get; }
+    public int Total => 1;
+    int a = 1, last;
+}
+"""
+    names = [(name, line) for name, kind, line in _csharp(source) if kind == "property"]
+    assert {("Group", 6), ("Count", 7), ("Map", 8), ("Total", 9), ("last", 10)} <= set(names)
+
+
+@pytest.mark.parametrize("form", ["lf", "crlf", "byte-order-mark"])
+def test_csharp_names_with_other_letters_hide_no_english_name(form):
+    """A match can cover the text of others, so each kind of name is searched on its own."""
+    source = """\
+namespace Läden {
+class Größe {
+    public int Amount { get; }
+    public int Länge { get; }
+}
+class Plain {
+    public int Höhe { get; }
+    int größte, smallest;
+    int lowest, kleinste;
+}
+}
+"""
+    text = source.replace("\n", "\r\n") if form == "crlf" else source
+    found = set(_csharp("\ufeff" + text if form == "byte-order-mark" else text))
+    assert {
+        ("Größe", "class", 2),
+        ("Amount", "property", 3),
+        ("Länge", "property", 4),
+        ("Plain", "class", 6),
+        ("Höhe", "property", 7),
+        ("größte", "field", 8),
+        ("smallest", "field", 8),
+        ("kleinste", "field", 9),
+    } <= found
+    assert not {name for name, kind, _line in found if kind == "property"} & {"Größe", "Läden"}
 
 
 def test_a_class_in_a_function_is_found_as_before():
@@ -479,7 +672,8 @@ def server(tmp_path, monkeypatch):
     monkeypatch.delenv("MCP_PLUGIN_SANDBOX_DISABLE", raising=False)
     monkeypatch.setenv("MCP_ENABLE_MULTI_REPO", "false")
     monkeypatch.setenv("SEMANTIC_SEARCH_ENABLED", "false")
-    files = {**PADDING, "m.rs": RUST, "n.swift": SWIFT, "j.kt": KOTLIN}
+    files = {**PADDING, "m.rs": RUST, "n.swift": SWIFT, "j.kt": KOTLIN, "c.cs": CSHARP}
+    files["only.cs"] = "class Größe : Base\n{\n}\n"
     yield from _server(tmp_path, files)
 
 
@@ -523,7 +717,7 @@ def test_old_index_says_so_and_the_next_sync_repairs_only_those_files(server, mo
     assert answer["coverage"]["old_name_file_count"] == 2
     assert "mcp-index repository sync" in answer["coverage"]["remediation"]
     assert "parsed" not in answer["coverage"]["remediation"]
-    assert "2 Rust, Swift or Kotlin" in answer["note"] and "grammar" not in answer["note"]
+    assert "2 Rust, Swift, Kotlin or C#" in answer["note"] and "grammar" not in answer["note"]
     status = server.call("get_status")
     assert status["grammars"]["repositories_degraded"] == []
     response = SimpleNamespace(headers={})
@@ -546,6 +740,41 @@ def test_old_index_says_so_and_the_next_sync_repairs_only_those_files(server, mo
     assert result.readiness["coverage"] == {"state": "complete"}
     assert {path: server.symbols(path) for path in declared} == declared
     assert _chunks(server.info().index_path) == chunks
+    assert server.sync().action == "up_to_date"
+
+
+def test_index_of_part_1_gets_the_csharp_and_kotlin_names_it_lacks(server, monkeypatch):
+    """Its Rust, Swift and Kotlin rows have the first key, its C# rows have none."""
+    assert server.sync().action == "full_index"
+    paths = ("m.rs", "n.swift", "j.kt", "c.cs", "only.cs")
+    declared = {path: server.symbols(path) for path in paths}
+    with closing(sqlite3.connect(server.info().index_path)) as conn, conn:
+        conn.execute("UPDATE files SET metadata = replace(metadata, '\"whole_names\"', '\"x\"')")
+        conn.execute("UPDATE files SET metadata = '{}' WHERE language = 'c_sharp'")
+        conn.execute("UPDATE symbols SET name = 'する' WHERE name = '計算する'")
+        conn.execute(
+            "DELETE FROM symbols WHERE name GLOB '*[^ -~]*' AND file_id IN "
+            "(SELECT id FROM files WHERE language = 'c_sharp')"
+        )
+    assert server.symbols("only.cs") == []
+    answer = server.call("symbol_lookup", symbol="Öffnen")
+    assert (answer["result"], answer["readiness"]["state"]) == ("not_found", "ready")
+    assert answer["coverage"]["old_name_file_count"] == 3
+    assert server.manager.recoverable_degraded_languages(server.info()) == {"c_sharp", "kotlin"}
+
+    parsed = []
+    index_file = SandboxedPlugin.indexFile
+
+    def record(self, path, content):
+        parsed.append(Path(path).name)
+        return index_file(self, path, content)
+
+    monkeypatch.setattr(SandboxedPlugin, "indexFile", record)
+    result = server.sync()
+    assert result.action == "incremental_update", result.error
+    assert sorted(parsed) == ["c.cs", "j.kt", "only.cs"]
+    assert result.readiness["coverage"] == {"state": "complete"}
+    assert {path: server.symbols(path) for path in declared} == declared
     assert server.sync().action == "up_to_date"
 
 
@@ -712,7 +941,7 @@ def test_repair_keeps_summaries_and_embeds_only_the_old_files(runtime, monkeypat
 
 
 def test_every_language_named_from_the_tree_is_marked():
-    assert set(DECLARED_NAMES_LANGUAGES) == set(_DECLARED_KINDS)
+    assert set(DECLARED_NAMES_LANGUAGES) == {*_DECLARED_KINDS, "c_sharp", "csharp"}
 
 
 def test_a_chunk_without_a_name_has_no_symbol_in_any_language():
@@ -732,4 +961,4 @@ def test_a_chunk_without_a_name_has_no_symbol_in_any_language():
 
 def test_note_names_both_gaps():
     note = coverage_note({"incomplete_file_count": 1, "old_name_file_count": 3})
-    assert "1 file(s) could not be parsed" in note and "3 Rust, Swift or Kotlin" in note
+    assert "1 file(s) could not be parsed" in note and "3 Rust, Swift, Kotlin or C#" in note
