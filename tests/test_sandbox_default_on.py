@@ -417,3 +417,46 @@ def test_worker_grammar_path_resolution_matches_grammar_cache(monkeypatch, env):
         grammar_cache.resolve_cache_root(),
         grammar_cache.resolve_libs_dir(),
     )
+
+
+# --- CPU limit per request, not per worker life (#222) ----------------------
+
+
+@pytest.fixture
+def small_cpu_limit(tmp_path):
+    """A bound plugin whose worker may use 3 CPU seconds, with a real system limit."""
+    pytest.importorskip("resource")
+    from types import SimpleNamespace
+
+    from mcp_server.plugins.sandboxed_plugin import SandboxedPlugin
+    from mcp_server.sandbox.capabilities import CapabilitySet
+
+    caps = CapabilitySet(fs_read=(tmp_path,), fs_write=(), env_allow=frozenset(), cpu_seconds=3)
+    plugin = SandboxedPlugin("tests.fixtures.failing_plugin", caps)
+    try:
+        plugin.bind(SimpleNamespace(workspace_root="/bound"))
+        yield plugin
+    finally:
+        plugin.close()
+
+
+def test_many_requests_may_use_more_cpu_than_the_limit_together(small_cpu_limit):
+    shards = []
+    for i in range(10):
+        small_cpu_limit.bind(small_cpu_limit._ctx)  # the plugin registry does so for a file
+        shards.append(small_cpu_limit.indexFile(f"{i}.x", "burn 0.4"))
+
+    assert [shard["file"] for shard in shards] == [f"{i}.x" for i in range(10)]
+    assert len({shard["symbols"][0] for shard in shards}) > 1, "no worker was replaced"
+    # Every new worker was bound like the first.
+    assert {shard["language"] for shard in shards} == {"/bound"}
+
+
+def test_one_request_over_the_cpu_limit_is_ended_and_says_so(small_cpu_limit):
+    from mcp_server.sandbox.supervisor import SandboxCallError
+
+    with pytest.raises(SandboxCallError, match="WorkerExited: .* limit of 3 CPU seconds"):
+        small_cpu_limit.indexFile("hangs.x", "burn 600")
+
+    # The next file gets a worker, bound like the first.
+    assert small_cpu_limit.indexFile("next.x", "burn 0")["language"] == "/bound"

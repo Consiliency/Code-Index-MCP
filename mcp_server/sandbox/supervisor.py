@@ -25,6 +25,11 @@ from mcp_server.sandbox.protocol import (
 
 logger = logging.getLogger(__name__)
 
+#: The system counts ``CapabilitySet.cpu_seconds`` over a worker's whole life. A worker
+#: that has used this share of it is replaced before its next request, so that the
+#: number of requests does not matter and each keeps at least the rest (#222).
+_REPLACE_AT_CPU_SHARE = 1 / 3
+
 
 class SandboxCallError(MCPError):
     """Raised on the host when the worker returns an error envelope."""
@@ -47,6 +52,9 @@ class SandboxSupervisor:
         self._call_lock = threading.RLock()
         self._lifecycle_lock = threading.RLock()
         self._closed = False
+        self._binding: Optional[dict] = None
+        self._bound_proc: Optional[subprocess.Popen] = None
+        self._start_cpu = 0.0
 
     def _ensure_spawned(self) -> subprocess.Popen:
         with self._lifecycle_lock:
@@ -93,6 +101,29 @@ class SandboxSupervisor:
             return int(psutil.Process(pid).memory_info().rss)
         except Exception as exc:
             raise RuntimeError(f"cannot measure sandbox worker ({type(exc).__name__})") from None
+
+    @staticmethod
+    def _cpu_seconds_used(proc: subprocess.Popen) -> float:
+        """CPU time of the worker itself; 0 if it cannot be read."""
+        try:
+            import psutil
+
+            times = psutil.Process(proc.pid).cpu_times()
+            return float(times.user + times.system)
+        except Exception:
+            return 0.0
+
+    def _discard_used_worker(self) -> None:
+        """Between two requests, end a worker that nears its CPU limit."""
+        proc = self._proc
+        # Workers have a CPU limit on POSIX systems only.
+        if os.name != "posix" or proc is None or proc.poll() is not None:
+            return
+        # Where a start is slow, it must not use up every new worker's share.
+        share = max(self._capabilities.cpu_seconds * _REPLACE_AT_CPU_SHARE, 2 * self._start_cpu)
+        if self._cpu_seconds_used(proc) >= share:
+            logger.debug("Replacing sandbox worker %d before its CPU limit", proc.pid)
+            self._discard(proc)
 
     @staticmethod
     def _reap(proc: subprocess.Popen) -> None:
@@ -157,7 +188,12 @@ class SandboxSupervisor:
             except BlockingIOError:
                 continue
             if not part:
-                raise SandboxCallError({"type": "WorkerExited", "message": "worker output closed"})
+                message = "worker output closed"
+                limit = self._capabilities.cpu_seconds
+                # /proc counts in ticks of 10 ms.
+                if os.name == "posix" and self._cpu_seconds_used(proc) >= limit - 0.05:
+                    message = f"worker reached its limit of {limit} CPU seconds"
+                raise SandboxCallError({"type": "WorkerExited", "message": message})
             response.extend(part)
             if len(response) > MAX_LINE_BYTES:
                 raise SandboxCallError({"type": "ProtocolError", "message": "response too large"})
@@ -172,32 +208,51 @@ class SandboxSupervisor:
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
     ) -> dict:
         with self._call_lock:
+            self._discard_used_worker()
             proc = self._ensure_spawned()
-            call_id = uuid.uuid4().hex
-            env = Envelope(v=1, id=call_id, kind="call", method=method, payload=payload)
-            try:
-                line = self._exchange(proc, encode(env), time.monotonic() + timeout)
-                resp = decode(line)
-                if resp.kind == "error" and resp.method == "startup" and not resp.id:
-                    raise SandboxCallError(resp.payload)
-                if resp.id != call_id:
-                    raise SandboxCallError(
-                        {"type": "ResponseMismatch", "message": "response request ID mismatch"}
-                    )
-                if resp.kind == "error":
-                    raise SandboxCallError(resp.payload)
-                if resp.kind != "result":
-                    raise SandboxCallError(
-                        {"type": "UnexpectedKind", "message": "expected a result envelope"}
-                    )
-                return cast(dict[str, Any], resp.payload)
-            except BaseException as exc:
-                self._discard(proc)
-                if isinstance(exc, (OSError, ValueError, ProtocolError)):
-                    raise SandboxCallError(
-                        {"type": type(exc).__name__, "message": "sandbox transport failed"}
-                    ) from None
-                raise
+            deadline = time.monotonic() + timeout
+            if method != "bind" and self._binding is not None and proc is not self._bound_proc:
+                self._bind(proc, self._binding, deadline)
+            if method == "bind":
+                return self._bind(proc, payload, deadline)
+            return self._request(proc, method, payload, deadline)
+
+    def _bind(self, proc: subprocess.Popen, payload: dict, deadline: float) -> dict:
+        """Bind ``proc`` and remember the payload for the workers after it."""
+        result = self._request(proc, "bind", payload, deadline)
+        self._binding = payload
+        # The plugin registry binds before every file: only the first one is the start.
+        if proc is not self._bound_proc:
+            self._bound_proc = proc
+            self._start_cpu = self._cpu_seconds_used(proc)
+        return result
+
+    def _request(self, proc: subprocess.Popen, method: str, payload: dict, deadline: float) -> dict:
+        call_id = uuid.uuid4().hex
+        env = Envelope(v=1, id=call_id, kind="call", method=method, payload=payload)
+        try:
+            line = self._exchange(proc, encode(env), deadline)
+            resp = decode(line)
+            if resp.kind == "error" and resp.method == "startup" and not resp.id:
+                raise SandboxCallError(resp.payload)
+            if resp.id != call_id:
+                raise SandboxCallError(
+                    {"type": "ResponseMismatch", "message": "response request ID mismatch"}
+                )
+            if resp.kind == "error":
+                raise SandboxCallError(resp.payload)
+            if resp.kind != "result":
+                raise SandboxCallError(
+                    {"type": "UnexpectedKind", "message": "expected a result envelope"}
+                )
+            return cast(dict[str, Any], resp.payload)
+        except BaseException as exc:
+            self._discard(proc)
+            if isinstance(exc, (OSError, ValueError, ProtocolError)):
+                raise SandboxCallError(
+                    {"type": type(exc).__name__, "message": "sandbox transport failed"}
+                ) from None
+            raise
 
     def close(self) -> None:
         # Do not wait for the request lock: close must interrupt blocked IPC.

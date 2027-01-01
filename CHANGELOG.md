@@ -492,6 +492,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Large repositories no longer fail at the sandbox's CPU limit**
+  (Consiliency/Code-Index-MCP#222). One worker reads all files of a language, and
+  the system counted its 30 CPU seconds over all of them. A build that needed more
+  for one language, such as django's, stopped with `WorkerExited: worker output
+  closed` and left no index. The host now replaces a worker between two files once
+  it has used a third of the limit. The limit itself is unchanged. One file
+  that uses it up alone is still ended, and the error then names the limit. The
+  same holds for the updates and lookups of a long-running server.
 - **TypeScript repositories with a `tsconfig.json` are indexed**
   (Consiliency/Code-Index-MCP#225). With the sandbox on, `mcp-index repository
   sync` failed with `No plugin for src/a.ts` as soon as a folder above a file had a
