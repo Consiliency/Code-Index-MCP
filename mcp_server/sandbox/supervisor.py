@@ -123,7 +123,11 @@ class SandboxSupervisor:
         share = max(self._capabilities.cpu_seconds * _REPLACE_AT_CPU_SHARE, 2 * self._start_cpu)
         if self._cpu_seconds_used(proc) >= share:
             logger.debug("Replacing sandbox worker %d before its CPU limit", proc.pid)
-            self._discard(proc)
+            try:
+                self._discard(proc)
+            except subprocess.TimeoutExpired:
+                # Killed, but slow to go. The next request gets a new worker anyway.
+                logger.warning("Sandbox worker %d is slow to end", proc.pid)
 
     @staticmethod
     def _reap(proc: subprocess.Popen) -> None:
@@ -219,8 +223,9 @@ class SandboxSupervisor:
 
     def _bind(self, proc: subprocess.Popen, payload: dict, deadline: float) -> dict:
         """Bind ``proc`` and remember the payload for the workers after it."""
-        result = self._request(proc, "bind", payload, deadline)
+        # Before the request: if it fails, no later one may run with the payload before it.
         self._binding = payload
+        result = self._request(proc, "bind", payload, deadline)
         # The plugin registry binds before every file: only the first one is the start.
         if proc is not self._bound_proc:
             self._bound_proc = proc

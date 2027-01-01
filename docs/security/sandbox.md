@@ -73,9 +73,11 @@ requests, the host replaces a worker that has used a third of the limit. A
 request, such as indexing one file, therefore has at least about 20 of the 30
 seconds and never more than 30. On a machine where starting a worker takes more
 than 5 CPU seconds, the share is twice the start, and a request can have less.
-The limit holds for one worker, not for the sum over all workers of a build. A
-new worker starts without the files that the old one held in memory; the stored
-index is not affected.
+The limit holds for one worker, not for the sum over all workers of a build.
+
+A new worker is bound like the old one but has none of the files that the old one
+held in memory. What a plugin returns for a file must therefore not depend on the
+files before it, or the stored index would depend on when workers are replaced.
 
 Resource limits are platform-dependent. Worker IPC enforces a 16 MiB envelope
 limit and request deadlines; lifecycle acceptance is recorded in the SAFETY

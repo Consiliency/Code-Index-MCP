@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -423,31 +424,44 @@ def test_worker_grammar_path_resolution_matches_grammar_cache(monkeypatch, env):
 
 
 @pytest.fixture
-def small_cpu_limit(tmp_path):
-    """A bound plugin whose worker may use 3 CPU seconds, with a real system limit."""
-    pytest.importorskip("resource")
+def bound_plugin(tmp_path):
+    """Start a plugin in a real worker, bound to ``/bound``."""
     from types import SimpleNamespace
 
     from mcp_server.plugins.sandboxed_plugin import SandboxedPlugin
     from mcp_server.sandbox.capabilities import CapabilitySet
 
-    caps = CapabilitySet(fs_read=(tmp_path,), fs_write=(), env_allow=frozenset(), cpu_seconds=3)
-    plugin = SandboxedPlugin("tests.fixtures.failing_plugin", caps)
-    try:
-        plugin.bind(SimpleNamespace(workspace_root="/bound"))
-        yield plugin
-    finally:
+    plugins = []
+
+    def start(cpu_seconds=30):
+        caps = CapabilitySet(
+            fs_read=(tmp_path,), fs_write=(), env_allow=frozenset(), cpu_seconds=cpu_seconds
+        )
+        plugins.append(SandboxedPlugin("tests.fixtures.failing_plugin", caps))
+        plugins[-1].bind(SimpleNamespace(workspace_root="/bound"))
+        return plugins[-1]
+
+    yield start
+    for plugin in plugins:
         plugin.close()
 
 
+@pytest.fixture
+def small_cpu_limit(bound_plugin):
+    """A plugin with a real system limit, and the limit: 3 seconds if a start is fast."""
+    pytest.importorskip("resource")
+    limit = max(3, math.ceil(6 * bound_plugin()._supervisor._start_cpu))
+    return bound_plugin(limit), limit
+
+
 def test_many_requests_may_use_more_cpu_than_the_limit_together(small_cpu_limit):
+    plugin, limit = small_cpu_limit
     shards = []
     for i in range(10):
-        small_cpu_limit.bind(small_cpu_limit._ctx)  # the plugin registry does so for a file
-        shards.append(small_cpu_limit.indexFile(f"{i}.x", "burn 0.4"))
+        plugin.bind(plugin._ctx)  # the plugin registry does so for a file
+        shards.append(plugin.indexFile(f"{i}.x", f"burn {0.13 * limit}"))
 
     assert [shard["file"] for shard in shards] == [f"{i}.x" for i in range(10)]
-    assert len({shard["symbols"][0] for shard in shards}) > 1, "no worker was replaced"
     # Every new worker was bound like the first.
     assert {shard["language"] for shard in shards} == {"/bound"}
 
@@ -455,8 +469,64 @@ def test_many_requests_may_use_more_cpu_than_the_limit_together(small_cpu_limit)
 def test_one_request_over_the_cpu_limit_is_ended_and_says_so(small_cpu_limit):
     from mcp_server.sandbox.supervisor import SandboxCallError
 
-    with pytest.raises(SandboxCallError, match="WorkerExited: .* limit of 3 CPU seconds"):
-        small_cpu_limit.indexFile("hangs.x", "burn 600")
+    plugin, limit = small_cpu_limit
+    with pytest.raises(SandboxCallError, match="WorkerExited") as raised:
+        plugin.indexFile("hangs.x", "burn 600")
+    if sys.platform == "linux":  # elsewhere the CPU time of an ended process is not known
+        assert f"reached its limit of {limit} CPU seconds" in str(raised.value)
 
     # The next file gets a worker, bound like the first.
-    assert small_cpu_limit.indexFile("next.x", "burn 0")["language"] == "/bound"
+    assert plugin.indexFile("next.x", "burn 0")["language"] == "/bound"
+
+
+def test_a_worker_that_ends_for_another_reason_does_not_blame_the_limit(bound_plugin):
+    from mcp_server.sandbox.supervisor import SandboxCallError
+
+    with pytest.raises(SandboxCallError, match="WorkerExited: worker output closed"):
+        bound_plugin().indexFile("x", "exit")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="workers have no CPU limit")
+@pytest.mark.parametrize("start, share", [(1.0, 10.0), (8.0, 16.0)])
+def test_a_worker_is_replaced_at_its_share_of_the_limit(bound_plugin, monkeypatch, start, share):
+    """A third of 30 seconds, or twice the start, so that slow starts do not repeat."""
+    from mcp_server.sandbox.supervisor import SandboxSupervisor
+
+    used = [start]
+    monkeypatch.setattr(SandboxSupervisor, "_cpu_seconds_used", staticmethod(lambda _: used[0]))
+    plugin = bound_plugin()
+    first = plugin.worker_pid
+    used[0] = share - 0.1
+    plugin.supports("x")
+    assert plugin.worker_pid == first
+    used[0] = share
+    plugin.supports("x")
+    assert plugin.worker_pid != first
+
+
+@pytest.mark.skipif(os.name != "posix", reason="workers have no CPU limit")
+def test_a_used_worker_that_is_slow_to_end_fails_no_request(bound_plugin, monkeypatch):
+    plugin = bound_plugin()
+    supervisor, reap = plugin._supervisor, plugin._supervisor._reap
+
+    def slow_reap(proc):
+        reap(proc)
+        raise subprocess.TimeoutExpired("worker", 1.0)
+
+    monkeypatch.setattr(supervisor, "_reap", slow_reap)
+    monkeypatch.setattr(supervisor, "_cpu_seconds_used", lambda _: 25.0)
+    assert plugin.indexFile("x", "burn 0")["language"] == "/bound"
+
+
+def test_a_failed_bind_does_not_leave_the_earlier_context(bound_plugin):
+    from types import SimpleNamespace
+
+    from mcp_server.sandbox.supervisor import SandboxCallError
+
+    plugin = bound_plugin()
+    with pytest.raises(SandboxCallError, match="cannot bind"):
+        plugin.bind(SimpleNamespace(workspace_root="fails"))
+    with pytest.raises(SandboxCallError, match="cannot bind"):
+        plugin.indexFile("x", "burn 0")
+    plugin.bind(SimpleNamespace(workspace_root="/other"))
+    assert plugin.indexFile("x", "burn 0")["language"] == "/other"

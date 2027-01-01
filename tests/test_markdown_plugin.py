@@ -82,3 +82,25 @@ More content here with **bold** and *italic* text.
     assert ("document", "Test Document") in symbols
     assert ("heading", "Another Section") in symbols
     assert ("function", "hello_world") in symbols
+
+
+def test_chunks_of_a_file_do_not_depend_on_the_files_before_it(tmp_path):
+    """A replaced sandbox worker starts without the files before, so it would show (#222)."""
+
+    def document(paragraphs):
+        return "# Title\n\n" + "\n\n".join(
+            f"Paragraph {i} has some words that describe a thing." * 4 for i in range(paragraphs)
+        )
+
+    def chunks(plugin, paragraphs):
+        shard = plugin.indexFile(tmp_path / f"{paragraphs}.md", document(paragraphs))
+        return [chunk["content"] for chunk in shard["chunks"]]
+
+    sizes = (10, 100, 400)  # below 2,000 tokens, up to 10,000, above
+    alone = {size: chunks(MarkdownPlugin(), size) for size in sizes}
+    longest = [max(len(chunk) for chunk in alone[size]) for size in sizes]
+    assert longest == sorted(set(longest)), "the three sizes have their own limits"
+
+    plugin = MarkdownPlugin()
+    for size in (*sizes, *reversed(sizes), 400, 100):
+        assert chunks(plugin, size) == alone[size]
