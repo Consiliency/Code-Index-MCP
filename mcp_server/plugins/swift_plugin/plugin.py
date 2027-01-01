@@ -634,6 +634,8 @@ class Plugin(SpecializedPluginBase):
         base_index = super().indexFile(path, content)
 
         # Enhance with Swift-specific analysis
+        file_path = Path(path)
+
         try:
             # Analyze modules and imports
             imports = self.module_analyzer.analyze_imports(content)
@@ -643,6 +645,13 @@ class Plugin(SpecializedPluginBase):
 
             # Analyze Objective-C interop
             objc_info = self.objc_bridge.analyze_interop(content)
+
+            # Add Swift-specific symbols to index, unless the syntax tree gave the name
+            stored = {symbol["symbol"] for symbol in base_index["symbols"]}
+            for symbol in self._extract_swift_symbols(content, str(file_path)):
+                if symbol["symbol"] not in stored:
+                    stored.add(symbol["symbol"])
+                    base_index["symbols"].append(symbol)
 
             # Store additional metadata
             base_index["metadata"] = {
@@ -681,6 +690,45 @@ class Plugin(SpecializedPluginBase):
             elif query.startswith("import:"):
                 module_name = query[7:]
                 yield from self._search_module_usage(module_name)
+
+    def _extract_swift_symbols(self, content: str, file_path: str) -> List[Dict[str, Any]]:
+        """Extract Swift-specific symbols."""
+        symbols = []
+
+        # Property wrappers
+        property_wrappers = re.finditer(r"@(\w+)\s+(?:struct|class)\s+(\w+)", content)
+        for match in property_wrappers:
+            if match.group(1) in ["propertyWrapper", "resultBuilder"]:
+                symbols.append(
+                    {
+                        "symbol": match.group(2),
+                        "kind": match.group(1),
+                        "language": "swift",
+                        "signature": match.group(0),
+                        "doc": None,
+                        "defined_in": file_path,
+                        "line": content[: match.start()].count("\n") + 1,
+                        "span": (match.start(), match.end()),
+                    }
+                )
+
+        # Actors
+        actors = re.finditer(r"actor\s+(\w+)", content)
+        for match in actors:
+            symbols.append(
+                {
+                    "symbol": match.group(1),
+                    "kind": "actor",
+                    "language": "swift",
+                    "signature": match.group(0),
+                    "doc": None,
+                    "defined_in": file_path,
+                    "line": content[: match.start()].count("\n") + 1,
+                    "span": (match.start(), match.end()),
+                }
+            )
+
+        return symbols
 
     def _search_protocol_conformances(self, protocol_name: str) -> Iterable[SearchResult]:
         """Search for protocol conformances."""

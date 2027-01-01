@@ -75,7 +75,6 @@ struct Point<T>: Codable {
 enum Color { case red }
 protocol Shape {}
 final class Box<T>: Base {}
-/// An actor that works alone.
 actor Bank {}
 let (left, right) = (1, 2)
 
@@ -218,12 +217,12 @@ DECLARED = {
             "Color": ("enum", 12),
             "Shape": ("protocol", 13),
             "Box": ("class", 14),
-            "Bank": ("actor", 16),
-            "Clamped": ("struct", 19),
-            # Inside code only what earlier versions found.
-            "Worker": ("actor", 23),
-            "Trimmed": ("struct", 24),
-            "Maker": ("struct", 29),
+            "Bank": ("actor", 15),
+            "Clamped": ("struct", 18),
+            # Inside code the text search of the Swift plugin finds them.
+            "Worker": ("actor", 22),
+            "Trimmed": ("propertyWrapper", 23),
+            "Maker": ("resultBuilder", 28),
         },
     ),
     "typescript": (
@@ -327,7 +326,7 @@ def test_symbol_lookup_finds_declarations_by_name(built, language):
     "language, symbol",
     [
         *(("rust", kind) for kind in ("impl_item", "struct_item", "foreign_mod_item", "mod_item")),
-        *(("swift", kind) for kind in ("class_declaration", "init_declaration", "that")),
+        *(("swift", kind) for kind in ("class_declaration", "init_declaration")),
         ("swift", "var"),  # From ``class var shared``.
         *(("kotlin", kind) for kind in ("class_declaration", "companion_object")),
         ("go", "const_declaration"),
@@ -407,6 +406,27 @@ def test_new_symbols_hide_no_function_and_no_outer_type(tmp_path, monkeypatch):
         assert {name: [r["relative_path"] for r in found] for name, found in rows.items()} == {
             name: [path] for name, path in expected.items()
         }
+
+
+UNPARSED_ACTOR = """\
+public actor ZaAlias {
+    typealias Key<G: Guest> = Reception.Key<G> where G.System == Cluster
+    func info() {}
+}
+"""
+
+
+def test_swift_text_search_adds_only_names_that_the_tree_lacks(tmp_path, monkeypatch):
+    monkeypatch.delenv("MCP_PLUGIN_SANDBOX_DISABLE", raising=False)
+    monkeypatch.setenv("MCP_ENABLE_MULTI_REPO", "false")
+    monkeypatch.setenv("SEMANTIC_SEARCH_ENABLED", "false")
+    plain = "actor Bank {}\n@propertyWrapper\nstruct Clamped {\n}\n"
+    for server in _server(tmp_path, {"a.swift": UNPARSED_ACTOR, "b.swift": plain}):
+        assert server.sync().action == "full_index"
+        answer = server.call("symbol_lookup", symbol="ZaAlias")
+        assert (answer["kind"], answer["line"]) == ("actor", 1)
+        assert Path(answer["defined_in"]).name == "a.swift"
+        assert server.symbols("b.swift") == [("Bank", "actor", 1), ("Clamped", "struct", 2)]
 
 
 def test_a_class_in_a_function_is_found_as_before():
