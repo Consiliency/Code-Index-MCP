@@ -17,7 +17,11 @@ from chunker import chunk_text
 from mcp_server.core.parse_failures import DECLARED_NAMES_LANGUAGES, files_to_retry
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
 from mcp_server.gateway import _COVERAGE_HEADER, _note_coverage
-from mcp_server.health.repository_readiness import classify_coverage, coverage_note
+from mcp_server.health.repository_readiness import (
+    ReadinessClassifier,
+    classify_coverage,
+    coverage_note,
+)
 from mcp_server.plugins.generic_treesitter_plugin import GenericTreeSitterPlugin
 from mcp_server.plugins.plugin_factory import PluginFactory
 from mcp_server.plugins.sandboxed_plugin import SandboxedPlugin
@@ -464,6 +468,52 @@ def test_old_index_says_so_and_the_next_sync_repairs_only_those_files(server, mo
     assert {path: server.symbols(path) for path in declared} == declared
     assert _chunks(server.info().index_path) == chunks
     assert server.sync().action == "up_to_date"
+
+
+@pytest.mark.parametrize("obstacle", ["off", "edits", "files", "files and edits", "running build"])
+def test_advice_about_old_names_says_first_what_keeps_a_sync_from_running(
+    server, monkeypatch, obstacle
+):
+    assert server.sync().action == "full_index"
+    _make_old(server.info().index_path, "m.rs")
+    command = "`mcp-index repository sync`"
+
+    def advice() -> str:
+        return ReadinessClassifier.classify_registered(server.info()).coverage["remediation"]
+
+    assert f"reads these files again. Run {command}." in advice()
+    if obstacle == "running build":
+        seen = []
+
+        def look(stage: str) -> None:
+            if stage == "before_replacement":
+                seen.append(advice())
+
+        monkeypatch.setattr(server.manager, "_rebuild_checkpoint", look)
+        assert server.sync(force_full=True).action == "full_index"
+        assert len(seen) == 1
+        assert "Wait for it to finish" in seen[0] and command not in seen[0]
+        return
+
+    expected = []
+    if "files" in obstacle:
+        error = "a_plugin could not parse 6 of its 6 files (at most 5 may be published)"
+        registry, repo_id = server.manager.registry, server.info().repository_id
+        registry.update_staleness_reason(repo_id, "partial_index_failure")
+        registry.update_last_sync_error(repo_id, error)
+        expected.append("Change these files or exclude them")
+    if obstacle == "off":
+        (server.repo / ".mcp-index.json").write_text('{"enabled": false}', encoding="utf-8")
+        expected.append("Indexing is disabled")
+    if "edits" in obstacle:
+        (server.repo / "pad1.py").write_text("edited = 1\n", encoding="utf-8")
+        expected.append("Commit or discard tracked edits")
+    if obstacle != "files":
+        assert server.sync().action == "refused"
+    text = advice()
+    places = [text.index(part) for part in (*expected, f"Then run {command}.")]
+    assert places == sorted(places) and text.count(command) == 1
+    assert "A running server" not in text
 
 
 @pytest.mark.parametrize("state", ["unchanged", "edited", "with imported history"])
