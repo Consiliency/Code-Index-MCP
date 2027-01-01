@@ -504,12 +504,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The chunks of a Markdown file no longer depend on the files read before it**
   (Consiliency/Code-Index-MCP#222). The plugin adapts the chunk size to the length
   of a file, but started from the sizes of the file before. Now every file starts
-  from the configured sizes (`MARKDOWN_MAX_CHUNK_TOKENS` and
-  `MARKDOWN_MIN_CHUNK_TOKENS`, 500 and 100 by default). Most files between 2,000
-  and 10,000 tokens get fewer and larger chunks than before, because the smaller
-  size of a short file used to stay in place. Text before the first heading gets a
-  chunk of its own only if it has the minimum size of its file. Files in an
-  existing index change only when they are read again.
+  from the base sizes (500 and 100 tokens by default). Mainly files between 2,000
+  and 10,000 tokens change: they get fewer, larger chunks where the smaller sizes
+  of a short file had stayed in place, and more, smaller ones after a long file.
+  Text before the first heading gets a chunk of its own only if it has the minimum
+  size of its file. Files in an existing index change only when they are read again.
 - **TypeScript repositories with a `tsconfig.json` are indexed**
   (Consiliency/Code-Index-MCP#225). With the sandbox on, `mcp-index repository
   sync` failed with `No plugin for src/a.ts` as soon as a folder above a file had a
