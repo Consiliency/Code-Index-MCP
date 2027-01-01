@@ -201,14 +201,18 @@ def test_absent_or_declining_owner_never_uses_resident_worker(tmp_path) -> None:
     resident.supports.assert_not_called()
 
 
-def test_tsconfig_exclusion_is_not_bypassed_by_javascript(tmp_path, monkeypatch) -> None:
+def test_javascript_never_takes_what_the_typescript_owner_declines(tmp_path, monkeypatch) -> None:
     _require_grammars("javascript", "typescript", "tsx")
     monkeypatch.chdir(tmp_path)
     path = tmp_path / "view.tsx"
     path.write_text(SOURCES["view.tsx"])
     (tmp_path / "tsconfig.json").write_text('{"include":["*"], "exclude":["view.tsx"]}')
-    dispatcher = _dispatcher(js.Plugin(), ts.Plugin(), advanced=True)
+    owner = ts.Plugin()
+    dispatcher = _dispatcher(js.Plugin(), owner, advanced=True)
     try:
+        # What the compiler leaves out is still searched (#225).
+        assert dispatcher._match_plugin(path) is owner
+        monkeypatch.setattr(owner, "supports", lambda _path: False)
         assert dispatcher.get_plugins_for_file(Mock(), path) == []
         with pytest.raises(RuntimeError, match="No plugin"):
             dispatcher._match_plugin(path)
